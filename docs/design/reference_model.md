@@ -1,9 +1,29 @@
 # Design: the reference ("gold standard") model (2026-12-01)
 
-Status: draft for owner review. Supersedes the trajectory part of
-[solvers.md](solvers.md); the steady-state solver there becomes a fast tier, built only
-after the ablations below say which physics it needs. Physics grounding:
+Status: draft for owner review. The model is a ladder of interchangeable medium models
+under one propagator (§0); §3 onwards describes tier 3, the reference. Tier 1 is the
+steady-state solver of [solvers.md](solvers.md) §3–5, built first. Physics grounding:
 [audit-2026-12.md](../research/audit-2026-12.md).
+
+## 0. Tier ladder and propagation (owner, 2026-12-01)
+No global joint solve of OBE and propagation: light only goes forward and atoms are local
+in z (ground-state memory ≈ 1–2 mm of z travel, field changes over cm), so the problem is
+a z-march. Split-step stays, split as diffraction | medium; the medium substep uses the
+full complex susceptibility, A ← A exp(i (k/2) χ dz), because index and absorption both
+come from pumping and saturate with different laws (one I_sat for both, as in NLSE's
+n2/alpha model, cannot represent it). The uniform Re χ(0) (~10³ rad) is subtracted
+upstream; Im χ(0) stays.
+
+| Tier | Medium model | Interface to NLSE | Captures |
+|---|---|---|---|
+| 0 | n2, alpha, I_sat fitted to tier 1 | existing saturable step | baseline |
+| 1 | OBE steady state per velocity class, transit and ground relaxation as rates, Doppler mesh → χ_NL(I) table | tabulated χ(I), integrated per pixel inside the step (RK4 on I, φ) | pumping with true branching, Doppler, self-broadening, saturation, excited HFS |
+| 2 | ground-population rate equation in (x, y) with transport (diffusion or ballistic kernel) and spin-exchange reset → χ(x, y) | `set_medium(χ)` from a callback, per slab | nonlocality: beam-size dependence, pumped atoms leaving the beam |
+| 3 | DSMC test atoms, full OBE (§3) → χ(r) | `set_medium(χ)` from a callback, per slab | everything; validates 1–2 |
+
+Ablations (§5) compare tiers as well as terms within a tier. NLSE side requested
+2026-12-01 (NLSE session): log-I table with explicit χ(0), linear in I below I_min,
+clamp above I_max with the maximum I reported; `set_medium` unified with V; NLSE only, CW.
 
 ## 1. Interpretation
 - **Asked:** one slow model that includes as many physical effects as possible, so that

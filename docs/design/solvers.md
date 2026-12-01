@@ -1,7 +1,8 @@
 # Design: basis builder and the two OBE solvers (2026-12-01)
 
-Status (2026-12-01): the trajectory part (§6, P3) is superseded by
-[reference_model.md](reference_model.md); the steady-state solver is a later fast tier.
+Status (2026-12-01): §3–5 and §7 (basis, Liouvillian, steady state, checks) are tier 1
+of [reference_model.md](reference_model.md) §0 and are built first. §6 and P3 (trajectory
+solver) are superseded by reference_model.md §3.
 
 Status: draft for owner review. Inputs: [HANDOFF.md](../../HANDOFF.md) owner decisions,
 [physics survey](../research/physics.md), [library survey](../research/libraries.md),
