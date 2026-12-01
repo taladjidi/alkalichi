@@ -40,10 +40,10 @@ _RATES = collision_rates(ZEEMAN, "D2", T_OWNER, WAIST)
 _DELTA = core_detuning(ZEEMAN, DETUNING)
 _MESH = tuple(jnp.asarray(a) for a in doppler_mesh(N_VELOCITY))
 DEFAULT_VELOCITY = {
-    -2e9: 21,
+    -2e9: 23,
     -5e9: 17,
-    0.0: 1689,
-}  # measured, Zeeman; doppler_tolerance 7.8e-11
+    0.0: 1701,
+}  # measured, Zeeman; doppler_tolerance 6.78e-11 (DOPPLER_SAFETY 1.15)
 # Every build is pinned to the CPU devices, so the results do not depend on the machine.
 CPU = jax.devices("cpu")
 CPU_DEVICES = 4  # conftest.py TEST_CPU_DEVICES

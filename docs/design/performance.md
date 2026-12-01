@@ -8,7 +8,7 @@ Workload: the owner's Rb87 D2 Zeeman table, a 106 × 106 real Liouvillian per
 ## 1. Result
 `build_chi_table` at −2 GHz goes from 135.68 s to 1.017 s on the Mac (16 CPU devices,
 133×), and from 63.11 s to 5.65 s on the RTX 3050 (11.2×). Almost all of the gain comes
-from the velocity mesh (1061 → 21 nodes, §2). Sharding gives 3.7× on the Mac (§4). Near
+from the velocity mesh (1061 → 21 nodes, 23 with the safety factor, §2). Sharding gives 3.7× on the Mac (§4). Near
 resonance (0 GHz, 1689 nodes) the build takes 31.34 s on the Mac and 85.35 s on the GPU.
 
 ## 2. Velocity mesh from an accuracy criterion
@@ -28,7 +28,7 @@ to 1.0001.
 
 **Tolerance.** The phase error is δφ = (k/2) δχ L, so δχ = δφ λ/(π L). Giving the
 quadrature DOPPLER_SHARE = 0.1 of the budget δφ = π/5000 over L = 0.2 m yields
-7.80e-11 for D2.
+7.80e-11 for D2, divided by DOPPLER_SAFETY below.
 
 **Checks.**
 - Against the Voigt closed form (`wofz`): n is 2051, 1891, 1417 and 19 at the four test
@@ -46,13 +46,12 @@ quadrature DOPPLER_SHARE = 0.1 of the budget δφ = π/5000 over L = 0.2 m yield
   At −5 GHz the error is 5.2e-11 at 1 W/m² and 4.9e-11 at 6.4e5 W/m², so it falls with I.
   The weak field is the worst case, as the criterion assumes. `test_default_mesh_nonlinear`
   checks 1e4 and 6.4e5 W/m² at −2 and −5 GHz.
-- **No safety factor.** The 33 % margin at −5 GHz is thin, but it is measured and pinned by
-  two tests (`test_weak_field_voigt`, `test_default_mesh_nonlinear`). Dividing the
-  tolerance by 1.15 would cover the worst estimate excess of 1.12. It would move −2 GHz
-  from 21 to 23 nodes and 0 GHz from 1689 to 1701, and buy no accuracy where the tests
-  measure it. Dividing by 2 would give 35 nodes at −2 GHz (+67 % cost).
-- Defaults: 21 at −2 GHz, 17 at −5 GHz (so the claim that 41 nodes suffice at −5 GHz holds),
-  and 1689 at 0 GHz. The old default of 1061 fails near resonance, with an error of 8.8e-8
+- **Safety factor (owner, 2026-12-01).** `quadrature_error` is an estimate, and
+  actual/estimate reaches 1.12, so the tolerance is divided by DOPPLER_SAFETY = 1.15:
+  6.78e-11 for D2. This moves −2 GHz from 21 to 23 nodes and 0 GHz from 1689 to 1701;
+  −5 GHz stays at 17. The table above and the timings below were measured at 21 and 1689.
+- Defaults: 23 at −2 GHz, 17 at −5 GHz (so the claim that 41 nodes suffice at −5 GHz holds),
+  and 1701 at 0 GHz. The old default of 1061 fails near resonance, with an error of 8.8e-8
   at 0 GHz.
 
 Power broadening only widens the lines, so the weak field is the narrowest case. This

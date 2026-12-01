@@ -33,6 +33,7 @@ PHASE_TARGET = (
     math.pi / 5000
 )  # rad over CELL_LENGTH; 1/100 of the owner's pi/50 lab accuracy
 DOPPLER_SHARE = 0.1  # fraction of PHASE_TARGET given to the Doppler quadrature
+DOPPLER_SAFETY = 1.15  # quadrature_error is an estimate: actual/estimate reaches 1.12 (docs/design/performance.md); owner 2026-12-01
 GPU_MATRICES_PER_STEP = 1344  # Liouvillians per lax.map step on GPU; 64 x 21, RTX 3050 f64 1.13 s vs 2.99 s unbatched, flat over 672-2016 (docs/design/performance.md)
 INTENSITY_AXIS = (
     "intensity"  # name of the device-mesh axis the intensities are split over
@@ -119,7 +120,7 @@ def _check_devices(devices: Sequence[jax.Device]) -> None:
 
 
 def doppler_tolerance(wavelength: float) -> float:
-    """Largest |delta chi| of the Doppler quadrature: DOPPLER_SHARE of PHASE_TARGET over CELL_LENGTH.
+    """Target |delta chi| of the Doppler quadrature: DOPPLER_SHARE of PHASE_TARGET over CELL_LENGTH, over DOPPLER_SAFETY.
 
     The phase error over a length L is k L |delta chi| / 2, with k = 2 pi / wavelength.
 
@@ -129,7 +130,12 @@ def doppler_tolerance(wavelength: float) -> float:
     Returns:
         Tolerance on |delta chi|.
     """
-    return DOPPLER_SHARE * PHASE_TARGET * wavelength / (math.pi * CELL_LENGTH)
+    return (
+        DOPPLER_SHARE
+        * PHASE_TARGET
+        * wavelength
+        / (math.pi * CELL_LENGTH * DOPPLER_SAFETY)
+    )
 
 
 def _default_batch_size(platform: str, n_velocity: int) -> int | None:
