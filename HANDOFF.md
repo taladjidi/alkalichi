@@ -38,9 +38,13 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 - **Differentiable**: optimise over detunings, temperature etc. Plan: forward-mode
   sensitivities in our kernels (implicit differentiation of the steady state,
   forward sensitivity equations for trajectories), checked against finite
-  differences. Front end JAX vs PyTorch: spike in `spikes/metal_ffi/` shows JAX
-  CPU-FFI → Metal works zero-copy and matches torch MPS once MTLBuffer wrappers
-  are cached (see its README). Owner to decide.
+  differences. **Front end: JAX** (owner, 2026-12-01). Reference implementation
+  in JAX (diffrax/lineax/optax available); native kernels plugged in via JAX FFI
+  with custom AD rules (HiJAX or custom_jvp). Metal reached through a CPU-platform
+  FFI target on unified memory: spike `spikes/metal_ffi/` shows zero copy and
+  parity with torch MPS once MTLBuffer wrappers are reused; a safe reuse scheme
+  (residency sets or own pool) is still to design. ~340 µs fixed latency per
+  Metal call: batch into few large calls.
 
 ## Open items
 1. Design spec for the two solvers and the basis builder; table build time is
