@@ -59,12 +59,14 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   rewrite around switchable physics terms.
 
 ## Open items
-1. Design spec drafted: [docs/design/solvers.md](docs/design/solvers.md). Owner to
-   confirm its proposals P1–P3 (real Hermitian unknowns, transit as Liouvillian
-   terms, trajectory estimator = 2022 MC), then cut tasks (§8 order: constants,
-   basis, liouvillian+steady, Doppler mesh study, trajectory). float32 measured
-   OK on open Λ only (≤1.5e-7 rel); re-measure per real basis. diffrax not yet
-   installed anywhere.
+1. Reference ("gold") model spec drafted: [docs/design/reference_model.md](docs/design/reference_model.md)
+   (owner, 2026-12-01: Rb87, 20 cm cell, single beam w = 2.23 mm, unshielded,
+   observable = total phase by interferometry). DSMC test atoms with full 24-level
+   D2 Zeeman OBE + spin exchange + collisions + walls + self-broadening, ray
+   propagation iterated to self-consistency, then ablations A1–A11. Needs from
+   owner: cell radius, power range, phase uncertainty. Unverified before coding:
+   Happer SE formula citation, σ_vc, trapping strength. solvers.md steady state =
+   later fast tier.
 2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
 4. Open physics question: can a rate model reach the Δn magnitude that the 2022

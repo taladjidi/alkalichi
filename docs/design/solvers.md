@@ -1,5 +1,8 @@
 # Design: basis builder and the two OBE solvers (2026-12-01)
 
+Status (2026-12-01): the trajectory part (§6, P3) is superseded by
+[reference_model.md](reference_model.md); the steady-state solver is a later fast tier.
+
 Status: draft for owner review. Inputs: [HANDOFF.md](../../HANDOFF.md) owner decisions,
 [physics survey](../research/physics.md), [library survey](../research/libraries.md),
 NLSE draft `spec_A.md` (sign conventions §2.1, χ table §4.2), the Metal FFI spike
