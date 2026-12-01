@@ -61,10 +61,11 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 ## Open items
 1. Reference ("gold") model spec drafted: [docs/design/reference_model.md](docs/design/reference_model.md)
    (owner, 2026-12-01: Rb87, 20 cm cell, single beam w = 2.23 mm, unshielded,
-   observable = total phase by interferometry). DSMC test atoms with full 24-level
-   D2 Zeeman OBE + spin exchange + collisions + walls + self-broadening, ray
-   propagation iterated to self-consistency, then ablations A1–A11. Needs from
-   owner: cell radius, power range, phase uncertainty. Unverified before coding:
+   observable = total phase by interferometry, accuracy π/50; cell radius 12.7 mm;
+   0.5–5 W; B = 0 for now; diffraction/self-defocusing mandatory). DSMC test atoms
+   with full 24-level D2 OBE + spin exchange + collisions + walls +
+   self-broadening, z-march with paraxial split-step (own JAX, NLSE not importable),
+   then ablations A1–A11. Unverified before coding:
    Happer SE formula citation, σ_vc, trapping strength. solvers.md steady state =
    later fast tier.
 2. Org admin: grant access / rename the org repo.

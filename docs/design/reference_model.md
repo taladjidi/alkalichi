@@ -11,8 +11,10 @@ after the ablations below say which physics it needs. Physics grounding:
   observable. Fast models are then built from the effects that survive.
 - **Not asked:** exact agreement with data; speed; the NLSE contract.
 - **Owner inputs (2026-12-01):** isotopically pure ⁸⁷Rb, cell length 20 cm, single beam,
-  w = 2.23 mm (1/e² intensity radius), 150 °C, Δ = 2–5 GHz red of D2, unshielded cell
-  (uncontrolled lab field), observable = total phase through the cell, by interferometry.
+  w = 2.23 mm (1/e² intensity radius), 150 °C, Δ = 2–5 GHz red of D2, cell inner radius
+  12.7 mm, power 0.5–5 W, observable = total phase through the cell by interferometry,
+  accuracy π/50 rad. **B = 0 for now** (cell unshielded; field effects deferred).
+  **Diffraction and self-defocusing are part of the model from the start.**
 
 ## 2. Regime numbers (Inferred, script `docs/research/checks/od_20cm.py`)
 N = 8.47e19 m⁻³ (Steck eq. 1, 150 °C). Weak-field, far-wing two-level estimate on F=2
@@ -29,7 +31,13 @@ light must be propagated self-consistently; (b) self-broadening changes absorpti
 and is not optional; (c) the linear phase is ~10³ rad, so the nonlinear phase must be
 extracted as Δφ(P) − Δφ(P → 0), as the interferometer does.
 Rates at 150 °C, w = 2.23 mm (audit): transit ≈ 1.2–1.4e5 s⁻¹, spin exchange
-≈ 0.7–0.9e5 s⁻¹, mean free path ≈ 4 mm; Larmor rate at 0.5 G ≈ 2e6 s⁻¹ (0.70 MHz/G, Steck).
+≈ 0.7–0.9e5 s⁻¹, mean free path ≈ 4 mm.
+
+Drive strength: peak I = 2P/(πw²) = 6.4–64 W/cm² for 0.5–5 W, i.e. s = I/I_sat ≈
+1.8e3–1.8e4 (isotropic I_sat = 3.58 mW/cm², Steck), Ω = Γ√(s/2) ≈ 2π·(180–570) MHz.
+At Δ = 2 GHz, Ω/Δ reaches 0.29 and the light shift Ω²/4Δ ≈ 40 MHz (Inferred): the
+weak-excitation expansion behind rate equations is marginal at the top of the power
+range, so ablation A3 is a real test, not a formality.
 
 ## 3. Model
 **Paradigm:** direct-simulation Monte Carlo (DSMC) of test atoms, each carrying a density
@@ -44,8 +52,8 @@ matrix, coupled to a propagated CW field, iterated to self-consistency.
 - Internal evolution: full Lindblad OBE, no adiabatic elimination, in the frame rotating
   at the laser; terms:
   - Hamiltonian: hyperfine energies, Doppler shift −k v_z, Rabi coupling from the local
-    field E(x, y, z) with the laser polarisation, Zeeman term μ_B g_F B·F for a static B
-    of given magnitude and direction.
+    field E(x, y, z) with the laser polarisation. No Zeeman term (B = 0, owner); the
+    basis keeps m_F so that a B term can be added later without changing anything else.
   - Spontaneous decay with Steck branching (fixes audit finding #1).
   - Self-broadening: dephasing β_D2 N on optical coherences (Weller 2011, D2).
   - Spin exchange: Happer's mean-field form, ground block,
@@ -61,19 +69,36 @@ matrix, coupled to a propagated CW field, iterated to self-consistency.
     re-draw of the relative velocity. σ_vc has no thermal measurement: swept.
   - Walls: atom re-emitted thermal (cosine law), internal state reset to ρ_th; wall
     memory fraction β_wall swept (default 0, uncoated glass, Walker & Happer §IV).
-- Domain: the full cell cross-section (cell radius R_cell needed, owner input); in z, a
-  set of slabs with periodic z boundaries, one per propagation segment. Justified because
-  atoms move ~mm in z per transit while the field changes over cm. Window collisions affect
-  only atoms within ~ℓ ≈ 4 mm of the windows, ~4 % of a 20 cm cell (Inferred): ablation A9.
+- Domain: the full cell cross-section, radius 12.7 mm; in z, slabs with periodic z
+  boundaries. Justified because atoms move ~mm in z per transit while the field changes
+  over cm. Window collisions affect only atoms within ~ℓ ≈ 4 mm of the windows, ~4 % of a
+  20 cm cell (Inferred): ablation A9.
+- Symmetry: with B = 0, a round beam and transverse transport that is isotropic, χ
+  depends on r only (Inferred: the atom's state is a function of the intensity history it
+  saw, which is radial; the polarisation axis enters only through the internal state, the
+  same for every atom). Estimators bin in r, which cuts Monte Carlo noise; checked once
+  on a 2D (x, y) binning.
 
-### 3.2 Light
+### 3.2 Light and the z-march
 - Field: CW, single frequency, Gaussian at the entrance, linear polarisation.
-- Propagation, version 1: no diffraction (Rayleigh range πw²/λ = 20 m ≫ 20 cm):
-  dE/dz = i(k/2) χ(x, y, z) E along straight rays, giving absorption and phase.
-  Version 2 (if ablation A11 says self-defocusing matters): split-step paraxial
-  propagation through NLSE, called from the orchestration layer, not from the atom code.
-- Self-consistency: field → run atoms in every slab → χ(x, y, z) → propagate → repeat
-  until the total phase changes by < 1e-3 rad between iterations.
+- Propagation: paraxial split-step with diffraction on a 2D (x, y) grid,
+  ∂E/∂z = (i/2k)∇⊥²E + i(k/2)χ(r, z)E, χ frozen over each slab. Self-defocusing is
+  included from the first version (owner). The step is linear given χ, so it is a
+  ~30-line JAX function in `propagation.py`: NLSE cannot be reused here because the
+  owner's dependency rule forbids alkalichi importing NLSE, and NLSE is not JAX.
+- **z-march instead of a global iteration:** light only propagates forward and the atoms
+  are local in z (slabs), so slab j depends only on the field arriving at z_j. March:
+  field at z_j → DSMC ensemble relaxes to steady state under it → χ_j(r) → propagate
+  through slab j → z_{j+1}. The ensemble is carried from slab to slab (warm start), so
+  each slab needs only a short re-equilibration (a few transit times) rather than a cold
+  start. Slab length from a controller: nonlinear phase per slab ≤ 0.1 rad (the NLSE
+  default), and halving it must change the exit phase by < π/500.
+- Radiation trapping by photon Monte Carlo (phase 2) is global in z and would add an
+  outer iteration over the whole march; phase 1 (R_trap swept) does not.
+- Noise: χ_j(r) is a Monte Carlo estimate fed into a nonlinear propagation, where noise
+  can seed filamentation. Radial binning keeps χ round; its statistical error must keep
+  the exit-phase error below π/500 (a tenth of the lab accuracy), which sets the
+  number of test atoms. Measured by running independent seeds.
 
 ### 3.3 Estimators
 - χ in each (r, z) or (x, y, z) bin = time average, over all test-atom time spent in the
@@ -104,19 +129,20 @@ matrix, coupled to a propagated CW field, iterated to self-consistency.
 | V4 | v = 0, two-level limit | χ ∝ (i − δ)/(1 + δ² + I/I_s) |
 | V5 | Weak field, Doppler | Voigt / `elecsus4` |
 | V6 | Spin exchange only, ground state | trace and nuclear polarisation conserved; relaxation rate R_SE on hyperfine imbalance |
-| V7 | Weak field, propagation only | Beer–Lambert with the V5 χ |
+| V7 | Propagation, χ = 0 / uniform χ | Gaussian-beam closed form (waist, Gouy phase) / Beer–Lambert with the V5 χ |
+| V7b | Propagation, prescribed local Kerr χ = χ₀ + χ₂I, thin-medium limit | φ_NL = (k/2) Re χ₂ I₀ L_eff, L_eff = (1 − e^{−αL})/α |
 | V8 | Zeeman vs hyperfine basis, weak field | same χ |
 
 ## 5. Ablation plan
-Base: everything on, B = 0.5 G (direction swept), σ_vc = σ_SE, R_trap = 0, β_wall = 0.
-Metric: Δφ_NL(P) on axis at Δ = −2, −3.5, −5 GHz over the lab power range (owner to
-give). An effect is kept if switching it off moves Δφ_NL by more than the
-experimental uncertainty (owner to give) anywhere in that range.
+Base: everything on, B = 0, σ_vc = σ_SE, R_trap = 0, β_wall = 0.
+Metric: Δφ_NL(P) on axis at Δ = −2, −3.5, −5 GHz, P = 0.5–5 W. An effect is kept if
+switching it off moves Δφ_NL by more than π/50 rad (interferometer accuracy, owner)
+anywhere in that range; the Monte Carlo error must stay below π/500.
 
 | # | Ablation | Replaced by |
 |---|---|---|
 | A1 | Zeeman sublevels | hyperfine basis (6 levels) |
-| A2 | B field | B = 0 |
+| A2 | (deferred: B = 0 in the base) | — |
 | A3 | Adiabatic elimination of optical coherences | rate equations |
 | A4 | Explicit transport | scalar Γt (0.96 u/w), steady state |
 | A5 | Velocity-changing collisions | ballistic |
@@ -125,20 +151,22 @@ experimental uncertainty (owner to give) anywhere in that range.
 | A8 | Radiation trapping (R_trap sweep) | off |
 | A9 | Window collisions | periodic z |
 | A10 | D1 levels with fine-structure mixing | dropped |
-| A11 | Diffraction (version 2 propagation) | rays |
+| A11 | Diffraction | straight rays (expected to fail: kept only to quantify) |
 
 ## 6. Modules (package `alkalichi`)
 `constants.py` (Steck, Weller, σ_SE, each with source), `basis.py`, `liouvillian.py`
 (Hamiltonian, decay, self-broadening, Zeeman), `spin_exchange.py`, `transport.py`
-(DSMC: free flight, collisions, walls), `propagation.py` (ray version), `reference.py`
-(slabs, self-consistency loop, estimators), `ablation.py` (configs and the metric).
+(DSMC: free flight, collisions, walls), `propagation.py` (paraxial split-step),
+`reference.py` (z-march, estimators), `ablation.py` (configs and the metric).
 Task order: constants → basis (+V8) → liouvillian (+V4, V5) → transport (+V1, V2) →
-atom–field coupling (+V3) → spin exchange (+V6) → propagation and self-consistency (+V7)
+atom–field coupling (+V3) → spin exchange (+V6) → propagation and z-march (+V7, V7b)
 → ablations.
 
 ## 7. Open inputs and risks
-- **Owner inputs needed:** cell radius; lab power range; interferometer phase
-  uncertainty.
+- **Owner inputs:** all given (2026-12-01).
+- **Cost of the z-march:** slabs × re-equilibration. If the total nonlinear phase is tens
+  of rad, that is hundreds of slabs; the warm start must keep each to a few transit times,
+  to be measured on the first prototype.
 - **Unverified physics:** σ_vc (no thermal measurement), Happer formula citation,
   fine-structure mixing cross section, trapping strength. All enter as swept parameters
   or cited before coding.
