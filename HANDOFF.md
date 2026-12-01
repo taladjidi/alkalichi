@@ -13,8 +13,7 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   MyST `docs/`, uv (Python 3.13), ruff (NLSE config), ty 0.0.112, pre-commit,
   clang-format/clang-tidy (`.clang-format`, `.clang-tidy`) for native code, CI
   `.github/workflows/ci.yml`. Build backend hatchling until native/ lands (then
-  scikit-build-core). License GPLv3 as NLSE (to confirm). Untracked `spikes/` build
-  leftovers (972 MB venv) still on disk: delete by hand.
+  scikit-build-core). License GPLv3 (owner).
 - Collision/SE/trapping/wall inputs sourced: [docs/research/collisions.md](docs/research/collisions.md).
 - No write access to Quantum-Optics-LKB/Transit: work goes to the fork
   `taladjidi/alkalichi`, PR back to the org later. The org rename needs an admin.

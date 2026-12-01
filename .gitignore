@@ -12,5 +12,3 @@ build/
 .cache/
 docs/_build/
 docs/api/generated/
-# Untracked leftovers of the 2026 Metal FFI spike (sources in tag archive-transit-2026-12)
-spikes/
