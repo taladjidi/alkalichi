@@ -9,24 +9,13 @@
 
 #include "alkalichi/backend.h"
 #include "export.h"
+#include "plan.h"
 
 namespace {
 
 constexpr double ID_RTOL = 1e-12; // relative; ID residual measured 8.3e-15 (cpu.md Note 5)
 constexpr int8_t EVEN = 0;        // parity sector of an even state
 constexpr int8_t ODD = 1;         // parity sector of an odd state
-
-// Dense blocks of one reduced system. A_p blocks and P, Q factors are column-major (P
-// [n_even][rank_eo], Q [rank_eo][n_odd], ...); the ABI order of P and Q is row-major and is
-// converted when the plan is filled.
-struct Plan {
-    int64_t n_even = 0, n_odd = 0, rank_eo = 0, rank_oe = 0;
-    std::vector<double> dense_ee[AK_TERMS]; // A_p[even][even]; p != AK_RABI_TERM
-    std::vector<double> dense_oo[AK_TERMS]; // A_p[odd][odd]; p != AK_RABI_TERM
-    std::vector<double> rhs_even[AK_TERMS]; // rhs_p[even]
-    std::vector<double> readout_odd;        // [n_odd][2]
-    std::vector<double> p_e, q_e, p_o, q_o;
-};
 
 // Sector of every state and its index inside that sector.
 struct Layout {
@@ -259,6 +248,171 @@ void fill_readout(const ak_system& s, const Layout& lay, Plan& plan) {
     }
 }
 
+// Index of every original state in the elimination order: inv[order[i]] = i.
+std::vector<int64_t> inverse_order(const ak_system& s) {
+    std::vector<int64_t> inv(static_cast<std::size_t>(s.n));
+    for (int64_t i = 0; i < s.n; ++i) {
+        inv[static_cast<std::size_t>(s.order[i])] = i;
+    }
+    return inv;
+}
+
+// Symbolic no-pivot elimination of the union pattern in elimination order; f is n x n row-major.
+std::vector<uint8_t> filled_pattern(const ak_system& s, const std::vector<int64_t>& inv) {
+    const auto n = static_cast<std::size_t>(s.n);
+    std::vector<uint8_t> f(n * n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        f[i * n + i] = 1;
+    }
+    for (int64_t p = 0; p < AK_TERMS; ++p) {
+        for (int64_t e = 0; e < s.nnz; ++e) {
+            if (s.values[p * s.nnz + e] != 0.0) {
+                f[static_cast<std::size_t>(inv[s.row[e]]) * n +
+                  static_cast<std::size_t>(inv[s.col[e]])] = 1;
+            }
+        }
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        for (std::size_t i = k + 1; i < n; ++i) {
+            if (f[i * n + k] == 0) {
+                continue;
+            }
+            for (std::size_t j = k + 1; j < n; ++j) {
+                if (f[k * n + j] != 0) {
+                    f[i * n + j] = 1;
+                }
+            }
+        }
+    }
+    return f;
+}
+
+// Position of every filled entry, row-major; -1 for the others. Sets n_packed.
+std::vector<int64_t> packed_positions(const std::vector<uint8_t>& f, Plan& plan) {
+    std::vector<int64_t> pos(f.size(), -1);
+    for (std::size_t q = 0; q < f.size(); ++q) {
+        if (f[q] != 0) {
+            pos[q] = plan.n_packed++;
+        }
+    }
+    return pos;
+}
+
+// Op list of pivot k (N2 sched.py lines 14-18); the factor cost of each multiplier is 1 + 2 nu.
+void append_pivot(const std::vector<uint8_t>& f, const std::vector<int64_t>& pos, int64_t k,
+                  Plan& plan) {
+    const auto n = static_cast<std::size_t>(plan.n);
+    const auto kk = static_cast<std::size_t>(k);
+    std::vector<std::size_t> rows, cols;
+    for (std::size_t i = kk + 1; i < n; ++i) {
+        if (f[i * n + kk] != 0) {
+            rows.push_back(i);
+        }
+        if (f[kk * n + i] != 0) {
+            cols.push_back(i);
+        }
+    }
+    plan.ops.push_back(static_cast<int32_t>(pos[kk * n + kk]));
+    plan.ops.push_back(static_cast<int32_t>(rows.size()));
+    for (const std::size_t i : rows) {
+        plan.ops.push_back(static_cast<int32_t>(pos[i * n + kk]));
+        plan.ops.push_back(static_cast<int32_t>(cols.size()));
+        plan.flops += 1 + 2 * static_cast<int64_t>(cols.size());
+        for (const std::size_t j : cols) {
+            plan.ops.push_back(static_cast<int32_t>(pos[i * n + j]));
+            plan.ops.push_back(static_cast<int32_t>(pos[kk * n + j]));
+        }
+    }
+}
+
+// Forward list of row i: its filled entries left of the diagonal; backward: right of it.
+void append_row(const std::vector<uint8_t>& f, const std::vector<int64_t>& pos, std::size_t i,
+                bool lower, std::vector<int32_t>& list, const Plan& plan) {
+    const auto n = static_cast<std::size_t>(plan.n);
+    std::vector<std::size_t> js;
+    for (std::size_t j = 0; j < n; ++j) {
+        if (j != i && (j < i) == lower && f[i * n + j] != 0) {
+            js.push_back(j);
+        }
+    }
+    list.push_back(static_cast<int32_t>(js.size()));
+    for (const std::size_t j : js) {
+        list.push_back(static_cast<int32_t>(pos[i * n + j]));
+        list.push_back(static_cast<int32_t>(j));
+    }
+}
+
+void fill_ops_and_solves(const std::vector<uint8_t>& f, const std::vector<int64_t>& pos,
+                         Plan& plan) {
+    for (int64_t k = 0; k < plan.n; ++k) {
+        append_pivot(f, pos, k, plan);
+    }
+    for (int64_t i = 0; i < plan.n; ++i) {
+        append_row(f, pos, static_cast<std::size_t>(i), true, plan.fw, plan);
+    }
+    for (int64_t i = plan.n - 1; i >= 0; --i) {
+        append_row(f, pos, static_cast<std::size_t>(i), false, plan.bw, plan);
+    }
+}
+
+struct Entry {
+    int64_t pos, row, col;
+    double value;
+};
+
+// Term entries of the permuted system, term-major, each term sorted by position (row-major).
+void fill_entries(const ak_system& s, const std::vector<int64_t>& inv,
+                  const std::vector<int64_t>& pos, Plan& plan) {
+    const auto n = static_cast<std::size_t>(s.n);
+    for (int64_t p = 0; p < AK_TERMS; ++p) {
+        std::vector<Entry> entries;
+        for (int64_t e = 0; e < s.nnz; ++e) {
+            const double value = s.values[p * s.nnz + e];
+            if (value != 0.0) {
+                const int64_t row = inv[s.row[e]], col = inv[s.col[e]];
+                entries.push_back(
+                    {pos[static_cast<std::size_t>(row) * n + static_cast<std::size_t>(col)], row,
+                     col, value});
+            }
+        }
+        std::sort(entries.begin(), entries.end(),
+                  [](const Entry& a, const Entry& b) { return a.pos < b.pos; });
+        for (const Entry& entry : entries) {
+            plan.entry_pos.push_back(static_cast<int32_t>(entry.pos));
+            plan.entry_term.push_back(static_cast<int32_t>(p));
+            plan.entry_row.push_back(static_cast<int32_t>(entry.row));
+            plan.entry_col.push_back(static_cast<int32_t>(entry.col));
+            plan.entry_value.push_back(entry.value);
+        }
+    }
+}
+
+// Right-hand sides and readout in elimination order.
+void fill_rhs_and_readout(const ak_system& s, Plan& plan) {
+    plan.rhs_perm.assign(static_cast<std::size_t>(AK_TERMS * s.n), 0.0);
+    for (int64_t p = 0; p < AK_TERMS; ++p) {
+        for (int64_t i = 0; i < s.n; ++i) {
+            plan.rhs_perm[static_cast<std::size_t>(p * s.n + i)] = s.rhs[p * s.n + s.order[i]];
+        }
+    }
+    plan.readout_perm.assign(static_cast<std::size_t>(2 * s.n), 0.0);
+    for (int64_t i = 0; i < s.n; ++i) {
+        plan.readout_perm[static_cast<std::size_t>(2 * i)] = s.readout[2 * s.order[i]];
+        plan.readout_perm[static_cast<std::size_t>(2 * i + 1)] = s.readout[2 * s.order[i] + 1];
+    }
+}
+
+void fill_schedule(const ak_system& s, Plan& plan) {
+    plan.n = s.n;
+    const std::vector<int64_t> inv = inverse_order(s);
+    const std::vector<uint8_t> f = filled_pattern(s, inv);
+    const std::vector<int64_t> pos = packed_positions(f, plan);
+    fill_ops_and_solves(f, pos, plan);
+    fill_entries(s, inv, pos, plan);
+    fill_rhs_and_readout(s, plan);
+    plan.flops += 2 * plan.n_packed;
+}
+
 void fill_plan(const ak_system& s, const Layout& lay, Plan& plan) {
     plan.n_even = lay.n_even;
     plan.n_odd = lay.n_odd;
@@ -270,6 +424,7 @@ void fill_plan(const ak_system& s, const Layout& lay, Plan& plan) {
     plan.q_e = to_column_major(s.q_e, s.rank_eo, s.n_odd);
     plan.p_o = to_column_major(s.p_o, s.n_odd, s.rank_oe);
     plan.q_o = to_column_major(s.q_o, s.rank_oe, s.n_even);
+    fill_schedule(s, plan);
 }
 
 ak_status build_plan(const ak_system& s, std::unique_ptr<Plan>& out) {
@@ -317,4 +472,16 @@ extern "C" AK_EXPORT ak_status ak_plan_destroy(ak_plan plan) {
     } catch (...) {
         return AK_E_MEMORY;
     }
+}
+
+const Plan* find_plan(ak_plan id) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const bool known = id >= 0 && static_cast<std::size_t>(id) < g_plans.size() &&
+                       g_plans[static_cast<std::size_t>(id)] != nullptr;
+    return known ? g_plans[static_cast<std::size_t>(id)].get() : nullptr;
+}
+
+extern "C" AK_EXPORT int64_t ak_cpu_plan_flops(ak_plan plan) {
+    const Plan* found = find_plan(plan);
+    return found != nullptr ? found->flops : -1;
 }

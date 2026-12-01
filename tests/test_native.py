@@ -6,8 +6,15 @@ import numpy as np
 import pytest
 from alkalichi import native
 from alkalichi.basis import build_basis
+from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.susceptibility import coherence, collision_rates, core_detuning
+from alkalichi.susceptibility import (
+    coherence,
+    collision_rates,
+    core_detuning,
+    rabi_frequency,
+)
+from alkalichi.table import table_intensities
 
 # Rb87 D2 Zeeman live order; SCRATCH/ncpu/rev4/lu/perm_red_live.npy, reproduced from the 6-term reduced pattern.
 ZEEMAN_ORDER = (
@@ -23,6 +30,36 @@ AK_SHAPE_ERROR = 1  # ak_status AK_E_SHAPE in backend.h
 ZEEMAN_SIZE = 53  # reduced Rb87 D2 Zeeman system, states
 ZEEMAN_NNZ = 355  # nonzeros of the reduced Rb87 D2 Zeeman pattern
 UNREDUCED_SIZE = 106  # unreduced Rb87 D2 Zeeman system, states
+TABLE_INDICES = (
+    0,
+    1536,
+    2661,
+    3072,
+)  # intensity nodes of table_intensities(1, 1e6, 3073)
+DOPPLER_POINTS = 21  # velocity nodes of doppler_mesh(21): 4 x 21 = 84 systems
+DIRECT_RTOL = 1e-11  # relative; measured 3.18e-12 (R4/lu/out_redlive_double_4_16.c128)
+FLOAT32_BAND = (5e-7, 5e-5)  # relative; measured 5.19e-6 on these 84 systems
+INTENSITY_MIN = (
+    1.0  # W/m^2; table_intensities lower edge, as alkalichi/table.py INTENSITY_MIN
+)
+INTENSITY_MAX = (
+    1.0e6  # W/m^2; table_intensities upper edge, as alkalichi/table.py INTENSITY_MAX
+)
+INTENSITY_NODES = 3073  # nodes of the table intensity grid (N2 spec, test 1)
+TANGENT_SCALE = (
+    0.0,
+    1e6,
+    0.0,
+    1e5,
+    1e4,
+    1e3,
+)  # per-component scale of the random tangents; Rabi 0
+TANGENT_SEED = 0  # numpy default_rng seed of the tangent directions
+TANGENT_DIRECTIONS = 3  # random tangent directions per system
+TANGENT_SYSTEMS = 83  # tail batch: not a multiple of any SIMD width
+# norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
+# meaningless here: some tangent entries are ~1e-10 of the largest)
+F32_TANGENT_BAND = (1e-6, 1e-4)
 
 skip_without_library = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -181,3 +218,130 @@ def test_reflection_fallback():
 
 def test_library_path_absent():
     assert native._library_path("_alkalichi_absent") is None
+
+
+def _table_thetas(basis, rates):
+    """84 theta rows: table intensity nodes x Doppler nodes, detuning delta - k u per class."""
+    delta = float(core_detuning(basis, DELTA_LAB, "F2_F3p"))
+    intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)[
+        list(TABLE_INDICES)
+    ]
+    velocities, _ = doppler_mesh(DOPPLER_POINTS)
+    rows = []
+    for intensity in intensities:
+        omega = float(rabi_frequency(intensity, basis.reduced_dipole["D2"]))
+        for velocity in velocities:
+            detuning = delta - rates.doppler_width * velocity
+            rows.append(
+                (
+                    1.0,
+                    detuning,
+                    omega,
+                    rates.self_broadening,
+                    rates.transit,
+                    rates.ground_relaxation,
+                )
+            )
+    return np.array(rows, dtype=float)
+
+
+def _zeeman_case():
+    """Basis, superoperators, reduced plan id and the 84 table thetas of the Rb87 D2 Zeeman system."""
+    basis = build_basis("Rb87", ("D2",), "zeeman")
+    sup = build_superoperators(basis)
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+    return basis, sup, native.plan(sup, "D2", basis), _table_thetas(basis, rates)
+
+
+def _unreduced_readouts(sup, thetas):
+    """Dense unreduced readouts: np.linalg.solve of the 106 system at each theta."""
+    terms = native._term_matrices(sup, "D2")
+    rhs = native._term_rhs(np.asarray(sup.thermal, dtype=float))
+    readout = np.asarray(sup.readout["D2"])
+    out = []
+    for theta in thetas:
+        a = np.einsum("p,pij->ij", theta, terms)
+        out.append(readout @ np.linalg.solve(a, theta @ rhs))
+    return np.array(out)
+
+
+def _refined_solve(a, rhs):
+    """np.linalg.solve plus one step of iterative refinement in float64."""
+    x = np.linalg.solve(a, rhs)
+    return x + np.linalg.solve(a, rhs - a @ x)
+
+
+def _reduced_tangents(arrays, thetas, dtheta):
+    """Dense reduced tangent readouts [n_dir, B]: dx = solve(A, db - dA x), readout . dx."""
+    out = np.empty(dtheta.shape[:2], dtype=np.complex128)
+    for k, theta in enumerate(thetas):
+        a, b, readout = _dense_from_arrays(arrays, theta)
+        x = _refined_solve(a, b)
+        for d in range(dtheta.shape[0]):
+            direction = dtheta[d, k]
+            da = np.zeros_like(a)
+            da[arrays["row"], arrays["col"]] = direction @ arrays["values"]
+            dx = _refined_solve(a, direction @ arrays["rhs"] - da @ x)
+            out[d, k] = readout @ dx
+    return out
+
+
+def _tangent_inputs():
+    """Basis, superoperators, plan, 83 table thetas and 3 random tangents (fixed seed)."""
+    basis, sup, plan_id, thetas = _zeeman_case()
+    rng = np.random.default_rng(TANGENT_SEED)
+    shape = (TANGENT_DIRECTIONS, TANGENT_SYSTEMS, native.N_TERMS)
+    dtheta = rng.standard_normal(shape) * np.array(TANGENT_SCALE)
+    return basis, sup, plan_id, thetas[:TANGENT_SYSTEMS], dtheta
+
+
+@skip_without_library
+def test_direct_matches_dense():
+    _, sup, plan_id, thetas = _zeeman_case()
+    readout, _ = native.direct(plan_id, thetas)
+    reference = _unreduced_readouts(sup, thetas)
+    error = np.max(np.abs(readout - reference) / np.abs(reference))
+    assert error <= DIRECT_RTOL
+
+
+@skip_without_library
+def test_direct_float32_band():
+    _, sup, plan_id, thetas = _zeeman_case()
+    readout, _ = native.direct(plan_id, thetas, precision="float32")
+    reference = _unreduced_readouts(sup, thetas)
+    error = np.max(np.abs(readout - reference) / np.abs(reference))
+    assert FLOAT32_BAND[0] <= error <= FLOAT32_BAND[1]
+
+
+@skip_without_library
+def test_direct_tangent():
+    basis, sup, plan_id, thetas, dtheta = _tangent_inputs()
+    arrays = native.system_arrays(sup, "D2", basis)
+    _, dreadout = native.direct(plan_id, thetas, dtheta)
+    reference = _reduced_tangents(arrays, thetas, dtheta)
+    error = np.max(np.abs(dreadout - reference) / np.abs(reference))
+    assert error <= DIRECT_RTOL
+
+
+@skip_without_library
+def test_direct_tangent_float32_band():
+    _, _, plan_id, thetas, dtheta = _tangent_inputs()
+    _, reference = native.direct(plan_id, thetas, dtheta)
+    _, single = native.direct(plan_id, thetas, dtheta, precision="float32")
+    error = np.max(np.abs(single - reference)) / np.max(np.abs(reference))
+    assert F32_TANGENT_BAND[0] <= error <= F32_TANGENT_BAND[1]
+
+
+@skip_without_library
+def test_direct_rejects_rabi_tangent():
+    _, _, plan_id, thetas = _zeeman_case()
+    dtheta = np.zeros((1, *thetas.shape))
+    dtheta[..., 2] = 1.0
+    with pytest.raises(RuntimeError):
+        native.direct(plan_id, thetas, dtheta)
+
+
+def test_direct_rejects_bad_shapes():
+    for shape in ((84,), (84, 5), (6,)):
+        with pytest.raises(ValueError):
+            native.direct(0, np.zeros(shape))

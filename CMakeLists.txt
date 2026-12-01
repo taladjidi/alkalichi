@@ -12,12 +12,18 @@ execute_process(
   COMMAND_ERROR_IS_FATAL ANY)
 
 file(GLOB CPU_SOURCES CONFIGURE_DEPENDS native/cpu/*.cpp)
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  list(FILTER CPU_SOURCES EXCLUDE REGEX "lu_avx2\\.cpp$")
+endif()
 add_library(_alkalichi_cpu SHARED ${CPU_SOURCES})
 set_target_properties(_alkalichi_cpu PROPERTIES
   PREFIX ""
   CXX_VISIBILITY_PRESET hidden
   CXX_STANDARD 20)
 target_include_directories(_alkalichi_cpu PRIVATE native/include ${JAX_INCLUDE_DIR})
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  target_compile_definitions(_alkalichi_cpu PRIVATE AK_HAVE_AVX2)
+endif()
 target_link_libraries(_alkalichi_cpu PRIVATE Threads::Threads)
 target_compile_options(_alkalichi_cpu PRIVATE -O3 -fno-math-errno -ffp-contract=fast)
 
