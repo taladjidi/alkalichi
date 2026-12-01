@@ -2,9 +2,15 @@
 
 from math import pi
 
+import jax
 import numpy as np
 import pytest
 from alkalichi.basis import Basis, Level
+
+TEST_CPU_DEVICES = (
+    4  # CPU devices, so build_chi_table splits its intensities in the tests
+)
+jax.config.update("jax_num_cpu_devices", TEST_CPU_DEVICES)
 
 D2_DECAY_RATE = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3
 D2_REDUCED_DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3

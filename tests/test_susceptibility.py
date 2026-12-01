@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi.basis import build_basis
+from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_full_superoperators, build_superoperators
 from alkalichi.susceptibility import (
@@ -18,6 +19,7 @@ from alkalichi.susceptibility import (
     linear_susceptibility,
     susceptibility,
 )
+from alkalichi.table import doppler_tolerance
 from scipy.special import wofz
 
 T_OWNER = 423.15  # K; owner cell temperature
@@ -48,6 +50,13 @@ REGRESSION = {
 }
 ZEEMAN_BASIS = build_basis("Rb87", ("D2",), "zeeman")
 ZEEMAN_SUP = build_superoperators(ZEEMAN_BASIS)
+ZEEMAN_RATES = collision_rates(ZEEMAN_BASIS, "D2", T_OWNER, WAIST)
+PREFACTOR_RTOL = 1e-6  # relative; float32 epsilon is 1.2e-7
+NONLINEAR_REFERENCE_POINTS = (
+    201  # nodes; converged to 1e-15 at these detunings (measured)
+)
+NONLINEAR_INTENSITIES = (1e4, 6.4e5)  # W/m^2; owner range, low and peak
+NONLINEAR_DETUNINGS = (-2e9, -5e9)  # Hz; default mesh 21 and 17 nodes
 # Lab detuning -> (chi(1e4), chi(6.4e5)) for the Zeeman basis, reference F2_F3p (measured).
 ZEEMAN_REGRESSION = {
     -2e9: (
@@ -155,12 +164,50 @@ def test_core_detuning_rejects_bad_reference(lines, reference):
         core_detuning(basis, 0.0, reference)
 
 
-@pytest.mark.parametrize("detuning_lab", [0.0, -1e9, -2e9, -3.5e9, -5e9])
+@pytest.mark.parametrize("detuning_lab", [0.0, -1e9, -2e9, -3.5e9, -5e9, 5e9])
 def test_weak_field_voigt(detuning_lab):
-    mesh = doppler_mesh(default_velocity_points(RB87_D2, "D2", RATES))
-    mesh = tuple(jnp.asarray(a) for a in mesh)
+    """On the default mesh, chi(0) matches the Voigt closed form within the Doppler tolerance."""
+    tolerance = doppler_tolerance(RB87_D2.wavelength["D2"])
+    delta = core_detuning(RB87_D2, detuning_lab)
+    n = default_velocity_points(RB87_D2, "D2", RATES, delta, tolerance)
+    mesh = tuple(jnp.asarray(a) for a in doppler_mesh(n))
     chi = linear_susceptibility(**_kwargs(detuning_lab, mesh=mesh))
-    np.testing.assert_allclose(complex(chi), _voigt(detuning_lab), rtol=1e-5)
+    assert abs(complex(chi) - _voigt(detuning_lab)) <= tolerance
+
+
+@pytest.mark.parametrize("intensity", NONLINEAR_INTENSITIES)
+@pytest.mark.parametrize("detuning_lab", NONLINEAR_DETUNINGS)
+def test_default_mesh_nonlinear(detuning_lab, intensity):
+    """On the production basis, the default mesh meets the Doppler tolerance at saturating intensity."""
+    tolerance = doppler_tolerance(ZEEMAN_BASIS.wavelength["D2"])
+    delta = core_detuning(ZEEMAN_BASIS, detuning_lab)
+    n = default_velocity_points(ZEEMAN_BASIS, "D2", ZEEMAN_RATES, delta, tolerance)
+    chis = [
+        complex(
+            susceptibility(
+                intensity,
+                **_kwargs(
+                    detuning_lab,
+                    mesh=tuple(jnp.asarray(a) for a in doppler_mesh(points)),
+                    sup=ZEEMAN_SUP,
+                    basis=ZEEMAN_BASIS,
+                    rates=ZEEMAN_RATES,
+                ),
+            )
+        )
+        for points in (n, NONLINEAR_REFERENCE_POINTS)
+    ]
+    assert abs(chis[0] - chis[1]) <= tolerance
+
+
+def test_chi_prefactor_float32():
+    """In float32 the prefactor does not underflow and matches 2 N d^2 / (eps0 hbar) in float64."""
+    density = float(RATES.density)
+    dipole = RB87_D2.reduced_dipole["D2"]
+    single = chi_prefactor(jnp.float32(density), jnp.float32(dipole))
+    double = 2 * density * dipole**2 / (VACUUM_PERMITTIVITY * HBAR)
+    assert single.dtype == jnp.float32
+    assert float(single) == pytest.approx(double, rel=PREFACTOR_RTOL)
 
 
 @pytest.mark.parametrize(

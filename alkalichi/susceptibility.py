@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from alkalichi.basis import Basis
@@ -17,7 +18,7 @@ from alkalichi.constants import (
     SPEED_OF_LIGHT,
     VACUUM_PERMITTIVITY,
 )
-from alkalichi.doppler import doppler_points
+from alkalichi.doppler import velocity_points
 from alkalichi.liouvillian import SuperOperators
 from alkalichi.rates import (
     most_probable_speed,
@@ -110,6 +111,9 @@ def core_detuning(
 def chi_prefactor(density, reduced_dipole):
     """Prefactor 2 N d^2 / (eps0 hbar) of chi, m^2 s^-1 per rad/s times density (SI).
 
+    Computed as 2 N (d / sqrt(eps0 hbar))^2: d^2 = 1.3e-57 C^2 m^2 underflows float32, the
+    rescaled d / sqrt(eps0 hbar) = 1.2e-6 does not.
+
     Args:
         density: Number density N, m^-3.
         reduced_dipole: Reduced dipole d = <J||er||J'>, C m.
@@ -117,7 +121,7 @@ def chi_prefactor(density, reduced_dipole):
     Returns:
         Prefactor in SI units.
     """
-    return 2 * density * reduced_dipole**2 / (VACUUM_PERMITTIVITY * HBAR)
+    return 2 * density * (reduced_dipole / math.sqrt(VACUUM_PERMITTIVITY * HBAR)) ** 2
 
 
 def rabi_frequency(intensity, reduced_dipole):
@@ -137,7 +141,15 @@ def rabi_frequency(intensity, reduced_dipole):
     )
 
 
-def coherence(rabi, *, sup: SuperOperators, line: str, detuning, rates: Rates):
+def coherence(
+    rabi,
+    *,
+    sup: SuperOperators,
+    line: str,
+    detuning,
+    rates: Rates,
+    solver: str = "float64",
+):
     """Readout of the steady-state coherence of one velocity class at Rabi frequency Omega.
 
     Args:
@@ -146,6 +158,7 @@ def coherence(rabi, *, sup: SuperOperators, line: str, detuning, rates: Rates):
         line: "D1" or "D2".
         detuning: Class detuning Delta, rad/s.
         rates: Collision and Doppler rates.
+        solver: "float64" or "mixed"; see steady_state.
 
     Returns:
         Complex readout sum_ge mu_ge rho_eg of the steady state.
@@ -162,11 +175,14 @@ def coherence(rabi, *, sup: SuperOperators, line: str, detuning, rates: Rates):
         ),
         rates.transit * sup.thermal,
         sup.trace_row,
+        solver,
     )
     return x @ sup.readout[line]
 
 
-def coherence_slope(sup: SuperOperators, line: str, detuning, rates: Rates):
+def coherence_slope(
+    sup: SuperOperators, line: str, detuning, rates: Rates, solver: str = "float64"
+):
     """Exact d(readout)/dOmega at Omega = 0, by forward-mode autodiff.
 
     Args:
@@ -174,18 +190,26 @@ def coherence_slope(sup: SuperOperators, line: str, detuning, rates: Rates):
         line: "D1" or "D2".
         detuning: Class detuning Delta, rad/s.
         rates: Collision and Doppler rates.
+        solver: "float64" or "mixed"; see steady_state.
 
     Returns:
         Linear-response coherence per unit Rabi frequency.
     """
     coh = functools.partial(
-        coherence, sup=sup, line=line, detuning=detuning, rates=rates
+        coherence, sup=sup, line=line, detuning=detuning, rates=rates, solver=solver
     )
     return jax.jvp(coh, (jnp.zeros(()),), (jnp.ones(()),))[1]
 
 
 def _velocity_coherence(
-    rabi, velocity, *, sup: SuperOperators, line: str, delta, rates: Rates
+    rabi,
+    velocity,
+    *,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    solver: str,
 ):
     """Coherence of the velocity class u * velocity, which sees the detuning delta - k u x."""
     return coherence(
@@ -194,12 +218,17 @@ def _velocity_coherence(
         line=line,
         detuning=delta - rates.doppler_width * velocity,
         rates=rates,
+        solver=solver,
     )
 
 
-def _velocity_slope(velocity, *, sup: SuperOperators, line: str, delta, rates: Rates):
+def _velocity_slope(
+    velocity, *, sup: SuperOperators, line: str, delta, rates: Rates, solver: str
+):
     """Linear-response coherence of the velocity class u * velocity."""
-    return coherence_slope(sup, line, delta - rates.doppler_width * velocity, rates)
+    return coherence_slope(
+        sup, line, delta - rates.doppler_width * velocity, rates, solver
+    )
 
 
 def susceptibility(
@@ -211,6 +240,7 @@ def susceptibility(
     delta,
     rates: Rates,
     mesh,
+    solver: str = "float64",
 ):
     """Doppler-averaged chi(I) of one line.
 
@@ -225,6 +255,7 @@ def susceptibility(
         delta: Core detuning of the laser at rest, rad/s.
         rates: Collision and Doppler rates.
         mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: "float64" or "mixed"; see steady_state.
 
     Returns:
         Complex susceptibility chi.
@@ -233,7 +264,13 @@ def susceptibility(
     rabi = rabi_frequency(intensity, basis.reduced_dipole[line])
     per_class = jax.vmap(
         functools.partial(
-            _velocity_coherence, rabi, sup=sup, line=line, delta=delta, rates=rates
+            _velocity_coherence,
+            rabi,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            solver=solver,
         )
     )(x)
     return chi_prefactor(rates.density, basis.reduced_dipole[line]) * jnp.sum(
@@ -242,7 +279,14 @@ def susceptibility(
 
 
 def linear_susceptibility(
-    *, basis: Basis, sup: SuperOperators, line: str, delta, rates: Rates, mesh
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str = "float64",
 ):
     """Doppler-averaged linear chi(0), using the exact slope of each velocity class.
 
@@ -253,34 +297,65 @@ def linear_susceptibility(
         delta: Core detuning of the laser at rest, rad/s.
         rates: Collision and Doppler rates.
         mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: "float64" or "mixed"; see steady_state.
 
     Returns:
         Complex linear susceptibility chi(0).
     """
     x, w = mesh
     per_class = jax.vmap(
-        functools.partial(_velocity_slope, sup=sup, line=line, delta=delta, rates=rates)
+        functools.partial(
+            _velocity_slope,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            solver=solver,
+        )
     )(x)
     return chi_prefactor(rates.density, basis.reduced_dipole[line]) * jnp.sum(
         w * per_class
     )
 
 
-def default_velocity_points(basis: Basis, line: str, rates: Rates) -> int:
-    """Mesh size that resolves gamma_perp on the Doppler scale for this line and cell.
+def default_velocity_points(
+    basis: Basis, line: str, rates: Rates, delta, tolerance: float
+) -> int:
+    """Smallest Doppler mesh whose weak-field chi(0) quadrature error is at most tolerance.
+
+    Each ground-excited pair (g, e) of the line is a Lorentzian of half width
+    gamma_perp = (Gamma + Gamma_self) / 2 + Gamma_t centred at delta - (E_e - E_g), with
+    weight chi_prefactor / 2 * rho_g * pi_ge^2, as in the weak-field Voigt limit.
 
     Args:
         basis: Level basis of the isotope.
         line: "D1" or "D2".
         rates: Collision and Doppler rates.
+        delta: Core detuning of the laser at rest, rad/s.
+        tolerance: Largest accepted |delta chi|.
 
     Returns:
-        Odd number of Doppler nodes.
+        Odd number of Doppler nodes, from velocity_points.
     """
+    energy = np.asarray(basis.energy)
+    ground = np.asarray(basis.ground)
+    excited = np.asarray(basis.excited[line])
+    centres = float(delta) - (energy[excited][None, :] - energy[ground][:, None])
+    strengths = (
+        np.asarray(basis.rho_thermal)[ground][:, None]
+        * np.asarray(basis.pi_dipole[line])[np.ix_(ground, excited)] ** 2
+    )
+    prefactor = float(chi_prefactor(float(rates.density), basis.reduced_dipole[line]))
     gamma_perp = (basis.decay_rate[line] + float(rates.self_broadening)) / 2 + float(
         rates.transit
     )
-    return doppler_points(gamma_perp, float(rates.doppler_width))
+    return velocity_points(
+        centres.ravel(),
+        0.5 * prefactor * strengths.ravel(),
+        gamma_perp,
+        float(rates.doppler_width),
+        tolerance,
+    )
 
 
 def _coherence_first(rabi, *, sup: SuperOperators, line: str, detuning, rates: Rates):

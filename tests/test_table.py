@@ -2,15 +2,22 @@
 
 import math
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.susceptibility import collision_rates, core_detuning, susceptibility
+from alkalichi.susceptibility import (
+    collision_rates,
+    core_detuning,
+    default_velocity_points,
+    susceptibility,
+)
 from alkalichi.table import (
     build_chi_table,
+    doppler_tolerance,
     interpolate_chi,
     table_intensities,
 )
@@ -32,6 +39,19 @@ _SUP = build_superoperators(ZEEMAN)
 _RATES = collision_rates(ZEEMAN, "D2", T_OWNER, WAIST)
 _DELTA = core_detuning(ZEEMAN, DETUNING)
 _MESH = tuple(jnp.asarray(a) for a in doppler_mesh(N_VELOCITY))
+DEFAULT_VELOCITY = {
+    -2e9: 21,
+    -5e9: 17,
+    0.0: 1689,
+}  # measured, Zeeman; doppler_tolerance 7.8e-11
+# Every build is pinned to the CPU devices, so the results do not depend on the machine.
+CPU = jax.devices("cpu")
+CPU_DEVICES = 4  # conftest.py TEST_CPU_DEVICES
+SMALL_DENSITY = 8  # points per decade of the quick tables; 49 nodes over 1-1e6 W/m^2
+MIXED_BATCH = (
+    5  # intensities per lax.map step; 49 is not a multiple, so the tail is padded
+)
+MIXED_RTOL = 1e-12  # relative; float32 LU + 2 refinements, measured 1.3e-14 on chi
 
 
 def _exact(intensity):
@@ -52,7 +72,41 @@ def _exact(intensity):
 @pytest.fixture(scope="module")
 def table():
     """Production-default table at the owner parameters, n_velocity 41."""
-    return build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY)
+    return build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, devices=CPU)
+
+
+@pytest.mark.parametrize(("detuning", "n_velocity"), DEFAULT_VELOCITY.items())
+def test_default_velocity_points(detuning, n_velocity):
+    """The default Doppler mesh follows the detuning: coarse in the wing, fine on resonance."""
+    tolerance = doppler_tolerance(ZEEMAN.wavelength["D2"])
+    delta = core_detuning(ZEEMAN, detuning)
+    assert default_velocity_points(ZEEMAN, "D2", _RATES, delta, tolerance) == n_velocity
+
+
+def test_sharded_matches_one_device():
+    """Splitting the intensities over four CPU devices (49 -> 52 padded) changes no node."""
+    kwargs = {"points_per_decade": SMALL_DENSITY, "n_velocity": N_VELOCITY}
+    one = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU[:1], **kwargs)
+    four = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU, **kwargs)
+    assert len(CPU) == CPU_DEVICES
+    np.testing.assert_array_equal(four.chi, one.chi)
+
+
+def test_mixed_solver_matches_float64():
+    """The mixed solver, batched, gives the float64 table and the float64 jvp chi_zero."""
+    kwargs = {
+        "points_per_decade": SMALL_DENSITY,
+        "n_velocity": N_VELOCITY,
+        "devices": CPU,
+    }
+    double = build_chi_table(T_OWNER, WAIST, DETUNING, solver="float64", **kwargs)
+    mixed = build_chi_table(
+        T_OWNER, WAIST, DETUNING, solver="mixed", batch_size=MIXED_BATCH, **kwargs
+    )
+    assert (double.solver, mixed.solver) == ("float64", "mixed")
+    assert (double.batch_size, mixed.batch_size) == (None, MIXED_BATCH)
+    np.testing.assert_allclose(mixed.chi, double.chi, rtol=MIXED_RTOL, atol=0)
+    assert mixed.chi_zero == pytest.approx(double.chi_zero, rel=MIXED_RTOL)
 
 
 def test_defaults_to_production_basis(table):
@@ -65,6 +119,11 @@ def test_defaults_to_production_basis(table):
         DETUNING,
     )
     assert table.wavelength == ZEEMAN.wavelength["D2"]
+    assert (table.n_velocity, table.solver, table.batch_size) == (
+        N_VELOCITY,
+        "float64",
+        None,
+    )
 
 
 def test_grid(table):
@@ -89,7 +148,12 @@ def test_nodes_and_zero(table):
 def test_interpolation_error_below_target(table):
     """Midpoint phase error of the 512-ppd table is below the phase target."""
     fine = build_chi_table(
-        T_OWNER, WAIST, DETUNING, points_per_decade=1024, n_velocity=N_VELOCITY
+        T_OWNER,
+        WAIST,
+        DETUNING,
+        points_per_decade=1024,
+        n_velocity=N_VELOCITY,
+        devices=CPU,
     )
     grid1024 = table_intensities(1.0, 1e6, fine.n_points)
     error = np.abs(interpolate_chi(table, grid1024[1::2]) - fine.chi[1::2])
@@ -116,8 +180,9 @@ def test_hyperfine_ablation_table():
         WAIST,
         DETUNING,
         basis=HYPERFINE,
-        points_per_decade=8,
+        points_per_decade=SMALL_DENSITY,
         n_velocity=N_VELOCITY,
+        devices=CPU,
     )
     assert table.resolution == "hyperfine"
     assert table.n_points == 49
@@ -131,9 +196,10 @@ def test_hyperfine_ablation_table():
         {"intensity_min": 1e6, "intensity_max": 1.0},
         {"points_per_decade": 0},
         {"detuning_reference": "F1_F0p"},
+        {"devices": []},
     ],
 )
 def test_invalid_arguments(kwargs):
-    """Invalid edges, density or reference raise ValueError."""
+    """Invalid edges, density, reference or an empty device list raise ValueError."""
     with pytest.raises(ValueError):
         build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, **kwargs)

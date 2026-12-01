@@ -22,6 +22,7 @@ import dataclasses
 import functools
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -613,6 +614,7 @@ def test_table_low_intensity_slope():
         intensity_max=intensity_max,
         points_per_decade=1,
         n_velocity=N_VELOCITY,
+        devices=jax.devices("cpu"),
     )
     assert len(table.chi) == 2
     fd = (table.chi[0] - table.chi_zero) / table.intensity_min

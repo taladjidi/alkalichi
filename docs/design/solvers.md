@@ -95,6 +95,8 @@ b = Γt ρ_th (+ γ_g ρ_th,gg).
   Gauss–Hermite base plus refinement windows of width a few Γ_power/k around each field's
   resonant classes v = (Δ_f − ω_FF′)/k_f. Size chosen by a refinement study per basis (target
   |δχ|/|χ| < 1e-4), recorded as a constant with its measurement.
+  Implemented instead: a uniform trapezoid mesh sized by a quadrature-error criterion,
+  [performance.md](performance.md) §2.
 - **Batching.** One call solves a (points × velocities) batch of n²×n² real systems;
   shapes broadcast over all parameters (batched medium, origin handoff).
 - **Reference (JAX):** `jnp.linalg.solve`, which already reuses the LU factorisation for

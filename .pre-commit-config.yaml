@@ -9,14 +9,14 @@ repos:
       hooks:
           - id: ruff-check
             name: ruff (lint)
-            entry: uv run --locked --only-group dev ruff check --fix alkalichi/ tests/ docs/
+            entry: uv run --locked --only-group dev ruff check --fix alkalichi/ tests/ docs/ benchmarks/
             language: unsupported
             pass_filenames: false
             types_or: [python, pyi, jupyter]
 
           - id: ruff-format
             name: ruff (format)
-            entry: uv run --locked --only-group dev ruff format alkalichi/ tests/ docs/
+            entry: uv run --locked --only-group dev ruff format alkalichi/ tests/ docs/ benchmarks/
             language: unsupported
             pass_filenames: false
             types_or: [python, pyi, jupyter]

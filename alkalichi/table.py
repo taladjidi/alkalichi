@@ -2,6 +2,7 @@
 
 import functools
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import jax
@@ -11,8 +12,9 @@ import numpy as np
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_superoperators
+from alkalichi.liouvillian import SuperOperators, build_superoperators
 from alkalichi.susceptibility import (
+    Rates,
     collision_rates,
     core_detuning,
     default_velocity_points,
@@ -26,6 +28,15 @@ POINTS_PER_DECADE = 512  # grid nodes per decade; measured midpoint phase error 
 PRODUCTION_ISOTOPE = "Rb87"  # owner 2026-12-01
 PRODUCTION_LINES = ("D2",)  # owner 2026-12-01
 PRODUCTION_RESOLUTION = "zeeman"  # owner 2026-12-01; hyperfine is ablation A1
+CELL_LENGTH = 0.2  # m; owner cell, converts a phase budget into a chi tolerance
+PHASE_TARGET = (
+    math.pi / 5000
+)  # rad over CELL_LENGTH; 1/100 of the owner's pi/50 lab accuracy
+DOPPLER_SHARE = 0.1  # fraction of PHASE_TARGET given to the Doppler quadrature
+GPU_MATRICES_PER_STEP = 1344  # Liouvillians per lax.map step on GPU; 64 x 21, RTX 3050 f64 1.13 s vs 2.99 s unbatched, flat over 672-2016 (docs/design/performance.md)
+INTENSITY_AXIS = (
+    "intensity"  # name of the device-mesh axis the intensities are split over
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +57,9 @@ class ChiTable:
         waist: Beam waist, m.
         detuning: Lab detuning from detuning_reference, Hz.
         detuning_reference: Name of the absolute reference of the detuning.
+        n_velocity: Number of Doppler nodes.
+        solver: steady_state solver, "float64" or "mixed".
+        batch_size: Intensities per lax.map step, None for one at a time.
     """
 
     intensity_min: float
@@ -61,6 +75,9 @@ class ChiTable:
     waist: float
     detuning: float
     detuning_reference: str
+    n_velocity: int
+    solver: str
+    batch_size: int | None
 
 
 def table_intensities(
@@ -93,6 +110,85 @@ def _check_density(points_per_decade: int) -> None:
         pass
 
 
+def _check_devices(devices: Sequence[jax.Device]) -> None:
+    """Raise ValueError if devices is empty."""
+    if len(devices) == 0:
+        raise ValueError("devices must name at least one device, got none")
+    else:
+        pass
+
+
+def doppler_tolerance(wavelength: float) -> float:
+    """Largest |delta chi| of the Doppler quadrature: DOPPLER_SHARE of PHASE_TARGET over CELL_LENGTH.
+
+    The phase error over a length L is k L |delta chi| / 2, with k = 2 pi / wavelength.
+
+    Args:
+        wavelength: Line wavelength, m.
+
+    Returns:
+        Tolerance on |delta chi|.
+    """
+    return DOPPLER_SHARE * PHASE_TARGET * wavelength / (math.pi * CELL_LENGTH)
+
+
+def _default_batch_size(platform: str, n_velocity: int) -> int | None:
+    """Intensities per lax.map step: one at a time on CPU, GPU_MATRICES_PER_STEP matrices on GPU."""
+    if platform == "gpu":
+        return max(1, round(GPU_MATRICES_PER_STEP / n_velocity))
+    else:
+        return None
+
+
+def _default_solver(platform: str) -> str:
+    """Steady-state solver measured fastest on the platform: "mixed" on GPU, else "float64"."""
+    if platform == "gpu":
+        return "mixed"
+    else:
+        return "float64"
+
+
+def _chunk_chi(
+    intensities,
+    *,
+    batch_size: int | None,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str,
+):
+    """Susceptibility at each intensity of one device's chunk, batch_size per step."""
+    chi = functools.partial(
+        susceptibility,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        rates=rates,
+        mesh=mesh,
+        solver=solver,
+    )
+    return jax.lax.map(chi, intensities, batch_size=batch_size)
+
+
+def _sharded_chi(
+    intensities: np.ndarray, devices: Sequence[jax.Device], body
+) -> np.ndarray:
+    """Apply body to the intensities split evenly over devices, padded with the last intensity."""
+    n_devices = len(devices)
+    padded = np.pad(intensities, (0, -len(intensities) % n_devices), mode="edge")
+    device_mesh = jax.sharding.Mesh(np.asarray(devices), (INTENSITY_AXIS,))
+    spec = jax.sharding.PartitionSpec(INTENSITY_AXIS)
+    # check_vma=False: the body has no collectives, and custom_linear_solve fails the check
+    sharded = jax.shard_map(
+        body, mesh=device_mesh, in_specs=spec, out_specs=spec, check_vma=False
+    )
+    return np.asarray(sharded(padded))[: len(intensities)]
+
+
 def _mesh_arrays(n_velocity: int) -> tuple[jax.Array, ...]:
     """Doppler mesh of n_velocity nodes as jax arrays."""
     return tuple(jnp.asarray(a) for a in doppler_mesh(n_velocity))
@@ -109,8 +205,15 @@ def build_chi_table(
     intensity_max: float = INTENSITY_MAX,
     points_per_decade: int = POINTS_PER_DECADE,
     n_velocity: int | None = None,
+    devices: Sequence[jax.Device] | None = None,
+    batch_size: int | None = None,
+    solver: str | None = None,
 ) -> ChiTable:
     """Tabulate the Doppler-averaged chi(I) of one line on a log-I grid.
+
+    The intensities are split evenly over devices. JAX exposes one CPU device by default;
+    call jax.config.update("jax_num_cpu_devices", n) before the first JAX computation to get
+    n of them (measured 3.7x end to end on 16 threads of an M3 Max, benchmarks/README.md).
 
     Args:
         temperature: Cell temperature, K.
@@ -121,13 +224,18 @@ def build_chi_table(
         intensity_min: Lower grid edge, W/m^2.
         intensity_max: Upper grid edge, W/m^2.
         points_per_decade: Grid nodes per decade of intensity.
-        n_velocity: Doppler mesh size; defaults to default_velocity_points.
+        n_velocity: Doppler mesh size; defaults to default_velocity_points at the
+            doppler_tolerance of the line.
+        devices: Devices the intensities are split over; defaults to jax.devices().
+        batch_size: Intensities per lax.map step on each device; defaults to one at a
+            time on CPU and GPU_MATRICES_PER_STEP / n_velocity on GPU.
+        solver: steady_state solver; defaults to "mixed" on GPU and "float64" otherwise.
 
     Returns:
         The ChiTable with chi(I_k) and the exact chi_zero.
 
     Raises:
-        ValueError: On invalid edges, points_per_decade or an unknown reference.
+        ValueError: On invalid edges, points_per_decade, an unknown reference or no devices.
     """
     _check_edges(intensity_min, intensity_max)
     _check_density(points_per_decade)
@@ -140,17 +248,51 @@ def build_chi_table(
     n_points = round(points_per_decade * math.log10(intensity_max / intensity_min)) + 1
     rates = collision_rates(basis, line, temperature, waist)
     if n_velocity is None:
-        n_velocity = default_velocity_points(basis, line, rates)
+        tolerance = doppler_tolerance(basis.wavelength[line])
+        n_velocity = default_velocity_points(basis, line, rates, delta, tolerance)
+    else:
+        pass
+    if devices is None:
+        devices = jax.devices()
+    else:
+        pass
+    _check_devices(devices)
+    platform = devices[0].platform
+    if batch_size is None:
+        batch_size = _default_batch_size(platform, n_velocity)
+    else:
+        pass
+    if solver is None:
+        solver = _default_solver(platform)
     else:
         pass
     mesh = _mesh_arrays(n_velocity)
     sup = build_superoperators(basis)
-    kwargs = {"basis": basis, "sup": sup, "line": line, "delta": delta, "rates": rates}
-    intensities = table_intensities(intensity_min, intensity_max, n_points)
-    chi = jax.lax.map(
-        functools.partial(susceptibility, mesh=mesh, **kwargs), intensities
+    body = functools.partial(
+        _chunk_chi,
+        batch_size=batch_size,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        rates=rates,
+        mesh=mesh,
+        solver=solver,
     )
-    chi_zero = linear_susceptibility(mesh=mesh, **kwargs)
+    intensities = table_intensities(intensity_min, intensity_max, n_points)
+    chi = _sharded_chi(intensities, devices, body)
+    linear = functools.partial(
+        linear_susceptibility,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        rates=rates,
+        mesh=mesh,
+        solver=solver,
+    )
+    # compiled: 0.28 s, eager 0.72 s (Ryzen 3 4100, 8 devices)
+    chi_zero = jax.jit(linear)()
     return ChiTable(
         intensity_min=intensity_min,
         intensity_max=intensity_max,
@@ -165,6 +307,9 @@ def build_chi_table(
         waist=waist,
         detuning=detuning,
         detuning_reference=detuning_reference,
+        n_velocity=n_velocity,
+        solver=solver,
+        batch_size=batch_size,
     )
 
 

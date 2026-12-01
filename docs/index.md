@@ -23,6 +23,7 @@ api/index
 
 design/reference_model
 design/solvers
+design/performance
 ```
 
 ```{toctree}

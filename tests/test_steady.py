@@ -1,13 +1,15 @@
 """Steady-state checks against two-level and open-Lambda closed forms, in physical variables."""
 
+import functools
 from math import pi
 
+import jax
 import numpy as np
 import pytest
 from alkalichi.basis import build_basis
 from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.steady import assemble_liouvillian, steady_state
+from alkalichi.steady import SOLVERS, assemble_liouvillian, steady_state
 
 GAMMA = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3, D2 natural decay rate
 DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3, reduced dipole of D2
@@ -27,6 +29,11 @@ POPULATION_ATOL = 1e-12  # absolute; populations sum to one and are not negative
 DETUNING_GRID_HZ = (-6e9, 1e9)  # Hz; batched detuning range of the physical check
 DETUNING_POINTS = 15  # number of detunings in the physical check
 BATCH_INDEX = 3  # batch element compared against the unbatched solve
+UNKNOWN_SOLVER = "float16"  # not in SOLVERS
+UNIT_RABI = 1.0  # rad/s; any Liouvillian will do
+TAYLOR_CUBIC = (
+    6.0  # 3!; c(Omega) = c1 Omega + c3 Omega^3 + ..., c3 = (d/dOmega)^3 c(0) / 3!
+)
 
 
 def _chi(sup, readout_x, omega):
@@ -41,9 +48,10 @@ def _chi(sup, readout_x, omega):
     )
 
 
+@pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("saturation", TWO_LEVEL_SATURATION)
 @pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
-def test_two_level(two_level, saturation, ratio):
+def test_two_level(two_level, saturation, ratio, solver):
     assert GAMMA == two_level.decay_rate["D2"]
     assert DIPOLE == two_level.reduced_dipole["D2"]
     gamma_self = GAMMA / 2
@@ -52,7 +60,7 @@ def test_two_level(two_level, saturation, ratio):
     detuning = ratio * gamma
     sup = build_superoperators(two_level)
     liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, gamma_self, 0.0, 0.0)
-    x = steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row)
+    x = steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row, solver)
     chi = _chi(sup, np.asarray(sup.readout["D2"] @ x), rabi)
     expected = (
         NUMBER_DENSITY
@@ -64,10 +72,11 @@ def test_two_level(two_level, saturation, ratio):
     assert abs(chi - expected) <= CLOSED_FORM_RTOL * abs(expected)
 
 
+@pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("saturation", OPEN_LAMBDA_SATURATION)
 @pytest.mark.parametrize("detuning_ratio", OPEN_LAMBDA_DETUNING)
 @pytest.mark.parametrize("rate_ratio", OPEN_LAMBDA_RATE)
-def test_open_lambda(open_lambda, rate_ratio, detuning_ratio, saturation):
+def test_open_lambda(open_lambda, rate_ratio, detuning_ratio, saturation, solver):
     assert GAMMA == open_lambda.decay_rate["D2"]
     assert DIPOLE == open_lambda.reduced_dipole["D2"]
     transit = rate_ratio * GAMMA
@@ -77,7 +86,7 @@ def test_open_lambda(open_lambda, rate_ratio, detuning_ratio, saturation):
     detuning = detuning_ratio * GAMMA
     sup = build_superoperators(open_lambda)
     liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, 0.0, transit, 0.0)
-    x = steady_state(liouvillian, transit * sup.thermal, sup.trace_row)
+    x = steady_state(liouvillian, transit * sup.thermal, sup.trace_row, solver)
     chi = _chi(sup, np.asarray(sup.readout["D2"] @ x), rabi)
     delta = detuning / gamma
     expected = (
@@ -91,7 +100,45 @@ def test_open_lambda(open_lambda, rate_ratio, detuning_ratio, saturation):
     assert abs(chi - expected) <= CLOSED_FORM_RTOL * abs(expected)
 
 
-def test_rb87_state_is_physical():
+def _two_level_readout(rabi, *, sup, detuning, gamma_self, solver):
+    """Readout of the closed two-level steady state at Rabi frequency Omega."""
+    liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, gamma_self, 0.0, 0.0)
+    x = steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row, solver)
+    return sup.readout["D2"] @ x
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
+def test_two_level_rabi_derivatives(two_level, ratio, solver):
+    """Nested forward-mode derivatives in Omega at 0 match the two-level closed form.
+
+    With r = D / gamma and A = 1 + r^2, the readout is
+    c(Omega) = (i - r) Omega / (2 gamma (A + Omega^2 / (Gamma gamma))), so its slope is
+    c1 = (i - r) / (2 gamma A) and its cubic Taylor coefficient is c3 = -c1 / (Gamma gamma A).
+    """
+    gamma_self = GAMMA / 2
+    gamma = GAMMA / 2 + gamma_self / 2
+    sup = build_superoperators(two_level)
+    readout = functools.partial(
+        _two_level_readout,
+        sup=sup,
+        detuning=ratio * gamma,
+        gamma_self=gamma_self,
+        solver=solver,
+    )
+    first = jax.jacfwd(readout)
+    third = jax.jacfwd(jax.jacfwd(first))
+    a = 1 + ratio**2
+    slope = (1j - ratio) / (2 * gamma * a)
+    cubic = -slope / (GAMMA * gamma * a)
+    assert abs(complex(first(0.0)) - slope) <= CLOSED_FORM_RTOL * abs(slope)
+    assert abs(complex(third(0.0)) / TAYLOR_CUBIC - cubic) <= CLOSED_FORM_RTOL * abs(
+        cubic
+    )
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_rb87_state_is_physical(solver):
     basis = build_basis("Rb87", ("D2",), "hyperfine")
     sup = build_superoperators(basis)
     detunings = 2 * pi * np.linspace(*DETUNING_GRID_HZ, DETUNING_POINTS)
@@ -106,7 +153,7 @@ def test_rb87_state_is_physical():
         rates["transit"],
         rates["spin_exchange"],
     )
-    x = np.asarray(steady_state(liouvillian, source, sup.trace_row))
+    x = np.asarray(steady_state(liouvillian, source, sup.trace_row, solver))
     n = basis.energy.size
     populations = x[:, :n]
     np.testing.assert_allclose(populations.sum(axis=1), 1.0, atol=POPULATION_ATOL)
@@ -120,6 +167,14 @@ def test_rb87_state_is_physical():
         rates["transit"],
         rates["spin_exchange"],
     )
-    x_single = np.asarray(steady_state(single, source, sup.trace_row))
+    x_single = np.asarray(steady_state(single, source, sup.trace_row, solver))
     np.testing.assert_allclose(x[BATCH_INDEX], x_single, atol=BATCH_ATOL)
     assert np.all(np.isfinite(x))
+
+
+def test_unknown_solver_raises(two_level):
+    """An unknown solver name raises ValueError."""
+    sup = build_superoperators(two_level)
+    liouvillian = assemble_liouvillian(sup, "D2", 0.0, UNIT_RABI, 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="unknown solver"):
+        steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row, UNKNOWN_SOLVER)
