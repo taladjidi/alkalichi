@@ -50,6 +50,14 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   (residency sets or own pool) is still to design. ~340 µs fixed latency per
   Metal call: batch into few large calls.
 
+- **Goal reframed (owner, 2026-12-01):** not exact quantitative agreement; a model
+  that unpacks hot-vapour "black magic" by switching physics terms on and off.
+  Owner regime: 150 °C, w = 2.23 mm, 2–5 GHz. Owner distrusts the 2022 work: three-way
+  audit in [docs/research/audit-2026-12.md](docs/research/audit-2026-12.md) found
+  errors (branching 1/2, no self-broadening, no spin exchange/collisions, biased v_z,
+  √2-wide beam, meaningless fit errors). solvers.md P3 withdrawn; solvers.md needs a
+  rewrite around switchable physics terms.
+
 ## Open items
 1. Design spec drafted: [docs/design/solvers.md](docs/design/solvers.md). Owner to
    confirm its proposals P1–P3 (real Hermitian unknowns, transit as Liouvillian
