@@ -17,6 +17,12 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 - **Own kernel, full OBE**: batched steady-state density matrix (hyperfine;
   Zeeman level still to decide), not rate equations, no runtime χ library.
   Constants from Steck 2.3.4. `elecsus4` and rydiqule as test-only references.
+- **Solve the full ODE (OBE)**; alkalichi produces χ tables that it pushes to NLSE.
+- **No numba.** Reference implementation in numpy; when absolute performance is
+  needed, write custom kernels starting from the published state of the art:
+  CUDA / Metal on GPU, C++ on CPU, same approach as NLSE. Every kernel is
+  benchmarked against the hardware roofline (fraction of peak FLOP/s and of
+  peak memory bandwidth).
 - Physics content from the survey still applies: inter-manifold pumping,
   transit loss + influx, ground relaxation γ_g (spin exchange + walls),
   Γt default = Sagle 0.958 u/w, user-settable. Defect beam = second field in the
@@ -25,8 +31,9 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   `bloch_time.py:560` 0.564 u/w).
 
 ## Open items
-1. Decide Zeeman sublevels or not, and how to make a batched OBE steady state
-   fast (table build time is the risk; rydiqule takes ~16 ms/point).
+1. Decide Zeeman sublevels or not; clarify "full ODE" (time integration along
+   atom trajectories, as the 2022 Monte Carlo, vs. steady state of the OBE).
+   Table build time is the risk (rydiqule steady state: ~16 ms/point).
 2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
 4. Open physics question: can a rate model reach the Δn magnitude that the 2022
