@@ -53,4 +53,4 @@ unless stated.
 | box CPU | after, −2 GHz, 8 devices | 21 | 3.62 |
 
 Mac 16 devices: 133× against before. Box GPU: 11.2×. Analysis and the solve-only
-measurements: `docs/design/performance.md`.
+measurements: `notes/design/performance.md`.

@@ -1,0 +1,49 @@
+# From χ(I) to beam propagation
+
+## The propagation problem
+
+The beam is described by its slowly varying envelope $A(x, y, z)$, which obeys a
+paraxial nonlinear Schrödinger equation (NLSE) along the cell
+([Aladjidi 2023, §1.1](https://theses.hal.science/tel-04391272)). Light only travels
+forward, and the atoms respond locally in $z$: in the reference regime of
+{doc}`physical-system`, the ground-state memory $1/(\Gamma_t + R_\mathrm{SE}) \approx 5$ µs
+lasts about 1 mm of travel at the thermal speed $u \approx 285$ m/s, while the intensity
+changes over the absorption length $1/\alpha_0 \approx 1$ cm. The problem is therefore
+solved by marching in $z$ rather than by a joint solve of atoms and field. Each step of length $\mathrm{d}z$
+is split into diffraction (solved in Fourier space) and a medium substep (solved
+pointwise), the split-step scheme of thesis §1.3.1.
+
+With a $\chi(I)$ table, the medium substep uses the full complex susceptibility at the
+local intensity:
+
+$$
+A \leftarrow A \exp\!\left(i\,\tfrac{k}{2}\left[\chi(|A|^2) - \operatorname{Re}\chi(0)\right]\mathrm{d}z\right).
+$$
+
+The uniform phase $\tfrac{k}{2}\operatorname{Re}\chi(0)\,\mathrm{d}z$ is the same at
+every point of the beam and only shifts the reference wavevector, so it is removed; the
+linear absorption $\operatorname{Im}\chi(0)$ is kept. Using $\chi$ itself, instead of
+an $n_2$, $\alpha$ and one $I_s$, keeps the different saturation of index and
+absorption ({doc}`susceptibility`). {doc}`../how-to/use-table` shows this substep in
+code; alkalichi itself does not ship a propagator.
+
+## A ladder of medium models
+
+The table is one rung of a ladder of medium models of increasing physical content. They
+share the same propagation step, so they can be compared on the same beam.
+
+| Tier | Medium model | In alkalichi |
+|---|---|---|
+| 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | no |
+| 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
+| 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | no |
+| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | no |
+
+Tier 1 is local: the response at a point depends only on the intensity at that point,
+and the motion of atoms across the beam enters only as the transit rate $\Gamma_t$
+({doc}`obe`). In reality an atom pumped at the centre of the beam carries its ground
+state to where it next goes, so the response at one point depends on the intensity
+around it. In a hot vapour this transport is ballistic, which makes the nonlinearity
+nonlocal and changes how beams self-focus
+([Skupin, Saffman & Królikowski 2007](https://arxiv.org/abs/physics/0612200)). Tiers 2
+and 3 describe this transport.

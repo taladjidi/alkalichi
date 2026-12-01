@@ -10,7 +10,7 @@ Conventions:
       with Delta = omega_L - omega_0(line centroid).
     - Equation of motion: dx/dt = L x + Gamma_t x_th, with
       L = constant + Delta*detuning[line] + Omega*rabi[line] + Gamma_self*self_broadening[line]
-          + Gamma_t*transit + R_SE*ground_relaxation.
+      + Gamma_t*transit + R_SE*ground_relaxation.
 """
 
 from dataclasses import dataclass
@@ -27,7 +27,7 @@ ELECTRON_SPIN_CASIMIR = (
     0.75  # dimensionless; S(S+1) for S = 1/2, Happer form S.rho.S - 3/4 rho
 )
 IMAG_TOLERANCE = 1e-9  # relative; W L V must be real for a Hermiticity-preserving L
-# Dimensionless; collisions.md: default ground coherence factor (6I+1)/(8I+4).
+# Dimensionless; notes/research/collisions.md: default ground coherence factor (6I+1)/(8I+4).
 COHERENCE_NUMERATOR_SLOPE = 6.0
 COHERENCE_NUMERATOR_OFFSET = 1.0
 COHERENCE_DENOMINATOR_SLOPE = 8.0
@@ -134,7 +134,7 @@ def _is_spin_exchange_pair(f_a: int, f_b: int, a: int, b: int) -> bool:
 
 
 def ground_relaxation_complex(basis: Basis, coherence_factor: float) -> np.ndarray:
-    """Complex spin-exchange superoperator per unit R_SE (docs/research/collisions.md).
+    """Complex spin-exchange superoperator per unit R_SE (notes/research/collisions.md).
 
     Populations relax to Tr(rho_g) rho_thermal. Ground coherences between different F
     relax at coherence_factor * R_SE; same-F coherences relax at R_SE.
@@ -155,7 +155,7 @@ def ground_relaxation_complex(basis: Basis, coherence_factor: float) -> np.ndarr
 
 
 def _default_coherence_factor(nuclear_spin: Fraction) -> float:
-    """Ground coherence factor (6I+1)/(8I+4) (collisions.md)."""
+    """Ground coherence factor (6I+1)/(8I+4) (notes/research/collisions.md)."""
     spin = float(nuclear_spin)
     numerator = COHERENCE_NUMERATOR_SLOPE * spin + COHERENCE_NUMERATOR_OFFSET
     denominator = COHERENCE_DENOMINATOR_SLOPE * spin + COHERENCE_DENOMINATOR_OFFSET
@@ -250,7 +250,7 @@ def spin_exchange_complex(basis: Basis) -> np.ndarray:
     """Complex spin-exchange superoperator, sum_i kron(S_i, S_i.T) - 3/4 on ground-ground diagonals.
 
     This is Happer's d rho/dt = R_SE (S.rho.S - 3/4 rho) on the ground block, equal to
-    R_SE (Tr_S(rho) x 1/2 - rho) (Walker & Happer 1997; docs/research/collisions.md).
+    R_SE (Tr_S(rho) x 1/2 - rho) (Walker & Happer 1997; notes/research/collisions.md).
     Optical and excited elements are untouched.
     """
     n = basis.energy.size

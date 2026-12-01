@@ -24,7 +24,7 @@ THERMAL_ATOL = 1e-15  # absolute; ground relaxation annihilates the thermal stat
 SPIN_EXCHANGE_CASES = [
     ("Rb87", 5 / 8),
     ("Rb85", 2 / 3),
-]  # coherence factors; collisions.md
+]  # coherence factors; notes/research/collisions.md
 RATE_ATOL = 1e-15  # absolute; spin-exchange rate checks
 
 
@@ -92,7 +92,7 @@ SECULAR_COHERENCE_RATES = [
     5 / 8,
     13 / 16,
     15 / 16,
-]  # collisions.md; measured for 13/16, 15/16
+]  # notes/research/collisions.md; measured for 13/16, 15/16
 SECTOR_CASES = [
     ("Rb87", ("D2",), 106),
     ("Rb85", ("D2",), 178),

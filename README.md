@@ -5,7 +5,7 @@ propagation codes (NLSE). The goal is to isolate the effects at work in a hot va
 (hyperfine pumping, transit, spin exchange, collisions, radiation trapping) by switching
 each one on and off.
 
-Status: design phase, tier 1 (steady-state OBE → χ(I) table) in progress. Documentation:
+Status: tier 1 (steady-state OBE → χ(I) table) works; native kernels and tier 2 in progress. Documentation:
 <https://taladjidi.github.io/alkalichi/>.
 
 ```bash

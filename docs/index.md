@@ -1,39 +1,52 @@
 # alkalichi
 
-**alkalichi** computes the susceptibility χ of hot alkali vapours from the optical
-Bloch equations, for nonlinear propagation codes such as NLSE. Its purpose is to
-separate the effects at work in a hot vapour (optical pumping, transit, spin exchange,
-collisions, radiation trapping) by switching each one on and off, rather than to fit
-data.
+alkalichi computes the nonlinear optical susceptibility $\chi(I)$ of a hot alkali vapour:
+the optical Bloch equations of every ⁸⁷Rb hyperfine and Zeeman level, with transit,
+collisions and spin exchange, solved in steady state for each atomic velocity and averaged
+over the Doppler distribution. The result is a table of $\chi$ against intensity, ready
+to be used as the medium of a nonlinear Schrödinger (NLSE) propagation.
 
-Status: design phase. The [reference model](design/reference_model.md) sets out the
-ladder of medium models; tier 1 (steady-state OBE → χ(I) table) is built first.
+Install it with `uv sync`. Then start with the tutorial.
 
 ```{toctree}
-:hidden:
-:caption: User guide
+:maxdepth: 1
+:caption: Tutorials
 
-contributing
+tutorials/first-table
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: How-to guides
+
+how-to/detuning
+how-to/cell-parameters
+how-to/physics-terms
+how-to/use-table
+how-to/performance
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Explanation
+
+explanation/physical-system
+explanation/obe
+explanation/doppler
+explanation/susceptibility
+explanation/tiers
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Reference
+
 api/index
 ```
 
 ```{toctree}
-:hidden:
-:caption: Design
+:maxdepth: 1
+:caption: Development
 
-design/reference_model
-design/solvers
-design/performance
-```
-
-```{toctree}
-:hidden:
-:caption: Research notes
-
-research/audit-2026-12
-research/physics
-research/libraries
-research/collisions
-research/theses
-research/datasets
+contributing
 ```

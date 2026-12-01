@@ -30,6 +30,7 @@ docs = [
   "myst-nb",
   "sphinx-book-theme",
   "sphinx-copybutton",
+  "matplotlib>=3.11.2",
 ]
 
 # shortcut: pure-Python build backend; switch to scikit-build-core (as NLSE) when native/ lands.

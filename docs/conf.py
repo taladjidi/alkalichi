@@ -1,7 +1,8 @@
 """Sphinx configuration for the alkalichi documentation.
 
 Same toolchain as NLSE: MyST markdown pages, Google docstrings through napoleon,
-sphinx-book-theme.
+sphinx-book-theme. Tutorials, how-to guides and explanation pages are MyST notebooks,
+executed at build time so that every number and figure comes from the package.
 """
 
 import re
@@ -31,16 +32,23 @@ extensions = [
 ]
 myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence", "deflist"]
 myst_heading_anchors = 3
-nb_execution_mode = "off"
+# Executed notebooks, cached between builds (docs/_build/.jupyter_cache).
+nb_execution_mode = "cache"
+nb_execution_cache_path = str(ROOT / "docs" / "_build" / ".jupyter_cache")
+nb_execution_timeout = 600  # s per notebook; the slowest page takes about 30 s
+nb_execution_raise_on_error = True
+nb_execution_show_tb = True
 autosummary_generate = True
+templates_path = ["_templates"]
 autodoc_typehints = "description"
 napoleon_numpy_docstring = False
+napoleon_use_ivar = True  # NamedTuple fields are already documented by autodoc
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "numpy": ("https://numpy.org/doc/stable/", None),
     "jax": ("https://docs.jax.dev/en/latest/", None),
 }
-exclude_patterns = ["_build", "research/checks"]
+exclude_patterns = ["_build", "research/checks", "jupyter_execute"]
 html_theme = "sphinx_book_theme"
 html_title = f"alkalichi {version}"
 html_theme_options = {
@@ -50,4 +58,16 @@ html_theme_options = {
     "use_repository_button": True,
     "show_toc_level": 2,
 }
+nb_render_markdown_format = "myst"  # tables in Markdown outputs
+nb_output_stderr = "remove"  # JAX platform notices
 suppress_warnings = ["myst.header"]
+
+
+def _escape_bars(app, what, name, obj, options, lines):
+    """Escape | in docstrings: the package writes |x| for absolute values, not RST substitutions."""
+    lines[:] = [line.replace("|", r"\|") for line in lines]
+
+
+def setup(app):
+    """Register the docstring hook."""
+    app.connect("autodoc-process-docstring", _escape_bars)

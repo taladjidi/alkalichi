@@ -113,7 +113,7 @@ SAGLE_TRANSIT_FACTOR = math.sqrt(
     2.0 / (math.pi * math.log(2.0))
 )  # dimensionless; Sagle 1996, 0.95836
 SPIN_EXCHANGE_CROSS_SECTION = (
-    2.05e-18  # m^2 (2.05e-14 cm^2); Shuker arXiv:0807.3110 sec. III.A
+    2.05e-18  # m^2 (2.05e-14 cm^2); Shuker arXiv:0807.3110 sec. IV.A
 )
 
 
