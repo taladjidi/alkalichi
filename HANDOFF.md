@@ -21,8 +21,8 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 
 ## Owner decisions (2026-12-01)
 - Name: **alkalichi**.
-- **Own kernel, full OBE**: batched steady-state density matrix (hyperfine;
-  Zeeman level still to decide), not rate equations, no runtime χ library.
+- **Own kernel, full OBE**: batched steady-state density matrix (Zeeman Δm = 0 sector for tier 1, owner 2026-12-01;
+  hyperfine basis is ablation A1), not rate equations, no runtime χ library.
   Constants from Steck 2.3.4. `elecsus4` and rydiqule as test-only references.
 - **Solve the full ODE (OBE)**; alkalichi produces χ tables that it pushes to NLSE.
   Both solvers: OBE steady state per velocity class (transit as rate Γt) for
@@ -84,8 +84,30 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
    with full 24-level D2 OBE + spin exchange + collisions + walls +
    self-broadening, z-march with paraxial split-step (own JAX, NLSE not importable),
    then ablations A1–A11. Still unverified: Happer SE equation number (form verified), σ_vc (no measurement).
-   Tier-1 specs: architect done (scratchpad tier1_specs.md, reference impl in
-   scratchpad/head, 131 tests); spec review running. Owner: T6 (Zeeman Δm = 0 sector +
+   **Tier 1 implemented (2026-12-01):** alkalichi/{constants,rates,basis,liouvillian,
+   steady,doppler,susceptibility,table}.py, 179 tests. Production basis is the Zeeman
+   Δm = 0 sector (106 unknowns). Production table (1061 velocities × 3073 I, 512/decade)
+   takes 136.5 s on the M3 Max CPU (perf study running: traces, memory, roofline, f32
+   error, CUDA box, Metal). Validation: closed forms at far detuning / low I;
+   `intensity_slope` (dχ/dI at I = 0) matches an independent m-resolved perturbative
+   closed form to 1.2e-6. Physics finding: the Rb87 Kerr is 3–15× below the open-Λ
+   form and follows a double Λ; in the far tail the ratio to the isotropic double Λ is
+   ½[1+f+(1−f)/a] = 0.885 (self-broadening, f = 127/200). That conflicts with [A]'s
+   3-level n2 being ~2× below data, so the full model may sit ~5× below data: first
+   puzzle to explain.
+   Review minors left open:
+   - Doppler mesh weights exceed 1 for γ⊥/(ku) ≳ 3 (unreachable in the regime).
+   - `to_real` Hermiticity tolerance is too loose (1e-9·max|r|).
+   - Spin exchange assumes ⟨S⟩ = 0 (π light, B = 0) without saying so.
+   - `interpolate_chi` rebuilds its nodes on every call and accepts I < 0.
+   - The driven line is fixed by the reference.
+   - The `chi_prefactor` units are wrong in its docstring.
+   - The far-detuning test band (0.75, 1) is loose.
+   - The ground-coherence path is untested beyond the 1e-5 tolerance.
+   - The dipole test compares |d| only.
+   Open: the detuning reference of the 2022 n2_paper data (local data indexed in
+   docs/research/datasets.md); whether to add F2_F1p/F2_F2p references.
+   Owner: T6 (Zeeman Δm = 0 sector +
    Happer SE) approved; detuning taken relative to an explicit named reference
    (default F=2→F′=3; thesis uses three different references: ⁸⁵Rb crossover
    chap3/atoms.tex:750, "line barycenter" appendices.tex:69). Density: Steck 2.3.4

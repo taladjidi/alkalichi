@@ -1,0 +1,240 @@
+"""Checks of the Doppler-averaged susceptibility: Voigt closed form, Zeeman agreement, autodiff and regression."""
+
+import math
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from alkalichi.basis import build_basis
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_full_superoperators, build_superoperators
+from alkalichi.susceptibility import (
+    chi_prefactor,
+    coherence_slope,
+    collision_rates,
+    core_detuning,
+    default_velocity_points,
+    linear_susceptibility,
+    susceptibility,
+)
+from scipy.special import wofz
+
+T_OWNER = 423.15  # K; owner cell temperature
+WAIST = 2.23e-3  # m; owner beam waist
+LENGTH = 0.2  # m; cell length, used for phase errors
+RB87_D2 = build_basis("Rb87", ("D2",), "hyperfine")
+RB85_D2 = build_basis("Rb85", ("D2",), "hyperfine")
+SUP = build_superoperators(RB87_D2)
+RATES = collision_rates(RB87_D2, "D2", T_OWNER, WAIST)
+K = 2 * np.pi / RB87_D2.wavelength["D2"]  # rad/m; D2 wavenumber
+MESH41 = tuple(jnp.asarray(a) for a in doppler_mesh(41))
+REGRESSION = {
+    -2e9: (
+        0.002795762666810686 + 1.1574563251709454e-05j,
+        0.0026881536472699594 + 1.0951957747056658e-05j,
+        0.0014492302105536606 + 4.108037549550055e-06j,
+    ),
+    -3.5e9: (
+        0.0016365697120751465 + 3.5717242921281706e-06j,
+        0.0016236930532363824 + 3.5295889555664223e-06j,
+        0.0012714587381411067 + 2.396283047013611e-06j,
+    ),
+    -5e9: (
+        0.0011814539490125518 + 1.7668348371683607e-06j,
+        0.001178068868595158 + 1.7588571103324611e-06j,
+        0.0010502241777744577 + 1.4618455087717318e-06j,
+    ),
+}
+ZEEMAN_BASIS = build_basis("Rb87", ("D2",), "zeeman")
+ZEEMAN_SUP = build_superoperators(ZEEMAN_BASIS)
+# Lab detuning -> (chi(1e4), chi(6.4e5)) for the Zeeman basis, reference F2_F3p (measured).
+ZEEMAN_REGRESSION = {
+    -2e9: (
+        0.002687288106751736 + 1.093570569351977e-05j,
+        0.0014834382874697471 + 4.28354241391444e-06j,
+    ),
+    -3.5e9: (
+        0.0016234929975478716 + 3.5283728363511224e-06j,
+        0.0012931402989887944 + 2.464583654151385e-06j,
+    ),
+    -5e9: (
+        0.0011780207634788898 + 1.7586595172067453e-06j,
+        0.0010586335186911937 + 1.4809840767759662e-06j,
+    ),
+}
+
+
+def _kwargs(detuning_lab, mesh=MESH41, sup=SUP, basis=RB87_D2, rates=RATES):
+    return {
+        "basis": basis,
+        "sup": sup,
+        "line": "D2",
+        "delta": core_detuning(basis, detuning_lab),
+        "rates": rates,
+        "mesh": mesh,
+    }
+
+
+def _index(basis, manifold, f):
+    return next(
+        i
+        for i, level in enumerate(basis.labels)
+        if level.manifold == manifold and level.f == f
+    )
+
+
+def _transition(basis, ground_f, excited_f):
+    energy = np.asarray(basis.energy)
+    return float(
+        energy[_index(basis, "D2", excited_f)]
+        - energy[_index(basis, "ground", ground_f)]
+    )
+
+
+def _voigt(detuning_lab):
+    delta = core_detuning(RB87_D2, detuning_lab)
+    gamma_perp = (RB87_D2.decay_rate["D2"] + float(RATES.self_broadening)) / 2 + float(
+        RATES.transit
+    )
+    ku = float(RATES.doppler_width)
+    energy = np.asarray(RB87_D2.energy)
+    rho = np.asarray(RB87_D2.rho_thermal)
+    pi = np.asarray(RB87_D2.pi_dipole["D2"])
+    total = 0j
+    for g in np.asarray(RB87_D2.ground):
+        for e in np.asarray(RB87_D2.excited["D2"]):
+            z = (delta - (energy[e] - energy[g]) + 1j * gamma_perp) / ku
+            total += rho[g] * pi[g, e] ** 2 * 1j * math.sqrt(math.pi) * wofz(z) / ku
+    return (
+        0.5 * chi_prefactor(float(RATES.density), RB87_D2.reduced_dipole["D2"]) * total
+    )
+
+
+def _chi_of(detuning_lab, intensity, temperature, waist):
+    rates = collision_rates(RB87_D2, "D2", temperature, waist)
+    return susceptibility(intensity, **_kwargs(detuning_lab, rates=rates))
+
+
+def test_collision_rates():
+    expected = (
+        1.0089823906389469e20,
+        65441121.067832306,
+        122283.79364404037,
+        93919.10396310066,
+        2291381589.7607503,
+    )
+    assert [float(r) for r in RATES] == pytest.approx(expected, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("basis", "reference", "offset"),
+    [
+        (RB87_D2, "F2_F3p", _transition(RB87_D2, 2, 3)),
+        (RB87_D2, "D2_centroid", 0.0),
+        (
+            RB85_D2,
+            "Rb85_co",
+            0.5 * (_transition(RB85_D2, 3, 2) + _transition(RB85_D2, 3, 3)),
+        ),
+    ],
+)
+def test_core_detuning(basis, reference, offset):
+    assert core_detuning(basis, -2e9, reference) == pytest.approx(
+        2 * math.pi * (-2e9) + offset, rel=1e-10
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "reference"),
+    [(("D2",), "F1_F0p"), (("D1",), "F2_F3p")],
+)
+def test_core_detuning_rejects_bad_reference(lines, reference):
+    basis = build_basis("Rb87", lines, "hyperfine")
+    with pytest.raises(ValueError):
+        core_detuning(basis, 0.0, reference)
+
+
+@pytest.mark.parametrize("detuning_lab", [0.0, -1e9, -2e9, -3.5e9, -5e9])
+def test_weak_field_voigt(detuning_lab):
+    mesh = doppler_mesh(default_velocity_points(RB87_D2, "D2", RATES))
+    mesh = tuple(jnp.asarray(a) for a in mesh)
+    chi = linear_susceptibility(**_kwargs(detuning_lab, mesh=mesh))
+    np.testing.assert_allclose(complex(chi), _voigt(detuning_lab), rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("detuning_lab", "speed"), [(0.0, 0.0), (0.0, 150.0), (-2e9, 0.0), (-2e9, 150.0)]
+)
+def test_hyperfine_matches_zeeman_weak_field(detuning_lab, speed):
+    zeeman = build_superoperators(build_basis("Rb87", ("D2",), "zeeman"))
+    delta = core_detuning(RB87_D2, detuning_lab) - K * speed
+    hyperfine = coherence_slope(SUP, "D2", delta, RATES)
+    zeeman_slope = coherence_slope(zeeman, "D2", delta, RATES)
+    np.testing.assert_allclose(complex(hyperfine), complex(zeeman_slope), rtol=1e-12)
+
+
+BASE_POINT = (-2e9, 1e4, 423.15, 2.23e-3)  # Hz, W/m^2, K, m
+STEPS = (1e3, 1.0, 1e-3, 1e-7)  # matching units of BASE_POINT
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+def test_jvp_matches_finite_difference(index):
+    tangent = tuple(1.0 if i == index else 0.0 for i in range(len(BASE_POINT)))
+    _, jvp_value = jax.jvp(_chi_of, BASE_POINT, tangent)
+    plus = list(BASE_POINT)
+    minus = list(BASE_POINT)
+    plus[index] += STEPS[index]
+    minus[index] -= STEPS[index]
+    finite = (complex(_chi_of(*plus)) - complex(_chi_of(*minus))) / (2 * STEPS[index])
+    np.testing.assert_allclose(complex(jvp_value), finite, rtol=1e-6)
+
+
+def test_mesh_converged_in_regime():
+    mesh81 = tuple(jnp.asarray(a) for a in doppler_mesh(81))
+    chi41 = susceptibility(6.4e5, **_kwargs(-2e9))
+    chi81 = susceptibility(6.4e5, **_kwargs(-2e9, mesh=mesh81))
+    assert K * LENGTH / 2 * abs(complex(chi41) - complex(chi81)) < 1e-9
+
+
+@pytest.mark.parametrize("detuning_lab", sorted(REGRESSION))
+def test_regression(detuning_lab):
+    chi0, chi_1e4, chi_6p4e5 = REGRESSION[detuning_lab]
+    np.testing.assert_allclose(
+        complex(linear_susceptibility(**_kwargs(detuning_lab))), chi0, rtol=1e-9
+    )
+    np.testing.assert_allclose(
+        complex(susceptibility(1e4, **_kwargs(detuning_lab))), chi_1e4, rtol=1e-9
+    )
+    np.testing.assert_allclose(
+        complex(susceptibility(6.4e5, **_kwargs(detuning_lab))), chi_6p4e5, rtol=1e-9
+    )
+
+
+def test_sector_matches_full_zeeman():
+    full = build_full_superoperators(ZEEMAN_BASIS)
+    for intensity in (1e4, 6.4e5):
+        restricted = susceptibility(
+            intensity, **_kwargs(-2e9, sup=ZEEMAN_SUP, basis=ZEEMAN_BASIS)
+        )
+        reference = susceptibility(
+            intensity, **_kwargs(-2e9, sup=full, basis=ZEEMAN_BASIS)
+        )
+        np.testing.assert_allclose(complex(restricted), complex(reference), rtol=1e-12)
+
+
+@pytest.mark.parametrize("detuning_lab", sorted(ZEEMAN_REGRESSION))
+def test_zeeman_regression(detuning_lab):
+    chi_1e4, chi_6p4e5 = ZEEMAN_REGRESSION[detuning_lab]
+    kwargs = _kwargs(detuning_lab, sup=ZEEMAN_SUP, basis=ZEEMAN_BASIS)
+    np.testing.assert_allclose(
+        complex(linear_susceptibility(**kwargs)),
+        REGRESSION[detuning_lab][0],
+        rtol=1e-9,
+    )
+    np.testing.assert_allclose(
+        complex(susceptibility(1e4, **kwargs)), chi_1e4, rtol=1e-9
+    )
+    np.testing.assert_allclose(
+        complex(susceptibility(6.4e5, **kwargs)), chi_6p4e5, rtol=1e-9
+    )

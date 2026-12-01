@@ -44,7 +44,7 @@ Rb87, w = 1 mm, 150 °C: Γt/2π = 43.4 kHz (Sagle), 51.1 (paper), 25.6 (bloch_t
 - **Open Λ with transit** ([6] §1.3; [7] eqs. 74–76; thesis atoms.tex:363 for
   4-level D1+D2): loss Γt from all levels and coherences, influx G_i Γt,
   G_i = g_i/(g1+g2). Closed form [6] eqs. 1.49–1.53:
-  χ ∝ G2 (i − Δ/γ)/(1 + Δ²/γ² + E²/Es²), Es² = [2b(1+a)/(1+b)](ħγ/μ)²,
+  χ ∝ G2 (i − Δ/γ)/(1 + Δ²/γ² + E²/Es²), Es² = [2b(1+a)/(1+b)]·(ħγ/μ)²,
   a = Γ/2γ, b = Γt/γ, γ = Γ/2 + Γt.
   Checked numerically by Lindblad steady state (Γt = 1e-3 Γ, Δ = 0, −5Γ):
   χ(Is)/χ(0) = 0.50000, Es²/Es,2lvl² = 0.003996 ≈ 4Γt/Γ

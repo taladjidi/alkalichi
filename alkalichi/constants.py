@@ -1,0 +1,155 @@
+"""Physical constants and Rb85/Rb87 D1 and D2 line data, with their sources."""
+
+import math
+from dataclasses import dataclass
+from fractions import Fraction
+
+# General constants (Steck Rb87 Table 1; eps0 kept as Steck's value, not CODATA 2018).
+SPEED_OF_LIGHT = 2.99792458e8  # m/s; exact
+VACUUM_PERMITTIVITY = 8.854187817e-12  # F/m; Steck Rb87 Table 1
+HBAR = 1.054571817e-34  # J s; Steck Rb87 Table 1
+BOLTZMANN = 1.380649e-23  # J/K; Steck Rb87 Table 1
+TORR = 101325.0 / 760.0  # Pa per torr
+MHZ = 2.0 * math.pi * 1e6  # rad/s per MHz
+HZ_PER_MHZ = 1e6  # Hz per MHz
+GROUND_J = Fraction(1, 2)  # ground-state electronic angular momentum
+
+
+@dataclass(frozen=True)
+class LineData:
+    """Data for one D line of an alkali isotope.
+
+    Attributes:
+        excited_j: Excited-state electronic angular momentum J'.
+        frequency: Line centroid, Hz.
+        decay_rate: Natural decay rate Gamma, rad/s.
+        reduced_dipole: Reduced dipole <J||er||J'>, C m.
+        excited_shift: Excited F' mapped to its shift in MHz from the excited centroid.
+    """
+
+    excited_j: Fraction
+    frequency: float
+    decay_rate: float
+    reduced_dipole: float
+    excited_shift: dict[int, float]
+
+
+@dataclass(frozen=True)
+class IsotopeData:
+    """Mass, nuclear spin and line data of one alkali isotope.
+
+    Attributes:
+        mass: Atomic mass, kg.
+        nuclear_spin: Nuclear spin I.
+        ground_shift: Ground F mapped to its shift in MHz from the ground centroid.
+        lines: Line name (e.g. "D2") mapped to its LineData.
+    """
+
+    mass: float
+    nuclear_spin: Fraction
+    ground_shift: dict[int, float]
+    lines: dict[str, LineData]
+
+
+# Rb87 (source: Steck Rb87 rev 2.3.4 Tables 2, 3, 4 and Figs. 2, 3).
+RB87 = IsotopeData(
+    mass=1.44316089500e-25,
+    nuclear_spin=Fraction(3, 2),
+    ground_shift={1: -4271.676631815181, 2: 2563.005979089109},
+    lines={
+        "D1": LineData(
+            Fraction(1, 2),
+            377.107463380e12,
+            5.7500 * MHZ,
+            2.5377e-29,
+            {1: -509.06, 2: 305.44},
+        ),
+        "D2": LineData(
+            Fraction(3, 2),
+            384.2304844685e12,
+            6.0666 * MHZ,
+            3.58424e-29,
+            {0: -302.0738, 1: -229.8518, 2: -72.9112, 3: 193.7407},
+        ),
+    },
+)
+
+# Rb85 (source: Steck Rb85 rev 2.3.4 Tables 2, 3, 4 and Figs. 2, 3).
+RB85 = IsotopeData(
+    mass=1.40999344065e-25,
+    nuclear_spin=Fraction(5, 2),
+    ground_shift={2: -1770.8439228, 3: 1264.8885163},
+    lines={
+        "D1": LineData(
+            Fraction(1, 2),
+            377.107385690e12,
+            5.7500 * MHZ,
+            2.5377e-29,
+            {2: -210.923, 3: 150.659},
+        ),
+        "D2": LineData(
+            Fraction(3, 2),
+            384.230406373e12,
+            6.0666 * MHZ,
+            3.58425e-29,
+            {1: -113.307, 2: -83.955, 3: -20.503, 4: 100.357},
+        ),
+    },
+)
+
+ISOTOPES = {"Rb85": RB85, "Rb87": RB87}
+
+# Vapour pressure (Steck 2.3.4 eq. 1).
+VAPOUR_A_TORR = 2.881  # dimensionless, log10 of P in torr; Steck 2.3.4 eq. 1
+VAPOUR_LIQUID_A = 4.312  # dimensionless, log10 of P in torr; Steck 2.3.4 eq. 1
+VAPOUR_SOLID_A = 4.857  # dimensionless, log10 of P in torr; Steck 2.3.4 eq. 1
+VAPOUR_LIQUID_B = 4040.0  # K; Steck 2.3.4 eq. 1
+VAPOUR_SOLID_B = 4215.0  # K; Steck 2.3.4 eq. 1
+MELTING_POINT = 312.45  # K (39.30 C); Steck Rb87 Table 2
+
+# Collision constants.
+SELF_BROADENING_PREFACTOR = {"D1": 1.0, "D2": math.sqrt(2.0)}  # Weller 2011 eqs. 2, 3
+SAGLE_TRANSIT_FACTOR = math.sqrt(
+    2.0 / (math.pi * math.log(2.0))
+)  # dimensionless; Sagle 1996, 0.95836
+SPIN_EXCHANGE_CROSS_SECTION = (
+    2.05e-18  # m^2 (2.05e-14 cm^2); Shuker arXiv:0807.3110 sec. III.A
+)
+
+
+@dataclass(frozen=True)
+class DetuningReference:
+    """Absolute laser frequency a lab detuning is measured from.
+
+    Attributes:
+        line: The D line it sits on ("D2" for all three references).
+        frequency: Absolute frequency, Hz.
+    """
+
+    line: str
+    frequency: float
+
+
+# Detuning references (owner decision, 2026-12-01).
+DETUNING_REFERENCES = {
+    # Hz; Rb87 F=2 -> F'=3, Steck Rb87 Table 3 and Fig. 2
+    "F2_F3p": DetuningReference(
+        "D2",
+        RB87.lines["D2"].frequency
+        + HZ_PER_MHZ * (RB87.lines["D2"].excited_shift[3] - RB87.ground_shift[2]),
+    ),
+    # Hz; Steck Rb87 Table 3
+    "D2_centroid": DetuningReference("D2", RB87.lines["D2"].frequency),
+    # Hz; Rb85 F=3 -> F'=2/3 crossover (mean of the two transitions), Steck Rb85 Table 3 and Fig. 2
+    "Rb85_co": DetuningReference(
+        "D2",
+        RB85.lines["D2"].frequency
+        + HZ_PER_MHZ
+        * (
+            0.5
+            * (RB85.lines["D2"].excited_shift[2] + RB85.lines["D2"].excited_shift[3])
+            - RB85.ground_shift[3]
+        ),
+    ),
+}
+DEFAULT_DETUNING_REFERENCE = "F2_F3p"  # owner 2026-12-01

@@ -1,0 +1,139 @@
+"""chi(I) table on the Zeeman production basis: grid, nodes, interpolation and arguments."""
+
+import math
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from alkalichi.basis import build_basis
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.susceptibility import collision_rates, core_detuning, susceptibility
+from alkalichi.table import (
+    build_chi_table,
+    interpolate_chi,
+    table_intensities,
+)
+
+T_OWNER = 423.15  # K; owner 2026-12-01
+WAIST = 2.23e-3  # m; owner 2026-12-01
+DETUNING = -2e9  # Hz from F2_F3p; worst owner detuning for the grid error
+LENGTH = 0.2  # m
+PHASE_TARGET = math.pi / 5000  # rad; 1/100 of the owner's pi/50 lab accuracy
+N_VELOCITY = 41  # mesh converged to 3e-12 rad in the regime (test_susceptibility)
+ZEEMAN = build_basis("Rb87", ("D2",), "zeeman")
+HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
+K = 2 * np.pi / ZEEMAN.wavelength["D2"]
+CHI_ZERO = (
+    0.0027957626668106863 + 1.1574563251709454e-05j
+)  # measured, Zeeman, n_velocity 41
+GRID_POINTS = 3073  # 512 x 6 + 1
+_SUP = build_superoperators(ZEEMAN)
+_RATES = collision_rates(ZEEMAN, "D2", T_OWNER, WAIST)
+_DELTA = core_detuning(ZEEMAN, DETUNING)
+_MESH = tuple(jnp.asarray(a) for a in doppler_mesh(N_VELOCITY))
+
+
+def _exact(intensity):
+    """Doppler-averaged chi(I) on the Zeeman basis, computed directly."""
+    return complex(
+        susceptibility(
+            intensity,
+            basis=ZEEMAN,
+            sup=_SUP,
+            line="D2",
+            delta=_DELTA,
+            rates=_RATES,
+            mesh=_MESH,
+        )
+    )
+
+
+@pytest.fixture(scope="module")
+def table():
+    """Production-default table at the owner parameters, n_velocity 41."""
+    return build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY)
+
+
+def test_defaults_to_production_basis(table):
+    """The default basis is Rb87 D2 Zeeman, referenced to F2_F3p, and inputs are stored."""
+    assert (table.isotope, table.line, table.resolution) == ("Rb87", "D2", "zeeman")
+    assert table.detuning_reference == "F2_F3p"
+    assert (table.temperature, table.waist, table.detuning) == (
+        T_OWNER,
+        WAIST,
+        DETUNING,
+    )
+    assert table.wavelength == ZEEMAN.wavelength["D2"]
+
+
+def test_grid(table):
+    """The grid has 512 points per decade over 1 to 1e6 W/m^2 and a complex128 chi."""
+    grid = table_intensities(1.0, 1e6, GRID_POINTS)
+    assert table.n_points == GRID_POINTS
+    assert table.chi.dtype == np.complex128
+    assert table.chi.shape == (GRID_POINTS,)
+    assert grid[0] == pytest.approx(1.0, rel=1e-14)
+    assert grid[-1] == pytest.approx(1e6, rel=1e-14)
+    assert np.diff(np.log10(grid)) == pytest.approx(1 / 512, rel=1e-9)
+
+
+def test_nodes_and_zero(table):
+    """chi_zero matches the measured value and nodes match the direct evaluation."""
+    grid = table_intensities(1.0, 1e6, GRID_POINTS)
+    assert table.chi_zero == pytest.approx(CHI_ZERO, rel=1e-9)
+    for k in (0, 1536, 3072):
+        assert table.chi[k] == pytest.approx(_exact(grid[k]), rel=1e-12)
+
+
+def test_interpolation_error_below_target(table):
+    """Midpoint phase error of the 512-ppd table is below the phase target."""
+    fine = build_chi_table(
+        T_OWNER, WAIST, DETUNING, points_per_decade=1024, n_velocity=N_VELOCITY
+    )
+    grid1024 = table_intensities(1.0, 1e6, fine.n_points)
+    error = np.abs(interpolate_chi(table, grid1024[1::2]) - fine.chi[1::2])
+    assert K * LENGTH / 2 * np.max(error) < PHASE_TARGET
+
+
+def test_below_minimum_is_linear(table):
+    """Below I_min the interpolation is linear in I, and I = 0 gives chi_zero."""
+    for intensity in (0.1, 0.5, 0.9):
+        error = interpolate_chi(table, intensity) - _exact(intensity)
+        assert K * LENGTH / 2 * abs(error) < 1e-7
+    assert interpolate_chi(table, 0.0) == table.chi_zero
+
+
+def test_clamp_above_maximum(table):
+    """Above I_max the interpolation is clamped to the last node."""
+    assert interpolate_chi(table, 2e6) == table.chi[-1]
+
+
+def test_hyperfine_ablation_table():
+    """The hyperfine ablation table has 8 points per decade and the same chi_zero."""
+    table = build_chi_table(
+        T_OWNER,
+        WAIST,
+        DETUNING,
+        basis=HYPERFINE,
+        points_per_decade=8,
+        n_velocity=N_VELOCITY,
+    )
+    assert table.resolution == "hyperfine"
+    assert table.n_points == 49
+    assert table.chi_zero == pytest.approx(CHI_ZERO, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"intensity_min": 0.0},
+        {"intensity_min": 1e6, "intensity_max": 1.0},
+        {"points_per_decade": 0},
+        {"detuning_reference": "F1_F0p"},
+    ],
+)
+def test_invalid_arguments(kwargs):
+    """Invalid edges, density or reference raise ValueError."""
+    with pytest.raises(ValueError):
+        build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, **kwargs)

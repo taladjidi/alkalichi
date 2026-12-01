@@ -1,0 +1,125 @@
+"""Steady-state checks against two-level and open-Lambda closed forms, in physical variables."""
+
+from math import pi
+
+import numpy as np
+import pytest
+from alkalichi.basis import build_basis
+from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.steady import assemble_liouvillian, steady_state
+
+GAMMA = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3, D2 natural decay rate
+DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3, reduced dipole of D2
+NUMBER_DENSITY = 1e19  # m^-3; test atomic density
+OPEN_LAMBDA_FACTOR = (
+    5 / 8
+)  # dimensionless; thermal weight of the open-Lambda ground state
+TWO_LEVEL_SATURATION = (1e-3, 1, 1e3)  # Omega^2 / (Gamma gamma)
+TWO_LEVEL_DETUNING = (0, 0.5, -3, -600)  # D / gamma
+OPEN_LAMBDA_RATE = (1e-2, 1e-5)  # Gamma_t / Gamma
+OPEN_LAMBDA_DETUNING = (0, -5, -100)  # D / Gamma
+OPEN_LAMBDA_SATURATION = (1e-6, 1, 1e3)  # Omega^2 / Omega_s^2
+CLOSED_FORM_RTOL = 1e-10  # relative; closed forms are reached to machine precision
+PHYSICAL_RATES = {"omega": 2e9, "self": 6.5e7, "transit": 1.2e5, "spin_exchange": 9.4e4}
+BATCH_ATOL = 1e-14  # absolute; batched and unbatched solves agree
+POPULATION_ATOL = 1e-12  # absolute; populations sum to one and are not negative
+DETUNING_GRID_HZ = (-6e9, 1e9)  # Hz; batched detuning range of the physical check
+DETUNING_POINTS = 15  # number of detunings in the physical check
+BATCH_INDEX = 3  # batch element compared against the unbatched solve
+
+
+def _chi(sup, readout_x, omega):
+    """Susceptibility chi = 2 N d^2 / (eps0 hbar) * (readout @ x) / Omega."""
+    return (
+        2
+        * NUMBER_DENSITY
+        * DIPOLE**2
+        / (VACUUM_PERMITTIVITY * HBAR)
+        * readout_x
+        / omega
+    )
+
+
+@pytest.mark.parametrize("saturation", TWO_LEVEL_SATURATION)
+@pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
+def test_two_level(two_level, saturation, ratio):
+    assert GAMMA == two_level.decay_rate["D2"]
+    assert DIPOLE == two_level.reduced_dipole["D2"]
+    gamma_self = GAMMA / 2
+    gamma = GAMMA / 2 + gamma_self / 2
+    rabi = np.sqrt(saturation * GAMMA * gamma)
+    detuning = ratio * gamma
+    sup = build_superoperators(two_level)
+    liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, gamma_self, 0.0, 0.0)
+    x = steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row)
+    chi = _chi(sup, np.asarray(sup.readout["D2"] @ x), rabi)
+    expected = (
+        NUMBER_DENSITY
+        * DIPOLE**2
+        / (VACUUM_PERMITTIVITY * HBAR * gamma)
+        * (1j - ratio)
+        / (1 + ratio**2 + rabi**2 / (GAMMA * gamma))
+    )
+    assert abs(chi - expected) <= CLOSED_FORM_RTOL * abs(expected)
+
+
+@pytest.mark.parametrize("saturation", OPEN_LAMBDA_SATURATION)
+@pytest.mark.parametrize("detuning_ratio", OPEN_LAMBDA_DETUNING)
+@pytest.mark.parametrize("rate_ratio", OPEN_LAMBDA_RATE)
+def test_open_lambda(open_lambda, rate_ratio, detuning_ratio, saturation):
+    assert GAMMA == open_lambda.decay_rate["D2"]
+    assert DIPOLE == open_lambda.reduced_dipole["D2"]
+    transit = rate_ratio * GAMMA
+    gamma = GAMMA / 2 + transit
+    omega_s_sq = 2 * gamma * transit * (GAMMA + transit) / (GAMMA / 2 + 2 * transit)
+    rabi = np.sqrt(saturation * omega_s_sq)
+    detuning = detuning_ratio * GAMMA
+    sup = build_superoperators(open_lambda)
+    liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, 0.0, transit, 0.0)
+    x = steady_state(liouvillian, transit * sup.thermal, sup.trace_row)
+    chi = _chi(sup, np.asarray(sup.readout["D2"] @ x), rabi)
+    delta = detuning / gamma
+    expected = (
+        OPEN_LAMBDA_FACTOR
+        * NUMBER_DENSITY
+        * DIPOLE**2
+        / (VACUUM_PERMITTIVITY * HBAR * gamma)
+        * (1j - delta)
+        / (1 + delta**2 + rabi**2 / omega_s_sq)
+    )
+    assert abs(chi - expected) <= CLOSED_FORM_RTOL * abs(expected)
+
+
+def test_rb87_state_is_physical():
+    basis = build_basis("Rb87", ("D2",), "hyperfine")
+    sup = build_superoperators(basis)
+    detunings = 2 * pi * np.linspace(*DETUNING_GRID_HZ, DETUNING_POINTS)
+    rates = PHYSICAL_RATES
+    source = rates["transit"] * sup.thermal
+    liouvillian = assemble_liouvillian(
+        sup,
+        "D2",
+        detunings,
+        rates["omega"],
+        rates["self"],
+        rates["transit"],
+        rates["spin_exchange"],
+    )
+    x = np.asarray(steady_state(liouvillian, source, sup.trace_row))
+    n = basis.energy.size
+    populations = x[:, :n]
+    np.testing.assert_allclose(populations.sum(axis=1), 1.0, atol=POPULATION_ATOL)
+    assert populations.min() > -POPULATION_ATOL
+    single = assemble_liouvillian(
+        sup,
+        "D2",
+        detunings[BATCH_INDEX],
+        rates["omega"],
+        rates["self"],
+        rates["transit"],
+        rates["spin_exchange"],
+    )
+    x_single = np.asarray(steady_state(single, source, sup.trace_row))
+    np.testing.assert_allclose(x[BATCH_INDEX], x_single, atol=BATCH_ATOL)
+    assert np.all(np.isfinite(x))

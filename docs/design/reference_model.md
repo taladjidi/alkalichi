@@ -31,7 +31,7 @@ clamp above I_max with the maximum I reported; `set_medium` unified with V; NLSE
   observable. Fast models are then built from the effects that survive.
 - **Not asked:** exact agreement with data; speed; the NLSE contract.
 - **Owner inputs (2026-12-01):** isotopically pure ⁸⁷Rb, cell length 20 cm, single beam,
-  w = 2.23 mm (1/e² intensity radius), 150 °C, Δ = 2–5 GHz red of D2, cell inner radius
+  w = 2.23 mm (1/e² intensity radius), 150 °C, Δ = −2 to −5 GHz from the ⁸⁷Rb F=2→F′=3 line (named reference `F2_F3p`, alkalichi.constants.DETUNING_REFERENCES), cell inner radius
   12.7 mm, power 0.5–5 W, observable = total phase through the cell by interferometry,
   accuracy π/50 rad. **B = 0 for now** (cell unshielded; field effects deferred).
   **Diffraction and self-defocusing are part of the model from the start.**

@@ -10,6 +10,7 @@ dependencies = [
   "jax>=0.7",
   "numpy>=2",
   "scipy",
+  "sympy>=1.14",
 ]
 
 [dependency-groups]

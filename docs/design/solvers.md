@@ -4,7 +4,7 @@ Status (2026-12-01): §3–5 and §7 (basis, Liouvillian, steady state, checks) 
 of [reference_model.md](reference_model.md) §0 and are built first. §6 and P3 (trajectory
 solver) are superseded by reference_model.md §3.
 
-Status: draft for owner review. Inputs: [HANDOFF.md](../../HANDOFF.md) owner decisions,
+Status: draft for owner review. Inputs: `HANDOFF.md` (repo root) owner decisions,
 [physics survey](../research/physics.md), [library survey](../research/libraries.md),
 NLSE draft `spec_A.md` (sign conventions §2.1, χ table §4.2), the Metal FFI spike
 [spikes/metal_ffi/README.md](https://github.com/taladjidi/alkalichi/blob/0de94162b6895db6c36a3da7b6d0224c61eb278d/spikes/metal_ffi/README.md).
