@@ -15,6 +15,7 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   `.github/workflows/ci.yml`. Build backend hatchling until native/ lands (then
   scikit-build-core). License GPLv3 (owner).
 - Collision/SE/trapping/wall inputs sourced: [docs/research/collisions.md](docs/research/collisions.md).
+- Group theses (Baker-Rasooli 2025, Piekarski 2025, Abuzarli 2022) read: validation targets and model failures in [docs/research/theses.md](docs/research/theses.md). They use the Nesmeyanov density (16 % below Steck 2.3.4) and five different detuning references.
 - No write access to Quantum-Optics-LKB/Transit: work goes to the fork
   `taladjidi/alkalichi`, PR back to the org later. The org rename needs an admin.
 

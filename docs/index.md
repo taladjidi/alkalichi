@@ -33,4 +33,5 @@ research/audit-2026-12
 research/physics
 research/libraries
 research/collisions
+research/theses
 ```
