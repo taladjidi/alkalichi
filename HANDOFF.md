@@ -58,6 +58,15 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   √2-wide beam, meaningless fit errors). solvers.md P3 withdrawn; solvers.md needs a
   rewrite around switchable physics terms.
 
+- **Propagation (owner, 2026-12-01):** z-march, no global joint solve (light forward,
+  atoms local in z). Split-step stays as diffraction | medium; the medium substep uses
+  the full complex χ(I) (index and absorption saturate differently, so not
+  V + alpha + n2/I_sat). Local tiers 0–1: tabulated χ_NL(I) inside NLSE's step,
+  integrated per pixel. Nonlocal tiers 2–3 (rate-equation transport, DSMC): complex
+  χ(x, y) set by an NLSE callback per slab. Uniform Re χ(0) subtracted upstream.
+  Requested from the NLSE session (nlse-tangui-bf) on 2026-12-01; awaiting its plan.
+  reference_model.md to be rewritten as this tier ladder (tier 1 first).
+
 ## Open items
 1. Reference ("gold") model spec drafted: [docs/design/reference_model.md](docs/design/reference_model.md)
    (owner, 2026-12-01: Rb87, 20 cm cell, single beam w = 2.23 mm, unshielded,
