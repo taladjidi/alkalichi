@@ -12,3 +12,7 @@ build/
 .cache/
 docs/_build/
 docs/api/generated/
+
+# Local agent notes, not published
+HANDOFF.md
+CLAUDE.md
