@@ -1,0 +1,309 @@
+import dataclasses
+import math
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from alkalichi.ballistic import kernel, plane_grid, radial_grid
+from alkalichi.basis import build_basis
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.nonlocal_chi import (
+    CELL_RADIUS,
+    RADIAL_WALL_MARGIN,
+    Transport,
+    chi_map,
+    default_transport,
+    nonlocal_medium,
+)
+from alkalichi.pumping import build_pumping_table
+from alkalichi.susceptibility import (
+    collision_rates,
+    core_detuning,
+    linear_susceptibility,
+    susceptibility,
+)
+from alkalichi.table import production_basis
+from jax import tree_util
+from scipy import integrate, special
+
+TEMPERATURE = 423.15  # K; owner regime, 150 C
+DETUNING = -2e9  # Hz from F=2 -> F'=3
+WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
+N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
+NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
+
+BASIS = production_basis()
+SUP = build_superoperators(BASIS)
+RATES = collision_rates(BASIS, "D2", TEMPERATURE, WAIST)
+MESH = tuple(jnp.asarray(a) for a in doppler_mesh(N_VELOCITY))
+DELTA = core_detuning(BASIS, DETUNING)
+TRANSIT_TABLE = build_pumping_table(
+    TEMPERATURE,
+    DETUNING,
+    local_rate=float(RATES.transit),
+    intensity_min=NODES[0],
+    intensity_max=NODES[1],
+    points_per_decade=1,
+    n_velocity=N_VELOCITY,
+)
+CONSERVING_TABLE = build_pumping_table(
+    TEMPERATURE,
+    DETUNING,
+    intensity_min=NODES[0],
+    intensity_max=NODES[1],
+    points_per_decade=1,
+    n_velocity=N_VELOCITY,
+)
+RADIAL = radial_grid(
+    256, 25e-3
+)  # m; reaches RADIAL_WALL_MARGIN l = 12.1 mm beyond the wall
+
+
+def _tier1(intensity):
+    """Tier-1 chi(I) at the owner's waist; chi(0) is the exact linear limit."""
+    kwargs = {
+        "basis": BASIS,
+        "sup": SUP,
+        "line": "D2",
+        "delta": DELTA,
+        "rates": RATES,
+        "mesh": MESH,
+    }
+    if intensity == 0.0:
+        return complex(linear_susceptibility(**kwargs))
+    else:
+        return complex(susceptibility(intensity, **kwargs))
+
+
+def _gaussian(radius, power, waist):
+    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
+
+
+def test_no_transport_is_tier1_per_pixel():
+    x = np.linspace(-1e-3, 1e-3, 4)
+    grid = plane_grid(x, x, math.inf)
+    medium = nonlocal_medium(grid, TRANSIT_TABLE, Transport(0.0, 1e5, math.inf))
+    intensity = np.array(TRANSIT_TABLE.intensities)[[0, 1, 2, 3]][:, None] * np.ones(4)
+    chi, state = chi_map(medium, intensity, tolerance=1e-12)
+    expected = [_tier1(float(i)) for i in intensity[:, 0]]
+    np.testing.assert_allclose(
+        np.asarray(chi), np.array(expected)[:, None] * np.ones(4), rtol=1e-10
+    )
+    assert state.residual <= 1e-11
+
+
+def test_uniform_beam_with_transport_is_tier1():
+    x = np.linspace(-1e-3, 1e-3, 8)
+    grid = plane_grid(x, x, math.inf)
+    transport = Transport(
+        TRANSIT_TABLE.speed, TRANSIT_TABLE.spin_exchange_rate, math.inf
+    )
+    medium = nonlocal_medium(grid, TRANSIT_TABLE, transport)
+    intensity = float(TRANSIT_TABLE.intensities[2])
+    chi, _ = chi_map(medium, np.full((8, 8), intensity), tolerance=1e-12)
+    np.testing.assert_allclose(np.asarray(chi), _tier1(intensity), rtol=1e-10)
+
+
+def test_dark_cell_is_linear_chi():
+    medium = nonlocal_medium(RADIAL, TRANSIT_TABLE, default_transport(TRANSIT_TABLE))
+    chi, _ = chi_map(medium, np.zeros(RADIAL.r.size))
+    np.testing.assert_allclose(np.asarray(chi), _tier1(0.0), rtol=1e-12)
+    no_light = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    _, state = chi_map(no_light, np.zeros(RADIAL.r.size))
+    np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
+
+
+def test_ground_population_is_conserved():
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    _, state = chi_map(medium, _gaussian(RADIAL.r, 1.0, WAIST), tolerance=1e-10)
+    deviation = np.asarray(state.deviation)
+    assert np.abs(deviation.sum(axis=1)).max() <= 1e-11 * np.abs(deviation).max()
+    np.testing.assert_array_equal(deviation[..., RADIAL.r >= CELL_RADIUS], 0.0)
+
+
+CONVOLUTIONS = [0]  # host-side count of kernel convolutions, one per GMRES matvec
+
+
+def _count_convolution():
+    CONVOLUTIONS[0] += 1
+
+
+def _counting_convolve(field, inner):
+    """inner(field), counting each call on the host."""
+    jax.debug.callback(_count_convolution)
+    return inner(field)
+
+
+def _convolutions(medium, intensity, initial):
+    """chi_map at tolerance 1e-10 and the number of kernel convolutions it took."""
+    CONVOLUTIONS[0] = 0
+    chi, state = chi_map(medium, intensity, initial=initial, tolerance=1e-10)
+    jax.effects_barrier()
+    return chi, state, CONVOLUTIONS[0]
+
+
+def test_warm_start_and_nonconvergence():
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    counting = dataclasses.replace(
+        medium,
+        convolve=tree_util.Partial(_counting_convolve, inner=medium.convolve),
+    )
+    intensity = _gaussian(RADIAL.r, 1.0, WAIST)
+    chi, state, cold = _convolutions(counting, intensity, None)
+    # next slab: 1 % less power, as after absorption; the same slab again
+    _, _, warm = _convolutions(counting, 0.99 * intensity, state)
+    again, repeat, same = _convolutions(counting, intensity, state)
+    assert warm < cold
+    assert same < warm
+    np.testing.assert_allclose(np.asarray(again), np.asarray(chi), rtol=1e-9)
+    assert repeat.residual <= 1e-9
+    with pytest.raises(RuntimeError, match="did not converge"):
+        chi_map(medium, intensity, tolerance=1e-30)
+
+
+def test_rejects_bad_shapes_and_grids():
+    transport = default_transport(CONSERVING_TABLE)
+    medium = nonlocal_medium(RADIAL, CONSERVING_TABLE, transport)
+    with pytest.raises(ValueError, match="window"):
+        chi_map(medium, np.zeros(RADIAL.r.size + 1))
+    with pytest.raises(ValueError, match="beyond"):
+        nonlocal_medium(radial_grid(16, 10e-3), CONSERVING_TABLE, transport)
+    reach = CELL_RADIUS + RADIAL_WALL_MARGIN * transport.speed / transport.rate
+    with pytest.raises(ValueError, match="mean free paths"):
+        nonlocal_medium(radial_grid(64, 0.99 * reach), CONSERVING_TABLE, transport)
+    with pytest.raises(ValueError, match="beyond"):
+        nonlocal_medium(RADIAL, CONSERVING_TABLE, Transport(1.0, 1.0, math.inf))
+    window = np.linspace(-1e-3, 1e-3, 8)
+    with pytest.raises(ValueError, match="hold the cell"):
+        nonlocal_medium(
+            plane_grid(window, window, math.inf), CONSERVING_TABLE, transport
+        )
+    with pytest.raises(ValueError, match="positive"):
+        Transport(1.0, 0.0, CELL_RADIUS)
+
+
+def test_off_centre_window_sees_the_wall_on_the_cell_axis():
+    # Both windows sit on the same 0.2 mm lattice and get boxes of the same size centred on the
+    # cell axis, hence the same periodic cell: chi agrees where they overlap. A box centred on the
+    # shifted window ends at x = -10.4 mm and cuts the cell (measured 6e-8 relative mismatch).
+    spacing = 0.2e-3
+    centred = np.arange(60) * spacing - 6e-3
+    shifted = np.arange(60) * spacing - 2e-3  # x in [-2, 9.8] mm
+    transport = default_transport(CONSERVING_TABLE)
+    chis = []
+    for x in (centred, shifted):
+        grid = plane_grid(x, x, CELL_RADIUS)
+        box_x, _ = grid.box_axes()
+        assert box_x[0] <= -CELL_RADIUS and box_x[-1] >= CELL_RADIUS
+        medium = nonlocal_medium(grid, CONSERVING_TABLE, transport)
+        intensity = _gaussian(np.hypot(x[:, None], x[None, :]), 0.05, 0.5e-3)
+        chis.append(np.asarray(chi_map(medium, intensity, tolerance=1e-10)[0]))
+    overlap = slice(20, 60), slice(0, 40)  # centred[20:] == shifted[:40]
+    np.testing.assert_allclose(centred[overlap[0]], shifted[overlap[1]], atol=1e-15)
+    np.testing.assert_allclose(
+        chis[1][overlap[1], overlap[1]], chis[0][overlap[0], overlap[0]], rtol=1e-9
+    )
+
+
+def test_plane_window_matches_radial_grid_in_production():
+    # Production path: default table (23 Doppler classes, 64 nodes per decade), 64^2 window of
+    # 12 mm in the padded box with the wall at CELL_RADIUS, against the radial grid.
+    # Measured max |d chi_plane - d chi_radial| / max |d chi_radial|: 1.6e-4 at 0.5 W, 2.2e-4 at 5 W.
+    table = build_pumping_table(TEMPERATURE, DETUNING)
+    transport = default_transport(table)
+    x = (np.arange(64) - 31.5) * (12e-3 / 64)
+    plane = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)
+    radial_nodes = radial_grid(1024, 25e-3)
+    radial = nonlocal_medium(radial_nodes, table, transport)
+    radius = np.hypot(x[:, None], x[None, :])
+    dark_plane = np.asarray(chi_map(plane, np.zeros((64, 64)))[0])
+    dark_radial = np.asarray(chi_map(radial, np.zeros(radial_nodes.r.size))[0])
+    for power in (0.5, 5.0):
+        plane_chi = np.asarray(chi_map(plane, _gaussian(radius, power, WAIST))[0])
+        radial_chi = np.asarray(
+            chi_map(radial, _gaussian(radial_nodes.r, power, WAIST))[0]
+        )
+        reference = radial_chi - dark_radial
+        on_window = np.interp(radius, radial_nodes.r, reference.real) + 1j * np.interp(
+            radius, radial_nodes.r, reference.imag
+        )
+        error = np.abs(plane_chi - dark_plane - on_window).max()
+        assert error <= 3e-4 * np.abs(reference).max()
+
+
+HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
+WEAK_PEAK = 1e-3  # W/m^2; << the first table node, so the response is linear
+SOURCE_WAIST = 0.5e-3  # m
+
+
+def _weighted_source(source_radius, radius, speed, rate):
+    if source_radius == 0.0:
+        return 0.0
+    else:
+        return (
+            2
+            * math.pi
+            * source_radius
+            * kernel(source_radius, speed, rate)
+            * math.exp(-2 * (radius - source_radius) ** 2 / SOURCE_WAIST**2)
+            * special.i0e(4 * radius * source_radius / SOURCE_WAIST**2)
+        )
+
+
+def _ballistic_gaussian(radius, speed, rate):
+    """Closed form G * exp(-2 r^2 / w^2) by real-space quadrature."""
+    split = radius + 5 * SOURCE_WAIST
+    points = [radius] if radius > 0 else None
+    args = (radius, speed, rate)
+    near, _ = integrate.quad(
+        _weighted_source, 0.0, split, args=args, limit=500, points=points
+    )
+    far, _ = integrate.quad(_weighted_source, split, np.inf, args=args, limit=500)
+    return near + far
+
+
+def test_weak_beam_follows_ballistic_green_function():
+    # Hyperfine basis: S0 = R_SE (p_th 1^T - 1); with gamma_c = R_SE, (gamma_c + S0) delta = 0
+    # for 1^T delta = 0, so delta = m G * [I S1 p_th] exactly at first order in I.
+    table = build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        basis=HYPERFINE,
+        intensity_min=1.0,
+        intensity_max=10.0,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    transport = default_transport(table)
+    medium = nonlocal_medium(RADIAL, table, transport)
+    profile = np.exp(-2 * RADIAL.r**2 / SOURCE_WAIST**2)
+    _, state = chi_map(medium, WEAK_PEAK * profile, tolerance=1e-12)
+    slope = (
+        (table.generator[1] - table.generator[0]) @ table.thermal / table.intensities[1]
+    )
+    nodes = [
+        0,
+        int(np.searchsorted(RADIAL.r, 0.5e-3)),
+        int(np.searchsorted(RADIAL.r, 2e-3)),
+    ]
+    spread = np.array(
+        [
+            _ballistic_gaussian(RADIAL.r[i], transport.speed, transport.rate)
+            for i in nodes
+        ]
+    )
+    expected = WEAK_PEAK * slope[:, :, None] * spread
+    np.testing.assert_allclose(
+        np.asarray(state.deviation)[..., nodes],
+        expected,
+        rtol=1e-5,
+        atol=1e-5 * np.abs(expected).max(),
+    )

@@ -35,6 +35,7 @@ explanation/obe
 explanation/doppler
 explanation/susceptibility
 explanation/tiers
+explanation/nonlocal
 ```
 
 ```{toctree}

@@ -36,7 +36,7 @@ share the same propagation step, so they can be compared on the same beam.
 |---|---|---|
 | 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | no |
 | 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
-| 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | no |
+| 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {doc}`nonlocal` |
 | 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | no |
 
 Tier 1 is local: the response at a point depends only on the intensity at that point,

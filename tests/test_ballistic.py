@@ -1,0 +1,178 @@
+import math
+
+import numpy as np
+import pytest
+from alkalichi.ballistic import (
+    BOX_MARGIN,
+    PlaneGrid,
+    check_plane_box,
+    crop,
+    embed,
+    kernel,
+    kernel_multiplier,
+    plane_grid,
+    radial_grid,
+)
+from scipy import integrate, special
+
+SPEED = 284.5  # m/s; most probable Rb87 speed at 150 C
+RATE = 9.39e4  # s^-1; R_SE at 150 C
+WAIST = 0.5e-3  # m; Gaussian test source exp(-2 r^2 / w^2)
+
+
+def _weighted_kernel(radius):
+    return 2 * math.pi * radius * kernel(radius, SPEED, RATE) if radius > 0 else 0.0
+
+
+def _hankel_integrand(radius, wavenumber):
+    return _weighted_kernel(radius) * special.j0(wavenumber * radius)
+
+
+def _convolution_integrand(source_radius, radius):
+    if source_radius == 0.0:
+        return 0.0
+    else:
+        return (
+            _weighted_kernel(source_radius)
+            * math.exp(-2 * (radius - source_radius) ** 2 / WAIST**2)
+            * special.i0e(4 * radius * source_radius / WAIST**2)
+        )
+
+
+def _gaussian_convolution(radius):
+    """G * exp(-2 r^2 / w^2) at radius, by real-space quadrature (angular average = Bessel I0)."""
+    split = radius + 5 * WAIST
+    points = [radius] if radius > 0 else None
+    near, _ = integrate.quad(
+        _convolution_integrand, 0.0, split, args=(radius,), limit=500, points=points
+    )
+    far, _ = integrate.quad(
+        _convolution_integrand, split, np.inf, args=(radius,), limit=500
+    )
+    return near + far
+
+
+def test_kernel_integrates_to_inverse_rate():
+    total, _ = integrate.quad(_weighted_kernel, 0.0, np.inf, limit=400)
+    assert total * RATE == pytest.approx(1.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("wavenumber", [10.0, 300.0])
+def test_multiplier_is_hankel_transform_of_kernel(wavenumber):
+    transform, _ = integrate.quad(
+        _hankel_integrand, 0.0, 0.2, args=(wavenumber,), limit=2000
+    )
+    assert float(kernel_multiplier(wavenumber, SPEED, RATE)) == pytest.approx(
+        transform, rel=1e-8
+    )
+
+
+def test_multiplier_local_limits():
+    k = np.array([0.0, 1.0, 1e4])
+    np.testing.assert_allclose(kernel_multiplier(k, SPEED, RATE)[0], 1 / RATE, rtol=0)
+    np.testing.assert_allclose(kernel_multiplier(k, 0.0, RATE), 1 / RATE, rtol=0)
+    # diffusive small-k limit: 1/G~ = gamma + D k^2, D = u^2 / (2 gamma)
+    small = 1.0
+    expected = 1 / (RATE + SPEED**2 / (2 * RATE) * small**2)
+    assert float(kernel_multiplier(small, SPEED, RATE)) == pytest.approx(
+        expected, rel=1e-8
+    )
+
+
+def test_radial_convolution_matches_real_space_quadrature():
+    grid = radial_grid(256, 30e-3)
+    source = np.exp(-2 * grid.r**2 / WAIST**2)
+    result = np.asarray(grid.convolver(kernel_multiplier(grid.k, SPEED, RATE))(source))
+    nodes = [
+        0,
+        int(np.searchsorted(grid.r, 0.5e-3)),
+        int(np.searchsorted(grid.r, 2e-3)),
+    ]
+    reference = np.array([_gaussian_convolution(grid.r[i]) for i in nodes])
+    np.testing.assert_allclose(result[nodes], reference, rtol=2e-6)
+
+
+def test_plane_convolution_matches_real_space_quadrature():
+    n, width = 256, 30e-3
+    x = (np.arange(n) - n // 2) * (width / n)
+    grid = plane_grid(x, x, math.inf)
+    source = np.exp(-2 * grid.radius() ** 2 / WAIST**2)
+    result = np.asarray(
+        grid.convolver(kernel_multiplier(grid.wavenumber(), SPEED, RATE))(source)
+    )
+    centre, off = n // 2, n // 2 + 17  # x = 0 and x = 1.99 mm
+    reference = [_gaussian_convolution(0.0), _gaussian_convolution(abs(x[off]))]
+    # periodic images of the 30 mm box: 1e-5 on axis, 2e-4 at 2 mm (measured)
+    np.testing.assert_allclose(result[centre, [centre, off]], reference, rtol=3e-4)
+
+
+def test_plane_grid_pads_window_to_cover_cell():
+    x = np.linspace(-2e-3, 2e-3, 33)
+    y = np.linspace(-1e-3, 1e-3, 17)
+    grid = plane_grid(x, y, 12.7e-3)
+    spacing = x[1] - x[0]
+    assert all(
+        size * spacing >= 2 * 12.7e-3 * (1 + BOX_MARGIN) for size in grid.box_shape
+    )
+    bx, by = grid.box_axes()
+    np.testing.assert_allclose(
+        bx[grid.offset[0] : grid.offset[0] + x.size], x, atol=1e-15
+    )
+    np.testing.assert_allclose(
+        by[grid.offset[1] : grid.offset[1] + y.size], y, atol=1e-15
+    )
+    window = np.random.default_rng(0).normal(size=(3, x.size, y.size))
+    boxed = embed(window, grid.box_shape, grid.offset)
+    np.testing.assert_array_equal(crop(boxed, grid.window_shape(), grid.offset), window)
+    assert float(np.abs(boxed).sum()) == pytest.approx(float(np.abs(window).sum()))
+
+
+def test_plane_grid_without_wall_keeps_window():
+    x = np.linspace(-1e-3, 1e-3, 16)
+    grid = plane_grid(x, x, math.inf)
+    assert grid.box_shape == (16, 16)
+    assert grid.offset == (0, 0)
+
+
+def test_plane_grid_rejects_nonuniform_axis():
+    with pytest.raises(ValueError, match="uniform"):
+        plane_grid(np.array([0.0, 1.0, 3.0]), np.linspace(0, 1, 3), math.inf)
+
+
+def test_multiplier_rejects_nonpositive_rate():
+    for rate in (0.0, -1.0):
+        with pytest.raises(ValueError, match="positive"):
+            kernel_multiplier(1.0, SPEED, rate)
+
+
+def test_plane_box_is_centred_on_the_cell_axis():
+    # Off-centre window of the review: x in [-2, 9.8] mm. The box must hold the disk |r| < R with
+    # BOX_MARGIN around the axis x = y = 0, and the window must keep its coordinates.
+    x = np.arange(60) * 0.2e-3 - 2e-3
+    grid = plane_grid(x, x, 12.7e-3)
+    reach = 12.7e-3 * (1 + BOX_MARGIN)
+    bx, by = grid.box_axes()
+    for axis in (bx, by):
+        assert axis[0] - 0.1e-3 <= -reach and axis[-1] + 0.1e-3 >= reach
+        assert abs(axis[0] + axis[-1]) <= 0.2e-3  # centred within a pixel
+    np.testing.assert_allclose(
+        bx[grid.offset[0] : grid.offset[0] + x.size], x, atol=1e-15
+    )
+    np.testing.assert_allclose(
+        grid.radius()[grid.offset[0], grid.offset[1]], math.hypot(x[0], x[0])
+    )
+    # a window wider than the cell is kept whole, around the same axis
+    wide = np.arange(200) * 0.2e-3 - 20e-3
+    wide_grid = plane_grid(wide, wide, 12.7e-3)
+    assert wide_grid.offset[0] >= 0
+    assert wide_grid.offset[0] + wide.size <= wide_grid.box_shape[0]
+
+
+def test_check_plane_box_rejects_window_or_cell_outside_the_box():
+    x = np.linspace(-1e-3, 1e-3, 8)
+    with pytest.raises(ValueError, match="leaves the box"):
+        check_plane_box(PlaneGrid(x, x, (10, 10), (5, 5)), math.inf)
+    with pytest.raises(ValueError, match="hold the cell"):
+        check_plane_box(plane_grid(x, x, math.inf), 12.7e-3)
+    with pytest.raises(ValueError, match="hold the cell"):
+        check_plane_box(plane_grid(x, x, 5e-3), 12.7e-3)
