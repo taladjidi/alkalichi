@@ -9,6 +9,7 @@ import pytest
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
+from alkalichi.precision import get_precision, using_precision
 from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
@@ -52,6 +53,10 @@ MIXED_BATCH = (
     5  # intensities per lax.map step; 49 is not a multiple, so the tail is padded
 )
 MIXED_RTOL = 1e-12  # relative; float32 LU + 2 refinements, measured 1.3e-14 on chi
+FLOAT32_BAND = (
+    4e-9,
+    4e-7,
+)  # max |chi_float32 - chi_float64| of the owner table; measured 4.11e-8 (M3 Max), x10 either way; 606x doppler_tolerance
 
 
 def _exact(intensity):
@@ -107,6 +112,22 @@ def test_mixed_solver_matches_float64():
     assert (double.batch_size, mixed.batch_size) == (None, MIXED_BATCH)
     np.testing.assert_allclose(mixed.chi, double.chi, rtol=MIXED_RTOL, atol=0)
     assert mixed.chi_zero == pytest.approx(double.chi_zero, rel=MIXED_RTOL)
+
+
+def test_float32_error_band(table):
+    """The global float32 precision gives a plain-float32 table within its measured error band."""
+    with using_precision("float32"):
+        single = build_chi_table(
+            T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, devices=CPU
+        )
+    assert (single.solver, single.precision, table.precision) == (
+        "float32",
+        "float32",
+        "float64",
+    )
+    assert get_precision() == "float64"
+    error = np.max(np.abs(single.chi - table.chi))
+    assert FLOAT32_BAND[0] < error < FLOAT32_BAND[1]
 
 
 def test_defaults_to_production_basis(table):

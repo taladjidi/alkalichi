@@ -148,7 +148,7 @@ def coherence(
     line: str,
     detuning,
     rates: Rates,
-    solver: str = "float64",
+    solver: str | None = None,
 ):
     """Readout of the steady-state coherence of one velocity class at Rabi frequency Omega.
 
@@ -158,7 +158,7 @@ def coherence(
         line: "D1" or "D2".
         detuning: Class detuning Delta, rad/s.
         rates: Collision and Doppler rates.
-        solver: "float64" or "mixed"; see steady_state.
+        solver: steady_state solver; see steady_state.
 
     Returns:
         Complex readout sum_ge mu_ge rho_eg of the steady state.
@@ -181,7 +181,7 @@ def coherence(
 
 
 def coherence_slope(
-    sup: SuperOperators, line: str, detuning, rates: Rates, solver: str = "float64"
+    sup: SuperOperators, line: str, detuning, rates: Rates, solver: str | None = None
 ):
     """Exact d(readout)/dOmega at Omega = 0, by forward-mode autodiff.
 
@@ -190,7 +190,7 @@ def coherence_slope(
         line: "D1" or "D2".
         detuning: Class detuning Delta, rad/s.
         rates: Collision and Doppler rates.
-        solver: "float64" or "mixed"; see steady_state.
+        solver: steady_state solver; see steady_state.
 
     Returns:
         Linear-response coherence per unit Rabi frequency.
@@ -209,7 +209,7 @@ def _velocity_coherence(
     line: str,
     delta,
     rates: Rates,
-    solver: str,
+    solver: str | None,
 ):
     """Coherence of the velocity class u * velocity, which sees the detuning delta - k u x."""
     return coherence(
@@ -223,7 +223,7 @@ def _velocity_coherence(
 
 
 def _velocity_slope(
-    velocity, *, sup: SuperOperators, line: str, delta, rates: Rates, solver: str
+    velocity, *, sup: SuperOperators, line: str, delta, rates: Rates, solver: str | None
 ):
     """Linear-response coherence of the velocity class u * velocity."""
     return coherence_slope(
@@ -240,7 +240,7 @@ def susceptibility(
     delta,
     rates: Rates,
     mesh,
-    solver: str = "float64",
+    solver: str | None = None,
 ):
     """Doppler-averaged chi(I) of one line.
 
@@ -255,7 +255,7 @@ def susceptibility(
         delta: Core detuning of the laser at rest, rad/s.
         rates: Collision and Doppler rates.
         mesh: Doppler nodes and weights (x, w) from doppler_mesh.
-        solver: "float64" or "mixed"; see steady_state.
+        solver: steady_state solver; see steady_state.
 
     Returns:
         Complex susceptibility chi.
@@ -286,7 +286,7 @@ def linear_susceptibility(
     delta,
     rates: Rates,
     mesh,
-    solver: str = "float64",
+    solver: str | None = None,
 ):
     """Doppler-averaged linear chi(0), using the exact slope of each velocity class.
 
@@ -297,7 +297,7 @@ def linear_susceptibility(
         delta: Core detuning of the laser at rest, rad/s.
         rates: Collision and Doppler rates.
         mesh: Doppler nodes and weights (x, w) from doppler_mesh.
-        solver: "float64" or "mixed"; see steady_state.
+        solver: steady_state solver; see steady_state.
 
     Returns:
         Complex linear susceptibility chi(0).

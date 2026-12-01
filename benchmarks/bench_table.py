@@ -24,7 +24,7 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--points-per-decade", type=int, default=512)
     parser.add_argument("--n-velocity", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
-    parser.add_argument("--solver", default=None, help="float64 or mixed")
+    parser.add_argument("--solver", default=None, help="float64, mixed or float32")
     parser.add_argument("--repeats", type=int, default=1)
     return parser.parse_args()
 

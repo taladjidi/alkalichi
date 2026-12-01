@@ -8,11 +8,18 @@ import jax.scipy.linalg as jsl
 from jax import Array
 
 from alkalichi.liouvillian import SuperOperators
+from alkalichi.precision import get_precision
 
 SOLVERS = (
     "float64",
     "mixed",
-)  # steady_state solvers: float64 LU, or float32 LU + refinement
+    "float32",
+)  # steady_state solvers: float64 LU, float32 LU + refinement, or float32 LU alone
+SOLVER_PRECISION = {
+    "float64": "float64",
+    "mixed": "float64",
+    "float32": "float32",
+}  # precision each solver delivers; "mixed" reaches float64 accuracy
 REFINEMENT_STEPS = 2  # float64 residual corrections of the "mixed" solver; max rel chi error 2.7e-14 with 2, 4.4e-10 with 1 (-2 GHz Zeeman table, benchmarks/precision.py)
 
 
@@ -62,12 +69,13 @@ def _float32_solve(factors, trans: int, vector) -> Array:
     return jsl.lu_solve(factors, rhs, trans)[..., 0].astype(vector.dtype)
 
 
-def _refined_solve(factors, trans: int, matvec, rhs) -> Array:
-    """Solve matvec(y) = rhs with float32 LU factors, then REFINEMENT_STEPS float64 corrections.
+def _refined_solve(factors, trans: int, steps: int, matvec, rhs) -> Array:
+    """Solve matvec(y) = rhs with float32 LU factors, then steps float64 corrections.
 
     Args:
         factors: (lu, pivots) of the float32 matrix, from jax.scipy.linalg.lu_factor.
         trans: 0 for the matrix, 1 for its transpose (custom_linear_solve transpose_solve).
+        steps: Number of float64 residual corrections.
         matvec: Float64 product with the matrix (or its transpose), for the residual.
         rhs: Right-hand side, float64.
 
@@ -75,13 +83,13 @@ def _refined_solve(factors, trans: int, matvec, rhs) -> Array:
         Float64 solution.
     """
     y = _float32_solve(factors, trans, rhs)
-    for _ in range(REFINEMENT_STEPS):
+    for _ in range(steps):
         y = y + _float32_solve(factors, trans, rhs - matvec(y))
     return y
 
 
-def _mixed_solve(matrix, rhs) -> Array:
-    """Solve matrix x = rhs with a float32 LU and float64 iterative refinement.
+def _mixed_solve(matrix, rhs, steps: int) -> Array:
+    """Solve matrix x = rhs with a float32 LU and steps float64 refinement corrections.
 
     The LU is of stop_gradient(matrix): custom_linear_solve differentiates through the float64
     matvec (implicit function theorem), so every tangent and cotangent solve, at any order,
@@ -91,12 +99,12 @@ def _mixed_solve(matrix, rhs) -> Array:
     return jax.lax.custom_linear_solve(
         functools.partial(_matvec, matrix),
         rhs,
-        solve=functools.partial(_refined_solve, factors, 0),
-        transpose_solve=functools.partial(_refined_solve, factors, 1),
+        solve=functools.partial(_refined_solve, factors, 0, steps),
+        transpose_solve=functools.partial(_refined_solve, factors, 1, steps),
     )
 
 
-def steady_state(liouvillian, source, trace_row, solver: str = "float64") -> Array:
+def steady_state(liouvillian, source, trace_row, solver: str | None = None) -> Array:
     """Solve L x = -source with the trace condition trace_row . x = 1.
 
     Row 0 of L is replaced by trace_row, so the solve needs no branch on Gamma_t and is
@@ -107,8 +115,9 @@ def steady_state(liouvillian, source, trace_row, solver: str = "float64") -> Arr
         liouvillian: L, shape (..., n*n, n*n).
         source: Gamma_t * thermal, shape (n*n,).
         trace_row: Trace row, shape (n*n,).
-        solver: "float64" (LU in float64) or "mixed" (LU in float32, then REFINEMENT_STEPS
-            float64 residual corrections; faster on GPU).
+        solver: "float64" (LU in float64), "mixed" (LU in float32, then REFINEMENT_STEPS
+            float64 residual corrections; faster on GPU) or "float32" (LU in float32 alone).
+            None: "float32" if get_precision() is "float32", else "float64".
 
     Returns:
         Steady-state coordinates x, shape (..., n*n).
@@ -118,9 +127,17 @@ def steady_state(liouvillian, source, trace_row, solver: str = "float64") -> Arr
     """
     matrix = jnp.asarray(liouvillian).at[..., 0, :].set(trace_row)
     rhs = (-jnp.asarray(source)).at[..., 0].set(1.0)
+    if solver is None:
+        solver = "float32" if get_precision() == "float32" else "float64"
+    else:
+        pass
     if solver == "float64":
         return jnp.linalg.solve(matrix, rhs[..., None])[..., 0]
     elif solver == "mixed":
-        return _mixed_solve(matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]))
+        return _mixed_solve(
+            matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]), REFINEMENT_STEPS
+        )
+    elif solver == "float32":
+        return _mixed_solve(matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]), 0)
     else:
         raise ValueError(f"unknown solver {solver!r}; known: {SOLVERS}")

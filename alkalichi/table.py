@@ -13,6 +13,8 @@ from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import SuperOperators, build_superoperators
+from alkalichi.precision import get_precision
+from alkalichi.steady import SOLVER_PRECISION
 from alkalichi.susceptibility import (
     Rates,
     collision_rates,
@@ -59,7 +61,7 @@ class ChiTable:
         detuning: Lab detuning from detuning_reference, Hz.
         detuning_reference: Name of the absolute reference of the detuning.
         n_velocity: Number of Doppler nodes.
-        solver: steady_state solver, "float64" or "mixed".
+        solver: steady_state solver, "float64", "mixed" or "float32".
         batch_size: Intensities per lax.map step, None for one at a time.
     """
 
@@ -79,6 +81,11 @@ class ChiTable:
     n_velocity: int
     solver: str
     batch_size: int | None
+
+    @property
+    def precision(self) -> str:
+        """Precision of the solver, "float64" or "float32"."""
+        return SOLVER_PRECISION[self.solver]
 
 
 def table_intensities(
@@ -147,8 +154,10 @@ def _default_batch_size(platform: str, n_velocity: int) -> int | None:
 
 
 def _default_solver(platform: str) -> str:
-    """Steady-state solver measured fastest on the platform: "mixed" on GPU, else "float64"."""
-    if platform == "gpu":
+    """Solver of the global precision: "float32", or the fastest float64 one ("mixed" on GPU)."""
+    if get_precision() == "float32":
+        return "float32"
+    elif platform == "gpu":
         return "mixed"
     else:
         return "float64"
@@ -235,7 +244,8 @@ def build_chi_table(
         devices: Devices the intensities are split over; defaults to jax.devices().
         batch_size: Intensities per lax.map step on each device; defaults to one at a
             time on CPU and GPU_MATRICES_PER_STEP / n_velocity on GPU.
-        solver: steady_state solver; defaults to "mixed" on GPU and "float64" otherwise.
+        solver: steady_state solver; defaults to "float32" if get_precision() is "float32",
+            else "mixed" on GPU and "float64" otherwise.
 
     Returns:
         The ChiTable with chi(I_k) and the exact chi_zero.

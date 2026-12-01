@@ -9,7 +9,13 @@ import pytest
 from alkalichi.basis import build_basis
 from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.steady import SOLVERS, assemble_liouvillian, steady_state
+from alkalichi.precision import get_precision, set_precision, using_precision
+from alkalichi.steady import (
+    SOLVER_PRECISION,
+    SOLVERS,
+    assemble_liouvillian,
+    steady_state,
+)
 
 GAMMA = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3, D2 natural decay rate
 DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3, reduced dipole of D2
@@ -30,6 +36,10 @@ DETUNING_GRID_HZ = (-6e9, 1e9)  # Hz; batched detuning range of the physical che
 DETUNING_POINTS = 15  # number of detunings in the physical check
 BATCH_INDEX = 3  # batch element compared against the unbatched solve
 UNKNOWN_SOLVER = "float16"  # not in SOLVERS
+UNKNOWN_PRECISION = "float16"  # not in PRECISIONS
+DOUBLE_SOLVERS = tuple(
+    s for s in SOLVERS if SOLVER_PRECISION[s] == "float64"
+)  # float32 misses the closed forms; its error band is checked in test_table
 UNIT_RABI = 1.0  # rad/s; any Liouvillian will do
 TAYLOR_CUBIC = (
     6.0  # 3!; c(Omega) = c1 Omega + c3 Omega^3 + ..., c3 = (d/dOmega)^3 c(0) / 3!
@@ -48,7 +58,7 @@ def _chi(sup, readout_x, omega):
     )
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", DOUBLE_SOLVERS)
 @pytest.mark.parametrize("saturation", TWO_LEVEL_SATURATION)
 @pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
 def test_two_level(two_level, saturation, ratio, solver):
@@ -72,7 +82,7 @@ def test_two_level(two_level, saturation, ratio, solver):
     assert abs(chi - expected) <= CLOSED_FORM_RTOL * abs(expected)
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", DOUBLE_SOLVERS)
 @pytest.mark.parametrize("saturation", OPEN_LAMBDA_SATURATION)
 @pytest.mark.parametrize("detuning_ratio", OPEN_LAMBDA_DETUNING)
 @pytest.mark.parametrize("rate_ratio", OPEN_LAMBDA_RATE)
@@ -107,7 +117,7 @@ def _two_level_readout(rabi, *, sup, detuning, gamma_self, solver):
     return sup.readout["D2"] @ x
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", DOUBLE_SOLVERS)
 @pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
 def test_two_level_rabi_derivatives(two_level, ratio, solver):
     """Nested forward-mode derivatives in Omega at 0 match the two-level closed form.
@@ -137,7 +147,7 @@ def test_two_level_rabi_derivatives(two_level, ratio, solver):
     )
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", DOUBLE_SOLVERS)
 def test_rb87_state_is_physical(solver):
     basis = build_basis("Rb87", ("D2",), "hyperfine")
     sup = build_superoperators(basis)
@@ -178,3 +188,22 @@ def test_unknown_solver_raises(two_level):
     liouvillian = assemble_liouvillian(sup, "D2", 0.0, UNIT_RABI, 0.0, 0.0, 0.0)
     with pytest.raises(ValueError, match="unknown solver"):
         steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row, UNKNOWN_SOLVER)
+
+
+def test_default_solver_follows_precision(two_level):
+    """Without a solver, steady_state follows the global precision, which the block restores."""
+    sup = build_superoperators(two_level)
+    liouvillian = assemble_liouvillian(sup, "D2", 0.0, UNIT_RABI, 0.0, 0.0, 0.0)
+    args = (liouvillian, 0.0 * sup.thermal, sup.trace_row)
+    with using_precision("float32"):
+        single = steady_state(*args)
+    np.testing.assert_array_equal(single, steady_state(*args, "float32"))
+    np.testing.assert_array_equal(steady_state(*args), steady_state(*args, "float64"))
+    assert get_precision() == "float64"
+
+
+def test_unknown_precision_raises():
+    """An unknown precision raises ValueError and leaves the global precision unchanged."""
+    with pytest.raises(ValueError, match="unknown precision"):
+        set_precision(UNKNOWN_PRECISION)
+    assert get_precision() == "float64"
