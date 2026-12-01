@@ -48,6 +48,15 @@ RunFn select_kernel(ak_precision precision) {
 
 } // namespace
 
+void run_direct_batch(const Plan* plan, ak_precision precision, int32_t n_threads, int64_t batch,
+                      const double* theta, int32_t n_dir, const double* dtheta, double* readout,
+                      double* dreadout) {
+    // A zero or non-finite pivot propagates NaN into the readout; no per-system status (ABI
+    // v2).
+    const DirectBatch job{plan, n_threads, batch, theta, n_dir, dtheta, readout, dreadout};
+    select_kernel(precision)(job);
+}
+
 extern "C" AK_EXPORT ak_status ak_direct(ak_plan plan, const ak_context* ctx, int64_t batch,
                                          const double* theta, int32_t n_dir, const double* dtheta,
                                          double* readout, double* dreadout) {
@@ -73,11 +82,8 @@ extern "C" AK_EXPORT ak_status ak_direct(ak_plan plan, const ak_context* ctx, in
         if (ctx->precision != AK_F64 && ctx->precision != AK_F32) {
             return AK_E_SHAPE;
         }
-        // A zero or non-finite pivot propagates NaN into the readout; no per-system status (ABI
-        // v2).
-        const DirectBatch job{found, ctx->n_threads, batch,   theta,
-                              n_dir, dtheta,         readout, dreadout};
-        select_kernel(ctx->precision)(job);
+        run_direct_batch(found, ctx->precision, ctx->n_threads, batch, theta, n_dir, dtheta,
+                         readout, dreadout);
         return AK_OK;
     } catch (...) {
         return AK_E_MEMORY;

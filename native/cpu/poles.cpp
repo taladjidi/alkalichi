@@ -10,12 +10,11 @@
 #include "export.h"
 #include "lapack.h"
 #include "plan.h"
+#include "poles.h"
 #include "pool.h"
 #include "small.h"
 
 namespace {
-
-using cd = std::complex<double>;
 
 constexpr double EPS = 2.220446049250313e-16;    // f64 unit roundoff x 2 (LAPACK dlamch('P'))
 constexpr double TINY = 2.2250738585072014e-308; // smallest normal f64 (LAPACK dlamch('S'))
@@ -29,51 +28,38 @@ constexpr int32_t STATUS_SINGULAR = 2; // status[v]: exact zero pivot in a secto
 constexpr int FORTRAN_ONE = 1;         // 1-based index of the first row
 constexpr int FORTRAN_THREE = 3;       // rows [q, Re t, Im t] carried through dormhr/dlahqr
 
-// Per-thread scratch, allocated once per ak_poles call from the plan sizes. Matrices column-major.
-struct Work {
-    int ne = 0, no = 0, ke = 0, k = 0; // n_even, n_odd, rank_eo, rank_oe
-    std::vector<double> ae, ao, xe, xo, b, c, h, hw, z, vz, tau, wr, wi, work, q;
-    std::vector<int> pe, po;
-    std::vector<cd> t, mu, gam, tc, qc, y, x;
+} // namespace
 
-    explicit Work(const Plan& p)
-        : ne(static_cast<int>(p.n_even)), no(static_cast<int>(p.n_odd)),
-          ke(static_cast<int>(p.rank_eo)), k(static_cast<int>(p.rank_oe)) {
-        ae.resize(ne * ne);
-        ao.resize(no * no);
-        xe.resize(ne * (ke + 1));
-        xo.resize(no * k);
-        b.resize(ke * k);
-        c.resize(k * ke);
-        h.resize(k * k);
-        hw.resize(k * k);
-        z.resize(k * k);
-        vz.resize(k * k);
-        tau.resize(k);
-        wr.resize(k);
-        wi.resize(k);
-        work.resize(std::max(1, LAPACK_WORK_PER_RANK * k));
-        q.resize(k);
-        pe.resize(ne);
-        po.resize(no);
-        t.resize(k);
-        mu.resize(k);
-        gam.resize(k);
-        tc.resize(k * k);
-        qc.resize(k);
-        y.resize(k);
-        x.resize(k);
-    }
-};
+Work::Work(const Plan& p)
+    : ne(static_cast<int>(p.n_even)), no(static_cast<int>(p.n_odd)),
+      ke(static_cast<int>(p.rank_eo)), k(static_cast<int>(p.rank_oe)) {
+    ae.resize(ne * ne);
+    ao.resize(no * no);
+    xe.resize(ne * (ke + 1));
+    xo.resize(no * k);
+    b.resize(ke * k);
+    c.resize(k * ke);
+    h.resize(k * k);
+    hw.resize(k * k);
+    z.resize(k * k);
+    vz.resize(k * k);
+    tau.resize(k);
+    wr.resize(k);
+    wi.resize(k);
+    work.resize(std::max(1, LAPACK_WORK_PER_RANK * k));
+    q.resize(k);
+    pe.resize(ne);
+    po.resize(no);
+    t.resize(k);
+    mu.resize(k);
+    gam.resize(k);
+    tc.resize(k * k);
+    qc.resize(k);
+    y.resize(k);
+    x.resize(k);
+}
 
-// Output arrays of ak_poles with n_dir = 0. The ABI doubles are read as complex.
-struct PoleOut {
-    cd* mu;          // [V][rank_oe]
-    cd* gamma;       // [V][rank_oe]
-    cd* slope;       // [V]
-    cd* cubic;       // [V]
-    int32_t* status; // [V]
-};
+namespace {
 
 // sum_{p != RABI} theta_p blocks[p] over count entries. theta[RABI] is ignored (ABI).
 void combine_terms(const std::vector<double>* blocks, const double* theta, double* out, int count) {
@@ -380,6 +366,8 @@ ak_status schur_poles(const ak_lapack& lap, double cond_max, int64_t v, Work& w,
     return AK_OK;
 }
 
+} // namespace
+
 // Setup of one velocity class (N3): reduce, closed forms, then the Schur residues.
 ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta, double cond_max,
                          int64_t v, Work& w, const PoleOut& out) {
@@ -392,6 +380,8 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
     write_closed_forms(w, v, out);
     return schur_poles(lap, cond_max, v, w, out);
 }
+
+namespace {
 
 // Threaded over velocities, chunk 1. Sets failed when a LAPACK routine reports an argument error.
 struct PoleJob {
@@ -414,6 +404,8 @@ struct PoleJob {
     }
 };
 
+} // namespace
+
 ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, int64_t n_velocity,
                     const double* theta, const PoleOut& out) {
     const double cond_max = ctx.cond_max == 0.0 ? COND_MAX_DEFAULT : ctx.cond_max;
@@ -425,6 +417,8 @@ ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, 
     parallel_for(n_velocity, ctx.n_threads, 1, job);
     return failed.load() ? AK_E_LAPACK : AK_OK;
 }
+
+namespace {
 
 bool aligned(const void* p) { return reinterpret_cast<uintptr_t>(p) % ALIGNMENT == 0; }
 
