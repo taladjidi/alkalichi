@@ -20,3 +20,14 @@ Validation therefore relies first on analytic limits: far detuning and low inten
 Group fluid-of-light raw images are on Zenodo, for example [14648180](https://doi.org/10.5281/zenodo.14648180) (165 °C, −2 GHz, 20–908 mW). They contain no n2 table. The thesis archive [12698001](https://doi.org/10.5281/zenodo.12698001) holds LaTeX sources and figures only, no data files. The [Kardum MDPI supplement](https://www.mdpi.com/article/10.3390/photonics13070672/s1) has not been opened.
 
 Figure only (no data): Siddons 2008, Weller 2011 (self-broadening up to 170 °C), Keaveney 2012, Aladjidi arXiv:2202.05764, and Kardum 2026 (its n2 values come from the model). The Zentile line-broadening dataset [10.15128/kk91fk598](https://doi.org/10.15128/kk91fk598) has a dead link.
+
+## Owner's local data (`~/Documents/LKB/n2_paper`, not public)
+Data behind the 2022 transit paper (arXiv:2202.05764). Conditions are taken from the figure captions in `Non-linear index rev2/Resubmission_PRA.tex`.
+
+- **Nonlinear phase vs intensity.** Files: `Iexp_1.mat` (W/cm², 0.05–7.5), `Ph_visi_1.mat` and `Ph_visi_error_1.mat` (cosine method, rad, up to 43), and `Dn.npy`/`errs.npy` (Fourier method, indices 2:149). The pairing comes from `data_analysis.py`.
+  - Conditions (caption l. 244): Δ = −1.8 GHz, w0 = 1.85 mm, 150 °C, P ≤ 560 mW, 10 mm isotopically pure ⁸⁷Rb cell.
+  - Intensity correction factor `Icorr = 0.7213` (`data_analysis.py`).
+- **Δn(t) response to pulses.** Files: `n2_temp/data{,_no_lock}/pulse_{1000,5000,20000}/detun_j_angle_k_{delay,dn}.txt`, with detunings in `lock_tot.txt` (GHz, −10.1 to −4.1). The `angle` index is a power setting, probably a half-wave-plate angle (unverified).
+  - Conditions (caption l. 293): w0 = 660 µm, 140 °C, 400 mW, 10 cm ⁸⁷Rb cell.
+- **Waist scan** (paper Fig. 4, 10 mm cell, 150 °C, −2.2 GHz, 17.8 W/cm²): no local data file found. The raw data path in `data_analysis.py` points to the lab server.
+- **Detuning reference.** The text defines Δ on the |1⟩→|3⟩ transition, with excited HFS ignored (l. 369), and the audit flags it as inconsistent (audit item 9). It must be settled before quantitative use.
