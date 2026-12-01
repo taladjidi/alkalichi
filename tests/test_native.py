@@ -10,11 +10,13 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import (
     _velocity_cubic,
+    chi_prefactor,
     coherence,
     coherence_slope,
     collision_rates,
     core_detuning,
     rabi_frequency,
+    susceptibility,
 )
 from alkalichi.table import table_intensities
 
@@ -66,6 +68,20 @@ POLE_INDICES = (
     3072,
 )  # intensity nodes of table_intensities(1, 1e6, 3073), pole test 1
 POLE_RTOL = 1e-12  # relative to max |S_ref|; measured 1.12e-14 on the reduced 17-pole form (Note 5)
+TABLE_CLASSES = 41  # velocity nodes of doppler_mesh(41), table tests (N4 spec, test 1)
+TABLE_RTOL = 1e-12  # relative to max |chi_ref| (N4 spec: rel <= 1e-12); measured 1.94e-15 Zeeman, 1.56e-14 hyperfine (41 classes, 3073 nodes, -2 GHz)
+FALLBACK_RTOL = 1e-12  # N4 spec test 3 (ORCH: 1e-11 if it fails); measured 1.23e-15 (Zeeman, 4 nodes, -2 GHz)
+FLOAT32_CLASSES = (
+    23  # velocity nodes of doppler_mesh(23), float32 band (N4 spec, test 4)
+)
+FLOAT32_PREF_BAND = (
+    6e-11,
+    6e-9,
+)  # N4 spec test 4: absolute max |chi_f32 - chi_f64| * pref; measured 7.05e-10 Zeeman, 6.25e-10 hyperfine (23 classes, 3073 nodes, -2 GHz)
+JAX_RTOL = 1e-12  # relative to max |chi_jax| (JAX chi already carries pref); measured 1.74e-14 Zeeman, 3.91e-14 hyperfine (41 classes, 64 log-spaced nodes)
+JAX_NODES = 64  # intensity nodes of the JAX reference, log-spaced over [INTENSITY_MIN, INTENSITY_MAX]
+SUM_RTOL = 1e-13  # relative to |sum_v w_v pole_v|; measured 6e-19 slope, 7e-19 cubic (Zeeman and hyperfine)
+MIXED_COND_MAX = 1e3  # cond_max that splits hyperfine (41 classes) into 30 status 0 and 11 status 1 (N4 spec test 4)
 CLOSED_FORM_RTOL = (
     1e-12  # relative per class; measured 3.1e-16 (chi0), 2.48e-15 (slope) (Note 5)
 )
@@ -436,3 +452,176 @@ def test_poles_fallback_flag():
     assert np.all(fallback["mu"] == 0.0)
     np.testing.assert_array_equal(fallback["slope"], default["slope"])
     np.testing.assert_array_equal(fallback["cubic"], default["cubic"])
+
+
+def _table_case(name):
+    """Basis, plan id, rates and detuning of a table test (Rb87 D2, DELTA_LAB)."""
+    basis = build_basis("Rb87", ("D2",), name)
+    sup = build_superoperators(basis)
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+    delta = float(core_detuning(basis, DELTA_LAB, "F2_F3p"))
+    return basis, native.plan(sup, "D2", basis), rates, delta
+
+
+def _table_rabi(basis):
+    """Rabi frequency of every node of the table intensity grid."""
+    intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)
+    return np.array(
+        [float(rabi_frequency(i, basis.reduced_dipole["D2"])) for i in intensities]
+    )
+
+
+def _direct_chi(plan_id, rates, delta, nodes, weights, rabi):
+    """Reference chi_k = sum_v w_v readout_kv / Omega_k, one N2 LU batch over (k, v)."""
+    thetas = np.concatenate(
+        [_class_thetas(rates, delta, nodes, omega) for omega in rabi]
+    )
+    readout, _ = native.direct(plan_id, thetas)
+    return np.sum(weights * readout.reshape(len(rabi), len(nodes)), axis=1) / rabi
+
+
+@skip_without_library
+@pytest.mark.parametrize("name", ["zeeman", "hyperfine"])
+def test_table_matches_direct(name):
+    basis, plan_id, rates, delta = _table_case(name)
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    table = native.table(plan_id, thetas, weights, rabi)
+    assert np.all(table["status"] == 0)
+    reference = _direct_chi(plan_id, rates, delta, nodes, weights, rabi)
+    error = np.max(np.abs(table["chi"] - reference)) / np.max(np.abs(reference))
+    assert error <= TABLE_RTOL
+
+
+@skip_without_library
+def test_table_weak_field_limit():
+    _, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    poles = native.poles(plan_id, thetas)
+    assert np.all(poles["status"] == 0)
+    limit = np.sum(weights * np.sum(poles["gamma"], axis=1))
+    table = native.table(plan_id, thetas, weights, np.array([0.0]))
+    assert abs(table["chi"][0] - limit) / abs(limit) <= TABLE_RTOL
+
+
+@skip_without_library
+def test_table_fallback_matches():
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)[list(TABLE_INDICES)]
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    fallback = native.table(plan_id, thetas, weights, rabi, cond_max=1.0)
+    default = native.table(plan_id, thetas, weights, rabi)
+    assert np.all(fallback["status"] == 1)
+    assert np.all(default["status"] == 0)
+    error = np.max(np.abs(fallback["chi"] - default["chi"])) / np.max(
+        np.abs(default["chi"])
+    )
+    assert error <= FALLBACK_RTOL
+
+
+@skip_without_library
+def test_table_float32_band():
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(FLOAT32_CLASSES)
+    rabi = _table_rabi(basis)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    pref = chi_prefactor(rates.density, basis.reduced_dipole["D2"])
+    double = native.table(plan_id, thetas, weights, rabi)
+    single = native.table(plan_id, thetas, weights, rabi, precision="float32")
+    assert np.all(single["status"] == 0)
+    error = pref * np.max(np.abs(single["chi"] - double["chi"]))
+    assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]
+
+
+@skip_without_library
+@pytest.mark.parametrize("name", ["zeeman", "hyperfine"])
+def test_table_matches_jax(name):
+    basis, plan_id, rates, delta = _table_case(name)
+    sup = build_superoperators(basis)
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    intensities = np.geomspace(INTENSITY_MIN, INTENSITY_MAX, JAX_NODES)
+    rabi = np.array(
+        [float(rabi_frequency(i, basis.reduced_dipole["D2"])) for i in intensities]
+    )
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    table = native.table(plan_id, thetas, weights, rabi)
+    assert np.all(table["status"] == 0)
+    jax_chi = np.array(
+        [
+            complex(
+                susceptibility(
+                    i,
+                    basis=basis,
+                    sup=sup,
+                    line="D2",
+                    delta=delta,
+                    rates=rates,
+                    mesh=(nodes, weights),
+                )
+            )
+            for i in intensities
+        ]
+    )
+    pref = chi_prefactor(rates.density, basis.reduced_dipole["D2"])
+    error = np.max(np.abs(pref * table["chi"] - jax_chi)) / np.max(np.abs(jax_chi))
+    assert error <= JAX_RTOL
+
+
+@skip_without_library
+def test_table_slope_cubic():
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)[list(TABLE_INDICES)]
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    table = native.table(plan_id, thetas, weights, rabi)
+    poles = native.poles(plan_id, thetas)
+    assert np.all(poles["status"] == 0)
+    slope = np.sum(weights * poles["slope"])
+    cubic = np.sum(weights * poles["cubic"])
+    assert abs(table["slope"] - slope) <= SUM_RTOL * abs(slope)
+    assert abs(table["cubic"] - cubic) <= SUM_RTOL * abs(cubic)
+    fallback = native.table(plan_id, thetas, weights, rabi, cond_max=1.0)
+    assert np.all(fallback["status"] == 1)
+    assert abs(fallback["slope"] - table["slope"]) <= SUM_RTOL * abs(table["slope"])
+    assert abs(fallback["cubic"] - table["cubic"]) <= SUM_RTOL * abs(table["cubic"])
+
+
+@skip_without_library
+def test_table_mixed_status():
+    basis, plan_id, rates, delta = _table_case("hyperfine")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)[list(TABLE_INDICES)]
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    mixed = native.table(plan_id, thetas, weights, rabi, cond_max=MIXED_COND_MAX)
+    default = native.table(plan_id, thetas, weights, rabi)
+    assert np.all(default["status"] == 0)
+    is_fallback = mixed["status"] == 1
+    assert np.count_nonzero(mixed["status"] == 0) > 0
+    assert np.count_nonzero(is_fallback) > 0
+    alone = np.where(is_fallback, weights, 0.0)
+    pole_alone = native.table(plan_id, thetas, alone, rabi)
+    fallback_alone = native.table(plan_id, thetas, alone, rabi, cond_max=MIXED_COND_MAX)
+    scale = np.max(np.abs(pole_alone["chi"]))
+    error = np.max(np.abs(mixed["chi"] - default["chi"])) / scale
+    assert error <= FALLBACK_RTOL
+    error_alone = np.max(np.abs(fallback_alone["chi"] - pole_alone["chi"])) / scale
+    assert error_alone <= FALLBACK_RTOL
+
+
+@skip_without_library
+def test_table_float32_fallback():
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(FLOAT32_CLASSES)
+    rabi = _table_rabi(basis)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    pref = chi_prefactor(rates.density, basis.reduced_dipole["D2"])
+    double = native.table(plan_id, thetas, weights, rabi)
+    single = native.table(
+        plan_id, thetas, weights, rabi, precision="float32", cond_max=1.0
+    )
+    assert np.all(single["status"] == 1)
+    error = pref * np.max(np.abs(single["chi"] - double["chi"]))
+    assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]

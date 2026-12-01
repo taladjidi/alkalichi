@@ -26,6 +26,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 endif()
 target_link_libraries(_alkalichi_cpu PRIVATE Threads::Threads)
 target_compile_options(_alkalichi_cpu PRIVATE -O3 -fno-math-errno -ffp-contract=fast)
+# eval.cpp: the Omega evaluation of ak_table (N4); measured 1.53x with these flags, error unchanged.
+set_source_files_properties(native/cpu/eval.cpp PROPERTIES COMPILE_OPTIONS
+  "-fno-signed-zeros;-fno-trapping-math;-fassociative-math;-freciprocal-math")
 
 # Fixed ISA baseline; x86_64 dispatch is added with the kernels.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")

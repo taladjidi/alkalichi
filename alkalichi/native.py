@@ -180,6 +180,25 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_poles.restype = ctypes.c_int
+    lib.ak_table.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_table.restype = ctypes.c_int
 
 
 def _cython_lapack():
@@ -704,6 +723,80 @@ def poles(
     if code != AK_OK:
         raise RuntimeError(f"ak_poles failed with status {code}")
     return {"mu": mu, "gamma": gamma, "slope": slope, "cubic": cubic, "status": status}
+
+
+def table(
+    plan_id: int,
+    theta: np.ndarray,
+    weight: np.ndarray,
+    rabi: np.ndarray,
+    *,
+    precision: str = "float64",
+    cond_max: float = 0.0,
+) -> dict[str, np.ndarray]:
+    """Susceptibility sums chi_k = sum_v w_v c_v(Omega_k)/Omega_k over the velocity classes (N4).
+
+    theta is [V, N_TERMS] (the Rabi column is ignored), weight [V], rabi [N] (Omega per node).
+    Returns complex128 chi [N], slope and cubic [] (weighted sums over classes) and int32
+    status [V]. Status-1 classes come from the LU at every node; status-2 classes give NaN.
+    A status-1 class at Omega = 0 gives NaN (the pole path gives the exact weak-field limit).
+    NaN or inf in rabi or weight propagates to its lane or class.
+    cond_max = 0 means the ABI default.
+    """
+    theta = np.ascontiguousarray(theta, dtype=np.float64)
+    weight = np.ascontiguousarray(weight, dtype=np.float64)
+    rabi = np.ascontiguousarray(rabi, dtype=np.float64)
+    _check_direct_shapes(theta, None)
+    if theta.shape[0] == 0:
+        raise ValueError("theta needs at least one velocity class")
+    elif weight.shape != (theta.shape[0],):
+        raise ValueError(
+            f"weight must have shape [{theta.shape[0]}], got {weight.shape}"
+        )
+    elif rabi.ndim != 1 or rabi.shape[0] == 0:
+        raise ValueError(f"rabi must be a non-empty [N] array, got shape {rabi.shape}")
+    elif not cond_max >= 0.0:
+        raise ValueError(f"cond_max must be >= 0 (0 = ABI default), got {cond_max}")
+    else:
+        pass  # shapes and cond_max valid
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    n_velocity = theta.shape[0]
+    n_rabi = rabi.shape[0]
+    chi = np.empty((n_rabi, COMPLEX_PARTS), dtype=np.float64)
+    slope = np.empty(COMPLEX_PARTS, dtype=np.float64)
+    cubic = np.empty(COMPLEX_PARTS, dtype=np.float64)
+    status = np.empty(n_velocity, dtype=np.int32)
+    context = _Context(None, AK_HOST, N_THREADS, PRECISIONS[precision], cond_max)
+    code = int(
+        lib.ak_table(
+            plan_id,
+            ctypes.pointer(context),
+            n_velocity,
+            theta.ctypes.data,
+            weight.ctypes.data,
+            0,
+            None,
+            n_rabi,
+            rabi.ctypes.data,
+            chi.ctypes.data,
+            None,
+            slope.ctypes.data,
+            cubic.ctypes.data,
+            None,
+            None,
+            status.ctypes.data,
+        )
+    )
+    if code != AK_OK:
+        raise RuntimeError(f"ak_table failed with status {code}")
+    return {
+        "chi": chi.view(np.complex128)[:, 0],
+        "slope": slope.view(np.complex128)[0],
+        "cubic": cubic.view(np.complex128)[0],
+        "status": status,
+    }
 
 
 def destroy(plan_id: int) -> int:

@@ -39,6 +39,7 @@ ak_status ak_poles(ak_plan, const ak_context *, int64_t n_velocity, const double
                    double *mu, double *gamma /*[V][rank_oe][2]*/, double *e, double *f /*[n_dir][V][rank_oe][2] or NULL*/,
                    double *slope, double *cubic /*[V][2]*/, double *dslope, double *dcubic /*[n_dir][V][2] or NULL*/,
                    int32_t *status /*[V]*/);
+/* N4: NaN or inf in rabi or weight propagates to its lane or class; a status-1 class at Omega = 0 gives NaN. */
 ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double *theta /*[V][6]*/, const double *weight /*[V]*/,
                    int32_t n_dir, const double *dtheta /*[n_dir][V][6] or NULL*/, int64_t n_rabi, const double *rabi /*[N]*/,
                    double *chi /*[N][2]*/, double *dchi /*[n_dir][N][2] or NULL*/, double *slope, double *cubic /*[2]*/,

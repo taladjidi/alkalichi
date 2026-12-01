@@ -21,12 +21,9 @@ constexpr double TINY = 2.2250738585072014e-308; // smallest normal f64 (LAPACK 
 constexpr double COND_MAX_DEFAULT = 1e8;         // ak_context.cond_max == 0 means this (backend.h)
 constexpr uintptr_t ALIGNMENT = 8;               // bytes; I/O alignment of the ABI (backend.h)
 constexpr int LAPACK_WORK_PER_RANK = 64;         // dgehrd/dormhr workspace: lwork = 64 k
-constexpr int MIN_RANK = 3;            // dormhr and dlahqr act on the rows [q, Re t, Im t]
-constexpr int32_t STATUS_POLES = 0;    // status[v] of the ABI: poles
-constexpr int32_t STATUS_FALLBACK = 1; // status[v]: no reliable poles for this class
-constexpr int32_t STATUS_SINGULAR = 2; // status[v]: exact zero pivot in a sector block
-constexpr int FORTRAN_ONE = 1;         // 1-based index of the first row
-constexpr int FORTRAN_THREE = 3;       // rows [q, Re t, Im t] carried through dormhr/dlahqr
+constexpr int MIN_RANK = 3;      // dormhr and dlahqr act on the rows [q, Re t, Im t]
+constexpr int FORTRAN_ONE = 1;   // 1-based index of the first row
+constexpr int FORTRAN_THREE = 3; // rows [q, Re t, Im t] carried through dormhr/dlahqr
 
 } // namespace
 
@@ -418,8 +415,6 @@ ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, 
     return failed.load() ? AK_E_LAPACK : AK_OK;
 }
 
-namespace {
-
 bool aligned(const void* p) { return reinterpret_cast<uintptr_t>(p) % ALIGNMENT == 0; }
 
 ak_status check_context(const ak_context* ctx) {
@@ -462,8 +457,6 @@ bool lapack_bound(const ak_lapack* lap) {
     return lap != nullptr && lap->dgehrd != nullptr && lap->dormhr != nullptr &&
            lap->dlahqr != nullptr;
 }
-
-} // namespace
 
 extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int64_t n_velocity,
                                         const double* theta, int32_t n_dir,
