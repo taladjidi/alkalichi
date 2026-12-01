@@ -18,6 +18,11 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   Zeeman level still to decide), not rate equations, no runtime χ library.
   Constants from Steck 2.3.4. `elecsus4` and rydiqule as test-only references.
 - **Solve the full ODE (OBE)**; alkalichi produces χ tables that it pushes to NLSE.
+  Both solvers: OBE steady state per velocity class (transit as rate Γt) for
+  fast tables, and time integration along atom trajectories (like the 2022
+  Monte Carlo) as the reference and where the steady state fails.
+- Level basis **configurable**: hyperfine only (8 levels, 87Rb D1) or full m_F
+  (16 levels 87Rb D1, 24 for 85Rb), one kernel for both.
 - **No numba.** Reference implementation in numpy; when absolute performance is
   needed, write custom kernels starting from the published state of the art:
   CUDA / Metal on GPU, C++ on CPU, same approach as NLSE. Every kernel is
@@ -31,9 +36,8 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   `bloch_time.py:560` 0.564 u/w).
 
 ## Open items
-1. Decide Zeeman sublevels or not; clarify "full ODE" (time integration along
-   atom trajectories, as the 2022 Monte Carlo, vs. steady state of the OBE).
-   Table build time is the risk (rydiqule steady state: ~16 ms/point).
+1. Design spec for the two solvers and the basis builder; table build time is
+   the risk (rydiqule steady state: ~16 ms/point on CPU).
 2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
 4. Open physics question: can a rate model reach the Δn magnitude that the 2022
