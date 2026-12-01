@@ -35,6 +35,13 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 - Our old codes use inconsistent Γt prefactors (paper 1.128 u/w,
   `bloch_time.py:560` 0.564 u/w).
 
+- **Differentiable**: optimise over detunings, temperature etc. Plan: forward-mode
+  sensitivities in our kernels (implicit differentiation of the steady state,
+  forward sensitivity equations for trajectories), checked against finite
+  differences. Front end JAX vs PyTorch: spike in `spikes/metal_ffi/` shows JAX
+  CPU-FFI → Metal works zero-copy and matches torch MPS once MTLBuffer wrappers
+  are cached (see its README). Owner to decide.
+
 ## Open items
 1. Design spec for the two solvers and the basis builder; table build time is
    the risk (rydiqule steady state: ~16 ms/point on CPU).
