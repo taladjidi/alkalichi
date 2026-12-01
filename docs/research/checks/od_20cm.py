@@ -3,8 +3,9 @@ import numpy as np
 D=3.58424e-29; G=2*np.pi*6.0666e6; lam=780.241e-9; k=2*np.pi/lam
 eps0=8.8541878128e-12; hbar=1.054571817e-34; kB=1.380649e-23
 T=423.15; L=0.2; frac_F2=5/8
-# Steck eq. 1 (liquid): log10 P(torr) = 15.88253 - 4529.635/T + 0.00058663 T - 2.99138 log10 T
-P=10**(15.88253-4529.635/T+0.00058663*T-2.99138*np.log10(T))*133.322; N=P/(kB*T)
+# Steck 2.3.4 eq. 1 (Alcock, liquid): log10 P(torr) = 2.881 + 4.312 - 4040/T.
+# (An earlier version used the Nesmeyanov form of older Steck revisions, 19 % lower.)
+P=10**(2.881+4.312-4040/T)*133.322; N=P/(kB*T)
 beta=2*np.pi*1.03e-13  # D2 self-broadening, rad/s m^3 (Weller Table I, 1.03e-7 Hz cm^3)
 pref=N*D**2/3/(eps0*hbar)
 for Gs in (0, beta*N):

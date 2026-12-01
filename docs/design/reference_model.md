@@ -37,17 +37,19 @@ clamp above I_max with the maximum I reported; `set_medium` unified with V; NLSE
   **Diffraction and self-defocusing are part of the model from the start.**
 
 ## 2. Regime numbers (Inferred, script `docs/research/checks/od_20cm.py`)
-N = 8.47e19 m⁻³ (Steck eq. 1, 150 °C). Weak-field, far-wing two-level estimate on F=2
-(5/8 of atoms), ⟨J‖er‖J′⟩ and Γ from Steck 2.3.4, Γ_self from Weller Table I (D2):
+N = 1.009e20 m⁻³ (Steck 2.3.4 eq. 1, Alcock liquid form, 150 °C; an earlier version of
+this table used the older Nesmeyanov form, 8.47e19). Weak-field, far-wing two-level
+estimate on F=2 (5/8 of atoms), ⟨J‖er‖J′⟩ and Γ from Steck 2.3.4, Γ_self = β_D2 N from
+Weller Table I (D2):
 
-| Δ (GHz) | linear phase (rad) | OD, no Γ_self | OD, with Γ_self = 2π·8.7 MHz |
+| Δ (GHz) | linear phase (rad) | OD, no Γ_self | OD, with Γ_self = 2π·10.4 MHz |
 |---|---|---|---|
-| 2 | 1555 | 4.7 | 11.5 |
-| 3.5 | 889 | 1.5 | 3.8 |
-| 5 | 622 | 0.75 | 1.8 |
+| 2 | 1853 | 5.6 | 15.3 |
+| 3.5 | 1059 | 1.8 | 5.0 |
+| 5 | 741 | 0.90 | 2.4 |
 
 Consequences: (a) the beam is depleted along z, so the atoms' state depends on z and the
-light must be propagated self-consistently; (b) self-broadening changes absorption by 2.4×
+light must be propagated self-consistently; (b) self-broadening changes absorption by 2.7×
 and is not optional; (c) the linear phase is ~10³ rad, so the nonlinear phase must be
 extracted as Δφ(P) − Δφ(P → 0), as the interferometer does.
 Rates at 150 °C, w = 2.23 mm (audit): transit ≈ 1.2–1.4e5 s⁻¹, spin exchange

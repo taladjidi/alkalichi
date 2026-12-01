@@ -1,6 +1,7 @@
 # Collision, spin-exchange, trapping and wall inputs (2026-12-01)
 
-Researcher check for ⁸⁷Rb, 150 °C, N = 8.5e19 m⁻³, v_rel = √(16kT/πm) = 454 m/s.
+Researcher check for ⁸⁷Rb, 150 °C, N = 8.5e19 m⁻³ (Nesmeyanov; Steck 2.3.4 gives 1.009e20,
+which scales every rate below by 1.19, e.g. R_SE = 9.4e4 s⁻¹ for σ = 2.05e-14 cm²), v_rel = √(16kT/πm) = 454 m/s.
 Tags: Verified (read in source), Inferred, Unknown.
 
 | Item | Value / formula | Source | Tag |

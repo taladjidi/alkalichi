@@ -83,7 +83,13 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
    with full 24-level D2 OBE + spin exchange + collisions + walls +
    self-broadening, z-march with paraxial split-step (own JAX, NLSE not importable),
    then ablations A1–A11. Still unverified: Happer SE equation number (form verified), σ_vc (no measurement).
-   Tier-1 specs: architect running. solvers.md steady state =
+   Tier-1 specs: architect done (scratchpad tier1_specs.md, reference impl in
+   scratchpad/head, 131 tests); spec review running. Owner: T6 (Zeeman Δm = 0 sector +
+   Happer SE) approved; detuning taken relative to an explicit named reference
+   (default F=2→F′=3; thesis uses three different references: ⁸⁵Rb crossover
+   chap3/atoms.tex:750, "line barycenter" appendices.tex:69). Density: Steck 2.3.4
+   eq. 1 is the Alcock form, N(150 °C) = 1.009e20 (our docs had the older
+   Nesmeyanov 8.47e19; fixed). Table 512 points/decade (measured, π/5000 target). solvers.md steady state =
    later fast tier.
 2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
