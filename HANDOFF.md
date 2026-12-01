@@ -21,8 +21,12 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   Both solvers: OBE steady state per velocity class (transit as rate Γt) for
   fast tables, and time integration along atom trajectories (like the 2022
   Monte Carlo) as the reference and where the steady state fails.
-- Level basis **configurable**: hyperfine only (8 levels, 87Rb D1) or full m_F
-  (16 levels 87Rb D1, 24 for 85Rb), one kernel for both.
+- Level basis **configurable**: one isotope, lines ⊆ {D1, D2}, hyperfine or full
+  m_F, one kernel for all (87Rb D1+D2: 8 hyperfine / 32 m_F levels; the earlier
+  "8 levels, 87Rb D1" was wrong, D1 alone is 4).
+- Steady state: fields must drive **distinct lines** (one rotating frame, no
+  Floquet); same-line pairs go to the trajectory solver. Doppler by **velocity
+  mesh**, exact eig+Faddeeva method kept as a test reference only.
 - **No numba.** Reference implementation in numpy; when absolute performance is
   needed, write custom kernels starting from the published state of the art:
   CUDA / Metal on GPU, C++ on CPU, same approach as NLSE. Every kernel is
@@ -47,8 +51,12 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   Metal call: batch into few large calls.
 
 ## Open items
-1. Design spec for the two solvers and the basis builder; table build time is
-   the risk (rydiqule steady state: ~16 ms/point on CPU).
+1. Design spec drafted: [docs/design/solvers.md](docs/design/solvers.md). Owner to
+   confirm its proposals P1–P3 (real Hermitian unknowns, transit as Liouvillian
+   terms, trajectory estimator = 2022 MC), then cut tasks (§8 order: constants,
+   basis, liouvillian+steady, Doppler mesh study, trajectory). float32 measured
+   OK on open Λ only (≤1.5e-7 rel); re-measure per real basis. diffrax not yet
+   installed anywhere.
 2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
 4. Open physics question: can a rate model reach the Δn magnitude that the 2022
