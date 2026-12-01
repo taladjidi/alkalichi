@@ -11,6 +11,8 @@ Page numbers are the printed ones. To get the PDF page, add 17 for [B], 13 for [
 Not yet read: [P] chapters 5–6 and [A] chapters 4–5.
 
 ## Validation targets
+The data we can use are measured density and phase maps, such as the swimmer-defect data (owner, 2026-12-01). The table below gives literature values to check orders of magnitude.
+
 | Quantity | Value | Conditions | Source |
 |---|---|---|---|
 | n2, I_s (saturable fit) | −1.6e-8 m²/W, 3.3 W/cm², Δn_max 1.5e-4 | D2 −2 GHz, 0–127 W/cm², ~20 cm natural Rb (w0, T not stated) | [B] p. 35, Fig. 2.7 |
@@ -25,7 +27,7 @@ Not yet read: [P] chapters 5–6 and [A] chapters 4–5.
 - **Density formula.** The three theses use the older Nesmeyanov form: N(150 °C) = 8.4e13 cm⁻³ ([A] p. 43). Steck 2.3.4 eq. 1 gives 1.009e20 m⁻³ ([Steck Rb87 2.3.4](https://steck.us/alkalidata/rubidium87numbers.pdf), §2.1, ±5 % over 298–550 K). The gap is 16 % in N and 8.7 vs 10.4 MHz in Γ_self. Each comparison with group data must state which formula it uses. The transmission-fitted T absorbs most of the gap, so the formula and the fit must match the experiment's.
 - **Detuning references differ.** The theses use ⁸⁵Rb F=3 ([B] Fig. 1.6), ⁸⁷Rb F=2→F′=1 ([A] p. 36), ⁸⁷Rb F=2→F′=2 ([P] pp. 95, 107), and "87Rb D2 line" ([B] chapters 4–6). Offsets between them reach about 1.4 GHz. This backs the explicit reference argument; every target carries its own reference.
 - **Regime.** The data are deeply saturated, with peak φ ∝ ~1/Δ ([P] Fig. 3.18). Kerr-limit 1/Δ³ checks will not match them.
-- **Measured accuracy.** Interferometric Δn is good to about 10 %, limited by the choice of edge or threshold ([P] p. 75). Convection adds ~1 rad of phase fluctuation ([A] p. 58). π/50 is a model target; no measurement reaches it.
+- **Measured accuracy.** Interferometric Δn is good to about 10 %, limited by the choice of edge or threshold ([P] p. 75). The ~1 rad convection figure in [A] p. 58 is outdated (owner, 2026-12-01). It came from an older interferometer with about 10× less spatial and 10× worse temporal resolution. Current setups integrate fast enough to freeze convection or average it out.
 - **Known model failures**, which are the targets for the ablations:
   - The 3-level transit model gives n2 about 2× too low. [A] attributes this to cross-talk between transitions (p. 50), and hyperfine OBE should cover it.
   - The transit size correction was not implemented ([A] p. 45).
