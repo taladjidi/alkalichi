@@ -7,8 +7,15 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 - Survey done: [docs/research/libraries.md](docs/research/libraries.md),
   [docs/research/physics.md](docs/research/physics.md), check scripts in
   `docs/research/checks/`.
-- Remaining paper work committed, tagged `paper-2022` (2aeaff9); old scripts
-  moved to `paper/` (run from there).
+- **Blank-slate restart (owner, 2026-12-01):** old code, paper assets and spikes removed;
+  archived at tags `paper-2022` and `archive-transit-2026-12` (pushed to the fork).
+  Skeleton follows NLSE_tangui conventions: top-level `alkalichi/`, `tests/`, Sphinx +
+  MyST `docs/`, uv (Python 3.13), ruff (NLSE config), ty 0.0.112, pre-commit,
+  clang-format/clang-tidy (`.clang-format`, `.clang-tidy`) for native code, CI
+  `.github/workflows/ci.yml`. Build backend hatchling until native/ lands (then
+  scikit-build-core). License GPLv3 as NLSE (to confirm). Untracked `spikes/` build
+  leftovers (972 MB venv) still on disk: delete by hand.
+- Collision/SE/trapping/wall inputs sourced: [docs/research/collisions.md](docs/research/collisions.md).
 - No write access to Quantum-Optics-LKB/Transit: work goes to the fork
   `taladjidi/alkalichi`, PR back to the org later. The org rename needs an admin.
 
@@ -45,7 +52,7 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   differences. **Front end: JAX** (owner, 2026-12-01). Reference implementation
   in JAX (diffrax/lineax/optax available); native kernels plugged in via JAX FFI
   with custom AD rules (HiJAX or custom_jvp). Metal reached through a CPU-platform
-  FFI target on unified memory: spike `spikes/metal_ffi/` shows zero copy and
+  FFI target on unified memory: spike `spikes/metal_ffi/` (tag `archive-transit-2026-12`) shows zero copy and
   parity with torch MPS once MTLBuffer wrappers are reused; a safe reuse scheme
   (residency sets or own pool) is still to design. ~340 µs fixed latency per
   Metal call: batch into few large calls.
@@ -64,7 +71,9 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
   V + alpha + n2/I_sat). Local tiers 0–1: tabulated χ_NL(I) inside NLSE's step,
   integrated per pixel. Nonlocal tiers 2–3 (rate-equation transport, DSMC): complex
   χ(x, y) set by an NLSE callback per slab. Uniform Re χ(0) subtracted upstream.
-  Requested from the NLSE session (nlse-tangui-bf) on 2026-12-01; awaiting its plan.
+  Agreed with the NLSE session (nlse-tangui-bf) 2026-12-01: log-I table, explicit χ(0),
+  clamp above I_max + report max I, set_medium unified with V, NLSE only, CW. Scheduled
+  there after its current stack, docs pass and ddGPE. Owed: measured n_points for 1e-4.
   reference_model.md to be rewritten as this tier ladder (tier 1 first).
 
 ## Open items
@@ -74,10 +83,10 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
    0.5–5 W; B = 0 for now; diffraction/self-defocusing mandatory). DSMC test atoms
    with full 24-level D2 OBE + spin exchange + collisions + walls +
    self-broadening, z-march with paraxial split-step (own JAX, NLSE not importable),
-   then ablations A1–A11. Unverified before coding:
-   Happer SE formula citation, σ_vc, trapping strength. solvers.md steady state =
+   then ablations A1–A11. Still unverified: Happer SE equation number (form verified), σ_vc (no measurement).
+   Tier-1 specs: architect running. solvers.md steady state =
    later fast tier.
 2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
 4. Open physics question: can a rate model reach the Δn magnitude that the 2022
-   Monte Carlo matched? Compare against `n2_MC.py`.
+   Monte Carlo matched? Compare against `n2_MC.py` (tag `paper-2022`).

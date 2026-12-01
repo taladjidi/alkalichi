@@ -1,1 +1,16 @@
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
 .DS_Store
+.venv/
+build/
+*.egg-info/
+.coverage
+.ruff_cache/
+.pytest_cache/
+.cache/
+docs/_build/
+docs/api/generated/
+# Untracked leftovers of the 2026 Metal FFI spike (sources in tag archive-transit-2026-12)
+spikes/

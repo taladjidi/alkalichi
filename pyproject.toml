@@ -1,0 +1,75 @@
+[project]
+name = "alkalichi"
+dynamic = ["version"]
+description = "Susceptibility of hot alkali vapours from the optical Bloch equations, for nonlinear propagation."
+readme = "README.md"
+authors = [{ name = "Tangui Aladjidi" }]
+license = { text = "GPLv3" }
+requires-python = ">=3.11"
+dependencies = [
+  "jax>=0.7",
+  "numpy>=2",
+  "scipy",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=7.0",
+  "pytest-cov",
+  "ruff",
+  # Pinned as in NLSE: ty is pre-1.0 and its diagnostics change between releases.
+  "ty==0.0.112",
+  "pre-commit>=4.4.0",
+  # Format and lint the native C++ / CUDA / Metal sources (.clang-format, .clang-tidy).
+  "clang-format",
+  "clang-tidy",
+]
+docs = [
+  "sphinx",
+  "myst-nb",
+  "sphinx-book-theme",
+  "sphinx-copybutton",
+]
+
+# shortcut: pure-Python build backend; switch to scikit-build-core (as NLSE) when native/ lands.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "alkalichi/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["alkalichi"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+
+[tool.ruff]
+src = ["alkalichi"]
+line-length = 88
+# Research check scripts are records of one-off calculations, not package code.
+extend-exclude = ["docs/_build", "docs/research/checks"]
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["C", "E", "F", "W", "I", "C90", "RUF", "D", "UP", "PGH"]
+ignore = ["E501", "RUF012", "D100", "D102", "D103", "D104", "D107"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.coverage.run]
+source = ["alkalichi"]
+
+[tool.ty.src]
+include = ["alkalichi"]

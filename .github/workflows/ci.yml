@@ -1,0 +1,32 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    lint:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+            - uses: astral-sh/setup-uv@v6
+            - run: uv lock --check
+            - run: uv run --locked --only-group dev ruff check alkalichi/ tests/ docs/
+            - run: uv run --locked --only-group dev ruff format --check alkalichi/ tests/ docs/
+            - run: uv sync --locked --no-install-project
+            - run: uv run --locked --no-sync ty check
+
+    test:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+            - uses: astral-sh/setup-uv@v6
+            - run: uv run --locked pytest tests/ -q

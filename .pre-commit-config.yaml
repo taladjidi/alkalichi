@@ -1,0 +1,50 @@
+# uv sync && uv run pre-commit install
+# Every hook is local and runs through `uv run --locked`, the versions pinned in
+# uv.lock, as in NLSE. On commit: ruff, ty, clang-format. On push: the tests.
+minimum_pre_commit_version: "4.4.0"
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+    - repo: local
+      hooks:
+          - id: ruff-check
+            name: ruff (lint)
+            entry: uv run --locked --only-group dev ruff check --fix alkalichi/ tests/ docs/
+            language: unsupported
+            pass_filenames: false
+            types_or: [python, pyi, jupyter]
+
+          - id: ruff-format
+            name: ruff (format)
+            entry: uv run --locked --only-group dev ruff format alkalichi/ tests/ docs/
+            language: unsupported
+            pass_filenames: false
+            types_or: [python, pyi, jupyter]
+
+          - id: ty
+            name: ty
+            entry: uv run --locked --no-sync ty check
+            language: unsupported
+            pass_filenames: false
+            files: ^(alkalichi/.*\.pyi?|pyproject\.toml|uv\.lock)$
+
+          - id: clang-format
+            name: clang-format
+            entry: uv run --locked --only-group dev clang-format -i
+            language: unsupported
+            types_or: [c, c++, cuda, metal]
+
+          - id: uv-lock
+            name: uv.lock matches pyproject.toml
+            entry: uv lock --check
+            language: unsupported
+            pass_filenames: false
+            files: ^(pyproject\.toml|uv\.lock)$
+
+          - id: pytest
+            name: pytest
+            entry: uv run --locked pytest tests/ -q
+            language: unsupported
+            pass_filenames: false
+            stages: [pre-push]
+            types_or: [python, pyi, c, c++, cuda, metal]

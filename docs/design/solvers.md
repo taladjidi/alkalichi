@@ -7,7 +7,7 @@ solver) are superseded by reference_model.md §3.
 Status: draft for owner review. Inputs: [HANDOFF.md](../../HANDOFF.md) owner decisions,
 [physics survey](../research/physics.md), [library survey](../research/libraries.md),
 NLSE draft `spec_A.md` (sign conventions §2.1, χ table §4.2), the Metal FFI spike
-[spikes/metal_ffi/README.md](../../spikes/metal_ffi/README.md).
+[spikes/metal_ffi/README.md](https://github.com/taladjidi/alkalichi/blob/0de94162b6895db6c36a3da7b6d0224c61eb278d/spikes/metal_ffi/README.md).
 
 ## 1. Interpretation
 - **Asked:** the design of (a) the basis builder, (b) the steady-state OBE solver per
