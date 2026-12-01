@@ -1,0 +1,554 @@
+"""Native CPU backend: ABI v2 system arrays of the reflection-reduced Liouvillian, and plans.
+
+The shared library is optional. It is built by scikit-build-core from native/ and loaded through ctypes;
+`available()` is False when it is missing. Every array is built here in NumPy and handed to ak_plan_create.
+"""
+
+import ctypes
+import functools
+import importlib
+import importlib.metadata
+import os
+import pathlib
+
+import numpy as np
+import scipy.linalg as sl
+
+from alkalichi.basis import Basis, Level
+from alkalichi.liouvillian import (
+    SuperOperators,
+    delta_m_sector,
+    hermitian_maps,
+    to_real,
+)
+
+N_THREADS = os.cpu_count() or 1  # threads; one per core
+ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
+LIBRARY = "_alkalichi_cpu"  # CMake target, PREFIX ""
+LIBRARY_SUFFIXES = (".so", ".dylib")  # Linux, macOS
+REFLECTION_RTOL = 1e-12  # relative; commutation measured 4.3e-17 (cpu.md rev4)
+LAPACK_ROUTINES = (
+    "dgeev",
+    "zgetrf",
+    "zgetrs",
+    "zgecon",
+    "dgehrd",
+    "dormhr",
+    "dlahqr",
+)  # cython_lapack
+N_TERMS = (
+    6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
+)
+RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
+AK_OK = 0  # ak_status AK_OK in backend.h
+DEAD_DEGREE = 1 << 30  # sentinel degree of eliminated states in min_degree_order
+LIVE_PER_ACCUMULATOR = (
+    2  # live values per readout accumulator (order4.py live-set model)
+)
+
+
+class _System(ctypes.Structure):
+    """Mirror of ak_system in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("n", ctypes.c_int32),
+        ("nnz", ctypes.c_int32),
+        ("row", ctypes.c_void_p),
+        ("col", ctypes.c_void_p),
+        ("values", ctypes.c_void_p),
+        ("rhs", ctypes.c_void_p),
+        ("readout", ctypes.c_void_p),
+        ("order", ctypes.c_void_p),
+        ("n_even", ctypes.c_int32),
+        ("n_odd", ctypes.c_int32),
+        ("even", ctypes.c_void_p),
+        ("odd", ctypes.c_void_p),
+        ("rank_eo", ctypes.c_int32),
+        ("rank_oe", ctypes.c_int32),
+        ("p_e", ctypes.c_void_p),
+        ("q_e", ctypes.c_void_p),
+        ("p_o", ctypes.c_void_p),
+        ("q_o", ctypes.c_void_p),
+    ]
+
+
+_SYSTEM_POINTERS = (
+    "row",
+    "col",
+    "values",
+    "rhs",
+    "readout",
+    "order",
+    "even",
+    "odd",
+    "p_e",
+    "q_e",
+    "p_o",
+    "q_o",
+)
+
+
+class _Lapack(ctypes.Structure):
+    """ctypes mirror of ak_lapack: seven LAPACK addresses in LAPACK_ROUTINES order."""
+
+    _fields_ = [(name, ctypes.c_void_p) for name in LAPACK_ROUTINES]
+
+
+def _library_path(name: str) -> pathlib.Path | None:
+    """Path of the installed shared library `name`, or None if the package or the file is absent."""
+    try:
+        files = importlib.metadata.distribution("alkalichi").files
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    if files is None:
+        return None
+    suffixed = {name + suffix for suffix in LIBRARY_SUFFIXES}
+    for entry in files:
+        if entry.name in suffixed:
+            path = pathlib.Path(entry.locate())
+            return path if path.exists() else None
+    return None
+
+
+def _capsule_address(capsule: object) -> int:
+    """Raw address held by a PyCapsule; its name is read from the capsule."""
+    get_name = ctypes.pythonapi.PyCapsule_GetName
+    get_name.restype = ctypes.c_char_p
+    get_name.argtypes = (ctypes.py_object,)
+    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    get_pointer.restype = ctypes.c_void_p
+    get_pointer.argtypes = (ctypes.py_object, ctypes.c_char_p)
+    return int(get_pointer(capsule, get_name(capsule)))
+
+
+def _declare(lib: ctypes.CDLL) -> None:
+    """Set the ctypes signatures of the functions called from Python."""
+    lib.ak_plan_create.argtypes = (
+        ctypes.POINTER(_System),
+        ctypes.POINTER(ctypes.c_int64),
+    )
+    lib.ak_plan_create.restype = ctypes.c_int
+    lib.ak_plan_destroy.argtypes = (ctypes.c_int64,)
+    lib.ak_plan_destroy.restype = ctypes.c_int
+    lib.ak_cpu_set_lapack.argtypes = (ctypes.POINTER(_Lapack),)
+    lib.ak_cpu_set_lapack.restype = ctypes.c_int
+
+
+def _cython_lapack():
+    """The scipy cython_lapack module (a compiled module without type stubs)."""
+    return importlib.import_module("scipy.linalg.cython_lapack")
+
+
+def _bind_lapack(lib: ctypes.CDLL) -> bool:
+    """Pass the scipy LAPACK routines to the library; True if it accepted all of them."""
+    addresses = [
+        _capsule_address(_cython_lapack().__pyx_capi__[name])
+        for name in LAPACK_ROUTINES
+    ]
+    routines = _Lapack(*addresses)
+    return lib.ak_cpu_set_lapack(ctypes.pointer(routines)) == AK_OK
+
+
+@functools.cache
+def _load() -> ctypes.CDLL | None:
+    """The CPU library with LAPACK bound, or None if it is not installed, fails to load or lacks LAPACK."""
+    path = _library_path(LIBRARY)
+    if path is None:
+        return None
+    try:
+        lib = ctypes.CDLL(str(path))
+    except OSError:
+        return None
+    _declare(lib)
+    return lib if _bind_lapack(lib) else None
+
+
+def available() -> bool:
+    """True iff the CPU library is installed, loads and has its LAPACK routines bound."""
+    return _load() is not None
+
+
+def _level_signs(labels: tuple[Level, ...]) -> np.ndarray:
+    """s_a = (-1)^F_a, times -1 on ground levels."""
+    return np.array(
+        [
+            (-1.0) ** level.f * (-1.0 if level.manifold == "ground" else 1.0)
+            for level in labels
+        ]
+    )
+
+
+def _mirrored(level: Level) -> Level:
+    """The level with -m; the caller has checked that m is set."""
+    if level.m is None:
+        raise ValueError("reflection needs magnetic sublevels")
+    return Level(level.manifold, level.f, -level.m)
+
+
+def reflection(basis: Basis) -> np.ndarray | None:
+    """Real x-space matrix of the reflection m -> -m with level signs; None if any level has no m."""
+    labels = basis.labels
+    if any(level.m is None for level in labels):
+        return None
+    n = len(labels)
+    pi = np.array([labels.index(_mirrored(level)) for level in labels])
+    u = np.zeros((n, n))
+    u[pi, np.arange(n)] = _level_signs(labels)
+    v, w = hermitian_maps(n)
+    keep = delta_m_sector(basis)
+    return to_real(np.kron(u, u), v, w)[np.ix_(keep, keep)]
+
+
+def orbit_basis(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Representatives (ascending, reps[0] == 0) and orbit basis [n_x, n_kept] of the signed permutation p."""
+    n = len(p)
+    seen = np.zeros(n, dtype=bool)
+    reps: list[int] = []
+    cols: list[np.ndarray] = []
+    for i in range(n):
+        if seen[i]:
+            continue
+        j = int(np.nonzero(p[:, i])[0][0])
+        sigma = p[j, i]
+        seen[i] = seen[j] = True
+        if j == i and sigma < 0:
+            continue  # fixed with sign -1: zero in every symmetric solution
+        reps.append(i)
+        col = np.zeros(n)
+        col[i] = 1.0
+        if j != i:
+            col[j] = sigma
+        cols.append(col)
+    return np.array(reps, dtype=np.int64), np.array(cols).T
+
+
+def _within(residual: np.ndarray, scale: np.ndarray) -> bool:
+    """max|residual| <= REFLECTION_RTOL * max|scale|."""
+    return float(np.max(np.abs(residual), initial=0.0)) <= REFLECTION_RTOL * float(
+        np.max(np.abs(scale), initial=0.0)
+    )
+
+
+def _is_reflection_symmetric(p: np.ndarray, sup: SuperOperators, line: str) -> bool:
+    """True if p commutes with the raw term matrices and fixes the thermal, trace and readout vectors."""
+    terms = [
+        np.asarray(t, dtype=float)
+        for t in (
+            sup.constant,
+            sup.detuning[line],
+            sup.rabi[line],
+            sup.self_broadening[line],
+            sup.transit,
+            sup.ground_relaxation,
+        )
+    ]
+    thermal = np.asarray(sup.thermal, dtype=float)
+    trace = np.asarray(sup.trace_row, dtype=float)
+    readout = np.asarray(sup.readout[line])
+    commute = all(_within(p @ t - t @ p, t) for t in terms)
+    fixed = (
+        _within(p @ thermal - thermal, thermal)
+        and _within(trace @ p - trace, trace)
+        and _within(readout @ p - readout, readout)
+    )
+    return commute and fixed
+
+
+def _term_matrices(sup: SuperOperators, line: str) -> np.ndarray:
+    """(6, n, n) term matrices in steady.py order; row 0 is zero except the trace row of term 0."""
+    terms = np.stack(
+        [
+            np.asarray(t, dtype=float)
+            for t in (
+                sup.constant,
+                sup.detuning[line],
+                sup.rabi[line],
+                sup.self_broadening[line],
+                sup.transit,
+                sup.ground_relaxation,
+            )
+        ]
+    )
+    terms[:, 0, :] = 0.0
+    terms[0, 0, :] = np.asarray(sup.trace_row, dtype=float)
+    return terms
+
+
+def _term_rhs(thermal: np.ndarray) -> np.ndarray:
+    """(6, n) with b = sum_p theta_p rhs_p: rhs_0 = e_0 (trace condition), rhs_4 = -thermal with entry 0 zeroed."""
+    rhs = np.zeros((N_TERMS, thermal.size))
+    rhs[0, 0] = 1.0
+    rhs[4] = -thermal
+    rhs[4, 0] = 0.0
+    return rhs
+
+
+def _propagate(
+    colour: np.ndarray, stack: list[int], neighbours: np.ndarray, expected: int
+) -> None:
+    """Give uncoloured neighbours `expected`; raise if a coloured neighbour disagrees."""
+    for j in neighbours:
+        if colour[j] < 0:
+            colour[j] = expected
+            stack.append(int(j))
+        elif colour[j] != expected:
+            raise ValueError("no field-parity split: conflicting colours")
+
+
+def _flood(
+    colour: np.ndarray, same: np.ndarray, cross: np.ndarray, stack: list[int]
+) -> None:
+    """Colour the component of the states on the stack: non-Rabi edges keep the colour, Rabi edges flip it."""
+    while stack:
+        i = stack.pop()
+        _propagate(colour, stack, np.nonzero(same[i])[0], colour[i])
+        _propagate(colour, stack, np.nonzero(cross[i])[0], 1 - colour[i])
+
+
+def _colour(same: np.ndarray, cross: np.ndarray, seeds: np.ndarray) -> np.ndarray:
+    """2-colouring: the seed components first (seeds coloured 0), then every other component from its lowest state."""
+    colour = np.full(same.shape[0], -1)
+    colour[seeds] = 0
+    _flood(colour, same, cross, [int(s) for s in seeds])
+    for start in range(colour.size):
+        if colour[start] < 0:
+            colour[start] = 0
+            _flood(colour, same, cross, [start])
+    return colour
+
+
+def parity_split(terms: np.ndarray, rhs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Even and odd state indices from the field-parity 2-colouring.
+
+    The source-touched states are coloured even first. Each component left uncoloured is then coloured from its
+    lowest state, starting at even, so a component with no source state is split the same way. A conflict inside
+    one component raises ValueError.
+    """
+    same = np.any(terms[[0, 1, 3, 4, 5]] != 0, axis=0)
+    same = same | same.T
+    cross = terms[RABI_TERM] != 0
+    cross = cross | cross.T
+    colour = _colour(same, cross, np.nonzero(np.any(rhs != 0, axis=0))[0])
+    return np.nonzero(colour == 0)[0], np.nonzero(colour == 1)[0]
+
+
+def interpolative(block: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Columns P (pivoted, sorted) and factor Q with block ~= P Q, residual within ID_RTOL relative."""
+    _, pivots = sl.qr(block, mode="r", pivoting=True)
+    rank = int(np.linalg.matrix_rank(block))
+    columns = block[:, np.sort(pivots[:rank])]
+    factor = np.linalg.lstsq(columns, block, rcond=None)[0]
+    scale = float(np.max(np.abs(block), initial=0.0))
+    residual = float(np.max(np.abs(columns @ factor - block), initial=0.0))
+    if residual > ID_RTOL * scale:
+        raise ValueError(
+            f"interpolative decomposition residual {residual} exceeds ID_RTOL"
+        )
+    return columns, factor
+
+
+def min_degree_order(pattern: np.ndarray) -> np.ndarray:
+    """Greedy minimum-degree elimination order of pattern | pattern.T | I, ties to the lowest index."""
+    n = pattern.shape[0]
+    graph = pattern | pattern.T | np.eye(n, dtype=bool)
+    alive = np.ones(n, dtype=bool)
+    order: list[int] = []
+    for _ in range(n):
+        degree = np.where(alive, graph[:, alive].sum(1), DEAD_DEGREE)
+        k = int(np.argmin(degree))
+        order.append(k)
+        neighbours = np.nonzero(graph[k] & alive)[0]
+        neighbours = neighbours[neighbours != k]
+        graph[np.ix_(neighbours, neighbours)] = True
+        alive[k] = False
+    return np.array(order)
+
+
+def _filled(pattern: np.ndarray, order: np.ndarray) -> np.ndarray:
+    """Filled pattern of the elimination order (fill-in of every pivot step), in permuted positions."""
+    n = len(order)
+    f = pattern[np.ix_(order, order)].copy()
+    for k in range(n):
+        rows = np.nonzero(f[k + 1 :, k])[0] + k + 1
+        cols = np.nonzero(f[k, k + 1 :])[0] + k + 1
+        f[np.ix_(rows, cols)] = True
+    return f
+
+
+def _predecessors(f: np.ndarray) -> list[set[int]]:
+    """For each position, the earlier positions it shares a filled entry with."""
+    s = f | f.T
+    return [{int(j) for j in np.nonzero(s[k, :k])[0]} for k in range(f.shape[0])]
+
+
+def _step_cost(
+    k: int,
+    f: np.ndarray,
+    aug: np.ndarray,
+    done: np.ndarray,
+    touched: np.ndarray,
+    acc: np.ndarray,
+) -> int:
+    """Live values added by pivot k minus those it retires."""
+    n = f.shape[0]
+    rows = [int(i) for i in np.nonzero(f[:, k])[0] if not done[i] and i != k]
+    cols = [int(j) for j in np.nonzero(aug[k])[0] if j == n or (not done[j] and j != k)]
+    new = (
+        sum(1 for i in rows for j in cols if not touched[i, j])
+        + sum(1 for i in rows if not touched[i, k])
+        + sum(1 for j in cols if not touched[k, j])
+        + LIVE_PER_ACCUMULATOR * sum(1 for j in cols if j < n and not acc[j])
+    )
+    gone = (
+        sum(1 for i in rows if touched[i, k])
+        + sum(1 for j in cols if touched[k, j])
+        + LIVE_PER_ACCUMULATOR * int(acc[k])
+    )
+    return new - gone
+
+
+def _mark_step(
+    k: int,
+    f: np.ndarray,
+    aug: np.ndarray,
+    done: np.ndarray,
+    touched: np.ndarray,
+    acc: np.ndarray,
+) -> None:
+    """Record the live entries touched by pivot k once it is done."""
+    n = f.shape[0]
+    rows = [int(i) for i in np.nonzero(f[:, k])[0] if not done[i]]
+    cols = [int(j) for j in np.nonzero(aug[k])[0] if j == n or not done[j]]
+    for i in rows:
+        for j in cols:
+            touched[i, j] = True
+    for j in cols:
+        if j < n:
+            acc[j] = True
+
+
+def _greedy_sequence(f: np.ndarray, pred: list[set[int]]) -> list[int]:
+    """Topological order of the filled DAG, picking the ready position that adds the fewest live values."""
+    n = f.shape[0]
+    aug = np.concatenate([f, np.ones((n, 1), dtype=bool)], 1)
+    done = np.zeros(n, dtype=bool)
+    touched = np.zeros((n, n + 1), dtype=bool)
+    acc = np.zeros(n, dtype=bool)
+    seq: list[int] = []
+    for _ in range(n):
+        ready = [k for k in range(n) if not done[k] and all(done[j] for j in pred[k])]
+        k = min((_step_cost(c, f, aug, done, touched, acc), c) for c in ready)[1]
+        seq.append(k)
+        done[k] = True
+        _mark_step(k, f, aug, done, touched, acc)
+    return seq
+
+
+def live_order(pattern: np.ndarray, order: np.ndarray) -> np.ndarray:
+    """Reorder `order` topologically without changing its fill, to lower the live-value count."""
+    n = len(order)
+    f = _filled(pattern | np.eye(n, dtype=bool), order)
+    return np.asarray(order)[_greedy_sequence(f, _predecessors(f))]
+
+
+def _pack(
+    terms: np.ndarray,
+    rhs: np.ndarray,
+    readout: np.ndarray,
+    pattern: np.ndarray,
+    order: np.ndarray,
+    even: np.ndarray,
+    odd: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """ABI v2 arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
+    row, col = np.nonzero(pattern)
+    rabi = terms[RABI_TERM]
+    p_e, q_e = interpolative(rabi[np.ix_(even, odd)])
+    p_o, q_o = interpolative(rabi[np.ix_(odd, even)])
+    return {
+        "terms": terms,
+        "rhs": np.ascontiguousarray(rhs, dtype=np.float64),
+        "readout": np.ascontiguousarray(
+            np.stack([readout.real, readout.imag], axis=1), dtype=np.float64
+        ),
+        "row": row.astype(np.int32),
+        "col": col.astype(np.int32),
+        "values": np.ascontiguousarray(terms[:, row, col], dtype=np.float64),
+        "order": order.astype(np.int32),
+        "even": even.astype(np.int32),
+        "odd": odd.astype(np.int32),
+        "p_e": np.ascontiguousarray(p_e, dtype=np.float64),
+        "q_e": np.ascontiguousarray(q_e, dtype=np.float64),
+        "p_o": np.ascontiguousarray(p_o, dtype=np.float64),
+        "q_o": np.ascontiguousarray(q_o, dtype=np.float64),
+    }
+
+
+def system_arrays(
+    sup: SuperOperators, line: str, basis: Basis
+) -> dict[str, np.ndarray]:
+    """ABI v2 arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
+    terms = _term_matrices(sup, line)
+    rhs = _term_rhs(np.asarray(sup.thermal, dtype=float))
+    readout = np.asarray(sup.readout[line], dtype=complex)
+    p = reflection(basis)
+    if p is not None and _is_reflection_symmetric(p, sup, line):
+        reps, orbit = orbit_basis(p)
+        terms = terms[:, reps, :] @ orbit
+        rhs = rhs[:, reps]
+        readout = readout @ orbit
+    pattern = np.any(terms != 0, axis=0)
+    even, odd = parity_split(terms, rhs)
+    order = live_order(pattern, min_degree_order(pattern))
+    return _pack(terms, rhs, readout, pattern, order, even, odd)
+
+
+def _system_struct(arrays: dict[str, np.ndarray]) -> _System:
+    """Ctypes ak_system pointing at the arrays, which the caller keeps alive for the call."""
+    system = _System(
+        n=arrays["order"].size,
+        nnz=arrays["row"].size,
+        n_even=arrays["even"].size,
+        n_odd=arrays["odd"].size,
+        rank_eo=arrays["p_e"].shape[1],
+        rank_oe=arrays["p_o"].shape[1],
+    )
+    for name in _SYSTEM_POINTERS:
+        setattr(system, name, arrays[name].ctypes.data)
+    return system
+
+
+def _create_plan(arrays: dict[str, np.ndarray]) -> tuple[int, int]:
+    """Call ak_plan_create; returns (status, plan id)."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    system = _system_struct(arrays)
+    out = ctypes.c_int64(0)
+    status = lib.ak_plan_create(ctypes.pointer(system), ctypes.pointer(out))
+    return int(status), int(out.value)
+
+
+_PLANS: dict[tuple[int, str], tuple[SuperOperators, Basis, int]] = {}
+
+
+def plan(sup: SuperOperators, line: str, basis: Basis) -> int:
+    """Plan id of the system for one driven line, created once per (sup, line) and kept alive with its inputs."""
+    key = (id(sup), line)
+    if key not in _PLANS:
+        status, plan_id = _create_plan(system_arrays(sup, line, basis))
+        if status != AK_OK:
+            raise RuntimeError(f"ak_plan_create failed with status {status}")
+        _PLANS[key] = (sup, basis, plan_id)
+    return _PLANS[key][2]
+
+
+def destroy(plan_id: int) -> int:
+    """Destroy a plan and drop its cache entry; returns the ak_status of ak_plan_destroy."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    status = int(lib.ak_plan_destroy(plan_id))
+    for key in [k for k, entry in _PLANS.items() if entry[2] == plan_id]:
+        del _PLANS[key]
+    return status

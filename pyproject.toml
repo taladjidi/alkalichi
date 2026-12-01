@@ -33,16 +33,19 @@ docs = [
   "matplotlib>=3.11.2",
 ]
 
-# shortcut: pure-Python build backend; switch to scikit-build-core (as NLSE) when native/ lands.
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["scikit-build-core>=0.11", "jax>=0.7"]  # jax only for jax.ffi.include_dir()
+build-backend = "scikit_build_core.build"
 
-[tool.hatch.version]
-path = "alkalichi/__init__.py"
+[tool.scikit-build]
+wheel.packages = ["alkalichi"]
+wheel.py-api = "py3"  # no Python C API is linked; the library is loaded through ctypes
+cmake.version = ">=3.26"
+metadata.version.provider = "scikit_build_core.metadata.regex"
+metadata.version.input = "alkalichi/__init__.py"
 
-[tool.hatch.build.targets.wheel]
-packages = ["alkalichi"]
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "CMakeLists.txt" }, { file = "native/**/*" }, { file = "alkalichi/__init__.py" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
