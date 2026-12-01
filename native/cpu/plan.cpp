@@ -485,3 +485,8 @@ extern "C" AK_EXPORT int64_t ak_cpu_plan_flops(ak_plan plan) {
     const Plan* found = find_plan(plan);
     return found != nullptr ? found->flops : -1;
 }
+
+extern "C" AK_EXPORT int64_t ak_cpu_plan_rank_oe(ak_plan plan) {
+    const Plan* found = find_plan(plan);
+    return found != nullptr ? found->rank_oe : -1;
+}

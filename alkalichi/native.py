@@ -160,6 +160,26 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_direct.restype = ctypes.c_int
+    lib.ak_cpu_plan_rank_oe.argtypes = (ctypes.c_int64,)
+    lib.ak_cpu_plan_rank_oe.restype = ctypes.c_int64
+    lib.ak_poles.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_poles.restype = ctypes.c_int
 
 
 def _cython_lapack():
@@ -630,6 +650,60 @@ def direct(
     out = readout.view(np.complex128)[:, 0]
     dout = None if dreadout is None else dreadout.view(np.complex128)[..., 0]
     return out, dout
+
+
+def poles(
+    plan_id: int, theta: np.ndarray, *, cond_max: float = 0.0
+) -> dict[str, np.ndarray]:
+    """Parity pole setup of each velocity class (Note 5), float64, threaded over classes.
+
+    theta is [V, N_TERMS] (the Rabi column is ignored). cond_max = 0 means the ABI default.
+    Returns mu and gamma complex128 [V, rank_oe], slope and cubic complex128 [V] and int32
+    status [V]: 0 poles, 1 fallback (mu and gamma zero), 2 singular sector block (all NaN).
+    """
+    theta = np.ascontiguousarray(theta, dtype=np.float64)
+    _check_direct_shapes(theta, None)
+    if theta.shape[0] == 0:
+        raise ValueError("theta needs at least one velocity class")
+    elif not cond_max >= 0.0:
+        raise ValueError(f"cond_max must be >= 0 (0 = ABI default), got {cond_max}")
+    else:
+        pass  # shapes and cond_max valid
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    rank = int(lib.ak_cpu_plan_rank_oe(plan_id))
+    if rank < 0:
+        raise RuntimeError(f"unknown plan id {plan_id}")
+    n_velocity = theta.shape[0]
+    mu = np.empty((n_velocity, rank), dtype=np.complex128)
+    gamma = np.empty((n_velocity, rank), dtype=np.complex128)
+    slope = np.empty(n_velocity, dtype=np.complex128)
+    cubic = np.empty(n_velocity, dtype=np.complex128)
+    status = np.empty(n_velocity, dtype=np.int32)
+    context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], cond_max)
+    code = int(
+        lib.ak_poles(
+            plan_id,
+            ctypes.pointer(context),
+            n_velocity,
+            theta.ctypes.data,
+            0,
+            None,
+            mu.ctypes.data,
+            gamma.ctypes.data,
+            None,
+            None,
+            slope.ctypes.data,
+            cubic.ctypes.data,
+            None,
+            None,
+            status.ctypes.data,
+        )
+    )
+    if code != AK_OK:
+        raise RuntimeError(f"ak_poles failed with status {code}")
+    return {"mu": mu, "gamma": gamma, "slope": slope, "cubic": cubic, "status": status}
 
 
 def destroy(plan_id: int) -> int:

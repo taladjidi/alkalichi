@@ -36,4 +36,7 @@ const Plan* find_plan(ak_plan id);
 
 extern "C" AK_EXPORT int64_t ak_cpu_plan_flops(ak_plan plan);
 
+// rank_oe of the plan (columns of the ak_poles gamma output), or -1 if unknown.
+extern "C" AK_EXPORT int64_t ak_cpu_plan_rank_oe(ak_plan plan);
+
 #endif // ALKALICHI_CPU_PLAN_H

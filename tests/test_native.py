@@ -9,7 +9,9 @@ from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import (
+    _velocity_cubic,
     coherence,
+    coherence_slope,
     collision_rates,
     core_detuning,
     rabi_frequency,
@@ -57,6 +59,16 @@ TANGENT_SCALE = (
 TANGENT_SEED = 0  # numpy default_rng seed of the tangent directions
 TANGENT_DIRECTIONS = 3  # random tangent directions per system
 TANGENT_SYSTEMS = 83  # tail batch: not a multiple of any SIMD width
+POLE_POINTS = 23  # velocity nodes of doppler_mesh(23), pole tests (N3 spec)
+POLE_INDICES = (
+    0,
+    1536,
+    3072,
+)  # intensity nodes of table_intensities(1, 1e6, 3073), pole test 1
+POLE_RTOL = 1e-12  # relative to max |S_ref|; measured 1.12e-14 on the reduced 17-pole form (Note 5)
+CLOSED_FORM_RTOL = (
+    1e-12  # relative per class; measured 3.1e-16 (chi0), 2.48e-15 (slope) (Note 5)
+)
 # norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
 # meaningless here: some tangent entries are ~1e-10 of the largest)
 F32_TANGENT_BAND = (1e-6, 1e-4)
@@ -345,3 +357,82 @@ def test_direct_rejects_bad_shapes():
     for shape in ((84,), (84, 5), (6,)):
         with pytest.raises(ValueError):
             native.direct(0, np.zeros(shape))
+
+
+def _pole_case():
+    """Zeeman plan, rates, detuning and Doppler mesh of the pole tests (POLE_POINTS classes)."""
+    basis, sup, plan_id, _ = _zeeman_case()
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+    delta = float(core_detuning(basis, DELTA_LAB, "F2_F3p"))
+    nodes, weights = doppler_mesh(POLE_POINTS)
+    return basis, sup, plan_id, rates, delta, nodes, weights
+
+
+def _class_thetas(rates, delta, nodes, omega):
+    """One theta row per Doppler class x, detuned by delta - k u x."""
+    rows = [
+        (
+            1.0,
+            delta - rates.doppler_width * x,
+            omega,
+            rates.self_broadening,
+            rates.transit,
+            rates.ground_relaxation,
+        )
+        for x in nodes
+    ]
+    return np.array(rows, dtype=float)
+
+
+@skip_without_library
+def test_poles_match_dense():
+    basis, sup, plan_id, rates, delta, nodes, weights = _pole_case()
+    intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)[
+        list(POLE_INDICES)
+    ]
+    poles = native.poles(plan_id, _class_thetas(rates, delta, nodes, 0.0))
+    assert np.all(poles["status"] == 0)
+    native_sums, dense_sums = [], []
+    for intensity in intensities:
+        omega = float(rabi_frequency(intensity, basis.reduced_dipole["D2"]))
+        thetas = _class_thetas(rates, delta, nodes, omega)
+        pole_terms = poles["gamma"] / (1.0 - omega**2 * poles["mu"])
+        native_sums.append(np.sum(weights[:, None] * pole_terms))
+        readout = _unreduced_readouts(sup, thetas)
+        dense_sums.append(np.sum(weights * readout / omega))
+    native_sums = np.array(native_sums)
+    dense_sums = np.array(dense_sums)
+    error = np.max(np.abs(native_sums - dense_sums)) / np.max(np.abs(dense_sums))
+    assert error <= POLE_RTOL
+
+
+@skip_without_library
+def test_closed_forms():
+    _, sup, plan_id, rates, delta, nodes, _ = _pole_case()
+    poles = native.poles(plan_id, _class_thetas(rates, delta, nodes, 0.0))
+    slope = np.array(
+        [
+            coherence_slope(sup, "D2", delta - rates.doppler_width * x, rates)
+            for x in nodes
+        ]
+    )
+    cubic = np.array(
+        [
+            _velocity_cubic(x, sup=sup, line="D2", delta=delta, rates=rates)
+            for x in nodes
+        ]
+    )
+    assert np.all(np.abs(poles["slope"] - slope) <= CLOSED_FORM_RTOL * np.abs(slope))
+    assert np.all(np.abs(poles["cubic"] - cubic) <= CLOSED_FORM_RTOL * np.abs(cubic))
+
+
+@skip_without_library
+def test_poles_fallback_flag():
+    _, _, plan_id, rates, delta, nodes, _ = _pole_case()
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    default = native.poles(plan_id, thetas)
+    fallback = native.poles(plan_id, thetas, cond_max=1.0)
+    assert np.all(fallback["status"] == 1)
+    assert np.all(fallback["mu"] == 0.0)
+    np.testing.assert_array_equal(fallback["slope"], default["slope"])
+    np.testing.assert_array_equal(fallback["cubic"], default["cubic"])
