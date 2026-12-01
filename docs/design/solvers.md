@@ -123,7 +123,7 @@ Sagle Fig. 6; the 2022 rate model missed Δn and the waist exponent).
 - **Same Liouvillian, no transit term:** L(v, t) = L₀(I(r(t))) + v L₁ with Γt = 0; the
   atom's exit is explicit. γ_g stays.
 - **Sampling (as the 2022 MC,
-  [paper/do_V_span.jl#L236-L326](https://github.com/Quantum-Optics-LKB/Transit/blob/2cacc114e20a2c7a02cf22e5c866b281c7226feb/paper/do_V_span.jl#L236-L326)):**
+  [paper/do_V_span.jl#L236-L326](https://github.com/taladjidi/alkalichi/blob/2cacc114e20a2c7a02cf22e5c866b281c7226feb/paper/do_V_span.jl#L236-L326)):**
   per axial velocity class v_z, straight transverse chords between random points on the
   window boundary, transverse speed from the 2D Maxwell distribution, ρ(0) = ρ_th.
 - **Estimator:** accumulate ρ_eg along each chord into the pixels it crosses, divide by the
