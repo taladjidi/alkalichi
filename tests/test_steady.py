@@ -207,3 +207,12 @@ def test_unknown_precision_raises():
     with pytest.raises(ValueError, match="unknown precision"):
         set_precision(UNKNOWN_PRECISION)
     assert get_precision() == "float64"
+
+
+def test_set_precision_retraces():
+    """A jitted function traced under one precision is retraced after the precision changes."""
+    f = jax.jit(lambda x: x + (1.0 if get_precision() == "float32" else 0.0))
+    assert f(0.0) == 0.0
+    with using_precision("float32"):
+        assert f(0.0) == 1.0
+    assert f(0.0) == 0.0

@@ -3,6 +3,8 @@
 import contextlib
 from collections.abc import Generator
 
+import jax
+
 PRECISIONS = ("float64", "float32")  # global precisions; see set_precision
 
 _precision = "float64"
@@ -11,15 +13,20 @@ _precision = "float64"
 def set_precision(precision: str) -> None:
     """Set the precision the solver defaults follow; it is read when a computation is traced.
 
-    "float64": the double-precision solvers (f64 on CPU and CUDA, df64 on Metal).
-    "float32": every hot kernel in plain float32, with no refinement.
-    The setting is process-wide and not thread-safe, like jax.config.
+    "float64": float64-accurate solvers (f64 on CPU, df64 on GPU).
+    "float32": plain float32 with no refinement (the LU in the JAX path; every hot kernel
+    in the native ones). The setting is process-wide and not thread-safe, like jax.config;
+    do not call it under a jax trace. A change clears every JAX cache (not AOT executables).
 
     Raises:
         ValueError: If precision is not in PRECISIONS.
     """
     global _precision
     if precision in PRECISIONS:
+        if precision != _precision:
+            jax.clear_caches()  # traced computations baked the old precision in
+        else:
+            pass  # same precision, nothing to clear
         _precision = precision
     else:
         raise ValueError(f"unknown precision {precision!r}; known: {PRECISIONS}")
