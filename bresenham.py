@@ -5,7 +5,7 @@ import time
 # function for line generation
 
 
-@jit(nopython=True)
+@jit(nopython=True, cache=True)
 def bresenham(x1, y1, x2, y2):
     """Bresenham's Line Algorithm
     Produces a list of tuples from start and end
@@ -65,12 +65,23 @@ def bresenham(x1, y1, x2, y2):
 
 if __name__ == '__main__':
     # simulation of speed for 256x256 array
+    import matplotlib.pyplot as plt
     N = 2048
     N_loop = 1000
-    x1, x2 = 0, N
+    x1, x2 = 0, N-1
     t0 = time.time()
     for i in range(N_loop):
         y1, y2 = np.random.randint(N, size=2)
         coords = bresenham(x1, y1, x2, y2)
     t1 = time.time() - t0
     print(f"Time elapsed : {t1} s")
+    y1, y2 = np.random.randint(N, size=2)
+    coords = bresenham(x1, y1, x2, y2)
+    fig, ax = plt.subplots()
+    arr = np.zeros((N, N), dtype=bool)
+    arr[[x1, x2], [y1, y2]] = True
+    for coord in coords:
+        arr[coord[0], coord[1]] = True
+    plt.imshow(arr)
+    plt.show()
+    

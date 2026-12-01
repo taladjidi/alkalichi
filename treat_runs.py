@@ -64,6 +64,8 @@ I_sat_murad = I_sat_murad[idx_sorted]
 n2_err = n2_err[idx_sorted]
 Isat_err = Isat_err[idx_sorted]
 waists_err = waists_err[idx_sorted]
+plt.plot(waists_murad, n2_murad*I_sat_murad)
+plt.show()
 powers = np.linspace(50e-3, 540e-3, 10)
 Dn_P_murad = np.zeros((len(powers), N_grid, N_grid), dtype=np.float64)
 path = "/home/tangui/Documents/Transit/results"
@@ -435,34 +437,34 @@ lower_lim1 = [
                    popt1[0]-perr1[0], popt1[1]-perr1[1]))[-1]]
 ax4[0].fill_between([waists_murad[0], waists_murad[-1]], lower_lim1, upper_lim1,
                     color="tab:orange", alpha=0.3, label="1$\sigma$ confidence interval")
-ax4[1].plot(waists_murad, Isat_fitted_comp_lin,
+ax4[1].plot(waists_murad, Isat_fitted_comp_lin*1e-4,
             label=f"Computed fit {popt2[0]:.2f} $\pm$ {perr2[0]:.2f}",
             color='tab:blue')
 upper_lim2 = [
     np.exp(lin_fit(np.log(waists_murad),
-                   popt2[0]-perr2[0], popt2[1]-perr2[1]))[0],
+                   popt2[0]-perr2[0], popt2[1]-perr2[1]))[0]*1e-4,
     np.exp(lin_fit(np.log(waists_murad),
-                   popt2[0]+perr2[0], popt2[1]+perr2[1]))[-1]]
+                   popt2[0]+perr2[0], popt2[1]+perr2[1]))[-1]*1e-4]
 lower_lim2 = [
     np.exp(lin_fit(np.log(waists_murad),
-                   popt2[0]+perr2[0], popt2[1]+perr2[1]))[0],
+                   popt2[0]+perr2[0], popt2[1]+perr2[1]))[0]*1e-4,
     np.exp(lin_fit(np.log(waists_murad),
-                   popt2[0]-perr2[0], popt2[1]-perr2[1]))[-1]]
+                   popt2[0]-perr2[0], popt2[1]-perr2[1]))[-1]*1e-4]
 ax4[1].fill_between([waists_murad[0], waists_murad[-1]], lower_lim2, upper_lim2,
                     color="tab:blue", alpha=0.3, label="1$\sigma$ confidence interval")
-ax4[1].plot(waists_murad, Isat_fitted_exp_lin,
+ax4[1].plot(waists_murad, Isat_fitted_exp_lin*1e-4,
             label=f"Exp fit {popt3[0]:.2f} $\pm$ {perr3[0]:.2f}",
             color='tab:orange')
 upper_lim3 = [
     np.exp(lin_fit(np.log(waists_murad),
-                   popt3[0]-perr3[0], popt3[1]-perr3[1]))[0],
+                   popt3[0]-perr3[0], popt3[1]-perr3[1]))[0]*1e-4,
     np.exp(lin_fit(np.log(waists_murad),
-                   popt3[0]+perr3[0], popt3[1]+perr3[1]))[-1]]
+                   popt3[0]+perr3[0], popt3[1]+perr3[1]))[-1]*1e-4]
 lower_lim3 = [
     np.exp(lin_fit(np.log(waists_murad),
-                   popt3[0]+perr3[0], popt3[1]+perr3[1]))[0],
+                   popt3[0]+perr3[0], popt3[1]+perr3[1]))[0]*1e-4,
     np.exp(lin_fit(np.log(waists_murad),
-                   popt3[0]-perr3[0], popt3[1]-perr3[1]))[-1]]
+                   popt3[0]-perr3[0], popt3[1]-perr3[1]))[-1]*1e-4]
 ax4[1].fill_between([waists_murad[0], waists_murad[-1]], lower_lim3, upper_lim3,
                     color="tab:orange", alpha=0.3, label="1$\sigma$ confidence interval")
 ax4[0].errorbar(waists_murad, -n2_fitted, yerr=n2_fitted_err,
@@ -471,16 +473,16 @@ ax4[0].errorbar(waists_murad, n2_murad, yerr=n2_err, xerr=waists_err,
                 label="Exp", color='tab:orange', marker='o', linestyle='None', capsize=3.0)
 # ax4[0].errorbar(waists_murad, -n2_fitted_a, yerr=n2_fitted_a_err,
 #                 label="Analytical", color='tab:green', marker='o', linestyle='None', capsize=3.0)
-ax4[1].errorbar(waists_murad, Isat_fitted, yerr=Isat_fitted_err,
+ax4[1].errorbar(waists_murad, Isat_fitted*1e-4, yerr=Isat_fitted_err*1e-4,
                 label="Computed", color='tab:blue', marker='o', linestyle='None', capsize=3.0)
-ax4[1].errorbar(waists_murad, I_sat_murad, yerr=Isat_err, xerr=waists_err,
+ax4[1].errorbar(waists_murad, I_sat_murad*1e-4, yerr=Isat_err*1e-4, xerr=waists_err,
                 label="Exp", color='tab:orange', marker='o', linestyle='None', capsize=3.0)
 # ax4[1].errorbar(waists_murad, Isat_fitted_a, yerr=Isat_fitted_a_err,
 #                 label="Analytical", color='tab:green', marker='o', linestyle='None', capsize=3.0)
 ax4[0].set_xlabel("Beam waist $w_0$ (m)")
 ax4[1].set_xlabel("Beam waist $w_0$ (m)")
 ax4[0].set_ylabel("$n_2$ in m$^2$/W")
-ax4[1].set_ylabel("$I_{S}$ in W/m$^2$")
+ax4[1].set_ylabel("$I_{S}$ in W/cm$^2$")
 ax4[0].set_title("Non-linear coefficient $n_2$")
 ax4[1].set_title("Saturation intensity $I_S$")
 ax4[0].legend()
