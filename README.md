@@ -1,4 +1,6 @@
 # The paper 
+The paper code lives in [`paper/`](./paper/) (run scripts from there; relative paths like `results/` resolve against it). The exact paper state is tagged `paper-2022`. The repo is becoming `alkalichi`, a χ library for hot alkali vapours: see [`HANDOFF.md`](./HANDOFF.md).
+
 Code supporting [Transit effects for non-linear index measurement in hot atomic vapors](https://arxiv.org/abs/2202.05764).\
 This code aims at giving the tools for both measurement and numerical estimation of non-linear index of refractions in hot alkali vapors.\
 It aims at providing an easily reusable codebase in modern langages (Python) while benefiting from the performance of a compiled langage (Julia).\
@@ -20,7 +22,7 @@ The codebase provides two main components : one for measurement, the other for s
 
 ## Phase measurement
 
-All image processing utilities are in [`contrast.py`](./contrast.py). \
+All image processing utilities are in [`contrast.py`](./paper/contrast.py). \
 The workhorse of these utilities is the `im_osc` function :
 ```python
 def im_osc(im: np.ndarray,  cont: bool = True, plot: bool = False) -> tuple:
@@ -44,11 +46,11 @@ Its workflow is represented in the following ![image](docs/fig_intro.png).
 
 ## Atomic Monte-Carlo simulations
 
-The aomic simulations are written mainly in Julia and wrapped to a convenient Python class in [`bloch_time.py`](./bloch_time.py).\
+The aomic simulations are written mainly in Julia and wrapped to a convenient Python class in [`bloch_time.py`](./paper/bloch_time.py).\
 Physical parameters such as detuning, cell temperature, cell length etc... can be easily specified using the `__init__` method of the class.\ 
 The physical setup is described at length in the [paper](docs/2202.05764.pdf), but it can be easily summarized in the following ![figure](docs/fig-waist.png) 
 For each velocity class and each passing atom, we solve the Maxwell-Bloch equations all along the atom's trajectory and accumulate the states in a 2D grid.\
-The actual solving is done using the Julia codes [`do_V_span.jl`](./do_V_span.jl) and [`do_V_span_pop.jl`](./do_V_span_pop.jl). \
+The actual solving is done using the Julia codes [`do_V_span.jl`](./paper/do_V_span.jl) and [`do_V_span_pop.jl`](./paper/do_V_span_pop.jl). \
 The RHS and skeleton of the "fast" julia code was also adapted in Python using Numba. While not providing the actual Monte-Carlo part of the simulation, it should be a good start if you do not want to fuss with Julia code. 
 # Dependencies
 These are the main depedencies of the codebase.\

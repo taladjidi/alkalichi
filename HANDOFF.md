@@ -7,23 +7,27 @@ decisions, contract checklist, NLSE draft `spec_A.md`, `ref/`).
 - Survey done: [docs/research/libraries.md](docs/research/libraries.md),
   [docs/research/physics.md](docs/research/physics.md), check scripts in
   `docs/research/checks/`.
-- Not done: repo rename, `paper-2022` tag, move of old scripts to `paper/`.
-  Blocked on the owner: uncommitted edits in `bloch_time.py`, `bresenham.py`,
-  `treat_runs.py` and untracked `bloch_time_guillaume.py`, `git.jl`, `n2_Isat_w0`.
+- Remaining paper work committed, tagged `paper-2022` (2aeaff9); old scripts
+  moved to `paper/` (run from there).
+- No write access to Quantum-Optics-LKB/Transit: work goes to the fork
+  `taladjidi/alkalichi`, PR back to the org later. The org rename needs an admin.
 
-## Proposed decisions (awaiting owner)
-- No runtime dependency on any χ library: own batched kernel (numpy → CuPy/numba).
+## Owner decisions (2026-12-01)
+- Name: **alkalichi**.
+- **Own kernel, full OBE**: batched steady-state density matrix (hyperfine;
+  Zeeman level still to decide), not rate equations, no runtime χ library.
   Constants from Steck 2.3.4. `elecsus4` and rydiqule as test-only references.
-- Model: per-velocity-class hyperfine rate equations, inter-manifold pumping,
-  transit loss + influx, ground relaxation γ_g (spin exchange + walls).
-  Γt default = Sagle 0.958 u/w, user-settable. Defect beam = second pump rate in
-  the same equations; nonlocal option via the Skupin ballistic kernel with γ_g.
+- Physics content from the survey still applies: inter-manifold pumping,
+  transit loss + influx, ground relaxation γ_g (spin exchange + walls),
+  Γt default = Sagle 0.958 u/w, user-settable. Defect beam = second field in the
+  same OBE; nonlocal option via the Skupin ballistic kernel with γ_g.
 - Our old codes use inconsistent Γt prefactors (paper 1.128 u/w,
   `bloch_time.py:560` 0.564 u/w).
 
 ## Open items
-1. Owner: confirm model level and the no-dependency decision.
-2. Owner: package name; what to do with uncommitted files before tagging.
+1. Decide Zeeman sublevels or not, and how to make a batched OBE steady state
+   fast (table build time is the risk; rydiqule takes ~16 ms/point).
+2. Org admin: grant access / rename the org repo.
 3. Write the NLSE–Transit contract (checklist in the origin handoff).
 4. Open physics question: can a rate model reach the Δn magnitude that the 2022
    Monte Carlo matched? Compare against `n2_MC.py`.
