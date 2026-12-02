@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 3 /* layout of ak_system and ak_context, and the exported symbols (3: ak_cpu_min_rank); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 4 /* layout of ak_system and ak_context, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -39,6 +39,7 @@ typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision
 typedef enum { AK_CLASS_POLES = 0, AK_CLASS_FALLBACK = 1, AK_CLASS_SINGULAR = 2 } ak_class_status;
 typedef int64_t ak_plan;
 int32_t ak_cpu_abi_version(void); /* AK_ABI_VERSION of the loaded library (alkalichi/native.py checks it) */
+int32_t ak_cpu_avx2_selected(void); /* 1: AVX2 and FMA kernels run; 0: baseline (other CPU, or ALKALICHI_CPU_BASELINE=1) */
 ak_status ak_plan_create(const ak_system *sys, ak_plan *out);
 ak_status ak_plan_destroy(ak_plan plan);
 ak_status ak_direct(ak_plan, const ak_context *, int64_t batch, const double *theta /*[B][6]*/,

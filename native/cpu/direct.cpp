@@ -3,6 +3,7 @@
 #include "alkalichi/backend.h"
 #include "checks.h"
 #include "export.h"
+#include "isa.h"
 #include "lu.h"
 #include "plan.h"
 
@@ -26,7 +27,7 @@ ak_status check_pointers(int64_t batch, const double* theta, int32_t n_dir, cons
 
 RunFn select_kernel(ak_precision precision) {
 #if defined(AK_HAVE_AVX2)
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+    if (avx2_selected()) {
         return precision == AK_F32 ? ak_avx2::run_f32 : ak_avx2::run_f64;
     }
 #endif

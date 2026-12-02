@@ -13,7 +13,7 @@ execute_process(
 
 file(GLOB CPU_SOURCES CONFIGURE_DEPENDS native/cpu/*.cpp)
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  list(FILTER CPU_SOURCES EXCLUDE REGEX "lu_avx2\\.cpp$")
+  list(FILTER CPU_SOURCES EXCLUDE REGEX "(lu|eval)_avx2\\.cpp$")
 endif()
 add_library(_alkalichi_cpu SHARED ${CPU_SOURCES})
 set_target_properties(_alkalichi_cpu PROPERTIES
@@ -26,8 +26,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 endif()
 target_link_libraries(_alkalichi_cpu PRIVATE Threads::Threads)
 target_compile_options(_alkalichi_cpu PRIVATE -O3 -fno-math-errno -ffp-contract=fast)
-# eval.cpp: the Omega evaluation of ak_table (N4); measured 1.53x with these flags, error unchanged.
-set_source_files_properties(native/cpu/eval.cpp PROPERTIES COMPILE_OPTIONS
+# eval*.cpp: the Omega evaluation of ak_table (N4); measured 1.53x with these flags, error unchanged.
+set_source_files_properties(native/cpu/eval.cpp native/cpu/eval_avx2.cpp PROPERTIES COMPILE_OPTIONS
   "-fno-signed-zeros;-fno-trapping-math;-fassociative-math;-freciprocal-math")
 
 # Fixed ISA baseline; x86_64 dispatch is added with the kernels.

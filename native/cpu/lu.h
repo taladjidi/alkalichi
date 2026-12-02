@@ -46,7 +46,7 @@ LU_TARGET void run_f64(const DirectBatch& job);
 LU_TARGET void run_f32(const DirectBatch& job);
 } // namespace ak_avx2
 
-// Solves a validated batch with the kernel of the precision (AVX2 when the CPU has AVX2 and FMA,
+// Solves a validated batch with the kernel of the precision (AVX2 when avx2_selected() in isa.h,
 // else base). Defined in direct.cpp.
 void run_direct_batch(const Plan* plan, ak_precision precision, int32_t n_threads, int64_t batch,
                       const double* theta, int32_t n_dir, const double* dtheta, double* readout,

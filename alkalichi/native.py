@@ -52,7 +52,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 3  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 4  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -192,6 +192,8 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.ak_cpu_plan_rank_oe.restype = ctypes.c_int64
     lib.ak_cpu_min_rank.argtypes = ()
     lib.ak_cpu_min_rank.restype = ctypes.c_int32
+    lib.ak_cpu_avx2_selected.argtypes = ()
+    lib.ak_cpu_avx2_selected.restype = ctypes.c_int32
     lib.ak_poles.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -775,6 +777,23 @@ def min_rank() -> int:
         raise RuntimeError("native extension not built")
     else:
         return int(lib.ak_cpu_min_rank())
+
+
+def avx2_selected() -> bool:
+    """Whether the AVX2 and FMA kernels run (`avx2_selected` in native/cpu/isa.h).
+
+    Returns:
+        False on a CPU or a build without AVX2 and FMA, and when the environment variable
+        ALKALICHI_CPU_BASELINE is 1; it is read at every call.
+
+    Raises:
+        RuntimeError: If the native extension is not built.
+    """
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    else:
+        return bool(lib.ak_cpu_avx2_selected())
 
 
 def plan_rank(plan_id: int) -> int:

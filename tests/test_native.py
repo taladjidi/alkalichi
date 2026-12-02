@@ -113,6 +113,13 @@ POLE_JVP_RTOL = 1e-10  # relative to max |reference| (N6 spec); measured on chi,
 # norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
 # meaningless here: some tangent entries are ~1e-10 of the largest)
 F32_TANGENT_BAND = (1e-6, 1e-4)
+BASELINE_ENV = "ALKALICHI_CPU_BASELINE"  # BASELINE_ON: baseline kernels on an AVX2 CPU (native/cpu/isa.h)
+BASELINE_ON = "1"  # BASELINE_ON in native/cpu/isa.h; any other value keeps AVX2
+BASELINE_OFF_VALUES = ("0", "")  # values that must not force the baseline
+ISA_RTOL = {
+    "float64": (TABLE_RTOL["zeeman"], TABLE_TANGENT_RTOL),
+    "float32": (FLOAT32_BAND[1], F32_TANGENT_BAND[1]),
+}  # (chi, dchi) relative to max |chi|, max |dchi| between AVX2 and baseline kernels; existing tolerances
 
 skip_without_library = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -741,6 +748,38 @@ def test_table_float32_fallback():
     assert np.all(single["status"] == 1)
     error = pref * np.max(np.abs(single["chi"] - double["chi"]))
     assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]
+
+
+@skip_without_library
+@pytest.mark.parametrize("precision", ["float64", "float32"])
+def test_table_baseline_kernels_match(precision, monkeypatch):
+    """The AVX2 and baseline Omega evaluations agree; skipped where AVX2 cannot run."""
+    monkeypatch.delenv(BASELINE_ENV, raising=False)
+    if not native.avx2_selected():
+        pytest.skip("CPU or build without AVX2 and FMA: one path only")
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    args = (plan_id, thetas, weights, rabi, thetas[None])
+    default = native.table(*args, precision=precision)
+    monkeypatch.setenv(BASELINE_ENV, BASELINE_ON)
+    assert not native.avx2_selected()
+    baseline = native.table(*args, precision=precision)
+    assert np.all(default["status"] == 0)
+    for key, rtol in zip(("chi", "dchi"), ISA_RTOL[precision], strict=True):
+        scale = np.max(np.abs(baseline[key]))
+        assert np.max(np.abs(default[key] - baseline[key])) <= rtol * scale
+
+
+@skip_without_library
+@pytest.mark.parametrize("value", BASELINE_OFF_VALUES)
+def test_baseline_needs_its_value(value, monkeypatch):
+    """Only BASELINE_ON forces the baseline: 0 or an empty value leaves the dispatch alone."""
+    monkeypatch.delenv(BASELINE_ENV, raising=False)
+    selected = native.avx2_selected()
+    monkeypatch.setenv(BASELINE_ENV, value)
+    assert native.avx2_selected() == selected
 
 
 def _temperature_thetas(basis, delta, nodes, temperature):

@@ -41,26 +41,35 @@ inline int small_getrf(int n, double* a, int* piv) {
     return 0;
 }
 
-// Solves A X = B with the factors of small_getrf; B is n x nrhs, overwritten by X.
+// Solves A X = B with the factors of small_getrf; B is n x nrhs, overwritten by X. The columns
+// are interleaved inside each elimination step (independent chains); each column sees the same
+// operations in the same order as a column-at-a-time solve.
 inline void small_getrs(int n, int nrhs, const double* a, const int* piv, double* b) {
-    for (int c = 0; c < nrhs; ++c) {
-        double* col = b + c * n;
-        for (int k = 0; k < n; ++k) {
-            if (piv[k] != k) {
-                std::swap(col[k], col[piv[k]]);
+    for (int k = 0; k < n; ++k) {
+        if (piv[k] != k) {
+            for (int c = 0; c < nrhs; ++c) {
+                std::swap(b[k + c * n], b[piv[k] + c * n]);
             }
         }
-        for (int j = 0; j < n; ++j) {
+    }
+    for (int j = 0; j < n; ++j) {
+        const double* aj = a + j * n;
+        for (int c = 0; c < nrhs; ++c) {
+            double* col = b + c * n;
             const double x = col[j];
             for (int i = j + 1; i < n; ++i) {
-                col[i] -= a[i + j * n] * x;
+                col[i] -= aj[i] * x;
             }
         }
-        for (int j = n - 1; j >= 0; --j) {
-            col[j] /= a[j + j * n];
+    }
+    for (int j = n - 1; j >= 0; --j) {
+        const double* aj = a + j * n;
+        for (int c = 0; c < nrhs; ++c) {
+            double* col = b + c * n;
+            col[j] /= aj[j];
             const double x = col[j];
             for (int i = 0; i < j; ++i) {
-                col[i] -= a[i + j * n] * x;
+                col[i] -= aj[i] * x;
             }
         }
     }

@@ -1,4 +1,5 @@
 #include "checks.h"
+#include "isa.h"
 
 namespace {
 
@@ -79,6 +80,16 @@ ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dthe
 ak_status check_rank(const Plan& p) { return p.rank_oe < MIN_RANK ? AK_E_SHAPE : AK_OK; }
 
 extern "C" AK_EXPORT int32_t ak_cpu_min_rank() { return MIN_RANK; }
+
+// 1 when the AVX2 and FMA kernels run (isa.h), 0 on the baseline: tests assert the path they
+// compare.
+extern "C" AK_EXPORT int32_t ak_cpu_avx2_selected() {
+#if defined(AK_HAVE_AVX2)
+    return avx2_selected() ? 1 : 0;
+#else
+    return 0;
+#endif
+}
 
 bool lapack_bound(const ak_lapack* lap) {
     return lap != nullptr && lap->dgehrd != nullptr && lap->dormhr != nullptr &&

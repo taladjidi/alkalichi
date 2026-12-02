@@ -7,6 +7,7 @@ timing lock so two runs never share the cores.
 | Script | Measures |
 |---|---|
 | `bench_table.py` | wall time of `build_chi_table`, tracing and compilation included, as one JSON line |
+| `bench_stages.py` | native pole setup (`ak_poles`) and `ak_table` apart, setup GFLOP/s from a closed form, as one JSON line |
 | `bench_slab.py` | wall time and peak RSS of one tier-2 slab (`chi_map`), as one JSON line |
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
 | `peak.c` | CPU f64 FMA peak and STREAM triad bandwidth, pthreads |
@@ -17,6 +18,7 @@ uv run python benchmarks/bench_table.py --devices 16
 uv run python benchmarks/bench_table.py --backend cuda
 uv run python benchmarks/precision.py --devices 16
 uv run python benchmarks/bench_slab.py --window 128
+uv run python benchmarks/bench_stages.py --detuning=0 --threads 16 --peak-gflops 676
 clang -O3 -march=native -pthread -o peak benchmarks/peak.c && ./peak 16
 nvcc -O3 -arch=sm_86 -o gpupeak benchmarks/gpupeak.cu && ./gpupeak
 ```
@@ -60,6 +62,43 @@ Mac 16 devices: 133× against before. The 2026-12-02 rows ran with `--repeats 2`
 loaded machine (load average about 10); the repeat reuses the compiled code and, for
 "poles", the cached native plan (`native.plan`). Box GPU: 11.2×. Analysis and the solve-only
 measurements: `notes/design/performance.md`.
+
+## Native stages, `bench_stages.py`
+
+The owner's cell as above, Schur path, float64, 3073 intensities: sectors ne 29, no 24, ranks
+ke = k 17; 1701 classes at 0 GHz, 23 at −2 GHz. Setup = one `ak_poles` call, table = one
+`ak_table` call, eval = table − setup; best of `--repeats` warm calls. `setup_flops` is
+241822 flop per class (closed form; a Zen 2 perf count, `fp_ret_sse_avx_ops.all`, gave 245680).
+Before = b854abe; after = the interleaved `small_getrs` and the AVX2 Ω evaluation
+(`ALKALICHI_CPU_BASELINE=1` times the baseline evaluation on the same build). Mac: Apple clang
+21.0.0, `-O3 -fno-math-errno -ffp-contract=fast -mcpu=apple-m1`. Box: GCC 16.2.1, same flags
+without `-mcpu`. eval.cpp and eval_avx2.cpp add the CMakeLists.txt fast-math flags. Peak: `peak.c`
+at the same thread count (Mac 1 thread 58.9, 16 threads 557–773; box 1 thread 54.9, 8 threads
+259–284 GFLOP/s).
+
+| Machine | Configuration | Threads | Setup (ms) | Table (ms) | Setup GFLOP/s (of peak) |
+|---|---|---|---|---|---|
+| Mac | 0 GHz, before | 1 | 72.7 | 121.9 | 5.7 (9.6 %) |
+| Mac | 0 GHz, after | 1 | 65.6 | 114.3 | 6.3 (10.6 %) |
+| Mac | 0 GHz, before | 16 | 5.87 | 9.94 | 70 (9–13 %) |
+| Mac | 0 GHz, after | 16 | 5.23 | 9.31 | 79 (10–14 %) |
+| box CPU | 0 GHz, before | 1 | 126.8 | 256.7 | 3.2 (5.9 %) |
+| box CPU | 0 GHz, after | 1 | 119.7 | 175.4 | 3.4 (6.3 %) |
+| box CPU | 0 GHz, after, baseline eval | 1 | — | 252.0 | — |
+| box CPU | 0 GHz, before | 8 | 26.0 | 54.1 | 15.8 (5.6–6.1 %) |
+| box CPU | 0 GHz, after | 8 | 26.7 | 42.0 | 15.4 (5.4–5.9 %) |
+| box CPU | 0 GHz, after, baseline eval | 8 | — | 63.7 | — |
+| box CPU | −2 GHz, before | 1 | 1.76 | 3.51 | 3.2 |
+| box CPU | −2 GHz, after | 1 | 1.69 | 2.41 | 3.3 |
+| box CPU | −2 GHz, before | 8 | 0.442 | 0.816 | 12.6 |
+| box CPU | −2 GHz, after | 8 | 0.448 | 0.642 | 12.4 |
+
+All rows are to be re-run: both machines were loaded (Mac load average 6–7, box 8 from
+another user's job). Mac rows: `--repeats 10`, best of three alternated runs per row. Box rows:
+the same two calls from a scratch timer, best of 10 (0 GHz) or 50 (−2 GHz) calls, min over three
+alternated rounds; re-run with `bench_stages.py --threads 1|8`. The setup reaches 6–14 % of peak;
+its stages per class (Mac, 1 thread): dlahqr 34 %, sector solves 31 % (before), residues 12 %,
+reduction 11 %, Hessenberg 10 %.
 
 ## Tier-2 slab, `bench_slab.py`
 
