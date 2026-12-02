@@ -36,8 +36,13 @@ def main() -> None:
         f"jax {jax.__version__}, {jax.devices()[0].device_kind}, steps {REFINEMENT_STEPS}"
     )
     for detuning in DETUNINGS:
-        double = build_chi_table(T_OWNER, WAIST, detuning, solver="float64")
-        mixed = build_chi_table(T_OWNER, WAIST, detuning, solver="mixed")
+        # method "direct": the JAX solvers are what this benchmark compares
+        double = build_chi_table(
+            T_OWNER, WAIST, detuning, solver="float64", method="direct"
+        )
+        mixed = build_chi_table(
+            T_OWNER, WAIST, detuning, solver="mixed", method="direct"
+        )
         k = 2 * math.pi / double.wavelength
         error = np.abs(mixed.chi - double.chi)
         relative = np.max(error / np.abs(double.chi))

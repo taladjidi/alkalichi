@@ -2,6 +2,7 @@
 
 The shared library is optional. It is built by scikit-build-core from native/ and loaded through ctypes;
 `available()` is False when it is missing. Every array is built here in NumPy and handed to ak_plan_create.
+`pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
 """
 
 import ctypes
@@ -23,6 +24,8 @@ from alkalichi.liouvillian import (
     hermitian_maps,
     to_real,
 )
+from alkalichi.steady import solver_precision
+from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
 
 N_THREADS = os.cpu_count() or 1  # threads; one per core
 ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
@@ -54,6 +57,10 @@ DEAD_DEGREE = 1 << 30  # sentinel degree of eliminated states in min_degree_orde
 LIVE_PER_ACCUMULATOR = (
     2  # live values per readout accumulator (order4.py live-set model)
 )
+STATUS_SINGULAR = 2  # class status of a singular sector block; native/cpu/poles.h
+UNIT_INTENSITY = 1.0  # W/m^2; intensity_slope = chi_prefactor * Omega(UNIT_INTENSITY)^2 * cubic, Omega^2 linear in I
+
+PoleSums = tuple[jax.Array, jax.Array, jax.Array]  # complex chi sums [N], slope, cubic
 
 
 class _System(ctypes.Structure):
@@ -904,6 +911,126 @@ def pole_sums_jvp(
             precision=np.int32(PRECISIONS[precision]),
         )
     )
+
+
+def velocity_theta(delta, rates: Rates, velocity) -> jax.Array:
+    """Theta rows [V, N_TERMS] of the velocity classes u * velocity, Rabi column 0 (traceable).
+
+    Args:
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates.
+        velocity: Doppler nodes x [V] in units of the most probable speed u.
+
+    Returns:
+        Rows (1, delta - k u x, 0, Gamma_self, Gamma_t, R_SE), float64.
+    """
+    x = jnp.asarray(velocity, dtype=jnp.float64)
+    one = jnp.ones_like(x)
+    columns = (
+        one,
+        delta - rates.doppler_width * x,
+        jnp.zeros_like(x),
+        rates.self_broadening * one,
+        rates.transit * one,
+        rates.ground_relaxation * one,
+    )
+    return jnp.stack(columns, axis=1)
+
+
+def _complex(pairs: jax.Array) -> jax.Array:
+    """Complex array from (re, im) pairs on the last axis."""
+    return jax.lax.complex(pairs[..., 0], pairs[..., 1])
+
+
+def _pole_sums_impl(
+    theta: jax.Array, weight: jax.Array, rabi: jax.Array, plan_id: int, precision: str
+) -> PoleSums:
+    """Complex chi sums [N], slope and cubic of `pole_sums`, without the status."""
+    chi, slope, cubic, _ = pole_sums(theta, weight, rabi, plan_id, precision)
+    return _complex(chi), _complex(slope), _complex(cubic)
+
+
+_pole_sums = jax.custom_jvp(_pole_sums_impl, nondiff_argnums=(3, 4))
+
+
+def _is_zero(tangent) -> bool:
+    """True if tangent is a symbolic zero (an input that is not differentiated)."""
+    return isinstance(tangent, jax.custom_derivatives.SymbolicZero)
+
+
+def _pole_sums_tangent(
+    plan_id: int, precision: str, primals: tuple, tangents: tuple
+) -> tuple[PoleSums, PoleSums]:
+    """Forward-mode rule of `_pole_sums`: theta tangents through `pole_sums_jvp` (N5)."""
+    theta, weight, rabi = primals
+    dtheta, dweight, drabi = tangents
+    if not (_is_zero(dweight) and _is_zero(drabi)):
+        raise NotImplementedError("pole sums differentiate theta only")
+    elif _is_zero(dtheta):
+        chi, slope, cubic = _pole_sums_impl(theta, weight, rabi, plan_id, precision)
+        zeros = (jnp.zeros_like(chi), jnp.zeros_like(slope), jnp.zeros_like(cubic))
+        return (chi, slope, cubic), zeros
+    else:
+        # Primal from its own call: under jacfwd only dtheta is batched, so it stays unbatched.
+        primal_out = _pole_sums_impl(theta, weight, rabi, plan_id, precision)
+        *_, dchi, dslope, dcubic = pole_sums_jvp(
+            theta, weight, rabi, dtheta[None], plan_id, precision
+        )
+        return primal_out, (_complex(dchi[0]), _complex(dslope[0]), _complex(dcubic[0]))
+
+
+_pole_sums.defjvp(_pole_sums_tangent, symbolic_zeros=True)
+
+
+def pole_susceptibility(
+    intensity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str | None = None,
+) -> PoleSums:
+    """Doppler-averaged chi(I), chi(0) and d chi / dI at I = 0 from the native pole table.
+
+    The same quantities as susceptibility, linear_susceptibility and intensity_slope, in one
+    XLA FFI call through the plan of (sup, line). Traceable under jit. Forward-mode
+    differentiable (jax.jvp, jax.jacfwd) through theta, i.e. the detuning and the rates;
+    not through the intensity or the mesh weights, and not in reverse mode. A singular
+    velocity class (status 2) gives NaN, as there is no check in traced code.
+
+    Args:
+        intensity: Intensities I [N], W/m^2 (a scalar is treated as [1]).
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates.
+        mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: steady_state solver name; only its precision is used ("float32" runs the
+            native float32 kernels). None follows get_precision().
+
+    Returns:
+        chi(I) [N] complex, chi_zero and intensity_slope (m^2/W), all with chi_prefactor.
+
+    Raises:
+        NotImplementedError: When differentiated through the intensity or the mesh weights.
+    """
+    x, w = mesh
+    dipole = basis.reduced_dipole[line]
+    rabi = rabi_frequency(jnp.atleast_1d(jnp.asarray(intensity, jnp.float64)), dipole)
+    sums, slope, cubic = _pole_sums(
+        velocity_theta(delta, rates, x),
+        jnp.asarray(w, dtype=jnp.float64),
+        rabi,
+        plan(sup, line, basis),
+        solver_precision(solver),
+    )
+    prefactor = chi_prefactor(rates.density, dipole)
+    unit_rabi = rabi_frequency(UNIT_INTENSITY, dipole)
+    return prefactor * sums, prefactor * slope, prefactor * unit_rabi**2 * cubic
 
 
 def destroy(plan_id: int) -> int:

@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import native, table as table_module
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
@@ -17,6 +18,7 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import (
+    METHODS,
     build_chi_table,
     doppler_tolerance,
     interpolate_chi,
@@ -53,6 +55,7 @@ MIXED_BATCH = (
     5  # intensities per lax.map step; 49 is not a multiple, so the tail is padded
 )
 MIXED_RTOL = 1e-12  # relative; float32 LU + 2 refinements, measured 1.3e-14 on chi
+POLES_RTOL = 1e-12  # relative per node (N6 spec); measured 1.01e-14 nodes, 6.2e-16 chi_zero (Zeeman, -2 GHz, 41 classes, 49 nodes)
 FLOAT32_BAND = (
     4e-9,
     4e-7,
@@ -90,7 +93,11 @@ def test_default_velocity_points(detuning, n_velocity):
 
 def test_sharded_matches_one_device():
     """Splitting the intensities over four CPU devices (49 -> 52 padded) changes no node."""
-    kwargs = {"points_per_decade": SMALL_DENSITY, "n_velocity": N_VELOCITY}
+    kwargs = {
+        "points_per_decade": SMALL_DENSITY,
+        "n_velocity": N_VELOCITY,
+        "method": "direct",
+    }
     one = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU[:1], **kwargs)
     four = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU, **kwargs)
     assert len(CPU) == CPU_DEVICES
@@ -103,6 +110,7 @@ def test_mixed_solver_matches_float64():
         "points_per_decade": SMALL_DENSITY,
         "n_velocity": N_VELOCITY,
         "devices": CPU,
+        "method": "direct",
     }
     double = build_chi_table(T_OWNER, WAIST, DETUNING, solver="float64", **kwargs)
     mixed = build_chi_table(
@@ -118,7 +126,12 @@ def test_float32_error_band(table):
     """The global float32 precision gives a plain-float32 table within its measured error band."""
     with using_precision("float32"):
         single = build_chi_table(
-            T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, devices=CPU
+            T_OWNER,
+            WAIST,
+            DETUNING,
+            n_velocity=N_VELOCITY,
+            devices=CPU,
+            method="direct",
         )
     assert (single.solver, single.precision, table.precision) == (
         "float32",
@@ -140,11 +153,42 @@ def test_defaults_to_production_basis(table):
         DETUNING,
     )
     assert table.wavelength == ZEEMAN.wavelength["D2"]
-    assert (table.n_velocity, table.solver, table.batch_size) == (
+    assert (table.n_velocity, table.solver, table.method, table.batch_size) == (
         N_VELOCITY,
         "float64",
+        "poles" if native.available() else "direct",
         None,
     )
+
+
+def test_unknown_method_raises():
+    """A method outside METHODS raises ValueError and names the known ones."""
+    with pytest.raises(ValueError, match="unknown method 'lu'"):
+        build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, method="lu")
+
+
+def test_poles_need_extension(monkeypatch):
+    """Without the native extension the default is "direct" and "poles" raises ValueError."""
+    monkeypatch.setattr(native, "available", lambda: False)
+    assert table_module._default_method() == "direct"
+    with pytest.raises(ValueError, match="needs the native extension"):
+        build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, method="poles")
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_poles_matches_direct_table():
+    """The native pole table gives the JAX direct table at every node, and the same chi_zero."""
+    kwargs = {
+        "points_per_decade": SMALL_DENSITY,
+        "n_velocity": N_VELOCITY,
+        "devices": CPU,
+    }
+    poles = build_chi_table(T_OWNER, WAIST, DETUNING, method="poles", **kwargs)
+    direct = build_chi_table(T_OWNER, WAIST, DETUNING, method="direct", **kwargs)
+    assert (poles.method, direct.method, poles.batch_size) == (*METHODS, None)
+    error = np.max(np.abs(poles.chi - direct.chi) / np.abs(direct.chi))
+    assert error <= POLES_RTOL
+    assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=POLES_RTOL)
 
 
 def test_grid(table):

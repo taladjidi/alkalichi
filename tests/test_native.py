@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import dataclasses
+import functools
 
 import jax
 import jax.numpy as jnp
@@ -18,6 +19,8 @@ from alkalichi.susceptibility import (
     coherence_slope,
     collision_rates,
     core_detuning,
+    intensity_slope,
+    linear_susceptibility,
     rabi_frequency,
     susceptibility,
 )
@@ -91,6 +94,7 @@ CLOSED_FORM_RTOL = (
 )
 TABLE_TANGENT_RTOL = 1e-11  # relative to max |dchi_ref| (N5 spec test 1); measured 1.50e-14 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
 TANGENT_FALLBACK_RTOL = 1e-11  # relative to max |dchi| (N5 spec test 2); measured 2.70e-13 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
+POLE_JVP_RTOL = 1e-10  # relative to max |reference| (N6 spec); measured on chi, chi_zero, intensity_slope: values 1.30e-14, 9.3e-16, 8.6e-15, d/dT 1.52e-14, 7.8e-16, 8.9e-15 (Zeeman, 23 classes, nodes 0/1536/3072)
 # norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
 # meaningless here: some tangent entries are ~1e-10 of the largest)
 F32_TANGENT_BAND = (1e-6, 1e-4)
@@ -718,17 +722,7 @@ def test_table_float32_fallback():
 def _temperature_thetas(basis, delta, nodes, temperature):
     """Class thetas (Rabi column 0) as a traceable function of the cell temperature."""
     rates = collision_rates(basis, "D2", temperature, WAIST)
-    x = jnp.asarray(nodes)
-    one = jnp.ones_like(x)
-    columns = (
-        one,
-        delta - rates.doppler_width * x,
-        0.0 * x,
-        rates.self_broadening * one,
-        rates.transit * one,
-        rates.ground_relaxation * one,
-    )
-    return jnp.stack(columns, axis=1)
+    return native.velocity_theta(delta, rates, nodes)
 
 
 def _temperature_tangent_case():
@@ -803,3 +797,93 @@ def test_table_tangent_fallback():
     assert error <= TANGENT_FALLBACK_RTOL
     np.testing.assert_array_equal(fallback["dslope"], default["dslope"])
     np.testing.assert_array_equal(fallback["dcubic"], default["dcubic"])
+
+
+def _pole_triple(temperature, *, basis, sup, delta, mesh, intensities):
+    """pole_susceptibility (chi [N], chi_zero, intensity_slope) at the cell temperature."""
+    rates = collision_rates(basis, "D2", temperature, WAIST)
+    return native.pole_susceptibility(
+        intensities,
+        basis=basis,
+        sup=sup,
+        line="D2",
+        delta=delta,
+        rates=rates,
+        mesh=mesh,
+    )
+
+
+def _direct_triple(temperature, *, basis, sup, delta, mesh, intensities):
+    """The same three quantities from the JAX susceptibility functions."""
+    rates = collision_rates(basis, "D2", temperature, WAIST)
+    common = {
+        "basis": basis,
+        "sup": sup,
+        "line": "D2",
+        "delta": delta,
+        "rates": rates,
+        "mesh": mesh,
+    }
+    chi = jnp.stack([susceptibility(i, **common) for i in intensities])
+    return chi, linear_susceptibility(**common), intensity_slope(**common)
+
+
+def _max_relative(values, reference):
+    """Largest |values - reference| over the largest |reference|."""
+    values, reference = np.asarray(values), np.asarray(reference)
+    return np.max(np.abs(values - reference)) / np.max(np.abs(reference))
+
+
+@skip_without_library
+def test_pole_susceptibility_jvp_temperature():
+    basis, sup, _, _, delta, nodes, weights = _pole_case()
+    intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)[
+        list(POLE_INDICES)
+    ]
+    case = {
+        "basis": basis,
+        "sup": sup,
+        "delta": delta,
+        "mesh": (jnp.asarray(nodes), jnp.asarray(weights)),
+        "intensities": jnp.asarray(intensities),
+    }
+    pole = jax.jvp(functools.partial(_pole_triple, **case), (TEMPERATURE,), (1.0,))
+    direct = jax.jvp(functools.partial(_direct_triple, **case), (TEMPERATURE,), (1.0,))
+    for pole_part, direct_part in zip(pole, direct, strict=True):
+        for value, reference in zip(pole_part, direct_part, strict=True):
+            assert _max_relative(value, reference) <= POLE_JVP_RTOL
+
+
+@skip_without_library
+def test_pole_susceptibility_jacfwd_matches_jvp():
+    """The jacfwd over temperature equals the jvp tangent (the primal stays unbatched)."""
+    basis, sup, _, _, delta, nodes, weights = _pole_case()
+    triple = functools.partial(
+        _pole_triple,
+        basis=basis,
+        sup=sup,
+        delta=delta,
+        mesh=(jnp.asarray(nodes), jnp.asarray(weights)),
+        intensities=jnp.asarray([INTENSITY_MIN]),
+    )
+    _, tangent = jax.jvp(triple, (TEMPERATURE,), (1.0,))
+    jacobian = jax.jacfwd(triple)(TEMPERATURE)
+    for column, reference in zip(jacobian, tangent, strict=True):
+        assert np.array_equal(np.asarray(column), np.asarray(reference))
+
+
+@skip_without_library
+def test_pole_susceptibility_rejects_intensity_tangent():
+    basis, sup, _, rates, delta, nodes, weights = _pole_case()
+    chi = functools.partial(
+        native.pole_susceptibility,
+        basis=basis,
+        sup=sup,
+        line="D2",
+        delta=delta,
+        rates=rates,
+        mesh=(jnp.asarray(nodes), jnp.asarray(weights)),
+    )
+    intensity = jnp.asarray([INTENSITY_MIN])
+    with pytest.raises(NotImplementedError, match="differentiate theta only"):
+        jax.jvp(chi, (intensity,), (intensity,))

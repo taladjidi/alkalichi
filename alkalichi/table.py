@@ -9,18 +9,21 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from alkalichi import native
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import SuperOperators, build_superoperators
 from alkalichi.precision import get_precision
-from alkalichi.steady import SOLVER_PRECISION
+from alkalichi.steady import SOLVER_PRECISION, solver_precision
 from alkalichi.susceptibility import (
     Rates,
+    chi_prefactor,
     collision_rates,
     core_detuning,
     default_velocity_points,
     linear_susceptibility,
+    rabi_frequency,
     susceptibility,
 )
 
@@ -40,6 +43,7 @@ GPU_MATRICES_PER_STEP = 1344  # Liouvillians per lax.map step on GPU; 64 x 21, R
 INTENSITY_AXIS = (
     "intensity"  # name of the device-mesh axis the intensities are split over
 )
+METHODS = ("poles", "direct")  # table algorithms; poles needs the native extension
 
 
 @dataclass(frozen=True)
@@ -62,7 +66,8 @@ class ChiTable:
         detuning_reference: Name of the absolute reference of the detuning.
         n_velocity: Number of Doppler nodes.
         solver: steady_state solver, "float64", "mixed" or "float32".
-        batch_size: Intensities per lax.map step, None for one at a time.
+        method: Table algorithm, "poles" or "direct".
+        batch_size: Intensities per lax.map step, None for one at a time (always None for poles).
     """
 
     intensity_min: float
@@ -80,6 +85,7 @@ class ChiTable:
     detuning_reference: str
     n_velocity: int
     solver: str
+    method: str
     batch_size: int | None
 
     @property
@@ -95,8 +101,9 @@ def table_intensities(
     return np.logspace(math.log10(intensity_min), math.log10(intensity_max), n_points)
 
 
+@functools.cache
 def production_basis() -> Basis:
-    """Basis of the production table: Rb87 D2 in the Zeeman delta-m = 0 sector."""
+    """Basis of the production table: Rb87 D2 in the Zeeman delta-m = 0 sector, built once per process."""
     return build_basis(PRODUCTION_ISOTOPE, PRODUCTION_LINES, PRODUCTION_RESOLUTION)
 
 
@@ -114,6 +121,26 @@ def _check_density(points_per_decade: int) -> None:
     """Raise ValueError unless points_per_decade is at least 1."""
     if points_per_decade < 1:
         raise ValueError(f"points_per_decade must be >= 1, got {points_per_decade}")
+    else:
+        pass
+
+
+def _check_method(method: str) -> None:
+    """Raise ValueError unless method is in METHODS and, for "poles", the native extension is built."""
+    if method not in METHODS:
+        raise ValueError(f"unknown method {method!r}; known: {METHODS}")
+    elif method == "poles" and not native.available():
+        raise ValueError("method 'poles' needs the native extension; use 'direct'")
+    else:
+        pass
+
+
+def _check_pole_status(status: np.ndarray) -> None:
+    """Raise ValueError if any velocity class of the pole setup is singular."""
+    if np.any(status == native.STATUS_SINGULAR):
+        raise ValueError(
+            "singular velocity class in the pole setup; use method='direct'"
+        )
     else:
         pass
 
@@ -163,6 +190,25 @@ def _default_solver(platform: str) -> str:
         return "float64"
 
 
+def _default_method() -> str:
+    """Table algorithm: "poles" if the native extension is built, else "direct"."""
+    if native.available():
+        return "poles"
+    else:
+        return "direct"
+
+
+_SUPEROPERATORS: dict[int, tuple[Basis, SuperOperators]] = {}
+
+
+def _superoperators(basis: Basis) -> SuperOperators:
+    """Superoperators of basis, built once per basis object and kept alive with it (as native.plan)."""
+    key = id(basis)
+    if key not in _SUPEROPERATORS:
+        _SUPEROPERATORS[key] = (basis, build_superoperators(basis))
+    return _SUPEROPERATORS[key][1]
+
+
 def _chunk_chi(
     intensities,
     *,
@@ -209,6 +255,74 @@ def _mesh_arrays(n_velocity: int) -> tuple[jax.Array, ...]:
     return tuple(jnp.asarray(a) for a in doppler_mesh(n_velocity))
 
 
+def _direct_chi(
+    intensities: np.ndarray,
+    devices: Sequence[jax.Device],
+    *,
+    batch_size: int | None,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str,
+) -> tuple[np.ndarray, complex]:
+    """Susceptibility at the intensities, sharded over devices, and chi_zero, by the JAX solvers."""
+    body = functools.partial(
+        _chunk_chi,
+        batch_size=batch_size,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        rates=rates,
+        mesh=mesh,
+        solver=solver,
+    )
+    chi = _sharded_chi(intensities, devices, body)
+    linear = functools.partial(
+        linear_susceptibility,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        rates=rates,
+        mesh=mesh,
+        solver=solver,
+    )
+    # compiled: 0.28 s, eager 0.72 s (Ryzen 3 4100, 8 devices)
+    chi_zero = jax.jit(linear)()
+    return np.asarray(chi, dtype=np.complex128), complex(chi_zero)
+
+
+def _pole_chi(
+    intensities: np.ndarray,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str,
+) -> tuple[np.ndarray, complex]:
+    """Susceptibility at the intensities and chi_zero from the native pole table (one ak_table call)."""
+    x, w = mesh
+    dipole = basis.reduced_dipole[line]
+    sums = native.table(
+        native.plan(sup, line, basis),
+        np.asarray(native.velocity_theta(delta, rates, x)),
+        np.asarray(w),
+        np.asarray(rabi_frequency(intensities, dipole)),
+        precision=solver_precision(solver),
+    )
+    _check_pole_status(np.asarray(sums["status"]))
+    prefactor = float(chi_prefactor(rates.density, dipole))
+    chi = prefactor * np.asarray(sums["chi"])
+    return chi, complex(prefactor * np.asarray(sums["slope"]))
+
+
 def build_chi_table(
     temperature,
     waist,
@@ -223,12 +337,17 @@ def build_chi_table(
     devices: Sequence[jax.Device] | None = None,
     batch_size: int | None = None,
     solver: str | None = None,
+    method: str | None = None,
 ) -> ChiTable:
     """Tabulate the Doppler-averaged chi(I) of one line on a log-I grid.
 
-    The intensities are split evenly over devices. JAX exposes one CPU device by default;
-    call jax.config.update("jax_num_cpu_devices", n) before the first JAX computation to get
-    n of them (measured 3.7x end to end on 16 threads of an M3 Max, benchmarks/README.md).
+    method "poles" evaluates the whole grid in one native call (alkalichi.native.table): a
+    pole setup per velocity class, then a sum of poles per intensity, threaded over the CPU
+    cores. method "direct" solves every (intensity, velocity) steady state with the JAX
+    solvers, the intensities split evenly over devices. JAX exposes one CPU device by
+    default; call jax.config.update("jax_num_cpu_devices", n) before the first JAX
+    computation to get n of them (measured 3.7x end to end on 16 threads of an M3 Max,
+    benchmarks/README.md).
 
     Args:
         temperature: Cell temperature, K.
@@ -241,20 +360,31 @@ def build_chi_table(
         points_per_decade: Grid nodes per decade of intensity.
         n_velocity: Doppler mesh size; defaults to default_velocity_points at the
             doppler_tolerance of the line.
-        devices: Devices the intensities are split over; defaults to jax.devices().
-        batch_size: Intensities per lax.map step on each device; defaults to one at a
-            time on CPU and GPU_MATRICES_PER_STEP / n_velocity on GPU.
+        devices: Devices the intensities are split over ("direct"); defaults to
+            jax.devices(). Checked for both methods; the first sets the default solver.
+        batch_size: Intensities per lax.map step on each device ("direct"); defaults to one
+            at a time on CPU and GPU_MATRICES_PER_STEP / n_velocity on GPU. Ignored and
+            stored as None for "poles".
         solver: steady_state solver; defaults to "float32" if get_precision() is "float32",
-            else "mixed" on GPU and "float64" otherwise.
+            else "mixed" on GPU and "float64" otherwise. With "poles" only its precision
+            is used: "float32" runs the native float32 kernels, the others float64.
+        method: Table algorithm in METHODS; defaults to "poles" if the native extension is
+            built, else "direct".
 
     Returns:
         The ChiTable with chi(I_k) and the exact chi_zero.
 
     Raises:
-        ValueError: On invalid edges, points_per_decade, an unknown reference or no devices.
+        ValueError: On invalid edges, points_per_decade, an unknown reference, no devices,
+            an unknown method or solver, "poles" without the native extension, or a
+            singular velocity class in the pole setup.
     """
     _check_edges(intensity_min, intensity_max)
     _check_density(points_per_decade)
+    if method is None:
+        method = _default_method()
+    else:
+        _check_method(method)
     if basis is None:
         basis = production_basis()
     else:
@@ -274,47 +404,48 @@ def build_chi_table(
         pass
     _check_devices(devices)
     platform = devices[0].platform
-    if batch_size is None:
-        batch_size = _default_batch_size(platform, n_velocity)
-    else:
-        pass
     if solver is None:
         solver = _default_solver(platform)
     else:
         pass
     mesh = _mesh_arrays(n_velocity)
-    sup = build_superoperators(basis)
-    body = functools.partial(
-        _chunk_chi,
-        batch_size=batch_size,
-        basis=basis,
-        sup=sup,
-        line=line,
-        delta=delta,
-        rates=rates,
-        mesh=mesh,
-        solver=solver,
-    )
+    sup = _superoperators(basis)
     intensities = table_intensities(intensity_min, intensity_max, n_points)
-    chi = _sharded_chi(intensities, devices, body)
-    linear = functools.partial(
-        linear_susceptibility,
-        basis=basis,
-        sup=sup,
-        line=line,
-        delta=delta,
-        rates=rates,
-        mesh=mesh,
-        solver=solver,
-    )
-    # compiled: 0.28 s, eager 0.72 s (Ryzen 3 4100, 8 devices)
-    chi_zero = jax.jit(linear)()
+    if method == "poles":
+        batch_size = None
+        chi, chi_zero = _pole_chi(
+            intensities,
+            basis=basis,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            mesh=mesh,
+            solver=solver,
+        )
+    else:
+        if batch_size is None:
+            batch_size = _default_batch_size(platform, n_velocity)
+        else:
+            pass
+        chi, chi_zero = _direct_chi(
+            intensities,
+            devices,
+            batch_size=batch_size,
+            basis=basis,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            mesh=mesh,
+            solver=solver,
+        )
     return ChiTable(
         intensity_min=intensity_min,
         intensity_max=intensity_max,
         n_points=n_points,
-        chi=np.asarray(chi, dtype=np.complex128),
-        chi_zero=complex(chi_zero),
+        chi=chi,
+        chi_zero=chi_zero,
         wavelength=basis.wavelength[line],
         isotope=basis.isotope,
         line=line,
@@ -325,6 +456,7 @@ def build_chi_table(
         detuning_reference=detuning_reference,
         n_velocity=n_velocity,
         solver=solver,
+        method=method,
         batch_size=batch_size,
     )
 

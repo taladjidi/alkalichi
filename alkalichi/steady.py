@@ -23,6 +23,20 @@ SOLVER_PRECISION = {
 REFINEMENT_STEPS = 2  # float64 residual corrections of the "mixed" solver; max rel chi error 2.7e-14 with 2, 4.4e-10 with 1 (-2 GHz Zeeman table, benchmarks/precision.py)
 
 
+def solver_precision(solver: str | None) -> str:
+    """Precision a steady_state solver delivers; None follows get_precision(), as in steady_state.
+
+    Raises:
+        ValueError: If solver is not None and not in SOLVERS.
+    """
+    if solver is None:
+        return get_precision()
+    elif solver in SOLVER_PRECISION:
+        return SOLVER_PRECISION[solver]
+    else:
+        raise ValueError(f"unknown solver {solver!r}; known: {SOLVERS}")
+
+
 def assemble_liouvillian(
     sup: SuperOperators,
     line: str,

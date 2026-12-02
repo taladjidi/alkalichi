@@ -62,6 +62,7 @@ def main() -> None:
         "n_points": table.n_points,
         "n_velocity": table.n_velocity,
         "solver": table.solver,
+        "method": table.method,
         "batch_size": table.batch_size,
         "walls": walls,
         "chi_last": str(table.chi[-1]),

@@ -4,6 +4,26 @@ A production table, 512 points per decade over $1$ to $10^6$ W/m², is 3073 inte
 each a Doppler average over `n_velocity` steady states. These options of
 {func}`~alkalichi.table.build_chi_table` trade time for accuracy or use more hardware.
 
+## Native pole method (the default)
+
+When the native CPU extension is built (`uv sync` builds it), `build_chi_table` uses
+`method="poles"`: one pole setup per velocity class, then a sum of poles at every
+intensity, threaded over the CPU cores in one call. Without the extension it falls back
+to `method="direct"`, which solves every (intensity, velocity) steady state with the JAX
+solvers. Check which one a table used with `table.method`, and force the JAX path with
+
+```python
+table = build_chi_table(423.15, 2.23e-3, -2.0e9, method="direct")
+```
+
+On the production Zeeman tables (512 points per decade, default mesh) the two agree to
+2.5 × 10⁻¹⁴ relative on every node at −2 GHz and 4 × 10⁻¹² on resonance, where the
+largest difference, 2.2 × 10⁻¹⁵ in χ, is 3 × 10⁴ times below the Doppler tolerance
+(`doppler_tolerance`, 6.8 × 10⁻¹¹). The pole method ignores `devices` (it still checks
+them) and `batch_size`, and uses only the precision of `solver`: `"float32"` runs its
+float32 kernels, the other solvers float64. The sections below on devices and mixed
+precision apply to `method="direct"`.
+
 ## Fewer intensities
 
 `points_per_decade` sets the grid density. The default, 512, keeps the interpolation
@@ -20,8 +40,8 @@ reaches the edges.
 
 ## More CPU devices
 
-The intensities are split over JAX devices, and JAX exposes one CPU device by default.
-Ask for more **before the first JAX computation** of the process:
+With `method="direct"`, the intensities are split over JAX devices, and JAX exposes one
+CPU device by default. Ask for more **before the first JAX computation** of the process:
 
 ```python
 import jax
@@ -30,7 +50,7 @@ jax.config.update("jax_num_cpu_devices", 8)
 
 from alkalichi.table import build_chi_table
 
-table = build_chi_table(423.15, 2.23e-3, -2.0e9)
+table = build_chi_table(423.15, 2.23e-3, -2.0e9, method="direct")
 ```
 
 The docstring of `build_chi_table` reports a 3.7× end-to-end speed-up on 16 threads of an
@@ -45,7 +65,7 @@ Its largest relative error on χ is 2.7 × 10⁻¹⁴ on the −2 GHz Zeeman tab
 (`alkalichi/steady.py`, `REFINEMENT_STEPS`).
 
 ```python
-table = build_chi_table(423.15, 2.23e-3, -2.0e9, solver="mixed")
+table = build_chi_table(423.15, 2.23e-3, -2.0e9, method="direct", solver="mixed")
 ```
 
 ## Fewer velocity classes
