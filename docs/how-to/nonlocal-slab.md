@@ -86,6 +86,12 @@ the velocity classes; `chi_map` raises `RuntimeError` if it exceeds ten times
 `initial=` must come from a slab on the same medium: a state of another shape raises
 `ValueError`.
 
+On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
+built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
+only method on a radial grid or for a traced intensity under `jax.jit`); both agree to the
+tolerance, and a state from one method starts the other. Treat the state as opaque: with
+`method="native"` its `deviation` is a NumPy array packed on the cell's pixels, not a box.
+
 ```{code-cell} python
 fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")
 image = ax.pcolormesh(x * 1e3, x * 1e3, -delta_n * 1e4, shading="nearest")

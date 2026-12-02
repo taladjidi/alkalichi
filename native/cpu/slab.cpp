@@ -11,6 +11,7 @@
 #include "checks.h"
 #include "export.h"
 #include "pool.h"
+#include "slab_operator.h"
 #include "small.h"
 
 namespace {
@@ -25,30 +26,17 @@ using Clock = std::chrono::steady_clock;
 std::mutex g_registry;
 std::vector<std::shared_ptr<Slab>> g_slabs;
 
+} // namespace
+
 std::shared_ptr<Slab> find_slab(ak_slab id) {
     std::lock_guard<std::mutex> lock(g_registry);
     const bool known = id >= 0 && static_cast<std::size_t>(id) < g_slabs.size();
     return known ? g_slabs[static_cast<std::size_t>(id)] : nullptr;
 }
 
-// One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
-struct ClassTables {
-    const double* generator; // [n_nodes][g][g]
-    const double* inverse;   // [n_nodes][g][g]
-    const double* outside;
-    const double* inverse_outside;
-};
-
-// One ak_slab_apply call.
-struct Apply {
-    Slab& slab;
-    ClassTables tables;
-    const double* y;
-    double* out;
-    int32_t threads;
-};
-
 int64_t row_stride(const Slab& s) { return (s.box_y + ROW_ALIGN - 1) / ROW_ALIGN * ROW_ALIGN; }
+
+namespace {
 
 fftw_complex* spectrum_row(const Slab& s, int64_t component, int64_t x) {
     return s.spectrum.get() + (component * s.box_x + x) * s.half;
@@ -192,23 +180,6 @@ ak_status build_slab(const ak_slab_medium& m, Slab& s) {
 
 // ---- ak_slab_prepare
 
-// check_context (checks.cpp) with the slab statuses: a null context is AK_E_ARG, as every null
-// pointer of ak_slab_* (backend.h); check_context keeps AK_E_SHAPE for ak_plan's callers.
-ak_status check_context_f64(const ak_context* ctx) {
-    if (ctx == nullptr) {
-        return AK_E_ARG;
-    }
-    const ak_status context = check_context(ctx);
-    if (context != AK_OK) {
-        return context;
-    }
-    return ctx->precision == AK_F64 ? AK_OK : AK_E_SHAPE; // float64 only
-}
-
-int32_t apply_threads(const Slab& s, const ak_context& ctx) {
-    return std::clamp<int32_t>(ctx.n_threads, 1, static_cast<int32_t>(s.scratch.size()));
-}
-
 bool indices_in_range(const Slab& s, const int32_t* node_index) {
     const int64_t count = s.window_x * s.window_y;
     for (int64_t w = 0; w < count; ++w) {
@@ -254,6 +225,25 @@ void invert_tables(Slab& s, double tau, int32_t threads) {
     }
 }
 
+} // namespace
+
+// check_context (checks.cpp) with the slab statuses: a null context is AK_E_ARG, as every null
+// pointer of ak_slab_* (backend.h); check_context keeps AK_E_SHAPE for ak_plan's callers.
+ak_status check_context_f64(const ak_context* ctx) {
+    if (ctx == nullptr) {
+        return AK_E_ARG;
+    }
+    const ak_status context = check_context(ctx);
+    if (context != AK_OK) {
+        return context;
+    }
+    return ctx->precision == AK_F64 ? AK_OK : AK_E_SHAPE; // float64 only
+}
+
+int32_t apply_threads(const Slab& s, const ak_context& ctx) {
+    return std::clamp<int32_t>(ctx.n_threads, 1, static_cast<int32_t>(s.scratch.size()));
+}
+
 ak_status prepare(Slab& s, const ak_context& ctx, double tau, const int32_t* node_index,
                   const double* node_weight) {
     if (!indices_in_range(s, node_index)) {
@@ -268,120 +258,29 @@ ak_status prepare(Slab& s, const ak_context& ctx, double tau, const int32_t* nod
     return AK_OK;
 }
 
-// ---- pixel products (column-major g x g blocks)
-
-// out = A y.
-void matvec(int64_t g, const double* a, const double* y, double* out) {
-    std::fill(out, out + g, 0.0);
-    for (int64_t j = 0; j < g; ++j) {
-        const double* column = a + j * g;
-        const double yj = y[j];
-        for (int64_t i = 0; i < g; ++i) {
-            out[i] += column[i] * yj;
-        }
-    }
-}
-
-// out = ((1 - t) A0 + t A1) y, A0 and A1 consecutive blocks.
-void matvec_between(int64_t g, const double* a0, double t, const double* y, double* out) {
-    const double* a1 = a0 + g * g;
-    std::fill(out, out + g, 0.0);
-    for (int64_t j = 0; j < g; ++j) {
-        const double y0 = (1.0 - t) * y[j], y1 = t * y[j];
-        for (int64_t i = 0; i < g; ++i) {
-            out[i] += a0[j * g + i] * y0 + a1[j * g + i] * y1;
-        }
-    }
-}
-
-// The g components of packed pixel p.
-void gather(const Slab& s, const double* y, int64_t p, double* values) {
-    for (int64_t c = 0; c < s.n_ground; ++c) {
-        values[c] = y[c * s.pixels + p];
-    }
-}
-
-// x = M y at a window pixel w (interpolated M) or off the window (w < 0, M0).
-void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* y, double* x) {
-    if (w >= 0) {
-        const int64_t gg = s.n_ground * s.n_ground;
-        matvec_between(s.n_ground, k.inverse + s.node_index[w] * gg, s.node_weight[w], y, x);
-    } else {
-        matvec(s.n_ground, k.inverse_outside, y, x);
-    }
-}
-
-// p = gamma_c x + S x at a window pixel w (interpolated S) or off the window (w < 0, S0).
-void pump(const Slab& s, const ClassTables& k, int64_t w, const double* x, double* p) {
-    if (w >= 0) {
-        const int64_t gg = s.n_ground * s.n_ground;
-        matvec_between(s.n_ground, k.generator + s.node_index[w] * gg, s.node_weight[w], x, p);
-    } else {
-        matvec(s.n_ground, k.outside, x, p);
-    }
-    for (int64_t i = 0; i < s.n_ground; ++i) {
-        p[i] += s.rate * x[i];
-    }
-}
-
-// Window index of pixel (x, j), or -1 off the window.
-int64_t window_index(const Slab& s, int64_t x, int64_t j) {
-    const int64_t wx = x - s.offset_x, wy = j - s.offset_y;
-    const bool inside = wx >= 0 && wx < s.window_x && wy >= 0 && wy < s.window_y;
-    return inside ? wx * s.window_y + wy : -1;
-}
-
-// Pass 1 over the mask segment of row x: rows[c][j] = (gamma_c + S)(M y), 0 off the segment.
-void pump_row(const Apply& a, int64_t x, double* rows) {
-    const Slab& s = a.slab;
-    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-    const int64_t stride = row_stride(s);
-    double y[MAX_GROUND], m[MAX_GROUND], p[MAX_GROUND];
-    for (int64_t c = 0; c < s.n_ground; ++c) {
-        std::fill(rows + c * stride, rows + c * stride + span.start, 0.0);
-        std::fill(rows + c * stride + span.end, rows + c * stride + s.box_y, 0.0);
-    }
-    for (int64_t j = span.start; j < span.end; ++j) {
-        const int64_t w = window_index(s, x, j);
-        gather(s, a.y, span.packed + j - span.start, y);
-        precondition(s, a.tables, w, y, m);
-        pump(s, a.tables, w, m, p);
-        for (int64_t c = 0; c < s.n_ground; ++c) {
-            rows[c * stride + j] = p[c];
-        }
-    }
-}
-
-// Pass 3 over the mask segment of row x: out = M y - rows (the convolution).
-void update_row(const Apply& a, int64_t x, const double* rows) {
-    const Slab& s = a.slab;
-    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-    const int64_t stride = row_stride(s);
-    double y[MAX_GROUND], m[MAX_GROUND];
-    for (int64_t j = span.start; j < span.end; ++j) {
-        const int64_t packed = span.packed + j - span.start;
-        gather(s, a.y, packed, y);
-        precondition(s, a.tables, window_index(s, x, j), y, m);
-        for (int64_t c = 0; c < s.n_ground; ++c) {
-            a.out[c * s.pixels + packed] = m[c] - rows[c * stride + j];
-        }
-    }
-}
+namespace {
 
 // ---- the three passes
 
-void forward_row(const Apply& a, int64_t x, int32_t thread) {
+// One convolve_box call.
+struct Passes {
+    const Slab& slab;
+    const RowWork& work;
+    int64_t components;
+};
+
+void forward_row(const Passes& a, int64_t x, int32_t thread) {
     const Slab& s = a.slab;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     if (span.start == span.end) {
-        for (int64_t c = 0; c < s.n_ground; ++c) {
+        for (int64_t c = 0; c < a.components; ++c) {
             std::memset(spectrum_row(s, c, x), 0, sizeof(fftw_complex) * s.half);
         }
         return; // off the cell: a zero row
     }
     double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
-    pump_row(a, x, rows);
-    for (int64_t c = 0; c < s.n_ground; ++c) {
+    a.work.fill(x, rows);
+    for (int64_t c = 0; c < a.components; ++c) {
         s.transforms->row_forward(rows + c * row_stride(s), spectrum_row(s, c, x));
     }
 }
@@ -414,8 +313,7 @@ void scatter_band(const Slab& s, const fftw_complex* band, int64_t first, int64_
 int64_t band_count(const Slab& s) { return (s.half + BAND_WIDTH - 1) / BAND_WIDTH; }
 
 // Pass 2, task = component * band_count + band: columns along x, multiplied, back.
-void column_band(const Apply& a, int64_t task, int32_t thread) {
-    const Slab& s = a.slab;
+void column_band(const Slab& s, int64_t task, int32_t thread) {
     const int64_t component = task / band_count(s);
     const int64_t first = task % band_count(s) * BAND_WIDTH;
     const int64_t width = std::min<int64_t>(BAND_WIDTH, s.half - first);
@@ -428,49 +326,21 @@ void column_band(const Apply& a, int64_t task, int32_t thread) {
     scatter_band(s, band, first, width, field);
 }
 
-void inverse_row(const Apply& a, int64_t x, int32_t thread) {
+void inverse_row(const Passes& a, int64_t x, int32_t thread) {
     const Slab& s = a.slab;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     if (span.start == span.end) {
         return; // no output pixel
     }
     double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
-    for (int64_t c = 0; c < s.n_ground; ++c) {
+    for (int64_t c = 0; c < a.components; ++c) {
         s.transforms->row_inverse(spectrum_row(s, c, x), rows + c * row_stride(s));
     }
-    update_row(a, x, rows);
+    a.work.drain(x, rows);
 }
 
 double elapsed_ms(Clock::time_point start) {
     return MS * std::chrono::duration<double>(Clock::now() - start).count();
-}
-
-void run_passes(const Apply& a, double* stage_ms) {
-    const Slab& s = a.slab;
-    double ms[AK_SLAB_STAGES];
-    Clock::time_point start = Clock::now();
-    parallel_for(s.box_x, a.threads, ROW_CHUNK,
-                 [&a](int64_t x, int32_t t) { forward_row(a, x, t); });
-    ms[0] = elapsed_ms(start);
-    start = Clock::now();
-    parallel_for(s.n_ground * band_count(s), a.threads, 1,
-                 [&a](int64_t k, int32_t t) { column_band(a, k, t); });
-    ms[1] = elapsed_ms(start);
-    start = Clock::now();
-    parallel_for(s.box_x, a.threads, ROW_CHUNK,
-                 [&a](int64_t x, int32_t t) { inverse_row(a, x, t); });
-    ms[2] = elapsed_ms(start);
-    if (stage_ms != nullptr) {
-        std::copy(ms, ms + AK_SLAB_STAGES, stage_ms);
-    } else {
-        // the caller does not want the stage times
-    }
-}
-
-ClassTables class_tables(const Slab& s, int64_t v) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    return {s.generator.data() + v * s.n_nodes * gg, s.inverse.data() + v * s.n_nodes * gg,
-            s.outside.data() + v * gg, s.inverse_outside.data() + v * gg};
 }
 
 ak_status check_apply(const Slab& s, int32_t velocity, const double* y, const double* out,
@@ -488,6 +358,29 @@ ak_status check_apply(const Slab& s, int32_t velocity, const double* y, const do
 }
 
 } // namespace
+
+void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
+                  double* stage_ms) {
+    const Passes a{s, work, components};
+    double ms[AK_SLAB_STAGES];
+    Clock::time_point start = Clock::now();
+    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) { forward_row(a, x, t); });
+    ms[0] = elapsed_ms(start);
+    start = Clock::now();
+    parallel_for(components * band_count(s), threads, 1,
+                 [&s](int64_t k, int32_t t) { column_band(s, k, t); });
+    ms[1] = elapsed_ms(start);
+    start = Clock::now();
+    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) { inverse_row(a, x, t); });
+    ms[2] = elapsed_ms(start);
+    if (stage_ms != nullptr) {
+        for (int i = 0; i < AK_SLAB_STAGES; ++i) {
+            stage_ms[i] += ms[i];
+        }
+    } else {
+        // the caller does not want the stage times
+    }
+}
 
 extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_slab* out) {
     if (medium == nullptr || out == nullptr) {
@@ -564,9 +457,13 @@ extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx
         if (status != AK_OK) {
             return status;
         }
-        const Apply apply{*found, class_tables(*found, velocity), y, out,
-                          apply_threads(*found, *ctx)};
-        run_passes(apply, stage_ms);
+        const OperatorRows rows(*found, class_tables(*found, velocity), y, out, nullptr);
+        if (stage_ms != nullptr) {
+            std::fill(stage_ms, stage_ms + AK_SLAB_STAGES, 0.0);
+        } else {
+            // the caller does not want the stage times
+        }
+        convolve_box(*found, rows, found->n_ground, apply_threads(*found, *ctx), stage_ms);
         return AK_OK;
     } catch (...) { // a pool thread that cannot start
         return AK_E_MEMORY;

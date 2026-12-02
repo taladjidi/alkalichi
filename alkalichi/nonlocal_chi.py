@@ -15,15 +15,18 @@ sum_j (readout_j . F_j) / (trace_j . F_j), as in tier 1.
 """
 
 import functools
-from dataclasses import dataclass
+import weakref
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array, tree_util
+from jax.core import Tracer
 from jax.scipy.sparse.linalg import gmres
 
+from alkalichi import native
 from alkalichi.ballistic import (
     PlaneGrid,
     RadialGrid,
@@ -41,6 +44,10 @@ KRYLOV_DIMENSION = 30  # GMRES restart length; 26-41 matvecs reach 1e-6 on the o
 MAX_RESTARTS = 40  # GMRES outer iterations
 RESIDUAL_SLACK = 10.0  # true residual may exceed the Arnoldi estimate by rounding; accept up to 10 x tolerance
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
+METHODS = (
+    "native",
+    "jax",
+)  # chi_map solvers: ak_slab_solve (plane grids), or the jitted JAX GMRES
 
 
 @dataclass(frozen=True)
@@ -96,6 +103,9 @@ class NonlocalMedium:
         outside: S at I = 0 per class, (n_velocity, n_g, n_g), applied off the window.
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
+        native_slab: The native slab of method "native", {"id": slab id} once created; it is
+            destroyed with the medium. Not carried by dataclasses.replace, copy, deepcopy or
+            pickle: each copy creates its own.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -106,22 +116,31 @@ class NonlocalMedium:
     outside: Array
     weight: Array
     chi_zero: complex
+    native_slab: dict = field(
+        init=False, default_factory=dict, repr=False, compare=False
+    )
 
     @property
     def wavelength(self) -> float:
         """Vacuum wavelength of the line the medium was built for, m."""
         return self.table.wavelength
 
+    def __getstate__(self) -> dict:
+        """State for copy, deepcopy and pickle, without the slab: the original's finalizer frees it."""
+        return {**self.__dict__, "native_slab": {}}
+
 
 class SlabState(NamedTuple):
     """Solution of one slab, reusable as the next slab's initial guess.
 
     Attributes:
-        deviation: delta = F - p_th on the box, ``(n_velocity, n_g, *box_shape)``.
+        deviation: delta = F - p_th: on the box, ``(n_velocity, n_g, *box_shape)``, from method
+            "jax"; packed on the cell's pixels in row-major box order, ``(n_velocity, n_g, P)``
+            (alkalichi.native.pack), from method "native". Either method takes either form.
         residual: True relative residual of the linear solve, the largest over the velocity classes.
     """
 
-    deviation: Array
+    deviation: Array | np.ndarray
     residual: float
 
 
@@ -417,40 +436,153 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
     )
 
 
-def chi_map(
-    medium: NonlocalMedium,
-    intensity,
-    initial: SlabState | None = None,
-    tolerance: float = SOLVE_TOLERANCE,
-) -> tuple[Array, SlabState]:
-    """Nonlocal susceptibility of one slab for a frozen intensity map.
+def _check_method(medium: NonlocalMedium, method: str) -> None:
+    """Raise ValueError unless method is in METHODS and, for "native", is built and has a plane grid."""
+    if method not in METHODS:
+        raise ValueError(f"unknown method {method!r}; known: {METHODS}")
+    elif method == "native" and not native.available():
+        raise ValueError("method 'native' needs the native extension; use 'jax'")
+    elif method == "native" and not isinstance(medium.grid, PlaneGrid):
+        raise ValueError("method 'native' needs a plane grid; use 'jax'")
+    else:
+        pass
+
+
+def _default_method(medium: NonlocalMedium, intensity) -> str:
+    """The default solver: native on a plane grid with the extension and a concrete intensity."""
+    concrete = not isinstance(intensity, Tracer)
+    if concrete and isinstance(medium.grid, PlaneGrid) and native.available():
+        return "native"
+    else:
+        return "jax"
+
+
+def _converged(state: SlabState, tolerance: float) -> SlabState:
+    """state, or RuntimeError if its residual exceeds RESIDUAL_SLACK x tolerance."""
+    if not state.residual <= RESIDUAL_SLACK * tolerance:
+        raise RuntimeError(
+            f"tier-2 slab solve did not converge: relative residual {state.residual:.3e}"
+        )
+    else:
+        return state
+
+
+def _packed_shape(medium: NonlocalMedium) -> tuple[int, int, int]:
+    """(n_velocity, n_g, P) of a packed deviation, from the medium's native slab."""
+    shape = native.slab_shape(_slab(medium))
+    return (shape.n_velocity, shape.n_ground, shape.pixels)
+
+
+def _state_layout(medium: NonlocalMedium, deviation, box: tuple) -> str:
+    """The form of a state's deviation, "box" or "packed"; ValueError if it fits neither.
 
     Args:
-        medium: Precomputed medium.
-        intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
-            Pixels outside the cell use the thermal populations (no vapour there physically).
-        initial: Previous slab's state, as the GMRES initial guess; None starts from delta = 0.
-        tolerance: Relative residual of the linear solve.
-
-    Returns:
-        chi on the window, complex, the intensity's shape; and the SlabState.
-
-    Raises:
-        ValueError: If the intensity does not have the window's shape, or the initial state
-            the medium's.
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+        medium: The medium the state is used on.
+        deviation: SlabState.deviation.
+        box: (n_velocity, n_g, *box_shape) of a box state.
     """
+    packs = isinstance(medium.grid, PlaneGrid) and native.available()
+    match tuple(deviation.shape):
+        case shape if shape == box:
+            return "box"
+        case shape if packs and shape == _packed_shape(medium):
+            return "packed"
+        case shape:
+            raise ValueError(
+                f"initial state shape {shape} fits neither the medium's box {box} nor its packed pixels"
+            )
+
+
+def _slab(medium: NonlocalMedium) -> int:
+    """The native slab of a plane medium: created on first use, destroyed with the medium."""
+    if "id" not in medium.native_slab:
+        window_x, window_y = medium.grid.window_shape()
+        offset_x, offset_y = medium.grid.offset
+        slab_id = native.slab_create(
+            medium.mask,
+            medium.convolve.keywords["multiplier"],
+            medium.transport.rate,
+            medium.table.generator,
+            medium.outside,
+            (window_x, window_y),
+            (offset_x, offset_y),
+        )
+        medium.native_slab["id"] = slab_id
+        weakref.finalize(medium, native.slab_destroy, slab_id)
+    else:
+        pass
+    return medium.native_slab["id"]
+
+
+def _native_initial(
+    medium: NonlocalMedium, initial: SlabState | None
+) -> np.ndarray | None:
+    """The initial deviation packed for ak_slab_solve; a box state of method "jax" is packed."""
+    if initial is None:
+        return None
+    elif _state_layout(medium, initial.deviation, _box_state_shape(medium)) == "packed":
+        return np.asarray(initial.deviation)
+    else:
+        return native.pack(np.asarray(medium.mask), np.asarray(initial.deviation))
+
+
+def _box_state_shape(medium: NonlocalMedium) -> tuple:
+    """(n_velocity, n_g, *box_shape) of a box deviation on a plane medium."""
+    return (*medium.table.generator.shape[1:3], *medium.grid.box_shape)
+
+
+def _native_chi_map(
+    medium: NonlocalMedium,
+    intensity: np.ndarray,
+    initial: SlabState | None,
+    tolerance: float,
+) -> tuple[Array, SlabState]:
+    """chi_map by ak_slab_solve: the whole solve and the readout in one native call."""
+    table = medium.table
+    start = _native_initial(medium, initial)
+    index, weight = interpolation_weights(table.intensities, intensity)
+    solution = native.slab_solve(
+        _slab(medium),
+        intensity,
+        np.asarray(index),
+        np.asarray(weight),
+        table.thermal,
+        table.readout,
+        table.trace,
+        tolerance,
+        KRYLOV_DIMENSION,
+        MAX_RESTARTS,
+        start,
+    )
+    state = _converged(SlabState(solution.deviation, solution.residual), tolerance)
+    return jnp.asarray(solution.chi), state
+
+
+def _jax_initial(
+    medium: NonlocalMedium, initial: SlabState | None, box: tuple
+) -> Array:
+    """The initial deviation on the box for _solve; a packed state of method "native" is unpacked."""
+    if initial is None:
+        return jnp.zeros(box)
+    elif _state_layout(medium, initial.deviation, box) == "box":
+        return jnp.asarray(initial.deviation)
+    else:
+        return jnp.asarray(
+            native.unpack(np.asarray(medium.mask), np.asarray(initial.deviation))
+        )
+
+
+def _jax_chi_map(
+    medium: NonlocalMedium,
+    intensity: Array,
+    initial: SlabState | None,
+    tolerance: float,
+) -> tuple[Array, SlabState]:
+    """chi_map by the jitted JAX GMRES of _solve."""
     grid, table = medium.grid, medium.table
     window_shape = grid.window_shape()
     box_shape = tuple(grid.box_shape)
     offset = tuple(grid.offset)
-    intensity = jnp.asarray(intensity, dtype=float)
-    if intensity.shape != window_shape:
-        raise ValueError(
-            f"intensity shape {intensity.shape} differs from the window {window_shape}"
-        )
-    else:
-        pass
     thermal = jnp.asarray(table.thermal)
     generator, readout, trace, rhs, tau = _slab_data(
         intensity,
@@ -466,14 +598,7 @@ def chi_map(
         box_shape,
         offset,
     )
-    if initial is None:
-        guess = jnp.zeros_like(rhs)
-    elif initial.deviation.shape == rhs.shape:
-        guess = initial.deviation
-    else:
-        raise ValueError(
-            f"initial state shape {initial.deviation.shape} differs from the medium's {rhs.shape}"
-        )
+    guess = _jax_initial(medium, initial, rhs.shape)
     if float(jnp.linalg.norm(rhs)) == 0.0:
         state = SlabState(jnp.zeros_like(rhs), 0.0)
     else:
@@ -493,12 +618,58 @@ def chi_map(
             MAX_RESTARTS,
         )
         state = SlabState(solution, float(residual))
-    if not state.residual <= RESIDUAL_SLACK * tolerance:
-        raise RuntimeError(
-            f"tier-2 slab solve did not converge: relative residual {state.residual:.3e}"
-        )
-    else:
-        pass
+    state = _converged(state, tolerance)
     return _chi(
         crop(state.deviation, window_shape, offset), thermal, readout, trace
     ), state
+
+
+def chi_map(
+    medium: NonlocalMedium,
+    intensity,
+    initial: SlabState | None = None,
+    tolerance: float = SOLVE_TOLERANCE,
+    method: str | None = None,
+) -> tuple[Array, SlabState]:
+    """Nonlocal susceptibility of one slab for a frozen intensity map.
+
+    Method "native" runs the whole solve and the readout in one call of the CPU library
+    (alkalichi.native.slab_solve, float64); "jax" is the jitted JAX GMRES. Both solve the same
+    system to the same tolerance: their chi agree to within 10 x tolerance of the light-induced
+    change.
+
+    Args:
+        medium: Precomputed medium.
+        intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
+            Pixels outside the cell use the thermal populations (no vapour there physically).
+        initial: Previous slab's state, as the GMRES initial guess; None starts from delta = 0.
+            A state of either method is accepted.
+        tolerance: Relative residual of the linear solve.
+        method: "native" or "jax"; None picks "native" on a plane grid when the extension is
+            built (and the intensity is not a JAX tracer), else "jax".
+
+    Returns:
+        chi on the window, complex, the intensity's shape; and the SlabState.
+
+    Raises:
+        ValueError: If the intensity does not have the window's shape, the initial state does
+            not fit the medium, or the method is unknown or "native" without the extension or
+            on a radial grid.
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+    """
+    window_shape = medium.grid.window_shape()
+    if method is None:
+        method = _default_method(medium, intensity)
+    else:
+        _check_method(medium, method)
+    if np.shape(intensity) != window_shape:
+        raise ValueError(
+            f"intensity shape {np.shape(intensity)} differs from the window {window_shape}"
+        )
+    elif method == "native":
+        concrete = np.asarray(intensity, dtype=float)
+        return _native_chi_map(medium, concrete, initial, tolerance)
+    else:
+        return _jax_chi_map(
+            medium, jnp.asarray(intensity, dtype=float), initial, tolerance
+        )

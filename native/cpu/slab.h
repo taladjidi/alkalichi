@@ -45,7 +45,32 @@ struct Slab {
     std::vector<double> node_weight;     // [Wx][Wy]
     std::vector<double> inverse;         // [V][n_nodes][g][g] (1 - tau S_k)^-1, column-major blocks
     std::vector<double> inverse_outside; // [V][g][g] (1 - tau S0)^-1
-    std::mutex busy;                     // serialises prepare and apply on this slab
+    std::mutex busy;                     // serialises prepare, apply and solve on this slab
 };
+
+// The work of one box convolution on its rows (convolve_box): fill writes the input of box row x,
+// [components][row_stride] with zeros off the mask segment; drain reads the convolved row of a row
+// that has mask pixels. Both run on pool threads, one row per call.
+class RowWork {
+  public:
+    virtual ~RowWork() = default;
+    virtual void fill(int64_t x, double* rows) const = 0;
+    virtual void drain(int64_t x, const double* rows) const = 0;
+};
+
+// Shared with the solver (slab_solve.cpp); defined in slab.cpp.
+std::shared_ptr<Slab> find_slab(ak_slab id);
+ak_status check_context_f64(const ak_context* ctx);
+// min(ctx.n_threads, the pool's), at least 1.
+int32_t apply_threads(const Slab& s, const ak_context& ctx);
+// Doubles between the components of a scratch row (box_y rounded up to FFTW's alignment).
+int64_t row_stride(const Slab& s);
+// ak_slab_prepare once the arguments are checked: AK_E_SHAPE for a node index out of range.
+ak_status prepare(Slab& s, const ak_context& ctx, double tau, const int32_t* node_index,
+                  const double* node_weight);
+// G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
+// (multiplier), rows (c2r, drain). Adds the wall ms of each pass to stage_ms[0..2] unless null.
+void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
+                  double* stage_ms);
 
 #endif // ALKALICHI_CPU_SLAB_H

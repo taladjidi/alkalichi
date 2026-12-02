@@ -131,6 +131,7 @@ at times; box times were taken under the timing lock.
 ```bash
 uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6
 uv run python benchmarks/bench_slab_stages.py --radial 2048 --backend cuda
+uv run python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method native
 ```
 
 "Solver share" is the solve minus its counted operator applications and window inverses, over
@@ -141,6 +142,9 @@ the solve: Gram-Schmidt passes, basis column reads and writes, Givens updates an
 | Mac | 128² (288²) | 3.39 | 1.94 | 80 % |
 | Mac | 256² (576²) | 12.99 | 7.41 | 82 % |
 | Mac | 512² (1125²) | 46.71 | 26.94 | 80 % |
+| Mac native | 128² (288²) | 0.349 | 0.195 | 33 % |
+| Mac native | 256² (576²) | 1.289 | 0.767 | 34 % |
+| Mac native | 512² (1125²) | 4.981 | 2.946 | 32 % |
 | Mac | radial 2048, dense | 0.40 | 0.25 | 21 % |
 | Mac | radial 2048, hierarchical | 0.158 | 0.099 | |
 | box CPU | 128² (288²) | 14.76 | 8.45 | 81 % |
@@ -151,6 +155,15 @@ the solve: Gram-Schmidt passes, basis column reads and writes, Givens updates an
 | box GPU | 256² (576²) | 4.844 | 2.892 | 45 % |
 | box GPU | radial 2048, dense | 0.313 | 0.189 | 3 % |
 | box GPU | radial 2048, hierarchical | 0.121 | 0.069 | |
+
+Native rows: `--method native` (`chi_map`'s default on a plane window), 16 threads, best of 3 (2 at
+512²), load average 13.5-18 from a JAX 512² march on the same Mac; the JAX solve timed beside them
+took 4.80 / 2.64 s at 128² (load 15). The native solve takes 198 operator calls cold and 131 warm
+(it skips the zero initial residual and keeps M y from the last residual call); "solver share" there
+is the vector sweeps over the solve. Rates at 512² cold: operator 32 GB/s, sweeps 105 GB/s, whole
+solve 53 GB/s (28 % of 187). Peak RSS 3.25 GiB after the cold solve with two deviations held, against
+2.59 GiB closed form plus 0.92 GiB per extra deviation: the Krylov mapping only touches the vectors
+the deepest Arnoldi cycle reaches.
 
 The box GPU cannot allocate the 512² solve (XLA asks for 7.57 GiB of 8), in float32 either. In
 float32 the true residual stalls at 1.4e-5, above the 1e-6 target, so the solve runs through its

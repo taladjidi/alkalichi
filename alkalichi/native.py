@@ -55,7 +55,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 5  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 6  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -81,6 +81,10 @@ LIVE_PER_ACCUMULATOR = (
 )
 SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
 SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
+SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dimension
+SLAB_SOLVE_STAGES = (
+    6  # AK_SLAB_SOLVE_STAGES in backend.h: stage_ms entries of ak_slab_solve
+)
 UNIT_INTENSITY = 1.0  # W/m^2; intensity_slope = chi_prefactor * Omega(UNIT_INTENSITY)^2 * cubic, Omega^2 linear in I
 
 PoleSums = tuple[jax.Array, jax.Array, jax.Array]  # complex chi sums [N], slope, cubic
@@ -160,6 +164,56 @@ class _SlabMedium(ctypes.Structure):
     ]
 
 
+class _SlabProblem(ctypes.Structure):
+    """Mirror of ak_slab_problem in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("intensity", ctypes.c_void_p),
+        ("node_index", ctypes.c_void_p),
+        ("node_weight", ctypes.c_void_p),
+        ("thermal", ctypes.c_void_p),
+        ("readout", ctypes.c_void_p),
+        ("trace", ctypes.c_void_p),
+        ("tolerance", ctypes.c_double),
+        ("restart", ctypes.c_int32),
+        ("max_restarts", ctypes.c_int32),
+    ]
+
+
+class _SlabReport(ctypes.Structure):
+    """Mirror of ak_slab_report in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("residual", ctypes.c_double),
+        ("tau", ctypes.c_double),
+        ("operator_calls", ctypes.c_int64),
+        ("sweep_bytes", ctypes.c_int64),
+        ("stage_ms", ctypes.c_double * SLAB_SOLVE_STAGES),
+    ]
+
+
+class SlabSolution(NamedTuple):
+    """Result of `slab_solve`.
+
+    Attributes:
+        chi: Susceptibility on the window [Wx, Wy], complex.
+        deviation: delta = F - p_th packed on the mask [V, g, P].
+        residual: Largest true relative residual over the classes.
+        tau: Dwell time, s.
+        operator_calls: A M y calls over all classes.
+        sweep_bytes: Compulsory bytes of the vector sweeps, each vector read or written once.
+        stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h).
+    """
+
+    chi: np.ndarray
+    deviation: np.ndarray
+    residual: float
+    tau: float
+    operator_calls: int
+    sweep_bytes: int
+    stage_ms: np.ndarray
+
+
 class _SlabShape(NamedTuple):
     """What the wrappers check the arrays of one slab against.
 
@@ -168,12 +222,14 @@ class _SlabShape(NamedTuple):
         n_velocity: Velocity classes V.
         n_ground: Ground states g.
         pixels: Mask pixels P, the length of a packed component.
+        n_nodes: Table nodes of the generator; the per-node arrays of a solve must have as many.
     """
 
     window_shape: tuple[int, int]
     n_velocity: int
     n_ground: int
     pixels: int
+    n_nodes: int
 
 
 _SLABS: dict[int, _SlabShape] = {}  # shapes of the live slabs, by id
@@ -301,6 +357,16 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_slab_apply.restype = ctypes.c_int
+    lib.ak_slab_solve.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.POINTER(_SlabProblem),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(_SlabReport),
+    )
+    lib.ak_slab_solve.restype = ctypes.c_int
 
 
 def _cython_lapack():
@@ -1418,16 +1484,27 @@ def slab_create(
             arrays[3].shape[0],
             arrays[3].shape[1],
             int(np.count_nonzero(arrays[0])),
+            arrays[2].shape[0],
         )
         return int(out.value)
 
 
-def _slab_shape(slab_id: int) -> _SlabShape:
+def slab_shape(slab_id: int) -> _SlabShape:
     """Shapes of a live slab; ValueError for an id `slab_create` did not return or that was destroyed."""
     if slab_id not in _SLABS:
         raise ValueError(f"unknown slab id {slab_id}")
     else:
         return _SLABS[slab_id]
+
+
+def _node_index(node_index) -> np.ndarray:
+    """node_index as contiguous int32; ValueError unless it is of an integer dtype."""
+    if not np.issubdtype(np.asarray(node_index).dtype, np.integer):
+        raise ValueError(
+            f"node_index must be integers, got {np.asarray(node_index).dtype}"
+        )
+    else:
+        return np.ascontiguousarray(node_index, dtype=np.int32)
 
 
 def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
@@ -1444,13 +1521,8 @@ def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
             are not [Wx, Wy].
         RuntimeError: If ak_slab_prepare fails (status named).
     """
-    shape = _slab_shape(slab_id)
-    if not np.issubdtype(np.asarray(node_index).dtype, np.integer):
-        raise ValueError(
-            f"node_index must be integers, got {np.asarray(node_index).dtype}"
-        )
-    else:
-        index = np.ascontiguousarray(node_index, dtype=np.int32)
+    shape = slab_shape(slab_id)
+    index = _node_index(node_index)
     weight = np.ascontiguousarray(node_weight, dtype=np.float64)
     if index.shape != shape.window_shape or weight.shape != shape.window_shape:
         raise ValueError(
@@ -1491,7 +1563,7 @@ def slab_apply(
         ValueError: If the slab is unknown or packed is not [g, P].
         RuntimeError: If ak_slab_apply fails (status named).
     """
-    shape = _slab_shape(slab_id)
+    shape = slab_shape(slab_id)
     y = np.ascontiguousarray(packed, dtype=np.float64)
     if y.shape != (shape.n_ground, shape.pixels):
         raise ValueError(
@@ -1515,6 +1587,121 @@ def slab_apply(
         raise _status_error("ak_slab_apply", status)
     else:
         return out, stage_ms
+
+
+def _check_solve_arrays(
+    shape: _SlabShape, initial: np.ndarray | None, arrays: list[np.ndarray]
+) -> None:
+    """Raise ValueError unless intensity, node index and weight are the window, thermal [g] and initial [V, g, P]."""
+    window = [a.shape for a in arrays[:3]]
+    packed = (shape.n_velocity, shape.n_ground, shape.pixels)
+    if window != [shape.window_shape] * 3 or arrays[3].shape != (shape.n_ground,):
+        raise ValueError(
+            f"need intensity, node_index, node_weight {shape.window_shape} and thermal "
+            f"({shape.n_ground},), got {window}, {arrays[3].shape}"
+        )
+    elif initial is not None and initial.shape != packed:
+        raise ValueError(f"initial must be {packed}, got {initial.shape}")
+    else:
+        pass
+
+
+def _check_readout(shape: _SlabShape, readout: np.ndarray, trace: np.ndarray) -> None:
+    """Raise ValueError unless readout and trace are [n_nodes, V, g] of the slab's generator."""
+    nodes = (shape.n_nodes, shape.n_velocity, shape.n_ground)
+    if readout.shape != nodes or trace.shape != nodes:
+        raise ValueError(
+            f"need readout and trace {nodes} (the generator's nodes), "
+            f"got {readout.shape}, {trace.shape}"
+        )
+    else:
+        pass
+
+
+def slab_solve(
+    slab_id: int,
+    intensity,
+    node_index,
+    node_weight,
+    thermal,
+    readout,
+    trace,
+    tolerance: float,
+    restart: int,
+    max_restarts: int,
+    initial=None,
+    n_threads: int = N_THREADS,
+) -> SlabSolution:
+    """Solve every velocity class of a plane slab and read chi out (ak_slab_solve).
+
+    Args:
+        slab_id: From `slab_create`; this call prepares it (tau from the intensity).
+        intensity: I on the window [Wx, Wy], W/m^2.
+        node_index: Lower table node of each window pixel [Wx, Wy] (pumping.interpolation_weights).
+        node_weight: Weight t of the upper node [Wx, Wy].
+        thermal: p_th [g].
+        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
+        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        tolerance: Relative residual of each class.
+        restart: Krylov dimension.
+        max_restarts: Restarts at most.
+        initial: Previous deviation packed [V, g, P], or None to start from 0.
+        n_threads: Threads; clamped to [1, the pool's].
+
+    Returns:
+        The SlabSolution.
+
+    Raises:
+        ValueError: If the slab is unknown, node_index is not of an integer dtype or an array
+            does not fit the slab (readout and trace need the generator's node count).
+        RuntimeError: If ak_slab_solve fails (status named), e.g. restart above
+            AK_SLAB_MAX_RESTART. A NaN residual is returned, not raised.
+    """
+    shape = slab_shape(slab_id)
+    arrays = [
+        np.ascontiguousarray(intensity, dtype=np.float64),
+        _node_index(node_index),
+        np.ascontiguousarray(node_weight, dtype=np.float64),
+        np.ascontiguousarray(thermal, dtype=np.float64),
+    ]
+    start = None if initial is None else np.ascontiguousarray(initial, dtype=np.float64)
+    _check_solve_arrays(shape, start, arrays)
+    readout = np.ascontiguousarray(readout, dtype=np.complex128)
+    trace = np.ascontiguousarray(trace, dtype=np.float64)
+    _check_readout(shape, readout, trace)
+    problem = _SlabProblem(
+        *(a.ctypes.data for a in (*arrays, readout, trace)),
+        float(tolerance),
+        int(restart),
+        int(max_restarts),
+    )
+    deviation = np.empty((shape.n_velocity, shape.n_ground, shape.pixels))
+    chi = np.empty(shape.window_shape, dtype=np.complex128)
+    report = _SlabReport()
+    context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
+    status = int(
+        _library().ak_slab_solve(
+            slab_id,
+            ctypes.pointer(context),
+            ctypes.pointer(problem),
+            None if start is None else start.ctypes.data,
+            deviation.ctypes.data,
+            chi.ctypes.data,
+            ctypes.pointer(report),
+        )
+    )
+    if status != AK_OK:
+        raise _status_error("ak_slab_solve", status)
+    else:
+        return SlabSolution(
+            chi,
+            deviation,
+            float(report.residual),
+            float(report.tau),
+            int(report.operator_calls),
+            int(report.sweep_bytes),
+            np.array(report.stage_ms),
+        )
 
 
 def slab_destroy(slab_id: int) -> int:

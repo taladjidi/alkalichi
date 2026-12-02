@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import native
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
@@ -35,6 +36,15 @@ from jax import tree_util
 from scipy import integrate, special
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C
+PLANE_METHODS = [
+    pytest.param(
+        "native",
+        marks=pytest.mark.skipif(
+            not native.available(), reason="native extension not built"
+        ),
+    ),
+    "jax",
+]  # chi_map solvers of a plane grid
 DETUNING = -2e9  # Hz from F=2 -> F'=3
 WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
@@ -88,12 +98,13 @@ def _gaussian(radius, power, waist):
     return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
 
 
-def test_no_transport_is_tier1_per_pixel():
+@pytest.mark.parametrize("method", PLANE_METHODS)
+def test_no_transport_is_tier1_per_pixel(method):
     x = np.linspace(-1e-3, 1e-3, 4)
     grid = plane_grid(x, x, math.inf)
     medium = nonlocal_medium(grid, TRANSIT_TABLE, Transport(0.0, 1e5, math.inf))
     intensity = np.array(TRANSIT_TABLE.intensities)[[0, 1, 2, 3]][:, None] * np.ones(4)
-    chi, state = chi_map(medium, intensity, tolerance=1e-12)
+    chi, state = chi_map(medium, intensity, tolerance=1e-12, method=method)
     expected = [_tier1(float(i)) for i in intensity[:, 0]]
     np.testing.assert_allclose(
         np.asarray(chi), np.array(expected)[:, None] * np.ones(4), rtol=1e-10
@@ -101,7 +112,8 @@ def test_no_transport_is_tier1_per_pixel():
     assert state.residual <= 1e-11
 
 
-def test_uniform_beam_with_transport_is_tier1():
+@pytest.mark.parametrize("method", PLANE_METHODS)
+def test_uniform_beam_with_transport_is_tier1(method):
     x = np.linspace(-1e-3, 1e-3, 8)
     grid = plane_grid(x, x, math.inf)
     transport = Transport(
@@ -109,7 +121,7 @@ def test_uniform_beam_with_transport_is_tier1():
     )
     medium = nonlocal_medium(grid, TRANSIT_TABLE, transport)
     intensity = float(TRANSIT_TABLE.intensities[2])
-    chi, _ = chi_map(medium, np.full((8, 8), intensity), tolerance=1e-12)
+    chi, _ = chi_map(medium, np.full((8, 8), intensity), tolerance=1e-12, method=method)
     np.testing.assert_allclose(np.asarray(chi), _tier1(intensity), rtol=1e-10)
 
 
@@ -303,7 +315,8 @@ def test_transport_rejects_unphysical_fields(fields):
         Transport(*fields)
 
 
-def test_off_centre_window_sees_the_wall_on_the_cell_axis():
+@pytest.mark.parametrize("method", PLANE_METHODS)
+def test_off_centre_window_sees_the_wall_on_the_cell_axis(method):
     # Both windows sit on the same 0.2 mm lattice and get boxes of the same size centred on the
     # cell axis, hence the same periodic cell: chi agrees where they overlap. A box centred on the
     # shifted window ends at x = -10.4 mm and cuts the cell (measured 6e-8 relative mismatch).
@@ -318,7 +331,9 @@ def test_off_centre_window_sees_the_wall_on_the_cell_axis():
         assert box_x[0] <= -CELL_RADIUS and box_x[-1] >= CELL_RADIUS
         medium = nonlocal_medium(grid, CONSERVING_TABLE, transport)
         intensity = _gaussian(np.hypot(x[:, None], x[None, :]), 0.05, 0.5e-3)
-        chis.append(np.asarray(chi_map(medium, intensity, tolerance=1e-10)[0]))
+        chis.append(
+            np.asarray(chi_map(medium, intensity, tolerance=1e-10, method=method)[0])
+        )
     overlap = slice(20, 60), slice(0, 40)  # centred[20:] == shifted[:40]
     np.testing.assert_allclose(centred[overlap[0]], shifted[overlap[1]], atol=1e-15)
     np.testing.assert_allclose(
@@ -326,7 +341,8 @@ def test_off_centre_window_sees_the_wall_on_the_cell_axis():
     )
 
 
-def test_plane_window_matches_radial_grid_in_production():
+@pytest.mark.parametrize("method", PLANE_METHODS)
+def test_plane_window_matches_radial_grid_in_production(method):
     # Production path: default table (23 Doppler classes, 64 nodes per decade), 64^2 window of
     # 12 mm in the padded box with the wall at CELL_RADIUS, against the radial grid.
     # Measured max |d chi_plane - d chi_radial| / max |d chi_radial|: 1.6e-4 at 0.5 W, 2.2e-4 at 5 W.
@@ -337,10 +353,12 @@ def test_plane_window_matches_radial_grid_in_production():
     radial_nodes = radial_grid(1024, 25e-3)
     radial = nonlocal_medium(radial_nodes, table, transport)
     radius = np.hypot(x[:, None], x[None, :])
-    dark_plane = np.asarray(chi_map(plane, np.zeros((64, 64)))[0])
+    dark_plane = np.asarray(chi_map(plane, np.zeros((64, 64)), method=method)[0])
     dark_radial = np.asarray(chi_map(radial, np.zeros(radial_nodes.r.size))[0])
     for power in (0.5, 5.0):
-        plane_chi = np.asarray(chi_map(plane, _gaussian(radius, power, WAIST))[0])
+        plane_chi = np.asarray(
+            chi_map(plane, _gaussian(radius, power, WAIST), method=method)[0]
+        )
         radial_chi = np.asarray(
             chi_map(radial, _gaussian(radial_nodes.r, power, WAIST))[0]
         )

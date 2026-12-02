@@ -2,6 +2,7 @@
 
 Usage: uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6 [--backend cuda]
        uv run python benchmarks/bench_slab_stages.py --radial 2048
+       uv run python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method native
 The slab is solved cold (delta = 0), then again at WARM_FACTOR of the power from the cold state,
 as a z-march does. The stages are timed apart on one velocity class, warm, best of --repeats:
 "matvec" is one preconditioned operator, "pass" one Gram-Schmidt pass of the jax GMRES against
@@ -12,12 +13,18 @@ columns, the Givens updates, the products of the warm start and of the solution,
 The flop and byte counts are nominal (each array read or written once, a radix-2 transform).
 The memory peaks are high-water marks of the process: the slab solve is the difference between
 "peak_after_setup" and "peak_after_cold_solve".
+
+--method native times chi_map's native solve (alkalichi.native.slab_solve) instead, without
+building any JAX array of the box: wall s cold and warm (best of --repeats), operator calls, the
+solver's stage ms, and the bandwidth of the operator (stage bytes of bench_slab_native.py, per
+call) and of the vector sweeps (bytes the library counts) against --ceiling.
 """
 
 import argparse
 import functools
 import json
 import math
+import os
 import platform
 import resource
 import time
@@ -25,6 +32,7 @@ import time
 import jax
 import jax.numpy as jnp
 import numpy as np
+from alkalichi import native
 from alkalichi.ballistic import RadialGrid, plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     KRYLOV_DIMENSION,
@@ -39,7 +47,7 @@ from alkalichi.nonlocal_chi import (
     default_transport,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table
+from alkalichi.pumping import build_pumping_table, interpolation_weights
 from jax import tree_util
 
 T_OWNER = 423.15  # K; owner 2026-12-01 (absorption-line fit)
@@ -81,6 +89,16 @@ FFT_FLOPS = 2.5  # real flops per point and per log2(points) of a real FFT: half
 INVERSE_FLOPS = (
     8 / 3
 )  # flops per g^3 of jnp.linalg.inv, solve(a, eye): LU 2/3 + two triangular solves of g columns, 1 each
+CEILING = 187.0  # GB/s; Mac f64 triad, best of two runs (benchmarks/README.md, peak.c)
+REAL, COMPLEX, INDEX = 8, 16, 4  # bytes of a double, an fftw_complex, an int32
+NATIVE_STAGES = (
+    "rows",
+    "columns",
+    "update",
+    "sweeps",
+    "setup",
+    "readout",
+)  # AK_SLAB_SOLVE_STAGES, backend.h
 _CALLS = [0]  # convolutions run by the counting solve
 
 
@@ -107,6 +125,13 @@ def _arguments() -> argparse.Namespace:
         help="float32 is an experiment: tier 2 is float64",
     )
     parser.add_argument("--repeats", type=int, default=REPEATS)
+    parser.add_argument(
+        "--method", default="jax", choices=("jax", "native"), help="chi_map solver"
+    )
+    parser.add_argument("--threads", type=int, default=native.N_THREADS)
+    parser.add_argument(
+        "--ceiling", type=float, default=CEILING, help="memory bandwidth, GB/s"
+    )
     return parser.parse_args()
 
 
@@ -303,10 +328,130 @@ def _split(
             "calls_per_class": _significant(solve["operator_calls"] / n_velocity)}  # fmt: skip
 
 
+def stage_bytes(
+    n_ground: int, box: tuple[int, int], pixels: int, window: int
+) -> list[int]:
+    """Nominal bytes of the three passes of one native operator call (bench_slab_native.py)."""
+    spectrum = n_ground * box[0] * (box[1] // 2 + 1)
+    tables = (INDEX + REAL) * window
+    return [
+        REAL * n_ground * pixels + COMPLEX * spectrum + tables,
+        2 * COMPLEX * spectrum + REAL * box[0] * (box[1] // 2 + 1),
+        COMPLEX * spectrum + 2 * REAL * n_ground * pixels + tables,
+    ]
+
+
+def _native_solve(medium, intensity, initial, threads: int) -> native.SlabSolution:
+    """chi_map's native solve, with the counts and stage times chi_map drops."""
+    table = medium.table
+    index, weight = interpolation_weights(table.intensities, intensity)
+    return native.slab_solve(
+        _native_slab(medium), intensity, np.asarray(index), np.asarray(weight), table.thermal,
+        table.readout, table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION, MAX_RESTARTS, initial,
+        threads,
+    )  # fmt: skip
+
+
+def _native_timed(
+    medium, intensity, initial, args
+) -> tuple[native.SlabSolution, float]:
+    """The solution of the fastest of --repeats native solves and its wall s (keeps one other)."""
+    best, best_s = None, math.inf
+    for _ in range(args.repeats):
+        start = time.perf_counter()
+        solution = _native_solve(medium, intensity, initial, args.threads)
+        seconds = time.perf_counter() - start
+        if seconds < best_s:
+            best, best_s = solution, seconds
+        else:
+            del (
+                solution
+            )  # a slower run: free its deviation before the next solve allocates one
+    assert best is not None, "--repeats must be at least 1"
+    return best, best_s
+
+
+def _native_summary(
+    solution: native.SlabSolution, seconds: float, call_bytes: int, ceiling: float
+) -> dict:
+    """Wall s, calls, residual, stage ms and bandwidths of one native solve."""
+    operator_s = solution.stage_ms[:3].sum() / MS
+    sweeps_s = solution.stage_ms[3] / MS
+    operator_rate = solution.operator_calls * call_bytes / operator_s / GIGA
+    sweeps_rate = solution.sweep_bytes / sweeps_s / GIGA
+    total_rate = (
+        (solution.operator_calls * call_bytes + solution.sweep_bytes) / seconds / GIGA
+    )
+    return {
+        "s": _significant(seconds), "operator_calls": solution.operator_calls, "residual": solution.residual,
+        "stage_ms": dict(zip(NATIVE_STAGES, (_significant(x) for x in solution.stage_ms), strict=True)),
+        "operator_gb_s": _significant(operator_rate), "sweeps_gb_s": _significant(sweeps_rate),
+        "solve_gb_s": _significant(total_rate), "ceiling_share": _significant(total_rate / ceiling),
+    }  # fmt: skip
+
+
+def _native_memory_gib(
+    medium, packed_shape: tuple[int, int, int], threads: int
+) -> float:
+    """Closed form of the native solve's memory beside the medium, GiB.
+
+    The Krylov mapping (restart + 3 vectors of g P), the output deviation (V g P), the
+    spectrum (g Bx H complex) and the per-thread scratch (g rows of By, a band of 8 x Bx
+    complex). An upper bound: the mapping's pages past the deepest Arnoldi cycle stay untouched.
+    """
+    n_velocity, n_ground, pixels = packed_shape
+    box_x, box_y = medium.grid.box_shape
+    vectors = (KRYLOV_DIMENSION + 3 + n_velocity) * n_ground * pixels * REAL
+    spectrum = n_ground * box_x * (box_y // 2 + 1) * COMPLEX
+    scratch = threads * (n_ground * box_y * REAL + 8 * box_x * COMPLEX)
+    return _significant((vectors + spectrum + scratch) / GIB)
+
+
+def _native_slab(medium) -> int:
+    """The medium's native slab (nonlocal_chi._slab), imported here to keep the JAX path apart."""
+    from alkalichi.nonlocal_chi import _slab as slab
+
+    return slab(medium)
+
+
+def _native_main(args: argparse.Namespace) -> None:
+    """Time chi_map's native solve cold and warm and print one JSON line."""
+    medium, intensity = _medium(args)
+    grid = medium.grid
+    window_shape, box_shape = grid.window_shape(), tuple(grid.box_shape)
+    _native_slab(medium)
+    after_setup = _peak_bytes()
+    cold, cold_s = _native_timed(medium, intensity, None, args)
+    after_solve = _peak_bytes()
+    warm, warm_s = _native_timed(medium, WARM_FACTOR * intensity, cold.deviation, args)
+    assert max(cold.residual, warm.residual) <= RESIDUAL_SLACK * SOLVE_TOLERANCE, (
+        cold,
+        warm,
+    )
+    shape = cold.deviation.shape
+    call_bytes = sum(
+        stage_bytes(shape[1], box_shape, shape[2], math.prod(window_shape))
+    )
+    print(json.dumps({
+        "method": "native", "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
+        "threads": args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
+        "window": list(window_shape), "box": list(box_shape), "pixel_m": args.pixel, "pixels": shape[2],
+        "n_velocity": shape[0], "n_ground": shape[1], "restart": KRYLOV_DIMENSION, "power_w": POWER,
+        "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes, "ceiling_gb_s": args.ceiling,
+        "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling),
+        "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling),
+        "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
+        "memory_closed_form_gib": _native_memory_gib(medium, shape, args.threads),
+    }))  # fmt: skip
+
+
 def main() -> None:
     """Time the slab solve and its stages and print them with the configuration."""
     args = _arguments()
     jax.config.update("jax_platforms", PLATFORMS[args.backend])
+    if args.method == "native":
+        _native_main(args)
+        return
     medium, intensity = _medium(args)
     grid = medium.grid
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))

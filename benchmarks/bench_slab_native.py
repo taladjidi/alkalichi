@@ -29,6 +29,7 @@ from alkalichi.ballistic import crop, embed
 from alkalichi.nonlocal_chi import _dwell_time, _pixel_inverse, _preconditioned
 from alkalichi.pumping import interpolation_weights
 from bench_slab_stages import (
+    CEILING,
     DETUNING,
     GIGA,
     MS,
@@ -41,11 +42,10 @@ from bench_slab_stages import (
     _medium,
     _significant,
     _slab,
+    stage_bytes,
 )
 
-CEILING = 187.0  # GB/s; Mac f64 triad, best of two runs (benchmarks/README.md, peak.c)
 STAGES = ("rows", "columns", "update")  # ak_slab_apply passes 1-3
-REAL, COMPLEX, INDEX = 8, 16, 4  # bytes of a double, an fftw_complex, an int32
 SEED = 0  # random y
 
 
@@ -65,19 +65,6 @@ def _arguments() -> argparse.Namespace:
         "--ceiling", type=float, default=CEILING, help="memory bandwidth, GB/s"
     )
     return parser.parse_args()
-
-
-def _stage_bytes(
-    n_ground: int, box: tuple[int, int], pixels: int, window: int
-) -> list[int]:
-    """Nominal bytes of the three passes (module docstring)."""
-    spectrum = n_ground * box[0] * (box[1] // 2 + 1)
-    tables = (INDEX + REAL) * window
-    return [
-        REAL * n_ground * pixels + COMPLEX * spectrum + tables,
-        2 * COMPLEX * spectrum + REAL * box[0] * (box[1] // 2 + 1),
-        COMPLEX * spectrum + 2 * REAL * n_ground * pixels + tables,
-    ]
 
 
 def _best_stages(
@@ -154,17 +141,17 @@ def main() -> None:
     stage_ms = _best_stages(slab_id, velocity, packed, args.threads, args.repeats)
     native.slab_destroy(slab_id)
     window = shapes[0][0] * shapes[0][1]
-    stage_bytes = _stage_bytes(n_ground, shapes[1], packed.shape[1], window)
-    rates = [b / GIGA / (ms / MS) for b, ms in zip(stage_bytes, stage_ms, strict=True)]
+    per_stage = stage_bytes(n_ground, shapes[1], packed.shape[1], window)
+    rates = [b / GIGA / (ms / MS) for b, ms in zip(per_stage, stage_ms, strict=True)]
     total_ms = float(stage_ms.sum())
-    total_rate = sum(stage_bytes) / GIGA / (total_ms / MS)
+    total_rate = sum(per_stage) / GIGA / (total_ms / MS)
     result = {
         "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(), "threads": args.threads,
         "load_average": [_significant(x) for x in os.getloadavg()], "window": list(shapes[0]),
         "box": list(shapes[1]), "pixels": packed.shape[1], "V": n_velocity, "g": n_ground, "n_nodes": n_nodes,
         "detuning_hz": DETUNING, "power_w": POWER, "temperature_k": T_OWNER, "prepare_ms": _significant(prepare_ms),
         "stage_ms": dict(zip(STAGES, (_significant(x) for x in stage_ms), strict=True)),
-        "stage_bytes": dict(zip(STAGES, stage_bytes, strict=True)),
+        "stage_bytes": dict(zip(STAGES, per_stage, strict=True)),
         "stage_gb_s": dict(zip(STAGES, (_significant(x) for x in rates), strict=True)),
         "apply_ms": _significant(total_ms), "apply_gb_s": _significant(total_rate),
         "ceiling_share": _significant(total_rate / args.ceiling),

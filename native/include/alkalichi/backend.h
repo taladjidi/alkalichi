@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 5 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 6 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -92,6 +92,38 @@ ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const
                           const double *node_weight /*[Wx][Wy]*/);
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
+/* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
+   A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window; Krylov dimension `restart`, at most `max_restarts`
+   restarts, stopped once |b - A M y| <= tolerance |b|. Classical Gram-Schmidt in one pass, Givens rotations, the true
+   residual recomputed at every restart (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
+   on the window and the mask; the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
+   first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class with b = 0 gets delta = 0 and
+   residual 0. The Krylov basis lives in an anonymous private mmap for the call. deviation may alias initial.
+   Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART] or
+   max_restarts < 0. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
+#define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
+#define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps, setup (dwell time, prepare, right-hand side, warm start), chi readout */
+typedef struct {
+  const double *intensity;   /* [Wx][Wy] I on the window, W/m^2 */
+  const int32_t *node_index; /* [Wx][Wy] as ak_slab_prepare */
+  const double *node_weight; /* [Wx][Wy] */
+  const double *thermal;     /* [g] p_th */
+  const double *readout;     /* [n_nodes][V][g] complex, interleaved (re, im) */
+  const double *trace;       /* [n_nodes][V][g] */
+  double tolerance;          /* relative residual */
+  int32_t restart;           /* Krylov dimension in [1, AK_SLAB_MAX_RESTART] */
+  int32_t max_restarts;      /* >= 0 */
+} ak_slab_problem;
+typedef struct {
+  double residual;        /* largest true relative residual over the classes; NaN if any is NaN */
+  double tau;             /* dwell time, s */
+  int64_t operator_calls; /* A M y over all classes */
+  int64_t sweep_bytes;    /* compulsory bytes of the vector sweeps (Gram-Schmidt, residuals, updates) */
+  double stage_ms[AK_SLAB_SOLVE_STAGES];
+} ak_slab_report;
+ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
+                        const double *initial /*[V][g][P] delta0 or NULL*/, double *deviation /*[V][g][P]*/,
+                        double *chi /*[Wx][Wy] complex interleaved*/, ak_slab_report *report);
 // clang-format on
 
 #ifdef __cplusplus
