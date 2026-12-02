@@ -111,3 +111,42 @@ def velocity_points(
     raise ValueError(
         f"no mesh up to {MAX_POINTS} nodes meets tolerance {tolerance:.3g}"
     )
+
+
+def convolution_grid(
+    span: tuple[float, float], step: float, doppler_width: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Laser detunings, padded class detunings and Maxwell weights for a Doppler convolution.
+
+    On a uniform detuning grid the Doppler average
+    chi(Delta) = sum_x w_x chi_class(Delta - k u x) is a discrete convolution:
+    np.convolve(chi_class(classes), weights, mode="valid") is chi on laser. The weights
+    are the doppler_mesh rule with node spacing step / doppler_width, cut at
+    VELOCITY_CUTOFF (end nodes not halved: their weight is below 2.3e-16).
+
+    Args:
+        span: First and last laser detuning, any frequency unit.
+        step: Grid spacing, same unit, below the homogeneous width to resolve the lines.
+        doppler_width: Doppler width k u, same unit.
+
+    Returns:
+        laser of shape (n,), classes of shape (n + 2 m,) and weights of shape (2 m + 1,),
+        with m = ceil(VELOCITY_CUTOFF * doppler_width / step).
+
+    Raises:
+        ValueError: If step or doppler_width is not positive, or span is decreasing.
+    """
+    if step <= 0 or doppler_width <= 0 or span[1] < span[0]:
+        raise ValueError(
+            f"need step > 0, doppler_width > 0, span[0] <= span[1]; got {step}, {doppler_width}, {span}"
+        )
+    else:
+        n_half = math.ceil(VELOCITY_CUTOFF * doppler_width / step)
+        laser = np.arange(span[0], span[1] + step / 2, step)
+        classes = laser[0] + step * np.arange(-n_half, laser.size + n_half)
+        x = step / doppler_width * np.arange(-n_half, n_half + 1)
+        return (
+            laser,
+            classes,
+            step / doppler_width * np.exp(-(x**2)) / math.sqrt(math.pi),
+        )

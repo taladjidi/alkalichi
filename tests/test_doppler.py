@@ -4,7 +4,12 @@ import math
 
 import numpy as np
 import pytest
-from alkalichi.doppler import doppler_mesh, quadrature_error, velocity_points
+from alkalichi.doppler import (
+    convolution_grid,
+    doppler_mesh,
+    quadrature_error,
+    velocity_points,
+)
 from scipy.special import wofz
 
 DOPPLER_WIDTH = (
@@ -20,6 +25,11 @@ UNREACHABLE = {
     "tolerance": 1e-30,
 }  # rad/s, rad/s, -; no mesh up to MAX_POINTS resolves y = 1e-6 to 1e-30
 CENTRES_HZ = (0.0, -0.5e9, 1e9, -2e9)  # Lorentzian centres, Hz; resonance to wing
+GRID_SPAN = (-3e9, 3e9)  # Hz; laser detunings of the convolution check
+GRID_POINTS_PER_WIDTH = 8  # grid nodes per half width; the docs use 2 (7.2e-6 relative)
+GRID_TOLERANCE = (
+    1e-11  # relative; measured 1.25e-12 (rounding; pole alias exp(-2 pi 8) = 1.5e-22)
+)
 
 
 @pytest.mark.parametrize("n", [41, 1061])
@@ -62,3 +72,29 @@ def test_velocity_points_out_of_range():
 def test_invalid_mesh(n):
     with pytest.raises(ValueError):
         doppler_mesh(n)
+
+
+def test_convolution_grid_matches_voigt():
+    """np.convolve on the grid reproduces the Faddeeva Voigt profile of a Lorentzian at rest."""
+    doppler_hz = DOPPLER_WIDTH / (2 * math.pi)
+    gamma_hz = GAMMA_PERP / (2 * math.pi)
+    laser, classes, weights = convolution_grid(
+        GRID_SPAN, gamma_hz / GRID_POINTS_PER_WIDTH, doppler_hz
+    )
+    assert classes.size == laser.size + weights.size - 1
+    averaged = np.convolve(1 / (classes + 1j * gamma_hz), weights, mode="valid")
+    exact = (
+        -1j
+        * math.sqrt(math.pi)
+        / doppler_hz
+        * wofz((laser + 1j * gamma_hz) / doppler_hz)
+    )
+    assert np.max(np.abs(averaged - exact)) <= GRID_TOLERANCE * np.max(np.abs(exact))
+
+
+@pytest.mark.parametrize(
+    "step, width, span", [(0.0, 1.0, (0, 1)), (1.0, -1.0, (0, 1)), (1.0, 1.0, (1, 0))]
+)
+def test_convolution_grid_invalid(step, width, span):
+    with pytest.raises(ValueError):
+        convolution_grid(span, step, width)

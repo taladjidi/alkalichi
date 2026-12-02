@@ -45,7 +45,7 @@ import jax
 import jax.numpy as jnp
 
 from alkalichi.constants import DETUNING_REFERENCES, HZ_PER_MHZ, RB87
-from alkalichi.doppler import VELOCITY_CUTOFF, doppler_mesh
+from alkalichi.doppler import VELOCITY_CUTOFF, convolution_grid, doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import (
     chi_prefactor,
@@ -75,19 +75,6 @@ def homogeneous_fwhm_hz(basis, rates):
     return 2 * gamma_perp / (2 * np.pi)
 
 
-def class_grid(span, step, doppler_width_hz):
-    """Laser detunings, class detunings padded by the Doppler cutoff, and the Maxwell weights.
-
-    The Doppler average is then a convolution: the trapezoid rule of doppler_mesh with node
-    spacing step / doppler_width_hz (as in susceptibility.md).
-    """
-    n_half = int(np.ceil(VELOCITY_CUTOFF * doppler_width_hz / step))
-    laser = np.arange(span[0], span[1] + step / 2, step)
-    classes = laser[0] + step * np.arange(-n_half, laser.size + n_half)
-    x = step / doppler_width_hz * np.arange(-n_half, n_half + 1)
-    return laser, classes, step / doppler_width_hz * np.exp(-(x**2)) / np.sqrt(np.pi)
-
-
 def weak_field(delta, sup, rates, prefactor):
     """Linear chi of every class, from the exact slope of the coherence at Omega = 0."""
     return prefactor * np.asarray(jax.jit(jax.vmap(lambda d: coherence_slope(sup, "D2", d, rates)))(delta))
@@ -111,7 +98,7 @@ doppler_width_hz = float(rates.doppler_width) / (2 * np.pi)  # k u / 2 pi
 # The weak-field chi of one class on the class grid is the spectrum of a vapour at rest; its
 # convolution with the Maxwell distribution is the Doppler average.
 step = homogeneous_fwhm_hz(basis, rates) / POINTS_PER_LINEWIDTH
-laser, classes, gauss = class_grid(SPAN, step, doppler_width_hz)
+laser, classes, gauss = convolution_grid(SPAN, step, doppler_width_hz)
 at_rest = weak_field(jnp.asarray(core_detuning(basis, classes)), sup, rates, prefactor)
 averaged = np.convolve(at_rest, gauss, mode="valid")
 at_rest = at_rest[(gauss.size - 1) // 2 : -((gauss.size - 1) // 2)]

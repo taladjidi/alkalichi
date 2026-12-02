@@ -75,7 +75,7 @@ import jax
 import jax.numpy as jnp
 
 from alkalichi.constants import DETUNING_REFERENCES, HZ_PER_MHZ, RB87
-from alkalichi.doppler import VELOCITY_CUTOFF, doppler_mesh
+from alkalichi.doppler import convolution_grid, doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import (
     chi_prefactor,
@@ -105,19 +105,6 @@ def homogeneous_fwhm_hz(basis, rates):
     """Full width at half maximum of one velocity class, 2 gamma_perp / 2 pi, Hz."""
     gamma_perp = (basis.decay_rate["D2"] + float(rates.self_broadening)) / 2 + float(rates.transit)
     return 2 * gamma_perp / (2 * np.pi)
-
-
-def class_grid(span, step, doppler_width_hz):
-    """Laser detunings, class detunings padded by the Doppler cutoff, and the Maxwell weights.
-
-    The Doppler average chi(Delta) = sum_x w_x chi_class(Delta - k u x) is then a convolution:
-    the trapezoid rule of doppler_mesh with node spacing step / doppler_width_hz.
-    """
-    n_half = int(np.ceil(VELOCITY_CUTOFF * doppler_width_hz / step))
-    laser = np.arange(span[0], span[1] + step / 2, step)
-    classes = laser[0] + step * np.arange(-n_half, laser.size + n_half)
-    x = step / doppler_width_hz * np.arange(-n_half, n_half + 1)
-    return laser, classes, step / doppler_width_hz * np.exp(-(x**2)) / np.sqrt(np.pi)
 
 
 def weak_field(delta, sup, rates, prefactor):
@@ -161,7 +148,7 @@ prefactor = float(chi_prefactor(rates.density, dipole))
 k = 2 * np.pi / basis.wavelength["D2"]
 doppler_width_hz = float(rates.doppler_width) / (2 * np.pi)  # k u / 2 pi
 step = homogeneous_fwhm_hz(basis, rates) / POINTS_PER_LINEWIDTH
-laser, classes, gauss = class_grid(SPAN, step, doppler_width_hz)
+laser, classes, gauss = convolution_grid(SPAN, step, doppler_width_hz)
 class_delta = jnp.asarray(core_detuning(basis, classes))
 
 spectra = {"weak field": np.convolve(weak_field(class_delta, sup, rates, prefactor), gauss, mode="valid")}
