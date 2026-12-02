@@ -21,6 +21,8 @@ ready to be used as the medium of a nonlinear Schrödinger equation (NLSE) propa
   - {doc}`Make table builds faster <how-to/performance>`.
 - **Understand** the model: the explanation pages, starting with
   {doc}`explanation/physical-system`.
+- **Check** a formula: the {doc}`derivations <derivations/index>` work each closed form out
+  in sympy and assert it against the code.
 - **Look up** a symbol, a unit or a function: {doc}`reference/notation` and the
   {doc}`api/index`.
 
@@ -70,6 +72,13 @@ explanation/susceptibility
 explanation/poles
 explanation/tiers
 explanation/nonlocal
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Derivations
+
+derivations/index
 ```
 
 ```{toctree}
