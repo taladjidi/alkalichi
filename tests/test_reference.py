@@ -56,7 +56,7 @@ from alkalichi.transport import (
     thermal_ensemble,
 )
 from conftest import D2_DECAY_RATE, D2_REDUCED_DIPOLE, D2_WAVELENGTH
-from scipy.special import wofz
+from scipy.special import lambertw, wofz
 
 WAVENUMBER = 2 * math.pi / D2_WAVELENGTH  # rad/m
 TEMPERATURE = 423.15  # K; owner cell, 150 C
@@ -118,6 +118,22 @@ MARCH_EDGES = np.linspace(0.0, MARCH_RADIUS, 5)  # m
 MARCH_SLABS = 4
 MARCH_LENGTH = 0.16  # m
 MARCH_SAMPLES = 10  # steps per slab
+# (f) uniform field through cold closed two-level atoms: a saturable absorber, alpha = alpha_0 / (1 + u).
+ORDER_SPEED = (
+    1e-2  # m/s; k u / gamma = 2.4e-4, the Doppler shifts change chi by 6e-8 relative
+)
+ORDER_DETUNING = -1.0  # Delta / gamma
+ORDER_SATURATION = 3.0  # u = I / I_s at the entry, I_s the intensity of s = 1 + delta^2
+ORDER_DEPTH = 2.0  # alpha_0 L, linear optical depth
+ORDER_LENGTH = 0.02  # m
+ORDER_SLABS = 4
+ORDER_REFINEMENT = 2  # slab-count factor of the finer march
+ORDER_ATOMS = 256
+# Error of ln(E_out / E_in), from the scalar recursion of the scheme on d ln u / dz = -alpha_0 / (1 + u):
+# 2.1e-3 at 4 slabs and 6.0e-4 at 8 (ratio 3.52); chi frozen at the entry gives 2.6e-2 and 1.4e-2 (1.91).
+ORDER_ATOL = 3e-3
+ORDER_RATIO_MIN = 3.0
+ORDER_RATIO_MAX = 4.5
 # (e) standard error against atom count.
 SMALL_ATOMS = 1024  # WEAK_ATOMS / 4: the error doubles
 ERROR_RATIO = 2.0  # sqrt(WEAK_ATOMS / SMALL_ATOMS)
@@ -550,6 +566,48 @@ def test_weak_march_is_beer_lambert(two_level):
     centre = MARCH_PIXELS // 2
     ratio = complex(result.field[centre, centre] / entrance[centre, centre])
     assert abs(np.log(ratio / expected)) <= budget
+
+
+def _saturable_march(two_level, n_slabs):
+    """ln(E_out / E_in) of a uniform field marched through the cold saturable medium of (f)."""
+    kinetics = _kinetics(SMALL_RADIUS, cross_section=0.0, speed=ORDER_SPEED)
+    lorentzian = 1 + ORDER_DETUNING**2
+    density = (
+        ORDER_DEPTH * GAMMA * lorentzian / (WAVENUMBER * ORDER_LENGTH * _coupling(1.0))
+    )
+    rates = Rates(density, SELF_BROADENING, 0.0, 0.0, WAVENUMBER * ORDER_SPEED)
+    medium = reference_medium(two_level, "D2", ORDER_DETUNING * GAMMA, rates, kinetics)
+    grid = _grid(SMALL_HALF_WINDOW, WINDOW_PIXELS, SMALL_RADIUS)
+    rabi = math.sqrt(ORDER_SATURATION * lorentzian * D2_DECAY_RATE * GAMMA)
+    amplitude = HBAR * rabi / D2_REDUCED_DIPOLE
+    result = march(
+        medium,
+        Sampling(BEAM_STEP, 0, 1, WEAK_EDGES),
+        grid,
+        jnp.full(grid.window_shape(), amplitude, dtype=complex),
+        thermal_atoms(jax.random.key(SEED), ORDER_ATOMS, medium),
+        jax.random.key(SEED + 1),
+        ORDER_LENGTH / n_slabs,
+        n_slabs,
+    )
+    return complex(jnp.log(result.field[0, 0] / amplitude))
+
+
+def test_march_is_second_order(two_level):
+    """(f) Saturable absorber: u = W(u_0 exp(u_0 - alpha_0 L)), error / 4 when the slabs halve.
+
+    chi = N d^2 / (eps0 hbar gamma) (i - delta) / (1 + delta^2 + s) gives dE/dz = -(alpha / 2)
+    (1 + i delta) E with alpha = alpha_0 / (1 + u), so ln u + u = ln u_0 + u_0 - alpha_0 z and
+    ln(E_out / E_in) = (1 + i delta) ln(u / u_0) / 2. BEAM_STEP >= 30 / SLOWEST_DECAY: one step
+    under a new field leaves every atom steady, so the estimator has no memory of the last slab.
+    """
+    entry = ORDER_SATURATION
+    leaving = float(np.real(lambertw(entry * math.exp(entry - ORDER_DEPTH))))
+    expected = (1 + 1j * ORDER_DETUNING) * math.log(leaving / entry) / 2
+    coarse = abs(_saturable_march(two_level, ORDER_SLABS) - expected)
+    fine = abs(_saturable_march(two_level, ORDER_REFINEMENT * ORDER_SLABS) - expected)
+    assert coarse <= ORDER_ATOL
+    assert ORDER_RATIO_MIN <= coarse / fine <= ORDER_RATIO_MAX
 
 
 def _weak_error(two_level, n_atoms):

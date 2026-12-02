@@ -25,10 +25,11 @@ sample is NaN, and chi_on_grid interpolates over the bins that have one. Standar
 from ERROR_BATCHES independent batches of atoms (the test atoms only collide with the
 background, so different atoms are independent).
 
-z-march (design section 3.2): the intensity of the field at the slab entry drives the slab
+z-march (design section 3.2): the intensity of the field at the slab middle drives the slab
 relaxation, chi(r) is put on the grid and frozen over the slab, alkalichi.propagation moves
-the field to the next slab, and the atoms are carried over (warm start). chi frozen at the
-entry makes the march first order in the slab length.
+the field to the next slab, and the atoms are carried over (warm start). The field reaches
+the slab middle with the chi of the previous slab, which makes the march second order in the
+slab length at one relaxation per slab (chi frozen at the entry is first order).
 """
 
 import functools
@@ -72,6 +73,7 @@ ANNULUS_MEAN_SQUARE = (
     0.5  # the area mean of r^2 over an annulus a < r < b is (a^2 + b^2) / 2
 )
 MIN_EDGES = 2  # one radial bin needs two edges
+SLAB_MIDDLE = 0.5  # fraction of a slab where its chi is taken; not tunable: only the midpoint rule is O(dz^2) (tests/test_reference.py, saturable absorber against the Lambert-W closed form)
 
 
 @dataclass(frozen=True, eq=False)
@@ -565,37 +567,42 @@ def march(
     slab_length: float,
     n_slabs: int,
 ) -> MarchResult:
-    """March the field through n_slabs slabs, chi of each frozen at the slab entry.
+    """March the field through n_slabs slabs, chi of each taken at the slab middle.
 
-    Per slab: relax_slab under the intensity of the entry field, chi_on_grid, then
-    alkalichi.propagation.propagate_slab over slab_length; the atoms are carried over.
+    Second order in slab_length at one relaxation per slab. The field is carried to the
+    slab middle with the chi of the previous slab (for the first slab, of a relaxation under
+    the entry field); relax_slab under that intensity gives the slab's chi, and
+    alkalichi.propagation.propagate_slab carries the entry field over slab_length with it.
+    The atoms are carried over.
 
     Args:
         medium: The medium.
-        sampling: Step, burn-in, samples and radial bins of every slab.
+        sampling: Step, burn-in, samples and radial bins of every relaxation.
         grid: Plane grid of the field.
         field: Entry field envelope, V/m, complex (n_x, n_y).
-        atoms: Atoms at the start (relax them under the entry field first for a warm start).
+        atoms: Atoms at the start.
         key: PRNG key.
         slab_length: Slab length dz, m.
         n_slabs: Number of slabs.
 
     Returns:
-        The MarchResult.
+        The MarchResult; its chi and error are those of the slab middles.
     """
+    starter_key, *slab_keys = jax.random.split(key, n_slabs + 1)
+    slab = relax_slab(
+        medium, sampling, grid, field_intensity(field), atoms, starter_key
+    )
+    chi = chi_on_grid(slab.chi, sampling, grid)
     chis, errors = [], []
-    for slab_key in jax.random.split(key, n_slabs):
+    for slab_key in slab_keys:
+        middle = propagate_slab(
+            field, chi, grid, medium.wavelength, slab_length * SLAB_MIDDLE
+        )
         slab = relax_slab(
-            medium, sampling, grid, field_intensity(field), atoms, slab_key
+            medium, sampling, grid, field_intensity(middle), slab.atoms, slab_key
         )
-        field = propagate_slab(
-            field,
-            chi_on_grid(slab.chi, sampling, grid),
-            grid,
-            medium.wavelength,
-            slab_length,
-        )
-        atoms = slab.atoms
+        chi = chi_on_grid(slab.chi, sampling, grid)
+        field = propagate_slab(field, chi, grid, medium.wavelength, slab_length)
         chis.append(slab.chi)
         errors.append(slab.error)
-    return MarchResult(field, jnp.stack(chis), jnp.stack(errors), atoms)
+    return MarchResult(field, jnp.stack(chis), jnp.stack(errors), slab.atoms)

@@ -111,7 +111,12 @@ matrix, coupled to a propagated CW field, iterated to self-consistency.
 - **z-march instead of a global iteration:** light only propagates forward and the atoms
   are local in z (slabs), so slab j depends only on the field arriving at z_j. March:
   field at z_j → DSMC ensemble relaxes to steady state under it → χ_j(r) → propagate
-  through slab j → z_{j+1}. The ensemble is carried from slab to slab (warm start), so
+  through slab j → z_{j+1}. As implemented (`reference.march`, 2026-12-02): the relaxing
+  field is the one at the slab middle, reached from z_j with χ_{j−1} (for the first slab,
+  with a starter relaxation under the entry field): second order in the slab length at one
+  relaxation per slab; χ frozen at z_j is first order and misses the budget (−2.2 rad per
+  20 cm with 1 mm slabs at 5 W, −2.5 GHz, against −0.012 rad).
+  The ensemble is carried from slab to slab (warm start), so
   each slab needs only a short re-equilibration (a few transit times) rather than a cold
   start. Slab length from a controller: nonlinear phase per slab ≤ 0.1 rad (the NLSE
   default), and halving it must change the exit phase by < π/500.
