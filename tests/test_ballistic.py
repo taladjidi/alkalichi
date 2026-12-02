@@ -29,6 +29,16 @@ OFFSET_SPACINGS = (1e-5, 3.3e-5, 2e-4)  # m; window pitches of the non-tie scan
 OFFSET_STARTS = (-2e-3, -1.234e-3, 0.0, 0.77e-3)  # m; window x[0] of the non-tie scan
 OFFSET_SIZES = range(64, 400, 7)  # box sizes of the non-tie scan, even and odd
 BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
+HIERARCHICAL_NODES = 2048  # radial nodes: 4 leaves of 512, two hierarchical levels
+RADIAL_REACH = 26e-3  # m; radial grid radius of the slab benchmark (cell 12.7 mm + 4 mean free paths)
+BEAM_WAIST = 2.23e-3  # m; Gaussian beam exp(-r^2 / w^2) of the closed-form radial tests
+SPREAD = 1e-3  # m; Gaussian multiplier exp(-k^2 b^2 / 4) of width b
+CLOSED_FORM_TOLERANCE = (
+    1e-12  # of the peak; measured 8.9e-14 (Gaussian pair), 1.9e-14 (u = 0)
+)
+DENSE_QDHT_TOLERANCE = (
+    1e-10  # max |G * f - dense QDHT| / max |dense QDHT| per field; measured 3.4e-12
+)
 
 
 def _weighted_kernel(radius):
@@ -90,8 +100,9 @@ def test_multiplier_local_limits():
     )
 
 
-def test_radial_convolution_matches_real_space_quadrature():
-    grid = radial_grid(256, 30e-3)
+@pytest.mark.parametrize("n_points", [256, HIERARCHICAL_NODES])
+def test_radial_convolution_matches_real_space_quadrature(n_points):
+    grid = radial_grid(n_points, 30e-3)
     source = np.exp(-2 * grid.r**2 / WAIST**2)
     result = np.asarray(grid.convolver(kernel_multiplier(grid.k, SPEED, RATE))(source))
     nodes = [
@@ -101,6 +112,46 @@ def test_radial_convolution_matches_real_space_quadrature():
     ]
     reference = np.array([_gaussian_convolution(grid.r[i]) for i in nodes])
     np.testing.assert_allclose(result[nodes], reference, rtol=2e-6)
+
+
+def test_radial_convolution_of_gaussian_pair():
+    # 2D Fourier pair: exp(-r^2/w^2) <-> pi w^2 exp(-k^2 w^2/4); times exp(-k^2 b^2/4) it is
+    # the transform of w^2 / (w^2 + b^2) exp(-r^2 / (w^2 + b^2))
+    grid = radial_grid(HIERARCHICAL_NODES, RADIAL_REACH)
+    convolve = grid.convolver(np.exp(-(grid.k**2) * SPREAD**2 / 4))
+    result = np.asarray(convolve(np.exp(-(grid.r**2) / BEAM_WAIST**2)))
+    width = BEAM_WAIST**2 + SPREAD**2
+    expected = BEAM_WAIST**2 / width * np.exp(-(grid.r**2) / width)
+    np.testing.assert_allclose(
+        result, expected, rtol=0, atol=CLOSED_FORM_TOLERANCE * expected[0]
+    )
+
+
+def test_radial_convolution_without_motion_is_local():
+    # u = 0: G~(k) = G~(0) = 1/gamma for every k, so G * f = f / gamma
+    grid = radial_grid(HIERARCHICAL_NODES, RADIAL_REACH)
+    source = np.exp(-(grid.r**2) / BEAM_WAIST**2)
+    result = np.asarray(grid.convolver(kernel_multiplier(grid.k, 0.0, RATE))(source))
+    np.testing.assert_allclose(
+        result, source / RATE, rtol=0, atol=CLOSED_FORM_TOLERANCE / RATE
+    )
+
+
+def test_radial_convolver_matches_dense_qdht():
+    grid = radial_grid(HIERARCHICAL_NODES, RADIAL_REACH)
+    multiplier = kernel_multiplier(grid.k, SPEED, RATE)
+    rng = np.random.default_rng(0)
+    fields = np.vstack(
+        [
+            np.exp(-(grid.r**2) / BEAM_WAIST**2),
+            rng.standard_normal((16, HIERARCHICAL_NODES)),
+        ]
+    )
+    scaled = fields * grid.to_spectral
+    dense = ((scaled @ grid.matrix) * multiplier) @ grid.matrix / grid.to_spectral
+    result = np.asarray(grid.convolver(multiplier)(fields))
+    error = np.max(np.abs(result - dense), axis=1) / np.max(np.abs(dense), axis=1)
+    assert np.max(error) <= DENSE_QDHT_TOLERANCE
 
 
 def test_plane_convolution_matches_real_space_quadrature():

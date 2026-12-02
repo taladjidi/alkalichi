@@ -201,8 +201,10 @@ $\tilde G(q)$ in Fourier space; the periodic images of the cell then sit $2R$ ti
 beams and waist scans, uses an order-0 quasi-discrete Hankel transform
 ([Guizar-Sicairos & Gutiérrez-Vega, JOSA A 21, 53 (2004)](https://doi.org/10.1364/JOSAA.21.000053)),
 which treats the convolved field as zero beyond the grid radius, so the grid must reach
-a few mean free paths beyond the wall. {doc}`../reference/tier2-accuracy` gives the errors
-and run times of both.
+a few mean free paths beyond the wall. The transform, the product with $\tilde G(q)$ and the
+inverse transform make one matrix, applied in hierarchical low-rank form
+({func}`~alkalichi.hierarchical.compress`). {doc}`../reference/tier2-accuracy` gives the
+errors and run times of both.
 
 ## Results at 150 °C, −2 GHz
 

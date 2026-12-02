@@ -212,21 +212,22 @@ def _stage_times(medium, slab, shapes, repeats: int) -> dict[str, float]:
     }  # fmt: skip
 
 
-def _convolve_counts(grid, n_ground: int) -> tuple[float, float]:
+def _convolve_counts(grid, n_ground: int, convolve) -> tuple[float, float]:
     """Flops and numbers moved by one convolution of n_ground fields."""
     box = math.prod(grid.box_shape)
-    if isinstance(
-        grid, RadialGrid
-    ):  # dense box x box products, the matrix read each time
-        flops = n_ground * TRANSFORMS * (FMA * box**2 + box)
-        moved = TRANSFORMS * (box**2 + FMA * n_ground * box)
+    if isinstance(grid, RadialGrid):  # every stored factor read once and multiplied
+        stored = sum(
+            leaf.size for leaf in tree_util.tree_leaves(convolve.keywords["matrix"])
+        )
+        flops = FMA * n_ground * stored
+        moved = stored + FMA * n_ground * box
     else:
         flops = n_ground * (TRANSFORMS * FFT_FLOPS * box * math.log2(box) + box)
         moved = TRANSFORMS * FMA * n_ground * box
     return flops, moved
 
 
-def _counts(grid, n_ground: int, columns: int) -> dict[str, dict[str, float]]:
+def _counts(grid, n_ground: int, columns: int, convolve) -> dict[str, dict[str, float]]:
     """Flops and numbers moved (each array read or written once) of each stage on one class.
 
     With g = n_ground, W window nodes, B box nodes and K = columns of the Krylov basis: pixels is
@@ -234,7 +235,7 @@ def _counts(grid, n_ground: int, columns: int) -> dict[str, dict[str, float]]:
     convolution and BOX_UPDATES box updates; a pass is K dot products and a K-term combination.
     """
     window, box = math.prod(grid.window_shape()), math.prod(grid.box_shape)
-    convolve, convolve_moved = _convolve_counts(grid, n_ground)
+    convolve, convolve_moved = _convolve_counts(grid, n_ground, convolve)
     pixels = (
         FMA * n_ground**2 * (WINDOW_PRODUCTS * window + box) + FMA * n_ground * window
     )
@@ -335,7 +336,7 @@ def main() -> None:
         "n_velocity": n_velocity, "n_ground": n_ground, "restart": KRYLOV_DIMENSION, "power_w": POWER, "detuning_hz": DETUNING,
         "slab_data_ms": _significant(MS * _best(_slab, medium, intensity, shapes, repeats=args.repeats)),
         "cold": _split(cold, times, n_velocity), "warm": _split(warm, times, n_velocity),
-        "stages_one_class": _rates(times, _counts(grid, n_ground, KRYLOV_DIMENSION + 1), REAL_BYTES[args.dtype]),
+        "stages_one_class": _rates(times, _counts(grid, n_ground, KRYLOV_DIMENSION + 1, medium.convolve), REAL_BYTES[args.dtype]),
         "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
     }))  # fmt: skip
 

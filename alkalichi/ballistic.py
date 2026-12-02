@@ -8,7 +8,9 @@ Its 2D Fourier transform, given in the text after eq. 10, is
 G~(k) = int_0^inf exp(-gamma t - k^2 u^2 t^2 / 4) dt = (sqrt(pi) / (k u)) erfcx(gamma / (k u)).
 Convolutions with G are Fourier multipliers: rfft2 on a periodic plane box, quasi-discrete
 Hankel transform (QDHT) of order 0 on a radial grid
-(Guizar-Sicairos & Gutierrez-Vega, JOSA A 21, 53 (2004), eqs. 9-17).
+(Guizar-Sicairos & Gutierrez-Vega, JOSA A 21, 53 (2004), eqs. 9-17). On the radial grid the
+transform, the multiplier and the inverse transform make one n x n matrix, held in
+hierarchical low-rank form (alkalichi.hierarchical).
 """
 
 import functools
@@ -20,9 +22,12 @@ import numpy as np
 from jax import Array, tree_util
 from scipy import fft, integrate, special
 
+from alkalichi import hierarchical
+
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
+CONVOLUTION_RTOL = 1e-12  # ||C - C_H||_F / ||C||_F of the hierarchical radial convolution matrix; G * f then differs from the dense QDHT by <= 3.4e-12 of max|G * f| on random fields and 9.4e-13 on the slab solver's fields, n = 1024-4096 (measured); at 1e-14 the rounding of C sets the ranks (529 at n = 2048)
 BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
 
 
@@ -90,10 +95,13 @@ def _rfft_convolve(field, multiplier) -> Array:
     return jnp.fft.irfft2(jnp.fft.rfft2(field) * multiplier, s=shape)
 
 
-def _hankel_convolve(field, matrix, to_spectral, multiplier) -> Array:
-    """Radial convolution over the last axis: (J/R) T (m T (R/J f)), with T symmetric."""
-    spectral = jnp.einsum("mn,...n->...m", matrix, field * to_spectral)
-    return jnp.einsum("mn,...n->...m", matrix, spectral * multiplier) / to_spectral
+def _convolution_matrix(
+    matrix: np.ndarray, to_spectral: np.ndarray, multiplier: np.ndarray
+) -> np.ndarray:
+    """Radial convolution as one matrix C = diag(J/R) T diag(m) T diag(R/J): G * f = C f."""
+    return ((matrix * multiplier) @ matrix) * (
+        to_spectral[None, :] / to_spectral[:, None]
+    )
 
 
 @dataclass(frozen=True)
@@ -348,12 +356,24 @@ class RadialGrid:
         return self.k
 
     def convolver(self, multiplier: np.ndarray) -> tree_util.Partial:
-        """Convolution field (..., n) -> G * field, for this grid's Fourier multiplier."""
+        """Convolution field (..., n) -> G * field, for this grid's Fourier multiplier.
+
+        The QDHT, the multiplier and the inverse QDHT are merged into one matrix, compressed
+        to CONVOLUTION_RTOL.
+
+        Raises:
+            ValueError: If the multiplier is not real.
+        """
+        if np.iscomplexobj(multiplier):
+            raise ValueError("the radial convolution takes a real Fourier multiplier")
+        dense = _convolution_matrix(
+            self.matrix, self.to_spectral, np.asarray(multiplier, dtype=float)
+        )
         return tree_util.Partial(
-            _hankel_convolve,
-            matrix=jnp.asarray(self.matrix),
-            to_spectral=jnp.asarray(self.to_spectral),
-            multiplier=jnp.asarray(multiplier),
+            hierarchical.product,
+            matrix=tree_util.tree_map(
+                jnp.asarray, hierarchical.compress(dense, CONVOLUTION_RTOL)
+            ),
         )
 
     def window_shape(self) -> tuple[int, ...]:

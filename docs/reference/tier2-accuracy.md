@@ -17,6 +17,8 @@ The test suite checks tier 2 against these limits.
 | Schur reduction, uniform | tier-1 $\chi(I)$, $\chi(0)$ | 1e-12 |
 | Weak Gaussian beam, hyperfine basis, $\gamma_c = R_\mathrm{SE}$ | $\delta = m\,G\circledast[I S_1 p_\mathrm{th}]$, real-space quadrature of Skupin eq. 10 | 1e-5 |
 | $\int G\,\mathrm{d}^2r$, Hankel transform of $G$ | $1/\gamma_c$, erfcx form | 1e-6, 1e-8 |
+| Radial convolution of a Gaussian beam by a Gaussian $\tilde G(q)$, 2048 nodes | closed-form Gaussian | 1e-12 (measured 8.9e-14) |
+| Radial convolution, hierarchical form against the dense QDHT, 2048 nodes | $\max\lvert\Delta(G\circledast f)\rvert / \max\lvert G\circledast f\rvert$ | 1e-10 (measured 3.4e-12) |
 | Ground population, $\Gamma_\mathrm{loc} = 0$ | $\sum_g \delta = 0$; $\delta = 0$ outside the cell | 1e-11 |
 | Off-centre window, $x \in [-2, 9.8]$ mm | the same $\chi$ as a centred window on the same lattice | 1e-9 (measured 4e-16) |
 | Plane 64² window vs radial grid, 2.23 mm beam, 0.5 and 5 W, default table | $\max\lvert\Delta\,\delta\chi\rvert / \max\lvert\delta\chi\rvert$ | 3e-4 (measured 1.6e-4, 2.2e-4) |

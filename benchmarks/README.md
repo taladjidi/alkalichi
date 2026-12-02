@@ -140,13 +140,16 @@ the solve: Gram-Schmidt passes, basis column reads and writes, Givens updates an
 | Mac | 128² (288²) | 3.39 | 1.94 | 80 % |
 | Mac | 256² (576²) | 12.99 | 7.41 | 82 % |
 | Mac | 512² (1125²) | 46.71 | 26.94 | 80 % |
-| Mac | radial 2048 | 0.40 | 0.25 | 21 % |
+| Mac | radial 2048, dense | 0.40 | 0.25 | 21 % |
+| Mac | radial 2048, hierarchical | 0.158 | 0.099 | |
 | box CPU | 128² (288²) | 14.76 | 8.45 | 81 % |
 | box CPU | 256² (576²) | 57.82 | 40.44 | 74 % |
-| box CPU | radial 2048 | 3.24 | 2.03 | 7 % |
+| box CPU | radial 2048, dense | 3.24 | 2.03 | 7 % |
+| box CPU | radial 2048, hierarchical | 0.514 | 0.326 | |
 | box GPU | 128² (288²) | 1.112 | 0.667 | 45 % |
 | box GPU | 256² (576²) | 4.844 | 2.892 | 45 % |
-| box GPU | radial 2048 | 0.313 | 0.189 | 3 % |
+| box GPU | radial 2048, dense | 0.313 | 0.189 | 3 % |
+| box GPU | radial 2048, hierarchical | 0.121 | 0.069 | |
 
 The box GPU cannot allocate the 512² solve (XLA asks for 7.57 GiB of 8), in float32 either. In
 float32 the true residual stalls at 1.4e-5, above the 1e-6 target, so the solve runs through its
@@ -164,7 +167,7 @@ The flop counts are nominal; these rows were recorded with the inverse charged 2
 | Mac | 512² | pixel products | 11.45 | | |
 | Mac | 512² | operator | 30.8 | 50 | 43.5 |
 | Mac | 512² | Gram-Schmidt pass, 31 columns | 111 | | 46.7 |
-| Mac | radial 2048 | convolution | 1.123 | 106 | |
+| Mac | radial 2048, dense | convolution | 1.123 | 106 | |
 | box GPU | 256² | operator | 10.86 | | |
 | box GPU | 256² | Gram-Schmidt pass, 31 columns | 9.92 | | 137 |
 | box GPU | 128² | window inverses | 1.22 | | |
@@ -172,3 +175,27 @@ The flop counts are nominal; these rows were recorded with the inverse charged 2
 
 Peaks (process high-water marks): Mac 9.3 GiB at 256² and 16–21 GiB at 512²; box GPU device
 1.2 GiB at 128² and 4.93 GiB at 256².
+
+### Radial convolution
+
+2026-12-02, float64. The "dense" rows above are the two QDHT products of commit b265827; since
+then the transform, the multiplier and the inverse transform are one matrix in hierarchical
+low-rank form (`alkalichi/hierarchical.py`: leaf 512, relative Frobenius error 1e-12,
+off-diagonal ranks 25 to 33). The solve takes the same 234 operator applications cold and 147
+warm. One convolution of the 8 fields of a velocity class at 2048 nodes, in the solve's
+benchmark: Mac 1.12 → 0.23 ms, box CPU 12.0 → 0.62 ms, box GPU 1.14 → 0.32 ms. The solver share
+of the hierarchical rows was not recomputed: the flop count of the stage changed with the form.
+
+One convolution of 8 fields on the Mac, against the same matrix kept dense:
+
+| Nodes | Two dense products, ms | One dense matrix, ms | Hierarchical, ms | Error against the dense QDHT |
+|---|---|---|---|---|
+| 1024 | 0.306 | 0.101 | 0.110 | 3.5e-13 to 3.4e-12 over the three sizes |
+| 2048 | 1.018 | 0.444 | 0.168 | |
+| 4096 | 4.83 | 1.82 | 0.379 | |
+
+At 2048 nodes the factors hold 9.9 MiB against 32 MiB for the dense matrix. Ruled out, with the
+same 8 fields at 2048 nodes: the asymptotic-expansion fast transform of
+[Townsend 2015](https://arxiv.org/abs/1501.01652) (at least 15 ms), a butterfly factorisation of
+the transform itself (ranks 64 to 110, about 1.5×), the projection-slice route through Abel and
+Fourier transforms, and FFTLog (it changes the grid and is no faster at this size).
