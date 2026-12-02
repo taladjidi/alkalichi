@@ -142,8 +142,10 @@ def main() -> None:
     )
     slab_id = native.slab_create(mask, np.asarray(medium.convolve.keywords["multiplier"]), medium.transport.rate,
                                  table.generator, medium.outside, shapes[0], shapes[2])  # fmt: skip
+    # the dwell time is a JAX convolution: outside the timed prepare
+    tau = _dwell(medium, intensity, shapes)
     start = time.perf_counter()
-    native.slab_prepare(slab_id, _dwell(medium, intensity, shapes), index, weight)
+    native.slab_prepare(slab_id, tau, index, weight)
     prepare_ms = MS * (time.perf_counter() - start)
     n_nodes, n_velocity, n_ground = table.generator.shape[:3]
     field = np.random.default_rng(SEED).standard_normal((n_ground, *shapes[1])) * mask
