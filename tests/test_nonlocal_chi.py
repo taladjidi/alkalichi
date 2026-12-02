@@ -115,6 +115,8 @@ def test_dark_cell_is_linear_chi():
     )
     _, state = chi_map(no_light, np.zeros(RADIAL.r.size))
     np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
+    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
+    assert medium.wavelength == BASIS.wavelength["D2"]
 
 
 def test_ground_population_is_conserved():

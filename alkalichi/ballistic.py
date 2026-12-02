@@ -22,6 +22,7 @@ from scipy import fft, integrate, special
 
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
+AXIS_ULPS = 4.0  # step rounding allowed, in units of eps(dtype) x n: a coordinate rounds by eps max|x| ~ eps n dx / 2, a step by twice that
 BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/explanation/nonlocal.md)
 
 
@@ -230,19 +231,30 @@ def check_plane_box(grid: "PlaneGrid", cell_radius: float) -> None:
             pass
 
 
-def _check_uniform(axis: np.ndarray) -> None:
-    """Raise ValueError unless the axis has >= 2 points, uniformly spaced and increasing."""
-    steps = np.diff(axis)
+def _uniform_axis(axis) -> np.ndarray:
+    """The axis rebuilt in float64 from its end points, after checking that it is uniform.
+
+    The tolerance scales with the input precision, so float32 axes (NLSE's) pass, and the rebuilt
+    axis does not inherit their rounding.
+
+    Raises:
+        ValueError: Unless the axis has >= 2 points, uniformly spaced and increasing.
+    """
+    axis = np.asarray(axis)
+    eps = np.finfo(axis.dtype).eps if np.issubdtype(axis.dtype, np.floating) else 0.0
+    rtol = max(AXIS_RTOL, AXIS_ULPS * eps * axis.size)
+    steps = np.diff(axis.astype(float))
     if (
-        axis.size < 2
+        axis.ndim != 1
+        or axis.size < 2
         or np.any(steps <= 0)
-        or not np.allclose(steps, steps[0], rtol=AXIS_RTOL)
+        or not np.allclose(steps, steps[0], rtol=rtol)
     ):
         raise ValueError(
             "grid axes must be uniform, increasing, with at least 2 points"
         )
     else:
-        pass
+        return np.linspace(float(axis[0]), float(axis[-1]), axis.size)
 
 
 def plane_grid(x: np.ndarray, y: np.ndarray, cell_radius: float) -> PlaneGrid:
@@ -263,9 +275,7 @@ def plane_grid(x: np.ndarray, y: np.ndarray, cell_radius: float) -> PlaneGrid:
     Raises:
         ValueError: If an axis is not uniform, or if the box does not hold the window and the cell.
     """
-    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
-    _check_uniform(x)
-    _check_uniform(y)
+    x, y = _uniform_axis(x), _uniform_axis(y)
     (box_x, offset_x), (box_y, offset_y) = (
         _box_layout(x, cell_radius),
         _box_layout(y, cell_radius),

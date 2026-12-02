@@ -94,6 +94,7 @@ class NonlocalMedium:
         mask: 1 inside the cell, 0 outside, on the box.
         outside: S at I = 0 per class, (n_velocity, n_g, n_g), applied off the window.
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
+        chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -103,6 +104,12 @@ class NonlocalMedium:
     mask: Array
     outside: Array
     weight: Array
+    chi_zero: complex
+
+    @property
+    def wavelength(self) -> float:
+        """Vacuum wavelength of the line the medium was built for, m."""
+        return self.table.wavelength
 
 
 class SlabState(NamedTuple):
@@ -147,6 +154,16 @@ def nonlocal_medium(
         weight=jnp.asarray(
             radius if isinstance(grid, RadialGrid) else np.ones_like(radius)
         ),
+        chi_zero=_chi_zero(table),
+    )
+
+
+def _chi_zero(table: PumpingTable) -> complex:
+    """Total chi at I = 0: the slab solve has zero right-hand side, so populations stay thermal."""
+    thermal = jnp.asarray(table.thermal)
+    zero = jnp.zeros((table.n_velocity, thermal.size))
+    return complex(
+        _chi(zero, thermal, jnp.asarray(table.readout[0]), jnp.asarray(table.trace[0]))
     )
 
 

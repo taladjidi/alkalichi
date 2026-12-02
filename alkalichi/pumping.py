@@ -80,6 +80,7 @@ class PumpingTable:
         detuning_reference: Name of the absolute reference of the detuning.
         isotope: Isotope name.
         line: D line name.
+        wavelength: Vacuum wavelength of the line, m.
         resolution: Level resolution of the basis.
         n_velocity: Number of Doppler nodes.
     """
@@ -98,6 +99,7 @@ class PumpingTable:
     detuning_reference: str
     isotope: str
     line: str
+    wavelength: float
     resolution: str
     n_velocity: int
 
@@ -305,6 +307,7 @@ def build_pumping_table(
         detuning_reference=detuning_reference,
         isotope=basis.isotope,
         line=line,
+        wavelength=float(basis.wavelength[line]),
         resolution=basis.resolution,
         n_velocity=n_velocity,
     )

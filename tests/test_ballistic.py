@@ -176,3 +176,27 @@ def test_check_plane_box_rejects_window_or_cell_outside_the_box():
         check_plane_box(plane_grid(x, x, math.inf), 12.7e-3)
     with pytest.raises(ValueError, match="hold the cell"):
         check_plane_box(plane_grid(x, x, 5e-3), 12.7e-3)
+
+
+FLOAT32_POINTS = (
+    1024  # NLSE-sized axis; float32 linspace steps scatter by ~3e-5 relative here
+)
+FLOAT32_HALF_WIDTH = 15e-3  # m; window half-width, wider than the 12.7 mm cell
+
+
+def test_plane_grid_accepts_float32_axes():
+    axis64 = np.linspace(-FLOAT32_HALF_WIDTH, FLOAT32_HALF_WIDTH, FLOAT32_POINTS)
+    axis32 = axis64.astype(np.float32)
+    grid32 = plane_grid(axis32, axis32, 12.7e-3)
+    grid64 = plane_grid(axis64, axis64, 12.7e-3)
+    assert grid32.x.dtype == np.float64
+    np.testing.assert_allclose(np.diff(grid32.x), np.diff(grid32.x)[0], rtol=1e-12)
+    np.testing.assert_allclose(
+        grid32.x, grid64.x, atol=np.finfo(np.float32).eps * FLOAT32_HALF_WIDTH
+    )
+    with pytest.raises(ValueError, match="uniform"):
+        plane_grid(
+            axis32 * np.linspace(1, 1.01, FLOAT32_POINTS, dtype=np.float32),
+            axis32,
+            12.7e-3,
+        )
