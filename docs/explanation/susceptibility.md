@@ -21,9 +21,10 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
 The light field $E = \tfrac12\mathcal{E}e^{-i\omega t} + \mathrm{c.c.}$ drives a
 polarisation $P = \varepsilon_0\chi E$ of the vapour. For a single transition of dipole
 $\mu$, $\chi = 2N\mu\rho_{eg}/(\varepsilon_0\mathcal{E})$
-([Aladjidi 2023, §3.2.1](https://theses.hal.science/tel-04391272)). alkalichi sums this
-over all the $\pi$ transitions of the D2 line, with $\mu$ written in units of the reduced
-dipole $d = \langle J\|er\|J'\rangle$ = 3.584 × 10⁻²⁹ C m
+([Aladjidi 2023, §3.2.1](https://theses.hal.science/tel-04391272)), with $N$ the atomic
+number density and $\rho_{eg}$ the steady-state optical coherence ({doc}`obe`). alkalichi
+sums this over all the $\pi$ transitions of the D2 line, with $\mu$ written in units of the
+reduced dipole $d = \langle J\|er\|J'\rangle$ = 3.584 × 10⁻²⁹ C m
 ([Steck Table 7](https://steck.us/alkalidata/rubidium87numbers.pdf)), and averages over
 velocities with weights $w_v$ ({doc}`doppler`):
 
@@ -33,7 +34,11 @@ $$
 \qquad \Omega = \frac{d}{\hbar}\sqrt{\frac{2I}{c\varepsilon_0}},
 $$
 
-({func}`~alkalichi.susceptibility.chi_prefactor`,
+where $(D_\pi)_{ge}$ is the $\pi$ dipole matrix element between the ground sublevel $g$
+and the excited sublevel $e$ in units of $d$, $\rho^{(v)}$ the steady state of the
+velocity class $v$, $\Omega$ the Rabi frequency of the reduced dipole at intensity $I$,
+$c$ the speed of light, $\varepsilon_0$ the vacuum permittivity and $\hbar$ the reduced
+Planck constant ({func}`~alkalichi.susceptibility.chi_prefactor`,
 {func}`~alkalichi.susceptibility.rabi_frequency`). Since $\rho_{eg} \propto \Omega$ at
 weak field, the ratio has a finite limit; alkalichi computes $\chi(0)$ from the exact
 derivative of the steady state at $\Omega = 0$
@@ -43,11 +48,11 @@ $\mathrm{d}\chi/\mathrm{d}I$ at $I = 0$ from its third derivative
 
 ## Index and absorption
 
-The field propagates as $e^{i n k z}$ with $n = \sqrt{1+\chi}$ and $k = 2\pi/\lambda$.
-Here $|\chi| \approx 3\times10^{-3}$, so to first order
+The field propagates as $e^{i n k z}$ with $n = \sqrt{1+\chi}$ and $k = 2\pi/\lambda$
+the vacuum wavenumber. Here $|\chi| \lesssim 10^{-2}$, so to first order
 
 $$
-n \simeq 1 + \tfrac12\operatorname{Re}\chi, \qquad
+n - 1 \simeq \tfrac12\operatorname{Re}\chi, \qquad
 \alpha = k\operatorname{Im}\chi,
 $$
 
@@ -56,6 +61,166 @@ $\mathrm{d}I/\mathrm{d}z = -\alpha I$. The thesis defines
 $\alpha = k_0\operatorname{Im}\sqrt{1+\chi}$ (§1.1.1), which is the attenuation of the
 field amplitude, half of this one. A positive $\operatorname{Im}\chi$ is absorption; a
 laser below resonance (red detuned) sees $\operatorname{Re}\chi > 0$.
+
+## The spectrum
+
+The figure shows $n - 1$ and $\alpha$ against the laser detuning across the whole D2 line
+of the reference cell (150 °C, $w = 2.23$ mm), at weak field and at three intensities,
+with a zoom on the F = 2 group. Dashed lines mark the hyperfine transitions; the level
+structure is drawn in {doc}`physical-system`.
+
+```{code-cell} python
+:tags: [remove-input]
+import jax
+import jax.numpy as jnp
+
+from alkalichi.constants import DETUNING_REFERENCES, HZ_PER_MHZ, RB87
+from alkalichi.doppler import VELOCITY_CUTOFF, doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.susceptibility import (
+    chi_prefactor,
+    coherence,
+    coherence_slope,
+    collision_rates,
+    core_detuning,
+    default_velocity_points,
+    rabi_frequency,
+    susceptibility,
+)
+from alkalichi.table import doppler_tolerance, production_basis
+
+TEMPERATURE = 273.15 + 150.0  # K, reference cell
+WAIST = 2.23e-3  # m, 1/e^2 radius of the reference beam
+SPAN = (-5.0e9, 8.0e9)  # Hz from F = 2 -> F' = 3: both ground manifolds
+ZOOM = (-1.0, 0.6)  # GHz from F = 2 -> F' = 3: the F = 2 group
+INTENSITIES = (1e2, 1e4, 1e6)  # W/m^2, from nearly linear to power broadened
+WING_DETUNINGS = (-2.0e9, -5.0e9)  # Hz, the experiments' range, for the printed index change
+REFERENCE_DETUNING = -2.0e9  # Hz, the reference regime of these pages
+POINTS_PER_LINEWIDTH = 4  # class-grid nodes per homogeneous FWHM
+TABLE_POINTS_PER_DECADE = 32  # intensity nodes of the table used for the I_s inversion
+INVERSION_FLOOR = 10.0  # W/m^2; below, both I_s inversions are ratios of tiny differences
+
+
+def homogeneous_fwhm_hz(basis, rates):
+    """Full width at half maximum of one velocity class, 2 gamma_perp / 2 pi, Hz."""
+    gamma_perp = (basis.decay_rate["D2"] + float(rates.self_broadening)) / 2 + float(rates.transit)
+    return 2 * gamma_perp / (2 * np.pi)
+
+
+def class_grid(span, step, doppler_width_hz):
+    """Laser detunings, class detunings padded by the Doppler cutoff, and the Maxwell weights.
+
+    The Doppler average chi(Delta) = sum_x w_x chi_class(Delta - k u x) is then a convolution:
+    the trapezoid rule of doppler_mesh with node spacing step / doppler_width_hz.
+    """
+    n_half = int(np.ceil(VELOCITY_CUTOFF * doppler_width_hz / step))
+    laser = np.arange(span[0], span[1] + step / 2, step)
+    classes = laser[0] + step * np.arange(-n_half, laser.size + n_half)
+    x = step / doppler_width_hz * np.arange(-n_half, n_half + 1)
+    return laser, classes, step / doppler_width_hz * np.exp(-(x**2)) / np.sqrt(np.pi)
+
+
+def weak_field(delta, sup, rates, prefactor):
+    """Linear chi of every class, from the exact slope of the coherence at Omega = 0."""
+    return prefactor * np.asarray(jax.jit(jax.vmap(lambda d: coherence_slope(sup, "D2", d, rates)))(delta))
+
+
+def at_intensity(delta, rabi, sup, rates, prefactor):
+    """chi of every class at one Rabi frequency, rad/s."""
+    solve = jax.jit(jax.vmap(lambda d: coherence(rabi, sup=sup, line="D2", detuning=d, rates=rates)))
+    return prefactor * np.asarray(solve(delta)) / rabi
+
+
+def hyperfine_transitions():
+    """(F, F') mapped to the transition frequency in GHz from F = 2 -> F' = 3, pi light (|F' - F| <= 1)."""
+    ground, excited = RB87.ground_shift, RB87.lines["D2"].excited_shift
+    offset = RB87.lines["D2"].frequency - DETUNING_REFERENCES["F2_F3p"].frequency
+    return {
+        (f, fp): (offset + HZ_PER_MHZ * (excited[fp] - ground[f])) / 1e9
+        for f in ground
+        for fp in excited
+        if abs(fp - f) <= 1
+    }
+
+
+def mark_transitions(ax, transitions, lo, hi, label):
+    """Dashed vertical line at each transition inside [lo, hi] GHz, with F' written above if label."""
+    for (_, fp), at in transitions.items():
+        if lo <= at <= hi:
+            ax.axvline(at, color="0.5", ls="--", lw=0.8)
+            if label:
+                ax.text(at, 1.01, f"{fp}", ha="center", va="bottom", fontsize="small",
+                        transform=ax.get_xaxis_transform())
+
+
+basis = production_basis()
+sup = build_superoperators(basis)
+rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+dipole = basis.reduced_dipole["D2"]
+prefactor = float(chi_prefactor(rates.density, dipole))
+k = 2 * np.pi / basis.wavelength["D2"]
+doppler_width_hz = float(rates.doppler_width) / (2 * np.pi)  # k u / 2 pi
+step = homogeneous_fwhm_hz(basis, rates) / POINTS_PER_LINEWIDTH
+laser, classes, gauss = class_grid(SPAN, step, doppler_width_hz)
+class_delta = jnp.asarray(core_detuning(basis, classes))
+
+spectra = {"weak field": np.convolve(weak_field(class_delta, sup, rates, prefactor), gauss, mode="valid")}
+for intensity in INTENSITIES:
+    chi_class = at_intensity(class_delta, float(rabi_frequency(intensity, dipole)), sup, rates, prefactor)
+    spectra[intensity] = np.convolve(chi_class, gauss, mode="valid")
+
+# Check one point against susceptibility on its own default mesh.
+check = np.argmin(abs(laser - REFERENCE_DETUNING))
+delta_check = core_detuning(basis, laser[check])
+n_check = default_velocity_points(basis, "D2", rates, delta_check, doppler_tolerance(basis.wavelength["D2"]))
+mesh = tuple(jnp.asarray(a) for a in doppler_mesh(n_check))
+reference = complex(susceptibility(INTENSITIES[1], basis=basis, sup=sup, line="D2", delta=delta_check, rates=rates, mesh=mesh))
+print(f"at {laser[check] / 1e9:.3f} GHz, {INTENSITIES[1]:.0e} W/m^2: relative difference to susceptibility "
+      f"{abs(spectra[INTENSITIES[1]][check] / reference - 1):.1e}")
+
+transitions = hyperfine_transitions()
+fig, axes = plt.subplots(2, 2, figsize=(9, 5.8), sharex="col", width_ratios=(1.7, 1), layout="constrained")
+for col, (lo, hi) in enumerate([(SPAN[0] / 1e9, SPAN[1] / 1e9), ZOOM]):
+    keep = (laser / 1e9 >= lo) & (laser / 1e9 <= hi)
+    for (key, chi), color in zip(spectra.items(), ["C0", "C4", "C1", "C5"], strict=True):
+        label = key if isinstance(key, str) else f"$10^{{{np.log10(key):.0f}}}$ W/m$^2$"
+        axes[0, col].plot(laser[keep] / 1e9, 0.5 * chi[keep].real * 1e3, color=color, label=label)
+        axes[1, col].semilogy(laser[keep] / 1e9, k * chi[keep].imag, color=color)
+    for row in range(2):
+        mark_transitions(axes[row, col], transitions, lo, hi, label=(row == 0 and col == 1))
+for f, at in ((2, 0.0), (1, 6.5)):
+    axes[0, 0].text(at, 1.01, f"from F = {f}", ha="center", va="bottom", fontsize="small",
+                    transform=axes[0, 0].get_xaxis_transform())
+axes[0, 1].text(ZOOM[0] + 0.05, 1.01, "F = 2 → F′ =", va="bottom", fontsize="small",
+                transform=axes[0, 1].get_xaxis_transform())
+axes[0, 0].set(ylabel=r"$n - 1$ ($10^{-3}$)")
+axes[1, 0].set(ylabel=r"$\alpha$ (m$^{-1}$)", xlabel="laser detuning from F = 2 → F′ = 3 (GHz)")
+axes[1, 1].set(xlabel="laser detuning (GHz)")
+axes[0, 0].legend(fontsize="small", loc="lower left")
+plt.show()
+for intensity in INTENSITIES:
+    rabi_mhz = float(rabi_frequency(intensity, dipole)) / (2 * np.pi * 1e6)
+    change = [abs(spectra[intensity][j].real / spectra["weak field"][j].real - 1)
+              for j in (np.argmin(abs(laser - d)) for d in WING_DETUNINGS)]
+    print(f"{intensity:.0e} W/m^2: Omega / 2 pi = {rabi_mhz:.0f} MHz; change of n - 1 from weak field "
+          + ", ".join(f"{100 * c:.1f} % at {d / 1e9:g} GHz" for c, d in zip(change, WING_DETUNINGS, strict=True)))
+```
+
+At weak field each ground level gives one Doppler-broadened group: adjacent hyperfine
+lines of a group lie closer together than the Doppler width $ku/2\pi$ = 365 MHz (157 and
+267 MHz apart from F = 2, 72 and 157 MHz from F = 1), so they merge into a single absorption peak with the dispersive $n - 1$ around it, positive
+below resonance and negative above. The F = 2 group is the stronger one because it holds
+5/8 of the atoms. As the intensity grows, the light empties the ground level it is tuned
+to into the other one (optical pumping, {doc}`obe`): near each group the absorption drops
+by orders of magnitude and the dispersion flattens. Far in the wings, where the experiments
+work (−2 to −5 GHz), the same pumping changes $n - 1$ much less (printed above): by
+3.9 % at −2 GHz and 0.3 % at −5 GHz for $10^4$ W/m², by 51 % and 13 % for
+$10^6$ W/m². This change is the nonlinear index. At $10^6$ W/m² the Rabi frequency (printed above) exceeds the Doppler
+width, and the whole spectrum is power broadened.
+
+The spectrum averages each velocity class once over a uniform grid of class detunings
+instead of calling {func}`~alkalichi.susceptibility.susceptibility` at every laser
+detuning (see {doc}`doppler`); the printed check compares one point with it.
 
 ## Why χ(I) is not a Kerr law
 
@@ -74,26 +239,19 @@ slope $\tfrac12\operatorname{Re}\,\mathrm{d}\chi/\mathrm{d}I$ and $\alpha_0 = k\
 
 ```{code-cell} python
 :tags: [remove-input]
-import jax.numpy as jnp
+from alkalichi.susceptibility import intensity_slope
+from alkalichi.table import build_chi_table, table_intensities
 
-from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_superoperators
-from alkalichi.susceptibility import collision_rates, core_detuning, intensity_slope
-from alkalichi.table import build_chi_table, production_basis, table_intensities
-
-temperature, waist, detuning = 273.15 + 150.0, 2.23e-3, -2.0e9
-table = build_chi_table(temperature, waist, detuning, points_per_decade=32)
+table = build_chi_table(TEMPERATURE, WAIST, REFERENCE_DETUNING, points_per_decade=TABLE_POINTS_PER_DECADE)
 intensity = table_intensities(table.intensity_min, table.intensity_max, table.n_points)
-basis = production_basis()
 slope = complex(intensity_slope(
-    basis=basis, sup=build_superoperators(basis), line="D2",
-    delta=core_detuning(basis, detuning), rates=collision_rates(basis, "D2", temperature, waist),
+    basis=basis, sup=sup, line="D2", delta=core_detuning(basis, REFERENCE_DETUNING), rates=rates,
     mesh=tuple(jnp.asarray(a) for a in doppler_mesh(table.n_velocity))))
 delta_n = 0.5 * (table.chi.real - table.chi_zero.real)
 n2 = 0.5 * slope.real
 saturation_index = intensity / (n2 * intensity / delta_n - 1)
 saturation_absorption = intensity / (table.chi_zero.imag / table.chi.imag - 1)
-keep = intensity >= 10.0  # below, both inversions are ratios of tiny differences
+keep = intensity >= INVERSION_FLOOR
 
 fig, ax = plt.subplots(layout="constrained")
 ax.loglog(intensity[keep], saturation_index[keep], label=r"from the index, $\Delta n(I)$")
@@ -101,7 +259,7 @@ ax.loglog(intensity[keep], saturation_absorption[keep], "--", label=r"from the a
 ax.set(xlabel="intensity $I$ (W/m$^2$)", ylabel="effective $I_s$ (W/m$^2$)")
 ax.legend()
 plt.show()
-print(f"n2 = {n2:.3e} m^2/W, alpha_0 = {2 * np.pi / table.wavelength * table.chi_zero.imag:.1f} m^-1")
+print(f"n2 = {n2:.3e} m^2/W, alpha_0 = {k * table.chi_zero.imag:.1f} m^-1")
 ratio = saturation_absorption[keep] / saturation_index[keep]
 print(f"I_s(absorption) / I_s(index) from {ratio[0]:.2f} to {ratio[-1]:.2f}")
 ```

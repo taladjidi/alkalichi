@@ -50,64 +50,55 @@ estimate of the Doppler average (see {doc}`../explanation/doppler`).
 weak-field value $\chi(0)$. The real part of $\chi$ sets the refractive index, the
 imaginary part the absorption.
 
-## Plot χ against intensity
+## Index and absorption against intensity
+
+The refractive index is $n \simeq 1 + \operatorname{Re}\chi/2$ because $|\chi| \ll 1$, and
+the intensity is absorbed at the rate $\alpha = k\operatorname{Im}\chi$ per metre, with
+$k = 2\pi/\lambda$. The part of the index that depends on intensity is
+
+$$\Delta n(I) = \tfrac{1}{2}\operatorname{Re}\left[\chi(I) - \chi(0)\right].$$
 
 The grid intensities come from {func}`~alkalichi.table.table_intensities`.
 
 ```{code-cell} python
+import numpy as np
+
 from alkalichi.table import table_intensities
 
 intensity = table_intensities(table.intensity_min, table.intensity_max, table.n_points)
-
-fig, (ax_re, ax_im) = plt.subplots(1, 2, figsize=(9, 3.6), layout="constrained")
-ax_re.semilogx(intensity, table.chi.real * 1e3)
-ax_re.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"Re $\chi$ ($10^{-3}$)", title="dispersion")
-ax_im.semilogx(intensity, table.chi.imag * 1e6, color="C1")
-ax_im.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"Im $\chi$ ($10^{-6}$)", title="absorption")
-plt.show()
-```
-
-Both parts fall as the intensity grows: the light pumps atoms out of the F = 2 ground
-level it is tuned closest to, into F = 1, whose transitions lie about 6.8 GHz higher, so pumped atoms barely
-interact with the light.
-
-## The nonlinear index change
-
-The refractive index is $n \simeq 1 + \operatorname{Re}\chi/2$ because
-$|\chi| \ll 1$. The part that depends on intensity is
-
-$$\Delta n(I) = \tfrac{1}{2}\operatorname{Re}\left[\chi(I) - \chi(0)\right].$$
-
-```{code-cell} python
+k = 2 * np.pi / table.wavelength
 delta_n = 0.5 * (table.chi.real - table.chi_zero.real)
+alpha = k * table.chi.imag
 
-fig, (ax_n, ax_n2) = plt.subplots(1, 2, figsize=(9, 3.6), layout="constrained")
+fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=(9, 3.6), layout="constrained")
 ax_n.semilogx(intensity, delta_n * 1e4)
-ax_n.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"$\Delta n$ ($10^{-4}$)")
-ax_n2.semilogx(intensity, delta_n / intensity * 1e9)
-ax_n2.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"$\Delta n / I$ ($10^{-9}$ m$^2$/W)")
+ax_n.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"$\Delta n$ ($10^{-4}$)", title="index change")
+ax_a.semilogx(intensity, alpha, color="C1")
+ax_a.axhline(k * table.chi_zero.imag, color="0.5", ls="--", label=r"$\alpha_0 = k\,\mathrm{Im}\,\chi(0)$")
+ax_a.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"$\alpha$ (m$^{-1}$)", title="absorption")
+ax_a.legend()
 plt.show()
-print(f"Delta n / I at the lowest intensity: {delta_n[0] / intensity[0]:.3e} m^2/W")
+print(f"n2 ~ Delta n / I at the lowest intensity: {delta_n[0] / intensity[0]:.3e} m^2/W")
 ```
 
-$\Delta n$ is negative (self-defocusing). At low intensity $\Delta n / I$ tends to a
-constant, the Kerr coefficient $n_2$; at higher intensity it falls as the index change
-saturates. The way it falls is not a simple saturable law, see
-{doc}`../explanation/susceptibility`.
+$\Delta n$ is negative (self-defocusing): red of resonance the vapour raises the index,
+and the light lowers that contribution by pumping atoms out of the F = 2 ground level it
+is tuned closest to, into F = 1, whose transitions lie about 6.8 GHz higher. At low
+intensity $\Delta n$ grows linearly, $\Delta n \simeq n_2 I$ (printed above); it then
+saturates, and the absorption drops by the same pumping. The two do not saturate with the
+same law, see {doc}`../explanation/susceptibility`, which also shows how both depend on
+the detuning across the whole D2 line.
 
 ## Transmission of the cell
 
-For a plane wave the intensity decays as $\mathrm{d}I/\mathrm{d}z = -k\,\operatorname{Im}\chi(I)\,I$,
-with $k = 2\pi/\lambda$. {func}`~alkalichi.table.interpolate_chi` gives $\chi$ at any
+For a plane wave the intensity decays as $\mathrm{d}I/\mathrm{d}z = -k\,\operatorname{Im}\chi(I)\,I$.
+{func}`~alkalichi.table.interpolate_chi` gives $\chi$ at any
 intensity, so we can integrate this over the 20 cm cell with a few hundred
 fourth-order Runge–Kutta steps.
 
 ```{code-cell} python
-import numpy as np
-
 from alkalichi.table import interpolate_chi
 
-k = 2 * np.pi / table.wavelength
 length, steps = 0.2, 400
 dz = length / steps
 

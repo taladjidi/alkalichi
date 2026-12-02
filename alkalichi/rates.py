@@ -24,8 +24,23 @@ EXCHANGE_SPEED_NUMERATOR = (
 )
 
 
+def vapour_pressure(temperature):
+    """Saturated vapour pressure of Rb from the Steck 2.3.4 eq. 1 fit (solid below the melting point).
+
+    Args:
+        temperature: Vapour temperature, K.
+
+    Returns:
+        Pressure, Pa.
+    """
+    solid = temperature < MELTING_POINT
+    coeff_a = jnp.where(solid, VAPOUR_SOLID_A, VAPOUR_LIQUID_A)
+    coeff_b = jnp.where(solid, VAPOUR_SOLID_B, VAPOUR_LIQUID_B)
+    return LOG10_BASE ** (VAPOUR_A_TORR + coeff_a - coeff_b / temperature) * TORR
+
+
 def number_density(temperature):
-    """Vapour number density of Rb from the Steck 2.3.4 eq. 1 fit.
+    """Vapour number density of Rb, ideal gas at the Steck 2.3.4 eq. 1 vapour pressure.
 
     Args:
         temperature: Vapour temperature, K.
@@ -33,11 +48,7 @@ def number_density(temperature):
     Returns:
         Number density, m^-3.
     """
-    solid = temperature < MELTING_POINT
-    coeff_a = jnp.where(solid, VAPOUR_SOLID_A, VAPOUR_LIQUID_A)
-    coeff_b = jnp.where(solid, VAPOUR_SOLID_B, VAPOUR_LIQUID_B)
-    pressure = LOG10_BASE ** (VAPOUR_A_TORR + coeff_a - coeff_b / temperature) * TORR
-    return pressure / (BOLTZMANN * temperature)
+    return vapour_pressure(temperature) / (BOLTZMANN * temperature)
 
 
 def most_probable_speed(temperature, mass):

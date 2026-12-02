@@ -50,14 +50,52 @@ for power in (1.0, 0.99):  # W; the second slab warm-starts from the first
           f"residual {state.residual:.1e}")
 ```
 
+The figure compares the second slab with tier 1 along the cut $y \approx 0$: tier 1 is
+{func}`~alkalichi.susceptibility.susceptibility` at each pixel's intensity, on the same
+5-class Doppler mesh, with the Sagle transit rate of this waist. The dotted line is the
+beam profile, scaled to the tier-1 Δn on axis.
+
 ```{code-cell} python
 :tags: [remove-input]
-fig, ax = plt.subplots(layout="constrained")
-ax.plot(1e3 * x, np.asarray(chi - chi_dark)[:, 15].real / 2, "o-", ms=3)
-ax.set_xlabel("x (mm)")
-ax.set_ylabel(r"$\Delta n$ along $y \approx 0$")
+import jax
+import jax.numpy as jnp
+
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.susceptibility import collision_rates, core_detuning, linear_susceptibility, susceptibility
+from alkalichi.table import production_basis
+
+CUT = 15  # column of the cut y = -0.19 mm, the pixel centre nearest the axis
+
+# Tier 1 with the same cell, detuning and Doppler mesh as the pumping table, Sagle transit.
+basis = production_basis()
+local = dict(basis=basis, sup=build_superoperators(basis), line="D2",
+             delta=core_detuning(basis, table.detuning, table.detuning_reference),
+             rates=collision_rates(basis, "D2", table.temperature, waist),
+             mesh=tuple(jnp.asarray(a) for a in doppler_mesh(table.n_velocity)))
+cut = intensity[:, CUT]
+tier1 = np.asarray(jax.jit(jax.vmap(lambda i: susceptibility(i, **local)))(jnp.asarray(cut)))
+delta_n1 = (tier1 - complex(linear_susceptibility(**local))).real / 2
+delta_n2 = np.asarray(chi - chi_dark)[:, CUT].real / 2
+
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+for ax in axes:
+    ax.plot(1e3 * x, -delta_n2, "o-", ms=3, label="tier 2 (transport)")
+    ax.plot(1e3 * x, -delta_n1, "s--", ms=3, label="tier 1 (local, Sagle $\\Gamma_t$)")
+    ax.plot(1e3 * x, -delta_n1[CUT] * cut / cut.max(), ":", color="C5", label="beam profile")
+    ax.set(xlabel="x (mm)")
+axes[1].set_yscale("log")
+axes[0].set(ylabel=r"$-\Delta n$ along $y \approx 0$")
+axes[0].legend(fontsize="small")
 plt.show()
 ```
+
+On axis tier 2 is about 6 % stronger. Outside the beam the two differ by orders of
+magnitude: tier 1 follows the local intensity and falls with the Gaussian, while in tier 2
+atoms pumped in the beam fly out of it and carry their Δn along (log panel). This wing is
+not exponential, because the kernel is not: between 2 and 6 mm from the axis it falls by
+a factor e over 1.1 to 1.5 mm, slower and slower, on the scale of the mean free path
+ℓ = 3 mm.
 
 ## Model
 
@@ -69,9 +107,20 @@ The other variables are local:
 - **Δm ≠ 0 ground coherences** vanish in the Δm = 0 sector.
 - **F = 1 ↔ F = 2 coherences** rotate at 6.8 GHz, so they stay local.
 
-The fast block is eliminated exactly by the Schur complement S = A − B D⁻¹ C of the tier-1
-Liouvillian. This gives dp/dt = S(I, v_z) p + Γ_loc p_th, and the readout and trace become rows
-acting on p. Hyperfine populations alone are not enough. The Happer spin-exchange term conserves
+The fast block is eliminated exactly. Ordering the tier-1 Liouvillian $L$ ({doc}`obe`, with
+$\Gamma_t$ replaced by a local rate $\Gamma_\mathrm{loc}$) as slow rows and columns first,
+
+$$
+L = \begin{pmatrix} A & B \\ C & D \end{pmatrix}, \qquad
+\frac{\mathrm{d}p}{\mathrm{d}t} = S(I, v_z)\,p + \Gamma_\mathrm{loc}\,p_\mathrm{th}, \qquad
+S = A - B D^{-1} C,
+$$
+
+where $p$ holds the 8 ground populations of one class, $p_\mathrm{th}$ their thermal value
+(1/8 each), and $S$, the Schur complement, is the local pumping generator at intensity $I$
+for the class of axial velocity $v_z$
+({func}`~alkalichi.pumping.local_pumping`). The readout and trace of the full state become
+rows acting on $p$. Hyperfine populations alone are not enough. The Happer spin-exchange term conserves
 the nuclear-spin state, so nuclear alignment is a slow mode, and only the walls relax it.
 
 **Transport.** Transport is ballistic, with the steady-state kernel of
@@ -89,7 +138,16 @@ cross-section σ_SE, which [Shuker et al.](https://arxiv.org/abs/0807.3110) give
 because ℓ is comparable to the waist.
 
 Each collision redraws v⊥ from the Maxwellian and keeps v_z (BGK closure). The populations
-then obey F = G ⊛ [(γ_c + S) F + s] for each class. This is exact for uniform beams and at first
+$F_j(\mathbf{r})$ of class $j$ at the point $\mathbf{r}$ of the slab, averaged over v⊥, then obey
+
+$$
+F_j(\mathbf{r}) = \int G(\mathbf{r} - \mathbf{r}')\,
+\big[(\gamma_c + S_j(\mathbf{r}'))\,F_j(\mathbf{r}') + s\big]\,\mathrm{d}^2 r',
+\qquad s = \Gamma_\mathrm{loc}\,p_\mathrm{th},
+$$
+
+with $S_j(\mathbf{r}') = S(I(\mathbf{r}'), v_{z,j})$. For a uniform beam, $\tilde G(0) = 1/\gamma_c$
+turns this into the tier-1 steady state $S_j F_j + s = 0$. This is exact for uniform beams and at first
 order in the pumping. Beyond that, it loses the v⊥ memory of an atom across pumping events.
 
 **Wall.** The cell wall depolarises fully
@@ -108,12 +166,20 @@ class by class. Γ_loc defaults to 0, because transport replaces transit. Settin
 
 $$\delta - m\,G\circledast[(\gamma_c+S)\delta] = m\,G\circledast[m\,(S-S_0)\,p_{th}],$$
 
-where m is the cell mask. We use JAX GMRES (incremental, restart 30), right-preconditioned
+where m is the cell mask (1 inside the cell, 0 outside), $S_0 = S(0, v_z)$ the dark
+generator, and $\delta = 0$ in a dark cell. We use JAX GMRES (incremental, restart 30), right-preconditioned
 pixel by pixel by (1 − τS)⁻¹. Here τ = ⟨I, G⊛I⟩/⟨I, I⟩ is G̃ averaged over the beam spectrum:
 it is 1/γ_c for a wide beam and about w/u for a narrow one. After the solve, the true residual
 is checked against 10× the tolerance (default 1e-6), and a failure raises RuntimeError.
-δ from the previous slab is the warm start. Finally, χ = Σ_j (readout_j · F_j)/(trace_j · F_j),
-as in tier 1.
+δ from the previous slab is the warm start. Finally, as in tier 1 ({doc}`susceptibility`),
+
+$$
+\chi(\mathbf{r}) = \sum_j \frac{a_j(\mathbf{r})\cdot F_j(\mathbf{r})}{t_j(\mathbf{r})\cdot F_j(\mathbf{r})},
+$$
+
+where the row $a_j$ gives $\tfrac{2Nd^2}{\varepsilon_0\hbar}\,w_j\sum_{g,e}(D_\pi)_{ge}\rho_{eg}/\Omega$
+of the full steady state slaved to $F_j$, with $w_j$ the Doppler weight of class $j$, and
+the row $t_j$ gives the trace of that state; both are interpolated at the local intensity.
 
 **Grids.** There are two grids:
 

@@ -11,6 +11,7 @@ from alkalichi.rates import (
     self_broadening_rate,
     spin_exchange_rate,
     transit_rate,
+    vapour_pressure,
 )
 
 T_OWNER = 423.15  # K
@@ -33,7 +34,7 @@ SPIN_EXCHANGE_VALUE_REL = 1e-12
 
 
 def test_vapour_pressure_at_25c():
-    pressure_torr = float(number_density(T_ROOM)) * BOLTZMANN * T_ROOM / TORR
+    pressure_torr = float(vapour_pressure(T_ROOM)) / TORR
     assert pressure_torr == pytest.approx(
         VAPOUR_PRESSURE_TORR_EXPECTED, rel=VAPOUR_PRESSURE_REL
     )

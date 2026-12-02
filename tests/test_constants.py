@@ -12,6 +12,7 @@ from alkalichi.constants import (
     SAGLE_TRANSIT_FACTOR,
     SPEED_OF_LIGHT,
     VACUUM_PERMITTIVITY,
+    transition_frequency,
 )
 
 NM_PER_M = 1e9  # nm/m
@@ -31,6 +32,10 @@ SATURATION_REL = 1e-4  # relative tolerance on the saturation intensity
 SAGLE_EXPECTED = 0.958  # dimensionless
 SAGLE_ABS = 5e-4  # dimensionless
 DETUNING_TOL_HZ = 1.0  # Hz
+ABUNDANCE_ABS = (
+    1e-12  # dimensionless; 72.17 % + 27.83 % = 100 % exactly (Steck Table 2)
+)
+RB87_D1_EXCITED_SPLITTING_MHZ = 814.5  # MHz; Steck Rb87 Fig. 3
 
 
 @pytest.mark.parametrize(
@@ -61,6 +66,29 @@ def test_hyperfine_shifts_are_centroid_relative(isotope):
 def test_rb87_ground_splitting():
     splitting = RB87.ground_shift[2] - RB87.ground_shift[1]
     assert splitting == pytest.approx(6834.682610904290, rel=SPLITTING_REL)
+
+
+def test_natural_abundances_sum_to_one():
+    assert abs(RB85.abundance + RB87.abundance - 1.0) < ABUNDANCE_ABS
+
+
+@pytest.mark.parametrize(("isotope", "expected"), [(RB87, 0.2783), (RB85, 0.7217)])
+def test_natural_abundance_values(isotope, expected):
+    assert isotope.abundance == expected  # Steck Table 2 of each isotope
+
+
+@pytest.mark.parametrize(
+    ("line", "upper", "lower", "expected_mhz"),
+    [
+        ("D2", (1, 2), (2, 2), 6834.682610904290),
+        ("D1", (2, 2), (2, 1), RB87_D1_EXCITED_SPLITTING_MHZ),
+    ],
+)
+def test_transition_frequency_splittings(line, upper, lower, expected_mhz):
+    difference = transition_frequency(RB87, line, *upper) - transition_frequency(
+        RB87, line, *lower
+    )
+    assert difference == pytest.approx(expected_mhz * HZ_PER_MHZ, abs=DETUNING_TOL_HZ)
 
 
 def test_isotropic_saturation_intensity():

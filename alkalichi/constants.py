@@ -41,12 +41,14 @@ class IsotopeData:
     Attributes:
         mass: Atomic mass, kg.
         nuclear_spin: Nuclear spin I.
+        abundance: Relative natural abundance, fraction of Rb atoms (dimensionless).
         ground_shift: Ground F mapped to its shift in MHz from the ground centroid.
         lines: Line name (e.g. "D2") mapped to its LineData.
     """
 
     mass: float
     nuclear_spin: Fraction
+    abundance: float
     ground_shift: dict[int, float]
     lines: dict[str, LineData]
 
@@ -55,6 +57,7 @@ class IsotopeData:
 RB87 = IsotopeData(
     mass=1.44316089500e-25,
     nuclear_spin=Fraction(3, 2),
+    abundance=0.2783,  # dimensionless; 27.83(2) %, Steck Rb87 Table 2
     ground_shift={1: -4271.676631815181, 2: 2563.005979089109},
     lines={
         "D1": LineData(
@@ -78,6 +81,7 @@ RB87 = IsotopeData(
 RB85 = IsotopeData(
     mass=1.40999344065e-25,
     nuclear_spin=Fraction(5, 2),
+    abundance=0.7217,  # dimensionless; 72.17(2) %, Steck Rb85 Table 2
     ground_shift={2: -1770.8439228, 3: 1264.8885163},
     lines={
         "D1": LineData(
@@ -98,6 +102,25 @@ RB85 = IsotopeData(
 )
 
 ISOTOPES = {"Rb85": RB85, "Rb87": RB87}
+
+
+def transition_frequency(isotope: IsotopeData, line: str, f: int, fp: int) -> float:
+    """Absolute frequency of the hyperfine transition F -> F' of a D line.
+
+    Args:
+        isotope: Isotope data.
+        line: "D1" or "D2".
+        f: Ground total angular momentum F.
+        fp: Excited total angular momentum F'.
+
+    Returns:
+        Frequency, Hz.
+    """
+    data = isotope.lines[line]
+    return data.frequency + HZ_PER_MHZ * (
+        data.excited_shift[fp] - isotope.ground_shift[f]
+    )
+
 
 # Vapour pressure (Steck 2.3.4 eq. 1).
 VAPOUR_A_TORR = 2.881  # dimensionless, log10 of P in torr; Steck 2.3.4 eq. 1
@@ -133,22 +156,16 @@ class DetuningReference:
 # Detuning references (owner decision, 2026-12-01).
 DETUNING_REFERENCES = {
     # Hz; Rb87 F=2 -> F'=3, Steck Rb87 Table 3 and Fig. 2
-    "F2_F3p": DetuningReference(
-        "D2",
-        RB87.lines["D2"].frequency
-        + HZ_PER_MHZ * (RB87.lines["D2"].excited_shift[3] - RB87.ground_shift[2]),
-    ),
+    "F2_F3p": DetuningReference("D2", transition_frequency(RB87, "D2", 2, 3)),
     # Hz; Steck Rb87 Table 3
     "D2_centroid": DetuningReference("D2", RB87.lines["D2"].frequency),
     # Hz; Rb85 F=3 -> F'=2/3 crossover (mean of the two transitions), Steck Rb85 Table 3 and Fig. 2
     "Rb85_co": DetuningReference(
         "D2",
-        RB85.lines["D2"].frequency
-        + HZ_PER_MHZ
+        0.5
         * (
-            0.5
-            * (RB85.lines["D2"].excited_shift[2] + RB85.lines["D2"].excited_shift[3])
-            - RB85.ground_shift[3]
+            transition_frequency(RB85, "D2", 3, 2)
+            + transition_frequency(RB85, "D2", 3, 3)
         ),
     ),
 }

@@ -2,9 +2,20 @@
 
 ## The propagation problem
 
-The beam is described by its slowly varying envelope $A(x, y, z)$, which obeys a
-paraxial nonlinear Schrödinger equation (NLSE) along the cell
-([Aladjidi 2023, §1.1](https://theses.hal.science/tel-04391272)). Light only travels
+The beam is described by its slowly varying envelope $A(x, y, z)$, the field being
+$\operatorname{Re}[A\,e^{i(kz - \omega t)}]$ up to a constant, normalised so that $|A|^2 = I$
+is the intensity in W/m². It obeys a paraxial nonlinear Schrödinger equation (NLSE) along
+the cell ([Aladjidi 2023, §1.1](https://theses.hal.science/tel-04391272)),
+
+$$
+\frac{\partial A}{\partial z} = \frac{i}{2k}\nabla_\perp^2 A
++ \frac{ik}{2}\left[\chi(|A|^2) - \operatorname{Re}\chi(0)\right] A,
+$$
+
+with $k = 2\pi/\lambda$ the vacuum wavenumber, $\nabla_\perp^2 = \partial_x^2 + \partial_y^2$
+the transverse Laplacian (diffraction) and $\chi$ the susceptibility of the vapour at the
+local intensity ({doc}`susceptibility`); the second term is $ik(n - 1)A$ to first order in
+$\chi$, with the uniform part of the index removed (below). Light only travels
 forward, and the atoms respond locally in $z$: in the reference regime of
 {doc}`physical-system`, the ground-state memory $1/(\Gamma_t + R_\mathrm{SE}) \approx 5$ µs
 lasts about 1 mm of travel at the thermal speed $u \approx 285$ m/s, while the intensity

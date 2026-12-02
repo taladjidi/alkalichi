@@ -17,41 +17,62 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
 ```
 
 Each atom is described by its density matrix $\rho$ over the 24 Zeeman sublevels of the
-⁸⁷Rb D2 line. For one velocity class $v$ along the beam, in the frame rotating at the
+⁸⁷Rb D2 line: the 8 ground sublevels $g$ (F = 1, 2) and the 16 excited sublevels $e$
+(F′ = 0 to 3). For one velocity class $v$ along the beam, in the frame rotating at the
 laser frequency, alkalichi solves the steady state of
 
 $$
 \frac{\mathrm{d}\rho}{\mathrm{d}t} =
 -\frac{i}{\hbar}[H, \rho]
 + \Gamma \sum_{q} \left(L_q \rho L_q^\dagger - \tfrac12\{L_q^\dagger L_q, \rho\}\right)
-- \frac{\Gamma_\mathrm{self}}{2}\,\rho_{ge}
+- \frac{\Gamma_\mathrm{self}}{2}\left(\rho_{ge} + \rho_{eg}\right)
 - \Gamma_t\left(\rho - \rho_\mathrm{th}\right)
 + R_\mathrm{SE}\left(\mathbf{S}\cdot\rho\,\mathbf{S} - \tfrac34\rho\right)_{gg},
 $$
 
-with one term per physical process. The code writes the same equation as a real linear
-system $\dot{x} = L x + \Gamma_t x_\mathrm{th}$ on the Hermitian coordinates $x$ of
-$\rho$, with
-$L = L_0 + \Delta L_\Delta + \Omega L_\Omega + \Gamma_\mathrm{self}L_\mathrm{self}
-+ \Gamma_t L_t + R_\mathrm{SE}L_\mathrm{SE}$
-({func}`alkalichi.steady.assemble_liouvillian`), and replaces one equation by
+with one term per physical process, each defined below: the light $H$, spontaneous
+emission at the natural linewidth $\Gamma$ through the jump operators $L_q$, the damping
+of the optical coherences $\rho_{ge}$, $\rho_{eg}$ by self-broadening $\Gamma_\mathrm{self}$,
+transit $\Gamma_t$ towards the thermal state $\rho_\mathrm{th}$, and spin exchange
+$R_\mathrm{SE}$ through the electron spin $\mathbf{S}$, acting on the ground block $gg$ only. This is the degenerate-level master equation of
+[Steck §4.3, eq. (53)](https://steck.us/alkalidata/rubidium87numbers.pdf) extended to all
+the hyperfine levels of the line at once, with the collision and transit terms added.
+
+The code writes the same equation as a real linear system on the vector $x$ of the
+Hermitian coordinates of $\rho$ (real and imaginary parts),
+
+$$
+\dot{x} = L x + \Gamma_t x_\mathrm{th}, \qquad
+L = L_0 + \Delta L_\Delta + \Omega L_\Omega + \Gamma_\mathrm{self}L_\mathrm{self}
++ \Gamma_t L_t + R_\mathrm{SE}L_\mathrm{SE},
+$$
+
+where $x_\mathrm{th}$ holds $\rho_\mathrm{th}$, $L_0$ the hyperfine energies and
+spontaneous emission, and each other $L_\bullet$ is the term of the master equation per
+unit of its parameter ({func}`alkalichi.steady.assemble_liouvillian`). The steady state
+solves $L x = -\Gamma_t x_\mathrm{th}$ with one row replaced by
 $\operatorname{Tr}\rho = 1$ ({func}`alkalichi.steady.steady_state`).
 
 ## The terms
 
 Light
-: $H = \sum_j \hbar\omega_j |j\rangle\langle j| - \hbar\Delta P_e - \tfrac{\hbar\Omega}{2}D_\pi$,
-  where $\omega_j$ are the hyperfine energies, $P_e$ projects on the excited levels, and
+: $H/\hbar = \sum_j \omega_j |j\rangle\langle j| - \Delta P_e - \tfrac{\Omega}{2}D_\pi$,
+  where $\omega_j$ are the hyperfine energies of the sublevels $j$ relative to their
+  manifold, $\Delta = \omega_L - \omega_0$ is the detuning of the laser from the line
+  centroid $\omega_0$, $P_e = \sum_e |e\rangle\langle e|$ projects on the excited levels, and
   $D_\pi$ holds the $\pi$ dipole matrix elements in units of the reduced dipole
   $\langle J\|e r\|J'\rangle$, from the Wigner 3j and 6j reduction of
   [Steck §3.3, eqs. (35)–(36)](https://steck.us/alkalidata/rubidium87numbers.pdf).
-  A moving atom sees the Doppler shifted detuning $\Delta - kv$. The Rabi frequency is
+  A moving atom sees the Doppler shifted detuning $\Delta - kv$, with $k = 2\pi/\lambda$. The Rabi frequency is
   $\Omega = \langle J\|er\|J'\rangle\sqrt{2I/(c\varepsilon_0)}/\hbar$
   ({func}`~alkalichi.susceptibility.rabi_frequency`).
 
 Spontaneous emission
 : each excited sublevel decays at $\Gamma$ to the ground sublevels with the branching
-  ratios of the same dipole elements. This is how light moves atoms from F = 2 to F = 1:
+  ratios of the same dipole elements. The jump operator $L_q$ is the part of the dipole
+  operator, in units of $\langle J\|er\|J'\rangle$, that lowers $m$ by
+  $q \in \{-1, 0, 1\}$; $\sum_q L_q^\dagger L_q = P_e$, so every excited sublevel decays
+  at the same rate $\Gamma$. This is how light moves atoms from F = 2 to F = 1:
   F′ = 1 and 2 can decay to both ground levels, while F′ = 3 decays only to F = 2.
 
 Self-broadening
@@ -64,8 +85,9 @@ Self-broadening
 
 Transit
 : atoms cross the beam in a finite time. Every element of $\rho$ is lost at the transit
-  rate $\Gamma_t$ and replaced by thermal atoms, $\rho_\mathrm{th}$, which have their
-  ground population spread over the 8 ground sublevels and no coherence. alkalichi uses
+  rate $\Gamma_t$ and replaced by thermal atoms,
+  $\rho_\mathrm{th} = \tfrac18\sum_g |g\rangle\langle g|$, spread over the 8 ground
+  sublevels with no coherence. alkalichi uses
   $\Gamma_t = 0.958\,u/w$ with $u = \sqrt{2k_BT/m}$ and $w$ the 1/e² radius: this is
   [Sagle et al. 1996, eq. (8)](https://doi.org/10.1088/0953-4075/29/12/023),
   $\Gamma_t = 1.13\,u/D$ with the beam's FWHM diameter $D = w\sqrt{2\ln 2}$; Sagle et al.
@@ -73,15 +95,35 @@ Transit
 
 Spin exchange
 : Rb–Rb collisions exchange electron spins. With unpolarised electron spin,
-  $\langle\mathbf{S}\rangle = 0$, the master equation
+  $\langle\mathbf{S}\rangle = 0$, Happer's master equation
   $\dot\rho = R_\mathrm{SE}[\varphi(1 + 4\langle\mathbf{S}\rangle\cdot\mathbf{S}) - \rho]$,
   $\varphi = \rho/4 + \mathbf{S}\cdot\rho\,\mathbf{S}$
-  ([Tang & Zhao, eqs. (1) and (5)](https://arxiv.org/abs/2407.16419), after
-  [Appelt et al. 1998](https://doi.org/10.1103/PhysRevA.58.1412)) reduces to the term
-  above on the ground block. It relaxes the F = 1 / F = 2 population imbalance but
-  conserves the nuclear spin. The rate is $R_\mathrm{SE} = N\sigma\bar v_\mathrm{rel}$
-  with $\bar v_\mathrm{rel} = \sqrt{16k_BT/(\pi m)}$ and
-  $\sigma = 2.05\times10^{-14}$ cm² ([Shuker et al. 2008, §IV.A](https://arxiv.org/abs/0807.3110)).
+  ([Appelt, …, Happer 1998](https://doi.org/10.1103/PhysRevA.58.1412), in the form of
+  [Tang & Zhao, eqs. (1) and (5)](https://arxiv.org/abs/2407.16419)) reduces to the term
+  $R_\mathrm{SE}(\mathbf{S}\cdot\rho\,\mathbf{S} - \tfrac34\rho)_{gg}$ above, with
+  $\mathbf{S}$ the electron spin operator on the ground levels
+  ({func}`alkalichi.liouvillian.spin_exchange_complex`). Since
+  $\varphi = \operatorname{Tr}_S(\rho)\otimes\tfrac12$, each collision randomises the
+  electron spin and keeps the nuclear spin: $m_I$ is conserved. An atom in F = 2, m = 2
+  ($m_I = 3/2$), for instance, leaves at $\tfrac12 R_\mathrm{SE}$, three quarters of it to
+  F = 1, m = 1 and one quarter to F = 2, m = 1. The term relaxes the F = 1 / F = 2
+  population imbalance but not the nuclear spin, whose alignment only transit (and, in
+  tier 2, the walls) relaxes. It also mixes the F = 1 / F = 2 coherences with each other
+  and with the populations, so they have no single decay rate. This is the operator of the
+  production basis (Zeeman sublevels, {func}`~alkalichi.table.production_basis`).
+
+  The hyperfine basis (one level per F, the ablation of {doc}`../how-to/physics-terms`)
+  cannot hold $m_I$. There alkalichi relaxes the ground populations straight to
+  $\tfrac18\operatorname{Tr}\rho_g$ per sublevel at $R_\mathrm{SE}$, and the F = 1 / F = 2
+  coherences at $\tfrac{6I_\mathrm{n}+1}{8I_\mathrm{n}+4}R_\mathrm{SE} = \tfrac58 R_\mathrm{SE}$,
+  with $I_\mathrm{n} = 3/2$ the nuclear spin: the low-polarisation rates of
+  [Gharavipour et al., NJP 19, 063027 (2017), eqs. (3)–(4)](https://libra.unine.ch/bitstreams/3c284b85-f081-4534-8c76-425b79f5e2cb/download)
+  ({func}`alkalichi.liouvillian.ground_relaxation_complex`).
+
+  In both bases the rate is $R_\mathrm{SE} = N\sigma\bar v_\mathrm{rel}$
+  with $N$ the number density, $\bar v_\mathrm{rel} = \sqrt{16k_BT/(\pi m)}$ the mean
+  relative speed and $\sigma = 2.05\times10^{-14}$ cm²
+  ([Shuker et al. 2008, §IV.A](https://arxiv.org/abs/0807.3110)).
 
 The rates of the reference regime are in the table of {doc}`physical-system`.
 Transit and spin exchange are the only processes that refill F = 2 after the light has
@@ -89,52 +131,84 @@ pumped atoms out of it.
 
 ## What each term does
 
-The figure switches off one relaxation term at a time in the reference regime
-(150 °C, $w = 2.23$ mm, −2 GHz from F = 2 → F′ = 3), using
-{func}`~alkalichi.susceptibility.susceptibility` with modified
-{class}`~alkalichi.susceptibility.Rates`.
+The Doppler average hides the hyperfine structure ({doc}`doppler`), so the figure looks
+at the atoms at rest, $v = 0$, in the reference cell (150 °C, $w = 2.23$ mm). It scans
+the laser across the three transitions from F = 2 at $I = 10$ W/m²
+($\Omega/2\pi$ = 4.7 MHz, below the linewidth), with all terms and with one relaxation
+term switched off at a time. The top panel is the contribution of these atoms to
+$\operatorname{Im}\chi$ (absorption); the bottom panel is the population left in F = 2,
+5/8 for thermal atoms. Dashed lines mark the transitions ({doc}`physical-system`).
 
 ```{code-cell} python
 :tags: [remove-input]
 import jax
 import jax.numpy as jnp
 
-from alkalichi.doppler import doppler_mesh
+from alkalichi.constants import HZ_PER_MHZ, RB87
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.susceptibility import collision_rates, core_detuning, susceptibility
+from alkalichi.steady import assemble_liouvillian, steady_state
+from alkalichi.susceptibility import chi_prefactor, collision_rates, core_detuning, rabi_frequency
 from alkalichi.table import production_basis
+
+INTENSITY = 10.0  # W/m^2; weak enough to resolve the pumping dips, strong enough to pump
+TEMPERATURE = 273.15 + 150.0  # K, reference cell
+WAIST = 2.23e-3  # m, 1/e^2 radius of the reference beam
+SCAN = (-0.6e9, 0.2e9)  # Hz from F = 2 -> F' = 3: the three lines from F = 2
+SCAN_STEP = 1e6  # Hz, well below the homogeneous FWHM
 
 basis = production_basis()
 sup = build_superoperators(basis)
-rates = collision_rates(basis, "D2", 273.15 + 150.0, 2.23e-3)
-delta = core_detuning(basis, -2.0e9, "F2_F3p")
-mesh = tuple(jnp.asarray(a) for a in doppler_mesh(23))
-intensity = np.logspace(0, 6, 49)
+rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+dipole = basis.reduced_dipole["D2"]
+prefactor = float(chi_prefactor(rates.density, dipole))
+rabi = float(rabi_frequency(INTENSITY, dipole))
+f2 = np.array([i for i in basis.ground if basis.labels[i].f == 2])  # populations are x[:n]
+laser = np.arange(*SCAN, SCAN_STEP)
+delta = jnp.asarray(core_detuning(basis, laser))
+
+
+def at_rest(delta, rates, sup, rabi, prefactor, f2):
+    """chi and F = 2 population (indices f2) of the class v = 0 at Rabi frequency rabi, rad/s."""
+    liouvillian = assemble_liouvillian(
+        sup, "D2", delta, rabi, rates.self_broadening, rates.transit, rates.ground_relaxation)
+    x = steady_state(liouvillian, rates.transit * sup.thermal, sup.trace_row)
+    return prefactor * (x @ sup.readout["D2"]) / rabi, jnp.sum(x[f2])
+
+
 cases = {
     "all terms": rates,
     r"no spin exchange ($R_\mathrm{SE}=0$)": rates._replace(ground_relaxation=0.0),
-    r"no self-broadening ($\Gamma_\mathrm{self}=0$)": rates._replace(self_broadening=0.0),
     r"no transit ($\Gamma_t=0$)": rates._replace(transit=0.0),
+    r"no self-broadening ($\Gamma_\mathrm{self}=0$)": rates._replace(self_broadening=0.0),
 }
-fig, (ax_re, ax_im) = plt.subplots(1, 2, figsize=(9, 3.8), layout="constrained")
-for (label, r), ls in zip(cases.items(), ["-", "--", "-.", ":"], strict=True):
-    chi = np.asarray(jax.jit(jax.vmap(lambda i, r=r: susceptibility(
-        i, basis=basis, sup=sup, line="D2", delta=delta, rates=r, mesh=mesh)))(intensity))
-    ax_re.semilogx(intensity, chi.real * 1e3, ls=ls, label=label)
-    ax_im.semilogx(intensity, chi.imag * 1e6, ls=ls)
-ax_re.set(xlabel="intensity (W/m$^2$)", ylabel=r"Re $\chi$ ($10^{-3}$)")
-ax_im.set(xlabel="intensity (W/m$^2$)", ylabel=r"Im $\chi$ ($10^{-6}$)")
-fig.legend(loc="outside lower center", ncols=2, fontsize="small")
+excited = RB87.lines["D2"].excited_shift
+transitions = {fp: HZ_PER_MHZ * (excited[fp] - excited[3]) / 1e9 for fp in (1, 2, 3)}
+
+fig, (ax_chi, ax_pop) = plt.subplots(2, 1, figsize=(6.4, 5.4), sharex=True, layout="constrained")
+for (label, r), color, ls in zip(cases.items(), ["C0", "C1", "C4", "C5"], ["-", "--", "-.", ":"], strict=True):
+    chi, population = jax.jit(jax.vmap(lambda d, r=r: at_rest(d, r, sup, rabi, prefactor, f2)))(delta)
+    ax_chi.semilogy(laser / 1e9, np.asarray(chi).imag, color=color, ls=ls, label=label)
+    ax_pop.plot(laser / 1e9, np.asarray(population), color=color, ls=ls)
+for fp, at in transitions.items():
+    for ax in (ax_chi, ax_pop):
+        ax.axvline(at, color="0.5", ls="--", lw=0.8)
+    ax_chi.text(at, 1.01, f"F′ = {fp}", ha="center", va="bottom", fontsize="small",
+                transform=ax_chi.get_xaxis_transform())
+ax_chi.set(ylabel=r"Im $\chi$, atoms at rest")
+ax_pop.set(ylabel="population of F = 2", xlabel="laser detuning from F = 2 → F′ = 3 (GHz)")
+ax_chi.legend(fontsize="small", loc="upper left")
 plt.show()
 ```
 
-Self-broadening sets most of $\operatorname{Im}\chi$: far from resonance the
-absorption is the Lorentzian wing, proportional to the homogeneous width. It barely
-changes $\operatorname{Re}\chi$ at low intensity, but it speeds up pumping at high
-intensity, because the off-resonant excitation rate scales with the same width. Spin exchange and
-transit both refill F = 2: removing either one lets the light pump more atoms into F = 1
-at a given intensity, so $\chi$ drops sooner. Removing both leaves no process that
-refills F = 2, and the steady state is then fully pumped at any nonzero intensity.
+On F′ = 3 the atoms cycle: F′ = 3 decays only to F = 2, and the absorption is that of a
+closed two-level line. On F′ = 1 and F′ = 2 the excited atoms can decay to F = 1, which
+the laser no longer reaches, and F = 2 empties down to the level where transit and spin
+exchange refill it, which lowers the absorption on these two lines.
+Removing either refill process deepens the pumping dips; removing both would leave
+every atom in F = 1 at any nonzero intensity. Self-broadening sets the width of every
+line and, far from resonance, the height of its Lorentzian wing; this wing is the whole
+absorption at the −2 to −5 GHz detunings of the experiments, and the off-resonant
+pumping rate scales with it.
 
 ## Zeeman sector
 
