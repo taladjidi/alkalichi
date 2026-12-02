@@ -9,6 +9,7 @@ timing lock so two runs never share the cores.
 | `bench_table.py` | wall time of `build_chi_table`, tracing and compilation included, as one JSON line |
 | `bench_stages.py` | native pole setup (`ak_poles`) and `ak_table` apart, setup GFLOP/s from a closed form, as one JSON line |
 | `bench_slab.py` | wall time and peak RSS of one tier-2 slab (`chi_map`), as one JSON line |
+| `bench_slab_stages.py` | one tier-2 slab cold and warm, its stages on one velocity class (ms, GFLOP/s, GB/s) and memory peaks, as one JSON line |
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
 | `peak.c` | CPU f64 FMA peak and STREAM triad bandwidth, pthreads |
 | `gpupeak.cu` | GPU f64 and f32 FMA peak and triad bandwidth |
@@ -117,3 +118,57 @@ the memory is not affected.
 | 192² | per class | 4.9–6.2 | 3.2 | 6.1e-7 |
 
 χ at the window centre agrees between the two solves to 7e-7 relative, inside the tolerance.
+
+## Tier-2 slab stages, `bench_slab_stages.py`
+
+2026-12-02, commit 76843cf plus this script, float64, −2.5 GHz, 5 W, 150 °C, 19 velocity classes
+of 8 ground states, GMRES restart 30, tolerance 1e-6. Plane windows keep 12.8 mm a side (pixel
+100, 50, 25 µm); the box covers the cell. One solve takes 236 operator applications cold and 149
+warm on every plane size (234 and 147 radial). Mac times are best of 3 with another job running
+at times; box times were taken under the timing lock.
+
+```bash
+uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6
+uv run python benchmarks/bench_slab_stages.py --radial 2048 --backend cuda
+```
+
+"Solver share" is the solve minus its counted operator applications and window inverses, over
+the solve: Gram-Schmidt passes, basis column reads and writes, Givens updates and the loop.
+
+| Machine | Grid (box) | Cold, s | Warm, s | Solver share, cold |
+|---|---|---|---|---|
+| Mac | 128² (288²) | 3.39 | 1.94 | 80 % |
+| Mac | 256² (576²) | 12.99 | 7.41 | 82 % |
+| Mac | 512² (1125²) | 46.71 | 26.94 | 80 % |
+| Mac | radial 2048 | 0.40 | 0.25 | 21 % |
+| box CPU | 128² (288²) | 14.76 | 8.45 | 81 % |
+| box CPU | 256² (576²) | 57.82 | 40.44 | 74 % |
+| box CPU | radial 2048 | 3.24 | 2.03 | 7 % |
+| box GPU | 128² (288²) | 1.112 | 0.667 | 45 % |
+| box GPU | 256² (576²) | 4.844 | 2.892 | 45 % |
+| box GPU | radial 2048 | 0.313 | 0.189 | 3 % |
+
+The box GPU cannot allocate the 512² solve (XLA asks for 7.57 GiB of 8), in float32 either. In
+float32 the true residual stalls at 1.4e-5, above the 1e-6 target, so the solve runs through its
+restarts (1940 operator applications at 128²); χ still agrees with float64 to 1.9e-6 of the
+largest index change.
+
+Stages on one velocity class, standalone and cache-hot (upper bounds on the rates in the solve).
+The flop counts are nominal; these rows were recorded with the inverse charged 2 flops per g³
+(it is 8/3: multiply its GFLOP/s by 1.33).
+
+| Machine | Grid | Stage | ms | GFLOP/s | GB/s |
+|---|---|---|---|---|---|
+| Mac | 512² | window inverses | 115.6 | 2.3 | |
+| Mac | 512² | convolution | 10.13 | | |
+| Mac | 512² | pixel products | 11.45 | | |
+| Mac | 512² | operator | 30.8 | 50 | 43.5 |
+| Mac | 512² | Gram-Schmidt pass, 31 columns | 111 | | 46.7 |
+| Mac | radial 2048 | convolution | 1.123 | 106 | |
+| box GPU | 256² | operator | 10.86 | | |
+| box GPU | 256² | Gram-Schmidt pass, 31 columns | 9.92 | | 137 |
+| box GPU | 128² | window inverses | 1.22 | | |
+| box GPU | 128² | Gram-Schmidt pass, 31 columns | 2.2 | | 154.5 |
+
+Peaks (process high-water marks): Mac 9.3 GiB at 256² and 16–21 GiB at 512²; box GPU device
+1.2 GiB at 128² and 4.93 GiB at 256².
