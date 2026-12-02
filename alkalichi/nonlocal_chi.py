@@ -60,9 +60,12 @@ class Transport:
     cell_radius: float
 
     def __post_init__(self) -> None:
-        """Raise ValueError unless the collision rate is positive (G~(0) = 1/gamma_c)."""
-        if not self.rate > 0:
-            raise ValueError(f"collision rate must be positive, got {self.rate}")
+        """Raise ValueError unless rate > 0 (G~(0) = 1/gamma_c), speed >= 0 and cell_radius > 0."""
+        if not (self.rate > 0 and self.speed >= 0 and self.cell_radius > 0):
+            raise ValueError(
+                "need rate > 0, speed >= 0 and cell_radius > 0, got "
+                f"{self.rate}, {self.speed}, {self.cell_radius}"
+            )
         else:
             pass
 
@@ -117,7 +120,7 @@ class SlabState(NamedTuple):
 
     Attributes:
         deviation: delta = F - p_th on the box, ``(n_velocity, n_g, *box_shape)``.
-        residual: True relative residual of the linear solve.
+        residual: True relative residual of the linear solve, the largest over the velocity classes.
     """
 
     deviation: Array
@@ -298,29 +301,32 @@ def _slab_data(
     return pixel_generator, pixel_readout, pixel_trace, rhs, tau
 
 
-@functools.partial(
-    jax.jit, static_argnames=("window_shape", "offset", "restart", "maxiter")
-)
-def _solve(
+def _solve_class(
     rhs,
     initial,
+    generator,
+    outside,
     tolerance,
     tau,
     convolve,
     mask,
-    generator,
-    outside,
     rate,
     window_shape,
     offset,
     restart,
     maxiter,
 ):
-    """Right-preconditioned GMRES for delta, then its true relative residual.
+    """Right-preconditioned GMRES for the delta of the classes in the leading axis.
 
     GMRES solves A M y = b with M = (1 - tau S)^-1 per pixel, so its residual is the true one;
-    delta = M y, and the warm start is y0 = (1 - tau S) delta0.
+    delta = M y, and the warm start is y0 = (1 - tau S) delta0. The system is solved for
+    rhs / |rhs|: jax GMRES drops Krylov vectors below an absolute threshold, which would leave
+    a class with a rounding-level drive unsolved. A zero right-hand side gives delta = 0 and
+    residual 0.
     """
+    norm = jnp.linalg.norm(rhs)
+    dark = norm == 0
+    scale = jnp.where(dark, 1.0, norm)
     common = {
         "convolve": convolve,
         "mask": mask,
@@ -343,21 +349,62 @@ def _solve(
     )
     preconditioned, _ = gmres(
         system,
-        rhs,
-        x0=start,
+        rhs / scale,
+        x0=start / scale,
         tol=tolerance,
         atol=0.0,
         restart=restart,
         maxiter=maxiter,
         solve_method="incremental",
     )
-    solution = _apply_pixels(
+    solution = scale * _apply_pixels(
         preconditioner, preconditioner_outside, preconditioned, window_shape, offset
     )
-    residual = jnp.linalg.norm(_operator(solution, **common) - rhs) / jnp.linalg.norm(
-        rhs
+    error = jnp.linalg.norm(_operator(solution, **common) - rhs)
+    return jnp.where(dark, 0.0, solution), jnp.where(dark, 0.0, error / scale)
+
+
+@functools.partial(
+    jax.jit, static_argnames=("window_shape", "offset", "restart", "maxiter")
+)
+def _solve(
+    rhs,
+    initial,
+    tolerance,
+    tau,
+    convolve,
+    mask,
+    generator,
+    outside,
+    rate,
+    window_shape,
+    offset,
+    restart,
+    maxiter,
+):
+    """Solve delta one velocity class at a time; return it and the largest class residual.
+
+    The operator does not couple the classes, so each gets its own GMRES: the Krylov basis
+    holds one class instead of all (5x less peak memory at 23 classes and no slower,
+    benchmarks/README.md) and every class meets the tolerance on its own.
+    """
+    solve = functools.partial(
+        _solve_class,
+        tolerance=tolerance,
+        tau=tau,
+        convolve=convolve,
+        mask=mask,
+        rate=rate,
+        window_shape=window_shape,
+        offset=offset,
+        restart=restart,
+        maxiter=maxiter,
     )
-    return solution, residual
+    solution, residual = jax.lax.map(
+        lambda fields: solve(*fields),
+        (rhs[:, None], initial[:, None], generator[:, None], outside[:, None]),
+    )
+    return solution[:, 0], jnp.max(residual)
 
 
 @jax.jit
@@ -391,7 +438,8 @@ def chi_map(
         chi on the window, complex, the intensity's shape; and the SlabState.
 
     Raises:
-        ValueError: If the intensity does not have the window's shape.
+        ValueError: If the intensity does not have the window's shape, or the initial state
+            the medium's.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
     """
     grid, table = medium.grid, medium.table
@@ -422,8 +470,12 @@ def chi_map(
     )
     if initial is None:
         guess = jnp.zeros_like(rhs)
-    else:
+    elif initial.deviation.shape == rhs.shape:
         guess = initial.deviation
+    else:
+        raise ValueError(
+            f"initial state shape {initial.deviation.shape} differs from the medium's {rhs.shape}"
+        )
     if float(jnp.linalg.norm(rhs)) == 0.0:
         state = SlabState(jnp.zeros_like(rhs), 0.0)
     else:

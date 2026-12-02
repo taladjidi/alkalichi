@@ -1,0 +1,75 @@
+"""Wall time and peak RSS of one tier-2 slab (chi_map) at the owner cell, as one JSON line.
+
+Usage: uv run python benchmarks/bench_slab.py --window 128 [--n-velocity 23] [--repeats 3]
+The first wall time includes tracing and compilation; the later ones are the per-slab cost.
+"""
+
+import argparse
+import json
+import platform
+import resource
+import time
+
+import numpy as np
+
+T_OWNER = 423.15  # K; owner 2026-12-01
+WAIST = 2.23e-3  # m; owner 2026-12-01
+DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
+POWER = 5.0  # W; upper owner power, the slowest GMRES of the range
+PIXEL = 100e-6  # m; window pixel, 22 per waist
+RSS_UNIT = {"Darwin": 1, "Linux": 1024}  # bytes per ru_maxrss unit (getrusage(2))
+
+
+def _arguments() -> argparse.Namespace:
+    """Command-line arguments of the benchmark."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window", type=int, default=128, help="pixels per side")
+    parser.add_argument("--n-velocity", type=int, default=None)
+    parser.add_argument("--repeats", type=int, default=3)
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Solve the same slab args.repeats times and print the configuration and wall times."""
+    args = _arguments()
+    import jax
+    from alkalichi.ballistic import plane_grid
+    from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
+    from alkalichi.pumping import build_pumping_table
+
+    velocity = {} if args.n_velocity is None else {"n_velocity": args.n_velocity}
+    table = build_pumping_table(T_OWNER, DETUNING, **velocity)
+    transport = default_transport(table)
+    x = (np.arange(args.window) - args.window / 2) * PIXEL
+    grid = plane_grid(x, x, transport.cell_radius)
+    medium = nonlocal_medium(grid, table, transport)
+    radius_squared = x[:, None] ** 2 + x[None, :] ** 2
+    intensity = 2 * POWER / (np.pi * WAIST**2) * np.exp(-2 * radius_squared / WAIST**2)
+    seconds = []
+    for _ in range(args.repeats):
+        start = time.perf_counter()
+        chi, state = chi_map(medium, intensity)
+        chi.block_until_ready()
+        seconds.append(round(time.perf_counter() - start, 3))
+    peak = (
+        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * RSS_UNIT[platform.system()]
+    )
+    print(
+        json.dumps(
+            {
+                "machine": platform.machine(),
+                "jax": jax.__version__,
+                "window": args.window,
+                "box": list(grid.box_shape),
+                "n_velocity": table.n_velocity,
+                "power_w": POWER,
+                "residual": float(state.residual),
+                "seconds": seconds,
+                "peak_rss_gb": round(peak / 2**30, 2),
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

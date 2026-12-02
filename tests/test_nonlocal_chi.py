@@ -11,8 +11,14 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
     RADIAL_WALL_MARGIN,
+    RESIDUAL_SLACK,
+    SOLVE_TOLERANCE,
     Transport,
+    _slab_data,
+    _solve,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -178,6 +184,88 @@ def test_warm_start_and_nonconvergence():
         chi_map(medium, intensity, tolerance=1e-30)
 
 
+WEAK_DRIVE = (
+    1e-18  # scale of one class's right-hand side; below the 2.2e-16 GMRES threshold
+)
+LOOSE_TOLERANCE = 1e-2  # relative residual; the classes stop at different residuals
+
+
+def _solve_scaled(medium, intensity, drive, tolerance, initial):
+    """Deviation and residual of _solve with class v's right-hand side times drive[v]."""
+    grid, table = medium.grid, medium.table
+    window_shape, offset = grid.window_shape(), tuple(grid.offset)
+    generator, _, _, rhs, tau = _slab_data(
+        jnp.asarray(intensity),
+        jnp.asarray(table.intensities),
+        jnp.asarray(table.generator),
+        jnp.asarray(table.readout),
+        jnp.asarray(table.trace),
+        jnp.asarray(table.thermal),
+        medium.convolve,
+        medium.mask,
+        medium.weight,
+        window_shape,
+        tuple(grid.box_shape),
+        offset,
+    )
+    scale = jnp.asarray(drive).reshape(-1, *([1] * (rhs.ndim - 1)))
+    solution, residual = _solve(
+        scale * rhs,
+        jnp.zeros_like(rhs) if initial is None else initial,
+        tolerance,
+        tau,
+        medium.convolve,
+        medium.mask,
+        generator,
+        medium.outside,
+        medium.transport.rate,
+        window_shape,
+        offset,
+        KRYLOV_DIMENSION,
+        MAX_RESTARTS,
+    )
+    return np.asarray(solution), float(residual)
+
+
+def test_weak_and_dark_classes_are_solved_per_class():
+    """A class with a 1e-18 drive is solved to scale; a dark class is exactly 0, warm start or not."""
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    intensity = _gaussian(RADIAL.r, 1.0, WAIST)
+    reference, _ = _solve_scaled(
+        medium, intensity, (1.0, 1.0, 1.0), SOLVE_TOLERANCE, None
+    )
+    solution, residual = _solve_scaled(
+        medium, intensity, (1.0, WEAK_DRIVE, 0.0), SOLVE_TOLERANCE, reference
+    )
+    assert residual <= RESIDUAL_SLACK * SOLVE_TOLERANCE
+    np.testing.assert_allclose(solution[0], reference[0], rtol=1e-9)
+    np.testing.assert_allclose(
+        solution[1],
+        WEAK_DRIVE * reference[1],
+        atol=1e-5 * WEAK_DRIVE * np.abs(reference[1]).max(),
+    )
+    np.testing.assert_array_equal(solution[2], 0.0)
+
+
+def test_residual_is_the_worst_class():
+    """The reported residual is the largest of the per-class residuals."""
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    intensity = _gaussian(RADIAL.r, 1.0, WAIST)
+    alone = [
+        _solve_scaled(medium, intensity, only, LOOSE_TOLERANCE, None)[1]
+        for only in np.eye(N_VELOCITY)
+    ]
+    _, together = _solve_scaled(
+        medium, intensity, np.ones(N_VELOCITY), LOOSE_TOLERANCE, None
+    )
+    assert min(alone) < 0.9 * max(alone)
+    assert together == pytest.approx(max(alone), rel=1e-12)
+
+
 def test_rejects_bad_shapes_and_grids():
     transport = default_transport(CONSERVING_TABLE)
     medium = nonlocal_medium(RADIAL, CONSERVING_TABLE, transport)
@@ -195,8 +283,24 @@ def test_rejects_bad_shapes_and_grids():
         nonlocal_medium(
             plane_grid(window, window, math.inf), CONSERVING_TABLE, transport
         )
-    with pytest.raises(ValueError, match="positive"):
-        Transport(1.0, 0.0, CELL_RADIUS)
+    state = chi_map(medium, np.zeros(RADIAL.r.size))[1]
+    short = state._replace(deviation=state.deviation[..., :-1])
+    with pytest.raises(ValueError, match="initial state shape"):
+        chi_map(medium, np.zeros(RADIAL.r.size), initial=short)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        (1.0, 0.0, CELL_RADIUS),
+        (-1.0, 1.0, CELL_RADIUS),
+        (1.0, 1.0, 0.0),
+        (math.nan, 1.0, CELL_RADIUS),
+    ],
+)
+def test_transport_rejects_unphysical_fields(fields):
+    with pytest.raises(ValueError, match="need rate > 0, speed >= 0"):
+        Transport(*fields)
 
 
 def test_off_centre_window_sees_the_wall_on_the_cell_axis():

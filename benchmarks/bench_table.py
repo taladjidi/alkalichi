@@ -1,6 +1,6 @@
 """Wall time of build_chi_table at the owner cell, printed as one JSON line with its configuration.
 
-Usage: uv run python benchmarks/bench_table.py --devices 16 [--detuning -2e9] [--backend cuda]
+Usage: uv run python benchmarks/bench_table.py --devices 16 [--detuning -2e9] [--backend cuda] [--method direct]
 The wall time includes tracing and compilation, as a user's first call does.
 """
 
@@ -25,6 +25,7 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--n-velocity", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--solver", default=None, help="float64, mixed or float32")
+    parser.add_argument("--method", default=None, help="poles or direct")
     parser.add_argument("--repeats", type=int, default=1)
     return parser.parse_args()
 
@@ -49,6 +50,7 @@ def main() -> None:
             n_velocity=args.n_velocity,
             batch_size=args.batch_size,
             solver=args.solver,
+            method=args.method,
         )
         walls.append(time.perf_counter() - start)
     device = jax.devices()[0]
