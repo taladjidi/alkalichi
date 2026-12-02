@@ -10,9 +10,11 @@ MAX_POINTS = 40001  # nodes; search cap, 24x the 1689 of the Rb87 D2 resonance a
 
 
 def doppler_mesh(n_points: int) -> tuple[np.ndarray, np.ndarray]:
-    """Trapezoid nodes and weights for the unit-variance Gaussian velocity average.
+    """Trapezoid nodes and weights for the Gaussian velocity average exp(-x^2) / sqrt(pi).
 
-    The weights sum to 1, and the nodes are x = v / u on [-VELOCITY_CUTOFF, VELOCITY_CUTOFF].
+    The nodes are x = v / u on [-VELOCITY_CUTOFF, VELOCITY_CUTOFF]. The weights sum to 1 only
+    up to the trapezoid error of the mesh: 3.385 at n = 3, 1 + 1e-4 at n = 13, 1 + 2.5e-12 at
+    n = 21, 1 to rounding from n = 41 (measured on this function).
 
     Args:
         n_points: Number of nodes, odd and at least 3. An odd n keeps x = 0 on the mesh.
