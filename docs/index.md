@@ -56,6 +56,7 @@ how-to/detuning
 how-to/cell-parameters
 how-to/physics-terms
 how-to/use-table
+how-to/use-in-nlse
 how-to/nonlocal-slab
 how-to/performance
 ```
