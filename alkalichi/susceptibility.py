@@ -38,8 +38,8 @@ class Rates(NamedTuple):
     Attributes:
         density: Number density N, m^-3.
         self_broadening: Self-broadening rate Gamma_self, rad/s.
-        transit: Wall-transit rate Gamma_t, rad/s.
-        ground_relaxation: Spin-exchange rate R_SE, rad/s.
+        transit: Rate Gamma_t at which atoms cross the beam, s^-1; 0 switches transit off.
+        ground_relaxation: Spin-exchange rate R_SE, s^-1; 0 switches spin exchange off.
         doppler_width: Doppler width k u, rad/s.
     """
 
@@ -57,7 +57,7 @@ def collision_rates(basis: Basis, line: str, temperature, waist) -> Rates:
         basis: Level basis of the isotope.
         line: "D1" or "D2".
         temperature: Cell temperature, K.
-        waist: Beam waist, m.
+        waist: Beam waist (1/e^2 intensity radius), m.
 
     Returns:
         The Rates of the cell.
@@ -109,7 +109,7 @@ def core_detuning(
 
 
 def chi_prefactor(density, reduced_dipole):
-    """Prefactor 2 N d^2 / (eps0 hbar) of chi, m^2 s^-1 per rad/s times density (SI).
+    """Prefactor 2 N d^2 / (eps0 hbar) of chi, rad/s: chi is it times a coherence per Rabi frequency.
 
     Computed as 2 N (d / sqrt(eps0 hbar))^2: d^2 = 1.3e-57 C^2 m^2 underflows float32, the
     rescaled d / sqrt(eps0 hbar) = 1.2e-6 does not.
@@ -119,7 +119,7 @@ def chi_prefactor(density, reduced_dipole):
         reduced_dipole: Reduced dipole d = <J||er||J'>, C m.
 
     Returns:
-        Prefactor in SI units.
+        Prefactor, rad/s.
     """
     return 2 * density * (reduced_dipole / math.sqrt(VACUUM_PERMITTIVITY * HBAR)) ** 2
 

@@ -93,8 +93,16 @@ def test_convolution_grid_matches_voigt():
 
 
 @pytest.mark.parametrize(
-    "step, width, span", [(0.0, 1.0, (0, 1)), (1.0, -1.0, (0, 1)), (1.0, 1.0, (1, 0))]
+    "step, width, span",
+    [
+        (0.0, 1.0, (0, 1)),
+        (1.0, -1.0, (0, 1)),
+        (1.0, 1.0, (1, 0)),
+        (math.nan, 1.0, (0, 1)),
+        (1.0, math.inf, (0, 1)),
+        (1.0, 1.0, (0, math.inf)),
+    ],
 )
 def test_convolution_grid_invalid(step, width, span):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="need finite step > 0"):
         convolution_grid(span, step, width)

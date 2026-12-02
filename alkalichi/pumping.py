@@ -9,7 +9,6 @@ sum_ge mu_ge rho_eg and the trace of the full state are rows acting on p.
 """
 
 import functools
-import math
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -35,9 +34,11 @@ from alkalichi.susceptibility import (
 from alkalichi.table import (
     INTENSITY_MAX,
     INTENSITY_MIN,
+    check_cell,
     doppler_tolerance,
     production_basis,
     table_intensities,
+    table_points,
 )
 
 PUMPING_POINTS_PER_DECADE = 64  # log-I nodes per decade; the interpolation error scales as h^2 and was measured at 1e-4 relative chi with 64 per decade (150 C, -2 GHz, w 2.23 mm chi(I) map)
@@ -209,19 +210,6 @@ def _zero_node_pumping(*, detunings, **kwargs) -> LocalPumping:
     return jax.vmap(lambda det: zero_field_pumping(detuning=det, **kwargs))(detunings)
 
 
-def _check_nodes(
-    intensity_min: float, intensity_max: float, points_per_decade: int
-) -> None:
-    """Raise ValueError unless 0 < intensity_min < intensity_max and points_per_decade >= 1."""
-    if not 0 < intensity_min < intensity_max or points_per_decade < 1:
-        raise ValueError(
-            "need 0 < intensity_min < intensity_max and points_per_decade >= 1, got "
-            f"{intensity_min}, {intensity_max}, {points_per_decade}"
-        )
-    else:
-        pass
-
-
 def build_pumping_table(
     temperature: float,
     detuning: float,
@@ -253,9 +241,11 @@ def build_pumping_table(
         The PumpingTable.
 
     Raises:
-        ValueError: On invalid node arguments or a thermal source off the ground populations.
+        ValueError: On a non-positive temperature, a non-finite detuning, invalid node
+            arguments or a thermal source off the ground populations.
     """
-    _check_nodes(intensity_min, intensity_max, points_per_decade)
+    check_cell(temperature, detuning)
+    n_points = table_points(intensity_min, intensity_max, points_per_decade)
     if basis is None:
         basis = production_basis()
     else:
@@ -282,7 +272,6 @@ def build_pumping_table(
         "fast": fast,
         "detunings": _class_detunings(delta, rates, velocities),
     }
-    n_points = round(points_per_decade * math.log10(intensity_max / intensity_min)) + 1
     positive = table_intensities(intensity_min, intensity_max, n_points)
     rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
     nodes = jax.lax.map(functools.partial(_node_pumping, **kwargs), rabi)
@@ -328,13 +317,15 @@ def interpolation_weights(nodes, intensity) -> tuple[Array, Array]:
     nodes = jnp.asarray(nodes)  # numpy or jax nodes (traced inside jit)
     clipped = jnp.clip(jnp.asarray(intensity), 0.0, nodes[-1])
     index = jnp.searchsorted(nodes[1:-1], clipped, side="right")  # interval [i, i + 1]
-    low = nodes[index]
+    first = index == 0
+    low = jnp.where(first, nodes[1], nodes[index])
     high = nodes[index + 1]
     linear = clipped / high
-    logarithmic = jnp.log(
-        jnp.maximum(clipped, nodes[1]) / jnp.maximum(low, nodes[1])
-    ) / jnp.log(high / jnp.maximum(low, nodes[1]))
-    return index, jnp.where(index == 0, linear, logarithmic)
+    # The log form is 0/0 on the first interval: give it the next one there, so that the
+    # untaken branch stays finite and jax.grad of the weight is not NaN.
+    span = jnp.log(jnp.where(first, nodes[2], high) / low)
+    logarithmic = jnp.log(jnp.maximum(clipped, nodes[1]) / low) / span
+    return index, jnp.where(first, linear, logarithmic)
 
 
 def interpolate_rows(values, index: Array, weight: Array) -> Array:

@@ -3,7 +3,6 @@ import math
 import numpy as np
 import pytest
 from alkalichi.ballistic import (
-    BOX_MARGIN,
     PlaneGrid,
     check_plane_box,
     crop,
@@ -18,6 +17,7 @@ from scipy import integrate, special
 SPEED = 284.5  # m/s; most probable Rb87 speed at 150 C
 RATE = 9.39e4  # s^-1; R_SE at 150 C
 WAIST = 0.5e-3  # m; Gaussian test source exp(-2 r^2 / w^2)
+BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
 
 
 def _weighted_kernel(radius):

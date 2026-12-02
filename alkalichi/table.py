@@ -44,6 +44,7 @@ INTENSITY_AXIS = (
     "intensity"  # name of the device-mesh axis the intensities are split over
 )
 METHODS = ("poles", "direct")  # table algorithms; poles needs the native extension
+MIN_TABLE_POINTS = 2  # nodes; fewer cannot hold both grid edges
 
 
 @dataclass(frozen=True)
@@ -97,32 +98,61 @@ class ChiTable:
 def table_intensities(
     intensity_min: float, intensity_max: float, n_points: int
 ) -> np.ndarray:
-    """Intensity nodes, logspace in log10 I between the two edges."""
+    """Intensity nodes of a table, evenly spaced in log10 I between the two edges.
+
+    Args:
+        intensity_min: Lower grid edge, W/m^2.
+        intensity_max: Upper grid edge, W/m^2.
+        n_points: Number of nodes.
+
+    Returns:
+        The nodes, W/m^2, shape (n_points,).
+    """
     return np.logspace(math.log10(intensity_min), math.log10(intensity_max), n_points)
+
+
+def table_points(
+    intensity_min: float, intensity_max: float, points_per_decade: int
+) -> int:
+    """Number of log-I nodes between the two edges at points_per_decade.
+
+    Raises:
+        ValueError: Unless 0 < intensity_min < intensity_max < inf, points_per_decade >= 1 and
+            the grid has at least MIN_TABLE_POINTS nodes.
+    """
+    if not 0 < intensity_min < intensity_max < math.inf or points_per_decade < 1:
+        raise ValueError(
+            "need 0 < intensity_min < intensity_max < inf and points_per_decade >= 1, got "
+            f"{intensity_min}, {intensity_max}, {points_per_decade}"
+        )
+    else:
+        n_points = (
+            round(points_per_decade * math.log10(intensity_max / intensity_min)) + 1
+        )
+    if n_points < MIN_TABLE_POINTS:
+        raise ValueError(
+            f"{points_per_decade} points per decade put {n_points} node on "
+            f"[{intensity_min}, {intensity_max}]; need {MIN_TABLE_POINTS} to reach both edges"
+        )
+    else:
+        return n_points
+
+
+def check_cell(temperature: float, detuning: float, waist: float = math.inf) -> None:
+    """Raise ValueError unless T is positive and finite, the detuning finite and the waist positive."""
+    if not (0 < temperature < math.inf and math.isfinite(detuning) and waist > 0):
+        raise ValueError(
+            "need a finite temperature > 0, a finite detuning and a waist > 0, got "
+            f"{temperature}, {detuning}, {waist}"
+        )
+    else:
+        pass
 
 
 @functools.cache
 def production_basis() -> Basis:
     """Basis of the production table: Rb87 D2 in the Zeeman delta-m = 0 sector, built once per process."""
     return build_basis(PRODUCTION_ISOTOPE, PRODUCTION_LINES, PRODUCTION_RESOLUTION)
-
-
-def _check_edges(intensity_min: float, intensity_max: float) -> None:
-    """Raise ValueError unless 0 < intensity_min < intensity_max."""
-    if not 0 < intensity_min < intensity_max:
-        raise ValueError(
-            f"need 0 < intensity_min < intensity_max, got {intensity_min}, {intensity_max}"
-        )
-    else:
-        pass
-
-
-def _check_density(points_per_decade: int) -> None:
-    """Raise ValueError unless points_per_decade is at least 1."""
-    if points_per_decade < 1:
-        raise ValueError(f"points_per_decade must be >= 1, got {points_per_decade}")
-    else:
-        pass
 
 
 def _check_method(method: str) -> None:
@@ -141,6 +171,14 @@ def _check_pole_status(status: np.ndarray) -> None:
         raise ValueError(
             "singular velocity class in the pole setup; use method='direct'"
         )
+    else:
+        pass
+
+
+def _check_finite(chi: np.ndarray, chi_zero: complex) -> None:
+    """Raise RuntimeError if the table holds a non-finite chi (it would corrupt a propagation silently)."""
+    if not (np.all(np.isfinite(chi)) and np.isfinite(chi_zero)):
+        raise RuntimeError("the chi table is not finite; check the cell parameters")
     else:
         pass
 
@@ -330,6 +368,7 @@ def build_chi_table(
     *,
     basis: Basis | None = None,
     detuning_reference: str = DEFAULT_DETUNING_REFERENCE,
+    rates: Rates | None = None,
     intensity_min: float = INTENSITY_MIN,
     intensity_max: float = INTENSITY_MAX,
     points_per_decade: int = POINTS_PER_DECADE,
@@ -346,15 +385,18 @@ def build_chi_table(
     cores. method "direct" solves every (intensity, velocity) steady state with the JAX
     solvers, the intensities split evenly over devices. JAX exposes one CPU device by
     default; call jax.config.update("jax_num_cpu_devices", n) before the first JAX
-    computation to get n of them (measured 3.7x end to end on 16 threads of an M3 Max,
-    benchmarks/README.md).
+    computation to get n of them (method "direct" only: measured 3.7x end to end on 16
+    threads of an M3 Max, benchmarks/README.md; the pole method ignores devices).
 
     Args:
         temperature: Cell temperature, K.
-        waist: Beam waist, m.
+        waist: Beam waist (1/e^2 intensity radius), m.
         detuning: Lab detuning from detuning_reference, Hz.
         basis: Level basis; defaults to production_basis().
         detuning_reference: Name of the absolute reference of the detuning.
+        rates: Rates of the cell; defaults to collision_rates at temperature and waist.
+            Pass a modified copy (rates._replace(transit=0.0)) to switch a physics term
+            off; temperature and waist are then only recorded in the table.
         intensity_min: Lower grid edge, W/m^2.
         intensity_max: Upper grid edge, W/m^2.
         points_per_decade: Grid nodes per decade of intensity.
@@ -375,12 +417,14 @@ def build_chi_table(
         The ChiTable with chi(I_k) and the exact chi_zero.
 
     Raises:
-        ValueError: On invalid edges, points_per_decade, an unknown reference, no devices,
-            an unknown method or solver, "poles" without the native extension, or a
-            singular velocity class in the pole setup.
+        ValueError: On a non-positive temperature or waist, a non-finite detuning, invalid
+            edges or points_per_decade, an unknown reference, no devices, an unknown
+            method or solver, "poles" without the native extension, or a singular velocity
+            class in the pole setup.
+        RuntimeError: If the table is not finite.
     """
-    _check_edges(intensity_min, intensity_max)
-    _check_density(points_per_decade)
+    check_cell(temperature, detuning, waist)
+    n_points = table_points(intensity_min, intensity_max, points_per_decade)
     if method is None:
         method = _default_method()
     else:
@@ -391,8 +435,10 @@ def build_chi_table(
         pass
     delta = core_detuning(basis, detuning, detuning_reference)
     line = DETUNING_REFERENCES[detuning_reference].line
-    n_points = round(points_per_decade * math.log10(intensity_max / intensity_min)) + 1
-    rates = collision_rates(basis, line, temperature, waist)
+    if rates is None:
+        rates = collision_rates(basis, line, temperature, waist)
+    else:
+        pass
     if n_velocity is None:
         tolerance = doppler_tolerance(basis.wavelength[line])
         n_velocity = default_velocity_points(basis, line, rates, delta, tolerance)
@@ -440,6 +486,7 @@ def build_chi_table(
             mesh=mesh,
             solver=solver,
         )
+    _check_finite(chi, chi_zero)
     return ChiTable(
         intensity_min=intensity_min,
         intensity_max=intensity_max,
@@ -466,8 +513,22 @@ def interpolate_chi(table: ChiTable, intensity):
 
     Inside the grid, chi is linear in log I between nodes. Below I_min it is
     chi_zero + (chi[0] - chi_zero) * I / I_min. Above I_max it is clamped to chi[-1].
+
+    Args:
+        table: The chi table.
+        intensity: Intensities, W/m^2, any shape, >= 0.
+
+    Returns:
+        Total chi (chi_zero included), complex, of the intensity's shape.
+
+    Raises:
+        ValueError: If an intensity is negative or NaN.
     """
     intensity = np.asarray(intensity, dtype=float)
+    if not np.all(intensity >= 0):
+        raise ValueError("intensities must be >= 0")
+    else:
+        pass
     log_nodes = np.log10(
         table_intensities(table.intensity_min, table.intensity_max, table.n_points)
     )

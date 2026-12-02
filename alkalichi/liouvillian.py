@@ -20,7 +20,7 @@ import numpy as np
 from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
 
-from alkalichi.basis import Basis
+from alkalichi.basis import Basis, to_rational
 from alkalichi.constants import ISOTOPES
 
 ELECTRON_SPIN_CASIMIR = (
@@ -179,14 +179,9 @@ def _line_readout(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
     return c.reshape(-1) @ v
 
 
-def _to_rational(value: Fraction) -> Rational:
-    """Exact sympy Rational of a Fraction."""
-    return Rational(value.numerator, value.denominator)
-
-
 def _uncoupled_states(nuclear_spin: Fraction) -> list[tuple[Rational, Rational]]:
     """Uncoupled (m_I, m_S) pairs: m_I = I..-I, each with m_S = +1/2 then -1/2."""
-    spin = _to_rational(nuclear_spin)
+    spin = to_rational(nuclear_spin)
     m_i_values = [spin - k for k in range(int(2 * spin) + 1)]
     return [
         (m_i, m_s) for m_i in m_i_values for m_s in (Rational(1, 2), Rational(-1, 2))
@@ -208,7 +203,7 @@ def _coupling_matrix(
     basis: Basis, states: list[tuple[Rational, Rational]]
 ) -> np.ndarray:
     """Clebsch-Gordan rows: one per ground Zeeman level, columns in the uncoupled basis."""
-    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
+    spin = to_rational(ISOTOPES[basis.isotope].nuclear_spin)
     u = np.zeros((basis.ground.size, len(states)))
     for row, index in enumerate(basis.ground):
         label = basis.labels[index]
@@ -251,6 +246,8 @@ def spin_exchange_complex(basis: Basis) -> np.ndarray:
 
     This is Happer's d rho/dt = R_SE (S.rho.S - 3/4 rho) on the ground block, equal to
     R_SE (Tr_S(rho) x 1/2 - rho) (Walker & Happer 1997; notes/research/collisions.md).
+    The mean spin <S> of the vapour is taken as 0 (pi light, B = 0): the term in <S>.S of
+    the general exchange equation is dropped.
     Optical and excited elements are untouched.
     """
     n = basis.energy.size

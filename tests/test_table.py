@@ -1,5 +1,6 @@
 """chi(I) table on the Zeeman production basis: grid, nodes, interpolation and arguments."""
 
+import functools
 import math
 
 import jax
@@ -23,6 +24,7 @@ from alkalichi.table import (
     doppler_tolerance,
     interpolate_chi,
     table_intensities,
+    table_points,
 )
 
 T_OWNER = 423.15  # K; owner 2026-12-01
@@ -57,9 +59,19 @@ MIXED_BATCH = (
 MIXED_RTOL = 1e-12  # relative; float32 LU + 2 refinements, measured 1.3e-14 on chi
 POLES_RTOL = 1e-12  # relative per node (N6 spec); measured 1.01e-14 nodes, 6.2e-16 chi_zero (Zeeman, -2 GHz, 41 classes, 49 nodes)
 FLOAT32_BAND = (
-    4e-9,
-    4e-7,
-)  # max |chi_float32 - chi_float64| of the owner table; measured 4.11e-8 (M3 Max), x10 either way; 606x doppler_tolerance
+    2e-9,
+    2e-7,
+)  # max |chi_float32 - chi_float64| of the 49-node direct table; measured 2.18e-8 (M3 Max), x10 either way; the lower bound guards against a silent float64 run
+POLES_FLOAT32_BAND = (
+    5e-11,
+    5e-9,
+)  # same for the native float32 pole table; measured 5.18e-10 (M3 Max), x10 either way
+RESONANCE = 0.0  # Hz from F2_F3p; on resonance some classes take the LU fallback of the pole setup
+RESONANCE_VELOCITY = 201  # Doppler nodes of the on-resonance comparison; the default 1701 costs 3.9 s in "direct"
+RESONANCE_RTOL = 2e-11  # relative per node, poles vs direct at 0 GHz; measured 2.19e-12 at the default 1701 classes
+GPU_VELOCITY = 21  # Doppler nodes of the GPU batch-size default check
+GPU_BATCH = 64  # GPU_MATRICES_PER_STEP 1344 / 21
+EXACT_NODES = (0, 24, 48)  # first, middle and last node of a 49-node table
 
 
 def _exact(intensity):
@@ -83,6 +95,23 @@ def table():
     return build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, devices=CPU)
 
 
+SMALL = {"points_per_decade": SMALL_DENSITY, "n_velocity": N_VELOCITY}
+
+
+@pytest.fixture(scope="module")
+def direct():
+    """49-node float64 "direct" table over the four CPU devices, the reference of the comparisons."""
+    return build_chi_table(
+        T_OWNER,
+        WAIST,
+        DETUNING,
+        devices=CPU,
+        method="direct",
+        solver="float64",
+        **SMALL,
+    )
+
+
 @pytest.mark.parametrize(("detuning", "n_velocity"), DEFAULT_VELOCITY.items())
 def test_default_velocity_points(detuning, n_velocity):
     """The default Doppler mesh follows the detuning: coarse in the wing, fine on resonance."""
@@ -91,56 +120,79 @@ def test_default_velocity_points(detuning, n_velocity):
     assert default_velocity_points(ZEEMAN, "D2", _RATES, delta, tolerance) == n_velocity
 
 
-def test_sharded_matches_one_device():
+def test_sharded_matches_one_device(direct):
     """Splitting the intensities over four CPU devices (49 -> 52 padded) changes no node."""
-    kwargs = {
-        "points_per_decade": SMALL_DENSITY,
-        "n_velocity": N_VELOCITY,
-        "method": "direct",
-    }
-    one = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU[:1], **kwargs)
-    four = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU, **kwargs)
-    assert len(CPU) == CPU_DEVICES
-    np.testing.assert_array_equal(four.chi, one.chi)
-
-
-def test_mixed_solver_matches_float64():
-    """The mixed solver, batched, gives the float64 table and the float64 jvp chi_zero."""
-    kwargs = {
-        "points_per_decade": SMALL_DENSITY,
-        "n_velocity": N_VELOCITY,
-        "devices": CPU,
-        "method": "direct",
-    }
-    double = build_chi_table(T_OWNER, WAIST, DETUNING, solver="float64", **kwargs)
-    mixed = build_chi_table(
-        T_OWNER, WAIST, DETUNING, solver="mixed", batch_size=MIXED_BATCH, **kwargs
+    one = build_chi_table(
+        T_OWNER, WAIST, DETUNING, devices=CPU[:1], method="direct", **SMALL
     )
-    assert (double.solver, mixed.solver) == ("float64", "mixed")
-    assert (double.batch_size, mixed.batch_size) == (None, MIXED_BATCH)
-    np.testing.assert_allclose(mixed.chi, double.chi, rtol=MIXED_RTOL, atol=0)
-    assert mixed.chi_zero == pytest.approx(double.chi_zero, rel=MIXED_RTOL)
+    assert len(CPU) == CPU_DEVICES
+    np.testing.assert_array_equal(direct.chi, one.chi)
 
 
-def test_float32_error_band(table):
+def test_mixed_solver_matches_float64(direct):
+    """The mixed solver, batched, gives the float64 table and the float64 jvp chi_zero."""
+    mixed = build_chi_table(
+        T_OWNER,
+        WAIST,
+        DETUNING,
+        devices=CPU,
+        method="direct",
+        solver="mixed",
+        batch_size=MIXED_BATCH,
+        **SMALL,
+    )
+    assert (direct.solver, mixed.solver) == ("float64", "mixed")
+    assert (direct.batch_size, mixed.batch_size) == (None, MIXED_BATCH)
+    np.testing.assert_allclose(mixed.chi, direct.chi, rtol=MIXED_RTOL, atol=0)
+    assert mixed.chi_zero == pytest.approx(direct.chi_zero, rel=MIXED_RTOL)
+
+
+def test_float32_error_band(direct):
     """The global float32 precision gives a plain-float32 table within its measured error band."""
     with using_precision("float32"):
         single = build_chi_table(
-            T_OWNER,
-            WAIST,
-            DETUNING,
-            n_velocity=N_VELOCITY,
-            devices=CPU,
-            method="direct",
+            T_OWNER, WAIST, DETUNING, devices=CPU, method="direct", **SMALL
         )
-    assert (single.solver, single.precision, table.precision) == (
+    assert (single.solver, single.precision, direct.precision) == (
         "float32",
         "float32",
         "float64",
     )
     assert get_precision() == "float64"
-    error = np.max(np.abs(single.chi - table.chi))
+    error = np.max(np.abs(single.chi - direct.chi))
     assert FLOAT32_BAND[0] < error < FLOAT32_BAND[1]
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_poles_float32_error_band(direct):
+    """solver="float32" runs the native float32 pole kernels: off float64 by their measured error."""
+    single = build_chi_table(
+        T_OWNER,
+        WAIST,
+        DETUNING,
+        devices=CPU,
+        method="poles",
+        solver="float32",
+        **SMALL,
+    )
+    assert (single.method, single.precision) == ("poles", "float32")
+    error = np.max(np.abs(single.chi - direct.chi))
+    assert POLES_FLOAT32_BAND[0] < error < POLES_FLOAT32_BAND[1]
+
+
+@pytest.mark.parametrize(
+    ("precision", "platform", "solver", "batch_size"),
+    [
+        ("float64", "cpu", "float64", None),
+        ("float64", "gpu", "mixed", GPU_BATCH),
+        ("float32", "gpu", "float32", GPU_BATCH),
+    ],
+)
+def test_platform_defaults(precision, platform, solver, batch_size):
+    """The default solver follows the precision, then the platform; GPUs batch 1344 matrices."""
+    with using_precision(precision):
+        assert table_module._default_solver(platform) == solver
+    assert table_module._default_batch_size(platform, GPU_VELOCITY) == batch_size
 
 
 def test_defaults_to_production_basis(table):
@@ -153,12 +205,55 @@ def test_defaults_to_production_basis(table):
         DETUNING,
     )
     assert table.wavelength == ZEEMAN.wavelength["D2"]
-    assert (table.n_velocity, table.solver, table.method, table.batch_size) == (
+    assert (table.n_velocity, table.solver, table.batch_size) == (
         N_VELOCITY,
         "float64",
-        "poles" if native.available() else "direct",
         None,
     )
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_default_method_is_poles(table):
+    """With the native extension built, the default method is "poles"."""
+    assert table.method == "poles"
+
+
+def test_default_mesh_on_resonance():
+    """Without n_velocity the mesh is default_velocity_points: 1701 classes on resonance."""
+    table = (
+        build_chi_table(
+            T_OWNER, WAIST, RESONANCE, points_per_decade=SMALL_DENSITY, devices=CPU[:1]
+        )
+        if native.available()
+        else None
+    )
+    if table is None:
+        pytest.skip("1701 classes cost 3.9 s without the native extension")
+    else:
+        assert table.n_velocity == DEFAULT_VELOCITY[RESONANCE]
+
+
+def test_rates_override_switches_transit_off():
+    """An explicit Rates replaces the cell's: without transit the nodes follow those rates."""
+    rates = _RATES._replace(transit=jnp.zeros(()))
+    ablated = build_chi_table(
+        T_OWNER, WAIST, DETUNING, rates=rates, devices=CPU[:1], **SMALL
+    )
+    grid = table_intensities(1.0, 1e6, ablated.n_points)
+    for k in EXACT_NODES:
+        expected = complex(
+            susceptibility(
+                grid[k],
+                basis=ZEEMAN,
+                sup=_SUP,
+                line="D2",
+                delta=_DELTA,
+                rates=rates,
+                mesh=_MESH,
+            )
+        )
+        assert ablated.chi[k] == pytest.approx(expected, rel=1e-12)
+        assert ablated.chi[k] != pytest.approx(_exact(grid[k]), rel=1e-6)
 
 
 def test_unknown_method_raises():
@@ -176,19 +271,55 @@ def test_poles_need_extension(monkeypatch):
 
 
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
-def test_poles_matches_direct_table():
+def test_poles_matches_direct_table(direct):
     """The native pole table gives the JAX direct table at every node, and the same chi_zero."""
-    kwargs = {
-        "points_per_decade": SMALL_DENSITY,
-        "n_velocity": N_VELOCITY,
-        "devices": CPU,
-    }
-    poles = build_chi_table(T_OWNER, WAIST, DETUNING, method="poles", **kwargs)
-    direct = build_chi_table(T_OWNER, WAIST, DETUNING, method="direct", **kwargs)
+    poles = build_chi_table(
+        T_OWNER, WAIST, DETUNING, devices=CPU, method="poles", **SMALL
+    )
     assert (poles.method, direct.method, poles.batch_size) == (*METHODS, None)
     error = np.max(np.abs(poles.chi - direct.chi) / np.abs(direct.chi))
     assert error <= POLES_RTOL
     assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=POLES_RTOL)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_poles_matches_direct_on_resonance():
+    """On resonance, where classes take the LU fallback, poles still give the direct table."""
+    kwargs = {
+        "points_per_decade": SMALL_DENSITY,
+        "n_velocity": RESONANCE_VELOCITY,
+        "devices": CPU,
+    }
+    poles = build_chi_table(T_OWNER, WAIST, RESONANCE, method="poles", **kwargs)
+    direct = build_chi_table(T_OWNER, WAIST, RESONANCE, method="direct", **kwargs)
+    error = np.max(np.abs(poles.chi - direct.chi) / np.abs(direct.chi))
+    assert error <= RESONANCE_RTOL
+    assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=RESONANCE_RTOL)
+
+
+def _singular_table(table, *args, **kwargs):
+    """Pole sums of table with every class marked singular."""
+    sums = dict(table(*args, **kwargs))
+    sums["status"] = np.full_like(sums["status"], native.STATUS_SINGULAR)
+    return sums
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_singular_class_raises(monkeypatch):
+    """A velocity class the pole setup reports singular raises instead of entering the table."""
+    monkeypatch.setattr(
+        native, "table", functools.partial(_singular_table, native.table)
+    )
+    with pytest.raises(ValueError, match="singular velocity class"):
+        build_chi_table(T_OWNER, WAIST, DETUNING, method="poles", **SMALL)
+
+
+def test_non_finite_table_raises():
+    """A NaN node or chi_zero raises RuntimeError before the table is returned."""
+    with pytest.raises(RuntimeError, match="not finite"):
+        table_module._check_finite(np.array([1.0 + 0j, np.nan]), 1.0 + 0j)
+    with pytest.raises(RuntimeError, match="not finite"):
+        table_module._check_finite(np.array([1.0 + 0j]), complex(np.inf, 0.0))
 
 
 def test_grid(table):
@@ -238,8 +369,15 @@ def test_clamp_above_maximum(table):
     assert interpolate_chi(table, 2e6) == table.chi[-1]
 
 
+@pytest.mark.parametrize("intensity", [-1.0, [1.0, np.nan]])
+def test_negative_intensity_raises(table, intensity):
+    """A negative or NaN intensity raises ValueError instead of extrapolating."""
+    with pytest.raises(ValueError, match="must be >= 0"):
+        interpolate_chi(table, intensity)
+
+
 def test_hyperfine_ablation_table():
-    """The hyperfine ablation table has 8 points per decade and the same chi_zero."""
+    """The hyperfine ablation table has the Zeeman chi_zero and the hyperfine chi at its nodes."""
     table = build_chi_table(
         T_OWNER,
         WAIST,
@@ -252,19 +390,60 @@ def test_hyperfine_ablation_table():
     assert table.resolution == "hyperfine"
     assert table.n_points == 49
     assert table.chi_zero == pytest.approx(CHI_ZERO, rel=1e-12)
+    grid = table_intensities(1.0, 1e6, table.n_points)
+    sup = build_superoperators(HYPERFINE)
+    for k in EXACT_NODES:
+        expected = complex(
+            susceptibility(
+                grid[k],
+                basis=HYPERFINE,
+                sup=sup,
+                line="D2",
+                delta=_DELTA,
+                rates=_RATES,
+                mesh=_MESH,
+            )
+        )
+        assert table.chi[k] == pytest.approx(expected, rel=1e-12)
+    assert table.chi[-1] != pytest.approx(_exact(grid[-1]), rel=1e-3)
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("kwargs", "match"),
     [
-        {"intensity_min": 0.0},
-        {"intensity_min": 1e6, "intensity_max": 1.0},
-        {"points_per_decade": 0},
-        {"detuning_reference": "F1_F0p"},
-        {"devices": []},
+        ({"intensity_min": 0.0}, "0 < intensity_min"),
+        ({"intensity_min": 1e6, "intensity_max": 1.0}, "0 < intensity_min"),
+        ({"points_per_decade": 0}, "points_per_decade >= 1"),
+        ({"intensity_max": 2.0, "points_per_decade": 1}, "1 node"),
+        ({"detuning_reference": "F1_F0p"}, "F1_F0p"),
+        ({"devices": []}, "at least one device"),
     ],
 )
-def test_invalid_arguments(kwargs):
+def test_invalid_arguments(kwargs, match):
     """Invalid edges, density, reference or an empty device list raise ValueError."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=match):
         build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        (0.0, WAIST, DETUNING),
+        (-5.0, WAIST, DETUNING),
+        (math.inf, WAIST, DETUNING),
+        (T_OWNER, 0.0, DETUNING),
+        (T_OWNER, -1e-3, DETUNING),
+        (T_OWNER, WAIST, math.nan),
+    ],
+)
+def test_invalid_cell_raises(cell):
+    """A non-positive temperature or waist or a non-finite detuning raises, not a NaN table."""
+    with pytest.raises(ValueError, match="finite temperature > 0"):
+        build_chi_table(*cell, n_velocity=N_VELOCITY)
+
+
+def test_table_points():
+    """512 points per decade over six decades are 3073 nodes."""
+    assert table_points(1.0, 1e6, 512) == GRID_POINTS
+    with pytest.raises(ValueError, match="intensity_max < inf"):
+        table_points(1.0, math.inf, 512)

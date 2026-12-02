@@ -134,11 +134,16 @@ def convolution_grid(
         with m = ceil(VELOCITY_CUTOFF * doppler_width / step).
 
     Raises:
-        ValueError: If step or doppler_width is not positive, or span is decreasing.
+        ValueError: If step or doppler_width is not positive and finite, or span is not
+            finite and increasing.
     """
-    if step <= 0 or doppler_width <= 0 or span[1] < span[0]:
+    if not (
+        0 < step < math.inf
+        and 0 < doppler_width < math.inf
+        and -math.inf < span[0] <= span[1] < math.inf
+    ):
         raise ValueError(
-            f"need step > 0, doppler_width > 0, span[0] <= span[1]; got {step}, {doppler_width}, {span}"
+            f"need finite step > 0, doppler_width > 0, span[0] <= span[1]; got {step}, {doppler_width}, {span}"
         )
     else:
         n_half = math.ceil(VELOCITY_CUTOFF * doppler_width / step)

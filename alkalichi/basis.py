@@ -69,7 +69,7 @@ class Basis:
     mass: float
 
 
-def _to_rational(value: Fraction | int) -> Rational:
+def to_rational(value: Fraction | int) -> Rational:
     """Converts a Fraction or an int to a sympy Rational."""
     return Rational(value.numerator, value.denominator)
 
@@ -92,9 +92,7 @@ def reduced_f_ratio(
     phase = int(fp + j + 1 + nuclear_spin)
     weight = np.sqrt(float((2 * fp + 1) * (2 * j + 1)))
     six_j = float(
-        wigner_6j(
-            _to_rational(j), _to_rational(jp), 1, fp, f, _to_rational(nuclear_spin)
-        )
+        wigner_6j(to_rational(j), to_rational(jp), 1, fp, f, to_rational(nuclear_spin))
     )
     return (-1) ** phase * weight * six_j
 

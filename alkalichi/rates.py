@@ -87,7 +87,7 @@ def self_broadening_rate(line_name: str, line: LineData, density):
 
 
 def transit_rate(temperature, mass, waist):
-    """Wall-transit rate of atoms leaving a Gaussian beam of waist w (Sagle 1996).
+    """Transit rate of atoms crossing a Gaussian beam of waist w, 1/e^2 intensity radius (Sagle 1996).
 
     Args:
         temperature: Vapour temperature, K.

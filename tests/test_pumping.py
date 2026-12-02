@@ -1,5 +1,6 @@
 import dataclasses
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -117,6 +118,24 @@ def test_interpolation_weights():
     np.testing.assert_allclose(weight, [0.0, 0.0, 0.5, 0.0, 0.5, 1.0], atol=1e-14)
     values = interpolate_rows(nodes, index, weight)
     np.testing.assert_allclose(np.asarray(values)[[1, 2, 5]], [0.0, 500.0, 1e5])
+
+
+def test_interpolation_weight_gradient_is_finite():
+    """The slope d weight / d I is 1 / I_1 on the linear first interval, not the NaN of a 0/0 log."""
+    nodes = TABLE.intensities
+    slope = jax.vmap(jax.grad(lambda i: interpolation_weights(nodes, i)[1]))(
+        jnp.array([0.0, 500.0, 2e3])
+    )
+    # At I = 0 exactly the clip to [0, I_max] halves the slope (JAX tie rule), still finite.
+    np.testing.assert_allclose(
+        slope, [0.5e-3, 1e-3, 1 / (2e3 * np.log(10.0))], rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("cell", [(0.0, DETUNING), (TEMPERATURE, np.inf)])
+def test_build_rejects_bad_cell(cell):
+    with pytest.raises(ValueError, match="finite temperature > 0"):
+        build_pumping_table(*cell, n_velocity=3)
 
 
 def test_build_rejects_bad_nodes():
