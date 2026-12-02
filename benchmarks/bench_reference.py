@@ -1,11 +1,12 @@
 """Wall time and chi(r) of one tier-3 slab (relax_slab) at the owner regime, beside tier 2.
 
 Usage: uv run python benchmarks/bench_reference.py [--atoms 100000] [--burn-in 40] [--samples 20]
+    [--step 1e-6]
 Prints the configuration, then the wall times (tier 3 includes its compilation) and, per radial
 bin, tier-3 chi with its standard error beside the area average of tier 2's chi_map over the
-same bin. The default run is 6e6 atom-steps: about 29 min on an Apple M3 Max CPU at the
-3.5e3 atom-steps/s measured on the production basis; --atoms 4096 is 2.5e5 atom-steps,
-about 70 s at that rate.
+same bin. The default run is 6e6 atom-steps: 25 min on an Apple M3 Max CPU (3.9e3 atom-steps/s
+on the production basis, measured 2026-12-02 at the defaults with other jobs running);
+--atoms 4096 is 2.5e5 atom-steps, about 60 s at that rate.
 """
 
 import argparse
@@ -17,8 +18,8 @@ import numpy as np
 
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
-DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
-POWER = 1.0  # W; owner regime
+DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02 (~150 rad at 5 W)
+POWER = 5.0  # W; owner working point 2026-12-02
 PIXEL = 100e-6  # m; window pixel, 22 per waist (benchmarks/bench_slab.py)
 WINDOW = 128  # pixels per side: 12.8 mm, inside the 25.4 mm cell; edge I = 7e-8 I_0
 STEP = 1e-6  # s; transport step, >> 1 / Gamma = 26 ns
@@ -38,6 +39,13 @@ def _arguments() -> argparse.Namespace:
         "--burn-in", type=int, default=40, help="steps; 40 us from cold (NOTES)"
     )
     parser.add_argument("--samples", type=int, default=20, help="estimator steps")
+    parser.add_argument(
+        "--step",
+        type=float,
+        default=STEP,
+        help="transport step, s (halve it with"
+        " doubled --burn-in and --samples to check the step error)",
+    )
     return parser.parse_args()
 
 
@@ -78,7 +86,7 @@ def main() -> None:
     grid = plane_grid(x, x, CELL_RADIUS)
     intensity = field_intensity(gaussian_field(grid, POWER, WAIST))
     edges = np.linspace(0.0, BIN_RANGE * WAIST, BINS + 1)
-    sampling = Sampling(STEP, args.burn_in, args.samples, edges)
+    sampling = Sampling(args.step, args.burn_in, args.samples, edges)
     config = {
         "machine": platform.machine(),
         "devices": str(jax.devices()),
@@ -89,7 +97,7 @@ def main() -> None:
         "window": WINDOW,
         "pixel_m": PIXEL,
         "atoms": args.atoms,
-        "step_s": STEP,
+        "step_s": args.step,
         "burn_in_steps": args.burn_in,
         "sample_steps": args.samples,
         "atom_steps": args.atoms * (args.burn_in + args.samples),
