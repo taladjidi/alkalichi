@@ -11,4 +11,7 @@ verification of the code.
 :maxdepth: 1
 
 two-level
+doppler
+saturated-absorption
+ballistic-kernel
 ```
