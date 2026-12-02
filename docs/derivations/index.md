@@ -11,7 +11,9 @@ verification of the code.
 :maxdepth: 1
 
 two-level
+lambda-kerr
 doppler
+poles
 saturated-absorption
 ballistic-kernel
 ```

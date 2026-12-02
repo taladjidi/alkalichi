@@ -11,12 +11,15 @@ rate equations with excitation rate r_F = mu^2 Omega^2 gamma / (2 (delta_F^2 + g
   rho_eF = r_F p_F / (Gamma + Gamma_t),  dq = -(rho_e1 + rho_e2),
   (Gamma_t + R_SE) dp_F = -r_F p_F + Gamma sum_F' B[F'][F] rho_eF' + R_SE p_F dq.
 Then chi / (N d^2 mu^2 / eps0 hbar) = sum_F L_F (p_F + dp_F - rho_eF),
-L_F = (i gamma - delta_F) / (gamma^2 + delta_F^2). Far detuning, |Delta| >> Gamma_t, gamma:
-dp_2 = -dp_1 ~ -Omega^2 gamma p_2 B[2][1] / (2 Delta^2 Gamma_t), so the Kerr term goes as
-(L_2 - L_1) / (Delta^2 Gamma_t): 1/(Delta^3 Gamma_t) for |Delta| << omega_hfs and
-omega_hfs/(Delta^4 Gamma_t) for |Delta| >> omega_hfs (pumping moves atoms between two
-grounds whose chi differ by ~ omega_hfs / Delta^2). The script prints the relative error of
-the rate-equation Omega^2 coefficient against a finite difference of the full OBE.
+L_F = (i gamma - delta_F) / (gamma^2 + delta_F^2). Far detuning, |Delta| >> Gamma_t, gamma,
+the pumping part of the Kerr term is proportional to
+(L_2 - L_1) (B[2][1] p_2 r_2 - B[1][2] p_1 r_1) / (Gamma_t + R_SE). For |Delta| << omega_hfs
+only r_2 counts and it goes as 1/(Delta^3 (Gamma_t + R_SE)). For |Delta| >> omega_hfs,
+|L_2 - L_1| ~ omega_hfs / Delta^2, and with the values below B[2][1] p_2 = B[1][2] p_1 =
+5/48: the omega_hfs/Delta^4 term cancels and the pumping part falls as
+omega_hfs^2/Delta^5 (derived in docs/derivations/lambda-kerr.md; the detunings run
+below reach 2.7 omega_hfs at most, short of that wing). The script prints the relative
+error of the rate-equation Omega^2 coefficient against a finite difference of the full OBE.
 """
 
 import numpy as np
