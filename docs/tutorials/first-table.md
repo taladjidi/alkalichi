@@ -6,16 +6,25 @@ kernelspec:
 
 # Your first χ(I) table
 
-In this tutorial we compute how the susceptibility of a hot ⁸⁷Rb vapour changes with
-the light intensity, then use it to predict the index change and the transmission of a
-20 cm cell. We take a reference regime: the D2 line at 780 nm, a cell
-at 150 °C, a beam of waist 2.23 mm, and a laser 2 GHz below the F = 2 → F′ = 3
-transition. It takes a few seconds on a laptop.
+In this tutorial we compute how the susceptibility $\chi$ of a hot ⁸⁷Rb vapour changes
+with the light intensity $I$, and read from it the index change and the absorption of
+the vapour. We take the reference regime of these pages: the D2 line at 780 nm, a cell at
+150 °C, a beam of waist 2.23 mm, and a laser 2 GHz below the F = 2 → F′ = 3 transition.
+
+Run the cells in order, in a notebook or a Python session started with `uv run` from
+the clone (see {doc}`../index` for the install). Each step says what you should see.
+
+## Imports
+
+```{code-cell} python
+import matplotlib.pyplot as plt
+import numpy as np
+
+from alkalichi.table import build_chi_table, interpolate_chi, table_intensities
+```
 
 ```{code-cell} python
 :tags: [remove-cell]
-import matplotlib.pyplot as plt
-
 %config InlineBackend.figure_formats = ["svg"]
 plt.style.use("tableau-colorblind10")
 plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
@@ -24,123 +33,83 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
 ## Build the table
 
 {func}`~alkalichi.table.build_chi_table` takes the temperature in kelvin, the beam
-waist in metres and the laser detuning in hertz. The detuning is measured from a named
-transition, here the default `"F2_F3p"` (⁸⁷Rb F = 2 → F′ = 3).
+waist in metres and the laser detuning in hertz, measured from the ⁸⁷Rb F = 2 → F′ = 3
+transition.
 
 ```{code-cell} python
-from alkalichi.table import build_chi_table
-
-table = build_chi_table(
-    temperature=273.15 + 150.0,
-    waist=2.23e-3,
-    detuning=-2.0e9,
-    detuning_reference="F2_F3p",
-    points_per_decade=32,
-)
+table = build_chi_table(temperature=273.15 + 150.0, waist=2.23e-3, detuning=-2.0e9)
 print(table.n_points, "intensities from", table.intensity_min, "to", table.intensity_max, "W/m^2")
 print(table.n_velocity, "velocity classes")
+print("method:", table.method)
 print("chi(0) =", table.chi_zero)
 ```
 
-We asked for 32 points per decade to keep this fast; the default, 512, is what you want
-for production. The package chose the number of velocity classes itself, from an error
-estimate of the Doppler average (see {doc}`../explanation/doppler`).
+You should see 3073 intensities from 1 to 10⁶ W/m², 23 velocity classes, the method
+`"poles"` (or `"direct"` if the native library is not built: the numbers are the same,
+it is only slower), and $\chi(0) \approx 2.80\times10^{-3} + 1.16\times10^{-5}\,i$.
+`table.chi` holds $\chi$ at each intensity of the grid and `table.chi_zero` the
+weak-field value $\chi(0)$.
 
-`table.chi` holds $\chi$ at each intensity of the grid and `table.chi_zero` the exact
-weak-field value $\chi(0)$. The real part of $\chi$ sets the refractive index, the
-imaginary part the absorption.
+## Plot the index change and the absorption
 
-## Index and absorption against intensity
-
-The refractive index is $n \simeq 1 + \operatorname{Re}\chi/2$ because $|\chi| \ll 1$, and
-the intensity is absorbed at the rate $\alpha = k\operatorname{Im}\chi$ per metre, with
-$k = 2\pi/\lambda$. The part of the index that depends on intensity is
-
-$$\Delta n(I) = \tfrac{1}{2}\operatorname{Re}\left[\chi(I) - \chi(0)\right].$$
-
-The grid intensities come from {func}`~alkalichi.table.table_intensities`.
+The index change caused by the light is
+$\Delta n(I) = \tfrac12\operatorname{Re}[\chi(I) - \chi(0)]$, and the intensity
+absorption coefficient is $\alpha(I) = k\operatorname{Im}\chi(I)$, with
+$k = 2\pi/\lambda$. {func}`~alkalichi.table.table_intensities` gives the intensities of
+the grid.
 
 ```{code-cell} python
-import numpy as np
-
-from alkalichi.table import table_intensities
-
 intensity = table_intensities(table.intensity_min, table.intensity_max, table.n_points)
 k = 2 * np.pi / table.wavelength
 delta_n = 0.5 * (table.chi.real - table.chi_zero.real)
 alpha = k * table.chi.imag
+alpha_zero = k * table.chi_zero.imag
 
 fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=(9, 3.6), layout="constrained")
 ax_n.semilogx(intensity, delta_n * 1e4)
 ax_n.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"$\Delta n$ ($10^{-4}$)", title="index change")
 ax_a.semilogx(intensity, alpha, color="C1")
-ax_a.axhline(k * table.chi_zero.imag, color="0.5", ls="--", label=r"$\alpha_0 = k\,\mathrm{Im}\,\chi(0)$")
+ax_a.axhline(alpha_zero, color="0.5", ls="--", label=r"$\alpha_0 = k\,\mathrm{Im}\,\chi(0)$")
 ax_a.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"$\alpha$ (m$^{-1}$)", title="absorption")
 ax_a.legend()
 plt.show()
-print(f"n2 ~ Delta n / I at the lowest intensity: {delta_n[0] / intensity[0]:.3e} m^2/W")
+print(f"n2 = Delta n / I at the lowest intensity: {delta_n[0] / intensity[0]:.3e} m^2/W")
+print(f"Delta n at {intensity[-1]:.0e} W/m^2: {delta_n[-1]:.3e}")
+print(f"alpha_0 = {alpha_zero:.1f} m^-1; alpha at {intensity[-1]:.0e} W/m^2: {alpha[-1]:.1f} m^-1")
 ```
 
-$\Delta n$ is negative (self-defocusing): red of resonance the vapour raises the index,
-and the light lowers that contribution by pumping atoms out of the F = 2 ground level it
-is tuned closest to, into F = 1, whose transitions lie about 6.8 GHz higher. At low
-intensity $\Delta n$ grows linearly, $\Delta n \simeq n_2 I$ (printed above); it then
-saturates, and the absorption drops by the same pumping. The two do not saturate with the
-same law, see {doc}`../explanation/susceptibility`, which also shows how both depend on
-the detuning across the whole D2 line.
+You should see $\Delta n$ start at zero and fall linearly with $I$ at first, with
+$n_2 = \Delta n / I \approx -5.99\times10^{-9}$ m²/W, then more and more slowly, down
+to about $-7.1\times10^{-4}$ at 10⁶ W/m²; and $\alpha$ start at
+$\alpha_0 \approx 93.2$ m⁻¹ and fall to about 30 m⁻¹ at 10⁶ W/m².
+The negative $\Delta n$ means the vapour is self-defocusing here; why it saturates, and
+why index and absorption saturate differently, is explained in
+{doc}`../explanation/susceptibility`.
 
-## Transmission of the cell
+## Read the table at a beam's intensity
 
-For a plane wave the intensity decays as $\mathrm{d}I/\mathrm{d}z = -k\,\operatorname{Im}\chi(I)\,I$.
-{func}`~alkalichi.table.interpolate_chi` gives $\chi$ at any
-intensity, so we can integrate this over the 20 cm cell with a few hundred
-fourth-order Runge–Kutta steps.
+{func}`~alkalichi.table.interpolate_chi` evaluates the table at any intensity. A 1 W
+Gaussian beam of waist $w$ has the peak intensity $2P/(\pi w^2)$:
 
 ```{code-cell} python
-from alkalichi.table import interpolate_chi
-
-length, steps = 0.2, 400
-dz = length / steps
-
-
-def slope(i):
-    return -k * interpolate_chi(table, i).imag * i
-
-
-input_intensity = np.logspace(0, 6, 61)
-i = input_intensity.copy()
-for _ in range(steps):
-    k1 = slope(i)
-    k2 = slope(i + dz / 2 * k1)
-    k3 = slope(i + dz / 2 * k2)
-    k4 = slope(i + dz * k3)
-    i = i + dz / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-transmission = i / input_intensity
-beer_lambert = np.exp(-k * table.chi_zero.imag * length)
-
-fig, ax = plt.subplots(layout="constrained")
-ax.loglog(input_intensity, transmission, label="nonlinear $\\chi(I)$")
-ax.axhline(beer_lambert, color="C1", ls="--", label="Beer–Lambert, $\\chi(0)$")
-ax.set(xlabel="input intensity (W/m$^2$)", ylabel="transmission $I(L)/I(0)$")
-ax.legend()
-plt.show()
-print(f"Beer-Lambert transmission exp(-k Im chi(0) L) = {beer_lambert:.2e}")
-print(f"transmission gain at 1e6 W/m^2: {transmission[-1] / beer_lambert:.0f}x")
+power, waist = 1.0, 2.23e-3  # W, m
+peak = 2 * power / (np.pi * waist**2)
+chi_peak = interpolate_chi(table, peak)
+print(f"peak intensity {peak:.3e} W/m^2")
+print(f"Delta n at the peak: {0.5 * (chi_peak.real - table.chi_zero.real):.3e}")
+print(f"alpha at the peak: {k * chi_peak.imag:.1f} m^-1")
 ```
 
-At low intensity the cell follows the Beer–Lambert law with the linear $\chi(0)$: at
-2 GHz from resonance this dense vapour is still opaque over 20 cm. At high intensity
-optical pumping bleaches the entrance of the cell and the transmission rises, but it stays
-small because the beam weakens as it is absorbed, and the pumping with it. A real Gaussian beam also diffracts and self-defocuses, which this
-plane-wave estimate ignores: that is the job of an NLSE propagation
-(see {doc}`../explanation/tiers`).
+You should see a peak intensity of $1.28\times10^5$ W/m², where
+$\Delta n \approx -3.66\times10^{-4}$ and $\alpha \approx 59.5$ m⁻¹, below $\alpha_0$.
 
 ## What you learned
 
 - {func}`~alkalichi.table.build_chi_table` gives $\chi$ on a log-spaced intensity grid
-  and the exact $\chi(0)$.
+  and the exact $\chi(0)$; `table.method` tells which algorithm computed it.
 - $\operatorname{Re}\chi$ gives the index change, $\operatorname{Im}\chi$ the absorption.
 - {func}`~alkalichi.table.interpolate_chi` evaluates the table at any intensity.
 
-Next, see how to {doc}`change the cell parameters <../how-to/cell-parameters>` or read
+Next, {doc}`use the table in a propagation <../how-to/use-table>`,
+{doc}`change the cell parameters <../how-to/cell-parameters>`, or read
 {doc}`../explanation/physical-system`.

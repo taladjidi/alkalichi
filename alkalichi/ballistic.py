@@ -23,7 +23,7 @@ from scipy import fft, integrate, special
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
-BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/explanation/nonlocal.md)
+BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
 
 
 def kernel(radius: float, speed: float, rate: float) -> float:

@@ -3,9 +3,17 @@
 ## Setup
 ```bash
 uv sync                    # .venv on Python 3.13, package editable + dev group
-uv sync --group docs       # Sphinx
+uv sync --group docs       # Sphinx, MyST-NB, matplotlib
 uv run pre-commit install  # ruff, ty, clang-format on commit; tests on push
 ```
+
+`uv sync` builds the native CPU library (`native/`) with scikit-build-core: it needs
+CMake ≥ 3.26 (`CMakeLists.txt`) and a C++20 compiler with threads. uv rebuilds it when a
+file under `native/`, `CMakeLists.txt` or `pyproject.toml` changes (`[tool.uv]
+cache-keys`). Check the build with
+`uv run python -c "import alkalichi.native as n; print(n.available())"`: `False` means the
+library is missing, failed to load or lacks its LAPACK routines, and
+{func}`~alkalichi.table.build_chi_table` then uses the slower `"direct"` method.
 
 ## Checks
 ```bash
@@ -14,8 +22,12 @@ uv run ruff check alkalichi/ tests/ docs/
 uv run ruff format --check alkalichi/ tests/ docs/
 uv run ty check
 uv run clang-format --dry-run --Werror <native files>
-uv run sphinx-build -W docs docs/_build/html
+uv run sphinx-build -W --keep-going -b html docs docs/_build/html
 ```
+
+The docs build re-executes a page only when its source changed (MyST-NB cache in
+`docs/_build/.jupyter_cache`). After a change to `alkalichi/`, re-execute every page
+with `ALKALICHI_NB_EXECUTION=force uv run sphinx-build ...`, as CI does.
 
 ## Conventions
 - Google docstrings (ruff pydocstyle `google`).

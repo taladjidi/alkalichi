@@ -6,10 +6,31 @@ kernelspec:
 
 # Choose and convert the detuning reference
 
-Every detuning in alkalichi is measured from a named transition. Pass the name with
-`detuning_reference`; the default is `"F2_F3p"`, the ⁸⁷Rb F = 2 → F′ = 3 transition.
-The available names and their absolute frequencies are in
-{data}`alkalichi.constants.DETUNING_REFERENCES`:
+Every detuning `detuning=` in alkalichi is a lab detuning $\delta$ in Hz, measured from a
+named transition: the laser frequency is $f_L = f_\mathrm{ref} + \delta$
+({doc}`../reference/notation`). Pass the name with `detuning_reference`; the default is
+`"F2_F3p"`. The same detuning from two references is two different laser frequencies
+({doc}`../explanation/physical-system`). The names are:
+
+`F2_F3p` (default)
+: the ⁸⁷Rb F = 2 → F′ = 3 transition, the reference used in these pages. The thesis
+  quotes detunings from the ⁸⁵Rb crossover
+  ([§3.3.3](https://theses.hal.science/tel-04391272/document#page=81)) or from the line
+  barycentre ([appendix](https://theses.hal.science/tel-04391272/document#page=160)).
+
+`D2_centroid`
+: the ⁸⁷Rb D2 line centroid
+  ([Steck Table 3](https://steck.us/alkalidata/rubidium87numbers.pdf#page=18)), close to
+  the "line barycentre" of the thesis appendix.
+
+`Rb85_co`
+: the ⁸⁵Rb F = 3 → F′ = 2/3 saturated-absorption crossover
+  ([Steck, Rb85 D line data](https://steck.us/alkalidata/rubidium85numbers.pdf),
+  Table 3 and Fig. 2), the
+  reference of thesis [§3.3.3](https://theses.hal.science/tel-04391272/document#page=81)
+  ("−2.2 GHz from the crossover").
+
+Their absolute frequencies are in {data}`alkalichi.constants.DETUNING_REFERENCES`:
 
 ```{code-cell} python
 from alkalichi.constants import DETUNING_REFERENCES
@@ -18,12 +39,13 @@ for name, reference in DETUNING_REFERENCES.items():
     print(f"{name:12s} {reference.line}  {reference.frequency / 1e12:.7f} THz")
 ```
 
-What each reference means is explained in {doc}`../explanation/physical-system`.
+Where these transitions sit on the spectrum the lab locks to is explained in
+{doc}`../explanation/saturated-absorption`.
 
 ## Convert a detuning to another reference
 
 The laser frequency is the reference frequency plus the detuning, so a detuning
-$\Delta_1$ from reference 1 is $\Delta_2 = \Delta_1 + f_1 - f_2$ from reference 2. For
+$\delta_1$ from reference 1 is $\delta_2 = \delta_1 + f_1 - f_2$ from reference 2. For
 example, the thesis quotes −2.2 GHz from the ⁸⁵Rb crossover (`"Rb85_co"`):
 
 ```{code-cell} python

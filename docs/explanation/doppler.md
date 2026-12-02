@@ -30,7 +30,10 @@ $$
 where $u$ is the most probable speed, $k_B$ the Boltzmann constant, $T$ the temperature,
 $m$ the atomic mass and $x = v/u$. Each velocity class is solved independently: transit
 and collisions are modelled as rates, not as changes of velocity (see {doc}`tiers` for
-what this leaves out).
+what this leaves out). The direct method of
+{func}`~alkalichi.table.build_chi_table` solves the steady state of every class at every
+intensity; the default pole method sets each class up once and then evaluates it at all
+intensities ({doc}`poles`). Both average the classes with the same weights.
 
 At 150 °C the Doppler width $ku/2\pi$ is 365 MHz, twenty times the homogeneous
 linewidth. The figure compares the weak-field spectrum of a vapour at rest, all atoms in
@@ -203,9 +206,10 @@ $\gamma_\perp = (\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$, and returns the s
 odd mesh whose estimate is below a tolerance on $|\delta\chi|$. The tolerance comes from
 the phase budget of the experiment ({func}`alkalichi.table.doppler_tolerance`): the
 phase error over a cell of length $L$ is $kL|\delta\chi|/2$; the budget is π/5000 over
-20 cm, a hundredth of the π/50 accuracy of the interferometric measurement, and the
-Doppler average gets one tenth of it, with a safety factor 1.15 on the estimate
-(`alkalichi/table.py`, `PHASE_TARGET`, `DOPPLER_SHARE`, `DOPPLER_SAFETY`).
+20 cm, a hundredth of π/50, the accuracy the lab quotes for its interferometric phase
+measurement (a figure of the lab, not of a publication). The Doppler average gets one
+tenth of that budget, with a safety factor 1.15 on the estimate (`PHASE_TARGET`,
+`DOPPLER_SHARE` and `DOPPLER_SAFETY` in {mod}`alkalichi.table`).
 
 The figure compares the actual error of the weak-field $\chi(0)$ at −2 GHz with that tolerance.
 
@@ -215,17 +219,16 @@ delta = core_detuning(basis, REFERENCE_DETUNING, "F2_F3p")
 n_chosen = default_velocity_points(basis, "D2", rates, delta, tolerance)
 
 
-linear = jax.jit(functools.partial(linear_susceptibility, basis=basis, sup=sup, line="D2", rates=rates))
-
-
-def chi_zero(n, delta):
-    """Weak-field chi on the n-node Doppler mesh."""
-    return complex(linear(delta=delta, mesh=tuple(jnp.asarray(a) for a in doppler_mesh(n))))
-
-
-reference = chi_zero(REFERENCE_NODES, delta)
+# The weak-field chi on a mesh is the weighted sum of its single-class values: solve every node
+# of every mesh in one call, so the solver compiles once, not once per mesh size.
+meshes = [doppler_mesh(n) for n in (REFERENCE_NODES, *SIZES)]
+class_chi = np.asarray(jax.jit(jax.vmap(lambda x: linear_susceptibility(
+    basis=basis, sup=sup, line="D2", delta=delta, rates=rates, mesh=(x[None], jnp.ones(1)))))(
+    jnp.asarray(np.concatenate([x for x, _ in meshes]))))
+ends = np.cumsum([x.size for x, _ in meshes])
+reference, *chi_n = (w @ c for (_, w), c in zip(meshes, np.split(class_chi, ends[:-1]), strict=True))
 sizes = SIZES
-error = np.array([abs(chi_zero(n, delta) - reference) for n in sizes])
+error = np.abs(np.array(chi_n) - reference)
 
 fig, ax = plt.subplots(layout="constrained")
 ax.semilogy(sizes, error, "o-", ms=4, label=r"$|\chi_n(0) - \chi_{401}(0)|$")

@@ -25,7 +25,7 @@ $\mu$, $\chi = 2N\mu\rho_{eg}/(\varepsilon_0\mathcal{E})$
 number density and $\rho_{eg}$ the steady-state optical coherence ({doc}`obe`). alkalichi
 sums this over all the $\pi$ transitions of the D2 line, with $\mu$ written in units of the
 reduced dipole $d = \langle J\|er\|J'\rangle$ = 3.584 × 10⁻²⁹ C m
-([Steck Table 7](https://steck.us/alkalidata/rubidium87numbers.pdf)), and averages over
+([Steck Table 7](https://steck.us/alkalidata/rubidium87numbers.pdf#page=20)), and averages over
 velocities with weights $w_v$ ({doc}`doppler`):
 
 $$
@@ -61,6 +61,54 @@ $\mathrm{d}I/\mathrm{d}z = -\alpha I$. The thesis defines
 $\alpha = k_0\operatorname{Im}\sqrt{1+\chi}$ (§1.1.1), which is the attenuation of the
 field amplitude, half of this one. A positive $\operatorname{Im}\chi$ is absorption; a
 laser below resonance (red detuned) sees $\operatorname{Re}\chi > 0$.
+
+## An estimate by hand
+
+Far from resonance, where the laser is many Doppler and homogeneous widths from every
+transition, each Lorentzian of the weak-field $\chi$ ({doc}`physical-system`) reduces
+to its wing, and the velocity average to the atom at rest:
+
+$$
+\chi(0) \approx \frac{Nd^2}{\varepsilon_0\hbar}\sum_{g,e}
+\frac{\rho^\mathrm{th}_{gg}\,(D_\pi)_{ge}^2}{\omega_e - \omega_g - \Delta}.
+$$
+
+The crudest form puts every atom at the same detuning $\Delta$:
+$\chi(0) \approx s\,Nd^2/(\varepsilon_0\hbar|\Delta|)$, with
+$s = \sum_{g,e}\rho^\mathrm{th}_{gg}(D_\pi)_{ge}^2$ the total $\pi$ strength. For the
+reference regime (150 °C, $w$ = 2.23 mm, −2 GHz from F = 2 → F′ = 3):
+
+```{code-cell} python
+:tags: [remove-input]
+import math
+
+from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
+from alkalichi.susceptibility import collision_rates, core_detuning
+from alkalichi.table import build_chi_table, production_basis
+
+estimate_basis = production_basis()
+estimate_rates = collision_rates(estimate_basis, "D2", 273.15 + 150.0, 2.23e-3)
+density, dipole_d = float(estimate_rates.density), estimate_basis.reduced_dipole["D2"]
+scale = density * dipole_d**2 / (VACUUM_PERMITTIVITY * HBAR)  # N d^2 / (eps0 hbar), s^-1
+g, e = np.asarray(estimate_basis.ground), np.asarray(estimate_basis.excited["D2"])
+weight = np.asarray(estimate_basis.rho_thermal)[g][:, None] * np.asarray(estimate_basis.pi_dipole["D2"])[np.ix_(g, e)] ** 2
+energy = np.asarray(estimate_basis.energy)
+offset = energy[e][None, :] - energy[g][:, None]  # omega_e - omega_g, rad/s
+lab = -2.0e9  # Hz from F = 2 -> F' = 3
+model = build_chi_table(273.15 + 150.0, 2.23e-3, lab, intensity_max=10.0, points_per_decade=1).chi_zero
+print(f"N = {density:.3e} m^-3, d = {dipole_d:.3e} C m, N d^2/(eps0 hbar) = {scale:.3e} s^-1, s = {weight.sum():.4f}")
+print(f"Gamma_t = {float(estimate_rates.transit):.3e} s^-1 and the other widths drop out of the wing")
+print(f"one detuning, s N d^2 / (eps0 hbar 2 pi x 2 GHz): Re chi = {scale * weight.sum() / (2 * math.pi * abs(lab)):.3e}")
+print(f"every transition at its own detuning:            Re chi = {scale * np.sum(weight / (offset - float(core_detuning(estimate_basis, lab)))):.3e}")
+print(f"model chi(0) (build_chi_table):                   Re chi = {model.real:.3e}, Im chi = {model.imag:.2e}")
+```
+
+The crude form overestimates $\chi$ because the F = 1 atoms, 3/8 of the total, sit
+6.8 GHz further away. With each transition at its own detuning the estimate is within a
+few per cent of the model; the rest is the Doppler average, which adds a term of order
+$(ku/\Delta)^2$. $\operatorname{Im}\chi$ is more than two hundred times smaller than
+$\operatorname{Re}\chi$ here: the far-wing absorption falls off as $1/\Delta^2$ and the
+index as $1/\Delta$.
 
 ## The spectrum
 
@@ -208,6 +256,40 @@ width, and the whole spectrum is power broadened.
 The spectrum averages each velocity class once over a uniform grid of class detunings
 instead of calling {func}`~alkalichi.susceptibility.susceptibility` at every laser
 detuning (see {doc}`doppler`); the printed check compares one point with it.
+
+## Index and absorption against intensity
+
+{doc}`../tutorials/first-table` plots $\Delta n(I) = \tfrac12\operatorname{Re}[\chi(I) - \chi(0)]$
+and $\alpha(I)$ for the reference regime. $\Delta n$ is negative (self-defocusing): red
+of resonance the vapour raises the index, and the light lowers that contribution by
+pumping atoms out of the F = 2 ground level it is tuned closest to, into F = 1, whose
+transitions lie about 6.8 GHz higher. At low intensity $\Delta n$ grows linearly,
+$\Delta n \simeq n_2 I$; it then saturates, and the absorption drops by the same
+pumping. The two do not saturate with the same law (next section).
+
+For the transmission of the cell this has a limited effect. At low intensity the cell
+follows the Beer–Lambert law with the weak-field $\chi(0)$: at 2 GHz from resonance
+this dense vapour is opaque over 20 cm ({doc}`physical-system`). At high intensity
+optical pumping bleaches the entrance of the cell and the transmission rises, but it
+stays small, because the beam weakens as it is absorbed and the pumping with it
+({doc}`../how-to/use-table` integrates this for a plane wave). A real Gaussian beam also
+diffracts and self-defocuses, which needs a propagation ({doc}`tiers`).
+
+## Scans of detuning, temperature and waist
+
+Towards resonance, the weak-field index $n - 1$ grows as $1/|\Delta|$ in the wing of
+each line and the linear absorption $\alpha_0$ as $1/\Delta^2$. The nonlinear index
+change needs both: the light must pump atoms, at a rate that follows the absorption, and
+each pumped atom changes the index by an amount that follows $n - 1$. It therefore grows
+towards resonance faster than $\alpha_0$, so a detuning nearer resonance buys more index
+change per unit of absorption; {doc}`../how-to/cell-parameters` measures both power laws
+on tables. Nearer resonance the pumping rate per unit intensity is larger, so the index
+change also saturates at lower intensity.
+
+The temperature sets the density, hence the size of $\chi$, and the collision rates.
+The waist sets only the transit rate: a larger waist means a slower transit, so pumped
+atoms stay longer in the beam, the pumping builds up further, and the index change
+saturates at lower intensity.
 
 ## Why χ(I) is not a Kerr law
 

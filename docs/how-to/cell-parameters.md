@@ -8,12 +8,19 @@ kernelspec:
 
 The cell enters a table through three arguments of
 {func}`~alkalichi.table.build_chi_table`: `temperature` in K, `waist` (the 1/e² intensity
-radius) in m, and `detuning` in Hz from `detuning_reference`.
+radius) in m, and `detuning` in Hz from `detuning_reference` (by default the ⁸⁷Rb
+F = 2 → F′ = 3 transition; {doc}`detuning` covers the others).
+
+```{code-cell} python
+import matplotlib.pyplot as plt
+import numpy as np
+
+from alkalichi.susceptibility import collision_rates
+from alkalichi.table import build_chi_table, production_basis, table_intensities
+```
 
 ```{code-cell} python
 :tags: [remove-cell]
-import matplotlib.pyplot as plt
-
 %config InlineBackend.figure_formats = ["svg"]
 plt.style.use("tableau-colorblind10")
 plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
@@ -21,14 +28,12 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
 
 ## See the rates a cell gives
 
-The temperature sets the density, the self-broadening, the Doppler width and the
-spin-exchange rate; the waist sets only the transit rate. Look at them with
-{func}`~alkalichi.susceptibility.collision_rates`:
+The temperature sets the number density $N$, the self-broadening, the Doppler width and
+the spin-exchange rate $R_\mathrm{SE}$; the waist sets only the transit rate $\Gamma_t$,
+the rate at which atoms cross the beam ({doc}`../reference/notation` lists the symbols).
+{func}`~alkalichi.susceptibility.collision_rates` returns them:
 
 ```{code-cell} python
-from alkalichi.susceptibility import collision_rates
-from alkalichi.table import production_basis
-
 basis = production_basis()
 for temperature in (393.15, 423.15):
     for waist in (1.0e-3, 2.23e-3):
@@ -36,6 +41,9 @@ for temperature in (393.15, 423.15):
         print(f"T = {temperature} K, w = {waist * 1e3:.2f} mm: N = {float(r.density):.2e} m^-3, "
               f"Gamma_t = {float(r.transit):.2e} s^-1, R_SE = {float(r.ground_relaxation):.2e} s^-1")
 ```
+
+You should see $N$ and $R_\mathrm{SE}$ change only with the temperature, and $\Gamma_t$
+fall as the waist grows.
 
 ## Scan a parameter
 
@@ -46,10 +54,6 @@ production tables. The scan below picks a detuning for the 2.23 mm beam at 150 �
 the index change it gives against the linear absorption it costs.
 
 ```{code-cell} python
-import numpy as np
-
-from alkalichi.table import build_chi_table, table_intensities
-
 TEMPERATURE = 423.15  # K
 WAIST = 2.23e-3  # m
 DETUNINGS = np.arange(-6.0e9, -0.9e9, 0.5e9)  # Hz from F = 2 -> F' = 3
@@ -79,14 +83,11 @@ far, near = (np.argmin(abs(detunings - d)) for d in WING)
 ratio = detunings[far] / detunings[near]
 print(f"from {WING[0] / 1e9:g} to {WING[1] / 1e9:g} GHz: Delta n at 1e3 W/m^2 grows as |detuning|^-{np.log(delta_n[near, 0] / delta_n[far, 0]) / np.log(ratio):.1f}, "
       f"alpha_0 as |detuning|^-{np.log(alpha_zero[near] / alpha_zero[far]) / np.log(ratio):.1f}")
+closest = np.argmax(detunings)
+print(f"at {detunings[closest] / 1e9:g} GHz: Delta n(1e5 W/m^2) / Delta n(1e3 W/m^2) = "
+      f"{delta_n[closest, -1] / delta_n[closest, 0]:.1f}")
 ```
 
-Closer to resonance both the index change and the absorption grow, the weak-field index
-change faster: from −6 to −3 GHz it scales as $|\Delta|^{-3.8}$, the linear absorption as
-$|\Delta|^{-2.0}$ (printed above, measured on these tables), so a detuning nearer resonance
-buys more index change per unit of absorption
-({doc}`../explanation/susceptibility`). Near resonance the index change
-saturates at lower intensity: at −1 GHz, $10^5$ W/m² gives less than 10 times the index
-change of $10^3$ W/m². The same loop scans `temperature` or `waist`; a larger
-waist means a slower transit, so pumped atoms stay longer in the beam and the index
-saturates at lower intensity.
+Between −6 and −3 GHz the index change at 10³ W/m² grows faster than $\alpha_0$, and at
+−1 GHz it saturates (both printed above; {doc}`../explanation/susceptibility` explains
+why). The same loop scans `temperature` or `waist`.

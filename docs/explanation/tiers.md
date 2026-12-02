@@ -38,6 +38,16 @@ an $n_2$, $\alpha$ and one $I_s$, keeps the different saturation of index and
 absorption ({doc}`susceptibility`). {doc}`../how-to/use-table` shows this substep in
 code; alkalichi itself does not ship a propagator.
 
+The real part of $\chi - \operatorname{Re}\chi(0)$ gives the nonlinear phase, negative
+in the reference regime (self-defocusing); the imaginary part, including the linear
+absorption, damps the field. The exponential is exact for a constant intensity, but the
+substep freezes $\chi$ at the intensity of the start of the step while absorption lowers
+that intensity along the step, so the substep is first order in $\mathrm{d}z$ in its
+intensity dependence. The split between diffraction and medium adds an error that grows
+with the nonlinear phase accumulated per step. The step length is therefore set by the
+nonlinear phase per step, not only by the absorption length $1/\alpha$; the how-to
+gives the numbers for the reference regime.
+
 ## A ladder of medium models
 
 The table is one rung of a ladder of medium models of increasing physical content. They
@@ -47,7 +57,7 @@ share the same propagation step, so they can be compared on the same beam.
 |---|---|---|
 | 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | no |
 | 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
-| 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {doc}`nonlocal` |
+| 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {func}`~alkalichi.pumping.build_pumping_table`, {func}`~alkalichi.nonlocal_chi.nonlocal_medium`, {func}`~alkalichi.nonlocal_chi.chi_map` ({doc}`nonlocal`, {doc}`../how-to/nonlocal-slab`) |
 | 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | no |
 
 Tier 1 is local: the response at a point depends only on the intensity at that point,

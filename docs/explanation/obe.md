@@ -35,7 +35,7 @@ emission at the natural linewidth $\Gamma$ through the jump operators $L_q$, the
 of the optical coherences $\rho_{ge}$, $\rho_{eg}$ by self-broadening $\Gamma_\mathrm{self}$,
 transit $\Gamma_t$ towards the thermal state $\rho_\mathrm{th}$, and spin exchange
 $R_\mathrm{SE}$ through the electron spin $\mathbf{S}$, acting on the ground block $gg$ only. This is the degenerate-level master equation of
-[Steck §4.3, eq. (53)](https://steck.us/alkalidata/rubidium87numbers.pdf) extended to all
+[Steck §4.3, eq. (53)](https://steck.us/alkalidata/rubidium87numbers.pdf#page=13) extended to all
 the hyperfine levels of the line at once, with the collision and transit terms added.
 
 The code writes the same equation as a real linear system on the vector $x$ of the
@@ -51,7 +51,10 @@ where $x_\mathrm{th}$ holds $\rho_\mathrm{th}$, $L_0$ the hyperfine energies and
 spontaneous emission, and each other $L_\bullet$ is the term of the master equation per
 unit of its parameter ({func}`alkalichi.steady.assemble_liouvillian`). The steady state
 solves $L x = -\Gamma_t x_\mathrm{th}$ with one row replaced by
-$\operatorname{Tr}\rho = 1$ ({func}`alkalichi.steady.steady_state`).
+$\operatorname{Tr}\rho = 1$ ({func}`alkalichi.steady.steady_state`). The "direct" method
+of {func}`~alkalichi.table.build_chi_table` does this solve for every velocity class and
+every intensity; the default "pole" method gets the same steady state for all intensities
+at once from one reduction per class ({doc}`poles`).
 
 ## The terms
 
@@ -62,7 +65,7 @@ Light
   centroid $\omega_0$, $P_e = \sum_e |e\rangle\langle e|$ projects on the excited levels, and
   $D_\pi$ holds the $\pi$ dipole matrix elements in units of the reduced dipole
   $\langle J\|e r\|J'\rangle$, from the Wigner 3j and 6j reduction of
-  [Steck §3.3, eqs. (35)–(36)](https://steck.us/alkalidata/rubidium87numbers.pdf).
+  [Steck §3.3, eqs. (35)–(36)](https://steck.us/alkalidata/rubidium87numbers.pdf#page=9).
   A moving atom sees the Doppler shifted detuning $\Delta - kv$, with $k = 2\pi/\lambda$. The Rabi frequency is
   $\Omega = \langle J\|er\|J'\rangle\sqrt{2I/(c\varepsilon_0)}/\hbar$
   ({func}`~alkalichi.susceptibility.rabi_frequency`).
@@ -80,8 +83,11 @@ Self-broadening
   $\rho_{ge}$ at $\Gamma_\mathrm{self}/2$, with
   $\Gamma_\mathrm{self} = 2\pi\sqrt2\,\Gamma(\lambda/2\pi)^3 N$ on D2
   ([Weller et al. 2011, eqs. (1) and (3)](https://arxiv.org/abs/1107.3092)). Weller et al.
-  Table I quotes a measured $1.10 \pm 0.17$ (their ref. [24]) against the theoretical $1.03$ (×10⁻⁷ Hz cm³), and the
-  form holds for detunings below about 2π × 4 GHz (impact regime).
+  Table I quotes a measured $1.10 \pm 0.17$ (their ref. [24]) against the theoretical $1.03$ (×10⁻⁷ Hz cm³).
+  This form holds in the impact regime, $|\Delta| \lesssim 2\pi \times 4$ GHz for the
+  temperatures of Weller et al. (D1 data, up to about 170 °C;
+  [Weller et al. 2011, p. 2](https://arxiv.org/abs/1107.3092)), so a detuning of −5 GHz
+  lies outside it.
 
 Transit
 : atoms cross the beam in a finite time. Every element of $\rho$ is lost at the transit
@@ -232,11 +238,11 @@ on purpose in these points:
   $\sqrt{2\ln2} = 1.18$ times smaller.
 - **Excited hyperfine structure.** The thesis neglects it (§3.2). At a few GHz from
   resonance it matters for pumping: only F′ = 1 and 2 transfer atoms from F = 2 to
-  F = 1, and they lie 267 and 424 MHz below F′ = 3, so alkalichi keeps all four F′ levels and their Zeeman
-  sublevels.
+  F = 1, and F′ = 2 lies 267 MHz and F′ = 1 lies 424 MHz below F′ = 3, so alkalichi keeps
+  all four F′ levels and their Zeeman sublevels.
 - **Branching.** The thesis splits each decay equally between the two ground levels
   (eqs. (3.25)–(3.26)); alkalichi uses the dipole branching ratios of
-  [Steck §3.3](https://steck.us/alkalidata/rubidium87numbers.pdf).
+  [Steck §3.3](https://steck.us/alkalidata/rubidium87numbers.pdf#page=9).
 - **Collisions.** The thesis Lindblad equation (eq. (3.28)) has neither self-broadening
   nor spin exchange, and dephases the ground coherence at $\Gamma_t$ only (eq. (3.27)).
   At 150 °C the self-broadening exceeds the natural width and the spin-exchange rate is

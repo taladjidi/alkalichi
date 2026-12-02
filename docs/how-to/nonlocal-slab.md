@@ -1,0 +1,102 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+---
+
+# Compute χ(x, y) of a slab
+
+Tier 2 gives the susceptibility on a transverse intensity map, with the pumped atoms
+carried across the beam ({doc}`../explanation/nonlocal`). A propagation calls it once
+per slab of the cell. This page builds the medium for the reference regime (150 °C,
+−2 GHz from F = 2 → F′ = 3) and computes $\chi(x, y)$ for two successive slabs of a
+1 W Gaussian beam of waist 2.23 mm.
+
+```{code-cell} python
+import math
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+from alkalichi.ballistic import plane_grid
+from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
+from alkalichi.pumping import build_pumping_table
+```
+
+```{code-cell} python
+:tags: [remove-cell]
+%config InlineBackend.figure_formats = ["svg"]
+plt.style.use("tableau-colorblind10")
+plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+```
+
+## Build the medium
+
+1. Tabulate the local pumping of the cell with
+   {func}`~alkalichi.pumping.build_pumping_table`: temperature in K, detuning in Hz from
+   the default reference. It picks the Doppler mesh and the intensity nodes itself.
+2. Get the transport of the cell with {func}`~alkalichi.nonlocal_chi.default_transport`;
+   build a {class}`~alkalichi.nonlocal_chi.Transport` yourself to change the speed, the
+   collision rate or the cell radius.
+3. Describe your window with {func}`~alkalichi.ballistic.plane_grid`: uniform $x$ and
+   $y$ coordinates in m, with the cell axis at $x = y = 0$. For a round beam,
+   {func}`~alkalichi.ballistic.radial_grid` is the radial alternative.
+4. Combine them with {func}`~alkalichi.nonlocal_chi.nonlocal_medium`.
+
+{func}`~alkalichi.ballistic.plane_grid` pads the window to the smallest 5-smooth box (prime
+factors 2, 3 and 5 only) that holds the cell, because the FFT of a 298² box takes 4.5×
+as long as that of a 300² box; the errors and run times of each grid are in
+{doc}`../reference/tier2-accuracy`.
+
+```{code-cell} python
+table = build_pumping_table(273.15 + 150.0, -2.0e9)
+transport = default_transport(table)
+n_pixels, width = 64, 12e-3  # pixels per side, window width in m
+x = (np.arange(n_pixels) - (n_pixels - 1) / 2) * (width / n_pixels)
+medium = nonlocal_medium(plane_grid(x, x, transport.cell_radius), table, transport)
+print(f"{table.n_velocity} velocity classes, speed {transport.speed:.1f} m/s, "
+      f"collision rate {transport.rate:.3e} s^-1, cell radius {transport.cell_radius * 1e3:.1f} mm")
+```
+
+## Compute χ on a slab, then the next one
+
+{func}`~alkalichi.nonlocal_chi.chi_map` takes the intensity on the window in W/m² and
+returns $\chi$ there and a state. The index change is measured from the dark cell, so
+compute $\chi$ at zero intensity once. Pass the state of one slab as `initial=` to the
+next: the solve starts from it and converges in fewer iterations when the intensity
+changes little between slabs.
+
+```{code-cell} python
+radius = np.hypot(x[:, None], x[None, :])
+waist = 2.23e-3  # m, 1/e^2 intensity radius
+chi_dark, _ = chi_map(medium, np.zeros(radius.shape))
+centre = n_pixels // 2 - 1  # pixel nearest the axis
+state = None
+for power in (1.0, 0.99):  # W; the second slab has lost 1 % of the power
+    intensity = 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
+    chi, state = chi_map(medium, intensity, initial=state)
+    delta_n = 0.5 * np.asarray(chi - chi_dark).real
+    print(f"P = {power} W: Delta n near the axis {delta_n[centre, centre]:.3e}, "
+          f"relative residual {float(state.residual):.1e}")
+```
+
+`state.residual` is the true relative residual of the linear solve, the largest over
+the velocity classes; `chi_map` raises `RuntimeError` if it exceeds ten times
+`tolerance` (`SOLVE_TOLERANCE` = 10⁻⁶ by default, in {mod}`alkalichi.nonlocal_chi`).
+`initial=` must come from a slab on the same medium: a state of another shape raises
+`ValueError`.
+
+```{code-cell} python
+fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")
+image = ax.pcolormesh(x * 1e3, x * 1e3, -delta_n * 1e4, shading="nearest")
+ax.set(xlabel="$x$ (mm)", ylabel="$y$ (mm)", aspect="equal")
+fig.colorbar(image, label=r"$-\Delta n$ ($10^{-4}$)")
+plt.show()
+```
+
+## Pass the result to the propagation
+
+`chi` has the shape of the intensity map. Use it in the medium substep of your
+propagation exactly as the tier-1 $\chi(|A|^2)$ of {doc}`use-table`, with `chi_dark.real`
+in place of `table.chi_zero.real`. Tier 2 always computes in float64, whatever
+{func}`alkalichi.set_precision` is set to.

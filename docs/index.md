@@ -1,12 +1,43 @@
 # alkalichi
 
-alkalichi computes the nonlinear optical susceptibility $\chi(I)$ of a hot alkali vapour:
-the optical Bloch equations of every ⁸⁷Rb hyperfine and Zeeman level, with transit,
-collisions and spin exchange, solved in steady state for each atomic velocity and averaged
-over the Doppler distribution. The result is a table of $\chi$ against intensity, ready
-to be used as the medium of a nonlinear Schrödinger (NLSE) propagation.
+alkalichi is a model of the nonlinear optical susceptibility $\chi$ of a hot alkali
+vapour whose physics terms (optical pumping, transit, spin exchange, self-broadening, the
+level basis) can each be switched on and off, so that a measured hot-vapour effect can be
+traced to the terms that cause it. Its production basis is the D2 line of ⁸⁷Rb with every
+hyperfine and Zeeman level; it gives tier-1 tables of $\chi(I)$ against the local
+intensity and tier-2 maps of $\chi(x, y)$ that include the transport of pumped atoms, both
+ready to be used as the medium of a nonlinear Schrödinger equation (NLSE) propagation.
 
-Install it with `uv sync`. Then start with the tutorial.
+## Start here
+
+- **Learn** by doing: the tutorial {doc}`tutorials/first-table` builds a $\chi(I)$ table and
+  reads the index change and absorption from it.
+- **Do** a task with the how-to guides:
+  - {doc}`Choose the detuning reference <how-to/detuning>` and convert between references.
+  - {doc}`Change the temperature, waist or detuning <how-to/cell-parameters>` of a table.
+  - {doc}`Switch physics terms on and off <how-to/physics-terms>`, or rescale a rate.
+  - {doc}`Use a table <how-to/use-table>` in an NLSE propagation.
+  - {doc}`Compute χ(x, y) of a slab <how-to/nonlocal-slab>` with tier 2.
+  - {doc}`Make table builds faster <how-to/performance>`.
+- **Understand** the model: the explanation pages, starting with
+  {doc}`explanation/physical-system`.
+- **Look up** a symbol, a unit or a function: {doc}`reference/notation` and the
+  {doc}`api/index`.
+
+## Install
+
+From a clone, with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync --group docs    # package (editable), dev tools, and matplotlib for the examples
+```
+
+Installing builds the native pole kernels, which needs CMake ≥ 3.26 and a C++20
+compiler. If the native library is missing or does not load,
+{func}`alkalichi.native.available` is `False` and
+{func}`~alkalichi.table.build_chi_table` falls back to the JAX `"direct"` method, which
+gives the same $\chi$ more slowly. Run the examples with `uv run python script.py`, or in a
+notebook with `uv run --with jupyterlab jupyter lab`.
 
 ```{toctree}
 :maxdepth: 1
@@ -23,6 +54,7 @@ how-to/detuning
 how-to/cell-parameters
 how-to/physics-terms
 how-to/use-table
+how-to/nonlocal-slab
 how-to/performance
 ```
 
@@ -31,9 +63,11 @@ how-to/performance
 :caption: Explanation
 
 explanation/physical-system
+explanation/saturated-absorption
 explanation/obe
 explanation/doppler
 explanation/susceptibility
+explanation/poles
 explanation/tiers
 explanation/nonlocal
 ```
@@ -42,6 +76,8 @@ explanation/nonlocal
 :maxdepth: 1
 :caption: Reference
 
+reference/notation
+reference/tier2-accuracy
 api/index
 ```
 

@@ -5,6 +5,7 @@ sphinx-book-theme. Tutorials, how-to guides and explanation pages are MyST noteb
 executed at build time so that every number and figure comes from the package.
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -32,10 +33,11 @@ extensions = [
 ]
 myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence", "deflist"]
 myst_heading_anchors = 3
-# Executed notebooks, cached between builds (docs/_build/.jupyter_cache).
-nb_execution_mode = "cache"
+# "cache" re-executes a page only when its source changes, not when alkalichi does: CI and
+# releases set ALKALICHI_NB_EXECUTION=force.
+nb_execution_mode = os.environ.get("ALKALICHI_NB_EXECUTION", "cache")
 nb_execution_cache_path = str(ROOT / "docs" / "_build" / ".jupyter_cache")
-nb_execution_timeout = 600  # s per notebook; the slowest page takes about 30 s
+nb_execution_timeout = 600  # s per notebook; slowest page about 7 s on an M3 Max
 nb_execution_raise_on_error = True
 nb_execution_show_tb = True
 autosummary_generate = True
@@ -48,9 +50,13 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "jax": ("https://docs.jax.dev/en/latest/", None),
 }
+# s per connection attempt; without it a host whose IPv6 route hangs stalls the build for minutes
+intersphinx_timeout = 10
 exclude_patterns = ["_build", "research/checks", "jupyter_execute"]
 html_theme = "sphinx_book_theme"
 html_title = f"alkalichi {version}"
+html_logo = "_static/logo.svg"
+html_favicon = "_static/logo.svg"
 html_theme_options = {
     "repository_url": "https://github.com/taladjidi/alkalichi",
     "repository_branch": "main",

@@ -6,83 +6,88 @@ kernelspec:
 
 # Switch physics terms on and off
 
-{func}`~alkalichi.table.build_chi_table` always includes every term. To remove or
-rescale one, call the lower-level {func}`~alkalichi.susceptibility.susceptibility` with
-modified {class}`~alkalichi.susceptibility.Rates`. The terms are described in
-{doc}`../explanation/obe`.
+{func}`~alkalichi.table.build_chi_table` includes every term by default. To remove or
+rescale one, pass it a modified {class}`~alkalichi.susceptibility.Rates` with `rates=`,
+or another level basis with `basis=`. {doc}`../explanation/obe` describes each term.
 
-## Set up the solver
+## Get the default rates
+
+{func}`~alkalichi.susceptibility.collision_rates` gives the rates `build_chi_table` would
+use for a temperature and a waist. `Rates` is a named tuple: `_replace` returns a copy
+with one rate changed, and a rate of 0 switches its term off.
 
 ```{code-cell} python
-import jax
-import jax.numpy as jnp
 import numpy as np
+from IPython.display import Markdown
 
-from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_superoperators
-from alkalichi.susceptibility import collision_rates, core_detuning, susceptibility
-from alkalichi.table import production_basis
+from alkalichi.basis import build_basis
+from alkalichi.susceptibility import collision_rates
+from alkalichi.table import build_chi_table, interpolate_chi, production_basis
 
-basis = production_basis()
-sup = build_superoperators(basis)
-rates = collision_rates(basis, "D2", 423.15, 2.23e-3)
-delta = core_detuning(basis, -2.0e9, "F2_F3p")
-mesh = tuple(jnp.asarray(a) for a in doppler_mesh(23))
-intensity = jnp.asarray([1e2, 1e4, 1e6])
-
-
-def chi(r):
-    """Susceptibility at each intensity for the rates r."""
-    return np.asarray(jax.vmap(lambda i: susceptibility(
-        i, basis=basis, sup=sup, line="D2", delta=delta, rates=r, mesh=mesh))(intensity))
+common = {"temperature": 423.15, "waist": 2.23e-3, "detuning": -2.0e9, "points_per_decade": 32}
+rates = collision_rates(production_basis(), "D2", common["temperature"], common["waist"])
+print(rates)
 ```
 
-`doppler_mesh(23)` is the mesh `build_chi_table` picks for this regime (its
-`n_velocity`); pick another regime's size the same way.
-
-## Remove a term
-
-`Rates` is a named tuple: `_replace` returns a copy with one rate changed.
+## Build a table without one term
 
 ```{code-cell} python
-print("all terms      ", chi(rates))
-print("no spin exchange", chi(rates._replace(ground_relaxation=0.0)))
-print("no self-broad. ", chi(rates._replace(self_broadening=0.0)))
+no_spin_exchange = build_chi_table(**common, rates=rates._replace(ground_relaxation=0.0))
+print(no_spin_exchange.chi_zero, no_spin_exchange.chi[-1])
 ```
 
-Do not set both `transit` and `ground_relaxation` to zero: nothing then refills the
-ground level the light empties, and the steady state no longer represents a vapour
-crossed by a beam.
+With `rates=`, the temperature and the waist are only recorded in the table; the rates
+you pass are the ones used. The table is used as any other ({doc}`use-table`).
+
+## Compare each term with the full model
+
+The table below switches off one term at a time and divides the nonlinear part of the
+index, $\operatorname{Re}\chi_\mathrm{NL} = \operatorname{Re}[\chi(I) - \chi(0)]$, and
+the absorption $\operatorname{Im}\chi(I)$ by those of the full model, at three
+intensities. A ratio of 1 means the term does not matter there.
+
+```{code-cell} python
+intensity = np.array([1e3, 1e4, 1e5])  # W/m^2
+variants = {
+    "self-broadening": {"rates": rates._replace(self_broadening=0.0)},
+    "transit": {"rates": rates._replace(transit=0.0)},
+    "spin exchange": {"rates": rates._replace(ground_relaxation=0.0)},
+    "Zeeman sublevels (hyperfine basis)": {"basis": build_basis("Rb87", ("D2",), "hyperfine")},
+}
+
+
+def nonlinear_and_absorption(table):
+    chi = interpolate_chi(table, intensity)
+    return (chi - table.chi_zero).real, chi.imag
+
+
+full = nonlinear_and_absorption(build_chi_table(**common))
+rows = []
+for name, change in variants.items():
+    index, absorption = nonlinear_and_absorption(build_chi_table(**common, **change))
+    rows.append(f"| {name} | " + " | ".join(f"{r:.3f}" for r in index / full[0]) + " | "
+                + " | ".join(f"{r:.3f}" for r in absorption / full[1]) + " |")
+columns = [f"{part} at {i:.0e} W/m²" for part in ("Re χ_NL", "Im χ") for i in intensity]
+Markdown("| term switched off | " + " | ".join(columns) + " |\n|---|" + "---|" * len(columns) + "\n"
+         + "\n".join(rows))
+```
+
+Without self-broadening both ratios fall well below 1; without transit the nonlinear
+index is about twice as large at low intensity, and without spin exchange larger by less;
+the hyperfine basis stays within a few per cent ({doc}`../explanation/obe` explains why).
+Do not switch off both transit and spin exchange: the steady state then no longer
+describes a vapour.
 
 ## Rescale a rate
 
-For example, the thesis transit rate $1.128\,u/w$ instead of alkalichi's $0.958\,u/w$
-({doc}`../explanation/obe`):
+For example, use the thesis transit rate $1.128\,u/w$ instead of alkalichi's
+$0.958\,u/w$ ({doc}`../explanation/obe`):
 
 ```{code-cell} python
 from alkalichi.constants import SAGLE_TRANSIT_FACTOR
 
 thesis_transit = rates.transit * (2 / np.sqrt(np.pi)) / SAGLE_TRANSIT_FACTOR
-print(chi(rates._replace(transit=thesis_transit)))
+thesis = build_chi_table(**common, rates=rates._replace(transit=thesis_transit))
+print(f"transit {float(rates.transit):.3e} -> {float(thesis_transit):.3e} s^-1")
+print("chi at 1e5 W/m^2:", interpolate_chi(thesis, 1e5))
 ```
-
-## Use the hyperfine basis
-
-Without Zeeman sublevels the system is smaller. Pass the basis to
-`build_chi_table`:
-
-```{code-cell} python
-from alkalichi.basis import build_basis
-from alkalichi.table import build_chi_table
-
-common = {"temperature": 423.15, "waist": 2.23e-3, "detuning": -2.0e9, "points_per_decade": 8}
-zeeman = build_chi_table(**common)
-hyperfine = build_chi_table(basis=build_basis("Rb87", ("D2",), "hyperfine"), **common)
-print("chi(0) relative difference:", abs(hyperfine.chi_zero / zeeman.chi_zero - 1))
-print("chi(I_max) relative difference:", abs(hyperfine.chi[-1] / zeeman.chi[-1] - 1))
-```
-
-The two agree at weak field. Once the light pumps the atoms they differ: the hyperfine
-basis cannot hold unequal populations of the Zeeman sublevels, and it relaxes the ground
-populations straight to thermal at $R_\mathrm{SE}$ instead of using the spin-exchange
-master equation.
