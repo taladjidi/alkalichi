@@ -38,6 +38,9 @@ CASES = (
     "worker_exception",
     "busy_exception",
     "fork",
+    "fork_worker_body",
+    "fork_caller_body",
+    "fork_during_job",
 )
 
 

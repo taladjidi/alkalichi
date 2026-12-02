@@ -1,96 +1,258 @@
+// Spin-then-sleep wait ported from NLSE (github.com/taladjidi/NLSE native/cpu/pool.cpp, 9981ca3).
 #include "pool.h"
 
+#include <pthread.h>
+
+#include <chrono>
+#include <cstddef>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <system_error>
+
+#if defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 namespace {
 
 // Pool workers at most; larger requests spawn and join their own threads (no idle surplus kept).
 const int32_t MAX_THREADS = static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency()));
 
-// A forked child has the parent's pool object but none of its threads: it builds its own pool and
-// leaks the parent's copy (destroying it would join threads that do not exist). shortcut: a fork
-// while another thread holds `guard` deadlocks the child (window of a few instructions); add
-// pthread_atfork if forking callers appear. The library must never be dlclose'd: the workers'
-// code would be unmapped (ctypes and XLA never unload it).
-Pool* process_pool() {
-    static std::mutex guard;
-    static Pool* pool = nullptr;
-    static pid_t pool_owner = 0;
-    std::lock_guard lock(guard);
-    const pid_t self = getpid();
-    if (pool == nullptr || pool_owner != self) {
-        pool = new Pool(); // never deleted: workers block in wait until the process exits
-        pool_owner = self;
-    } else {
-        // pool already built in this process
+// How long a thread polls a word before it sleeps on it: jobs called back to back skip the wake.
+// NLSE native/cpu/pool.cpp:30 (9981ca3), timed: 2000 pauses took 32 us on Zen 2, 0.6 us on M3 Max.
+constexpr std::chrono::microseconds SPIN_TIME{20};
+// Polls between two clock reads while spinning, count; NLSE native/cpu/pool.cpp:31 (9981ca3).
+constexpr int POLLS_PER_CLOCK_READ = 64;
+// Bytes between two threads' words, so raising one does not disturb the others' polls: the M3 Max
+// line (sysctl hw.cachelinesize = 128); Zen 2 lines are 64.
+constexpr std::size_t CACHE_LINE = 128;
+
+// The words threads sleep on: 32 bits, the word a Linux futex waits on.
+using Word = std::atomic<std::uint32_t>;
+static_assert(sizeof(Word) == sizeof(std::uint32_t) && Word::is_always_lock_free);
+
+// A word one thread waits on; `sleeping` tells the thread that changes it to wake the waiter.
+struct alignas(CACHE_LINE) Signal {
+    Word word{0};
+    std::atomic<bool> sleeping{false};
+};
+
+struct State {
+    std::atomic<bool> busy{false}; // set for the whole job; an atomic, so a nested call is defined
+    std::vector<Signal> start = std::vector<Signal>(static_cast<std::size_t>(MAX_THREADS - 1));
+    std::vector<std::thread> workers; // worker t runs thread index t + 1 and waits on start[t]
+    Signal done;                      // the current job's workers still running
+    Pool::Body body = nullptr;
+    void* job = nullptr;
+    std::atomic<std::uint32_t> epoch{0}; // raised in a forked child: older jobs are the parent's
+};
+
+void pause_once() {
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield");
+#else
+#error "the alkalichi pool targets x86-64 and arm64"
+#endif
+}
+
+// Sleeps while `word` holds `seen`, or returns early: the caller reads again. On Linux a futex:
+// gcc 16's std::atomic::wait needs GLIBCXX_3.4.35, newer than the libstdc++ some Pythons load.
+void sleep_while(const Word& word, std::uint32_t seen) {
+#if defined(__linux__)
+    syscall(SYS_futex, &word, FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
+#else
+    word.wait(seen, std::memory_order_acquire);
+#endif
+}
+
+void wake_one(Word& word) {
+#if defined(__linux__)
+    syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+#else
+    word.notify_one();
+#endif
+}
+
+// Polls `word` for SPIN_TIME at most; returns its last value (`seen` if it did not change).
+std::uint32_t spin_while(const Word& word, std::uint32_t seen) {
+    const auto deadline = std::chrono::steady_clock::now() + SPIN_TIME;
+    for (int poll = 1;; ++poll) {
+        const std::uint32_t now = word.load(std::memory_order_acquire);
+        if (now != seen) {
+            return now;
+        } else if (poll % POLLS_PER_CLOCK_READ == 0 &&
+                   std::chrono::steady_clock::now() >= deadline) {
+            return now;
+        } else {
+            pause_once();
+        }
     }
-    return pool;
+}
+
+// Sleeps until `signal.word` differs from `seen` and returns it. `sleeping` is stored before the
+// word is read, and wake_if_sleeping reads it after the word changes (both sequentially
+// consistent): either this thread sees the change or the other sees it asleep.
+std::uint32_t sleep_until_change(Signal& signal, std::uint32_t seen) {
+    for (;;) {
+        signal.sleeping.store(true);
+        const std::uint32_t now = signal.word.load();
+        if (now != seen) {
+            signal.sleeping.store(false, std::memory_order_relaxed);
+            return now;
+        } else {
+            sleep_while(signal.word, seen);
+        }
+    }
+}
+
+// Returns the first value of `signal.word` other than `seen`: polls, then sleeps.
+std::uint32_t wait_change(Signal& signal, std::uint32_t seen) {
+    const std::uint32_t now = spin_while(signal.word, seen);
+    return now != seen ? now : sleep_until_change(signal, seen);
+}
+
+// Call after a sequentially consistent change of `signal.word`.
+void wake_if_sleeping(Signal& signal) {
+    if (signal.sleeping.load()) {
+        wake_one(signal.word);
+    } else {
+        // the waiter polls the word, or reads it before it sleeps
+    }
+}
+
+void raise(Signal& signal) {
+    signal.word.fetch_add(1);
+    wake_if_sleeping(signal);
+}
+
+void finish_job(State& shared) {
+    if (shared.done.word.fetch_sub(1) == 1) {
+        wake_if_sleeping(shared.done);
+    } else {
+        // other workers of this job still running
+    }
+}
+
+// Runs the jobs raised on start[thread - 1]. In a child forked by its body, this thread is not one
+// of the pool's (epoch raised): it leaves, ending the thread, and touches no pool state; if it was
+// the child's last thread, the child exits with status 0, as if by exit(0) (POSIX pthread_exit).
+void worker_loop(State* shared, int32_t thread, std::uint32_t seen, std::uint32_t epoch) {
+    Signal& start = shared->start[static_cast<std::size_t>(thread - 1)];
+    for (;;) {
+        seen = wait_change(start, seen);
+        shared->body(shared->job, thread);
+        if (shared->epoch.load(std::memory_order_relaxed) != epoch) {
+            return;
+        } else {
+            finish_job(*shared); // the job lives on the caller's stack: nothing reads it after this
+        }
+    }
+}
+
+// Starts workers until the pool has n_workers; throws (std::system_error) if one cannot start.
+// A new worker waits for the next raise of its word, never for one made before it existed.
+void grow_workers(State& shared, int32_t n_workers) {
+    while (static_cast<int32_t>(shared.workers.size()) < n_workers) {
+        const auto thread = static_cast<int32_t>(shared.workers.size()) + 1;
+        Signal& start = shared.start[static_cast<std::size_t>(thread - 1)];
+        start.sleeping.store(false, std::memory_order_relaxed); // a forked child's may be stale
+        shared.workers.emplace_back(worker_loop, &shared, thread,
+                                    start.word.load(std::memory_order_relaxed),
+                                    shared.epoch.load(std::memory_order_relaxed));
+    }
+}
+
+// Runs body on the caller and the first n_threads - 1 workers, which exist; the others sleep on.
+// Throws std::runtime_error in a child forked by the caller's body: the workers' items are lost.
+void run_job(State& shared, int32_t n_threads, Pool::Body body, void* job) {
+    const auto n_workers = static_cast<std::uint32_t>(n_threads - 1);
+    const std::uint32_t epoch = shared.epoch.load(std::memory_order_relaxed);
+    shared.body = body;
+    shared.job = job;
+    shared.done.word.store(n_workers, std::memory_order_relaxed);
+    for (std::size_t t = 0; t < n_workers; ++t) {
+        raise(shared.start[t]);
+    }
+    body(job, 0);
+    if (shared.epoch.load(std::memory_order_relaxed) != epoch) {
+        throw std::runtime_error("parallel_for: forked inside a job; the child lacks its workers");
+    } else {
+        for (std::uint32_t left = n_workers; left != 0;) {
+            left = wait_change(shared.done, left);
+        }
+    }
+}
+
+// The process's pool, built at first use; never deleted (a joinable std::thread destroyed at exit
+// terminates). An atomic, not a function-local static, so a fork during the build leaves no guard
+// held in the child. The library must never be dlclose'd: the workers' code and the fork handler
+// would be unmapped (ctypes and XLA never unload it).
+std::atomic<State*> shared_state{nullptr};
+
+// A forked child has the parent's state but none of its workers: the parent's std::thread objects
+// are leaked (never joined), the pool restarts empty and the epoch tells the threads of an
+// interrupted job (worker_loop, run_job). Allocates nothing.
+void forget_workers() {
+    State* shared = shared_state.load(std::memory_order_relaxed);
+    if (shared != nullptr) {
+        new (&shared->workers) std::vector<std::thread>;
+        shared->done.word.store(0, std::memory_order_relaxed);
+        shared->busy.store(false, std::memory_order_relaxed);
+        shared->epoch.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        // no pool built yet: the child builds its own
+    }
+}
+
+// Registered when the library loads, before any pool exists; pthread_atfork's error number or 0.
+const int FORK_HANDLER_ERROR = pthread_atfork(nullptr, nullptr, forget_workers);
+
+State& installed_state() {
+    State* shared = shared_state.load(std::memory_order_acquire);
+    if (shared != nullptr) {
+        return *shared;
+    } else {
+        auto fresh = std::make_unique<State>();
+        if (shared_state.compare_exchange_strong(shared, fresh.get(), std::memory_order_acq_rel,
+                                                 std::memory_order_acquire)) {
+            return *fresh.release();
+        } else {
+            return *shared; // another thread installed its pool first; ours is freed
+        }
+    }
+}
+
+// Throws std::system_error if the fork handler could not be registered.
+State& state() {
+    if (FORK_HANDLER_ERROR != 0) {
+        throw std::system_error(FORK_HANDLER_ERROR, std::generic_category(), "pthread_atfork");
+    } else {
+        return installed_state();
+    }
 }
 
 } // namespace
 
 bool Pool::try_run(int32_t n_threads, Body body, void* job) {
-    Pool& pool = *process_pool();
-    if (n_threads > MAX_THREADS || pool.busy_.exchange(true, std::memory_order_acquire)) {
+    State& shared = state();
+    if (n_threads > MAX_THREADS || shared.busy.exchange(true, std::memory_order_acquire)) {
         return false;
     } else {
         try {
-            pool.run_job(n_threads, body, job);
-        } catch (...) { // a worker thread failed to start; body is noexcept
-            pool.busy_.store(false, std::memory_order_release);
+            grow_workers(shared, n_threads - 1);
+        } catch (...) { // a worker thread failed to start: nothing ran
+            shared.busy.store(false, std::memory_order_release);
             throw;
         }
-        pool.busy_.store(false, std::memory_order_release);
+        run_job(shared, n_threads, body, job);
+        shared.busy.store(false, std::memory_order_release);
         return true;
     }
 }
 
 int32_t Pool::max_threads() { return MAX_THREADS; }
-
-void Pool::run_job(int32_t n_threads, Body body, void* job) {
-    std::unique_lock lock(state_);
-    while (static_cast<int32_t>(wake_.size()) < n_threads - 1) {
-        wake_.emplace_back(); // before the thread that waits on it
-    }
-    while (static_cast<int32_t>(threads_.size()) < n_threads - 1) {
-        const auto index = static_cast<int32_t>(threads_.size());
-        threads_.emplace_back(&Pool::worker, this, index + 1);
-    }
-    body_ = body;
-    job_ = job;
-    active_ = n_threads;
-    pending_ = n_threads - 1;
-    ++generation_;
-    lock.unlock();
-    // wake_ grows only here, under busy_: no other thread changes it while this job reads it
-    for (int32_t t = 0; t < n_threads - 1; ++t) {
-        wake_[t].notify_one();
-    }
-    body(job, 0);
-    lock.lock();
-    done_.wait(lock, [&] { return pending_ == 0; });
-}
-
-void Pool::worker(int32_t thread) {
-    uint64_t seen = 0;
-    std::unique_lock lock(state_);
-    std::condition_variable& wake = wake_[thread - 1]; // stable: a deque grown at its end
-    for (;;) {
-        wake.wait(lock, [&] { return generation_ != seen; });
-        seen = generation_;
-        if (thread < active_) {
-            const Body body = body_;
-            void* job = job_;
-            lock.unlock();
-            body(job, thread);
-            lock.lock();
-            if (--pending_ == 0) {
-                done_.notify_one();
-            } else {
-                // other workers of this job still running
-            }
-        } else {
-            // not part of this job (it uses fewer threads): wait for the next generation
-        }
-    }
-}

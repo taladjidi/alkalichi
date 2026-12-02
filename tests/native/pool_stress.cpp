@@ -23,6 +23,15 @@ constexpr int FORK_ROUNDS = 200;        // jobs in the forked child
 constexpr int EXCEPTION_TRIES = 100;    // retries until thread 0 draws an item and throws
 constexpr int EXCEPTION_ITEMS = 1000;   // items per exception job
 constexpr auto WORKER_DELAY = std::chrono::microseconds(50); // keeps workers busy past the throw
+constexpr int FORK_THREADS = 4;                              // threads of a job a body forks from
+constexpr int FORK_ITEMS = 8;                                // items of that job
+constexpr int DURING_ITEMS = 16; // items of the job another thread forks during
+constexpr int DURING_FORKS = 3;  // such forks: a stale worker start shows in 5 of 6 (M3 Max)
+constexpr auto FORK_ITEM_TIME = std::chrono::milliseconds(10); // items still running at the fork
+constexpr int CHILD_THREADS = 8; // the child's first job: early workers start before it is set
+constexpr int CHILD_ITEMS = 64;  // items of that job
+constexpr int SLEEPY_ITEMS = 8;  // items of a job whose idle workers fall asleep
+constexpr auto SLEEPY_ITEM_TIME = std::chrono::microseconds(300); // > SPIN_TIME (pool.cpp), 20 us
 
 // Runs one job; returns the number of violations (item not run exactly once, thread index out of
 // range, two items on one thread index at once, inner job miscounted).
@@ -159,6 +168,139 @@ int fork_case() {
     }
 }
 
+// 0 if the child exited with status 0, else 1.
+int wait_child(pid_t child) {
+    int status = 0;
+    waitpid(child, &status, 0);
+    return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+// A job whose items outlast the workers' spin, so idle ones sleep; the number of violations.
+int sleepy_job() {
+    std::vector<std::atomic<int>> runs(SLEEPY_ITEMS);
+    parallel_for(SLEEPY_ITEMS, FORK_THREADS, 1, [&](int64_t item, int32_t) {
+        ++runs[item];
+        std::this_thread::sleep_for(SLEEPY_ITEM_TIME);
+    });
+    int bad = 0;
+    for (auto& r : runs) {
+        bad += r != 1;
+    }
+    return bad;
+}
+
+int child_rounds() {
+    int bad = 0;
+    for (int r = 0; r < FORK_ROUNDS; ++r) {
+        bad += one_job(4, 20, false) + sleepy_job();
+    }
+    return bad;
+}
+
+// Child of a fork from a worker's body: runs once that worker's body has returned.
+void drive_child() {
+    std::this_thread::sleep_for(2 * FORK_ITEM_TIME);
+    _exit(child_rounds() != 0);
+}
+
+// A pool worker's body forks: in the child that thread ends when the body returns (the child's
+// pool does not own it) and a new thread runs jobs on the child's fresh pool.
+int fork_worker_body_case() {
+    for (int attempt = 0; attempt < EXCEPTION_TRIES; ++attempt) {
+        std::atomic<bool> forked{false};
+        std::atomic<pid_t> child{0};
+        parallel_for(FORK_ITEMS, FORK_THREADS, 1, [&](int64_t, int32_t thread) {
+            if (thread != 0 && !forked.exchange(true)) {
+                const pid_t pid = fork();
+                if (pid == 0) {
+                    std::thread(drive_child).detach();
+                } else {
+                    child = pid; // the parent, or -1
+                }
+            } else {
+                // not the forking item
+            }
+            std::this_thread::sleep_for(FORK_ITEM_TIME);
+        });
+        if (child > 0) {
+            return wait_child(child) + one_job(4, 20, false);
+        } else if (child < 0) {
+            std::perror("fork");
+            return 1;
+        } else {
+            // no worker drew an item: retry
+        }
+    }
+    std::fprintf(stderr, "no worker drew an item\n");
+    return 1;
+}
+
+// The caller's body forks: in the child the call throws (the workers' items are in the parent)
+// and the pool then runs jobs; in the parent the job completes.
+int fork_caller_body_case() {
+    std::atomic<bool> forked{false};
+    pid_t child = -1; // written by thread 0, which is this thread
+    bool threw = false;
+    try {
+        parallel_for(FORK_ITEMS, FORK_THREADS, 1, [&](int64_t, int32_t thread) {
+            if (thread == 0 && !forked.exchange(true)) {
+                child = fork();
+            } else {
+                // not the forking item
+            }
+            std::this_thread::sleep_for(FORK_ITEM_TIME);
+        });
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    if (child == 0) {
+        _exit(!threw || child_rounds() != 0);
+    } else if (child < 0) {
+        std::fprintf(stderr, "fork failed or thread 0 drew no item\n");
+        return 1;
+    } else {
+        return threw + wait_child(child) + one_job(4, 20, false);
+    }
+}
+
+// Another thread forks while a job runs: the child's new workers never run the parent's job.
+int fork_during_one_job() {
+    std::atomic<int> parent_items{0};
+    std::atomic<pid_t> child{0};
+    std::thread forker([&] {
+        while (parent_items == 0) {
+            std::this_thread::yield();
+        }
+        const pid_t pid = fork();
+        if (pid == 0) {
+            const int frozen = parent_items;
+            const int bad = one_job(CHILD_THREADS, CHILD_ITEMS, false) + child_rounds();
+            _exit(bad != 0 || parent_items != frozen);
+        } else {
+            child = pid; // the parent, or -1
+        }
+    });
+    parallel_for(DURING_ITEMS, FORK_THREADS, 1, [&](int64_t, int32_t) {
+        ++parent_items;
+        std::this_thread::sleep_for(FORK_ITEM_TIME);
+    });
+    forker.join();
+    if (child < 0) {
+        std::perror("fork");
+        return 1;
+    } else {
+        return wait_child(child) + (parent_items != DURING_ITEMS) + one_job(4, 20, false);
+    }
+}
+
+int fork_during_job_case() {
+    int bad = 0;
+    for (int f = 0; f < DURING_FORKS; ++f) {
+        bad += fork_during_one_job();
+    }
+    return bad;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -182,6 +324,12 @@ int main(int argc, char** argv) {
         bad = busy_exception_case();
     } else if (std::strcmp(name, "fork") == 0) {
         bad = fork_case();
+    } else if (std::strcmp(name, "fork_worker_body") == 0) {
+        bad = fork_worker_body_case();
+    } else if (std::strcmp(name, "fork_caller_body") == 0) {
+        bad = fork_caller_body_case();
+    } else if (std::strcmp(name, "fork_during_job") == 0) {
+        bad = fork_during_job_case();
     } else {
         std::fprintf(stderr, "unknown case %s\n", name);
         return 2;
