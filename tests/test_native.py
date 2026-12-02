@@ -1,5 +1,6 @@
 """Tests of the native CPU backend: reduced system arrays, parity split, ordering and plans."""
 
+import concurrent.futures
 import dataclasses
 
 import jax
@@ -69,6 +70,7 @@ POLE_INDICES = (
     3072,
 )  # intensity nodes of table_intensities(1, 1e6, 3073), pole test 1
 POLE_RTOL = 1e-12  # relative to max |S_ref|; measured 1.12e-14 on the reduced 17-pole form (Note 5)
+CONCURRENT_CALLS = 4  # Python threads calling ak_table at once (pool busy path)
 TABLE_CLASSES = 41  # velocity nodes of doppler_mesh(41), table tests (N4 spec, test 1)
 TABLE_RTOL = 1e-12  # relative to max |chi_ref| (N4 spec: rel <= 1e-12); measured 1.94e-15 Zeeman, 1.56e-14 hyperfine (41 classes, 3073 nodes, -2 GHz)
 FALLBACK_RTOL = 1e-12  # N4 spec test 3 (ORCH: 1e-11 if it fails); measured 1.23e-15 (Zeeman, 4 nodes, -2 GHz)
@@ -558,6 +560,25 @@ def test_ffi_rejects_short_slope():
             precision=np.int32(0),
         )
         out[0].block_until_ready()
+
+
+@skip_without_library
+def test_table_concurrent_calls():
+    """Concurrent calls share the persistent pool or fall back to their own threads."""
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    serial = native.table(plan_id, thetas, weights, rabi)["chi"]
+    with concurrent.futures.ThreadPoolExecutor(CONCURRENT_CALLS) as executor:
+        results = list(
+            executor.map(
+                lambda _: native.table(plan_id, thetas, weights, rabi)["chi"],
+                range(CONCURRENT_CALLS * 4),
+            )
+        )
+    for chi in results:
+        np.testing.assert_array_equal(chi, serial)
 
 
 @skip_without_library
