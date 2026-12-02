@@ -12,10 +12,9 @@ namespace ffi = xla::ffi;
 namespace {
 
 ffi::Error check_shapes(const ffi::Buffer<ffi::F64>& theta, const ffi::Buffer<ffi::F64>& weight,
-                        const ffi::Buffer<ffi::F64>& rabi, const ffi::ResultBuffer<ffi::F64>& chi,
-                        const ffi::ResultBuffer<ffi::F64>& slope,
-                        const ffi::ResultBuffer<ffi::F64>& cubic,
-                        const ffi::ResultBuffer<ffi::S32>& status) {
+                        const ffi::Buffer<ffi::F64>& rabi, ffi::ResultBuffer<ffi::F64> chi,
+                        ffi::ResultBuffer<ffi::F64> slope, ffi::ResultBuffer<ffi::F64> cubic,
+                        ffi::ResultBuffer<ffi::S32> status) {
     const auto t = theta.dimensions();
     const auto w = weight.dimensions();
     const auto r = rabi.dimensions();
@@ -36,12 +35,10 @@ ffi::Error check_shapes(const ffi::Buffer<ffi::F64>& theta, const ffi::Buffer<ff
 }
 
 // dtheta [D,V,6], dchi [D,N,2], dslope [D,2], dcubic [D,2] against theta [V,6] and rabi [N].
-ffi::Error check_tangent_shapes(const ffi::Buffer<ffi::F64>& theta,
-                                const ffi::Buffer<ffi::F64>& rabi,
-                                const ffi::Buffer<ffi::F64>& dtheta,
-                                const ffi::ResultBuffer<ffi::F64>& dchi,
-                                const ffi::ResultBuffer<ffi::F64>& dslope,
-                                const ffi::ResultBuffer<ffi::F64>& dcubic) {
+ffi::Error
+check_tangent_shapes(const ffi::Buffer<ffi::F64>& theta, const ffi::Buffer<ffi::F64>& rabi,
+                     const ffi::Buffer<ffi::F64>& dtheta, ffi::ResultBuffer<ffi::F64> dchi,
+                     ffi::ResultBuffer<ffi::F64> dslope, ffi::ResultBuffer<ffi::F64> dcubic) {
     const auto t = theta.dimensions();
     const auto r = rabi.dimensions();
     const auto dt = dtheta.dimensions();
