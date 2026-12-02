@@ -4,9 +4,11 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "alkalichi/backend.h"
+#include "checks.h"
 #include "export.h"
 #include "lapack.h"
 #include "plan.h"
@@ -19,10 +21,8 @@ namespace {
 constexpr double EPS = 2.220446049250313e-16;    // f64 unit roundoff x 2 (LAPACK dlamch('P'))
 constexpr double TINY = 2.2250738585072014e-308; // smallest normal f64 (LAPACK dlamch('S'))
 constexpr double COND_MAX_DEFAULT = 1e8;         // ak_context.cond_max == 0 means this (backend.h)
-constexpr uintptr_t ALIGNMENT = 8;               // bytes; I/O alignment of the ABI (backend.h)
 constexpr int LAPACK_WORK_PER_RANK = 64;         // lwork = 64 k: dgehrd/dormhr, and dgeev (>= 4 k)
 constexpr int ZGECON_WORK_PER_RANK = 2; // zgecon WORK: 2 k complex, RWORK: 2 k real (LAPACK)
-constexpr int MIN_RANK = 3;             // dormhr and dlahqr act on the rows [q, Re t, Im t]
 constexpr int FORTRAN_ONE = 1;          // 1-based index of the first row
 constexpr int FORTRAN_THREE = 3;        // rows [q, Re t, Im t] carried through dormhr/dlahqr
 constexpr double CLUSTER_RTOL = 1e-8;   // relative to max|mu|: closer poles share f (N5 spec)
@@ -81,6 +81,10 @@ Work::Work(const Plan& p)
     dt.resize(k);
     dtt.resize(k);
     rhs.resize(k * (k + 1));
+}
+
+bool Work::fits(const Plan& p) const {
+    return ne == p.n_even && no == p.n_odd && ke == p.rank_eo && k == p.rank_oe;
 }
 
 namespace {
@@ -180,6 +184,23 @@ void write_closed_forms(Work& w, int64_t v, const PoleOut& out) {
     square_matvec(w.k, w.h.data(), w.q.data(), w.hq.data());
     out.slope[v] = dot(w.t.data(), w.q.data(), w.k);
     out.cubic[v] = dot(w.t.data(), w.hq.data(), w.k);
+}
+
+// True when every entry of count values is finite (neither NaN nor inf).
+bool all_finite(const double* x, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (!std::isfinite(x[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// H, q and t, the only inputs of the LAPACK routines of a class, are finite. LAPACK rejects NaN
+// and inf with an argument error (xerbla, info < 0), so they must not reach it.
+bool reduced_finite(const Work& w) {
+    return all_finite(w.h.data(), w.k * w.k) && all_finite(w.q.data(), w.k) &&
+           all_finite(reinterpret_cast<const double*>(w.t.data()), AK_COMPLEX_PARTS * w.k);
 }
 
 // Fills z = W = [q, Re t, Im t] (k x 3, column-major).
@@ -366,7 +387,7 @@ void write_poles(const Work& w, int64_t v, const PoleOut& out) {
     const auto offset = static_cast<std::size_t>(v * w.k);
     std::copy(w.mu.begin(), w.mu.end(), out.mu + offset);
     std::copy(w.gam.begin(), w.gam.end(), out.gamma + offset);
-    out.status[v] = STATUS_POLES;
+    out.status[v] = AK_CLASS_POLES;
 }
 
 // Status 1: mu and gamma of the class are zero; slope and cubic were already written.
@@ -374,7 +395,7 @@ void write_fallback(const Work& w, int64_t v, const PoleOut& out) {
     const auto offset = static_cast<std::size_t>(v * w.k);
     std::fill(out.mu + offset, out.mu + offset + w.k, cd(0.0));
     std::fill(out.gamma + offset, out.gamma + offset + w.k, cd(0.0));
-    out.status[v] = STATUS_FALLBACK;
+    out.status[v] = AK_CLASS_FALLBACK;
 }
 
 // Status 2: every output of the class is NaN, tangents included.
@@ -393,7 +414,7 @@ void write_singular(const Work& w, const Directions& dirs, int64_t v, const Pole
         out.dslope[row] = nan;
         out.dcubic[row] = nan;
     }
-    out.status[v] = STATUS_SINGULAR;
+    out.status[v] = AK_CLASS_SINGULAR;
 }
 
 // Schur path for one class: residues from the triangular form, status 1 when dlahqr does not
@@ -700,6 +721,10 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
     }
     build_reduced(p, w);
     write_closed_forms(w, v, out);
+    if (!reduced_finite(w)) { // NaN or inf in theta[v], or an overflow: the LU propagates it (N4)
+        write_fallback(w, v, out);
+        return class_tangents(p, lap, dirs, false, v, w, out);
+    }
     if (dirs.n_dir == 0) {
         return schur_poles(lap, cond_max, v, w, out);
     }
@@ -707,6 +732,20 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
 }
 
 namespace {
+
+// The scratch of the calling thread, kept across calls and rebuilt when the plan sizes change. The
+// pool's workers persist, so a warm call allocates nothing. Building one Work per thread on the
+// caller at every call made ak_poles 205 us instead of 157 us (best of 3000, hyperfine, V = 41,
+// 16 threads, M3 Max). Every entry a class reads is written by that class first.
+Work& thread_work(const Plan& p) {
+    thread_local std::optional<Work> work;
+    if (!work || !work->fits(p)) {
+        work.emplace(p);
+    } else {
+        // sized for this plan by an earlier class or call
+    }
+    return *work;
+}
 
 // Threaded over velocities, chunk 1. Sets failed when a LAPACK routine reports an argument error.
 struct PoleJob {
@@ -716,12 +755,11 @@ struct PoleJob {
     Directions dirs;
     double cond_max;
     PoleOut out;
-    std::vector<Work>* works; // one per thread
     std::atomic<bool>* failed;
 
-    void operator()(int64_t v, int32_t thread) const {
+    void operator()(int64_t v, int32_t /*thread*/) const {
         const ak_status s = setup_velocity(*plan, *lapack, theta + v * AK_TERMS, dirs, cond_max, v,
-                                           (*works)[thread], out);
+                                           thread_work(*plan), out);
         if (s != AK_OK) {
             failed->store(true);
         } else {
@@ -735,83 +773,10 @@ struct PoleJob {
 ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, int64_t n_velocity,
                     const double* theta, const Directions& dirs, const PoleOut& out) {
     const double cond_max = ctx.cond_max == 0.0 ? COND_MAX_DEFAULT : ctx.cond_max;
-    const auto threads =
-        static_cast<int32_t>(std::max<int64_t>(1, std::min<int64_t>(ctx.n_threads, n_velocity)));
-    std::vector<Work> works(threads, Work(p));
     std::atomic<bool> failed{false};
-    PoleJob job{&p, &lap, theta, dirs, cond_max, out, &works, &failed};
+    PoleJob job{&p, &lap, theta, dirs, cond_max, out, &failed};
     parallel_for(n_velocity, ctx.n_threads, 1, job);
     return failed.load() ? AK_E_LAPACK : AK_OK;
-}
-
-bool aligned(const void* p) { return reinterpret_cast<uintptr_t>(p) % ALIGNMENT == 0; }
-
-ak_status check_context(const ak_context* ctx) {
-    if (ctx == nullptr) {
-        return AK_E_SHAPE;
-    }
-    if (ctx->memory != AK_HOST) {
-        return AK_E_DEVICE;
-    }
-    return AK_OK;
-}
-
-ak_status check_shapes(int64_t n_velocity, int32_t n_dir, const double* theta) {
-    if (n_velocity < 1 || n_dir < 0 || theta == nullptr) {
-        return AK_E_SHAPE;
-    }
-    if (!aligned(theta)) {
-        return AK_E_ALIGN;
-    }
-    return AK_OK;
-}
-
-ak_status check_outputs(const void* const* outputs, int count) {
-    for (int i = 0; i < count; ++i) {
-        if (outputs[i] == nullptr) {
-            return AK_E_SHAPE;
-        }
-        if (!aligned(outputs[i])) {
-            return AK_E_ALIGN;
-        }
-    }
-    return AK_OK;
-}
-
-ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta) {
-    for (int64_t q = 0; q < static_cast<int64_t>(n_dir) * count; ++q) {
-        if (dtheta[q * AK_TERMS + AK_RABI_TERM] != 0.0) {
-            return AK_E_SHAPE;
-        }
-    }
-    return AK_OK;
-}
-
-ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dtheta,
-                           const void* const* outputs, int count) {
-    if (n_dir == 0) {
-        return AK_OK; // no tangents: the tangent pointers are not read
-    }
-    if (dtheta == nullptr) {
-        return AK_E_SHAPE;
-    }
-    if (!aligned(dtheta)) {
-        return AK_E_ALIGN;
-    }
-    const ak_status pointers = check_outputs(outputs, count);
-    if (pointers != AK_OK) {
-        return pointers;
-    }
-    return check_rabi_tangent(n_velocity, n_dir, dtheta);
-}
-
-// The guard: a Schur system of rank below 3 has no rows [q, Re t, Im t] for dormhr and dlahqr.
-ak_status check_rank(const Plan& p) { return p.rank_oe < MIN_RANK ? AK_E_SHAPE : AK_OK; }
-
-bool lapack_bound(const ak_lapack* lap) {
-    return lap != nullptr && lap->dgehrd != nullptr && lap->dormhr != nullptr &&
-           lap->dlahqr != nullptr && lap->dgeev != nullptr && lap->zgetrf != nullptr &&
-           lap->zgetrs != nullptr && lap->zgecon != nullptr;
 }
 
 extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int64_t n_velocity,
@@ -827,6 +792,10 @@ extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int
         const ak_status context = check_context(ctx);
         if (context != AK_OK) {
             return context;
+        }
+        const ak_status cond = check_cond_max(*ctx);
+        if (cond != AK_OK) {
+            return cond;
         }
         const ak_status shapes = check_shapes(n_velocity, n_dir, theta);
         if (shapes != AK_OK) {

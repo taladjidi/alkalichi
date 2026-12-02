@@ -1,7 +1,8 @@
 """Native CPU backend: ABI v2 system arrays of the reflection-reduced Liouvillian, and plans.
 
 The shared library is optional. It is built by scikit-build-core from native/ and loaded through ctypes;
-`available()` is False when it is missing. Every array is built here in NumPy and handed to ak_plan_create.
+`available()` is False when it is missing or reports another ABI_VERSION. Every array is built here in
+NumPy and handed to ak_plan_create.
 `pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
 """
 
@@ -27,7 +28,8 @@ from alkalichi.liouvillian import (
 from alkalichi.steady import solver_precision
 from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
 
-N_THREADS = os.cpu_count() or 1  # threads; one per core
+# threads; one per CPU this process may run on (affinity; os.cpu_count before Python 3.13)
+N_THREADS = getattr(os, "process_cpu_count", os.cpu_count)() or 1
 ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
 LIBRARY = "_alkalichi_cpu"  # CMake target, PREFIX ""
 FFI_TABLE = "alkalichi_cpu_table"  # XLA FFI handler symbol in native/cpu/ffi.cpp
@@ -47,8 +49,21 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
+ABI_VERSION = 2  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+AK_STATUS_NAMES = (
+    "AK_OK",
+    "AK_E_SHAPE",
+    "AK_E_ALIGN",
+    "AK_E_MEMORY",
+    "AK_E_DEVICE",
+    "AK_E_PLAN",
+    "AK_E_LAPACK",
+)  # ak_status in backend.h, indexed by value
 AK_OK = 0  # ak_status AK_OK in backend.h
 AK_HOST = 0  # ak_memory AK_HOST in backend.h
+STATUS_POLES = 0  # ak_class_status AK_CLASS_POLES in backend.h: poles valid
+STATUS_FALLBACK = 1  # AK_CLASS_FALLBACK: LU at every node (NaN for a non-finite class)
+STATUS_SINGULAR = 2  # AK_CLASS_SINGULAR: singular sector block, NaN
 COMPLEX_PARTS = 2  # doubles per readout entry (re, im); ABI readout [.][2]
 MATRIX_NDIM = 2  # theta is [B, N_TERMS]
 TENSOR_NDIM = 3  # dtheta is [n_dir, B, N_TERMS]
@@ -57,7 +72,6 @@ DEAD_DEGREE = 1 << 30  # sentinel degree of eliminated states in min_degree_orde
 LIVE_PER_ACCUMULATOR = (
     2  # live values per readout accumulator (order4.py live-set model)
 )
-STATUS_SINGULAR = 2  # class status of a singular sector block; native/cpu/poles.h
 UNIT_INTENSITY = 1.0  # W/m^2; intensity_slope = chi_prefactor * Omega(UNIT_INTENSITY)^2 * cubic, Omega^2 linear in I
 
 PoleSums = tuple[jax.Array, jax.Array, jax.Array]  # complex chi sums [N], slope, cubic
@@ -227,9 +241,21 @@ def _bind_lapack(lib: ctypes.CDLL) -> bool:
     return lib.ak_cpu_set_lapack(ctypes.pointer(routines)) == AK_OK
 
 
+def _abi_matches(lib: ctypes.CDLL) -> bool:
+    """True if the library reports ABI_VERSION; False for another layout or a build that predates the check."""
+    try:
+        version = lib.ak_cpu_abi_version
+    except AttributeError:
+        return False
+    else:
+        version.argtypes = ()
+        version.restype = ctypes.c_int32
+        return int(version()) == ABI_VERSION
+
+
 @functools.cache
 def _load() -> ctypes.CDLL | None:
-    """The CPU library with LAPACK bound, or None if it is not installed, fails to load or lacks LAPACK."""
+    """The CPU library with LAPACK bound, or None if it is not installed, fails to load, has another ABI or lacks LAPACK."""
     path = _library_path(LIBRARY)
     if path is None:
         return None
@@ -237,7 +263,10 @@ def _load() -> ctypes.CDLL | None:
         lib = ctypes.CDLL(str(path))
     except OSError:
         return None
-    _declare(lib)
+    if not _abi_matches(lib):
+        return None  # stale build: its structs may not match _System and _Context
+    else:
+        _declare(lib)
     if not _bind_lapack(lib):
         return None
     else:
@@ -259,8 +288,22 @@ def _register_ffi(lib: ctypes.CDLL) -> bool:
 
 
 def available() -> bool:
-    """True iff the CPU library is installed, loads and has its LAPACK routines bound."""
+    """True iff the CPU library is installed, loads, matches ABI_VERSION and has its LAPACK routines bound."""
     return _load() is not None
+
+
+def _status_error(function: str, code: int) -> RuntimeError:
+    """RuntimeError naming the failed C function and its ak_status, by value and name."""
+    name = AK_STATUS_NAMES[code] if 0 <= code < len(AK_STATUS_NAMES) else "unknown"
+    return RuntimeError(f"{function} failed with status {code} ({name})")
+
+
+def _precision_code(precision: str) -> int:
+    """ak_precision value of a precision name; ValueError if it is not in PRECISIONS."""
+    if precision not in PRECISIONS:
+        raise ValueError(f"unknown precision {precision!r}; known: {tuple(PRECISIONS)}")
+    else:
+        return PRECISIONS[precision]
 
 
 def _level_signs(labels: tuple[Level, ...]) -> np.ndarray:
@@ -633,7 +676,7 @@ def plan(sup: SuperOperators, line: str, basis: Basis) -> int:
     if key not in _PLANS:
         status, plan_id = _create_plan(system_arrays(sup, line, basis))
         if status != AK_OK:
-            raise RuntimeError(f"ak_plan_create failed with status {status}")
+            raise _status_error("ak_plan_create", status)
         _PLANS[key] = (sup, basis, plan_id)
     return _PLANS[key][2]
 
@@ -668,6 +711,7 @@ def direct(
         None if dtheta is None else np.ascontiguousarray(dtheta, dtype=np.float64)
     )
     _check_direct_shapes(theta, tangents)
+    code = _precision_code(precision)
     lib = _load()
     if lib is None:
         raise RuntimeError("native extension not built")
@@ -679,7 +723,7 @@ def direct(
         if tangents is None
         else np.empty((n_dir, batch, COMPLEX_PARTS), dtype=np.float64)
     )
-    context = _Context(None, AK_HOST, N_THREADS, PRECISIONS[precision], 0.0)
+    context = _Context(None, AK_HOST, N_THREADS, code, 0.0)
     status = int(
         lib.ak_direct(
             plan_id,
@@ -693,7 +737,7 @@ def direct(
         )
     )
     if status != AK_OK:
-        raise RuntimeError(f"ak_direct failed with status {status}")
+        raise _status_error("ak_direct", status)
     out = readout.view(np.complex128)[:, 0]
     dout = None if dreadout is None else dreadout.view(np.complex128)[..., 0]
     return out, dout
@@ -707,6 +751,8 @@ def poles(
     theta is [V, N_TERMS] (the Rabi column is ignored). cond_max = 0 means the ABI default.
     Returns mu and gamma complex128 [V, rank_oe], slope and cubic complex128 [V] and int32
     status [V]: 0 poles, 1 fallback (mu and gamma zero), 2 singular sector block (all NaN).
+    A class with NaN or inf in theta (outside the Rabi column) gets status 1 and non-finite slope
+    and cubic; the other classes are unaffected.
     """
     theta = np.ascontiguousarray(theta, dtype=np.float64)
     _check_direct_shapes(theta, None)
@@ -749,7 +795,7 @@ def poles(
         )
     )
     if code != AK_OK:
-        raise RuntimeError(f"ak_poles failed with status {code}")
+        raise _status_error("ak_poles", code)
     return {"mu": mu, "gamma": gamma, "slope": slope, "cubic": cubic, "status": status}
 
 
@@ -769,6 +815,7 @@ def table(
     Returns complex128 chi [N], slope and cubic [] (weighted sums over classes) and int32
     status [V]. Status-1 classes come from the LU at every node; status-2 classes give NaN.
     A status-1 class at Omega = 0 gives NaN (the pole path gives the exact weak-field limit).
+    NaN or inf in theta[v] makes class v status 1, so chi, slope and cubic are not finite.
     NaN or inf in rabi or weight propagates to its lane or class.
     cond_max = 0 means the ABI default.
     dtheta [n_dir, V, N_TERMS] (Rabi column 0) adds the tangents dchi [n_dir, N], dslope and
@@ -794,6 +841,7 @@ def table(
         raise ValueError(f"cond_max must be >= 0 (0 = ABI default), got {cond_max}")
     else:
         pass  # shapes and cond_max valid
+    precision_code = _precision_code(precision)
     lib = _load()
     if lib is None:
         raise RuntimeError("native extension not built")
@@ -807,7 +855,7 @@ def table(
     dchi = np.empty((n_dir, n_rabi, COMPLEX_PARTS), dtype=np.float64)
     dslope = np.empty((n_dir, COMPLEX_PARTS), dtype=np.float64)
     dcubic = np.empty((n_dir, COMPLEX_PARTS), dtype=np.float64)
-    context = _Context(None, AK_HOST, N_THREADS, PRECISIONS[precision], cond_max)
+    context = _Context(None, AK_HOST, N_THREADS, precision_code, cond_max)
     code = int(
         lib.ak_table(
             plan_id,
@@ -829,7 +877,7 @@ def table(
         )
     )
     if code != AK_OK:
-        raise RuntimeError(f"ak_table failed with status {code}")
+        raise _status_error("ak_table", code)
     has_tangents = tangents is not None
     return {
         "chi": chi.view(np.complex128)[:, 0],
@@ -868,7 +916,7 @@ def pole_sums(
         weight,
         rabi,
         plan=np.int64(plan_id),
-        precision=np.int32(PRECISIONS[precision]),
+        precision=np.int32(_precision_code(precision)),
     )
     return chi, slope, cubic, status
 
@@ -908,7 +956,7 @@ def pole_sums_jvp(
             rabi,
             dtheta,
             plan=np.int64(plan_id),
-            precision=np.int32(PRECISIONS[precision]),
+            precision=np.int32(_precision_code(precision)),
         )
     )
 

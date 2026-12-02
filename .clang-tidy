@@ -1,5 +1,5 @@
 # Run with a compile database: cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON, then
-# uv run clang-tidy -p build/native <files>. Hooked once native/ exists.
+# uv run clang-tidy -p build/native <files>. Run by hand; not a CI step.
 Checks: >
   bugprone-*,
   performance-*,
@@ -8,6 +8,7 @@ Checks: >
   -modernize-use-trailing-return-type,
   -readability-magic-numbers,
   -readability-identifier-length,
-  -bugprone-easily-swappable-parameters
+  -bugprone-easily-swappable-parameters,
+  -readability-else-after-return
 WarningsAsErrors: ""
 HeaderFilterRegex: "native/.*"

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "alkalichi/backend.h"
+#include "checks.h"
 #include "eval.h"
 #include "export.h"
 #include "lapack.h"
@@ -63,7 +64,7 @@ struct Fallback {
 std::vector<int64_t> fallback_classes(const int32_t* status, int64_t n_velocity) {
     std::vector<int64_t> classes;
     for (int64_t v = 0; v < n_velocity; ++v) {
-        if (status[v] == STATUS_FALLBACK) {
+        if (status[v] == AK_CLASS_FALLBACK) {
             classes.push_back(v);
         }
     }
@@ -238,11 +239,9 @@ extern "C" AK_EXPORT ak_status ak_table(ak_plan plan, const ak_context* ctx, int
         if (context != AK_OK) {
             return context;
         }
-        if (ctx->precision != AK_F64 && ctx->precision != AK_F32) {
-            return AK_E_SHAPE;
-        }
-        if (!(ctx->cond_max >= 0.0)) { // 0 = ABI default; a NaN fails too
-            return AK_E_SHAPE;
+        const ak_status cond = check_cond_max(*ctx);
+        if (cond != AK_OK) {
+            return cond;
         }
         const ak_status shapes = check_shapes(n_velocity, n_dir, theta);
         if (shapes != AK_OK) {

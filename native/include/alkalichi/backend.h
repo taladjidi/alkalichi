@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 2
+#define AK_ABI_VERSION 2 /* layout of ak_system and ak_context; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -29,7 +29,16 @@ typedef enum { AK_HOST = 0, AK_HOST_PINNED = 1, AK_UNIFIED = 2, AK_DEVICE = 3 } 
 typedef enum { AK_F64 = 0, AK_F32 = 1 } ak_precision;
 typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6 } ak_status;
 typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision precision; double cond_max; } ak_context;
+/* status[v] of ak_poles and ak_table, per velocity class (N3):
+   AK_CLASS_POLES: mu and gamma valid.
+   AK_CLASS_FALLBACK: mu and gamma zero; ak_table takes the N2 LU at every Omega for the class. Set when
+     the eigen solve does not converge or its condition exceeds cond_max, and when the reduced system of
+     the class is not finite (NaN or inf in theta[v][p], p != AK_RABI_TERM, or an overflow): no LAPACK
+     routine sees it; its slope, cubic and LU readout, hence chi, are not finite.
+   AK_CLASS_SINGULAR: exact zero pivot in a sector block; every output of the class is NaN. */
+typedef enum { AK_CLASS_POLES = 0, AK_CLASS_FALLBACK = 1, AK_CLASS_SINGULAR = 2 } ak_class_status;
 typedef int64_t ak_plan;
+int32_t ak_cpu_abi_version(void); /* AK_ABI_VERSION of the loaded library (alkalichi/native.py checks it) */
 ak_status ak_plan_create(const ak_system *sys, ak_plan *out);
 ak_status ak_plan_destroy(ak_plan plan);
 ak_status ak_direct(ak_plan, const ak_context *, int64_t batch, const double *theta /*[B][6]*/,

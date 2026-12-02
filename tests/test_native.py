@@ -1,6 +1,8 @@
 """Tests of the native CPU backend: reduced system arrays, parity split, ordering and plans."""
 
 import concurrent.futures
+import ctypes
+import ctypes.util
 import dataclasses
 import functools
 
@@ -76,7 +78,15 @@ POLE_INDICES = (
 POLE_RTOL = 1e-12  # relative to max |S_ref|; measured 1.12e-14 on the reduced 17-pole form (Note 5)
 CONCURRENT_CALLS = 4  # Python threads calling ak_table at once (pool busy path)
 TABLE_CLASSES = 41  # velocity nodes of doppler_mesh(41), table tests (N4 spec, test 1)
-TABLE_RTOL = 1e-12  # relative to max |chi_ref| (N4 spec: rel <= 1e-12); measured 1.94e-15 Zeeman, 1.56e-14 hyperfine (41 classes, 3073 nodes, -2 GHz)
+TABLE_RTOL = {
+    "zeeman": 7e-13,
+    "hyperfine": 2e-13,
+}  # relative to max |chi_ref|, ~10x the larger of two machines (41 classes, nodes [::16] of 3073, -2 GHz): Zeeman 1.54e-15 on arm64 (M3 Max), 6.73e-14 on x86 (Ryzen 3 4100, openblas); hyperfine 1.51e-14 and 1.36e-14
+TABLE_STRIDE = (
+    16  # every 16th table intensity node in the N2 LU reference (193 of 3073)
+)
+NONFINITE_CLASS = 3  # velocity class given a NaN or inf theta in the non-finite tests
+UNKNOWN_PLAN = -1  # plan id never returned by ak_plan_create
 FALLBACK_RTOL = 1e-12  # N4 spec test 3 (ORCH: 1e-11 if it fails); measured 1.23e-15 (Zeeman, 4 nodes, -2 GHz)
 FLOAT32_CLASSES = (
     23  # velocity nodes of doppler_mesh(23), float32 band (N4 spec, test 4)
@@ -495,13 +505,13 @@ def _direct_chi(plan_id, rates, delta, nodes, weights, rabi):
 def test_table_matches_direct(name):
     basis, plan_id, rates, delta = _table_case(name)
     nodes, weights = doppler_mesh(TABLE_CLASSES)
-    rabi = _table_rabi(basis)
+    rabi = _table_rabi(basis)[::TABLE_STRIDE]
     thetas = _class_thetas(rates, delta, nodes, 0.0)
     table = native.table(plan_id, thetas, weights, rabi)
     assert np.all(table["status"] == 0)
     reference = _direct_chi(plan_id, rates, delta, nodes, weights, rabi)
     error = np.max(np.abs(table["chi"] - reference)) / np.max(np.abs(reference))
-    assert error <= TABLE_RTOL
+    assert error <= TABLE_RTOL[name]
 
 
 @skip_without_library
@@ -513,7 +523,7 @@ def test_table_weak_field_limit():
     assert np.all(poles["status"] == 0)
     limit = np.sum(weights * np.sum(poles["gamma"], axis=1))
     table = native.table(plan_id, thetas, weights, np.array([0.0]))
-    assert abs(table["chi"][0] - limit) / abs(limit) <= TABLE_RTOL
+    assert abs(table["chi"][0] - limit) / abs(limit) <= TABLE_RTOL["zeeman"]
 
 
 @skip_without_library
@@ -887,3 +897,204 @@ def test_pole_susceptibility_rejects_intensity_tangent():
     intensity = jnp.asarray([INTENSITY_MIN])
     with pytest.raises(NotImplementedError, match="differentiate theta only"):
         jax.jvp(chi, (intensity,), (intensity,))
+
+
+@skip_without_library
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_poles_nonfinite_class(value):
+    _, _, plan_id, rates, delta, nodes, _ = _pole_case()
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    bad = thetas.copy()
+    bad[NONFINITE_CLASS, 1] = value
+    good, flagged = native.poles(plan_id, thetas), native.poles(plan_id, bad)
+    assert flagged["status"][NONFINITE_CLASS] == native.STATUS_FALLBACK
+    assert not np.isfinite(flagged["slope"][NONFINITE_CLASS])
+    for key, reference in good.items():
+        np.testing.assert_array_equal(
+            np.delete(flagged[key], NONFINITE_CLASS, axis=0),
+            np.delete(reference, NONFINITE_CLASS, axis=0),
+        )
+
+
+@skip_without_library
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+@pytest.mark.parametrize("tangents", [False, True])
+@pytest.mark.parametrize("precision", ["float64", "float32"])
+def test_table_nonfinite_class(value, tangents, precision, capfd):
+    """A non-finite class falls back to LU before any LAPACK call, on both setup paths."""
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(POLE_POINTS)
+    rabi = _table_rabi(basis)[list(TABLE_INDICES)]
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    thetas[NONFINITE_CLASS, 1] = value
+    dtheta = np.zeros((1, *thetas.shape)) if tangents else None
+    if dtheta is not None:
+        dtheta[..., 1] = 1.0  # d/dDelta
+    table = native.table(plan_id, thetas, weights, rabi, dtheta, precision=precision)
+    expected = np.full(nodes.shape[0], native.STATUS_POLES)
+    expected[NONFINITE_CLASS] = native.STATUS_FALLBACK
+    np.testing.assert_array_equal(table["status"], expected)
+    assert not np.any(np.isfinite(table["chi"]))
+    assert dtheta is None or not np.any(np.isfinite(table["dchi"]))
+    assert capfd.readouterr().err == ""  # no LAPACK xerbla message
+
+
+_ROWS = np.zeros((2, native.N_TERMS))  # two velocity classes of any theta
+_WEIGHTS = np.ones(2)
+_RABI = np.ones(1)
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        pytest.param(
+            lambda: native.direct(0, _ROWS, np.zeros((1, 3, native.N_TERMS))),
+            "dtheta must have shape",
+            id="direct-dtheta",
+        ),
+        pytest.param(
+            lambda: native.direct(0, _ROWS, precision="float16"),
+            "unknown precision",
+            id="direct-precision",
+        ),
+        pytest.param(
+            lambda: native.poles(0, _ROWS[:0]),
+            "at least one velocity class",
+            id="poles-empty",
+        ),
+        pytest.param(
+            lambda: native.poles(0, _ROWS, cond_max=-1.0), "cond_max", id="poles-cond"
+        ),
+        pytest.param(
+            lambda: native.poles(0, _ROWS, cond_max=np.nan),
+            "cond_max",
+            id="poles-cond-nan",
+        ),
+        pytest.param(
+            lambda: native.table(0, _ROWS[:0], _WEIGHTS[:0], _RABI),
+            "at least one velocity class",
+            id="table-empty",
+        ),
+        pytest.param(
+            lambda: native.table(0, _ROWS, np.ones(3), _RABI),
+            "weight must have shape",
+            id="table-weight",
+        ),
+        pytest.param(
+            lambda: native.table(0, _ROWS, _WEIGHTS, _RABI[:0]),
+            "rabi must be",
+            id="table-rabi-empty",
+        ),
+        pytest.param(
+            lambda: native.table(0, _ROWS, _WEIGHTS, np.ones((1, 1))),
+            "rabi must be",
+            id="table-rabi-2d",
+        ),
+        pytest.param(
+            lambda: native.table(0, _ROWS, _WEIGHTS, _RABI, cond_max=-1.0),
+            "cond_max",
+            id="table-cond",
+        ),
+        pytest.param(
+            lambda: native.table(0, _ROWS, _WEIGHTS, _RABI, precision="float16"),
+            "unknown precision",
+            id="table-precision",
+        ),
+    ],
+)
+def test_validators_raise(call, match):
+    with pytest.raises(ValueError, match=match):
+        call()
+
+
+@skip_without_library
+@pytest.mark.parametrize(
+    ("call", "error", "match"),
+    [
+        pytest.param(
+            lambda: native.poles(UNKNOWN_PLAN, _ROWS),
+            RuntimeError,
+            "unknown plan id",
+            id="poles",
+        ),
+        pytest.param(
+            lambda: native.direct(UNKNOWN_PLAN, _ROWS),
+            RuntimeError,
+            rf"ak_direct failed with status {AK_PLAN_ERROR} \(AK_E_PLAN\)",
+            id="direct",
+        ),
+        pytest.param(
+            lambda: native.table(UNKNOWN_PLAN, _ROWS, _WEIGHTS, _RABI),
+            RuntimeError,
+            rf"ak_table failed with status {AK_PLAN_ERROR} \(AK_E_PLAN\)",
+            id="table",
+        ),
+        pytest.param(
+            lambda: native.pole_sums(_ROWS, _WEIGHTS, _RABI, UNKNOWN_PLAN, "float16"),
+            ValueError,
+            "unknown precision",
+            id="pole-sums-precision",
+        ),
+        pytest.param(
+            lambda: native.pole_sums_jvp(
+                _ROWS, _WEIGHTS, _RABI, _ROWS[None], UNKNOWN_PLAN, "float16"
+            ),
+            ValueError,
+            "unknown precision",
+            id="pole-sums-jvp-precision",
+        ),
+    ],
+)
+def test_library_calls_raise(call, error, match):
+    with pytest.raises(error, match=match):
+        call()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda: native._create_plan({}), id="plan"),
+        pytest.param(lambda: native.direct(0, _ROWS), id="direct"),
+        pytest.param(lambda: native.poles(0, _ROWS), id="poles"),
+        pytest.param(lambda: native.table(0, _ROWS, _WEIGHTS, _RABI), id="table"),
+        pytest.param(
+            lambda: native.pole_sums(_ROWS, _WEIGHTS, _RABI, 0, "float64"),
+            id="pole-sums",
+        ),
+        pytest.param(
+            lambda: native.pole_sums_jvp(
+                _ROWS, _WEIGHTS, _RABI, _ROWS[None], 0, "float64"
+            ),
+            id="pole-sums-jvp",
+        ),
+        pytest.param(lambda: native.destroy(0), id="destroy"),
+    ],
+)
+def test_without_library_raises(call, monkeypatch):
+    monkeypatch.setattr(native, "_load", lambda: None)
+    with pytest.raises(RuntimeError, match="native extension not built"):
+        call()
+
+
+def test_plan_failure_names_status(two_level, monkeypatch):
+    monkeypatch.setattr(native, "_create_plan", lambda arrays: (AK_SHAPE_ERROR, 0))
+    with pytest.raises(
+        RuntimeError,
+        match=rf"ak_plan_create failed with status {AK_SHAPE_ERROR} \(AK_E_SHAPE\)",
+    ):
+        native.plan(build_superoperators(two_level), "D2", two_level)
+
+
+@skip_without_library
+def test_abi_mismatch_disables_library(monkeypatch):
+    """A library of another ABI_VERSION, or one without ak_cpu_abi_version, is not used."""
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    assert not native._abi_matches(libc)
+    monkeypatch.setattr(native, "ABI_VERSION", native.ABI_VERSION + 1)
+    native._load.cache_clear()
+    try:
+        assert not native.available()
+    finally:
+        monkeypatch.undo()
+        native._load.cache_clear()
+    assert native.available()

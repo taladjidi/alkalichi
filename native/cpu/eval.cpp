@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "alkalichi/backend.h"
-#include "poles.h"
 #include "pool.h"
 
 namespace {
@@ -121,12 +120,12 @@ void eval_block(const EvalInput& in, const std::complex<T>* mu, const std::compl
     for (int64_t v = 0; v < in.n_velocity; ++v) {
         T* out = sums + v * 2 * L;
         const int32_t status = in.status[v];
-        if (status == STATUS_POLES && wf == nullptr) {
+        if (status == AK_CLASS_POLES && wf == nullptr) {
             pole_class<T, L>(mu + v * in.rank, wgamma + v * in.rank, in.rank, om2, out);
-        } else if (status == STATUS_POLES) {
+        } else if (status == AK_CLASS_POLES) {
             pole_tangent_class<T, L>(mu + v * in.rank, wgamma + v * in.rank, wf + v * in.rank,
                                      in.rank, om2, out);
-        } else if (status == STATUS_FALLBACK) {
+        } else if (status == AK_CLASS_FALLBACK) {
             fallback_class<T, L>(in, v, k0, cnt, out);
         } else {
             nan_class<T, L>(out);

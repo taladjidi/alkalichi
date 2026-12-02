@@ -1,18 +1,14 @@
 #include <cstdint>
 
 #include "alkalichi/backend.h"
+#include "checks.h"
 #include "export.h"
 #include "lu.h"
 #include "plan.h"
-#include "poles.h"
 
 namespace {
 
-constexpr uintptr_t ALIGNMENT = 8; // bytes; I/O alignment of the ABI (backend.h)
-
 using RunFn = void (*)(const DirectBatch&);
-
-bool aligned(const void* p) { return reinterpret_cast<uintptr_t>(p) % ALIGNMENT == 0; }
 
 ak_status check_pointers(int64_t batch, const double* theta, int32_t n_dir, const double* dtheta,
                          const double* readout, const double* dreadout) {
@@ -56,11 +52,9 @@ extern "C" AK_EXPORT ak_status ak_direct(ak_plan plan, const ak_context* ctx, in
         if (found == nullptr) {
             return AK_E_PLAN;
         }
-        if (ctx == nullptr) {
-            return AK_E_SHAPE;
-        }
-        if (ctx->memory != AK_HOST) {
-            return AK_E_DEVICE;
+        const ak_status context = check_context(ctx);
+        if (context != AK_OK) {
+            return context;
         }
         const ak_status status = check_pointers(batch, theta, n_dir, dtheta, readout, dreadout);
         if (status != AK_OK) {
@@ -69,9 +63,6 @@ extern "C" AK_EXPORT ak_status ak_direct(ak_plan plan, const ak_context* ctx, in
         const ak_status rabi = check_rabi_tangent(batch, n_dir, dtheta);
         if (rabi != AK_OK) {
             return rabi;
-        }
-        if (ctx->precision != AK_F64 && ctx->precision != AK_F32) {
-            return AK_E_SHAPE;
         }
         run_direct_batch(found, ctx->precision, ctx->n_threads, batch, theta, n_dir, dtheta,
                          readout, dreadout);

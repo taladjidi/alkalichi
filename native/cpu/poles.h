@@ -9,15 +9,10 @@
 #include "lapack.h"
 #include "plan.h"
 
-// status[v] of the ABI (N3): status 0 poles, 1 fallback to the N2 LU, 2 singular sector block.
-constexpr int32_t STATUS_POLES = 0;    // status[v]: poles of this class are valid
-constexpr int32_t STATUS_FALLBACK = 1; // status[v]: no reliable poles, class takes the LU path
-constexpr int32_t STATUS_SINGULAR = 2; // status[v]: exact zero pivot in a sector block
-
 using cd = std::complex<double>;
 
-// Per-thread scratch, allocated once per ak_poles call from the plan sizes. Matrices column-major.
-// The second group serves the geev path and the tangents (n_dir > 0, N5).
+// Per-thread scratch, sized from the plan and kept by its thread across calls. Matrices
+// column-major. The second group serves the geev path and the tangents (n_dir > 0, N5).
 struct Work {
     int ne = 0, no = 0, ke = 0, k = 0; // n_even, n_odd, rank_eo, rank_oe
     std::vector<double> ae, ao, xe, xo, b, c, h, hw, z, vz, tau, wr, wi, work, q;
@@ -34,6 +29,8 @@ struct Work {
     std::vector<cd> dt, dtt, rhs;         // dt, dt Y, [dH Y | dq] then [Y^-1 dH Y | Y^-1 dq]
 
     explicit Work(const Plan& p);
+    // Sized for p: same n_even, n_odd, rank_eo and rank_oe.
+    [[nodiscard]] bool fits(const Plan& p) const;
 };
 
 // Tangent directions of an ak_poles or ak_table call (N5). n_dir == 0 selects the Schur path
@@ -59,24 +56,12 @@ struct PoleOut {
 };
 
 // Setup of one velocity class: reduce, closed forms, then the Schur residues (n_dir == 0, N3) or
-// the geev residues and the tangents (n_dir > 0, N5).
+// the geev residues and the tangents (n_dir > 0, N5). A class whose reduced system (H, q, t) is not
+// finite gets AK_CLASS_FALLBACK on both paths before any LAPACK call (backend.h); AK_E_LAPACK only
+// when a LAPACK routine reports an argument error (a programming error).
 ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta,
                          const Directions& dirs, double cond_max, int64_t v, Work& w,
                          const PoleOut& out);
-
-// Argument checks shared by ak_poles, ak_table and ak_direct (poles.cpp); AK_E_SHAPE /
-// AK_E_ALIGN / AK_E_DEVICE.
-ak_status check_context(const ak_context* ctx);
-ak_status check_shapes(int64_t n_velocity, int32_t n_dir, const double* theta);
-ak_status check_outputs(const void* const* outputs, int count);
-ak_status check_rank(const Plan& p);
-// The Rabi frequency comes from theta[2] or rabi only: dtheta[d][i][2] != 0 is AK_E_SHAPE.
-ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta);
-// n_dir == 0: OK whatever the tangent pointers. n_dir > 0: dtheta and every output non-NULL and
-// aligned, and no Rabi tangent.
-ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dtheta,
-                           const void* const* outputs, int count);
-bool lapack_bound(const ak_lapack* lap);
 
 // Threaded over velocities, chunk 1. AK_E_LAPACK when a LAPACK routine reports an argument error.
 ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, int64_t n_velocity,

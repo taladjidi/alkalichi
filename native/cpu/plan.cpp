@@ -481,6 +481,8 @@ const Plan* find_plan(ak_plan id) {
     return known ? g_plans[static_cast<std::size_t>(id)].get() : nullptr;
 }
 
+extern "C" AK_EXPORT int32_t ak_cpu_abi_version() { return AK_ABI_VERSION; }
+
 extern "C" AK_EXPORT int64_t ak_cpu_plan_flops(ak_plan plan) {
     const Plan* found = find_plan(plan);
     return found != nullptr ? found->flops : -1;
