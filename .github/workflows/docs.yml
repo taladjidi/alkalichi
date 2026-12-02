@@ -1,0 +1,60 @@
+name: Docs
+
+# Built only when a file the pages read changes: the build executes every page.
+on:
+    push:
+        branches: [main]
+        paths:
+            - docs/**
+            - alkalichi/**
+            - native/**
+            - CMakeLists.txt
+            - pyproject.toml
+            - uv.lock
+            - .github/workflows/docs.yml
+    pull_request:
+        paths:
+            - docs/**
+            - alkalichi/**
+            - native/**
+            - CMakeLists.txt
+            - pyproject.toml
+            - uv.lock
+            - .github/workflows/docs.yml
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    docs:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+            - uses: astral-sh/setup-uv@v6
+            - run: uv sync --locked --group docs
+            # -W: a broken cross-reference or orphan page fails the build.
+            # -j auto: pages execute in parallel (Linux only: it crashed a repeat build on macOS).
+            - run: uv run --no-sync sphinx-build -W --keep-going -j auto -b html docs docs/_build/html
+              env:
+                  ALKALICHI_NB_EXECUTION: force # docs/conf.py: re-execute every page
+            - uses: actions/upload-pages-artifact@v5
+              with:
+                  path: docs/_build/html
+
+    deploy-docs:
+        needs: docs
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        runs-on: ubuntu-latest
+        permissions:
+            pages: write
+            id-token: write
+        environment:
+            name: github-pages
+            url: ${{ steps.deployment.outputs.page_url }}
+        steps:
+            - id: deployment
+              uses: actions/deploy-pages@v5
