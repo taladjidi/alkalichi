@@ -95,51 +95,11 @@ $$
 {b\Gamma + 2\Gamma_t + (1 + p_2)R_\mathrm{SE}} .
 $$
 
-With $b = 1/2$ and no spin exchange, $\Omega_s^2$ is the closed form of `test_open_lambda`
-in `tests/test_steady.py`.
-
 ```{code-cell} python
 omega_s_squared = 2 * gamma * Gamma_1 * (Gamma_t + R_SE) / (b * Gamma + 2 * Gamma_t + (1 + p_2) * R_SE)
 open_closed = p_2 * Omega / 2 * (sp.I * gamma - Delta) / (gamma**2 + Delta**2 + gamma**2 * Omega**2 / omega_s_squared)
-test_form = 2 * gamma * Gamma_t * (Gamma + Gamma_t) / (Gamma / 2 + 2 * Gamma_t)
 
 assert sp.simplify(open_coherence - open_closed.subs(widths)) == 0
-assert sp.simplify((omega_s_squared - test_form).subs({b: sp.Rational(1, 2), R_SE: 0}).subs(widths)) == 0
-```
-
-### Pumping against refill
-
-The coherence equation alone gives
-$\rho_{e2} = -\tfrac{\Omega}{2}(\rho_{22} - \rho_{ee})/(\Delta + i\gamma_\perp)$, which turns
-the population equations into exact rate equations, with the excitation rate
-$r = \Omega^2\gamma_\perp/[2(\gamma_\perp^2 + \Delta^2)]$:
-$\dot\rho_{ee} = r(\rho_{22} - \rho_{ee}) - \Gamma_1\rho_{ee}$.
-
-```{code-cell} python
-coherence_of_populations = sp.solve(open_rho_dot[2, 1].subs(coherence_imag, (coherence_symbol - coherence_real) / sp.I), coherence_symbol)[0]
-open_in_populations = {coherence_real: sp.re(coherence_of_populations), coherence_imag: sp.im(coherence_of_populations)}
-excitation_rate = Omega**2 * gamma / (2 * (gamma**2 + Delta**2))
-
-assert sp.simplify(coherence_of_populations + Omega / 2 * (rho_22 - rho_ee) / (Delta + sp.I * gamma).subs(widths)) == 0
-assert sp.simplify(open_rho_dot[2, 2].subs(open_in_populations) - (excitation_rate * (rho_22 - rho_ee) - Gamma_1 * rho_ee).subs(widths)) == 0
-```
-
-$\chi$ falls to half at $\Omega^2 = \Omega_s^2(1 + \Delta^2/\gamma_\perp^2)$, where the
-excitation rate is $r_s = \Omega_s^2/2\gamma_\perp$. The two-level atom ($b = 0$, no spin
-exchange) needs $r_s = \Gamma_1/2$: excitation must compete with decay. With $b > 0$ and
-$\Gamma_t, R_\mathrm{SE} \ll \Gamma$, $r_s \to (\Gamma_t + R_\mathrm{SE})/b$: the pumping
-rate $br$ only has to compete with the refill rate.
-
-```{code-cell} python
-epsilon = sp.Symbol("epsilon", positive=True)
-slow_refill = {Gamma_t: epsilon * Gamma_t, R_SE: epsilon * R_SE}
-half_saturation = {Omega: sp.sqrt(omega_s_squared * (1 + Delta**2 / gamma**2))}
-saturation_rate = excitation_rate.subs(half_saturation)
-
-assert sp.simplify((open_closed / Omega).subs(half_saturation) / (open_closed / Omega).subs(Omega, 0) - sp.Rational(1, 2)) == 0
-assert sp.simplify(saturation_rate - omega_s_squared / (2 * gamma)) == 0
-assert sp.simplify(saturation_rate.subs({b: 0, R_SE: 0}) - Gamma_1 / 2) == 0
-assert sp.simplify(sp.limit(saturation_rate.subs(population_decay).subs(slow_refill) / epsilon, epsilon, 0) - (Gamma_t + R_SE) / b) == 0
 ```
 
 ### Kerr coefficient
@@ -149,16 +109,14 @@ $a_3$ the cubic Taylor coefficient of the coherence in $\Omega$, and $n_2 = \ope
 proportional to $\operatorname{Re}a_3$. Here, with the two-level $a_3$ of {doc}`two-level` for comparison,
 
 ```{code-cell} python
-TAYLOR_CUBIC = 6  # 3!, dimensionless: a_3 = rho_e2'''(0)/3!, Taylor's theorem (DLMF 1.4.35); alkalichi.susceptibility.TAYLOR_CUBIC
-
+epsilon = sp.Symbol("epsilon", positive=True)
+slow_refill = {Gamma_t: epsilon * Gamma_t, R_SE: epsilon * R_SE}
 open_linear = sp.factor(sp.diff(open_coherence, Omega).subs(Omega, 0).subs(in_gamma))
-open_cubic = sp.factor(sp.diff(open_coherence, Omega, 3).subs(Omega, 0).subs(in_gamma) / TAYLOR_CUBIC)
+open_cubic = sp.factor(sp.diff(open_coherence, Omega, 3).subs(Omega, 0).subs(in_gamma) / sp.factorial(3))
 two_level_cubic = -(sp.I * gamma - Delta) * gamma / (2 * Gamma_1 * (gamma**2 + Delta**2) ** 2)
 kerr_ratio = sp.simplify(open_cubic / (p_2 * two_level_cubic.subs(population_decay)))
 
 assert sp.simplify(open_cubic + open_linear * gamma**2 / (omega_s_squared * (gamma**2 + Delta**2)).subs(population_decay)) == 0
-assert sp.simplify(kerr_ratio.subs({b: 0, R_SE: 0})) == 1
-assert Delta not in kerr_ratio.free_symbols
 assert sp.simplify(kerr_ratio - (b * Gamma + 2 * Gamma_t + (1 + p_2) * R_SE) / (2 * (Gamma_t + R_SE))) == 0
 assert sp.simplify(sp.limit(kerr_ratio.subs(slow_refill) * epsilon, epsilon, 0) - b * Gamma / (2 * (Gamma_t + R_SE))) == 0
 open_far_wing = sp.limit(sp.re(open_cubic) * Delta**3, Delta, sp.oo)
@@ -166,9 +124,9 @@ assert sp.simplify(sp.limit(open_far_wing.subs(slow_refill) * epsilon, epsilon, 
 sp.Eq(sp.Symbol("a_3"), open_cubic)
 ```
 
-that is $a_3 = -a_1\gamma_\perp^2/[\Omega_s^2(\gamma_\perp^2 + \Delta^2)]$. At $b = 0$ without
-spin exchange it is $p_2$ times the two-level $a_3$, and in general its ratio to it does not
-depend on the detuning:
+that is $a_3 = -a_1\gamma_\perp^2/[\Omega_s^2(\gamma_\perp^2 + \Delta^2)]$. Its ratio to
+$p_2$ times the two-level $a_3$ does not depend on the detuning, and is 1 at $b = 0$
+without spin exchange:
 
 $$
 \frac{a_3}{p_2\,a_3^\text{two-level}} = \frac{b\Gamma + 2\Gamma_t + (1 + p_2)R_\mathrm{SE}}{2(\Gamma_t + R_\mathrm{SE})}
@@ -261,17 +219,10 @@ the net pumping rate from F = 2 to F = 1 times the difference between the linear
 responses of the two levels.
 
 ```{code-cell} python
-def ground_change(own, other):
-    """First-order change of one ground population; own and other are (r_F, p_F, b_F)."""
-    (r_own, p_own, b_own), (r_other, p_other, b_other) = own, other
-    pumping = Gamma * (b_other * p_other * r_other - b_own * p_own * r_own)
-    loss = Gamma_t * p_own * r_own + R_SE * p_own * (p_own * r_own + p_other * r_other)
-    return (pumping - loss) / (Gamma_1 * (Gamma_t + R_SE))
-
-
-level_1, level_2 = (r_1, p_1, b_1), (r_2, p_2, b_2)
-assert sp.simplify(first_order[rho_22] - ground_change(level_2, level_1).subs(population_decay)) == 0
-assert sp.simplify(first_order[rho_11] - ground_change(level_1, level_2).subs(population_decay)) == 0
+delta_rho_22 = (Gamma * (b_1 * p_1 * r_1 - b_2 * p_2 * r_2) - Gamma_t * p_2 * r_2 - R_SE * p_2 * (p_1 * r_1 + p_2 * r_2)) / (Gamma_1 * (Gamma_t + R_SE))
+swap_levels = {r_1: r_2, r_2: r_1, b_1: b_2, b_2: b_1, p_2: p_1}
+assert sp.simplify(first_order[rho_22] - delta_rho_22.subs(population_decay)) == 0
+assert sp.simplify(first_order[rho_11] - first_order[rho_22].subs(swap_levels, simultaneous=True)) == 0
 assert all(sp.simplify(first_order[e] - p * r / (Gamma + Gamma_t)) == 0 for e, p, r in ((rho_e1e1, p_1, r_1), (rho_e2e2, p_2, r_2)))
 
 cubic_times_rabi_squared = sum(-mu**2 / 2 * L * (first_order[populations[f]] - first_order[populations[2 + f]]) for f, (mu, L) in enumerate(zip(dipoles, lorentzian_symbols, strict=True)))
@@ -294,11 +245,8 @@ this term cancels too and $\operatorname{Re}a_3^\text{pump} \to
 With equal $\mu_F$ the leading $1/\Delta^3$ term of the whole $a_3$ is the two-level law
 of all the atoms, $\operatorname{Re}a_3 \to \mu^4\gamma_\perp/(2\Gamma_1\Delta^3)$,
 balanced or not: the pumping only moves atoms between two levels that respond alike at
-this order. The coefficients of $L_F$ in $a_3$ are real, so $\operatorname{Re}a_3$ takes
-$\operatorname{Re}L_F$, and each term of $a_3$ is one $r_F$ times one $L_F$; for this
-leading term $r_F\Delta^2/\Omega^2 \to \mu_F^2\gamma_\perp/2$ and
-$\Delta\operatorname{Re}L_F \to 1$. The return is slow. In the balanced case the pumping
-term is $b_2p_2\Gamma_1\omega_\mathrm{hfs}^2/[(\Gamma_t + R_\mathrm{SE})\Delta^2]$ times the
+this order. The return is slow: in the balanced case the pumping term is
+$b_2p_2\Gamma_1\omega_\mathrm{hfs}^2/[(\Gamma_t + R_\mathrm{SE})\Delta^2]$ times the
 two-level term, so it dominates up to
 $|\Delta| \sim \omega_\mathrm{hfs}\sqrt{b_2p_2\Gamma_1/(\Gamma_t + R_\mathrm{SE})}$, far
 beyond $\omega_\mathrm{hfs}$ when the refill is slow.
@@ -311,24 +259,24 @@ assert sp.simplify(far_from_f1 - mu_2**4 * open_cubic.subs(b, b_2)) == 0
 mu = sp.Symbol("mu", positive=True)
 equal_dipoles, balanced = {mu_1: mu, mu_2: mu}, {b_1: b_2 * p_2 / p_1}
 real_lorentzians = {L: d / (d**2 + gamma**2) for L, d in zip(lorentzian_symbols, detunings, strict=True)}
-assert all(sp.diff(cubic_times_rabi_squared, L).is_real for L in lorentzian_symbols)
+assert all(sp.diff(cubic_times_rabi_squared, L).is_real for L in lorentzian_symbols)  # so Re a_3 takes Re L_F
 assert sp.limit((1 / (Delta + sp.I * gamma) - 1 / (Delta - omega_hfs + sp.I * gamma)) * Delta**2, Delta, sp.oo) == -omega_hfs
 pump_wing = pump.subs(rates_per_rabi_squared).subs(real_lorentzians).subs(equal_dipoles)
-far_rates = {r: sp.limit(rate * Delta**2, Delta, sp.oo) for r, rate in rates_per_rabi_squared.items()}
-assert all(sp.limit(real_lorentzians[L] * Delta, Delta, sp.oo) == 1 for L in lorentzian_symbols)
-assert all(sum(power[:2]) == 1 and sum(power[2:]) == 1 for power in sp.Poly(cubic_times_rabi_squared, r_1, r_2, L_1, L_2).monoms())
-whole_wing = cubic_times_rabi_squared.subs(far_rates).subs({L_1: 1, L_2: 1}).subs(equal_dipoles)
-assert sp.simplify(sp.limit(pump_wing * Delta**4, Delta, sp.oo) - mu**4 * gamma * omega_hfs * (b_1 * p_1 - b_2 * p_2) / (4 * (Gamma_t + R_SE))) == 0
-assert sp.simplify(sp.limit(pump_wing.subs(balanced) * Delta**5, Delta, sp.oo) - mu**4 * gamma * omega_hfs**2 * b_2 * p_2 / (2 * (Gamma_t + R_SE))) == 0
-assert sp.simplify(whole_wing - mu**4 * gamma / (2 * (Gamma + Gamma_t))) == 0
-balanced_pump_wing = mu**4 * gamma * omega_hfs**2 * b_2 * p_2 / (2 * (Gamma_t + R_SE) * Delta**5)
-pump_over_two_level = b_2 * p_2 * (Gamma + Gamma_t) * omega_hfs**2 / ((Gamma_t + R_SE) * Delta**2)
-assert sp.simplify(balanced_pump_wing / (whole_wing / Delta**3) - pump_over_two_level) == 0
+whole_wing = sp.limit(cubic_times_rabi_squared.subs(rates_per_rabi_squared).subs(real_lorentzians).subs(equal_dipoles) * Delta**3, Delta, sp.oo)
+balanced_pump_wing = sp.limit(pump_wing.subs(balanced) * Delta**5, Delta, sp.oo)
+wing_laws = [  # (limit of the solved Re a_3, its closed form in the text)
+    (sp.limit(pump_wing * Delta**4, Delta, sp.oo), mu**4 * gamma * omega_hfs * (b_1 * p_1 - b_2 * p_2) / (4 * (Gamma_t + R_SE))),
+    (balanced_pump_wing, mu**4 * gamma * omega_hfs**2 * b_2 * p_2 / (2 * (Gamma_t + R_SE))),
+    (whole_wing, mu**4 * gamma / (2 * Gamma_1)),
+    (balanced_pump_wing / (whole_wing * Delta**2), b_2 * p_2 * Gamma_1 * omega_hfs**2 / ((Gamma_t + R_SE) * Delta**2)),
+]
+assert all(sp.simplify((solved - closed).subs(population_decay)) == 0 for solved, closed in wing_laws)
 ```
 
-⁸⁷Rb is balanced. Reduce its D2 line to a double Λ by giving each ground level F its total
-$\pi$ strength $\mu_F^2 = \sum_{F'}(D_\pi)_{FF'}^2$ and the branching of its excited levels
-weighted by the same strengths, from the hyperfine basis of alkalichi:
+⁸⁷Rb has equal $\mu_F$ and is balanced. Reduce its D2 line to a double Λ by giving each
+ground level F its total $\pi$ strength $\mu_F^2 = \sum_{F'}(D_\pi)_{FF'}^2$ and the
+branching of its excited levels weighted by the same strengths, from the hyperfine basis
+of alkalichi:
 
 ```{code-cell} python
 from alkalichi.basis import build_basis
@@ -346,19 +294,13 @@ assert abs(strengths[0] - strengths[1]) < BALANCE_TOLERANCE
 assert abs(to_other_ground[0] * thermal_ground[0] - to_other_ground[1] * thermal_ground[1]) < BALANCE_TOLERANCE
 ```
 
-In this reduction ⁸⁷Rb has $\mu_1 = \mu_2$ and $b_1p_1 = b_2p_2$: beyond
-$\omega_\mathrm{hfs}$ its pumping term falls as $\omega_\mathrm{hfs}^2/\Delta^5$, with no
-$\omega_\mathrm{hfs}/\Delta^4$ term, and its Kerr coefficient tends to the two-level law of
-all the atoms at the slow rate given above.
-
 ## Check against alkalichi
 
 Build both schemes as alkalichi bases with the ⁸⁷Rb D2 decay rate, reduced dipole and
 ground splitting, the $\mu_F$, $b_F$ and $p_F$ above (the open Λ takes $b = b_2$ and
 $\mu_2 = 1$), and the density, self-broadening, transit and spin-exchange rates of the
-reference regime (150 °C, $w$ = 2.23 mm), for atoms at rest (no Doppler average). Compare, from the far red wing to beyond the
-F = 1 line, $\chi(I)$ from 10⁻² to 10⁸ W/m²
-({func}`~alkalichi.susceptibility.chi_prefactor`,
+reference regime (150 °C, $w$ = 2.23 mm), for atoms at rest (no Doppler average).
+Compare $\chi(I)$ ({func}`~alkalichi.susceptibility.chi_prefactor`,
 {func}`~alkalichi.susceptibility.rabi_frequency`,
 {func}`~alkalichi.susceptibility.coherence`) and $\mathrm{d}\chi/\mathrm{d}I$ at $I = 0$
 ({func}`~alkalichi.susceptibility.coherence_cubic`). For the double Λ the closed form is

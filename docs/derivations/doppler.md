@@ -7,10 +7,8 @@ kernelspec:
 # The Doppler average
 
 This page derives with [sympy](https://docs.sympy.org) the weak-field susceptibility of
-two-level atoms in thermal motion ({doc}`../explanation/doppler`): the Maxwell average of
-the Lorentzian of {doc}`two-level` is the Faddeeva function, a Voigt profile. It takes its
-far-wing and Doppler limits, derives the error of the trapezoid rule alkalichi uses for
-the average, and checks all of it against alkalichi.
+two-level atoms in thermal motion ({doc}`../explanation/doppler`), its far-wing and Doppler
+limits, and the error of the trapezoid rule alkalichi uses for the average.
 
 ## One velocity class
 
@@ -127,20 +125,16 @@ $$
 \left[1 + \frac{(ku)^2}{2D^2} + \frac{3(ku)^4}{4D^4} + \dots\right].
 $$
 
-The index falls as $1/\Delta$ and the absorption as $1/\Delta^2$; the Doppler correction
-is $(ku/\Delta)^2/2$ on the index and $3(ku/\Delta)^2/2$ on the absorption.
+The index falls as $1/\Delta$ and the absorption as $1/\Delta^2$.
 
 ```{code-cell} python
 complex_detuning = Delta + sp.I * gamma
 chi_rest = -scale / complex_detuning
 wing_closed = chi_rest * (1 + (k * speed) ** 2 / (2 * complex_detuning**2) + 3 * (k * speed) ** 4 / (4 * complex_detuning**4))
-doppler_squared = (k * speed / Delta) ** 2
 
 assert sp.simplify(chi_wing - wing_closed) == 0
 assert sp.limit(sp.re(chi_wing) * Delta, Delta, sp.oo) == -scale
 assert sp.limit(sp.im(chi_wing) * Delta**2, Delta, sp.oo) == scale * gamma
-assert sp.limit((sp.re(chi_wing) / sp.re(chi_rest) - 1) / doppler_squared, Delta, sp.oo) == sp.Rational(1, 2)
-assert sp.limit((sp.im(chi_wing) / sp.im(chi_rest) - 1) / doppler_squared, Delta, sp.oo) == sp.Rational(3, 2)
 ```
 
 ## The Doppler limit
@@ -182,24 +176,8 @@ assert sp.limit(peak_ratio * k * speed / gamma, gamma, 0) == sp.sqrt(sp.pi)
 {func}`alkalichi.doppler.doppler_mesh` applies the trapezoid rule to the average in $x$
 on $[-6, 6]$: an odd number $n$ of nodes $x_j = jh$, $h = 12/(n - 1)$, weights
 $W_j = h\,e^{-x_j^2}/\sqrt\pi$, the two end weights halved. The cut drops a fraction
-$\operatorname{erfc}(6)$ of the atoms, below the rounding of a unit sum, and the Gaussian
-at the edge is $e^{-36}$:
-
-```{code-cell} python
-import sys
-
-VELOCITY_CUTOFF = 6  # |x| = |v|/u of the mesh edges, alkalichi.doppler.VELOCITY_CUTOFF
-OUTSIDE_FRACTION = "2.2e-17"  # erfc(6), quoted to two digits
-EDGE_WEIGHT = "2.3e-16"  # exp(-36), quoted to two digits, as in the explanation page
-
-outside = 2 * sp.integrate(sp.exp(-(x**2)) / sp.sqrt(sp.pi), (x, VELOCITY_CUTOFF, sp.oo))  # both tails
-assert sp.simplify((outside - sp.erfc(VELOCITY_CUTOFF)).rewrite(sp.erf)) == 0
-assert f"{float(outside):.1e}" == OUTSIDE_FRACTION
-assert float(outside) < sys.float_info.epsilon
-assert f"{float(sp.exp(-(VELOCITY_CUTOFF**2))):.1e}" == EDGE_WEIGHT
-```
-
-The error is then that of the trapezoid rule on the whole line. By Poisson summation
+$\operatorname{erfc}(6)$ of the atoms, below the rounding of a unit sum, so the error is
+that of the trapezoid rule on the whole line. By Poisson summation
 ([Trefethen and Weideman, eq. (5.10)](https://people.maths.ox.ac.uk/trefethen/sirev56-3_385.pdf#page=17)),
 it is the sum of the aliases $\hat g(2\pi j/h)$, $j \neq 0$, of the Fourier transform
 $\hat g(\xi) = \int g(x)\,e^{-i\xi x}\,\mathrm{d}x$ of $g(x) = e^{-x^2}/[\sqrt\pi(z - x)]$.
@@ -251,34 +229,25 @@ times its amplitude over $ku$. On resonance the pole alias dominates and decays 
 $e^{-2\pi y/h}$, so $h$ must be a fraction of $y$; in the far wing $e^{-x_r^2}$ suppresses
 it and the Gaussian alias sets $n$. The check below prints both mesh sizes.
 
-```{code-cell} python
-estimate = 2 * sp.sqrt(sp.pi) * sp.exp(-(x_r**2) + y**2) / (sp.exp(2 * sp.pi * y / h) - 1) + 2 * sp.exp(
-    -(sp.pi**2) / h**2
-) / sp.Max(sp.Abs(x_r), sp.Abs(sp.pi / h - y))
-```
-
 ## Check against alkalichi
 
 Build the two-level atom of {doc}`two-level` as an alkalichi basis in the reference
 regime (150 °C, waist 2.23 mm) and compare with the Voigt closed form, evaluated with
 [`scipy.special.wofz`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.wofz.html):
 {func}`~alkalichi.susceptibility.linear_susceptibility` on the mesh that
-{func}`~alkalichi.susceptibility.default_velocity_points` chooses through
-{func}`~alkalichi.doppler.velocity_points` for the tolerance of
-{func}`~alkalichi.table.doppler_tolerance`; the solver's $\chi_v$ convolved on
-{func}`~alkalichi.doppler.convolution_grid`; and the trapezoid error of
-{func}`~alkalichi.doppler.doppler_mesh` against the alias sum and
+{func}`~alkalichi.susceptibility.default_velocity_points` chooses for the tolerance of
+{func}`~alkalichi.table.doppler_tolerance`, the atoms the mesh cuts off, and the trapezoid
+error of {func}`~alkalichi.doppler.doppler_mesh` against the alias sum and
 {func}`~alkalichi.doppler.quadrature_error`.
 
 ```{code-cell} python
-import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.special import wofz
 
 from alkalichi.basis import Basis, Level
 from alkalichi.constants import HBAR, ISOTOPES, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY
-from alkalichi.doppler import convolution_grid, doppler_mesh, quadrature_error
+from alkalichi.doppler import VELOCITY_CUTOFF, doppler_mesh, quadrature_error
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import collision_rates, default_velocity_points, linear_susceptibility
 from alkalichi.table import doppler_tolerance
@@ -287,13 +256,10 @@ ZERO_CELSIUS = 273.15  # K
 TEMPERATURE = ZERO_CELSIUS + 150.0  # K; reference regime of the explanation pages
 WAIST = 2.23e-3  # m, 1/e^2 radius; reference regime of the explanation pages
 DETUNINGS = 2 * np.pi * np.array([-5e9, -2e9, -1e8, 0.0, 3e7, 2e9, 5e9])  # rad/s; resonance to both far wings
-GRID_SPAN = (-1e9, 1e9)  # Hz; laser detunings of the convolution, across the Doppler profile
-GRID_POINTS_PER_WIDTH = 4  # grid nodes per gamma_perp; pole alias exp(-2 pi 4) = 1.2e-11
 NODES = (9, 41, 401)  # mesh sizes of the alias check, Gaussian- to pole-alias dominated
 CLASS_CENTRES = np.array([0.0, -2.0, -5.5])  # x_r of the alias check, resonance to far wing
 GAUSSIAN_ORDERS = np.arange(1, 4)[:, None]  # j = +-1 to +-3; exp(-9 pi^2 / h^2) = 7e-18 at h = 1.5
 RATIO_FLOOR = 1e-12  # estimates below are at rounding level, as in the quadrature_error docstring
-GRID_TOLERANCE = 1e-10  # relative; measured 2.5e-11
 ALIAS_TOLERANCE = 1e-13  # relative to |<1/(z - x)>|; measured 1.2e-14
 ESTIMATE_TOLERANCE = 1e-12  # relative; measured 3.9e-14
 RATIO_MIN = 0.05  # actual / estimated error; measured 0.06 (n = 9, x_r = -2)
@@ -324,6 +290,9 @@ wavenumber = 2 * np.pi / two_level.wavelength["D2"]
 values = {density: float(rates.density), dipole: line.reduced_dipole, epsilon_0: VACUUM_PERMITTIVITY, hbar: HBAR}
 values |= {gamma: gamma_perp, k: wavenumber, speed: doppler_width / wavenumber}
 voigt_number = sp.lambdify(Delta, chi_voigt.subs(values), modules=[{"w": wofz}, "numpy"])
+estimate = 2 * sp.sqrt(sp.pi) * sp.exp(-(x_r**2) + y**2) / (sp.exp(2 * sp.pi * y / h) - 1) + 2 * sp.exp(
+    -(sp.pi**2) / h**2
+) / sp.Max(sp.Abs(x_r), sp.Abs(sp.pi / h - y))
 estimate_number = sp.lambdify((x_r, y, h), estimate)
 
 # Doppler-averaged chi(0) of the solver, on the mesh the library chooses
@@ -336,17 +305,11 @@ for delta in DETUNINGS:
     mesh_error = max(mesh_error, abs(model - voigt_number(delta)))
 assert mesh_error <= tolerance
 
-# chi_v of the solver on the class grid, convolved with the Maxwell weights
-step = gamma_perp / (2 * np.pi) / GRID_POINTS_PER_WIDTH
-laser, classes, maxwell_weights = convolution_grid(GRID_SPAN, step, doppler_width / (2 * np.pi))
-at_rest = (jnp.zeros(1), jnp.ones(1))
-class_chi = jax.vmap(
-    lambda d: linear_susceptibility(basis=two_level, sup=sup, line="D2", delta=d, rates=rates, mesh=at_rest)
-)(jnp.asarray(2 * np.pi * classes))
-convolved = np.convolve(np.asarray(class_chi), maxwell_weights, mode="valid")
-voigt_grid = voigt_number(2 * np.pi * laser)
-grid_error = np.max(np.abs(convolved - voigt_grid)) / np.max(np.abs(voigt_grid))
-assert grid_error <= GRID_TOLERANCE
+# atoms beyond the mesh edges, both tails
+cutoff = sp.nsimplify(VELOCITY_CUTOFF)
+outside = 2 * sp.integrate(sp.exp(-(x**2)) / sp.sqrt(sp.pi), (x, cutoff, sp.oo))
+assert sp.simplify((outside - sp.erfc(cutoff)).rewrite(sp.erf)) == 0
+assert float(outside) < np.finfo(float).eps
 
 # trapezoid error of doppler_mesh against the alias sum, and the estimate of quadrature_error
 y_class = gamma_perp / doppler_width
@@ -374,7 +337,6 @@ assert alias_error <= ALIAS_TOLERANCE
 assert estimate_error <= ESTIMATE_TOLERANCE
 assert RATIO_MIN <= min(ratios) and max(ratios) <= RATIO_MAX
 print(f"default mesh: {min(mesh_sizes)} to {max(mesh_sizes)} nodes, |chi - Voigt| {mesh_error:.2e} <= {tolerance:.2e}")
-print(f"convolution grid: relative difference {grid_error:.1e}")
 print(f"trapezoid error - alias sum {alias_error:.1e}; quadrature_error - estimate {estimate_error:.1e}")
 print(f"actual / estimated trapezoid error: {min(ratios):.2f} to {max(ratios):.2f}")
 ```

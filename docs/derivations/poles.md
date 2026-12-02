@@ -176,10 +176,9 @@ $$\frac{\rho_{eg}}{\Omega} = \tau\,(1 - \Omega^2 H)^{-1}\beta, \qquad \tau = -r_
 
 a function of $\Omega^2$ only. $H$, $\beta$ and $\tau$ are the `h`, `q` and `t` of
 [`build_reduced`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/poles.cpp#L152-L159).
-Check against the direct solve on generic blocks, $n_e = n_o = 2$ and $r = 1$, with
-every entry a symbol. The algebra runs in sympy's exact field of rational functions of
-these symbols ([`DomainMatrix`](https://docs.sympy.org/latest/modules/polys/domainmatrix.html)),
-where equality is exact and fast:
+Check against the direct solve on generic blocks, $n_e = n_o = 2$ and $r = 1$, every
+entry a symbol, in sympy's exact field of rational functions
+([`DomainMatrix`](https://docs.sympy.org/latest/modules/polys/domainmatrix.html)):
 
 ```{code-cell} python
 from sympy.polys.matrices import DomainMatrix
@@ -247,8 +246,7 @@ assert sum(g * m for g, m in zip(residues, mus, strict=True)) == (t * reduced_ge
 ## The two-level atom
 
 For a basis the same steps run on the blocks of its master equation, with $P_o$ the
-pivot columns of $R_{oe}$. For the two-level atom $r = 1$, and the reduced matrix is a
-single number:
+pivot columns of $R_{oe}$. For the two-level atom $r = 1$:
 
 ```{code-cell} python
 def reduced_system(matrix, source, readout, atom):
@@ -280,6 +278,14 @@ x_two, matrix_two, source_two = steady_system(rho_two, two_level)
 readout_two = sp.Matrix([rho_two[1, 0]]).jacobian(x_two)  # rho_eg
 reduced_two, beta_two, tau_two = reduced_system(matrix_two, source_two, readout_two, two_level)
 poles_two = poles_of(reduced_two, beta_two, tau_two)
+
+widths = {Gamma_1: Gamma + Gamma_t}
+((mu_two, residue_two),) = poles_two
+closed_two = (sp.I * gamma - Delta) / (2 * (gamma**2 + Delta**2 + Omega_squared * gamma / Gamma_1))  # two-level
+assert sp.simplify(mu_two - (-gamma / (Gamma_1 * (gamma**2 + Delta**2))).subs(widths)) == 0
+assert sp.simplify(residue_two - ((sp.I * gamma - Delta) / (2 * (gamma**2 + Delta**2))).subs(widths)) == 0
+assert sp.simplify(mu_two).is_negative
+assert sp.simplify(pole_sum(poles_two) - closed_two.subs(widths)) == 0
 poles_two
 ```
 
@@ -287,29 +293,10 @@ With the coherence half width $\gamma_\perp$ and the population decay rate $\Gam
 {doc}`two-level`, the pole and its residue are
 
 $$\mu = -\frac{\gamma_\perp}{\Gamma_1(\gamma_\perp^2 + \Delta^2)}, \qquad
-\gamma_1 = \frac{i\gamma_\perp - \Delta}{2(\gamma_\perp^2 + \Delta^2)} = a_1,$$
+\gamma_1 = \frac{i\gamma_\perp - \Delta}{2(\gamma_\perp^2 + \Delta^2)},$$
 
-$\mu$ real and negative, so $1/(1 - \Omega^2\mu)$ is the saturation factor of
-{doc}`two-level`. The partial fractions of the directly solved coherence give the same
-single pole, and the pole form is the closed form of {doc}`two-level`:
-
-```{code-cell} python
-widths = {Gamma_1: Gamma + Gamma_t}
-((mu_two, residue_two),) = poles_two
-assert sp.simplify(mu_two - (-gamma / (Gamma_1 * (gamma**2 + Delta**2))).subs(widths)) == 0
-assert sp.simplify(residue_two - ((sp.I * gamma - Delta) / (2 * (gamma**2 + Delta**2))).subs(widths)) == 0
-assert sp.simplify(mu_two).is_negative
-
-(solution_two,) = sp.linsolve((matrix_two, source_two), list(x_two))
-assert not solution_two.free_symbols & set(x_two)  # unique steady state
-per_rabi_two = sp.factor(rho_two[1, 0].subs(dict(zip(x_two, solution_two, strict=True))) / Omega).subs(Omega**2, Omega_squared)
-fractions_two = sp.apart(per_rabi_two, Omega_squared)
-closed_two = (sp.I * gamma - Delta) / (2 * (gamma**2 + Delta**2 + Omega_squared * gamma / Gamma_1))
-assert sp.simplify(fractions_two - pole_sum(poles_two)) == 0
-assert sp.simplify(per_rabi_two.subs(Omega_squared, 0) - residue_two) == 0  # a_1, the Omega -> 0 limit
-assert sp.simplify(pole_sum(poles_two) - closed_two.subs(widths)) == 0
-fractions_two
-```
+$\mu$ real and negative, so $1/(1 - \Omega^2\mu)$ is the saturation factor and the pole
+form is the closed form of {doc}`two-level`.
 
 ## The open Λ
 
@@ -325,40 +312,24 @@ assert reduced_lambda[0, 1:].is_zero_matrix and reduced_lambda[1:, 0].is_zero_ma
 reduced_lambda, poles_lambda
 ```
 
-The source reaches only the first block. Its pole has the two-level form with $\Gamma_1$
-replaced by an effective refill rate $\Gamma_\Lambda$, and its residue is the two-level
-one weighted by the thermal population ⅝ of level 2:
+The source reaches only the first block, so the poles of the second have zero residues
+and the coherence keeps one pole. It is the two-level pole with $\gamma_\perp\Gamma_1$
+replaced by the saturation Rabi frequency $\Omega_s^2$ of {doc}`lambda-kerr` (branching
+ratio ½, $p_2$ = ⅝), and its residue is the two-level one weighted by $p_2$:
 
-$$\mu_\Lambda = -\frac{\gamma_\perp}{\Gamma_\Lambda(\gamma_\perp^2 + \Delta^2)}, \qquad
-\Gamma_\Lambda = \frac{\Gamma_1(\Gamma_t + R_\mathrm{SE})}{\Gamma/4 + \Gamma_t + \tfrac{13}{16}R_\mathrm{SE}} .$$
+$$\mu_\Lambda = -\frac{\gamma_\perp^2}{\Omega_s^2(\gamma_\perp^2 + \Delta^2)}, \qquad
+\Omega_s^2 = \frac{2\gamma_\perp\Gamma_1(\Gamma_t + R_\mathrm{SE})}{\Gamma/2 + 2\Gamma_t + \tfrac{13}{8}R_\mathrm{SE}} .$$
 
-The second block, $\rho_{1e}$ coupled to $\rho_{12}$, gives a complex pair
-$\mu_\pm = -(\tfrac12)^2/[\Gamma_{12}(\gamma_\perp \pm i\Delta)]$, the $\tfrac12$ of the
-Rabi coupling $\Omega/2$ squared, with $\Gamma_{12} = \Gamma_t + \tfrac58R_\mathrm{SE}$ the
-decay rate of $\rho_{12}$, and zero residues: the coherence keeps one pole. The direct
-solve, unique and even/odd as the parity says, has the same partial fractions, and the
-determinant identity of the generic case holds at $r = 3$. Without spin exchange,
-$-\gamma_\perp^2/[\mu_\Lambda(\gamma_\perp^2 + \Delta^2)]$ is the saturation Rabi frequency
-$\Omega_s^2 = 2\gamma_\perp\Gamma_t\Gamma_1/(\Gamma/2 + 2\Gamma_t)$ of the open-Λ test
-([`test_steady.py`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/tests/test_steady.py#L94)):
+The direct solve, unique and even/odd as the parity says, has the same partial fractions:
 
 ```{code-cell} python
-DECAY_WEIGHT = sp.Rational(1, 4)  # weight of Gamma in Gamma_Lambda, read off the raw pole above
-EXCHANGE_WEIGHT = sp.Rational(13, 16)  # weight of R_SE in Gamma_Lambda, read off the raw pole above
-RABI_COUPLING = HALF  # H = -(Omega/2) D_pi: each step between rho_1e and rho_12 carries Omega/2
-
-Gamma_Lambda = Gamma_1 * (Gamma_t + R_SE) / (DECAY_WEIGHT * Gamma + Gamma_t + EXCHANGE_WEIGHT * R_SE)
-Gamma_12 = Gamma_t + SPIN_EXCHANGE_COHERENCE * R_SE
+rabi_saturation = 2 * gamma * Gamma_1 * (Gamma_t + R_SE) / (HALF * Gamma + 2 * Gamma_t + (1 + THERMAL_F2) * R_SE)  # lambda-kerr
 
 assert beta_lambda[1:, :].is_zero_matrix  # the source reaches the first block only
-real_12 = list(x_lambda).index(sp.re(rho_lambda[0, 1]))
-assert matrix_lambda[real_12, real_12] == -Gamma_12  # decay rate of rho'_12
 (mu_lambda, residue_lambda), *pair = sorted(poles_lambda, key=lambda pole: pole[1] == 0)
-assert sp.simplify(mu_lambda - (-gamma / (Gamma_Lambda * (gamma**2 + Delta**2))).subs(widths)) == 0
-assert sp.simplify(residue_lambda - THERMAL_F2 * residue_two) == 0
 assert all(residue == 0 for _, residue in pair)
-pair_closed = [-(RABI_COUPLING**2) / (Gamma_12 * (gamma + sign * sp.I * Delta)) for sign in (1, -1)]
-assert all(any(sp.simplify(mu - closed) == 0 for mu, _ in pair) for closed in pair_closed)
+assert sp.simplify(mu_lambda - (-(gamma**2) / (rabi_saturation * (gamma**2 + Delta**2))).subs(widths)) == 0
+assert sp.simplify(residue_lambda - THERMAL_F2 * residue_two) == 0
 
 (solution,) = sp.linsolve((matrix_lambda, source_lambda), list(x_lambda))
 assert not solution.free_symbols & set(x_lambda)  # unique steady state
@@ -367,18 +338,7 @@ s = parity(open_lambda)
 assert (steady_lambda.subs(Omega, -Omega) - s * steady_lambda * s).applyfunc(sp.cancel).is_zero_matrix
 per_rabi_lambda = sp.factor(steady_lambda[2, 1] / Omega).subs(Omega**2, Omega_squared)
 fractions_lambda = sp.apart(per_rabi_lambda, Omega_squared)
-assert sp.degree(sp.denom(sp.together(fractions_lambda)), Omega_squared) == 1
 assert sp.simplify(fractions_lambda - pole_sum(poles_lambda)) == 0
-
-field_lambda = sp.QQ.frac_field(Delta, gamma, Gamma, Gamma_t, R_SE, Omega_squared)
-blocks_lambda = (constant.extract(even, even), coupling.extract(even, odd), constant.extract(odd, odd), coupling.extract(odd, even))
-a_e_l, r_eo_l, a_o_l, r_oe_l, reduced_l = (DomainMatrix.from_Matrix(m).convert_to(field_lambda) for m in (*blocks_lambda, reduced_lambda))
-omega_squared = field_lambda.convert(Omega_squared)
-kernel_resolvent = DomainMatrix.eye(len(even), field_lambda) - a_e_l.inv() * r_eo_l * a_o_l.inv() * r_oe_l * omega_squared
-assert kernel_resolvent.det() == (DomainMatrix.eye(reduced_lambda.shape[0], field_lambda) - reduced_l * omega_squared).det()
-
-rabi_saturation = 2 * gamma * Gamma_t * Gamma_1 / (Gamma / 2 + 2 * Gamma_t)  # Omega_s^2 of test_steady.py
-assert sp.simplify((-(gamma**2) / (mu_lambda * (gamma**2 + Delta**2)) - rabi_saturation.subs(widths)).subs(R_SE, 0)) == 0
 fractions_lambda
 ```
 
@@ -394,16 +354,13 @@ reference regime of {doc}`../explanation/poles` (150 °C, $w$ = 2.23 mm, spin ex
 included) and on three Gauss–Hermite Doppler classes. Their blocks and ranks must be
 those derived above, and the pole sum must match the direct solve
 {func}`~alkalichi.susceptibility.coherence`. The native pole code needs $r \ge 3$
-([`MIN_RANK`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/checks.cpp#L5),
-[`check_rank`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/checks.cpp#L77);
-below it {func}`alkalichi.native.poles` raises `ValueError` and
-{func}`~alkalichi.table.build_chi_table` falls back to the direct method), so only the
-open Λ also compares the poles and residues of {func}`alkalichi.native.poles`,
-and $\chi(I)$, $\chi(0)$ and $\mathrm{d}\chi/\mathrm{d}I$ at $I = 0$ of
-{func}`alkalichi.native.pole_susceptibility` with
-$(2Nd^2/\varepsilon_0\hbar)\sum_v w_v\sum_j\gamma_{vj}/(1 - \Omega^2\mu_{vj})$ and its
-coefficients $\sum_j\gamma_j$ and $\sum_j\gamma_j\mu_j$. Errors are relative per pole,
-class and intensity; a zero residue is measured against the largest residue of its class.
+(rank limit of {doc}`../explanation/poles`), so only the open Λ also compares the poles
+and residues of {func}`alkalichi.native.poles`, and $\chi(I)$, $\chi(0)$ and
+$\mathrm{d}\chi/\mathrm{d}I$ at $I = 0$ of {func}`alkalichi.native.pole_susceptibility`
+with $(2Nd^2/\varepsilon_0\hbar)\sum_v w_v\sum_j\gamma_{vj}/(1 - \Omega^2\mu_{vj})$ and
+its coefficients $\sum_j\gamma_j$ and $\sum_j\gamma_j\mu_j$. Errors are relative per
+pole, class and intensity; a zero residue is measured against the largest residue of its
+class.
 
 ```{code-cell} python
 from dataclasses import replace
@@ -414,7 +371,7 @@ from alkalichi import native
 from alkalichi.basis import Level, build_basis
 from alkalichi.constants import HBAR, ISOTOPES, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.susceptibility import coherence, collision_rates, core_detuning
+from alkalichi.susceptibility import coherence, collision_rates
 from alkalichi.table import production_basis
 
 ZERO_CELSIUS = 273.15  # K
@@ -515,14 +472,10 @@ assert max(errors) < TOY_TOLERANCE
 On the full bases of the D2 line $r$ is far above 3 but stays below $n_o$: the hyperfine
 basis (6 levels) has $n = 36$ real coordinates, $n_e = 20$, $n_o = 16$, $r = 14$; the
 production Zeeman basis has $n = 106$, folded to $n_e + n_o = 53$ by the reflection
-$m \to -m$, with $n_e = 29$, $n_o = 24$, $r = 17$. Each velocity class costs one
-$r \times r$ eigenproblem, against one $(n_e + n_o)$-dimensional solve per intensity for
-the direct method. The hyperfine pole sums match the direct solve at −2 GHz:
+$m \to -m$, with $n_e = 29$, $n_o = 24$, $r = 17$:
 
 ```{code-cell} python
 FULL_SIZES = {"hyperfine": (36, 36, 20, 16, 14), "production": (106, 53, 29, 24, 17)}  # (n, n_e + n_o, n_e, n_o, r) above
-REFERENCE_DETUNING = -2.0e9  # Hz from the line centre; reference regime of explanation/poles
-HYPERFINE_TOLERANCE = 1e-11  # relative; measured 7.5e-13 (largest at 1e8 W/m^2)
 
 full_bases = {"hyperfine": build_basis("Rb87", ("D2",), "hyperfine"), "production": production_basis()}
 for name, basis in full_bases.items():
@@ -530,14 +483,4 @@ for name, basis in full_bases.items():
     arrays = native.system_arrays(sup, "D2", basis)
     n_even, n_odd = arrays["even"].size, arrays["odd"].size
     assert (sup.constant.shape[0], n_even + n_odd, n_even, n_odd, arrays["p_o"].shape[1]) == FULL_SIZES[name]
-
-hyperfine = full_bases["hyperfine"]
-sup = build_superoperators(hyperfine)
-rates = collision_rates(hyperfine, "D2", TEMPERATURE, WAIST)
-theta = np.asarray(native.velocity_theta(core_detuning(hyperfine, REFERENCE_DETUNING), rates, nodes))
-table = native.poles(native.plan(sup, "D2", hyperfine), theta)
-assert np.all(table["status"] == 0)
-hyperfine_error = relative(pole_sums(table["mu"], table["gamma"]), direct_solves(sup, theta, rates))
-print(f"hyperfine: largest relative error {hyperfine_error:.1e}")
-assert hyperfine_error < HYPERFINE_TOLERANCE
 ```

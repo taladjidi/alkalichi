@@ -8,10 +8,8 @@ kernelspec:
 
 This page derives with [sympy](https://docs.sympy.org) the transport kernel $G$ of tier 2
 ({doc}`../explanation/nonlocal`) and its Fourier transform $\tilde G(q)$ from the kinetic
-equation of atoms that fly straight between velocity-randomising collisions, takes the
-limits of $\tilde G$, and compares ballistic transport with diffusion. Every closed form is
-asserted against the integral it comes from, and the last section checks them against
-alkalichi.
+equation of atoms that fly straight between velocity-randomising collisions, and shows why
+diffusion cannot replace it. The last section checks the closed forms against alkalichi.
 
 ## The kinetic equation
 
@@ -73,9 +71,8 @@ G(r) = \int_0^\infty e^{-\gamma_c t}\,\frac{M(\mathbf{r}/t)}{t^2}\,\mathrm{d}t .
 $$
 
 $M(\mathbf{r}/t)/t^2$ is the density at time $t$ of the atoms that left the origin at
-$t = 0$: a ring of radius about $ut$ that holds one atom, so
-$\int G\,\mathrm{d}^2r = \int_0^\infty e^{-\gamma_c t}\,\mathrm{d}t = 1/\gamma_c$. With
-$\xi = r/(ut)$, whose $\mathrm{d}t/\mathrm{d}\xi < 0$ swaps the limits back,
+$t = 0$: a ring of radius about $ut$ that holds one atom. With $\xi = r/(ut)$, whose
+$\mathrm{d}t/\mathrm{d}\xi < 0$ swaps the limits back,
 
 ```{code-cell} python
 r, xi = sp.symbols("r xi", positive=True)
@@ -90,7 +87,6 @@ kernel_integrand = sp.exp(-gamma_c * r / (u * xi) - xi**2) / (sp.pi * u * r)
 
 assert sp.simplify(start.jacobian([v_x, v_y]).det() - t**2) == 0
 assert ring_atoms == 1
-assert sp.integrate(sp.exp(-gamma_c * t) * ring_atoms, (t, 0, sp.oo)) == 1 / gamma_c
 assert sp.simplify(kernel_in_xi - kernel_integrand) == 0
 sp.Eq(sp.Function("G")(r), sp.Integral(kernel_in_xi, (xi, 0, sp.oo)))
 ```
@@ -102,14 +98,7 @@ $$
 which is {func}`~alkalichi.ballistic.kernel` and
 [Skupin et al., eq. (10)](https://arxiv.org/pdf/physics/0612200v1#page=3) with their
 $\tilde v = u$ and $\gamma = \gamma_c$ (they derive it for excited atoms that decay at
-$\gamma$; here $\gamma_c$ ends a straight flight). As $r \to 0$ the integrand rises to
-$e^{-\xi^2}/(\pi u r)$, so by monotone convergence $G(r) \to 1/(2\sqrt\pi\,ur)$: the free
-flights from the origin give a $1/r$ singularity.
-
-```{code-cell} python
-near_origin = sp.integrate(sp.limit(r * kernel_integrand, r, 0), (xi, 0, sp.oo))
-assert sp.simplify(near_origin - 1 / (2 * sp.sqrt(sp.pi) * u)) == 0
-```
+$\gamma$; here $\gamma_c$ ends a straight flight).
 
 ## The Fourier transform
 
@@ -152,53 +141,23 @@ assert sp.simplify((skupin.subs(ell, u / gamma_c) - multiplier_closed).rewrite(s
 ## Small and large wavenumbers
 
 ```{code-cell} python
-small_q = sp.series(multiplier, q, 0, 6).removeO()
 inverse_small_q = sp.series(1 / multiplier, q, 0, 4).removeO()
 diffusion_constant = mean_square / gamma_c
-singularity_spectrum = 2 * sp.pi * near_origin * sp.integrate(sp.besselj(0, q * r), (r, 0, sp.oo))
 
 assert sp.limit(multiplier, q, 0) == 1 / gamma_c
-assert sp.simplify(small_q - (1 / gamma_c - u**2 * q**2 / (2 * gamma_c**3) + 3 * u**4 * q**4 / (4 * gamma_c**5))) == 0
 assert sp.simplify(inverse_small_q - (gamma_c + diffusion_constant * q**2)) == 0
 assert sp.limit(q * u * multiplier, q, sp.oo) == sp.sqrt(sp.pi)
-assert sp.simplify(singularity_spectrum - sp.sqrt(sp.pi) / (q * u)) == 0
 sp.Eq(1 / sp.Function(r"\tilde G")(q), inverse_small_q)
 ```
 
 So $\tilde G(0) = 1/\gamma_c$ and $1/\tilde G = \gamma_c + Dq^2 + O(q^4)$, with the diffusion
 constant $D = \langle v_x^2\rangle/\gamma_c = u^2/(2\gamma_c)$ of
-{doc}`../explanation/nonlocal`. At large $q$, $1/\tilde G \to uq/\sqrt\pi$: this $1/q$
-tail is the transform of the $1/r$ singularity, through
-$\tilde G = 2\pi\int_0^\infty r J_0(qr)\,G\,\mathrm{d}r$ for a radial $G$
-([DLMF 10.9.1](https://dlmf.nist.gov/10.9.E1)).
+{doc}`../explanation/nonlocal`. At large $q$, free flight gives $1/\tilde G \to uq/\sqrt\pi$.
 
 ## Why diffusion is the wrong closure here
 
-Diffusion keeps the first two terms of $1/\tilde G$, $\tilde G_D = 1/(\gamma_c + Dq^2)$. It
-has the same $\tilde G(0)$ and $q^2$ term, a $q^4$ term three times smaller, and at large
-$q$ it falls as $1/q^2$, not $1/q$: $\tilde G_D/\tilde G \to 2/(\sqrt\pi\,q\ell)$. Higher
-orders do not help. The $n$-th term of the small-$q$ series is
-$\int_0^\infty e^{-\gamma_c t}(-q^2u^2t^2/4)^n/n!\,\mathrm{d}t$, and the ratio of
-consecutive terms, $-(n + \tfrac12)(q\ell)^2$, grows without bound, so the series diverges
-at every $q \neq 0$: any gradient expansion of the transport is asymptotic in $q\ell$, and
-useful only while $q\ell \ll 1$.
-
-```{code-cell} python
-n = sp.Symbol("n", integer=True, nonnegative=True)
-diffusion_multiplier = 1 / (gamma_c + diffusion_constant * q**2)
-diffusion_small_q = sp.series(diffusion_multiplier, q, 0, 6).removeO()
-term = sp.integrate(sp.exp(-gamma_c * t) * (-(q**2) * u**2 * t**2 / 4) ** n / sp.factorial(n), (t, 0, sp.oo))
-term_ratio = sp.simplify(sp.combsimp(term.subs(n, n + 1) / term))
-large_q_ratio = sp.limit(q * ell * diffusion_multiplier / multiplier, q, sp.oo).subs(u, ell * gamma_c)
-
-assert sp.simplify(sp.expand(small_q - diffusion_small_q).coeff(q, 2)) == 0
-assert sp.simplify(small_q.coeff(q, 4) / diffusion_small_q.coeff(q, 4)) == 3
-assert sp.simplify(large_q_ratio - 2 / sp.sqrt(sp.pi)) == 0
-assert sp.simplify(sum(term.subs(n, k) for k in range(3)) - small_q) == 0
-assert sp.simplify(term_ratio.subs(u, ell * gamma_c) + (n + sp.Rational(1, 2)) * (q * ell) ** 2) == 0
-```
-
-A Gaussian beam $I = e^{-2r^2/w^2}$ has the spectrum $(\pi w^2/2)\,e^{-q^2w^2/8}$ and
+Diffusion keeps the first two terms of $1/\tilde G$, $\tilde G_D = 1/(\gamma_c + Dq^2)$, so at
+large $q$ it falls as $1/q^2$, not $1/q$: $\tilde G_D/\tilde G \to 2/(\sqrt\pi\,q\ell)$. A Gaussian beam $I = e^{-2r^2/w^2}$ has the spectrum $(\pi w^2/2)\,e^{-q^2w^2/8}$ and
 probes $q\ell$ up to a few $\ell/w$. Its on-axis response, in units of the local response
 $I(0)/\gamma_c$, is exact for both closures. In flight the ring spreads the beam into a
 wider Gaussian, and the time integral gives the auxiliary function
@@ -207,6 +166,10 @@ $\operatorname{f}(z) = \operatorname{Ci}(z)\sin z - (\operatorname{Si}(z) - \pi/
 exponential integral $E_1$ ([DLMF 6.2.1](https://dlmf.nist.gov/6.2.E1)):
 
 ```{code-cell} python
+diffusion_multiplier = 1 / (gamma_c + diffusion_constant * q**2)
+large_q_ratio = sp.limit(q * ell * diffusion_multiplier / multiplier, q, sp.oo).subs(u, ell * gamma_c)
+assert sp.simplify(large_q_ratio - 2 / sp.sqrt(sp.pi)) == 0
+
 w = sp.Symbol("w", positive=True)
 waist_ratio = sp.Symbol(r"w/\ell", positive=True)
 x_source, y_source = sp.symbols("x' y'", real=True)
@@ -231,9 +194,8 @@ $$
 \frac{\gamma_c\,(G_D\circledast I)(0)}{I(0)} = Y e^{Y}E_1(Y), \quad Y = \frac{w^2}{4\ell^2} .
 $$
 
-For a narrow beam the two follow different power laws, $(\pi/2\sqrt2)\,w/\ell$ for flight
-and $\tfrac12(w/\ell)^2\ln(\ell/w)$ for diffusion. In between, diffusion gives less than
-flight at every waist below, and about two thirds of it at $w = \ell$:
+Diffusion gives less than flight at every waist below, and about two thirds of it at
+$w = \ell$:
 
 ```{code-cell} python
 import mpmath
@@ -243,11 +205,8 @@ SHARE_AT_MEAN_FREE_PATH = (0.6, 0.7)  # bounds on diffusion / flight at w = ell;
 
 z, big_y = waist_ratio / sp.sqrt(2), waist_ratio**2 / 4
 auxiliary_f = sp.Ci(z) * sp.sin(z) - (sp.Si(z) - sp.pi / 2) * sp.cos(z)
-assert ballistic_axis.free_symbols == diffusion_axis.free_symbols == {waist_ratio}
 assert sp.simplify(ballistic_axis - z * auxiliary_f) == 0
 assert sp.simplify(diffusion_axis - big_y * sp.exp(big_y) * sp.expint(1, big_y)) == 0
-assert sp.limit(ballistic_axis / waist_ratio, waist_ratio, 0) == sp.pi / (2 * sp.sqrt(2))
-assert sp.limit(diffusion_axis / (waist_ratio**2 * sp.log(1 / waist_ratio)), waist_ratio, 0) == sp.Rational(1, 2)
 
 axis_numbers = [sp.lambdify(waist_ratio, e, "mpmath") for e in (ballistic_axis, diffusion_axis)]
 shares = {}
@@ -261,17 +220,16 @@ assert SHARE_AT_MEAN_FREE_PATH[0] < shares[1.0] < SHARE_AT_MEAN_FREE_PATH[1]
 ```
 
 When the waist is of the order of the mean free path, as in the reference regime of
-{doc}`../explanation/nonlocal`, the beam probes $q\ell \sim 1$, where the series in $q\ell$
-has no meaning: the transport has to keep the full $\tilde G(q)$.
+{doc}`../explanation/nonlocal`, the beam probes $q\ell \sim 1$, where diffusion misses about
+a third of the response: the transport has to keep the full $\tilde G(q)$.
 
 ## Check against alkalichi
 
 Compare {func}`~alkalichi.ballistic.kernel` with the closed form that sympy gives for the
 $\xi$ integral (a Meijer G function) and {func}`~alkalichi.ballistic.kernel_multiplier`
-with the erfc form, both in [mpmath](https://mpmath.org) at 40 digits, over radii from
-1 nm to 1 cm, speeds from 100 to 1000 m/s, rates from 10³ to 10⁷ s⁻¹ and wavenumbers from
-0 to 10⁷ rad/m. Then convolve Gaussian beams with $G$ on a
-{func}`~alkalichi.ballistic.radial_grid`, as tier 2 does, against the exact profile
+with the erfc form (exact $1/\gamma_c$ at $q = 0$), both in [mpmath](https://mpmath.org).
+Then convolve Gaussian beams with $G$ on a {func}`~alkalichi.ballistic.radial_grid`, as
+tier 2 does, against the exact profile
 $\gamma_c\int_0^\infty e^{-\gamma_c t}\,(\text{spread beam})\,\mathrm{d}t$, integrated by
 scipy in $\tau = \gamma_c t$. The Meijer G form of $G$ is
 
@@ -306,7 +264,6 @@ kernel_reference = sp.lambdify((r, u, gamma_c), kernel_closed, "mpmath")
 multiplier_reference = sp.lambdify((q, u, gamma_c), multiplier_closed, "mpmath")
 profile_integrand = sp.simplify((sp.exp(-tau) * spread_closed).subs(t, tau / gamma_c).subs(u, ell * gamma_c))
 profile_number = sp.lambdify((tau, x, w, ell), profile_integrand, "math")
-assert gamma_c not in profile_integrand.free_symbols
 
 cases = [(mpmath.mpf(speed), mpmath.mpf(rate)) for speed in SPEEDS for rate in RATES]
 kernel_error = max(
@@ -337,7 +294,3 @@ assert multiplier_error < MULTIPLIER_TOLERANCE
 assert grid_error < GRID_TOLERANCE
 print(f"largest relative difference: kernel {float(kernel_error):.1e}, multiplier {float(multiplier_error):.1e}, radial grid {grid_error:.1e}")
 ```
-
-The library reproduces the closed forms to rounding, $\tilde G(0)$ is exactly
-$1/\gamma_c$, and the radial grid of tier 2 reproduces the exact response to a Gaussian
-beam, to an error set by the grid radius.

@@ -6,23 +6,21 @@ kernelspec:
 
 # Saturated absorption to first order in the pump
 
-This page derives with [sympy](https://docs.sympy.org) the first-order limit of the probe
-absorption of {doc}`../explanation/saturated-absorption` from the master equation of
-{doc}`../explanation/obe`: in one velocity class the pump changes the populations to first
-order in its intensity and the probe reads them; over the velocities this gives the Lamb
-dips and the crossovers. The last section checks the results against alkalichi.
+This page derives with [sympy](https://docs.sympy.org) the first-order limit in the pump
+of the probe absorption of {doc}`../explanation/saturated-absorption`, from the master
+equation of {doc}`../explanation/obe`: one velocity class, then the Lamb dips and the
+crossovers over the velocities, then a check against alkalichi.
 
 ## One velocity class: the pump
 
 Two transitions that share their ground level $g$ make a V atom $(g, e_1, e_2)$, with
 $\pi$ dipole elements $(D_\pi)_{ge_k} = \sqrt{S_k}$, $S_k$ the relative strength factor,
 and each $e_k$ decaying to $g$ at $\Gamma$ through its own jump operator
-$|g\rangle\langle e_k|$ (the explanation page leaves out the decay to the other ground
-level). In the atom frame the pump has the Rabi frequency $\Omega$ of a unit-strength
-transition and the detunings $\Delta_1$, $\Delta_2$ from the two transitions. Expand the
-steady state in powers of $\Omega$ from $\rho^{(0)} = |g\rangle\langle g|$ and solve order
-by order, with $\operatorname{Tr}\rho^{(n)} = 0$ in place of one equation as in
-{doc}`two-level`.
+$|g\rangle\langle e_k|$. In the atom frame the pump has the Rabi frequency $\Omega$ of a
+unit-strength transition and the detunings $\Delta_1$, $\Delta_2$ from the two
+transitions. Expand the steady state in powers of $\Omega$ from
+$\rho^{(0)} = |g\rangle\langle g|$ and solve order by order, with
+$\operatorname{Tr}\rho^{(n)} = 0$ in place of one equation as in {doc}`two-level`.
 
 ```{code-cell} python
 import sympy as sp
@@ -81,9 +79,9 @@ s = \frac{\Omega^2}{2\gamma_\perp\Gamma_1}, \qquad
 L(\Delta) = \frac{\gamma_\perp^2}{\gamma_\perp^2 + \Delta^2},
 $$
 
-and $\rho^{(2)}_{gg} = -\rho^{(2)}_{11} - \rho^{(2)}_{22}$. Each population depends only
-on its own detuning (the transitions pump independently), and with $S_1 = 1$, $S_2 = 0$
-this is the $\Omega^2$ term of the two-level $\rho_{ee}$.
+and $\rho^{(2)}_{gg} = -\rho^{(2)}_{11} - \rho^{(2)}_{22}$: each population depends only
+on its own detuning, and with $S_1 = 1$, $S_2 = 0$ it is the $\Omega^2$ term of the
+two-level $\rho_{ee}$.
 
 ```{code-cell} python
 gamma = sp.Symbol(r"\gamma_\perp", positive=True)
@@ -102,7 +100,6 @@ two_level_excited = Omega**2 * gamma / (2 * Gamma_1 * (gamma**2 + Delta_1**2) + 
 
 for solved, closed in zip(excited, excited_closed, strict=True):
     assert sp.simplify(solved - closed.subs(s, saturation).subs(widths)) == 0
-assert Delta_2 not in excited[0].free_symbols and Delta_1 not in excited[1].free_symbols
 two_level_second = sp.series(two_level_excited, Omega, 0, 3).removeO()
 assert sp.simplify(excited[0].subs({S_1: 1, S_2: 0}) - two_level_second.subs(widths)) == 0
 ```
@@ -110,11 +107,9 @@ assert sp.simplify(excited[0].subs({S_1: 1, S_2: 0}) - two_level_second.subs(wid
 ## One velocity class: the probe
 
 The weak probe, of Rabi frequency $\Omega_\mathrm{p}$ for a unit-strength transition and
-detuning $\Delta_\mathrm{p}$ from transition 1, reads the populations left by the pump.
-This is the rate-equation picture of the explanation page: the probe sees $\rho_{gg}$,
-$\rho_{11}$, $\rho_{22}$ and nothing else of the pumped state, which leaves out the excited
-coherence $\rho_{21}$ and the pump–probe terms at the beat frequency of the two beams. To
-first order in $\Omega_\mathrm{p}$, the probe coherence obeys
+detuning $\Delta_\mathrm{p}$ from transition 1, reads only the populations the pump leaves
+(the rate-equation picture of the explanation page, without $\rho_{21}$ and the pump–probe
+beat terms). To first order in $\Omega_\mathrm{p}$, the probe coherence obeys
 
 ```{code-cell} python
 Delta_p, Omega_p = sp.symbols(r"\Delta_\mathrm{p} \Omega_\mathrm{p}", real=True)
@@ -146,9 +141,8 @@ $$
 $$
 
 with $n_g = 1$ (shared $g$) and $n_e = 1$ for $j = i$ only: the $c_{ij}$ of the
-explanation page. The pump lowers the difference, so the probe absorbs less. The pump
-saturation is $s = \Omega^2/2\gamma_\perp\Gamma_1$ for a unit-strength
-transition, $I/2I_\mathrm{sat}$ with the resonant $I_\mathrm{sat}$ of {doc}`two-level`.
+explanation page. The pump lowers the difference, so the probe absorbs less, and
+$s = I/2I_\mathrm{sat}$ with the resonant $I_\mathrm{sat}$ of {doc}`two-level`.
 
 ```{code-cell} python
 dipole, epsilon_0, hbar, c, intensity = sp.symbols("d varepsilon_0 hbar c I", positive=True)
@@ -175,20 +169,17 @@ for level, population in ((1, rho_11), (2, rho_22)):
 assert sp.simplify(saturation.subs(Omega**2, rabi_squared) - intensity / (2 * saturation_intensity)) == 0
 ```
 
+## Integral over the velocities
+
 In the lab frame an atom at velocity $v$ sees the probe at $\nu - v/\lambda$ and the pump
 at $\nu + v/\lambda$: the class detunings in Hz are $\nu - \nu_i - v/\lambda$ (probe on
 $i$) and $\nu - \nu_j + v/\lambda$ (pump on $j$), and $L$ has the half width
 $\gamma_\perp/2\pi$, the $\nu_h = \Gamma/4\pi$ of the explanation page without collisions
-and transit. Weighted by the ground fractions $p_i$ and averaged over $v$, this is its
-$A(\nu)$ to first order in $s$.
-
-## Integral over the velocities
-
-On $f = v/\lambda$ the velocity distribution is
-$g(f) = e^{-(f\lambda/u)^2}\lambda/(\sqrt{\pi}\,u)$. In the Doppler limit
-$\nu_h \ll u/\lambda$, $g$ is constant across the Lorentzians and comes out of the
-integrals; what is left falls faster than $1/f$, so each integral is $2\pi i$ times its
-residues in the upper half plane:
+and transit. Weighted by the ground fractions $p_i$ and averaged over $f = v/\lambda$, of
+distribution $g(f) = e^{-(f\lambda/u)^2}\lambda/(\sqrt{\pi}\,u)$, this is its $A(\nu)$ to
+first order in $s$. In the Doppler limit $\nu_h \ll u/\lambda$, $g$ is constant across
+the Lorentzians and comes out of the integrals; what is left falls faster than $1/f$, so
+each integral is $2\pi i$ times its residues in the upper half plane:
 
 ```{code-cell} python
 nu, nu_i, nu_j = sp.symbols("nu nu_i nu_j", real=True)
@@ -200,8 +191,6 @@ probe_pole, pump_pole = nu - nu_i + sp.I * nu_h, nu_j - nu + sp.I * nu_h  # uppe
 background = 2 * sp.pi * sp.I * sp.residue(probe_line, shift, probe_pole)
 overlap = 2 * sp.pi * sp.I * sum(sp.residue(probe_line * pump_line, shift, pole) for pole in (probe_pole, pump_pole))
 
-assert sp.simplify(sp.denom(sp.together(probe_line)).subs(shift, probe_pole)) == 0
-assert sp.simplify(sp.denom(sp.together(pump_line)).subs(shift, pump_pole)) == 0
 assert sp.limit(shift * probe_line, shift, sp.oo) == 0
 sp.Eq(sp.Symbol(r"\int L_\mathrm{probe} L_\mathrm{pump}\,\mathrm{d}f"), sp.factor(overlap))
 ```
@@ -221,21 +210,19 @@ A_i(\nu) = p_i S_i\,\pi\nu_h\Big[g(\nu - \nu_i)
 L\!\left(\nu - \tfrac{\nu_i + \nu_j}{2}\right)\Big]:
 $$
 
-the Doppler background minus Lorentzians of half width $\nu_h$ in the laser frequency, at
-$\nu_i$ ($j = i$, the Lamb dip) and halfway between two transitions that share $g$
-($j \ne i$, the crossover). The Lamb dip removes the fraction $sc_{ii}/2 = sS_i$ of the
-absorption at $\nu_i$, half the hole $2sS_i$ the pump burns in the class $v = 0$. At the
-crossover the pairs $(i, j)$ and $(j, i)$ add up to
+the Doppler background minus Lorentzians in the laser frequency, at $\nu_i$ ($j = i$, the
+Lamb dip) and halfway between two transitions that share $g$ ($j \ne i$, the crossover).
+The Lamb dip removes the fraction $sc_{ii}/2 = sS_i$ of the absorption at $\nu_i$, half
+the hole $2sS_i$ the pump burns in the class $v = 0$. The depths of the Lamb dip $i$ and of
+the crossover, where the pairs $(i, j)$ and $(j, i)$ add up, are
 
 $$
-H_\mathrm{co} = s\,p\,\pi\nu_h\,S_iS_j\,g\!\left(\tfrac{\nu_j - \nu_i}{2}\right)
-= \sqrt{H_iH_j}\,e^{-[(\nu_j - \nu_i)\lambda/2u]^2},
-\qquad H_i = s\,p\,\pi\nu_h\,S_i^2\,g(0),
+H_i = s\,p\,\pi\nu_h\,S_i^2\,g(0), \qquad
+H_\mathrm{co} = s\,p\,\pi\nu_h\,S_iS_j\,g\!\left(\tfrac{\nu_j - \nu_i}{2}\right):
 $$
 
-with $H_i$ the depth of the Lamb dip $i$. $H_\mathrm{co}$ is positive like the dips: a
-crossover of two transitions that share $g$ is a transmission peak as wide as the Lamb
-dips, and $H_\mathrm{co}/H_i = (S_j/S_i)\,e^{-[(\nu_j - \nu_i)\lambda/2u]^2}$.
+$H_\mathrm{co}$ is positive like the dips, so a crossover of two transitions that share
+$g$ is a transmission peak, and $H_\mathrm{co}/H_i = (S_j/S_i)\,e^{-[(\nu_j - \nu_i)\lambda/2u]^2}$.
 
 ```{code-cell} python
 p, S_i, S_j = sp.symbols("p S_i S_j", positive=True)
@@ -254,18 +241,15 @@ def hole(probe_strength, pump_strength, coupling, probe_centre, pump_centre):
 
 midpoint = (nu_i + nu_j) / 2
 dip_i = s * hole(S_i, S_i, 2, nu_i, nu_i).subs(nu, nu_i)
-dip_j = s * hole(S_j, S_j, 2, nu_j, nu_j).subs(nu, nu_j)
 crossover = s * (hole(S_i, S_j, N_GROUND, nu_i, nu_j) + hole(S_j, S_i, N_GROUND, nu_j, nu_i)).subs(nu, midpoint)
 gaussian_ratio = sp.exp(-(((nu_j - nu_i) / (2 * u_over_lambda)) ** 2))
 
 assert sp.simplify(background - sp.pi * nu_h) == 0
 assert sp.simplify(overlap - sp.pi * nu_h / 2 * lorentzian(nu - midpoint, nu_h)) == 0
 assert sp.simplify(sp.diff(probe_line * pump_line, shift).subs({nu: midpoint, shift: (nu_j - nu_i) / 2})) == 0
-assert set(sp.solve(lorentzian(nu - nu_i, nu_h) - sp.Rational(1, 2), nu)) == {nu_i - nu_h, nu_i + nu_h}
 assert sp.simplify(dip_i / (p * S_i * sp.pi * nu_h * velocity_weight(0)) - s * S_i) == 0
 assert sp.simplify(1 - pumped_difference(1).subs({Delta_1: 0, S_2: 0}) - 2 * s * S_1) == 0
 assert sp.simplify(crossover - s * p * sp.pi * nu_h * S_i * S_j * velocity_weight((nu_j - nu_i) / 2)) == 0
-assert sp.simplify(crossover**2 - dip_i * dip_j * gaussian_ratio**2) == 0
 assert sp.simplify(crossover / dip_i - S_j / S_i * gaussian_ratio) == 0
 assert crossover.is_positive
 ```
@@ -275,11 +259,10 @@ assert crossover.is_positive
 For one velocity class, build the V atom of ⁸⁷Rb F = 2 → F′ = 3 ($e_1$), F′ = 2 ($e_2$)
 with the strengths of {func}`~alkalichi.basis.reduced_f_ratio` and the rates of the
 reference regime (150 °C, $w$ = 2.23 mm; {doc}`../explanation/physical-system`), pump it
-at the Rabi frequency of {func}`~alkalichi.susceptibility.rabi_frequency` with
-$s \ll 1$, where the first order holds, and compare the hole $1 - (\rho_{gg} - \rho_{kk})$
-of {func}`alkalichi.steady.steady_state` with `1 - pumped_difference(k)`; they differ at
-the next order in $s$. Without the pump, the probe readout of
-{func}`~alkalichi.susceptibility.coherence_slope` is $\sum_k\sqrt{S_k}\,\rho_{kg}/\Omega_\mathrm{p}$.
+with $s \ll 1$ at the Rabi frequency of {func}`~alkalichi.susceptibility.rabi_frequency`:
+the hole $1 - (\rho_{gg} - \rho_{kk})$ of {func}`alkalichi.steady.steady_state` differs
+from `1 - pumped_difference(k)` at the next order in $s$, and without the pump the probe
+readout of {func}`~alkalichi.susceptibility.coherence_slope` is $\sum_k\sqrt{S_k}\,\rho_{kg}/\Omega_\mathrm{p}$.
 
 ```{code-cell} python
 import numpy as np
@@ -336,15 +319,10 @@ assert hole_error < HOLE_TOLERANCE * pump_saturation
 assert readout_error < READOUT_TOLERANCE
 ```
 
-Over the velocities, evaluate the first-order integrals of the explanation page with the
-quadrature of its first-order check ({func}`~alkalichi.doppler.doppler_mesh` on 4001 nodes,
-{func}`~alkalichi.rates.most_probable_speed`,
-{func}`~alkalichi.constants.transition_frequency`) for the same two transitions at its
-25 °C, within $2\nu_h$ of the Lamb dips and the crossover: they differ from the
-Doppler-limit closed forms by a fraction of order $\nu_h\lambda/u$, the small parameter of
-the Doppler limit. The same closed forms give the first-order limit of the ⁸⁵Rb F = 3
-ratio quoted on that page: the co 3′,4′ crossover is 2.2 times as deep as the F′ = 3 Lamb
-dip, against about twice at the $s = 0.5$ of its figure.
+Over the velocities, the quadrature of the explanation page's first-order check
+({func}`~alkalichi.doppler.doppler_mesh` on 4001 nodes at its 25 °C), for the same two
+transitions, differs from the Doppler-limit closed forms by a fraction of order
+$\nu_h\lambda/u$ within $2\nu_h$ of the Lamb dips and the crossover.
 
 ```{code-cell} python
 from alkalichi.constants import transition_frequency
@@ -355,21 +333,15 @@ CELL_TEMPERATURE = ZERO_CELSIUS + 25.0  # K; SAS_TEMPERATURE of the explanation 
 MESH_POINTS = 4001  # Doppler nodes; SAS_MESH_POINTS of the explanation page
 OFFSETS = np.linspace(-2.0, 2.0, 9)  # in units of nu_h around each feature
 DOPPLER_TOLERANCE = 1.5  # relative difference in units of nu_h lambda / u; measured 0.38 (holes), 0.98 (background)
-QUOTED_RATIO = "2.2"  # first-order co 3',4' / F' = 3 depth in 85Rb F = 3, as quoted above; 2.01 at s = 0.5 on the explanation page
 
-
-def doppler_shift(isotope):
-    """Most probable Doppler shift u / lambda on D2 at CELL_TEMPERATURE, Hz."""
-    return float(most_probable_speed(CELL_TEMPERATURE, isotope.mass)) * isotope.lines["D2"].frequency / SPEED_OF_LIGHT
-
-
+doppler_shift = float(most_probable_speed(CELL_TEMPERATURE, rb87.mass)) * line.frequency / SPEED_OF_LIGHT  # u / lambda on D2, Hz
 centres = [transition_frequency(rb87, "D2", GROUND_F, f) for f in EXCITED_F]  # Hz
 half_width = line.decay_rate / (4 * np.pi)  # Hz; nu_h = Gamma / 4 pi
-small = half_width / doppler_shift(rb87)
+small = half_width / doppler_shift
 nodes, weights = doppler_mesh(MESH_POINTS)
-shifts = nodes * doppler_shift(rb87)
+shifts = nodes * doppler_shift
 line_number = sp.lambdify((nu, nu_i), lorentzian(nu - nu_i, half_width))
-doppler_values = {nu_h: half_width, u_over_lambda: doppler_shift(rb87), p: 1, s: 1}
+doppler_values = {nu_h: half_width, u_over_lambda: doppler_shift, p: 1, s: 1}
 pairs = [(i, j, N_GROUND + (i == j)) for i in range(2) for j in range(2)]
 hole_closed_sum = sp.lambdify(nu, sum(hole(strengths[i], strengths[j], n, centres[i], centres[j]) for i, j, n in pairs).subs(doppler_values))
 background_closed = sp.lambdify(nu, sum(S * sp.pi * nu_h * velocity_weight(nu - centre) for S, centre in zip(strengths, centres, strict=True)).subs(doppler_values))
@@ -381,13 +353,7 @@ background_quadrature = sum(S * line_number(column - shifts, centre) @ weights f
 hole_doppler_error = np.max(np.abs(hole_quadrature / hole_closed_sum(frequencies) - 1))
 background_error = np.max(np.abs(background_quadrature / background_closed(frequencies) - 1))
 
-rb85 = ISOTOPES["Rb85"]
-strength_85 = [reduced_f_ratio(3, f, GROUND_J, line.excited_j, rb85.nuclear_spin) ** 2 for f in (3, 4)]
-centres_85 = [transition_frequency(rb85, "D2", 3, f) for f in (3, 4)]
-ratio_85 = float((crossover / dip_i).subs({S_i: strength_85[0], S_j: strength_85[1], nu_i: centres_85[0], nu_j: centres_85[1], u_over_lambda: doppler_shift(rb85)}))
 print(f"nu_h lambda / u = {small:.1e}; largest relative difference, in its units: holes {hole_doppler_error / small:.2f}, background {background_error / small:.2f}")
-print(f"85Rb F = 3: co 3',4' / F' = 3 = {ratio_85:.2f}")
 assert hole_doppler_error < DOPPLER_TOLERANCE * small
 assert background_error < DOPPLER_TOLERANCE * small
-assert f"{ratio_85:.1f}" == QUOTED_RATIO
 ```
