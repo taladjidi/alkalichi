@@ -6,6 +6,8 @@ NumPy and handed to ak_plan_create.
 `pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
 The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK in native/cpu/checks.cpp);
 `poles`, `table`, `pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
+`slab_create`, `slab_prepare`, `slab_apply` and `slab_destroy` wrap the tier-2 plane slab operator
+(ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`.
 """
 
 import ctypes
@@ -15,6 +17,7 @@ import importlib.metadata
 import os
 import pathlib
 import warnings
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -52,7 +55,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 4  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 5  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -61,6 +64,7 @@ AK_STATUS_NAMES = (
     "AK_E_DEVICE",
     "AK_E_PLAN",
     "AK_E_LAPACK",
+    "AK_E_ARG",
 )  # ak_status in backend.h, indexed by value
 AK_OK = 0  # ak_status AK_OK in backend.h
 AK_HOST = 0  # ak_memory AK_HOST in backend.h
@@ -75,6 +79,8 @@ DEAD_DEGREE = 1 << 30  # sentinel degree of eliminated states in min_degree_orde
 LIVE_PER_ACCUMULATOR = (
     2  # live values per readout accumulator (order4.py live-set model)
 )
+SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
+SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
 UNIT_INTENSITY = 1.0  # W/m^2; intensity_slope = chi_prefactor * Omega(UNIT_INTENSITY)^2 * cubic, Omega^2 linear in I
 
 PoleSums = tuple[jax.Array, jax.Array, jax.Array]  # complex chi sums [N], slope, cubic
@@ -131,6 +137,46 @@ class _Context(ctypes.Structure):
         ("precision", ctypes.c_int),
         ("cond_max", ctypes.c_double),
     ]
+
+
+class _SlabMedium(ctypes.Structure):
+    """Mirror of ak_slab_medium in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("box_x", ctypes.c_int32),
+        ("box_y", ctypes.c_int32),
+        ("window_x", ctypes.c_int32),
+        ("window_y", ctypes.c_int32),
+        ("offset_x", ctypes.c_int32),
+        ("offset_y", ctypes.c_int32),
+        ("n_velocity", ctypes.c_int32),
+        ("n_ground", ctypes.c_int32),
+        ("n_nodes", ctypes.c_int32),
+        ("rate", ctypes.c_double),
+        ("mask", ctypes.c_void_p),
+        ("multiplier", ctypes.c_void_p),
+        ("generator", ctypes.c_void_p),
+        ("outside", ctypes.c_void_p),
+    ]
+
+
+class _SlabShape(NamedTuple):
+    """What the wrappers check the arrays of one slab against.
+
+    Attributes:
+        window_shape: (Wx, Wy).
+        n_velocity: Velocity classes V.
+        n_ground: Ground states g.
+        pixels: Mask pixels P, the length of a packed component.
+    """
+
+    window_shape: tuple[int, int]
+    n_velocity: int
+    n_ground: int
+    pixels: int
+
+
+_SLABS: dict[int, _SlabShape] = {}  # shapes of the live slabs, by id
 
 
 class _Lapack(ctypes.Structure):
@@ -231,6 +277,30 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_table.restype = ctypes.c_int
+    lib.ak_slab_create.argtypes = (
+        ctypes.POINTER(_SlabMedium),
+        ctypes.POINTER(ctypes.c_int64),
+    )
+    lib.ak_slab_create.restype = ctypes.c_int
+    lib.ak_slab_destroy.argtypes = (ctypes.c_int64,)
+    lib.ak_slab_destroy.restype = ctypes.c_int
+    lib.ak_slab_prepare.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.c_double,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_slab_prepare.restype = ctypes.c_int
+    lib.ak_slab_apply.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_slab_apply.restype = ctypes.c_int
 
 
 def _cython_lapack():
@@ -1231,4 +1301,224 @@ def destroy(plan_id: int) -> int:
     status = int(lib.ak_plan_destroy(plan_id))
     for key in [k for k, entry in _PLANS.items() if entry[2] == plan_id]:
         del _PLANS[key]
+    return status
+
+
+def _library() -> ctypes.CDLL:
+    """The loaded CPU library; RuntimeError if it is not available."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    else:
+        return lib
+
+
+def pack(mask: np.ndarray, field: np.ndarray) -> np.ndarray:
+    """Field ``(..., Bx, By)`` on the mask pixels: ``(..., P)`` in row-major box order (ABI packing).
+
+    Args:
+        mask: Cell mask on the box, 0 or 1.
+        field: Values on the box.
+
+    Returns:
+        The packed float64 values, C-contiguous.
+    """
+    return np.ascontiguousarray(
+        np.asarray(field)[..., np.asarray(mask) != 0], dtype=np.float64
+    )
+
+
+def unpack(mask: np.ndarray, packed: np.ndarray) -> np.ndarray:
+    """Inverse of `pack`: ``(..., P)`` -> ``(..., Bx, By)``, zero off the mask.
+
+    Args:
+        mask: Cell mask on the box, 0 or 1.
+        packed: Values on the mask pixels.
+
+    Returns:
+        The field on the box.
+    """
+    inside = np.asarray(mask) != 0
+    field = np.zeros((*packed.shape[:-1], *inside.shape))
+    field[..., inside] = packed
+    return field
+
+
+def _rfft_length(n: int) -> int:
+    """Length of the last axis of an rfft2 over n points."""
+    return n // 2 + 1
+
+
+def _check_slab_arrays(
+    mask: np.ndarray, multiplier: np.ndarray, generator: np.ndarray, outside: np.ndarray
+) -> None:
+    """Raise ValueError unless the arrays have the shapes ak_slab_medium reads."""
+    if mask.ndim != MATRIX_NDIM or multiplier.shape != (
+        mask.shape[0],
+        _rfft_length(mask.shape[1]),
+    ):
+        raise ValueError(
+            f"need mask [Bx, By] and multiplier [Bx, By // 2 + 1], got {mask.shape}, {multiplier.shape}"
+        )
+    elif (
+        generator.ndim != SLAB_TABLE_NDIM
+        or generator.shape[2] != generator.shape[3]
+        or generator.shape[1:] != outside.shape
+    ):
+        raise ValueError(
+            f"need generator [n_nodes, V, g, g] and outside [V, g, g], got {generator.shape}, {outside.shape}"
+        )
+    else:
+        pass
+
+
+def slab_create(
+    mask,
+    multiplier,
+    rate: float,
+    generator,
+    outside,
+    window_shape: tuple[int, int],
+    offset: tuple[int, int],
+) -> int:
+    """Create the native operator A M y of one plane slab medium (ak_slab_create).
+
+    Args:
+        mask: Cell mask [Bx, By], 0 or 1, one run of 1s per row.
+        multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised.
+        rate: Velocity-randomising rate gamma_c, s^-1.
+        generator: S at the table nodes [n_nodes, V, g, g].
+        outside: S0 per class [V, g, g], applied off the window.
+        window_shape: (Wx, Wy).
+        offset: Box index of the window's first pixel.
+
+    Returns:
+        The slab id; free it with `slab_destroy`.
+
+    Raises:
+        ValueError: If the arrays' shapes do not fit together.
+        RuntimeError: If the library is not built, or ak_slab_create fails (status named).
+    """
+    arrays = [
+        np.ascontiguousarray(a, dtype=np.float64)
+        for a in (mask, multiplier, generator, outside)
+    ]
+    _check_slab_arrays(*arrays)
+    medium = _SlabMedium(
+        *arrays[0].shape, *window_shape, *offset, *arrays[2].shape[1:3], arrays[2].shape[0], rate,
+        *(a.ctypes.data for a in arrays),
+    )  # fmt: skip
+    out = ctypes.c_int64(0)
+    status = int(_library().ak_slab_create(ctypes.pointer(medium), ctypes.pointer(out)))
+    if status != AK_OK:
+        raise _status_error("ak_slab_create", status)
+    else:
+        _SLABS[int(out.value)] = _SlabShape(
+            tuple(window_shape),
+            arrays[3].shape[0],
+            arrays[3].shape[1],
+            int(np.count_nonzero(arrays[0])),
+        )
+        return int(out.value)
+
+
+def _slab_shape(slab_id: int) -> _SlabShape:
+    """Shapes of a live slab; ValueError for an id `slab_create` did not return or that was destroyed."""
+    if slab_id not in _SLABS:
+        raise ValueError(f"unknown slab id {slab_id}")
+    else:
+        return _SLABS[slab_id]
+
+
+def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
+    """Set the dwell time and the window's node interpolation of a slab (ak_slab_prepare).
+
+    Args:
+        slab_id: From `slab_create`.
+        tau: Dwell time, s (nonlocal_chi._dwell_time).
+        node_index: Lower table node of each window pixel [Wx, Wy] (pumping.interpolation_weights).
+        node_weight: Weight t of the upper node [Wx, Wy].
+
+    Raises:
+        ValueError: If the slab is unknown, node_index is not of an integer dtype or the arrays
+            are not [Wx, Wy].
+        RuntimeError: If ak_slab_prepare fails (status named).
+    """
+    shape = _slab_shape(slab_id)
+    if not np.issubdtype(np.asarray(node_index).dtype, np.integer):
+        raise ValueError(
+            f"node_index must be integers, got {np.asarray(node_index).dtype}"
+        )
+    else:
+        index = np.ascontiguousarray(node_index, dtype=np.int32)
+    weight = np.ascontiguousarray(node_weight, dtype=np.float64)
+    if index.shape != shape.window_shape or weight.shape != shape.window_shape:
+        raise ValueError(
+            f"node_index and node_weight must be {shape.window_shape}, got {index.shape}, {weight.shape}"
+        )
+    else:
+        context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
+        status = int(
+            _library().ak_slab_prepare(
+                slab_id,
+                ctypes.pointer(context),
+                tau,
+                index.ctypes.data,
+                weight.ctypes.data,
+            )
+        )
+    if status != AK_OK:
+        raise _status_error("ak_slab_prepare", status)
+    else:
+        pass
+
+
+def slab_apply(
+    slab_id: int, velocity: int, packed, n_threads: int = N_THREADS
+) -> tuple[np.ndarray, np.ndarray]:
+    """A M y of one velocity class on a packed vector (ak_slab_apply).
+
+    Args:
+        slab_id: From `slab_create`, after `slab_prepare`.
+        velocity: Class index v.
+        packed: y packed on the mask [g, P] (`pack`).
+        n_threads: Threads; clamped to [1, the pool's].
+
+    Returns:
+        A M y packed [g, P], and the wall ms of the SLAB_STAGES passes.
+
+    Raises:
+        ValueError: If the slab is unknown or packed is not [g, P].
+        RuntimeError: If ak_slab_apply fails (status named).
+    """
+    shape = _slab_shape(slab_id)
+    y = np.ascontiguousarray(packed, dtype=np.float64)
+    if y.shape != (shape.n_ground, shape.pixels):
+        raise ValueError(
+            f"packed must be {(shape.n_ground, shape.pixels)}, got {y.shape}"
+        )
+    else:
+        out = np.empty_like(y)
+        stage_ms = np.zeros(SLAB_STAGES)
+    context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
+    status = int(
+        _library().ak_slab_apply(
+            slab_id,
+            ctypes.pointer(context),
+            velocity,
+            y.ctypes.data,
+            out.ctypes.data,
+            stage_ms.ctypes.data,
+        )
+    )
+    if status != AK_OK:
+        raise _status_error("ak_slab_apply", status)
+    else:
+        return out, stage_ms
+
+
+def slab_destroy(slab_id: int) -> int:
+    """Destroy a slab and drop its shapes; returns the ak_status of ak_slab_destroy."""
+    status = int(_library().ak_slab_destroy(slab_id))
+    _SLABS.pop(slab_id, None)
     return status

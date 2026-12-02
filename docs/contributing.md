@@ -8,7 +8,12 @@ uv run pre-commit install  # ruff, ty, clang-format on commit; tests on push
 ```
 
 `uv sync` builds the native CPU library (`native/`) with scikit-build-core: it needs
-CMake ≥ 3.26 (`CMakeLists.txt`) and a C++20 compiler with threads. uv rebuilds it when a
+CMake ≥ 3.26 (`CMakeLists.txt`) and a C++20 compiler with threads. The first build also
+compiles FFTW 3.3.11 (`native/cpu/fftw.cmake`), which needs a C compiler, `make` and either
+network access to fftw.org or `ALKALICHI_FFTW_URL` set to a local copy of the tarball; without
+both the configure step stops with an error. The built FFTW is kept per platform in
+`~/Library/Caches/alkalichi/fftw` (macOS) or `$XDG_CACHE_HOME/alkalichi/fftw` (else
+`~/.cache/alkalichi/fftw`), or `ALKALICHI_FFTW_PREFIX`. uv rebuilds the library when a
 file under `native/`, `CMakeLists.txt` or `pyproject.toml` changes (`[tool.uv]
 cache-keys`). Check the build with
 `uv run python -c "import alkalichi.native as n; print(n.available())"`: `False` means the
@@ -19,8 +24,8 @@ expected one) or lacks its LAPACK routines, and
 ## Checks
 ```bash
 uv run pytest tests/ -q
-uv run ruff check alkalichi/ tests/ docs/
-uv run ruff format --check alkalichi/ tests/ docs/
+uv run ruff check alkalichi/ tests/ docs/ benchmarks/
+uv run ruff format --check alkalichi/ tests/ docs/ benchmarks/
 uv run ty check
 uv run clang-format --dry-run --Werror <native files>
 uv run sphinx-build -W --keep-going -b html docs docs/_build/html

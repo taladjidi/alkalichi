@@ -39,4 +39,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
   endif()
 endif()
 
+# FFTW 3.3.11, static, for the tier-2 slab transforms (fft.cpp): links it into _alkalichi_cpu.
+include(native/cpu/fftw.cmake)
+
 install(TARGETS _alkalichi_cpu LIBRARY DESTINATION alkalichi)

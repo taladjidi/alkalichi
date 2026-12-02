@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 4 /* layout of ak_system and ak_context, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 5 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -27,7 +27,7 @@ typedef struct {
 } ak_system;
 typedef enum { AK_HOST = 0, AK_HOST_PINNED = 1, AK_UNIFIED = 2, AK_DEVICE = 3 } ak_memory;
 typedef enum { AK_F64 = 0, AK_F32 = 1 } ak_precision;
-typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6 } ak_status;
+typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6, AK_E_ARG = 7 } ak_status;
 typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision precision; double cond_max; } ak_context;
 /* status[v] of ak_poles and ak_table, per velocity class (N3):
    AK_CLASS_POLES: mu and gamma valid.
@@ -56,6 +56,42 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
                    int32_t n_dir, const double *dtheta /*[n_dir][V][6] or NULL*/, int64_t n_rabi, const double *rabi /*[N]*/,
                    double *chi /*[N][2]*/, double *dchi /*[n_dir][N][2] or NULL*/, double *slope, double *cubic /*[2]*/,
                    double *dslope, double *dcubic /*[n_dir][2] or NULL*/, int32_t *status /*[V]*/);
+/* Tier-2 plane slab operator (alkalichi/nonlocal_chi.py _preconditioned): out = A M y for one velocity class v,
+   A d = d - m G * [(gamma_c + S) d], M = (1 - tau S)^-1 per pixel; S and M interpolated per window pixel between
+   table nodes (M from the node inverses), S0 and M0 = (1 - tau S0)^-1 off the window. Box arrays are row-major
+   [Bx][By], x the slow axis. A vector is PACKED on the mask: [g][P], P = number of mask pixels, each component the
+   mask pixels in row-major box order (one contiguous segment per row). out may alias y.
+   Ownership: ak_slab_create and ak_slab_prepare copy what they keep; the caller's arrays may be freed on return.
+   Threading: ak_slab_apply runs on min(ctx->n_threads, threads at create) threads, at least 1; the threads at
+   create are the pool's (Pool::max_threads, one per hardware thread), one scratch slot each. Calls on one slab
+   are serialised by its lock (two threads may call them; one runs at a time); distinct slabs run concurrently.
+   Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, node index or class out of range, precision not
+   AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
+   before prepare, or an FFTW plan failed; AK_E_MEMORY allocation failed. An exactly singular 1 - tau S_k gives NaN
+   in that node's inverse (no status). */
+#define AK_SLAB_STAGES 3 /* stage_ms of ak_slab_apply: pass 1 rows (M, gamma_c + S, r2c), pass 2 column bands (c2c, multiplier, c2c), pass 3 rows (c2r, M y - conv) */
+typedef int64_t ak_slab;
+typedef struct {
+  int32_t box_x, box_y;            /* Bx, By >= 1: box pixels */
+  int32_t window_x, window_y;      /* Wx, Wy >= 1: window pixels */
+  int32_t offset_x, offset_y;      /* box index of window pixel [0][0]; the window lies inside the box */
+  int32_t n_velocity, n_ground;    /* V >= 1; 1 <= g <= 32 */
+  int32_t n_nodes;                 /* table nodes >= 2 */
+  double rate;                     /* gamma_c, s^-1 */
+  const double *mask;              /* [Bx][By] 0 or 1, the 1s of each row contiguous: the cell */
+  const double *multiplier;        /* [Bx][By/2+1] G~ on the rfft2 grid, unnormalised: the slab applies 1/(Bx By) */
+  const double *generator;         /* [n_nodes][V][g][g] S at the table nodes, row-major g x g */
+  const double *outside;           /* [V][g][g] S0, off the window */
+} ak_slab_medium;
+ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE) */
+ak_status ak_slab_destroy(ak_slab slab);
+/* Per slab: dwell time tau (s) and the window's interpolation (pumping.py interpolation_weights): pixel w = [Wx][Wy]
+   takes (1 - t) X[i] + t X[i + 1], i = node_index[w] in [0, n_nodes - 2], t = node_weight[w]. Computes the node
+   inverses (1 - tau S_k)^-1 of every class once; ak_slab_apply reuses them until the next prepare. */
+ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const int32_t *node_index /*[Wx][Wy]*/,
+                          const double *node_weight /*[Wx][Wy]*/);
+ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
+                        double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 // clang-format on
 
 #ifdef __cplusplus
