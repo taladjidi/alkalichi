@@ -55,7 +55,7 @@ share the same propagation step, so they can be compared on the same beam.
 
 | Tier | Medium model | In alkalichi |
 |---|---|---|
-| 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | no |
+| 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | {func}`~alkalichi.saturable.fit_saturable` |
 | 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
 | 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {func}`~alkalichi.pumping.build_pumping_table`, {func}`~alkalichi.nonlocal_chi.nonlocal_medium`, {func}`~alkalichi.nonlocal_chi.chi_map` ({doc}`nonlocal`, {doc}`../how-to/nonlocal-slab`) |
 | 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | no |
