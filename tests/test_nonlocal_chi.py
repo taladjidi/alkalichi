@@ -1,23 +1,27 @@
 import dataclasses
+import inspect
 import math
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native
+from alkalichi import native, nonlocal_chi
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
+    EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     RADIAL_WALL_MARGIN,
     RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
     Transport,
+    _extrapolate,
     _slab_data,
     _solve,
     chi_map,
@@ -76,6 +80,24 @@ CONSERVING_TABLE = build_pumping_table(
 RADIAL = radial_grid(
     256, 25e-3
 )  # m; reaches RADIAL_WALL_MARGIN l = 12.1 mm beyond the wall
+POLYNOMIAL = (
+    0.5,
+    -2.0,
+    3.0,
+)  # coefficients of k^0, k^1, k^2 in the slab index k; exact in binary
+MARCH_DRIFT = 0.99  # power ratio of consecutive slabs of the radial march, as after 1 % absorption
+MARCH_SLABS = (
+    7  # intensities of the radial march: the first 6 solved in turn, the 7th compared
+)
+WARM_RTOL = (
+    1e-9  # chi from any start against the cold chi, at _convolutions' tolerance 1e-10
+)
+GUESS_COEFFICIENTS = (
+    (1.0,),
+    (2.0, -1.0),
+    (3.0, -3.0, 1.0),
+)  # of s_n, s_(n-1), s_(n-2) in the start from 0, 1, 2 earlier deviations: constant, linear, quadratic extrapolation in the slab index (Lagrange through equally spaced points)
+START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
 
 
 def _tier1(intensity):
@@ -196,6 +218,75 @@ def test_warm_start_and_nonconvergence():
     assert repeat.residual <= 1e-9
     with pytest.raises(RuntimeError, match="did not converge"):
         chi_map(medium, intensity, tolerance=1e-30)
+
+
+@pytest.mark.parametrize("module", [np, jnp], ids=["numpy", "jax"])
+def test_extrapolation_is_exact_on_polynomials(module):
+    """Count deviations on a polynomial of degree count - 1 in k extrapolate to its next value."""
+    for count in range(1, EXTRAPOLATION_HISTORY + 2):
+        values = np.polynomial.polynomial.polyval(
+            np.arange(count + 1), POLYNOMIAL[:count]
+        )
+        newest_first = tuple(module.full(2, values[k]) for k in reversed(range(count)))
+        guess = _extrapolate(newest_first)
+        np.testing.assert_array_equal(np.asarray(guess), values[count])
+    single = module.ones(2)
+    assert _extrapolate((single,)) is single
+
+
+def _counted_start(medium, intensity, initial):
+    """_convolutions, and the start chi_map handed to _solve (its argument `initial`)."""
+    with mock.patch.object(nonlocal_chi, "_solve", wraps=_solve) as spy:
+        chi, state, convolutions = _convolutions(medium, intensity, initial)
+    call = inspect.signature(_solve).bind(*spy.call_args.args, **spy.call_args.kwargs)
+    return chi, state, convolutions, np.asarray(call.arguments["initial"])
+
+
+def _start_error(start, state, held):
+    """Relative error of start against sum_k c_k s_(n-k) over `held` earlier deviations (max norms)."""
+    deviations = (state.deviation, *state.history[:held])
+    expected = sum(
+        c * np.asarray(d)
+        for c, d in zip(GUESS_COEFFICIENTS[held], deviations, strict=True)
+    )
+    return np.abs(start - expected).max() / np.abs(expected).max()
+
+
+def test_radial_march_extrapolates_the_initial_guess():
+    """The radial grid (method "jax") starts from the extrapolation too; chi stays the cold chi.
+
+    Kernel convolutions of the 7th slab, measured on this commit: 82 cold, 58 from the last
+    deviation, 45 linear, 32 quadratic (at the 5th slab 81, 58, 46, 56: a pure power drift on 3
+    classes needs a few slabs before the quadratic start pays).
+    """
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    counting = dataclasses.replace(
+        medium,
+        convolve=tree_util.Partial(_counting_convolve, inner=medium.convolve),
+    )
+    *earlier, last = (
+        _gaussian(RADIAL.r, MARCH_DRIFT**k, WAIST) for k in range(MARCH_SLABS)
+    )
+    state = None
+    for intensity in earlier:
+        _, state, _ = _convolutions(counting, intensity, state)
+    reference, _, cold = _convolutions(counting, last, None)
+    counts = []
+    for held in range(EXTRAPOLATION_HISTORY + 1):
+        cut = state._replace(history=state.history[:held])
+        chi, _, convolutions, start = _counted_start(counting, last, cut)
+        assert _start_error(start, state, held) <= START_RTOL
+        np.testing.assert_allclose(
+            np.asarray(chi), np.asarray(reference), rtol=WARM_RTOL
+        )
+        counts.append(convolutions)
+    previous, linear, quadratic = counts
+    assert quadratic < linear < previous < cold
+    longer = state._replace(history=(*state.history, state.deviation))
+    *_, start = _counted_start(counting, last, longer)
+    assert _start_error(start, state, EXTRAPOLATION_HISTORY) <= START_RTOL
 
 
 WEAK_DRIVE = (

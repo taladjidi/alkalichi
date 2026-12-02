@@ -63,8 +63,10 @@ print(f"{table.n_velocity} velocity classes, speed {transport.speed:.1f} m/s, "
 {func}`~alkalichi.nonlocal_chi.chi_map` takes the intensity on the window in W/m² and
 returns $\chi$ there and a state. The index change is measured from the dark cell, so
 compute $\chi$ at zero intensity once. Pass the state of one slab as `initial=` to the
-next: the solve starts from it and converges in fewer iterations when the intensity
-changes little between slabs.
+next: the solve starts from the previous solutions extrapolated one slab ahead (from the
+previous slab alone on the second slab, linearly on the third, quadratically from the
+fourth on) and converges in fewer iterations when the intensity changes smoothly from slab
+to slab.
 
 ```{code-cell} python
 radius = np.hypot(x[:, None], x[None, :])
@@ -86,11 +88,27 @@ the velocity classes; `chi_map` raises `RuntimeError` if it exceeds ten times
 `initial=` must come from a slab on the same medium: a state of another shape raises
 `ValueError`.
 
+The extrapolation is polynomial in the slab index, so it assumes evenly spaced slabs of
+one march, as in a $z$ march with a fixed step. On a drifting Gaussian beam at 128² and
+256² it cuts the native solve from about 150 to about 70 operator calls per slab
+(`benchmarks/README.md`, section "Tier-2 march, initial guess"). It changes the number of
+iterations, never the result: the solve converges to `tolerance` from any start. Uneven
+spacing, a change of step or a jump to an unrelated beam only costs iterations, as the
+extrapolated start may be further off than the last slab's solution; to start from that
+solution alone, drop the history: `state._replace(history=())`.
+
+The state holds the solutions of the last three slabs instead of one. Each is velocity
+classes × ground states × pixels in the cell with `method="native"` (19 × 8 × 795 000
+float64, about 0.9 GiB, at 512² × 25 µm), and × pixels of the padded box with
+`method="jax"` (1125² there, about 1.6 times more). During a call your state, the
+extrapolated start and the new solution coexist: about five such arrays at the peak.
+
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
 only method on a radial grid or for a traced intensity under `jax.jit`); both agree to the
-tolerance, and a state from one method starts the other. Treat the state as opaque: with
-`method="native"` its `deviation` is a NumPy array packed on the cell's pixels, not a box.
+tolerance, and a state from one method starts the other. Treat the state as opaque except
+for `history`, which you may drop as above: with `method="native"` its `deviation` is a
+NumPy array packed on the cell's pixels, not a box.
 
 ```{code-cell} python
 fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")

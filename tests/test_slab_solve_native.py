@@ -4,8 +4,10 @@ import copy
 import dataclasses
 import functools
 import gc
+import inspect
 import math
 import pickle
+from unittest import mock
 
 import jax
 import numpy as np
@@ -14,6 +16,7 @@ from alkalichi import native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
+    EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     RESIDUAL_SLACK,
@@ -40,7 +43,31 @@ SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (benchmarks/bench_slab_stages.py)
 CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over tolerance
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
-SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 347 calls cold at 32^2, 5 cycles a class
+SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 354 calls cold at 32^2, 5 cycles a class
+POWER_DRIFT = (
+    0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption
+)
+WAIST_DRIFT = (
+    1.01  # waist ratio of consecutive slabs of the march test, as after 1 % diffraction
+)
+MARCH_SLABS = 5  # intensities of the march test: the first 4 solved in turn, the guesses of the 5th compared
+MARCHES = {
+    "native": ("native",) * MARCH_SLABS,
+    "jax": ("jax",) * MARCH_SLABS,
+    "to-native": ("native", "jax", "native", "jax", "native"),
+    "to-jax": ("jax", "native", "jax", "native", "jax"),
+}  # method of each slab of the march test; the crossings hand mixed box and packed histories over
+GUESS_COEFFICIENTS = (
+    (1.0,),
+    (2.0, -1.0),
+    (3.0, -3.0, 1.0),
+)  # of s_n, s_(n-1), s_(n-2) in the start from 0, 1, 2 earlier deviations: constant, linear, quadratic extrapolation in the slab index (Lagrange through equally spaced points)
+SOLVERS = {
+    "native": (native, "slab_solve"),
+    "jax": (nonlocal_chi, "_solve"),
+}  # per method, the function chi_map hands its start to, as its argument `initial`
+PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
+START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
 TAU_RTOL = (
     1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
 )
@@ -163,6 +190,73 @@ def test_states_hand_over_between_methods():
         )
     assert packed.deviation.shape == native_state.deviation.shape
     assert box.deviation.shape == jax_state.deviation.shape
+
+
+def _in_layout(medium, deviation, method):
+    """A deviation packed (method "native") or on the box ("jax"), by native.pack or unpack."""
+    deviation = np.asarray(deviation)
+    mask = np.asarray(medium.mask)
+    match (method, deviation.ndim == PACKED_NDIM):
+        case ("native", True) | ("jax", False):
+            return deviation
+        case ("native", False):
+            return native.pack(mask, deviation)
+        case _:
+            return native.unpack(mask, deviation)
+
+
+def _expected_start(medium, state, held, method):
+    """sum_k c_k s_(n-k) over the state's deviation and its first `held` earlier ones."""
+    deviations = (state.deviation, *state.history[:held])
+    return sum(
+        c * _in_layout(medium, d, method)
+        for c, d in zip(GUESS_COEFFICIENTS[held], deviations, strict=True)
+    )
+
+
+def _chi_map_start(medium, intensity, state, method):
+    """chi_map's chi and state, and the start it handed to its solver."""
+    module, name = SOLVERS[method]
+    solver = getattr(module, name)
+    with mock.patch.object(module, name, wraps=solver) as spy:
+        chi, solved = chi_map(medium, intensity, state, method=method)
+    call = inspect.signature(solver).bind(*spy.call_args.args, **spy.call_args.kwargs)
+    return chi, solved, np.asarray(call.arguments["initial"])
+
+
+@pytest.mark.parametrize("methods", MARCHES.values(), ids=MARCHES.keys())
+def test_march_extrapolates_the_initial_guess(methods):
+    """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
+
+    Operator calls of the 5th slab at 32^2 from the start chi_map hands its solver with 0, 1, 2
+    earlier deviations, measured on this commit (cold 246): 184, 120, 109 on each march of
+    MARCHES; the quadratic start's chi within 0.78-1.12 x SOLVE_TOLERANCE of the cold chi.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    *earlier, last = (
+        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        for k in range(MARCH_SLABS)
+    )
+    state = None
+    for intensity, method in zip(earlier, methods, strict=False):
+        _, state = chi_map(medium, intensity, state, method=method)
+    assert len(state.history) == EXTRAPOLATION_HISTORY
+    method = methods[-1]
+    calls = []
+    for held in range(EXTRAPOLATION_HISTORY + 1):
+        cut = state._replace(history=state.history[:held])
+        chi, solved, start = _chi_map_start(medium, last, cut, method)
+        expected = _expected_start(medium, state, held, method)
+        assert np.abs(start - expected).max() <= START_RTOL * np.abs(expected).max()
+        packed = _in_layout(medium, start, "native")
+        calls.append(_solve(medium, last, packed).operator_calls)
+    previous, linear, quadratic = calls
+    assert quadratic < linear < previous
+    cold, _ = chi_map(medium, last, method=method)
+    assert _chi_error(chi, cold, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    assert solved.residual <= SOLVE_TOLERANCE
+    assert solved.history[0] is state.deviation
+    assert solved.history[1] is state.history[0]
 
 
 def test_default_method_and_fallback(monkeypatch):

@@ -1,0 +1,137 @@
+"""Operator calls and seconds of tier-2 march slabs against their initial guess, as one JSON line.
+
+Usage: uv run python benchmarks/bench_slab_march.py --window 256 [--slabs 6] [--threads 16]
+       [--full-table]
+The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel = WINDOW * PIXEL
+/ window). A Gaussian beam whose power is multiplied by --power-drift and whose waist by
+--waist-drift from one slab to the next is marched with chi_map (method "native"), each slab
+started from the state of the one before. Every slab whose state holds EXTRAPOLATION_HISTORY
+earlier deviations is also solved by native.slab_solve cold and from the start chi_map builds
+out of the state with its history cut to 0, 1 and 2 entries ("previous", "linear",
+"quadratic"): operator calls and wall s of each solve, and the s to form the start. One timed
+solve each: on a loaded machine the calls are the robust number.
+"""
+
+import argparse
+import json
+import math
+import os
+import platform
+import time
+
+import numpy as np
+from alkalichi import native
+from alkalichi.nonlocal_chi import (
+    EXTRAPOLATION_HISTORY,
+    KRYLOV_DIMENSION,
+    RESIDUAL_SLACK,
+    SOLVE_TOLERANCE,
+    SlabState,
+    _native_initial,
+    chi_map,
+)
+from bench_slab_stages import (
+    DETUNING,
+    PIXEL,
+    POWER,
+    T_OWNER,
+    WAIST,
+    WINDOW,
+    _medium,
+    _native_solve,
+    _significant,
+)
+
+SLABS = 6  # intensities of the march: the last 3 hold a full history and are measured
+POWER_DRIFT = 0.99  # power ratio of consecutive slabs, as after 1 % absorption (tests/test_slab_solve_native.py)
+WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs, as after 1 % diffraction (tests/test_slab_solve_native.py)
+GUESSES = (
+    "previous",
+    "linear",
+    "quadratic",
+)  # start from 0, 1, 2 earlier deviations held
+
+
+def _arguments() -> argparse.Namespace:
+    """Command-line arguments of the benchmark."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window", type=int, default=WINDOW, help="pixels per side")
+    parser.add_argument("--slabs", type=int, default=SLABS, help="intensities marched")
+    parser.add_argument("--power-drift", type=float, default=POWER_DRIFT)
+    parser.add_argument("--waist-drift", type=float, default=WAIST_DRIFT)
+    parser.add_argument("--threads", type=int, default=native.N_THREADS)
+    parser.add_argument(
+        "--full-table", action="store_true", help="keep the 8 ground populations"
+    )
+    return parser.parse_args()
+
+
+def _intensity(grid, power: float, waist: float) -> np.ndarray:
+    """Gaussian beam 2 P / (pi w^2) exp(-2 r^2 / w^2) on the window, W/m^2."""
+    radius_squared = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
+    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius_squared / waist**2)
+
+
+def _timed(medium, intensity, initial, threads: int) -> dict:
+    """Operator calls and wall s of one native solve from initial (None: cold)."""
+    start = time.perf_counter()
+    solution = _native_solve(medium, intensity, initial, threads)
+    seconds = time.perf_counter() - start
+    assert solution.residual <= RESIDUAL_SLACK * SOLVE_TOLERANCE, solution.residual
+    return {"operator_calls": solution.operator_calls, "s": _significant(seconds)}
+
+
+def _guesses(medium, intensity, state: SlabState, threads: int) -> dict:
+    """Cold, and from chi_map's start with the state's history cut to 0, 1, 2 entries."""
+    row = {"cold": _timed(medium, intensity, None, threads)}
+    for held, name in enumerate(GUESSES):
+        begin = time.perf_counter()
+        initial = _native_initial(medium, state._replace(history=state.history[:held]))
+        start_s = time.perf_counter() - begin
+        row[name] = {
+            **_timed(medium, intensity, initial, threads),
+            "start_s": _significant(start_s),
+        }
+        del initial  # free the start before the next one is formed
+    return row
+
+
+def main() -> None:
+    """March --slabs slabs, compare the starts of the measured ones, print one JSON line."""
+    args = _arguments()
+    pixel = WINDOW * PIXEL / args.window
+    medium, _ = _medium(
+        argparse.Namespace(
+            radial=0,
+            window=args.window,
+            pixel=pixel,
+            dtype="float64",
+            full_table=args.full_table,
+        )
+    )
+    grid = medium.grid
+    state, rows = None, []
+    for slab in range(args.slabs):
+        power = POWER * args.power_drift**slab
+        waist = WAIST * args.waist_drift**slab
+        intensity = _intensity(grid, power, waist)
+        if state is not None and len(state.history) == EXTRAPOLATION_HISTORY:
+            rows.append(
+                {"slab": slab, **_guesses(medium, intensity, state, args.threads)}
+            )
+        else:
+            pass  # the history is still filling
+        _, state = chi_map(medium, intensity, state, method="native")
+    n_velocity, n_ground, pixels = state.deviation.shape
+    print(json.dumps({
+        "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
+        "threads": args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
+        "window": list(grid.window_shape()), "box": list(grid.box_shape), "pixel_m": pixel, "pixels": pixels,
+        "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": SOLVE_TOLERANCE,
+        "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": POWER, "waist_m": WAIST,
+        "power_drift": args.power_drift, "waist_drift": args.waist_drift, "slabs": rows,
+    }))  # fmt: skip
+
+
+if __name__ == "__main__":
+    main()

@@ -10,6 +10,7 @@ timing lock so two runs never share the cores.
 | `bench_stages.py` | native pole setup (`ak_poles`) and `ak_table` apart, setup GFLOP/s from a closed form, as one JSON line |
 | `bench_slab.py` | wall time and peak RSS of one tier-2 slab (`chi_map`), as one JSON line |
 | `bench_slab_stages.py` | one tier-2 slab cold and warm, its stages on one velocity class (ms, GFLOP/s, GB/s) and memory peaks, as one JSON line |
+| `bench_slab_march.py` | operator calls and wall time of tier-2 march slabs cold and from each initial guess `chi_map` builds, as one JSON line |
 | `bench_slab_native.py` | native slab operator `ak_slab_apply` of one class, ms and GB/s per pass, against the JAX matvec, as one JSON line |
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
 | `peak.c` | CPU f64 FMA peak and STREAM triad bandwidth, pthreads |
@@ -239,3 +240,36 @@ same 8 fields at 2048 nodes: the asymptotic-expansion fast transform of
 [Townsend 2015](https://arxiv.org/abs/1501.01652) (at least 15 ms), a butterfly factorisation of
 the transform itself (ranks 64 to 110, about 1.5×), the projection-slice route through Abel and
 Fourier transforms, and FFTLog (it changes the grid and is no faster at this size).
+
+## Tier-2 march, initial guess
+
+`chi_map` starts each slab from the polynomial through the deviations its state holds: the
+last slab's alone, linear with one earlier deviation, quadratic with two
+(`EXTRAPOLATION_HISTORY`). `bench_slab_march.py` marches a Gaussian beam whose power is
+multiplied by 0.99 and whose waist by 1.01 per slab, and solves every slab whose state holds
+two earlier deviations cold and from the start `chi_map` builds with 0, 1 and 2 of them.
+
+```bash
+uv run python benchmarks/bench_slab_march.py --window 256
+```
+
+2026-12-02, commit e6518ff plus the extrapolation, native solve, float64, −2.5 GHz, 5 W,
+150 °C, waist 2.23 mm, 19 velocity classes of 8 ground states (`--full-table`), GMRES restart 30, tolerance
+1e-6, window side 12.8 mm, Mac M3 Max, 16 threads, load average 27–29 (another march running:
+the operator calls are the robust number, the seconds are upper bounds). Slabs 4–6 of 6,
+one solve each:
+
+| Window (box) | Cold | Last deviation | Linear | Quadratic |
+|---|---|---|---|---|
+| 128² × 100 µm (288²) | 193–196 calls, 1.22–1.46 s | 149–150, 0.76–1.22 s | 95–96, 0.66–0.76 s | 71–76, 0.59–0.62 s |
+| 256² × 50 µm (576²) | 195–196 calls, 0.91–2.80 s | 149–150, 0.61–1.80 s | 95–96, 0.41–1.20 s | 60–76, 0.31–0.93 s |
+| 512² × 25 µm (1125²) | | | | |
+
+Forming the quadratic start took 0.008–0.013 s at 128² and 0.015–0.051 s at 256².
+
+A vortex-pair march at the same working point (512² × 25 µm, six consecutive 1 mm slabs at
+z ≈ 4.5 cm; its input field is not in the repo) gave the same picture: 226–235 operator calls
+cold, 160–162 from the last deviation, 114–116 linear and 75–84 quadratic, with 0.11 s to form
+the quadratic start against about 3 s for the solve. 75 calls is about 4 per velocity class
+(initial residual, 2 Arnoldi steps, true residual), so a higher order would mostly amplify the
+solves' residual noise.

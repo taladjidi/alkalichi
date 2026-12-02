@@ -15,9 +15,10 @@ sum_j (readout_j . F_j) / (trace_j . F_j), as in tier 1.
 """
 
 import functools
+import math
 import weakref
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import jax
 import jax.numpy as jnp
@@ -48,6 +49,10 @@ METHODS = (
     "native",
     "jax",
 )  # chi_map solvers: ak_slab_solve (plane grids), or the jitted JAX GMRES
+EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 60-76 operator calls per slab against 95-96 linear and 149-150 from the last deviation at 128^2 and 256^2, about 4 per class (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
+
+# A SlabState deviation: on the box (JAX array) or packed on the cell's pixels (NumPy array)
+Deviation = TypeVar("Deviation", Array, np.ndarray)
 
 
 @dataclass(frozen=True)
@@ -141,10 +146,14 @@ class SlabState(NamedTuple):
             representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
             every sublevel on the box (PumpingTable).
         residual: True relative residual of the linear solve, the largest over the velocity classes.
+        history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
+            in either form; chi_map starts the next slab from the polynomial through them and
+            deviation (see _extrapolate).
     """
 
     deviation: Array | np.ndarray
     residual: float
+    history: tuple[Array | np.ndarray, ...] = ()
 
 
 def nonlocal_medium(
@@ -517,16 +526,97 @@ def _slab(medium: NonlocalMedium) -> int:
     return medium.native_slab["id"]
 
 
+def _extrapolation_coefficients(count: int) -> tuple[int, ...]:
+    """c_k = (-1)^k C(count, k + 1): sum_k c_k s_(n-k) is the polynomial through count points at n + 1.
+
+    Args:
+        count: Deviations combined, the newest first: 1 (constant), 2 (linear), 3 (quadratic).
+
+    Returns:
+        The coefficients of the newest, second newest, ... deviation.
+    """
+    return tuple((-1) ** k * math.comb(count, k + 1) for k in range(count))
+
+
+def _extrapolate(deviations: tuple[Deviation, ...]) -> Deviation:
+    """Next slab's guess sum_k c_k deviations[k] (_extrapolation_coefficients), newest first.
+
+    Args:
+        deviations: Deviations of the latest slabs, newest first, all NumPy or all JAX arrays
+            of one shape.
+
+    Returns:
+        The guess, of the deviations' type: the single deviation itself, without a copy, or
+        one new array (with NumPy accumulated in place; each term's product is a temporary).
+    """
+    newest, *older = deviations
+    if older:
+        first, *rest = _extrapolation_coefficients(len(deviations))
+        guess = first * newest
+        for coefficient, deviation in zip(rest, older, strict=True):
+            guess += coefficient * deviation
+        return guess
+    else:
+        return newest
+
+
+def _deviations(initial: SlabState) -> tuple[Array | np.ndarray, ...]:
+    """The deviations a state extrapolates from.
+
+    Args:
+        initial: A slab's state; a history longer than EXTRAPOLATION_HISTORY is cut.
+
+    Returns:
+        Its deviation and the first EXTRAPOLATION_HISTORY of its history, newest first.
+    """
+    return (initial.deviation, *initial.history[:EXTRAPOLATION_HISTORY])
+
+
+def _next_state(
+    initial: SlabState | None, deviation: Array | np.ndarray, residual: float
+) -> SlabState:
+    """The state of a solved slab.
+
+    Args:
+        initial: The state the slab was started from, or None.
+        deviation: The slab's solution, box or packed.
+        residual: Its true relative residual.
+
+    Returns:
+        The SlabState, whose history is the initial state's deviations, newest first, up to
+        EXTRAPOLATION_HISTORY (references to them, no copy).
+    """
+    history = () if initial is None else _deviations(initial)[:EXTRAPOLATION_HISTORY]
+    return SlabState(deviation, residual, history)
+
+
+def _packed(medium: NonlocalMedium, deviation: Array | np.ndarray) -> np.ndarray:
+    """A state's deviation packed for ak_slab_solve.
+
+    Args:
+        medium: The plane medium the state is used on.
+        deviation: A deviation of the state, box (method "jax") or packed (method "native").
+
+    Returns:
+        It packed on the cell's pixels: the array itself if packed, packed from the box if not.
+
+    Raises:
+        ValueError: If it fits neither form (_state_layout).
+    """
+    if _state_layout(medium, deviation, _box_state_shape(medium)) == "packed":
+        return np.asarray(deviation)
+    else:
+        return native.pack(np.asarray(medium.mask), np.asarray(deviation))
+
+
 def _native_initial(
     medium: NonlocalMedium, initial: SlabState | None
 ) -> np.ndarray | None:
-    """The initial deviation packed for ak_slab_solve; a box state of method "jax" is packed."""
+    """The initial deviation packed for ak_slab_solve, extrapolated from the state's deviations."""
     if initial is None:
         return None
-    elif _state_layout(medium, initial.deviation, _box_state_shape(medium)) == "packed":
-        return np.asarray(initial.deviation)
     else:
-        return native.pack(np.asarray(medium.mask), np.asarray(initial.deviation))
+        return _extrapolate(tuple(_packed(medium, d) for d in _deviations(initial)))
 
 
 def _box_state_shape(medium: NonlocalMedium) -> tuple:
@@ -557,22 +647,40 @@ def _native_chi_map(
         MAX_RESTARTS,
         start,
     )
-    state = _converged(SlabState(solution.deviation, solution.residual), tolerance)
-    return jnp.asarray(solution.chi), state
+    state = _next_state(initial, solution.deviation, solution.residual)
+    return jnp.asarray(solution.chi), _converged(state, tolerance)
+
+
+def _boxed(medium: NonlocalMedium, deviation: Array | np.ndarray, box: tuple) -> Array:
+    """A state's deviation on the box for _solve.
+
+    Args:
+        medium: The medium the state is used on.
+        deviation: A deviation of the state, box (method "jax") or packed (method "native").
+        box: (n_velocity, n_g, *box_shape) of a box deviation.
+
+    Returns:
+        It on the box: the array itself if boxed, unpacked from the cell's pixels if not.
+
+    Raises:
+        ValueError: If it fits neither form (_state_layout).
+    """
+    if _state_layout(medium, deviation, box) == "box":
+        return jnp.asarray(deviation)
+    else:
+        return jnp.asarray(
+            native.unpack(np.asarray(medium.mask), np.asarray(deviation))
+        )
 
 
 def _jax_initial(
     medium: NonlocalMedium, initial: SlabState | None, box: tuple
 ) -> Array:
-    """The initial deviation on the box for _solve; a packed state of method "native" is unpacked."""
+    """The initial deviation on the box for _solve, extrapolated from the state's deviations."""
     if initial is None:
         return jnp.zeros(box)
-    elif _state_layout(medium, initial.deviation, box) == "box":
-        return jnp.asarray(initial.deviation)
     else:
-        return jnp.asarray(
-            native.unpack(np.asarray(medium.mask), np.asarray(initial.deviation))
-        )
+        return _extrapolate(tuple(_boxed(medium, d, box) for d in _deviations(initial)))
 
 
 def _jax_chi_map(
@@ -603,7 +711,7 @@ def _jax_chi_map(
     )
     guess = _jax_initial(medium, initial, rhs.shape)
     if float(jnp.linalg.norm(rhs)) == 0.0:
-        state = SlabState(jnp.zeros_like(rhs), 0.0)
+        state = _next_state(initial, jnp.zeros_like(rhs), 0.0)
     else:
         solution, residual = _solve(
             rhs,
@@ -620,7 +728,7 @@ def _jax_chi_map(
             KRYLOV_DIMENSION,
             MAX_RESTARTS,
         )
-        state = SlabState(solution, float(residual))
+        state = _next_state(initial, solution, float(residual))
     state = _converged(state, tolerance)
     return _chi(
         crop(state.deviation, window_shape, offset), thermal, readout, trace
@@ -645,14 +753,23 @@ def chi_map(
         medium: Precomputed medium.
         intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
             Pixels outside the cell use the thermal populations (no vapour there physically).
-        initial: Previous slab's state, as the GMRES initial guess; None starts from delta = 0.
-            A state of either method is accepted.
+        initial: Previous slab's state; None starts from delta = 0. GMRES starts from the
+            polynomial extrapolation through the state's deviation and its history (up to
+            EXTRAPOLATION_HISTORY earlier slabs): constant, linear or quadratic in the slab
+            index. It saves iterations when successive intensities are a smooth sequence of
+            evenly spaced slabs, as in a z march; otherwise it only costs iterations, never
+            accuracy: the solve converges to tolerance from any guess. A state of either method
+            is accepted.
         tolerance: Relative residual of the linear solve.
         method: "native" or "jax"; None picks "native" on a plane grid when the extension is
             built (and the intensity is not a JAX tracer), else "jax".
 
     Returns:
-        chi on the window, complex, the intensity's shape; and the SlabState.
+        chi on the window, complex, the intensity's shape; and the SlabState, which holds this
+        slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
+        n_velocity x n_g x P float64 with method "native" (P the cell's pixels in the window)
+        and n_velocity x n_g x box with "jax". During a call the caller's state (3), the
+        extrapolated guess and the new deviation coexist: about 5 deviations at peak.
 
     Raises:
         ValueError: If the intensity does not have the window's shape, the initial state does
