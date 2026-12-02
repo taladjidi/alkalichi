@@ -16,12 +16,16 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $I$ | light intensity | W/m² | `intensity` arguments; the grid of {class}`~alkalichi.table.ChiTable` |
 | $I_n$ | nuclear spin | — | {doc}`../explanation/obe`, {doc}`../explanation/saturated-absorption` |
 | $I_s$ | saturation intensity of the fit $\Delta n = n_2 I/(1 + I/I_s)$ | W/m² | {doc}`../explanation/susceptibility` |
+| $I_\mathrm{sat}(\Delta)$ | intensity that halves $\chi$ of a two-level atom at the detuning $\Delta$; not the fitted $I_s$ | W/m² | {doc}`../derivations/two-level` |
 | $\lambda$, $k$ | wavelength of the line, optical wavenumber $2\pi/\lambda$ | m, rad/m | `ChiTable.wavelength`, `Basis.wavelength[line]` |
 | $d$ | reduced dipole $\langle J\Vert er\Vert J'\rangle$ | C m | `Basis.reduced_dipole[line]` |
 | $\Omega$ | Rabi frequency $d\sqrt{2I/(c\varepsilon_0)}/\hbar$ | rad/s | {func}`~alkalichi.susceptibility.rabi_frequency` |
+| $\Omega_s$ | saturation Rabi frequency of the open Λ, in place of $\sqrt{\gamma_\perp\Gamma_1}$ | rad/s | {doc}`../derivations/lambda-kerr` |
+| $a_1$, $a_3$ | linear and cubic Taylor coefficients of the coherence, $\rho_{eg} = a_1\Omega + a_3\Omega^3 + \dots$ | s, s³ | {func}`~alkalichi.susceptibility.coherence_slope`, {func}`~alkalichi.susceptibility.coherence_cubic` |
 | $\Gamma$ | natural decay rate of the excited state | s⁻¹ | `Basis.decay_rate[line]` |
 | $\Gamma_\mathrm{self}$ | self-broadening rate | s⁻¹ | `Rates.self_broadening` |
 | $\Gamma_t$ | transit rate | s⁻¹ | `Rates.transit` |
+| $\Gamma_1$ | decay rate of the excited population, $\Gamma + \Gamma_t$ | s⁻¹ | {doc}`../derivations/two-level` |
 | $R_\mathrm{SE}$ | spin-exchange rate | s⁻¹ | `Rates.ground_relaxation` |
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
 | $\gamma_c$ | rate of velocity-randomising collisions in tier 2 (default $R_\mathrm{SE}$) | s⁻¹ | `Transport.rate` |
@@ -36,6 +40,10 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $q$ | transverse Fourier wavenumber of tier 2 | rad/m | `PlaneGrid.wavenumber()` |
 | $\delta$ | lab detuning of the laser from a named reference | Hz | `detuning` arguments |
 | $\Delta$ | core detuning $\omega_L - \omega_0$ | rad/s | {func}`~alkalichi.susceptibility.core_detuning` |
+| $\omega_\mathrm{hfs}$ | hyperfine splitting of the ground state | rad/s | {doc}`../derivations/lambda-kerr` |
+| $\mu_F$, $b_F$, $p_F$ | double Λ, ground level $F$: dipole element in units of $d$, branching ratio of its excited level to the other ground level, thermal population | — | {doc}`../derivations/lambda-kerr` |
+| $H$, $\beta$, $\tau$ | pole method: reduced matrix, source and readout, $\rho_{eg}/\Omega = \tau(1 - \Omega^2H)^{-1}\beta$ | s², —, s | `h`, `q`, `t` of `build_reduced` in `native/cpu/poles.cpp`; {doc}`../derivations/poles` |
+| $\mu_j$, $\gamma_j$ | pole method: eigenvalues of $H$ and residues, $\rho_{eg}/\Omega = \sum_j\gamma_j/(1 - \Omega^2\mu_j)$ | s², s | {doc}`../explanation/poles` |
 | $\chi$ | electric susceptibility (dimensionless) | — | `ChiTable.chi`, `ChiTable.chi_zero` |
 | $\Delta n$ | index change $\tfrac12\operatorname{Re}[\chi(I) - \chi(0)]$ | — | — |
 | $n_2$ | Kerr coefficient, $\Delta n/I$ at low intensity | m²/W | — |
@@ -53,6 +61,39 @@ basis = production_basis()  # the default basis: Rb87, D2, Zeeman sublevels
 gamma = basis.decay_rate["D2"]
 print(f"Gamma = {gamma:.4e} s^-1 = 2 pi x {gamma / (2 * math.pi) / 1e6:.4f} MHz")
 ```
+
+## Letters with more than one meaning
+
+The table above gives the meaning a letter has unless a page says otherwise. These
+letters are used again, with the meaning below, on the pages named:
+
+| Letter | Other meaning | Where |
+|---|---|---|
+| $w$ | Faddeeva function $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$, always written with its argument | {doc}`../derivations/doppler` |
+| $R$ | light-coupling matrix of the Liouvillian $L(\Omega) = A + \Omega R$, and its blocks $R_{eo}$, $R_{oe}$ | {doc}`../explanation/poles`, {doc}`../derivations/poles` |
+| $L$ | Liouvillian | {doc}`../explanation/poles`, {doc}`../explanation/nonlocal` |
+| $L_q$ | jump operators of spontaneous emission, $q \in \{-1, 0, 1\}$ | {doc}`../explanation/obe`, {doc}`../derivations/poles` |
+| $L_F$ | complex Lorentzian $1/(\Delta_F + i\gamma_\perp)$ of the ground level $F$ | {doc}`../derivations/lambda-kerr` |
+| $L(x)$ | Lorentzian of unit height | {doc}`../explanation/saturated-absorption`, {doc}`../derivations/saturated-absorption` |
+| $H$ | Hamiltonian, written $H/\hbar$ | {doc}`../explanation/obe`, {doc}`../explanation/physical-system`, {doc}`../derivations/two-level` |
+| $H_i$, $H_\mathrm{co}$ | depths of a Lamb dip and of a crossover | {doc}`../derivations/saturated-absorption` |
+| $\beta$ | $e^{2\pi iz/h}$, the ratio of the aliasing series | {doc}`../derivations/doppler` |
+| $\tau$ | $\tilde G$ averaged over the beam | {doc}`../explanation/nonlocal`, {doc}`tier2-accuracy` |
+| $\tau$ | reduced time $\gamma_c t$ | {doc}`../derivations/ballistic-kernel` |
+| $s$ | saturation parameter $\Omega^2/2\gamma_\perp\Gamma_1$ of a unit-strength transition | {doc}`../explanation/saturated-absorption`, {doc}`../derivations/saturated-absorption` |
+| $s$ | total $\pi$ strength $\sum_{g,e}\rho^\mathrm{th}_{gg}(D_\pi)_{ge}^2$ | {doc}`../explanation/susceptibility` |
+| $s$ | source of the pumping equation | {doc}`../explanation/nonlocal`, {doc}`../derivations/ballistic-kernel` |
+| $D_\pi$ | matrix of the $\pi$ dipole elements, in units of $d$ | {doc}`../explanation/obe`, {doc}`../explanation/physical-system` |
+| $D$ | FWHM diameter of the beam, $w\sqrt{2\ln 2}$ | {doc}`../explanation/obe` |
+| $D$ | complex detuning $\Delta + i\gamma_\perp$ | {doc}`../derivations/doppler` |
+| $D$ | diffusion constant $u^2/(2\gamma_c)$ | {doc}`../derivations/ballistic-kernel` |
+| $D_i$ | population difference $\rho_{gg} - \rho_{ii}$ the pump leaves | {doc}`../explanation/saturated-absorption` |
+| $n$ | refractive index, $n - 1 = \tfrac12\operatorname{Re}\chi$ | {doc}`../explanation/physical-system`, {doc}`../derivations/two-level` |
+| $n$ | number of nodes of the Doppler mesh | {doc}`../explanation/doppler`, {doc}`../derivations/doppler` |
+| $n$, $n_e$, $n_o$ | numbers of real coordinates of the density matrix, all, even and odd | {doc}`../explanation/poles`, {doc}`../derivations/poles` |
+
+The subscript tells the $\gamma$ and the $\mu$ apart: $\gamma_\perp$ and $\gamma_c$ are
+rates, $\gamma_j$ a residue; $\mu_F$ is a dipole element, $\mu_j$ a pole.
 
 ## Detuning conventions
 
