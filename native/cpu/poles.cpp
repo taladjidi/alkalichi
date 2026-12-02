@@ -20,10 +20,14 @@ constexpr double EPS = 2.220446049250313e-16;    // f64 unit roundoff x 2 (LAPAC
 constexpr double TINY = 2.2250738585072014e-308; // smallest normal f64 (LAPACK dlamch('S'))
 constexpr double COND_MAX_DEFAULT = 1e8;         // ak_context.cond_max == 0 means this (backend.h)
 constexpr uintptr_t ALIGNMENT = 8;               // bytes; I/O alignment of the ABI (backend.h)
-constexpr int LAPACK_WORK_PER_RANK = 64;         // dgehrd/dormhr workspace: lwork = 64 k
-constexpr int MIN_RANK = 3;      // dormhr and dlahqr act on the rows [q, Re t, Im t]
-constexpr int FORTRAN_ONE = 1;   // 1-based index of the first row
-constexpr int FORTRAN_THREE = 3; // rows [q, Re t, Im t] carried through dormhr/dlahqr
+constexpr int LAPACK_WORK_PER_RANK = 64;         // lwork = 64 k: dgehrd/dormhr, and dgeev (>= 4 k)
+constexpr int ZGECON_WORK_PER_RANK = 2; // zgecon WORK: 2 k complex, RWORK: 2 k real (LAPACK)
+constexpr int MIN_RANK = 3;             // dormhr and dlahqr act on the rows [q, Re t, Im t]
+constexpr int FORTRAN_ONE = 1;          // 1-based index of the first row
+constexpr int FORTRAN_THREE = 3;        // rows [q, Re t, Im t] carried through dormhr/dlahqr
+constexpr double CLUSTER_RTOL = 1e-8;   // relative to max|mu|: closer poles share f (N5 spec)
+constexpr int N_POLE_OUTPUTS = 5;       // mu, gamma, slope, cubic, status (ak_poles)
+constexpr int N_POLE_TANGENTS = 4;      // e, f, dslope, dcubic (ak_poles, n_dir > 0)
 
 } // namespace
 
@@ -54,6 +58,29 @@ Work::Work(const Plan& p)
     qc.resize(k);
     y.resize(k);
     x.resize(k);
+    vr.resize(k * k);
+    rwork.resize(ZGECON_WORK_PER_RANK * k);
+    py.resize(k);
+    ym.resize(k * k);
+    yf.resize(k * k);
+    zwork.resize(ZGECON_WORK_PER_RANK * k);
+    u.resize(k);
+    qt.resize(k);
+    dae.resize(ne * ne);
+    dao.resize(no * no);
+    dbe.resize(ne);
+    dxe.resize(ne * (ke + 1));
+    dxo.resize(no * k);
+    ge.resize(k * ke);
+    go.resize(ke * k);
+    dh.resize(k * k);
+    tmp.resize(k * k);
+    dq.resize(k);
+    hq.resize(k);
+    dhq.resize(k);
+    dt.resize(k);
+    dtt.resize(k);
+    rhs.resize(k * (k + 1));
 }
 
 namespace {
@@ -95,43 +122,64 @@ bool solve_sectors(Work& w) {
     return true;
 }
 
-// B = Q_e X_o, C = Q_o X_e, H = C B, q = Q_o c_e, t = -r_o X_o (Note 5, reduce).
-void build_reduced(const Plan& p, Work& w) {
-    small_gemm(w.ke, w.k, w.no, p.q_e.data(), w.xo.data(), w.b.data());
-    small_gemm(w.k, w.ke, w.ne, p.q_o.data(), w.xe.data(), w.c.data());
-    small_gemm(w.k, w.k, w.ke, w.c.data(), w.b.data(), w.h.data());
-    const double* ce = w.xe.data() + w.ne * w.ke;
+// out = Q_o ce (rank_oe entries) for a vector ce of the even sector.
+void project_even(const Plan& p, const Work& w, const double* ce, double* out) {
     for (int i = 0; i < w.k; ++i) {
         double s = 0.0;
         for (int j = 0; j < w.ne; ++j) {
             s += p.q_o[i + j * w.k] * ce[j];
         }
-        w.q[i] = s;
+        out[i] = s;
     }
+}
+
+// out_j = -r_o . xo[:, j] for the n_odd x rank_oe matrix xo (complex readout).
+void readout_row(const Plan& p, const Work& w, const double* xo, cd* out) {
     for (int j = 0; j < w.k; ++j) {
         cd s = 0.0;
         for (int i = 0; i < w.no; ++i) {
             const cd readout(p.readout_odd[2 * i], p.readout_odd[2 * i + 1]);
-            s -= readout * w.xo[i + j * w.no];
+            s -= readout * xo[i + j * w.no];
         }
-        w.t[j] = s;
+        out[j] = s;
     }
 }
 
-// Closed forms (no eigenvectors): slope = t . q, cubic = t . (H q). Written before the Schur step.
-void write_closed_forms(const Work& w, int64_t v, const PoleOut& out) {
-    cd slope = 0.0;
-    cd cubic = 0.0;
-    for (int i = 0; i < w.k; ++i) {
-        slope += w.t[i] * w.q[i];
-        double hq = 0.0;
-        for (int j = 0; j < w.k; ++j) {
-            hq += w.h[i + j * w.k] * w.q[j];
+// B = Q_e X_o, C = Q_o X_e, H = C B, q = Q_o c_e, t = -r_o X_o (Note 5, reduce).
+void build_reduced(const Plan& p, Work& w) {
+    small_gemm(w.ke, w.k, w.no, p.q_e.data(), w.xo.data(), w.b.data());
+    small_gemm(w.k, w.ke, w.ne, p.q_o.data(), w.xe.data(), w.c.data());
+    small_gemm(w.k, w.k, w.ke, w.c.data(), w.b.data(), w.h.data());
+    project_even(p, w, w.xe.data() + w.ne * w.ke, w.q.data());
+    readout_row(p, w, w.xo.data(), w.t.data());
+}
+
+// out = a x for the k x k column-major a.
+void square_matvec(int k, const double* a, const double* x, double* out) {
+    for (int i = 0; i < k; ++i) {
+        double s = 0.0;
+        for (int j = 0; j < k; ++j) {
+            s += a[i + j * k] * x[j];
         }
-        cubic += w.t[i] * hq;
+        out[i] = s;
     }
-    out.slope[v] = slope;
-    out.cubic[v] = cubic;
+}
+
+// sum_i a_i b_i over n entries.
+cd dot(const cd* a, const double* b, int n) {
+    cd s = 0.0;
+    for (int i = 0; i < n; ++i) {
+        s += a[i] * b[i];
+    }
+    return s;
+}
+
+// Closed forms (no eigenvectors): slope = t . q, cubic = t . (H q), with H q kept in w.hq for the
+// tangents. Written before the eigen step.
+void write_closed_forms(Work& w, int64_t v, const PoleOut& out) {
+    square_matvec(w.k, w.h.data(), w.q.data(), w.hq.data());
+    out.slope[v] = dot(w.t.data(), w.q.data(), w.k);
+    out.cubic[v] = dot(w.t.data(), w.hq.data(), w.k);
 }
 
 // Fills z = W = [q, Re t, Im t] (k x 3, column-major).
@@ -329,14 +377,22 @@ void write_fallback(const Work& w, int64_t v, const PoleOut& out) {
     out.status[v] = STATUS_FALLBACK;
 }
 
-// Status 2: every output of the class is NaN.
-void write_singular(const Work& w, int64_t v, const PoleOut& out) {
-    const double nan = std::numeric_limits<double>::quiet_NaN();
+// Status 2: every output of the class is NaN, tangents included.
+void write_singular(const Work& w, const Directions& dirs, int64_t v, const PoleOut& out) {
+    const cd nan(std::numeric_limits<double>::quiet_NaN(),
+                 std::numeric_limits<double>::quiet_NaN());
     const auto offset = static_cast<std::size_t>(v * w.k);
-    std::fill(out.mu + offset, out.mu + offset + w.k, cd(nan, nan));
-    std::fill(out.gamma + offset, out.gamma + offset + w.k, cd(nan, nan));
-    out.slope[v] = cd(nan, nan);
-    out.cubic[v] = cd(nan, nan);
+    std::fill(out.mu + offset, out.mu + offset + w.k, nan);
+    std::fill(out.gamma + offset, out.gamma + offset + w.k, nan);
+    out.slope[v] = nan;
+    out.cubic[v] = nan;
+    for (int32_t d = 0; d < dirs.n_dir; ++d) {
+        const int64_t row = d * dirs.n_velocity + v;
+        std::fill(out.e + row * w.k, out.e + (row + 1) * w.k, nan);
+        std::fill(out.f + row * w.k, out.f + (row + 1) * w.k, nan);
+        out.dslope[row] = nan;
+        out.dcubic[row] = nan;
+    }
     out.status[v] = STATUS_SINGULAR;
 }
 
@@ -363,19 +419,291 @@ ak_status schur_poles(const ak_lapack& lap, double cond_max, int64_t v, Work& w,
     return AK_OK;
 }
 
+// dgeev('N', 'V') on a copy of H (N3 eig_geev): eigenvalues in wr/wi, right vectors in vr. Sets
+// dgeev_info; AK_E_LAPACK on an illegal argument (a programming error).
+ak_status eigen_decomposition(const ak_lapack& lap, Work& w, int* dgeev_info) {
+    const int k = w.k;
+    const int lwork = static_cast<int>(w.work.size());
+    int info = 0;
+    std::copy(w.h.begin(), w.h.end(), w.hw.begin());
+    lap.dgeev("N", "V", &k, w.hw.data(), &k, w.wr.data(), w.wi.data(), nullptr, &FORTRAN_ONE,
+              w.vr.data(), &k, w.work.data(), &lwork, &info);
+    if (info < 0) {
+        return AK_E_LAPACK;
+    }
+    *dgeev_info = info;
+    return AK_OK;
+}
+
+// mu and the complex right eigenvectors Y (columns, dgeev scaling) from wr, wi and vr: a pair
+// j, j + 1 stores Re and Im of the vector of mu_j in columns j and j + 1, mu_j+1 = conj(mu_j).
+void unpack_vectors(Work& w) {
+    const int k = w.k;
+    for (int j = 0; j < k; ++j) {
+        w.mu[j] = cd(w.wr[j], w.wi[j]);
+        if (w.wi[j] > 0.0 && j + 1 < k) { // dgeev: a pair starts with wi > 0
+            w.mu[j + 1] = cd(w.wr[j + 1], w.wi[j + 1]);
+            for (int i = 0; i < k; ++i) {
+                w.ym[i + j * k] = cd(w.vr[i + j * k], w.vr[i + (j + 1) * k]);
+                w.ym[i + (j + 1) * k] = std::conj(w.ym[i + j * k]);
+            }
+            ++j;
+        } else {
+            for (int i = 0; i < k; ++i) {
+                w.ym[i + j * k] = w.vr[i + j * k];
+            }
+        }
+    }
+}
+
+// out_j = sum_i row_i Y_ij (the row vector row times Y).
+void times_vectors(const Work& w, const cd* row, cd* out) {
+    for (int j = 0; j < w.k; ++j) {
+        cd s = 0.0;
+        for (int i = 0; i < w.k; ++i) {
+            s += row[i] * w.ym[i + j * w.k];
+        }
+        out[j] = s;
+    }
+}
+
+// 1-norm (largest column sum of moduli) of Y.
+double vectors_one_norm(const Work& w) {
+    double norm = 0.0;
+    for (int j = 0; j < w.k; ++j) {
+        double s = 0.0;
+        for (int i = 0; i < w.k; ++i) {
+            s += std::abs(w.ym[i + j * w.k]);
+        }
+        norm = std::max(norm, s);
+    }
+    return norm;
+}
+
+// u = t Y, LU of Y (zgetrf) into yf, cond = cond1(Y) = 1 / rcond (zgecon with the 1-norm of Y
+// before the factorisation), qt = Y^-1 q (zgetrs), gamma = u o qt. cond is infinite when Y is
+// exactly singular (zgetrf info > 0). AK_E_LAPACK on an illegal argument.
+ak_status vector_residues(const ak_lapack& lap, Work& w, double* cond) {
+    const int k = w.k;
+    int info = 0;
+    times_vectors(w, w.t.data(), w.u.data());
+    const double anorm = vectors_one_norm(w);
+    std::copy(w.ym.begin(), w.ym.end(), w.yf.begin());
+    lap.zgetrf(&k, &k, w.yf.data(), &k, w.py.data(), &info);
+    if (info < 0) {
+        return AK_E_LAPACK;
+    }
+    if (info > 0) {
+        *cond = std::numeric_limits<double>::infinity();
+        return AK_OK;
+    }
+    double rcond = 0.0;
+    lap.zgecon("1", &k, w.yf.data(), &k, &anorm, &rcond, w.zwork.data(), w.rwork.data(), &info);
+    if (info < 0) {
+        return AK_E_LAPACK;
+    }
+    std::copy(w.q.begin(), w.q.end(), w.qt.begin());
+    lap.zgetrs("N", &k, &FORTRAN_ONE, w.yf.data(), &k, w.py.data(), w.qt.data(), &k, &info);
+    if (info < 0) {
+        return AK_E_LAPACK;
+    }
+    for (int j = 0; j < k; ++j) {
+        w.gam[j] = w.u[j] * w.qt[j];
+    }
+    *cond = 1.0 / rcond;
+    return AK_OK;
+}
+
+// x <- -x over count entries.
+void negate(double* x, int count) {
+    for (int i = 0; i < count; ++i) {
+        x[i] = -x[i];
+    }
+}
+
+// Sector tangents with the N3 factors: [dX_e | dc_e] = A_ee^-1 ([0 | db_e] - dA_ee [X_e | c_e]),
+// dX_o = -A_oo^-1 dA_oo X_o; dA_p and db from dtheta (p != 2).
+void sector_tangents(const Plan& p, const double* dtheta, Work& w) {
+    combine_terms(p.dense_ee, dtheta, w.dae.data(), w.ne * w.ne);
+    combine_terms(p.dense_oo, dtheta, w.dao.data(), w.no * w.no);
+    combine_terms(p.rhs_even, dtheta, w.dbe.data(), w.ne);
+    small_gemm(w.ne, w.ke + 1, w.ne, w.dae.data(), w.xe.data(), w.dxe.data());
+    negate(w.dxe.data(), w.ne * (w.ke + 1));
+    double* dce = w.dxe.data() + w.ne * w.ke;
+    for (int i = 0; i < w.ne; ++i) {
+        dce[i] += w.dbe[i];
+    }
+    small_getrs(w.ne, w.ke + 1, w.ae.data(), w.pe.data(), w.dxe.data());
+    small_gemm(w.no, w.k, w.no, w.dao.data(), w.xo.data(), w.dxo.data());
+    negate(w.dxo.data(), w.no * w.k);
+    small_getrs(w.no, w.k, w.ao.data(), w.po.data(), w.dxo.data());
+}
+
+// dH = Q_o dX_e B + C Q_e dX_o, dq = Q_o dc_e, dt = -r_o dX_o.
+void reduced_tangents(const Plan& p, Work& w) {
+    small_gemm(w.k, w.ke, w.ne, p.q_o.data(), w.dxe.data(), w.ge.data());
+    small_gemm(w.k, w.k, w.ke, w.ge.data(), w.b.data(), w.dh.data());
+    small_gemm(w.ke, w.k, w.no, p.q_e.data(), w.dxo.data(), w.go.data());
+    small_gemm(w.k, w.k, w.ke, w.c.data(), w.go.data(), w.tmp.data());
+    for (int i = 0; i < w.k * w.k; ++i) {
+        w.dh[i] += w.tmp[i];
+    }
+    project_even(p, w, w.dxe.data() + w.ne * w.ke, w.dq.data());
+    readout_row(p, w, w.dxo.data(), w.dt.data());
+}
+
+// dslope = dt . q + t . dq; dcubic = dt . (H q) + t . (dH q + H dq).
+void closed_form_tangents(Work& w, cd* dslope, cd* dcubic) {
+    const int k = w.k;
+    for (int i = 0; i < k; ++i) {
+        double s = 0.0;
+        for (int j = 0; j < k; ++j) {
+            s += w.dh[i + j * k] * w.q[j] + w.h[i + j * k] * w.dq[j];
+        }
+        w.dhq[i] = s;
+    }
+    *dslope = dot(w.dt.data(), w.q.data(), k) + dot(w.t.data(), w.dq.data(), k);
+    *dcubic = dot(w.dt.data(), w.hq.data(), k) + dot(w.t.data(), w.dhq.data(), k);
+}
+
+// rhs = [dH Y | dq] (k x (k + 1), column-major).
+void load_tangent_rhs(Work& w) {
+    const int k = w.k;
+    for (int j = 0; j < k; ++j) {
+        for (int i = 0; i < k; ++i) {
+            cd s = 0.0;
+            for (int l = 0; l < k; ++l) {
+                s += w.dh[i + l * k] * w.ym[l + j * k];
+            }
+            w.rhs[i + j * k] = s;
+        }
+    }
+    for (int i = 0; i < k; ++i) {
+        w.rhs[i + k * k] = w.dq[i];
+    }
+}
+
+double max_modulus(const std::vector<cd>& x) {
+    double m = 0.0;
+    for (const cd& z : x) {
+        m = std::max(m, std::abs(z));
+    }
+    return m;
+}
+
+// N5 coefficients from rhs = [dHt | dqt] and dtt, with P_jm = u_j dHt_jm qt_m:
+// e_m = dtt_m qt_m + u_m dqt_m + sum_{j far} (P_mj + P_jm) / (mu_m - mu_j),
+// f_m = P_mm + sum_{j close} P_jm; close: j != m and |mu_j - mu_m| <= CLUSTER_RTOL max|mu|.
+void pole_coefficients(const Work& w, cd* e, cd* f) {
+    const int k = w.k;
+    const double cluster = CLUSTER_RTOL * max_modulus(w.mu);
+    const cd* dht = w.rhs.data();
+    const cd* dqt = w.rhs.data() + k * k;
+    for (int m = 0; m < k; ++m) {
+        cd em = w.dtt[m] * w.qt[m] + w.u[m] * dqt[m];
+        cd fm = w.u[m] * dht[m + m * k] * w.qt[m];
+        for (int j = 0; j < k; ++j) {
+            if (j == m) {
+                continue;
+            }
+            const cd pjm = w.u[j] * dht[j + m * k] * w.qt[m];
+            if (std::abs(w.mu[m] - w.mu[j]) <= cluster) {
+                fm += pjm;
+            } else {
+                em += (w.u[m] * dht[m + j * k] * w.qt[j] + pjm) / (w.mu[m] - w.mu[j]);
+            }
+        }
+        e[m] = em;
+        f[m] = fm;
+    }
+}
+
+// e and f of one direction from Y: [dHt | dqt] = Y^-1 [dH Y | dq] (one zgetrs with k + 1
+// columns), dtt = dt Y. AK_E_LAPACK on an illegal argument.
+ak_status eigen_tangents(const ak_lapack& lap, Work& w, cd* e, cd* f) {
+    const int k = w.k;
+    const int nrhs = k + 1;
+    int info = 0;
+    load_tangent_rhs(w);
+    lap.zgetrs("N", &k, &nrhs, w.yf.data(), &k, w.py.data(), w.rhs.data(), &k, &info);
+    if (info < 0) {
+        return AK_E_LAPACK;
+    }
+    times_vectors(w, w.dt.data(), w.dtt.data());
+    pole_coefficients(w, e, f);
+    return AK_OK;
+}
+
+// Tangents of class v along every direction: closed forms always; e and f from the eigenvectors
+// when the class keeps its poles, else zero (status 1: the LU supplies the tangent of the sum).
+ak_status class_tangents(const Plan& p, const ak_lapack& lap, const Directions& dirs, bool poles,
+                         int64_t v, Work& w, const PoleOut& out) {
+    for (int32_t d = 0; d < dirs.n_dir; ++d) {
+        const int64_t row = d * dirs.n_velocity + v;
+        sector_tangents(p, dirs.dtheta + row * AK_TERMS, w);
+        reduced_tangents(p, w);
+        closed_form_tangents(w, out.dslope + row, out.dcubic + row);
+        cd* e = out.e + row * w.k;
+        cd* f = out.f + row * w.k;
+        if (poles) {
+            const ak_status s = eigen_tangents(lap, w, e, f);
+            if (s != AK_OK) {
+                return s;
+            }
+        } else {
+            std::fill(e, e + w.k, cd(0.0));
+            std::fill(f, f + w.k, cd(0.0));
+        }
+    }
+    return AK_OK;
+}
+
+// Geev path for one class (N3 eig_geev, N5): status 1 when dgeev does not converge, Y is singular
+// or cond1(Y) > cond_max; then the tangents of every direction.
+ak_status geev_poles(const Plan& p, const ak_lapack& lap, const Directions& dirs, double cond_max,
+                     int64_t v, Work& w, const PoleOut& out) {
+    int dgeev_info = 0;
+    const ak_status eig = eigen_decomposition(lap, w, &dgeev_info);
+    if (eig != AK_OK) {
+        return eig;
+    }
+    if (dgeev_info != 0) {
+        write_fallback(w, v, out);
+        return class_tangents(p, lap, dirs, false, v, w, out);
+    }
+    unpack_vectors(w);
+    double cond = 0.0;
+    const ak_status residues = vector_residues(lap, w, &cond);
+    if (residues != AK_OK) {
+        return residues;
+    }
+    const bool poles = cond <= cond_max; // a NaN cond fails too
+    if (poles) {
+        write_poles(w, v, out);
+    } else {
+        write_fallback(w, v, out);
+    }
+    return class_tangents(p, lap, dirs, poles, v, w, out);
+}
+
 } // namespace
 
-// Setup of one velocity class (N3): reduce, closed forms, then the Schur residues.
-ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta, double cond_max,
-                         int64_t v, Work& w, const PoleOut& out) {
+// Setup of one velocity class: reduce, closed forms, then the Schur residues (n_dir == 0, N3) or
+// the geev residues and the tangents (n_dir > 0, N5).
+ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta,
+                         const Directions& dirs, double cond_max, int64_t v, Work& w,
+                         const PoleOut& out) {
     assemble(p, theta, w);
     if (!solve_sectors(w)) {
-        write_singular(w, v, out);
+        write_singular(w, dirs, v, out);
         return AK_OK;
     }
     build_reduced(p, w);
     write_closed_forms(w, v, out);
-    return schur_poles(lap, cond_max, v, w, out);
+    if (dirs.n_dir == 0) {
+        return schur_poles(lap, cond_max, v, w, out);
+    }
+    return geev_poles(p, lap, dirs, cond_max, v, w, out);
 }
 
 namespace {
@@ -385,13 +713,14 @@ struct PoleJob {
     const Plan* plan;
     const ak_lapack* lapack;
     const double* theta; // [V][AK_TERMS]
+    Directions dirs;
     double cond_max;
     PoleOut out;
     std::vector<Work>* works; // one per thread
     std::atomic<bool>* failed;
 
     void operator()(int64_t v, int32_t thread) const {
-        const ak_status s = setup_velocity(*plan, *lapack, theta + v * AK_TERMS, cond_max, v,
+        const ak_status s = setup_velocity(*plan, *lapack, theta + v * AK_TERMS, dirs, cond_max, v,
                                            (*works)[thread], out);
         if (s != AK_OK) {
             failed->store(true);
@@ -404,13 +733,13 @@ struct PoleJob {
 } // namespace
 
 ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, int64_t n_velocity,
-                    const double* theta, const PoleOut& out) {
+                    const double* theta, const Directions& dirs, const PoleOut& out) {
     const double cond_max = ctx.cond_max == 0.0 ? COND_MAX_DEFAULT : ctx.cond_max;
     const auto threads =
         static_cast<int32_t>(std::max<int64_t>(1, std::min<int64_t>(ctx.n_threads, n_velocity)));
     std::vector<Work> works(threads, Work(p));
     std::atomic<bool> failed{false};
-    PoleJob job{&p, &lap, theta, cond_max, out, &works, &failed};
+    PoleJob job{&p, &lap, theta, dirs, cond_max, out, &works, &failed};
     parallel_for(n_velocity, ctx.n_threads, 1, job);
     return failed.load() ? AK_E_LAPACK : AK_OK;
 }
@@ -427,9 +756,8 @@ ak_status check_context(const ak_context* ctx) {
     return AK_OK;
 }
 
-// n_dir > 0 is the tangent path (N5); until then it is a shape error.
 ak_status check_shapes(int64_t n_velocity, int32_t n_dir, const double* theta) {
-    if (n_velocity < 1 || n_dir != 0 || theta == nullptr) {
+    if (n_velocity < 1 || n_dir < 0 || theta == nullptr) {
         return AK_E_SHAPE;
     }
     if (!aligned(theta)) {
@@ -450,19 +778,47 @@ ak_status check_outputs(const void* const* outputs, int count) {
     return AK_OK;
 }
 
+ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta) {
+    for (int64_t q = 0; q < static_cast<int64_t>(n_dir) * count; ++q) {
+        if (dtheta[q * AK_TERMS + AK_RABI_TERM] != 0.0) {
+            return AK_E_SHAPE;
+        }
+    }
+    return AK_OK;
+}
+
+ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dtheta,
+                           const void* const* outputs, int count) {
+    if (n_dir == 0) {
+        return AK_OK; // no tangents: the tangent pointers are not read
+    }
+    if (dtheta == nullptr) {
+        return AK_E_SHAPE;
+    }
+    if (!aligned(dtheta)) {
+        return AK_E_ALIGN;
+    }
+    const ak_status pointers = check_outputs(outputs, count);
+    if (pointers != AK_OK) {
+        return pointers;
+    }
+    return check_rabi_tangent(n_velocity, n_dir, dtheta);
+}
+
 // The guard: a Schur system of rank below 3 has no rows [q, Re t, Im t] for dormhr and dlahqr.
 ak_status check_rank(const Plan& p) { return p.rank_oe < MIN_RANK ? AK_E_SHAPE : AK_OK; }
 
 bool lapack_bound(const ak_lapack* lap) {
     return lap != nullptr && lap->dgehrd != nullptr && lap->dormhr != nullptr &&
-           lap->dlahqr != nullptr;
+           lap->dlahqr != nullptr && lap->dgeev != nullptr && lap->zgetrf != nullptr &&
+           lap->zgetrs != nullptr && lap->zgecon != nullptr;
 }
 
 extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int64_t n_velocity,
-                                        const double* theta, int32_t n_dir,
-                                        const double* /*dtheta*/, double* mu, double* gamma,
-                                        double* /*e*/, double* /*f*/, double* slope, double* cubic,
-                                        double* /*dslope*/, double* /*dcubic*/, int32_t* status) {
+                                        const double* theta, int32_t n_dir, const double* dtheta,
+                                        double* mu, double* gamma, double* e, double* f,
+                                        double* slope, double* cubic, double* dslope,
+                                        double* dcubic, int32_t* status) {
     try {
         const Plan* found = find_plan(plan);
         if (found == nullptr) {
@@ -476,10 +832,16 @@ extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int
         if (shapes != AK_OK) {
             return shapes;
         }
-        const void* const outputs[] = {mu, gamma, slope, cubic, status};
-        const ak_status pointers = check_outputs(outputs, 5);
+        const void* const outputs[N_POLE_OUTPUTS] = {mu, gamma, slope, cubic, status};
+        const ak_status pointers = check_outputs(outputs, N_POLE_OUTPUTS);
         if (pointers != AK_OK) {
             return pointers;
+        }
+        const void* const tangents[N_POLE_TANGENTS] = {e, f, dslope, dcubic};
+        const ak_status directions =
+            check_directions(n_velocity, n_dir, dtheta, tangents, N_POLE_TANGENTS);
+        if (directions != AK_OK) {
+            return directions;
         }
         const ak_status rank = check_rank(*found);
         if (rank != AK_OK) {
@@ -489,9 +851,17 @@ extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int
         if (!lapack_bound(lapack)) {
             return AK_E_LAPACK;
         }
-        const PoleOut out{reinterpret_cast<cd*>(mu), reinterpret_cast<cd*>(gamma),
-                          reinterpret_cast<cd*>(slope), reinterpret_cast<cd*>(cubic), status};
-        return run_poles(*found, *lapack, *ctx, n_velocity, theta, out);
+        const PoleOut out{reinterpret_cast<cd*>(mu),
+                          reinterpret_cast<cd*>(gamma),
+                          reinterpret_cast<cd*>(slope),
+                          reinterpret_cast<cd*>(cubic),
+                          status,
+                          reinterpret_cast<cd*>(e),
+                          reinterpret_cast<cd*>(f),
+                          reinterpret_cast<cd*>(dslope),
+                          reinterpret_cast<cd*>(dcubic)};
+        const Directions dirs{n_dir, n_velocity, dtheta};
+        return run_poles(*found, *lapack, *ctx, n_velocity, theta, dirs, out);
     } catch (...) {
         return AK_E_MEMORY;
     }

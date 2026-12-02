@@ -28,6 +28,7 @@ N_THREADS = os.cpu_count() or 1  # threads; one per core
 ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
 LIBRARY = "_alkalichi_cpu"  # CMake target, PREFIX ""
 FFI_TABLE = "alkalichi_cpu_table"  # XLA FFI handler symbol in native/cpu/ffi.cpp
+FFI_TABLE_JVP = "alkalichi_cpu_table_jvp"  # its tangent variant (N5), same file
 LIBRARY_SUFFIXES = (".so", ".dylib")  # Linux, macOS
 REFLECTION_RTOL = 1e-12  # relative; commutation measured 4.3e-17 (cpu.md rev4)
 LAPACK_ROUTINES = (
@@ -237,15 +238,16 @@ def _load() -> ctypes.CDLL | None:
 
 
 def _register_ffi(lib: ctypes.CDLL) -> bool:
-    """Register the XLA FFI table handler; False if the library predates it (stale build)."""
+    """Register the XLA FFI table handlers; False if the library predates them (stale build)."""
     try:
-        handler = getattr(lib, FFI_TABLE)
+        handlers = {name: getattr(lib, name) for name in (FFI_TABLE, FFI_TABLE_JVP)}
     except AttributeError:
         return False
     else:
-        jax.ffi.register_ffi_target(
-            FFI_TABLE, jax.ffi.pycapsule(handler), platform="cpu"
-        )
+        for name, handler in handlers.items():
+            jax.ffi.register_ffi_target(
+                name, jax.ffi.pycapsule(handler), platform="cpu"
+            )
         return True
 
 
@@ -749,10 +751,11 @@ def table(
     theta: np.ndarray,
     weight: np.ndarray,
     rabi: np.ndarray,
+    dtheta: np.ndarray | None = None,
     *,
     precision: str = "float64",
     cond_max: float = 0.0,
-) -> dict[str, np.ndarray]:
+) -> dict[str, np.ndarray | None]:
     """Susceptibility sums chi_k = sum_v w_v c_v(Omega_k)/Omega_k over the velocity classes (N4).
 
     theta is [V, N_TERMS] (the Rabi column is ignored), weight [V], rabi [N] (Omega per node).
@@ -761,11 +764,17 @@ def table(
     A status-1 class at Omega = 0 gives NaN (the pole path gives the exact weak-field limit).
     NaN or inf in rabi or weight propagates to its lane or class.
     cond_max = 0 means the ABI default.
+    dtheta [n_dir, V, N_TERMS] (Rabi column 0) adds the tangents dchi [n_dir, N], dslope and
+    dcubic [n_dir] (N5; None without dtheta). With dtheta the setup takes the geev path, whose
+    condition (1-norm of the eigenvector matrix) is stricter: more classes may fall back to LU.
     """
     theta = np.ascontiguousarray(theta, dtype=np.float64)
     weight = np.ascontiguousarray(weight, dtype=np.float64)
     rabi = np.ascontiguousarray(rabi, dtype=np.float64)
-    _check_direct_shapes(theta, None)
+    tangents = (
+        None if dtheta is None else np.ascontiguousarray(dtheta, dtype=np.float64)
+    )
+    _check_direct_shapes(theta, tangents)
     if theta.shape[0] == 0:
         raise ValueError("theta needs at least one velocity class")
     elif weight.shape != (theta.shape[0],):
@@ -787,6 +796,10 @@ def table(
     slope = np.empty(COMPLEX_PARTS, dtype=np.float64)
     cubic = np.empty(COMPLEX_PARTS, dtype=np.float64)
     status = np.empty(n_velocity, dtype=np.int32)
+    n_dir = 0 if tangents is None else tangents.shape[0]
+    dchi = np.empty((n_dir, n_rabi, COMPLEX_PARTS), dtype=np.float64)
+    dslope = np.empty((n_dir, COMPLEX_PARTS), dtype=np.float64)
+    dcubic = np.empty((n_dir, COMPLEX_PARTS), dtype=np.float64)
     context = _Context(None, AK_HOST, N_THREADS, PRECISIONS[precision], cond_max)
     code = int(
         lib.ak_table(
@@ -795,33 +808,37 @@ def table(
             n_velocity,
             theta.ctypes.data,
             weight.ctypes.data,
-            0,
-            None,
+            n_dir,
+            None if tangents is None else tangents.ctypes.data,
             n_rabi,
             rabi.ctypes.data,
             chi.ctypes.data,
-            None,
+            dchi.ctypes.data,
             slope.ctypes.data,
             cubic.ctypes.data,
-            None,
-            None,
+            dslope.ctypes.data,
+            dcubic.ctypes.data,
             status.ctypes.data,
         )
     )
     if code != AK_OK:
         raise RuntimeError(f"ak_table failed with status {code}")
+    has_tangents = tangents is not None
     return {
         "chi": chi.view(np.complex128)[:, 0],
         "slope": slope.view(np.complex128)[0],
         "cubic": cubic.view(np.complex128)[0],
         "status": status,
+        "dchi": dchi.view(np.complex128)[..., 0] if has_tangents else None,
+        "dslope": dslope.view(np.complex128)[:, 0] if has_tangents else None,
+        "dcubic": dcubic.view(np.complex128)[:, 0] if has_tangents else None,
     }
 
 
 def pole_sums(
     theta: jax.Array, weight: jax.Array, rabi: jax.Array, plan_id: int, precision: str
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """`table` as one XLA FFI call, traceable under jit (no derivatives yet: N5).
+    """`table` as one XLA FFI call, traceable under jit (tangents: `pole_sums_jvp`).
 
     theta [V, N_TERMS], weight [V], rabi [N] must be float64. Returns chi [N, 2] and slope, cubic [2]
     as (re, im) pairs, and int32 status [V]; same sums and status codes as `table`. The call is
@@ -847,6 +864,46 @@ def pole_sums(
         precision=np.int32(PRECISIONS[precision]),
     )
     return chi, slope, cubic, status
+
+
+def pole_sums_jvp(
+    theta: jax.Array,
+    weight: jax.Array,
+    rabi: jax.Array,
+    dtheta: jax.Array,
+    plan_id: int,
+    precision: str,
+) -> tuple[jax.Array, ...]:
+    """`pole_sums` and its tangents along dtheta [D, V, N_TERMS] (Rabi column 0), one FFI call.
+
+    Returns chi, slope, cubic, status as `pole_sums`, then dchi [D, N, 2], dslope and
+    dcubic [D, 2] as (re, im) pairs (N5). Same asynchrony caveat as `pole_sums`.
+    """
+    if _load() is None:
+        raise RuntimeError("native extension not built")
+    else:
+        pass  # library loaded, FFI targets registered
+    n_dir = dtheta.shape[0]
+    shapes = (
+        jax.ShapeDtypeStruct((rabi.shape[0], COMPLEX_PARTS), jnp.float64),
+        jax.ShapeDtypeStruct((COMPLEX_PARTS,), jnp.float64),
+        jax.ShapeDtypeStruct((COMPLEX_PARTS,), jnp.float64),
+        jax.ShapeDtypeStruct((theta.shape[0],), jnp.int32),
+        jax.ShapeDtypeStruct((n_dir, rabi.shape[0], COMPLEX_PARTS), jnp.float64),
+        jax.ShapeDtypeStruct((n_dir, COMPLEX_PARTS), jnp.float64),
+        jax.ShapeDtypeStruct((n_dir, COMPLEX_PARTS), jnp.float64),
+    )
+    call = jax.ffi.ffi_call(FFI_TABLE_JVP, shapes, vmap_method="sequential")
+    return tuple(
+        call(
+            theta,
+            weight,
+            rabi,
+            dtheta,
+            plan=np.int64(plan_id),
+            precision=np.int32(PRECISIONS[precision]),
+        )
+    )
 
 
 def destroy(plan_id: int) -> int:

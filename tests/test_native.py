@@ -4,6 +4,7 @@ import concurrent.futures
 import dataclasses
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import native
@@ -88,6 +89,8 @@ MIXED_COND_MAX = 1e3  # cond_max that splits hyperfine (41 classes) into 30 stat
 CLOSED_FORM_RTOL = (
     1e-12  # relative per class; measured 3.1e-16 (chi0), 2.48e-15 (slope) (Note 5)
 )
+TABLE_TANGENT_RTOL = 1e-11  # relative to max |dchi_ref| (N5 spec test 1); measured 1.50e-14 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
+TANGENT_FALLBACK_RTOL = 1e-11  # relative to max |dchi| (N5 spec test 2); measured 2.70e-13 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
 # norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
 # meaningless here: some tangent entries are ~1e-10 of the largest)
 F32_TANGENT_BAND = (1e-6, 1e-4)
@@ -710,3 +713,93 @@ def test_table_float32_fallback():
     assert np.all(single["status"] == 1)
     error = pref * np.max(np.abs(single["chi"] - double["chi"]))
     assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]
+
+
+def _temperature_thetas(basis, delta, nodes, temperature):
+    """Class thetas (Rabi column 0) as a traceable function of the cell temperature."""
+    rates = collision_rates(basis, "D2", temperature, WAIST)
+    x = jnp.asarray(nodes)
+    one = jnp.ones_like(x)
+    columns = (
+        one,
+        delta - rates.doppler_width * x,
+        0.0 * x,
+        rates.self_broadening * one,
+        rates.transit * one,
+        rates.ground_relaxation * one,
+    )
+    return jnp.stack(columns, axis=1)
+
+
+def _temperature_tangent_case():
+    """Zeeman plan, pole-test mesh, Rabi nodes, thetas and their d/dT tangent [1, V, 6]."""
+    basis, sup, plan_id, _, delta, nodes, weights = _pole_case()
+    intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)[
+        list(POLE_INDICES)
+    ]
+    thetas, dthetas = jax.jvp(
+        lambda t: _temperature_thetas(basis, delta, nodes, t),
+        (TEMPERATURE,),
+        (1.0,),
+    )
+    case = (basis, sup, plan_id, delta, nodes, weights, intensities)
+    return case, np.asarray(thetas), np.asarray(dthetas)[None]
+
+
+@skip_without_library
+def test_table_tangent():
+    case, thetas, dthetas = _temperature_tangent_case()
+    basis, sup, plan_id, delta, nodes, weights, intensities = case
+    dipole = basis.reduced_dipole["D2"]
+    rabi = np.array([float(rabi_frequency(i, dipole)) for i in intensities])
+    out = native.pole_sums_jvp(thetas, weights, rabi, dthetas, plan_id, "float64")
+    chi, _, _, status, dchi = (np.asarray(o) for o in out[:5])
+    assert np.all(status == 0)
+    pref, dpref = jax.jvp(
+        lambda t: chi_prefactor(collision_rates(basis, "D2", t, WAIST).density, dipole),
+        (TEMPERATURE,),
+        (1.0,),
+    )
+    sums = chi.view(np.complex128)[:, 0]
+    dsums = dchi.view(np.complex128)[0, :, 0]
+    native_tangent = float(dpref) * sums + float(pref) * dsums
+    reference = np.array(
+        [
+            complex(
+                jax.jvp(
+                    lambda t, i=i: susceptibility(
+                        i,
+                        basis=basis,
+                        sup=sup,
+                        line="D2",
+                        delta=delta,
+                        rates=collision_rates(basis, "D2", t, WAIST),
+                        mesh=(nodes, weights),
+                    ),
+                    (TEMPERATURE,),
+                    (1.0,),
+                )[1]
+            )
+            for i in intensities
+        ]
+    )
+    error = np.max(np.abs(native_tangent - reference)) / np.max(np.abs(reference))
+    assert error <= TABLE_TANGENT_RTOL
+
+
+@skip_without_library
+def test_table_tangent_fallback():
+    case, thetas, dthetas = _temperature_tangent_case()
+    basis, _, plan_id, _, _, weights, intensities = case
+    dipole = basis.reduced_dipole["D2"]
+    rabi = np.array([float(rabi_frequency(i, dipole)) for i in intensities])
+    fallback = native.table(plan_id, thetas, weights, rabi, dthetas, cond_max=1.0)
+    default = native.table(plan_id, thetas, weights, rabi, dthetas)
+    assert np.all(fallback["status"] == 1)
+    assert np.all(default["status"] == 0)
+    error = np.max(np.abs(fallback["dchi"] - default["dchi"])) / np.max(
+        np.abs(default["dchi"])
+    )
+    assert error <= TANGENT_FALLBACK_RTOL
+    np.testing.assert_array_equal(fallback["dslope"], default["dslope"])
+    np.testing.assert_array_equal(fallback["dcubic"], default["dcubic"])

@@ -57,6 +57,38 @@ void pole_class(const std::complex<T>* mu, const std::complex<T>* wgamma, int64_
     }
 }
 
+// Tangent of one class at the L Omegas of a block (N5): sum_j we_j d_j + Omega^2 wf_j d_j^2, with
+// d as in pole_class.
+template <class T, int L>
+void pole_tangent_class(const std::complex<T>* mu, const std::complex<T>* we,
+                        const std::complex<T>* wf, int64_t rank, const T* om2, T* out) {
+    T re[L] = {};
+    T im[L] = {};
+    for (int64_t j = 0; j < rank; ++j) {
+        const T mr = mu[j].real();
+        const T mi = mu[j].imag();
+        const T er = we[j].real();
+        const T ei = we[j].imag();
+        const T fr = wf[j].real();
+        const T fi = wf[j].imag();
+        for (int l = 0; l < L; ++l) {
+            const T dr = T(1) - om2[l] * mr;
+            const T di = -om2[l] * mi;
+            const T inv = T(1) / (dr * dr + di * di);
+            const T cr = dr * inv;
+            const T ci = -di * inv;
+            const T sr = om2[l] * (cr * cr - ci * ci); // Omega^2 d^2
+            const T si = om2[l] * (T(2) * cr * ci);
+            re[l] += er * cr - ei * ci + fr * sr - fi * si;
+            im[l] += er * ci + ei * cr + fr * si + fi * sr;
+        }
+    }
+    for (int l = 0; l < L; ++l) {
+        out[2 * l] = re[l];
+        out[2 * l + 1] = im[l];
+    }
+}
+
 // Status 1: the LU value at the lane's Omega (tail lanes repeat the last one).
 template <class T, int L>
 void fallback_class(const EvalInput& in, int64_t v, int64_t k0, int64_t cnt, T* out) {
@@ -75,10 +107,12 @@ template <class T, int L> void nan_class(T* out) {
     }
 }
 
-// Evaluates the L Omegas of one block starting at k0 (cnt of them are stored).
+// Evaluates the L Omegas of one block starting at k0 (cnt of them are stored). wf == nullptr:
+// values, else the tangent pass.
 template <class T, int L>
 void eval_block(const EvalInput& in, const std::complex<T>* mu, const std::complex<T>* wgamma,
-                int64_t k0, int64_t cnt, T* sums, std::complex<double>* chi) {
+                const std::complex<T>* wf, int64_t k0, int64_t cnt, T* sums,
+                std::complex<double>* chi) {
     T om2[L];
     for (int l = 0; l < L; ++l) {
         const T om = static_cast<T>(in.rabi[k0 + std::min<int64_t>(l, cnt - 1)]);
@@ -87,8 +121,11 @@ void eval_block(const EvalInput& in, const std::complex<T>* mu, const std::compl
     for (int64_t v = 0; v < in.n_velocity; ++v) {
         T* out = sums + v * 2 * L;
         const int32_t status = in.status[v];
-        if (status == STATUS_POLES) {
+        if (status == STATUS_POLES && wf == nullptr) {
             pole_class<T, L>(mu + v * in.rank, wgamma + v * in.rank, in.rank, om2, out);
+        } else if (status == STATUS_POLES) {
+            pole_tangent_class<T, L>(mu + v * in.rank, wgamma + v * in.rank, wf + v * in.rank,
+                                     in.rank, om2, out);
         } else if (status == STATUS_FALLBACK) {
             fallback_class<T, L>(in, v, k0, cnt, out);
         } else {
@@ -107,6 +144,7 @@ template <class T, int L> struct EvalJob {
     const EvalInput* in;
     const std::complex<T>* mu;
     const std::complex<T>* wgamma;
+    const std::complex<T>* wf; // nullptr: values
     T* base;
     size_t stride; // scratch elements per thread
     std::complex<double>* chi;
@@ -114,7 +152,7 @@ template <class T, int L> struct EvalJob {
     void operator()(int64_t b, int32_t thread) const {
         const int64_t k0 = b * L;
         const int64_t cnt = std::min<int64_t>(L, in->n_rabi - k0);
-        eval_block<T, L>(*in, mu, wgamma, k0, cnt, base + thread * stride, chi);
+        eval_block<T, L>(*in, mu, wgamma, wf, k0, cnt, base + thread * stride, chi);
     }
 };
 
@@ -123,6 +161,7 @@ ak_status run_eval(const EvalInput& in, int32_t n_threads, std::complex<double>*
     const size_t n_pole = static_cast<size_t>(in.n_velocity * in.rank);
     const auto mu = converted<T>(in.mu, n_pole);
     const auto wgamma = converted<T>(in.wgamma, n_pole);
+    const auto wf = converted<T>(in.wf, in.wf == nullptr ? 0 : n_pole);
     const int32_t threads = std::max<int32_t>(n_threads, 1);
     const size_t sum_bytes = static_cast<size_t>(in.n_velocity) * 2 * L * sizeof(T);
     const size_t per_thread = (sum_bytes + SIMD_ALIGN - 1) / SIMD_ALIGN * SIMD_ALIGN;
@@ -132,8 +171,13 @@ ak_status run_eval(const EvalInput& in, int32_t n_threads, std::complex<double>*
         return AK_E_MEMORY;
     }
     const int64_t n_blocks = (in.n_rabi + L - 1) / L;
-    const EvalJob<T, L> job{
-        &in, mu.data(), wgamma.data(), static_cast<T*>(scratch.get()), per_thread / sizeof(T), chi};
+    const EvalJob<T, L> job{&in,
+                            mu.data(),
+                            wgamma.data(),
+                            in.wf == nullptr ? nullptr : wf.data(),
+                            static_cast<T*>(scratch.get()),
+                            per_thread / sizeof(T),
+                            chi};
     parallel_for(n_blocks, n_threads, BLOCKS_PER_CHUNK, job);
     return AK_OK;
 }

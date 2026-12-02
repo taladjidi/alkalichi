@@ -4,6 +4,7 @@
 #include "export.h"
 #include "lu.h"
 #include "plan.h"
+#include "poles.h"
 
 namespace {
 
@@ -23,16 +24,6 @@ ak_status check_pointers(int64_t batch, const double* theta, int32_t n_dir, cons
     }
     if (!aligned(theta) || !aligned(readout) || !aligned(dtheta) || !aligned(dreadout)) {
         return AK_E_ALIGN;
-    }
-    return AK_OK;
-}
-
-// The Rabi frequency comes from theta[2] only: a tangent in Omega is rejected.
-ak_status check_rabi_tangent(int64_t batch, int32_t n_dir, const double* dtheta) {
-    for (int64_t q = 0; q < static_cast<int64_t>(n_dir) * batch; ++q) {
-        if (dtheta[q * AK_TERMS + AK_RABI_TERM] != 0.0) {
-            return AK_E_SHAPE;
-        }
     }
     return AK_OK;
 }

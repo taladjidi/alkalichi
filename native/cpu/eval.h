@@ -7,21 +7,24 @@
 
 #include "alkalichi/backend.h"
 
-// Inputs of the Omega evaluation of ak_table (N4). Layouts row-major.
+// Inputs of the Omega evaluation of ak_table (N4), or of one tangent direction (N5, wf set).
+// Layouts row-major.
 struct EvalInput {
     int64_t n_velocity = 0;
     int64_t rank = 0;                             // rank_oe
     int64_t n_rabi = 0;                           // number of Omega nodes N
     const std::complex<double>* mu = nullptr;     // [V][rank] pole positions
-    const std::complex<double>* wgamma = nullptr; // [V][rank] weight_v * gamma_vj
+    const std::complex<double>* wgamma = nullptr; // [V][rank] weight_v * gamma_vj, or w_v e_vj
     const int32_t* status = nullptr;              // [V] N3 status
     const std::complex<double>* fallback =
-        nullptr;                  // [V][N] weight_v * readout / Omega (status 1 only)
+        nullptr;                  // [V][N] weight_v * (d)readout / Omega (status 1 only)
     const double* rabi = nullptr; // [N] Omega_k
+    const std::complex<double>* wf = nullptr; // [V][rank] w_v f_vj (tangent pass), nullptr: values
 };
 
-// chi[k] = sum_v s_v(Omega_k) with s_v = sum_j wgamma_vj / (1 - Omega_k^2 mu_vj) for status 0,
-// the LU value for status 1 and NaN for status 2. Class sums are reduced by recursive halving.
+// chi[k] = sum_v s_v(Omega_k) with, for status 0, s_v = sum_j wgamma_vj d_vj (values) or
+// sum_j wgamma_vj d_vj + Omega_k^2 wf_vj d_vj^2 (tangent), d_vj = 1 / (1 - Omega_k^2 mu_vj); the
+// LU value for status 1 and NaN for status 2. Class sums are reduced by recursive halving.
 ak_status evaluate_table(const EvalInput& in, ak_precision precision, int32_t n_threads,
                          std::complex<double>* chi);
 

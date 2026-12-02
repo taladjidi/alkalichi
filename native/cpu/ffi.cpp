@@ -1,4 +1,5 @@
-// XLA FFI handler alkalichi_cpu_table: ak_table as one jax.ffi.ffi_call on the CPU platform (N4).
+// XLA FFI handlers alkalichi_cpu_table (N4) and alkalichi_cpu_table_jvp (N5): ak_table as one
+// jax.ffi.ffi_call on the CPU platform.
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -34,6 +35,46 @@ ffi::Error check_shapes(const ffi::Buffer<ffi::F64>& theta, const ffi::Buffer<ff
     }
 }
 
+// dtheta [D,V,6], dchi [D,N,2], dslope [D,2], dcubic [D,2] against theta [V,6] and rabi [N].
+ffi::Error check_tangent_shapes(const ffi::Buffer<ffi::F64>& theta,
+                                const ffi::Buffer<ffi::F64>& rabi,
+                                const ffi::Buffer<ffi::F64>& dtheta,
+                                const ffi::ResultBuffer<ffi::F64>& dchi,
+                                const ffi::ResultBuffer<ffi::F64>& dslope,
+                                const ffi::ResultBuffer<ffi::F64>& dcubic) {
+    const auto t = theta.dimensions();
+    const auto r = rabi.dimensions();
+    const auto dt = dtheta.dimensions();
+    const auto dc = dchi->dimensions();
+    const auto ds = dslope->dimensions();
+    const auto du = dcubic->dimensions();
+    if (dt.size() != 3 || dt[1] != t[0] || dt[2] != AK_TERMS || dc.size() != 3 || dc[0] != dt[0] ||
+        dc[1] != r[0] || dc[2] != AK_COMPLEX_PARTS || ds.size() != 2 || ds[0] != dt[0] ||
+        ds[1] != AK_COMPLEX_PARTS || du.size() != 2 || du[0] != dt[0] ||
+        du[1] != AK_COMPLEX_PARTS) {
+        return ffi::Error(ffi::ErrorCode::kInvalidArgument,
+                          "alkalichi_cpu_table_jvp: expected dtheta [D,V,6], dchi [D,N,2], "
+                          "dslope [D,2], dcubic [D,2]");
+    } else {
+        return ffi::Error::Success();
+    }
+}
+
+// Every host thread, the requested precision, the ABI default cond_max (0 = 1e8).
+ak_context host_context(int32_t precision) {
+    return ak_context{nullptr, AK_HOST, static_cast<int32_t>(std::thread::hardware_concurrency()),
+                      static_cast<ak_precision>(precision), 0.0};
+}
+
+ffi::Error table_error(ak_status code) {
+    if (code != AK_OK) {
+        return ffi::Error(ffi::ErrorCode::kInvalidArgument,
+                          "ak_table failed with status " + std::to_string(code));
+    } else {
+        return ffi::Error::Success();
+    }
+}
+
 ffi::Error table_impl(ffi::Buffer<ffi::F64> theta, ffi::Buffer<ffi::F64> weight,
                       ffi::Buffer<ffi::F64> rabi, ffi::ResultBuffer<ffi::F64> chi,
                       ffi::ResultBuffer<ffi::F64> slope, ffi::ResultBuffer<ffi::F64> cubic,
@@ -42,20 +83,34 @@ ffi::Error table_impl(ffi::Buffer<ffi::F64> theta, ffi::Buffer<ffi::F64> weight,
     if (shapes.failure()) {
         return shapes;
     } else {
-        const ak_context context{nullptr, AK_HOST,
-                                 static_cast<int32_t>(std::thread::hardware_concurrency()),
-                                 static_cast<ak_precision>(precision), 0.0};
-        const ak_status code = ak_table(
+        const ak_context context = host_context(precision);
+        return table_error(ak_table(
             plan, &context, theta.dimensions()[0], theta.typed_data(), weight.typed_data(), 0,
             nullptr, rabi.dimensions()[0], rabi.typed_data(), chi->typed_data(), nullptr,
-            slope->typed_data(), cubic->typed_data(), nullptr, nullptr, status->typed_data());
-        if (code != AK_OK) {
-            return ffi::Error(ffi::ErrorCode::kInvalidArgument,
-                              "ak_table failed with status " + std::to_string(code));
-        } else {
-            return ffi::Error::Success();
-        }
+            slope->typed_data(), cubic->typed_data(), nullptr, nullptr, status->typed_data()));
     }
+}
+
+ffi::Error table_jvp_impl(ffi::Buffer<ffi::F64> theta, ffi::Buffer<ffi::F64> weight,
+                          ffi::Buffer<ffi::F64> rabi, ffi::Buffer<ffi::F64> dtheta,
+                          ffi::ResultBuffer<ffi::F64> chi, ffi::ResultBuffer<ffi::F64> slope,
+                          ffi::ResultBuffer<ffi::F64> cubic, ffi::ResultBuffer<ffi::S32> status,
+                          ffi::ResultBuffer<ffi::F64> dchi, ffi::ResultBuffer<ffi::F64> dslope,
+                          ffi::ResultBuffer<ffi::F64> dcubic, int64_t plan, int32_t precision) {
+    ffi::Error shapes = check_shapes(theta, weight, rabi, chi, slope, cubic, status);
+    if (shapes.failure()) {
+        return shapes;
+    }
+    ffi::Error tangents = check_tangent_shapes(theta, rabi, dtheta, dchi, dslope, dcubic);
+    if (tangents.failure()) {
+        return tangents;
+    }
+    const ak_context context = host_context(precision);
+    return table_error(ak_table(
+        plan, &context, theta.dimensions()[0], theta.typed_data(), weight.typed_data(),
+        static_cast<int32_t>(dtheta.dimensions()[0]), dtheta.typed_data(), rabi.dimensions()[0],
+        rabi.typed_data(), chi->typed_data(), dchi->typed_data(), slope->typed_data(),
+        cubic->typed_data(), dslope->typed_data(), dcubic->typed_data(), status->typed_data()));
 }
 
 } // namespace
@@ -72,6 +127,21 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(alkalichi_cpu_table, table_impl,
                                   .Ret<ffi::Buffer<ffi::F64>>()
                                   .Ret<ffi::Buffer<ffi::F64>>()
                                   .Ret<ffi::Buffer<ffi::S32>>()
+                                  .Attr<int64_t>("plan")
+                                  .Attr<int32_t>("precision"));
+XLA_FFI_DEFINE_HANDLER_SYMBOL(alkalichi_cpu_table_jvp, table_jvp_impl,
+                              ffi::Ffi::Bind()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::S32>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
                                   .Attr<int64_t>("plan")
                                   .Attr<int32_t>("precision"));
 #pragma GCC visibility pop
