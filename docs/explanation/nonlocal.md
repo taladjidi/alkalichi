@@ -101,7 +101,8 @@ axis (printed above), on the scale of the mean free path $\ell$.
 ## Model
 
 **Transported state.** These are the 8 ground Zeeman populations $p$ of each Doppler
-class. The other variables are local:
+class; the table stores 5 of them (**Mirror symmetry** below). The other variables are
+local:
 
 - **Optical coherences and excited populations** relax fast: the coherences at
   $\gamma_\perp$ or faster (1.36 Γ at 150 °C), the excited populations at $\Gamma$ or
@@ -119,12 +120,26 @@ L = \begin{pmatrix} A & B \\ C & D \end{pmatrix}, \qquad
 S = A - B D^{-1} C,
 $$
 
-where $p$ holds the 8 ground populations of one class, $p_\mathrm{th}$ their thermal value
-(1/8 each), and $S$, the Schur complement, is the local pumping generator at intensity $I$
-for the class of axial velocity $v_z$
+where $p$ holds the 8 ground populations of one class (5 stored, **Mirror symmetry**),
+$p_\mathrm{th}$ their thermal value (1/8 each), and $S$, the Schur complement, is the local
+pumping generator at intensity $I$ for the class of axial velocity $v_z$
 ({func}`~alkalichi.pumping.local_pumping`). The readout and trace of the full state become
 rows acting on $p$. Hyperfine populations alone are not enough. The Happer spin-exchange term conserves
 the nuclear-spin state, so nuclear alignment is a slow mode, and only the walls relax it.
+
+**Mirror symmetry.** A $\pi$-polarised drive, the thermal state and spin exchange are
+unchanged by the reflection $m \to -m$, so the populations of $m$ and $-m$ stay equal
+everywhere. {func}`~alkalichi.pumping.build_pumping_table` checks this on the tabulated
+$S$, readout, trace and $p_\mathrm{th}$ and then keeps one population per pair: 5 of the
+8 (F = 1, $m$ = −1, 0 and F = 2, $m$ = −2, −1, 0). Each kept entry is the population of
+that one sublevel, not of the pair; the columns of $S$, of the readout and of the trace
+sum the pair's two columns, so $\chi$ is unchanged. `table.orbit @ p` gives all 8 of
+one vector, and `np.einsum("sg,vg...->vs...", table.orbit, deviation)` all 8 of a slab's
+populations on the box ({doc}`../how-to/nonlocal-slab`); row $s$ is the sublevel
+`basis.labels[basis.ground[s]]`. Every pass of the slab solve then works on 5 components
+instead of 8, and its relative residual weights each pair once, so the tolerance bounds a
+norm within $\sqrt 2$ of the one over all 8. A basis or drive that breaks the symmetry
+keeps all populations, and `use_reflection=False` keeps them on request.
 
 **Transport.** Transport is ballistic, with the steady-state kernel of
 [Skupin et al., PRL 98, 263902 (2007), eq. 10](https://arxiv.org/abs/physics/0612200); its

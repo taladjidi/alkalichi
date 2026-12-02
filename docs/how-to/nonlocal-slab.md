@@ -100,6 +100,33 @@ fig.colorbar(image, label=r"$-\Delta n$ ($10^{-4}$)")
 plt.show()
 ```
 
+## Read the ground populations
+
+`state.deviation` holds $\delta = F - p_\mathrm{th}$ per velocity class for the populations
+the table keeps: one per $m \to -m$ pair, 5 of the 8 sublevels
+({doc}`../explanation/nonlocal`).
+
+1. If it is packed (`method="native"`, three axes), put it on the box with
+   {func}`~alkalichi.native.unpack` and the medium's mask.
+2. Map it to every sublevel with `table.orbit`; row $s$ is the sublevel
+   `basis.ground[s]` of the table's basis.
+3. Label each row with `basis.labels`: its `.f` and `.m`.
+
+```{code-cell} python
+from alkalichi import native
+from alkalichi.table import production_basis
+
+basis = production_basis()  # the default basis of build_pumping_table
+deviation = state.deviation
+if np.ndim(deviation) == 3:  # packed on the cell's pixels
+    deviation = native.unpack(np.asarray(medium.mask), deviation)
+sublevels = np.einsum("sg,vg...->vs...", table.orbit, deviation)
+for s, level in enumerate(basis.ground):
+    label = basis.labels[level]
+    print(f"F = {label.f}, m = {label.m:+d}: delta summed over classes and pixels "
+          f"{sublevels[:, s].sum():+.3e}")
+```
+
 ## Pass the result to the propagation
 
 `chi` has the shape of the intensity map. Use it in the medium substep of your

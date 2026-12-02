@@ -105,7 +105,8 @@ reduction 11 %, Hessenberg 10 %.
 ## Tier-2 slab, `bench_slab.py`
 
 One `chi_map` call at the owner cell (150 °C, −2 GHz, 5 W, waist 2.23 mm), 100 µm pixels,
-default pumping table (23 velocity classes), padded box 288², GMRES tolerance 1e-6, float64,
+default pumping table (23 velocity classes of 8 ground populations: the table before it kept
+one per m → −m pair, `--full-table` today), padded box 288², GMRES tolerance 1e-6, float64,
 Mac CPU. "Joint" is one GMRES over all classes (before 2026-12-02), "per class" one GMRES
 per class under `jax.lax.map`. Seconds are the calls after the first (no compilation). The
 machine was loaded during both runs (load average 9–13), so the times are upper bounds;
@@ -123,7 +124,8 @@ the memory is not affected.
 ## Tier-2 slab stages, `bench_slab_stages.py`
 
 2026-12-02, commit 76843cf plus this script, float64, −2.5 GHz, 5 W, 150 °C, 19 velocity classes
-of 8 ground states, GMRES restart 30, tolerance 1e-6. Plane windows keep 12.8 mm a side (pixel
+of 8 ground states (before the table kept 5, `--full-table` today; the reduced table is in
+"Reflection-reduced table" below), GMRES restart 30, tolerance 1e-6. Plane windows keep 12.8 mm a side (pixel
 100, 50, 25 µm); the box covers the cell. One solve takes 236 operator applications cold and 149
 warm on every plane size (234 and 147 radial). Mac times are best of 3 with another job running
 at times; box times were taken under the timing lock.
@@ -164,6 +166,30 @@ is the vector sweeps over the solve. Rates at 512² cold: operator 32 GB/s, swee
 solve 53 GB/s (28 % of 187). Peak RSS 3.25 GiB after the cold solve with two deviations held, against
 2.59 GiB closed form plus 0.92 GiB per extra deviation: the Krylov mapping only touches the vectors
 the deepest Arnoldi cycle reaches.
+
+### Reflection-reduced table
+
+2026-12-02, e6518ff plus the m → −m reduction, `--method native`, 16 threads, best of 3, same
+working point and windows as above. "g" is the populations per class: 5 by default, 8 with
+`--full-table`. The Mac was loaded (load average 27–34 on 16 cores, from other jobs), so the
+seconds are upper bounds and the 128² pair is inside the noise; the calls and the closed-form
+memory are not affected.
+
+```bash
+uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6 --method native [--full-table]
+```
+
+| Machine | Grid (box) | g | Cold, s | Cold calls | Warm, s | Warm calls | Memory closed form, GiB | Load average (1 min) |
+|---|---|---|---|---|---|---|---|---|
+| Mac native | 128² (288²) | 5 | 1.061 | 200 | 0.708 | 131 | 0.102 | 27.1 |
+| Mac native | 128² (288²) | 8 | 1.235 | 198 | 0.557 | 131 | 0.163 | 27.1 |
+| Mac native | 256² (576²) | 5 | 1.936 | 200 | 1.186 | 131 | 0.406 | 29.2 |
+| Mac native | 256² (576²) | 8 | 2.558 | 198 | 1.502 | 131 | 0.650 | 33.2 |
+
+The reduction leaves the iteration count as it was (±2 calls) and cuts the per-call bytes and the
+memory to about 5/8. Still to run, each with and without `--full-table`: 512² on the Mac
+(`--window 512 --pixel 25e-6 --method native`) and the box CPU (`--threads 8 --ceiling 22.5`
+at 128², 256² and 512²).
 
 The box GPU cannot allocate the 512² solve (XLA asks for 7.57 GiB of 8), in float32 either. In
 float32 the true residual stalls at 1.4e-5, above the 1e-6 target, so the solve runs through its

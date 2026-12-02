@@ -150,7 +150,9 @@ def test_ground_population_is_conserved():
     )
     _, state = chi_map(medium, _gaussian(RADIAL.r, 1.0, WAIST), tolerance=1e-10)
     deviation = np.asarray(state.deviation)
-    assert np.abs(deviation.sum(axis=1)).max() <= 1e-11 * np.abs(deviation).max()
+    # The total of every sublevel is 1^T orbit delta: weight each kept population by its multiplicity.
+    total = np.einsum("g,vg...->v...", CONSERVING_TABLE.orbit.sum(axis=0), deviation)
+    assert np.abs(total).max() <= 1e-11 * np.abs(deviation).max()
     np.testing.assert_array_equal(deviation[..., RADIAL.r >= CELL_RADIUS], 0.0)
 
 

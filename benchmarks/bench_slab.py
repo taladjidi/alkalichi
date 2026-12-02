@@ -1,6 +1,7 @@
 """Wall time and peak RSS of one tier-2 slab (chi_map) at the owner cell, as one JSON line.
 
 Usage: uv run python benchmarks/bench_slab.py --window 128 [--n-velocity 23] [--repeats 3]
+    [--full-table]
 The first wall time includes tracing and compilation; the later ones are the per-slab cost.
 """
 
@@ -26,6 +27,11 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--window", type=int, default=128, help="pixels per side")
     parser.add_argument("--n-velocity", type=int, default=None)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument(
+        "--full-table",
+        action="store_true",
+        help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
+    )
     return parser.parse_args()
 
 
@@ -38,7 +44,9 @@ def main() -> None:
     from alkalichi.pumping import build_pumping_table
 
     velocity = {} if args.n_velocity is None else {"n_velocity": args.n_velocity}
-    table = build_pumping_table(T_OWNER, DETUNING, **velocity)
+    table = build_pumping_table(
+        T_OWNER, DETUNING, use_reflection=not args.full_table, **velocity
+    )
     transport = default_transport(table)
     x = (np.arange(args.window) - args.window / 2) * PIXEL
     grid = plane_grid(x, x, transport.cell_radius)
@@ -62,6 +70,7 @@ def main() -> None:
                 "window": args.window,
                 "box": list(grid.box_shape),
                 "n_velocity": table.n_velocity,
+                "n_ground": table.thermal.size,
                 "power_w": POWER,
                 "residual": float(state.residual),
                 "seconds": seconds,

@@ -137,6 +137,9 @@ class SlabState(NamedTuple):
         deviation: delta = F - p_th: on the box, ``(n_velocity, n_g, *box_shape)``, from method
             "jax"; packed on the cell's pixels in row-major box order, ``(n_velocity, n_g, P)``
             (alkalichi.native.pack), from method "native". Either method takes either form.
+            n_g counts the table's kept populations: on a reflection-reduced table each is one
+            representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
+            every sublevel on the box (PumpingTable).
         residual: True relative residual of the linear solve, the largest over the velocity classes.
     """
 

@@ -64,6 +64,11 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--ceiling", type=float, default=CEILING, help="memory bandwidth, GB/s"
     )
+    parser.add_argument(
+        "--full-table",
+        action="store_true",
+        help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
+    )
     return parser.parse_args()
 
 
@@ -119,7 +124,13 @@ def main() -> None:
     args = _arguments()
     pixel = WINDOW * PIXEL / args.window
     medium, intensity = _medium(
-        argparse.Namespace(radial=0, window=args.window, pixel=pixel, dtype="float64")
+        argparse.Namespace(
+            radial=0,
+            window=args.window,
+            pixel=pixel,
+            dtype="float64",
+            full_table=args.full_table,
+        )
     )
     grid, table = medium.grid, medium.table
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))

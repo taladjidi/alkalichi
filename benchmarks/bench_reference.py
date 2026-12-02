@@ -1,7 +1,7 @@
 """Wall time and chi(r) of one tier-3 slab (relax_slab) at the owner regime, beside tier 2.
 
 Usage: uv run python benchmarks/bench_reference.py [--atoms 100000] [--burn-in 40] [--samples 20]
-    [--step 1e-6]
+    [--step 1e-6] [--full-table]
 Prints the configuration, then the wall times (tier 3 includes its compilation) and, per radial
 bin, tier-3 chi with its standard error beside the area average of tier 2's chi_map over the
 same bin. The default run is 6e6 atom-steps: 25 min on an Apple M3 Max CPU (3.9e3 atom-steps/s
@@ -45,6 +45,11 @@ def _arguments() -> argparse.Namespace:
         default=STEP,
         help="transport step, s (halve it with"
         " doubled --burn-in and --samples to check the step error)",
+    )
+    parser.add_argument(
+        "--full-table",
+        action="store_true",
+        help="tier 2 keeps all 8 ground populations (build_pumping_table use_reflection=False)",
     )
     return parser.parse_args()
 
@@ -101,6 +106,7 @@ def main() -> None:
         "burn_in_steps": args.burn_in,
         "sample_steps": args.samples,
         "atom_steps": args.atoms * (args.burn_in + args.samples),
+        "full_table": args.full_table,
     }
     print(json.dumps(config))
     start = time.perf_counter()
@@ -111,7 +117,7 @@ def main() -> None:
     result.chi.block_until_ready()
     tier3_seconds = time.perf_counter() - start
     start = time.perf_counter()
-    table = build_pumping_table(T_OWNER, DETUNING)
+    table = build_pumping_table(T_OWNER, DETUNING, use_reflection=not args.full_table)
     tier2, _ = chi_map(
         nonlocal_medium(grid, table, default_transport(table)), intensity
     )

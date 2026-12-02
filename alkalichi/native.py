@@ -516,7 +516,7 @@ def orbit_basis(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.array(reps, dtype=np.int64), np.array(cols).T
 
 
-def _within(residual: np.ndarray, scale: np.ndarray) -> bool:
+def within_reflection_rtol(residual: np.ndarray, scale: np.ndarray) -> bool:
     """max|residual| <= REFLECTION_RTOL * max|scale|."""
     return float(np.max(np.abs(residual), initial=0.0)) <= REFLECTION_RTOL * float(
         np.max(np.abs(scale), initial=0.0)
@@ -539,11 +539,11 @@ def _is_reflection_symmetric(p: np.ndarray, sup: SuperOperators, line: str) -> b
     thermal = np.asarray(sup.thermal, dtype=float)
     trace = np.asarray(sup.trace_row, dtype=float)
     readout = np.asarray(sup.readout[line])
-    commute = all(_within(p @ t - t @ p, t) for t in terms)
+    commute = all(within_reflection_rtol(p @ t - t @ p, t) for t in terms)
     fixed = (
-        _within(p @ thermal - thermal, thermal)
-        and _within(trace @ p - trace, trace)
-        and _within(readout @ p - readout, readout)
+        within_reflection_rtol(p @ thermal - thermal, thermal)
+        and within_reflection_rtol(trace @ p - trace, trace)
+        and within_reflection_rtol(readout @ p - readout, readout)
     )
     return commute and fixed
 

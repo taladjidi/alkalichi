@@ -3,6 +3,7 @@
 Usage: uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6 [--backend cuda]
        uv run python benchmarks/bench_slab_stages.py --radial 2048
        uv run python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method native
+--full-table keeps the 8 ground populations the table reduces to 5 by default (n_ground).
 The slab is solved cold (delta = 0), then again at WARM_FACTOR of the power from the cold state,
 as a z-march does. The stages are timed apart on one velocity class, warm, best of --repeats:
 "matvec" is one preconditioned operator, "pass" one Gram-Schmidt pass of the jax GMRES against
@@ -132,6 +133,11 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--ceiling", type=float, default=CEILING, help="memory bandwidth, GB/s"
     )
+    parser.add_argument(
+        "--full-table",
+        action="store_true",
+        help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
+    )
     return parser.parse_args()
 
 
@@ -164,7 +170,7 @@ def _project(basis, vector):
 
 def _medium(args: argparse.Namespace):
     """The medium and the Gaussian intensity on its window; the table is always built in float64."""
-    table = build_pumping_table(T_OWNER, DETUNING)
+    table = build_pumping_table(T_OWNER, DETUNING, use_reflection=not args.full_table)
     transport = default_transport(table)
     jax.config.update("jax_enable_x64", args.dtype == "float64")
     if args.radial:

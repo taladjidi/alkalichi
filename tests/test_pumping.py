@@ -4,9 +4,21 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import native
+from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
+from alkalichi.nonlocal_chi import (
+    CELL_RADIUS,
+    chi_map,
+    default_transport,
+    nonlocal_medium,
+)
 from alkalichi.pumping import (
+    _ground_reflection,
+    _is_table_symmetric,
+    _reflection_orbit,
     build_pumping_table,
     interpolate_rows,
     interpolation_weights,
@@ -19,11 +31,35 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import production_basis
+from test_nonlocal_chi import _gaussian
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C
 DETUNING = -2e9  # Hz from F=2 -> F'=3
 WAIST = 2.23e-3  # m; owner beam
 N_VELOCITY = 5  # Doppler nodes; small for speed, the identities hold at any count
+N_SUBLEVELS = 8  # Rb87 ground sublevels: 2 (2I + 1), I = 3/2
+N_KEPT = 5  # one per m -> -m orbit: F = 1 m = -1, 0 and F = 2 m = -2, -1, 0
+MULTIPLICITY = (2, 1, 2, 2, 1)  # sublevels per kept population: +-m, or m = 0
+THERMAL_SUBLEVEL = 1 / 8  # 1/(2(2I + 1)) per ground sublevel (docs/explanation/obe.md)
+ASYMMETRY = 1e-10  # relative to max |S|: 100 x native.REFLECTION_RTOL; measured symmetry residual 1.1e-15
+POWER = 5.0  # W; owner working point
+WINDOW = 32  # pixels per side of the plane window
+WINDOW_CENTRE = (WINDOW - 1) / 2  # pixel index of the window centre
+WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_slab_solve_native.py
+RADIAL_NODES, RADIAL_EXTENT = 256, 25e-3  # radial grid of tests/test_nonlocal_chi.py, m
+TIGHT_TOLERANCE = 1e-10  # relative residual of the reduced-against-full solves
+CHI_SLACK = 10.0  # max |d chi| / max |chi - chi_zero| over tolerance (tests/test_slab_solve_native.py); measured 0.51 radial, 0.023 native, 0.008 jax
+DEVIATION_SLACK = 100.0  # max |d delta| / max |delta| over tolerance; measured 25 radial, 6.9 native, 0.77 jax
+REDUCTION_CASES = [
+    pytest.param(
+        "native",
+        marks=pytest.mark.skipif(
+            not native.available(), reason="native extension not built"
+        ),
+    ),
+    "jax",
+    "radial",
+]  # chi_map methods on the plane window, then the radial grid
 
 BASIS = production_basis()
 SUP = build_superoperators(BASIS)
@@ -47,6 +83,15 @@ CONSERVING = build_pumping_table(
     intensity_max=1e5,
     points_per_decade=1,
     n_velocity=N_VELOCITY,
+)
+CONSERVING_FULL = build_pumping_table(
+    TEMPERATURE,
+    DETUNING,
+    intensity_min=1e3,
+    intensity_max=1e5,
+    points_per_decade=1,
+    n_velocity=N_VELOCITY,
+    use_reflection=False,
 )
 
 
@@ -90,7 +135,8 @@ def test_zero_node_readout_is_linear_susceptibility():
 
 
 def test_generator_conserves_ground_population_without_local_rate():
-    column_sums = CONSERVING.generator.sum(axis=-2)
+    # The total of every sublevel is 1^T orbit p: weight each kept row by its multiplicity.
+    column_sums = CONSERVING.orbit.sum(axis=0) @ CONSERVING.generator
     assert np.abs(column_sums).max() <= 1e-13 * np.abs(CONSERVING.generator).max()
     np.testing.assert_allclose(
         CONSERVING.generator[0] @ CONSERVING.thermal, 0.0, atol=1e-9
@@ -101,8 +147,9 @@ def test_generator_conserves_ground_population_without_local_rate():
 def test_table_metadata():
     assert TABLE.intensities[0] == 0.0
     np.testing.assert_allclose(TABLE.intensities[1:], [1e3, 1e4, 1e5])
-    assert TABLE.generator.shape == (4, N_VELOCITY, 8, 8)
-    assert TABLE.thermal.sum() == pytest.approx(1.0)
+    assert TABLE.generator.shape == (4, N_VELOCITY, N_KEPT, N_KEPT)
+    assert TABLE.orbit.shape == (N_SUBLEVELS, N_KEPT)
+    assert (TABLE.orbit @ TABLE.thermal).sum() == pytest.approx(1.0)
     assert TABLE.speed == pytest.approx(
         float(RATES.doppler_width) * BASIS.wavelength["D2"] / (2 * np.pi), rel=1e-12
     )
@@ -153,3 +200,75 @@ def test_slow_fast_rejects_fast_thermal_source():
     thermal[fast[0]] = 1.0
     with pytest.raises(ValueError, match="ground populations only"):
         slow_fast_indices(BASIS, dataclasses.replace(SUP, thermal=thermal))
+
+
+def test_production_table_keeps_one_population_per_mirror_pair():
+    np.testing.assert_array_equal(CONSERVING.orbit.sum(axis=0), MULTIPLICITY)
+    np.testing.assert_array_equal(CONSERVING.orbit.sum(axis=1), np.ones(N_SUBLEVELS))
+    np.testing.assert_allclose(
+        CONSERVING.orbit @ CONSERVING.thermal, THERMAL_SUBLEVEL, rtol=1e-14
+    )
+    assert CONSERVING_FULL.generator.shape[-2:] == (N_SUBLEVELS, N_SUBLEVELS)
+    np.testing.assert_array_equal(CONSERVING_FULL.orbit, np.eye(N_SUBLEVELS))
+
+
+def test_reflection_symmetry_holds_and_a_broken_table_keeps_every_population():
+    slow, _ = slow_fast_indices(BASIS, SUP)
+    p = _ground_reflection(BASIS, slow)
+    assert p is not None
+    full = CONSERVING_FULL
+    arrays = (full.generator, full.readout, full.trace, full.thermal)
+    assert _is_table_symmetric(p, *arrays)
+    broken = full.generator.copy()
+    broken[-1, 0, 0, 1] += ASYMMETRY * np.abs(broken).max()
+    assert not _is_table_symmetric(p, broken, *arrays[1:])
+    reps, orbit = _reflection_orbit(p, broken, *arrays[1:])
+    np.testing.assert_array_equal(reps, np.arange(N_SUBLEVELS))
+    np.testing.assert_array_equal(orbit, np.eye(N_SUBLEVELS))
+
+
+def test_basis_without_sublevels_is_not_reduced():
+    hyperfine = build_basis("Rb87", ("D2",), "hyperfine")
+    table = build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        basis=hyperfine,
+        intensity_min=1e3,
+        intensity_max=1e4,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    assert _ground_reflection(hyperfine, np.asarray(hyperfine.ground)) is None
+    np.testing.assert_array_equal(table.orbit, np.eye(table.thermal.size))
+
+
+def _reduction_grid(case):
+    """Grid, intensity and chi_map method of a case: the plane window of a method, or "radial"."""
+    if case == "radial":
+        grid = radial_grid(RADIAL_NODES, RADIAL_EXTENT)
+        return grid, _gaussian(grid.r, POWER, WAIST), None
+    else:
+        x = (np.arange(WINDOW) - WINDOW_CENTRE) * (WINDOW_WIDTH / WINDOW)
+        intensity = _gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST)
+        return plane_grid(x, x, CELL_RADIUS), intensity, case
+
+
+def _slab(grid, table, intensity, method):
+    """chi, deviation and chi_zero of one slab solved at TIGHT_TOLERANCE."""
+    medium = nonlocal_medium(grid, table, default_transport(table))
+    chi, state = chi_map(medium, intensity, tolerance=TIGHT_TOLERANCE, method=method)
+    return np.asarray(chi), np.asarray(state.deviation), medium.chi_zero
+
+
+@pytest.mark.parametrize("case", REDUCTION_CASES)
+def test_reduced_table_gives_the_full_chi_and_populations(case):
+    grid, intensity, method = _reduction_grid(case)
+    chi, deviation, chi_zero = _slab(grid, CONSERVING, intensity, method)
+    full_chi, full_deviation, _ = _slab(grid, CONSERVING_FULL, intensity, method)
+    chi_error = np.abs(chi - full_chi).max() / np.abs(full_chi - chi_zero).max()
+    assert chi_error <= CHI_SLACK * TIGHT_TOLERANCE
+    sublevels = np.einsum("sg,vg...->vs...", CONSERVING.orbit, deviation)
+    deviation_error = (
+        np.abs(sublevels - full_deviation).max() / np.abs(full_deviation).max()
+    )
+    assert deviation_error <= DEVIATION_SLACK * TIGHT_TOLERANCE
