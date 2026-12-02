@@ -4,7 +4,7 @@ project(alkalichi LANGUAGES CXX)
 find_package(Python COMPONENTS Interpreter REQUIRED)
 find_package(Threads REQUIRED)
 
-# jax ships the XLA FFI headers; the CPU kernels include them in later tasks.
+# jax ships the XLA FFI headers; native/cpu/ffi.cpp includes them.
 execute_process(
   COMMAND ${Python_EXECUTABLE} -c "import jax.ffi; print(jax.ffi.include_dir())"
   OUTPUT_VARIABLE JAX_INCLUDE_DIR

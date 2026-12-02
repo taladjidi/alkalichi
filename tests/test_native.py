@@ -2,6 +2,7 @@
 
 import dataclasses
 
+import jax
 import numpy as np
 import pytest
 from alkalichi import native
@@ -504,6 +505,69 @@ def test_table_weak_field_limit():
     limit = np.sum(weights * np.sum(poles["gamma"], axis=1))
     table = native.table(plan_id, thetas, weights, np.array([0.0]))
     assert abs(table["chi"][0] - limit) / abs(limit) <= TABLE_RTOL
+
+
+@skip_without_library
+def test_pole_sums_matches_table():
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)[list(TABLE_INDICES)]
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    reference = native.table(plan_id, thetas, weights, rabi)
+    call = jax.jit(lambda t, w, r: native.pole_sums(t, w, r, plan_id, "float64"))
+    chi, slope, cubic, status = call(thetas, weights, rabi)
+    np.testing.assert_array_equal(np.asarray(status), reference["status"])
+    np.testing.assert_array_equal(
+        np.asarray(chi).view(np.complex128)[:, 0], reference["chi"]
+    )
+    assert complex(*np.asarray(slope)) == reference["slope"]
+    assert complex(*np.asarray(cubic)) == reference["cubic"]
+
+
+@skip_without_library
+def test_pole_sums_vmap_over_rabi():
+    basis, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    rabi = _table_rabi(basis)[list(TABLE_INDICES)]
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    batched = jax.vmap(
+        lambda r: native.pole_sums(thetas, weights, r[None], plan_id, "float64")[0]
+    )(rabi)
+    whole = native.pole_sums(thetas, weights, rabi, plan_id, "float64")[0]
+    np.testing.assert_array_equal(np.asarray(batched)[:, 0], np.asarray(whole))
+
+
+@skip_without_library
+def test_ffi_rejects_short_slope():
+    _, plan_id, rates, delta = _table_case("zeeman")
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    shapes = (
+        jax.ShapeDtypeStruct((1, 2), np.float64),
+        jax.ShapeDtypeStruct((1,), np.float64),  # slope must be [2]
+        jax.ShapeDtypeStruct((2,), np.float64),
+        jax.ShapeDtypeStruct((nodes.shape[0],), np.int32),
+    )
+    call = jax.ffi.ffi_call(native.FFI_TABLE, shapes)
+    with pytest.raises(Exception, match="slope"):
+        out = call(
+            thetas,
+            weights,
+            np.ones(1),
+            plan=np.int64(plan_id),
+            precision=np.int32(0),
+        )
+        out[0].block_until_ready()
+
+
+@skip_without_library
+def test_pole_sums_bad_plan_raises():
+    nodes, weights = doppler_mesh(TABLE_CLASSES)
+    thetas = np.zeros((nodes.shape[0], native.N_TERMS))
+    with pytest.raises(Exception, match=f"status {AK_PLAN_ERROR}"):
+        native.pole_sums(thetas, weights, np.ones(1), -1, "float64")[
+            0
+        ].block_until_ready()
 
 
 @skip_without_library

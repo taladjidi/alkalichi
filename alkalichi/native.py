@@ -11,6 +11,8 @@ import importlib.metadata
 import os
 import pathlib
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import scipy.linalg as sl
 
@@ -25,6 +27,7 @@ from alkalichi.liouvillian import (
 N_THREADS = os.cpu_count() or 1  # threads; one per core
 ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
 LIBRARY = "_alkalichi_cpu"  # CMake target, PREFIX ""
+FFI_TABLE = "alkalichi_cpu_table"  # XLA FFI handler symbol in native/cpu/ffi.cpp
 LIBRARY_SUFFIXES = (".so", ".dylib")  # Linux, macOS
 REFLECTION_RTOL = 1e-12  # relative; commutation measured 4.3e-17 (cpu.md rev4)
 LAPACK_ROUTINES = (
@@ -227,7 +230,23 @@ def _load() -> ctypes.CDLL | None:
     except OSError:
         return None
     _declare(lib)
-    return lib if _bind_lapack(lib) else None
+    if not _bind_lapack(lib):
+        return None
+    else:
+        return lib if _register_ffi(lib) else None
+
+
+def _register_ffi(lib: ctypes.CDLL) -> bool:
+    """Register the XLA FFI table handler; False if the library predates it (stale build)."""
+    try:
+        handler = getattr(lib, FFI_TABLE)
+    except AttributeError:
+        return False
+    else:
+        jax.ffi.register_ffi_target(
+            FFI_TABLE, jax.ffi.pycapsule(handler), platform="cpu"
+        )
+        return True
 
 
 def available() -> bool:
@@ -797,6 +816,37 @@ def table(
         "cubic": cubic.view(np.complex128)[0],
         "status": status,
     }
+
+
+def pole_sums(
+    theta: jax.Array, weight: jax.Array, rabi: jax.Array, plan_id: int, precision: str
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """`table` as one XLA FFI call, traceable under jit (no derivatives yet: N5).
+
+    theta [V, N_TERMS], weight [V], rabi [N] must be float64. Returns chi [N, 2] and slope, cubic [2]
+    as (re, im) pairs, and int32 status [V]; same sums and status codes as `table`. The call is
+    asynchronous: block on its results before `destroy(plan_id)`, which frees the plan it reads.
+    """
+    if _load() is None:
+        raise RuntimeError("native extension not built")
+    else:
+        pass  # library loaded, FFI target registered
+    n_velocity = theta.shape[0]
+    shapes = (
+        jax.ShapeDtypeStruct((rabi.shape[0], COMPLEX_PARTS), jnp.float64),
+        jax.ShapeDtypeStruct((COMPLEX_PARTS,), jnp.float64),
+        jax.ShapeDtypeStruct((COMPLEX_PARTS,), jnp.float64),
+        jax.ShapeDtypeStruct((n_velocity,), jnp.int32),
+    )
+    call = jax.ffi.ffi_call(FFI_TABLE, shapes, vmap_method="sequential")
+    chi, slope, cubic, status = call(
+        theta,
+        weight,
+        rabi,
+        plan=np.int64(plan_id),
+        precision=np.int32(PRECISIONS[precision]),
+    )
+    return chi, slope, cubic, status
 
 
 def destroy(plan_id: int) -> int:

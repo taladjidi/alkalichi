@@ -11,6 +11,7 @@ extern "C" {
 #define AK_ABI_VERSION 2
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
+#define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
 typedef struct {
   int32_t n, nnz;
   const int32_t *row, *col;        /* [nnz] union pattern of the AK_TERMS matrices, row-major sorted; row 0 = trace row (term 0 only) */
