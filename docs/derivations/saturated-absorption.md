@@ -6,8 +6,8 @@ kernelspec:
 
 # Saturated absorption to first order in the pump
 
-This page derives with [sympy](https://docs.sympy.org) the probe absorption of
-{doc}`../explanation/saturated-absorption` from the master equation of
+This page derives with [sympy](https://docs.sympy.org) the first-order limit of the probe
+absorption of {doc}`../explanation/saturated-absorption` from the master equation of
 {doc}`../explanation/obe`: in one velocity class the pump changes the populations to first
 order in its intensity and the probe reads them; over the velocities this gives the Lamb
 dips and the crossovers. The last section checks the results against alkalichi.
@@ -180,7 +180,7 @@ at $\nu + v/\lambda$: the class detunings in Hz are $\nu - \nu_i - v/\lambda$ (p
 $i$) and $\nu - \nu_j + v/\lambda$ (pump on $j$), and $L$ has the half width
 $\gamma_\perp/2\pi$, the $\nu_h = \Gamma/4\pi$ of the explanation page without collisions
 and transit. Weighted by the ground fractions $p_i$ and averaged over $v$, this is its
-$A(\nu)$.
+$A(\nu)$ to first order in $s$.
 
 ## Integral over the velocities
 
@@ -336,14 +336,15 @@ assert hole_error < HOLE_TOLERANCE * pump_saturation
 assert readout_error < READOUT_TOLERANCE
 ```
 
-Over the velocities, evaluate the integrals of the explanation page with its quadrature
-({func}`~alkalichi.doppler.doppler_mesh` on 4001 nodes,
+Over the velocities, evaluate the first-order integrals of the explanation page with the
+quadrature of its first-order check ({func}`~alkalichi.doppler.doppler_mesh` on 4001 nodes,
 {func}`~alkalichi.rates.most_probable_speed`,
 {func}`~alkalichi.constants.transition_frequency`) for the same two transitions at its
 25 °C, within $2\nu_h$ of the Lamb dips and the crossover: they differ from the
 Doppler-limit closed forms by a fraction of order $\nu_h\lambda/u$, the small parameter of
-the Doppler limit. The same closed forms give the ⁸⁵Rb F = 3 ratio quoted on that page:
-the co 3′,4′ crossover is more than twice as deep as the F′ = 3 Lamb dip.
+the Doppler limit. The same closed forms give the first-order limit of the ⁸⁵Rb F = 3
+ratio quoted on that page: the co 3′,4′ crossover is 2.2 times as deep as the F′ = 3 Lamb
+dip, against about twice at the $s = 0.5$ of its figure.
 
 ```{code-cell} python
 from alkalichi.constants import transition_frequency
@@ -354,7 +355,7 @@ CELL_TEMPERATURE = ZERO_CELSIUS + 25.0  # K; SAS_TEMPERATURE of the explanation 
 MESH_POINTS = 4001  # Doppler nodes; SAS_MESH_POINTS of the explanation page
 OFFSETS = np.linspace(-2.0, 2.0, 9)  # in units of nu_h around each feature
 DOPPLER_TOLERANCE = 1.5  # relative difference in units of nu_h lambda / u; measured 0.38 (holes), 0.98 (background)
-CLAIMED_RATIO = 2.0  # co 3',4' / F' = 3 depth in 85Rb F = 3, as stated on the explanation page
+QUOTED_RATIO = "2.2"  # first-order co 3',4' / F' = 3 depth in 85Rb F = 3, as quoted above; 2.01 at s = 0.5 on the explanation page
 
 
 def doppler_shift(isotope):
@@ -388,5 +389,5 @@ print(f"nu_h lambda / u = {small:.1e}; largest relative difference, in its units
 print(f"85Rb F = 3: co 3',4' / F' = 3 = {ratio_85:.2f}")
 assert hole_doppler_error < DOPPLER_TOLERANCE * small
 assert background_error < DOPPLER_TOLERANCE * small
-assert ratio_85 > CLAIMED_RATIO
+assert f"{ratio_85:.1f}" == QUOTED_RATIO
 ```
