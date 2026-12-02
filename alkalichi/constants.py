@@ -139,6 +139,9 @@ SPIN_EXCHANGE_CROSS_SECTION = (
     2.05e-18  # m^2 (2.05e-14 cm^2); Shuker arXiv:0807.3110 sec. IV.A
 )
 
+# Cell geometry.
+CELL_RADIUS = 12.7e-3  # m; inner radius of a 1-inch (25.4 mm) cell, owner input 2026-12-01 (a modelling choice, not measured)
+
 
 @dataclass(frozen=True)
 class DetuningReference:

@@ -32,11 +32,9 @@ from alkalichi.ballistic import (
     embed,
     kernel_multiplier,
 )
+from alkalichi.constants import CELL_RADIUS
 from alkalichi.pumping import PumpingTable, interpolate_rows, interpolation_weights
 
-CELL_RADIUS = (
-    12.7e-3  # m; assumed inner radius of a 1-inch (25.4 mm) cell, a modelling choice
-)
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l: 6.8e-6 at w = 2.23 mm, 1.3e-4 at w = 8 mm, 5 W (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-6  # relative residual; delta chi error 3.7e-6 of max |delta chi| at 5 W, 2.23 mm (docs/reference/tier2-accuracy.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; 26-41 matvecs reach 1e-6 on the owner regime (docs/reference/tier2-accuracy.md)
