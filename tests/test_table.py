@@ -13,9 +13,11 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.precision import get_precision, using_precision
 from alkalichi.susceptibility import (
+    chi_prefactor,
     collision_rates,
     core_detuning,
     default_velocity_points,
+    rabi_frequency,
     susceptibility,
 )
 from alkalichi.table import (
@@ -72,6 +74,8 @@ RESONANCE_RTOL = 2e-11  # relative per node, poles vs direct at 0 GHz; measured 
 GPU_VELOCITY = 21  # Doppler nodes of the GPU batch-size default check
 GPU_BATCH = 64  # GPU_MATRICES_PER_STEP 1344 / 21
 EXACT_NODES = (0, 24, 48)  # first, middle and last node of a 49-node table
+TWO_LEVEL_RANK = 1  # even-to-odd coupling rank of the two_level fixture (test_native test_parity_split)
+TWO_LEVEL_RTOL = 1e-12  # relative per node; measured 6.7e-16 on chi, 4.3e-19 on chi_zero (41 classes, 49 nodes, -2 GHz and 0 Hz)
 
 
 def _exact(intensity):
@@ -295,6 +299,58 @@ def test_poles_matches_direct_on_resonance():
     error = np.max(np.abs(poles.chi - direct.chi) / np.abs(direct.chi))
     assert error <= RESONANCE_RTOL
     assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=RESONANCE_RTOL)
+
+
+def _two_level_chi(basis, rates, delta, intensities):
+    """Doppler-averaged two-level chi(I) [N] and chi(0) on the N_VELOCITY mesh, in closed form.
+
+    Per class chi = (N d^2 / eps0 hbar) (i gamma - D) / (gamma^2 + D^2 + gamma Omega^2 / Gamma_1),
+    with gamma = (Gamma + Gamma_self) / 2 + Gamma_t, Gamma_1 = Gamma + Gamma_t and D = delta - k u x
+    (docs/derivations/two-level.md, "Susceptibility and saturation intensity").
+    """
+    x, w = (np.asarray(a) for a in doppler_mesh(N_VELOCITY))
+    decay = basis.decay_rate["D2"]
+    gamma = 0.5 * (decay + float(rates.self_broadening)) + float(rates.transit)
+    gamma_1 = decay + float(rates.transit)
+    d = float(delta) - float(rates.doppler_width) * x
+    rabi2 = np.asarray(rabi_frequency(intensities, basis.reduced_dipole["D2"])) ** 2
+    scale = 0.5 * float(chi_prefactor(rates.density, basis.reduced_dipole["D2"]))
+    numerator = 1j * gamma - d
+    chi = scale * np.sum(
+        w * numerator / (gamma**2 + d**2 + gamma * rabi2[:, None] / gamma_1), axis=1
+    )
+    return chi, complex(scale * np.sum(w * numerator / (gamma**2 + d**2)))
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("method", (None, "poles"))
+@pytest.mark.parametrize("detuning", (DETUNING, RESONANCE))
+def test_low_rank_falls_back_to_direct(two_level, method, detuning):
+    """Below native.min_rank() "poles" warns and gives the direct table, the two-level closed form."""
+    match = rf"rank r = {TWO_LEVEL_RANK}, below MIN_RANK = {native.min_rank()}"
+    with pytest.warns(UserWarning, match=match) as record:
+        fallback = build_chi_table(
+            T_OWNER,
+            WAIST,
+            detuning,
+            basis=two_level,
+            method=method,
+            devices=CPU,
+            **SMALL,
+        )
+    assert record[0].filename == __file__  # stacklevel points at the caller
+    direct = build_chi_table(
+        T_OWNER, WAIST, detuning, basis=two_level, method="direct", devices=CPU, **SMALL
+    )
+    assert (fallback.method, fallback.batch_size) == ("direct", direct.batch_size)
+    np.testing.assert_array_equal(fallback.chi, direct.chi)
+    assert fallback.chi_zero == direct.chi_zero
+    rates = collision_rates(two_level, "D2", T_OWNER, WAIST)
+    delta = core_detuning(two_level, detuning)
+    grid = table_intensities(1.0, 1e6, fallback.n_points)
+    chi, chi_zero = _two_level_chi(two_level, rates, delta, grid)
+    assert np.max(np.abs(fallback.chi / chi - 1)) <= TWO_LEVEL_RTOL
+    assert fallback.chi_zero == pytest.approx(chi_zero, rel=TWO_LEVEL_RTOL)
 
 
 def _singular_table(table, *args, **kwargs):

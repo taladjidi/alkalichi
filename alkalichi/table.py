@@ -2,6 +2,7 @@
 
 import functools
 import math
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -43,7 +44,9 @@ GPU_MATRICES_PER_STEP = 1344  # Liouvillians per lax.map step on GPU; 64 x 21, R
 INTENSITY_AXIS = (
     "intensity"  # name of the device-mesh axis the intensities are split over
 )
-METHODS = ("poles", "direct")  # table algorithms; poles needs the native extension
+# table algorithms; poles needs the native extension and a coupling rank >= native.min_rank()
+METHODS = ("poles", "direct")
+FALLBACK_STACKLEVEL = 3  # frames up to the caller of build_chi_table: _rank_fallback, build_chi_table, caller
 MIN_TABLE_POINTS = 2  # nodes; fewer cannot hold both grid edges
 
 
@@ -236,6 +239,22 @@ def _default_method() -> str:
         return "direct"
 
 
+def _rank_fallback(method: str, sup: SuperOperators, line: str, basis: Basis) -> str:
+    """method, or "direct" with a UserWarning if it is "poles" and the basis rank is below native.min_rank()."""
+    if method != "poles":
+        return method
+    rank = native.plan_rank(native.plan(sup, line, basis))
+    if rank < native.min_rank():
+        warnings.warn(
+            f"{native.rank_limit_message(rank)}; build_chi_table falls back to method='direct'",
+            UserWarning,
+            stacklevel=FALLBACK_STACKLEVEL,
+        )
+        return "direct"
+    else:
+        return method
+
+
 _SUPEROPERATORS: dict[int, tuple[Basis, SuperOperators]] = {}
 
 
@@ -411,7 +430,9 @@ def build_chi_table(
             else "mixed" on GPU and "float64" otherwise. With "poles" only its precision
             is used: "float32" runs the native float32 kernels, the others float64.
         method: Table algorithm in METHODS; defaults to "poles" if the native extension is
-            built, else "direct".
+            built, else "direct". "poles" falls back to "direct", with a UserWarning that names
+            the rank, when the even-to-odd coupling rank r of the basis is below
+            native.min_rank() (a two-level atom has r = 1); table.method records the one used.
 
     Returns:
         The ChiTable with chi(I_k) and the exact chi_zero.
@@ -456,6 +477,7 @@ def build_chi_table(
         pass
     mesh = _mesh_arrays(n_velocity)
     sup = _superoperators(basis)
+    method = _rank_fallback(method, sup, line, basis)
     intensities = table_intensities(intensity_min, intensity_max, n_points)
     if method == "poles":
         batch_size = None

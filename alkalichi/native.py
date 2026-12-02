@@ -4,6 +4,8 @@ The shared library is optional. It is built by scikit-build-core from native/ an
 `available()` is False when it is missing or reports another ABI_VERSION. Every array is built here in
 NumPy and handed to ak_plan_create.
 `pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
+The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK in native/cpu/checks.cpp);
+`poles`, `table`, `pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
 """
 
 import ctypes
@@ -187,6 +189,8 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.ak_direct.restype = ctypes.c_int
     lib.ak_cpu_plan_rank_oe.argtypes = (ctypes.c_int64,)
     lib.ak_cpu_plan_rank_oe.restype = ctypes.c_int64
+    lib.ak_cpu_min_rank.argtypes = ()
+    lib.ak_cpu_min_rank.restype = ctypes.c_int32
     lib.ak_poles.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -743,6 +747,86 @@ def direct(
     return out, dout
 
 
+def min_rank() -> int:
+    """Smallest even-to-odd coupling rank r the pole kernels take (MIN_RANK in native/cpu/checks.cpp).
+
+    Returns:
+        The limit, read from the loaded library.
+
+    Raises:
+        RuntimeError: If the native extension is not built.
+    """
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    else:
+        return int(lib.ak_cpu_min_rank())
+
+
+def plan_rank(plan_id: int) -> int:
+    """Rank r of the even-to-odd coupling R_oe of a plan: the number of poles per velocity class.
+
+    Args:
+        plan_id: Plan id from `plan`.
+
+    Returns:
+        r, the column count of the plan's p_o factor.
+
+    Raises:
+        RuntimeError: If the native extension is not built or the plan id is unknown.
+    """
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    else:
+        rank = int(lib.ak_cpu_plan_rank_oe(plan_id))
+    if rank < 0:
+        raise RuntimeError(f"unknown plan id {plan_id}")
+    else:
+        return rank
+
+
+def rank_limit_message(rank: int) -> str:
+    """Sentence naming a coupling rank r below the pole kernels' limit, and the limit.
+
+    Args:
+        rank: Even-to-odd coupling rank r of a plan (`plan_rank`).
+
+    Returns:
+        The sentence, without a final full stop.
+
+    Raises:
+        RuntimeError: If the native extension is not built.
+    """
+    return (
+        f"the even-to-odd coupling of this basis has rank r = {rank}, below "
+        f"MIN_RANK = {min_rank()} of the native pole kernels (native/cpu/checks.cpp)"
+    )
+
+
+def check_pole_rank(plan_id: int) -> int:
+    """Rank r of the plan, checked against the pole kernels' limit `min_rank()`.
+
+    Args:
+        plan_id: Plan id from `plan`.
+
+    Returns:
+        r, the number of poles per velocity class.
+
+    Raises:
+        ValueError: If r < `min_rank()`; the direct solvers have no such limit.
+        RuntimeError: If the native extension is not built or the plan id is unknown.
+    """
+    rank = plan_rank(plan_id)
+    if rank < min_rank():
+        raise ValueError(
+            f"{rank_limit_message(rank)}; use the direct solvers "
+            "(alkalichi.susceptibility, or build_chi_table with method='direct')"
+        )
+    else:
+        return rank
+
+
 def poles(
     plan_id: int, theta: np.ndarray, *, cond_max: float = 0.0
 ) -> dict[str, np.ndarray]:
@@ -752,7 +836,8 @@ def poles(
     Returns mu and gamma complex128 [V, rank_oe], slope and cubic complex128 [V] and int32
     status [V]: 0 poles, 1 fallback (mu and gamma zero), 2 singular sector block (all NaN).
     A class with NaN or inf in theta (outside the Rabi column) gets status 1 and non-finite slope
-    and cubic; the other classes are unaffected.
+    and cubic; the other classes are unaffected. ValueError if the plan's rank r is below
+    `min_rank()` (see `check_pole_rank`); RuntimeError for an unknown plan id.
     """
     theta = np.ascontiguousarray(theta, dtype=np.float64)
     _check_direct_shapes(theta, None)
@@ -765,9 +850,7 @@ def poles(
     lib = _load()
     if lib is None:
         raise RuntimeError("native extension not built")
-    rank = int(lib.ak_cpu_plan_rank_oe(plan_id))
-    if rank < 0:
-        raise RuntimeError(f"unknown plan id {plan_id}")
+    rank = check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
     mu = np.empty((n_velocity, rank), dtype=np.complex128)
     gamma = np.empty((n_velocity, rank), dtype=np.complex128)
@@ -821,6 +904,8 @@ def table(
     dtheta [n_dir, V, N_TERMS] (Rabi column 0) adds the tangents dchi [n_dir, N], dslope and
     dcubic [n_dir] (N5; None without dtheta). With dtheta the setup takes the geev path, whose
     condition (1-norm of the eigenvector matrix) is stricter: more classes may fall back to LU.
+    ValueError if the plan's rank r is below `min_rank()` (see `check_pole_rank`);
+    RuntimeError for an unknown plan id.
     """
     theta = np.ascontiguousarray(theta, dtype=np.float64)
     weight = np.ascontiguousarray(weight, dtype=np.float64)
@@ -845,6 +930,7 @@ def table(
     lib = _load()
     if lib is None:
         raise RuntimeError("native extension not built")
+    check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
     n_rabi = rabi.shape[0]
     chi = np.empty((n_rabi, COMPLEX_PARTS), dtype=np.float64)
@@ -898,11 +984,15 @@ def pole_sums(
     theta [V, N_TERMS], weight [V], rabi [N] must be float64. Returns chi [N, 2] and slope, cubic [2]
     as (re, im) pairs, and int32 status [V]; same sums and status codes as `table`. The call is
     asynchronous: block on its results before `destroy(plan_id)`, which frees the plan it reads.
+    ValueError for an unknown precision or a plan rank r below `min_rank()` (checked at trace
+    time, see `check_pole_rank`); RuntimeError for an unknown plan id.
     """
     if _load() is None:
         raise RuntimeError("native extension not built")
     else:
         pass  # library loaded, FFI target registered
+    code = _precision_code(precision)
+    check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
     shapes = (
         jax.ShapeDtypeStruct((rabi.shape[0], COMPLEX_PARTS), jnp.float64),
@@ -916,7 +1006,7 @@ def pole_sums(
         weight,
         rabi,
         plan=np.int64(plan_id),
-        precision=np.int32(_precision_code(precision)),
+        precision=np.int32(code),
     )
     return chi, slope, cubic, status
 
@@ -932,12 +1022,14 @@ def pole_sums_jvp(
     """`pole_sums` and its tangents along dtheta [D, V, N_TERMS] (Rabi column 0), one FFI call.
 
     Returns chi, slope, cubic, status as `pole_sums`, then dchi [D, N, 2], dslope and
-    dcubic [D, 2] as (re, im) pairs (N5). Same asynchrony caveat as `pole_sums`.
+    dcubic [D, 2] as (re, im) pairs (N5). Same asynchrony caveat and errors as `pole_sums`.
     """
     if _load() is None:
         raise RuntimeError("native extension not built")
     else:
         pass  # library loaded, FFI targets registered
+    code = _precision_code(precision)
+    check_pole_rank(plan_id)
     n_dir = dtheta.shape[0]
     shapes = (
         jax.ShapeDtypeStruct((rabi.shape[0], COMPLEX_PARTS), jnp.float64),
@@ -956,7 +1048,7 @@ def pole_sums_jvp(
             rabi,
             dtheta,
             plan=np.int64(plan_id),
-            precision=np.int32(_precision_code(precision)),
+            precision=np.int32(code),
         )
     )
 
@@ -1064,6 +1156,8 @@ def pole_susceptibility(
         chi(I) [N] complex, chi_zero and intensity_slope (m^2/W), all with chi_prefactor.
 
     Raises:
+        ValueError: If the even-to-odd coupling rank r of the basis is below `min_rank()`
+            (a two-level atom has r = 1); use alkalichi.susceptibility instead.
         NotImplementedError: When differentiated through the intensity or the mesh weights.
     """
     x, w = mesh

@@ -2,7 +2,9 @@
 
 namespace {
 
-constexpr int MIN_RANK = 3; // rows [q, Re t, Im t] carried through dormhr and dlahqr (poles.cpp)
+// Smallest rank_oe the pole kernels take: schur_form (poles.cpp) carries W = [q, Re t, Im t]
+// (k x 3) in the k x k buffer z and as rows 1..3 of the dlahqr Z (IHIZ = 3 <= N = k).
+constexpr int MIN_RANK = 3;
 
 } // namespace
 
@@ -75,6 +77,8 @@ ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dthe
 }
 
 ak_status check_rank(const Plan& p) { return p.rank_oe < MIN_RANK ? AK_E_SHAPE : AK_OK; }
+
+extern "C" AK_EXPORT int32_t ak_cpu_min_rank() { return MIN_RANK; }
 
 bool lapack_bound(const ak_lapack* lap) {
     return lap != nullptr && lap->dgehrd != nullptr && lap->dormhr != nullptr &&

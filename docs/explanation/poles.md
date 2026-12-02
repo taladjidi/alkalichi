@@ -32,8 +32,9 @@ $$A_e x_e + \Omega R_{eo} x_o = b_e, \qquad A_o x_o + \Omega R_{oe} x_e = 0 .$$
 Eliminating $x_o = -\Omega A_o^{-1} R_{oe} x_e$ leaves
 $(1 - \Omega^2 K)\,x_e = A_e^{-1} b_e$ with $K = A_e^{-1} R_{eo} A_o^{-1} R_{oe}$:
 the coherence per Rabi frequency depends on $\Omega$ only through $\Omega^2$, that is
-through $I$. $R_{oe}$ has low rank $r$, so $K$ acts on an $r$-dimensional subspace,
-where it is an $r \times r$ matrix $H$. With the eigenvalues $\mu_j$ of $H$ and residues
+through $I$. $R_{oe}$ has rank $r \le \min(n_e, n_o)$, with $n_e$ and $n_o$ the sizes of
+the two sectors, so $K$ acts on an $r$-dimensional subspace, where it is an $r \times r$
+matrix $H$. With the eigenvalues $\mu_j$ of $H$ and residues
 $\gamma_j$ that fold in the source and the readout, the coherence of one class is a sum
 of poles in $\Omega^2$:
 
@@ -42,8 +43,12 @@ $$\frac{\rho_{eg}(\Omega)}{\Omega} = \sum_{j=1}^{r} \frac{\gamma_j}{1 - \Omega^2
 \chi(I) = \frac{2Nd^2}{\varepsilon_0\hbar} \sum_v w_v \sum_j
 \frac{\gamma_{vj}}{1 - \Omega^2 \mu_{vj}} .$$
 
-Each class costs one reduction and one $r \times r$ eigenproblem, whatever the number
-of intensities; each intensity then costs $r N_v$ complex divisions. The same numbers give
+$r$ is not small: the hyperfine ⁸⁷Rb D2 basis has $n = 36$ real coordinates with
+$n_e = 20$, $n_o = 16$ and $r = 14$, and the production Zeeman basis, $n = 106$ folded
+to 53 by the reflection $m \to -m$, has $n_e = 29$, $n_o = 24$ and $r = 17$
+({doc}`../derivations/poles`). The gain is in the count, not the size: each class costs
+one reduction and one $r \times r$ eigenproblem, whatever the number of intensities;
+each intensity then costs $r N_v$ complex divisions. The same numbers give
 $\chi(0)$ from $\sum_j \gamma_j$ and the low-intensity slope $\mathrm{d}\chi/\mathrm{d}I$
 from $\sum_j \gamma_j \mu_j$, in closed form.
 
@@ -52,6 +57,21 @@ class falls back to a factorisation per intensity of the reduced system; a singu
 class makes {func}`~alkalichi.table.build_chi_table` raise `ValueError`. The pole method
 runs in the native C++ library ({func}`alkalichi.native.available` tells whether it is
 built); {doc}`../how-to/performance` gives the timings.
+
+## Rank limit of the native kernels
+
+The native pole kernels need $r \ge 3$ (`MIN_RANK` in `native/cpu/checks.cpp`, returned
+by {func}`alkalichi.native.min_rank`). Their Schur step carries the three vectors
+$\beta$, $\mathrm{Re}\,\tau$ and $\mathrm{Im}\,\tau$ of {doc}`../derivations/poles` as the
+first three rows of an $r \times r$ work matrix, which a smaller system does not have:
+the limit belongs to the kernel, not to the method. Every basis that
+{func}`~alkalichi.basis.build_basis` makes for one Rb line has $r \ge 6$ (⁸⁷Rb D1
+hyperfine), so only hand-built bases reach it; a two-level atom has $r = 1$, the open
+Λ of {doc}`../derivations/poles` $r = 3$. Below the limit,
+{func}`~alkalichi.table.build_chi_table` falls back to the direct method with a
+`UserWarning` that names $r$ and the limit, and records `method="direct"` in the table.
+{func}`alkalichi.native.poles` and {func}`alkalichi.native.pole_susceptibility`, which
+return the poles or their sums themselves, raise `ValueError` instead.
 
 ## Check: poles against the direct solve
 

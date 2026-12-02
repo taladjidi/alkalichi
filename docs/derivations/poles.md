@@ -395,8 +395,10 @@ included) and on three Gauss–Hermite Doppler classes. Their blocks and ranks m
 those derived above, and the pole sum must match the direct solve
 {func}`~alkalichi.susceptibility.coherence`. The native pole code needs $r \ge 3$
 ([`MIN_RANK`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/checks.cpp#L5),
-[`check_rank`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/checks.cpp#L77)),
-so only the open Λ also compares the poles and residues of {func}`alkalichi.native.poles`,
+[`check_rank`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/checks.cpp#L77);
+below it {func}`alkalichi.native.poles` raises `ValueError` and
+{func}`~alkalichi.table.build_chi_table` falls back to the direct method), so only the
+open Λ also compares the poles and residues of {func}`alkalichi.native.poles`,
 and $\chi(I)$, $\chi(0)$ and $\mathrm{d}\chi/\mathrm{d}I$ at $I = 0$ of
 {func}`alkalichi.native.pole_susceptibility` with
 $(2Nd^2/\varepsilon_0\hbar)\sum_v w_v\sum_j\gamma_{vj}/(1 - \Omega^2\mu_{vj})$ and its

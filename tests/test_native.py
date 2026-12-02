@@ -87,6 +87,8 @@ TABLE_STRIDE = (
 )
 NONFINITE_CLASS = 3  # velocity class given a NaN or inf theta in the non-finite tests
 UNKNOWN_PLAN = -1  # plan id never returned by ak_plan_create
+TWO_LEVEL_RANK = 1  # rank_oe of the two_level fixture (test_parity_split)
+OPEN_LAMBDA_RANK = 3  # rank_oe of the open_lambda fixture (test_parity_split)
 FALLBACK_RTOL = 1e-12  # N4 spec test 3 (ORCH: 1e-11 if it fails); measured 1.23e-15 (Zeeman, 4 nodes, -2 GHz)
 FLOAT32_CLASSES = (
     23  # velocity nodes of doppler_mesh(23), float32 band (N4 spec, test 4)
@@ -599,13 +601,21 @@ def test_table_concurrent_calls():
 
 
 @skip_without_library
-def test_pole_sums_bad_plan_raises():
+def test_pole_sums_destroyed_plan_raises(open_lambda):
+    """A plan destroyed after compilation makes the FFI call fail with AK_E_PLAN."""
+    plan_id = native.plan(build_superoperators(open_lambda), "D2", open_lambda)
     nodes, weights = doppler_mesh(TABLE_CLASSES)
     thetas = np.zeros((nodes.shape[0], native.N_TERMS))
+    compiled = (
+        jax.jit(
+            functools.partial(native.pole_sums, plan_id=plan_id, precision="float64")
+        )
+        .lower(thetas, weights, np.ones(1))
+        .compile()
+    )
+    assert native.destroy(plan_id) == 0
     with pytest.raises(Exception, match=f"status {AK_PLAN_ERROR}"):
-        native.pole_sums(thetas, weights, np.ones(1), -1, "float64")[
-            0
-        ].block_until_ready()
+        compiled(thetas, weights, np.ones(1))[0].block_until_ready()
 
 
 @skip_without_library
@@ -1026,8 +1036,14 @@ def test_validators_raise(call, match):
         pytest.param(
             lambda: native.table(UNKNOWN_PLAN, _ROWS, _WEIGHTS, _RABI),
             RuntimeError,
-            rf"ak_table failed with status {AK_PLAN_ERROR} \(AK_E_PLAN\)",
+            "unknown plan id",
             id="table",
+        ),
+        pytest.param(
+            lambda: native.pole_sums(_ROWS, _WEIGHTS, _RABI, UNKNOWN_PLAN, "float64"),
+            RuntimeError,
+            "unknown plan id",
+            id="pole-sums-plan",
         ),
         pytest.param(
             lambda: native.pole_sums(_ROWS, _WEIGHTS, _RABI, UNKNOWN_PLAN, "float16"),
@@ -1074,6 +1090,63 @@ def test_without_library_raises(call, monkeypatch):
     monkeypatch.setattr(native, "_load", lambda: None)
     with pytest.raises(RuntimeError, match="native extension not built"):
         call()
+
+
+@skip_without_library
+def test_min_rank_between_fixtures(two_level, open_lambda):
+    """MIN_RANK rejects the two-level atom (r = 1) and accepts the open Lambda (r = 3)."""
+    low = native.plan(build_superoperators(two_level), "D2", two_level)
+    boundary = native.plan(build_superoperators(open_lambda), "D2", open_lambda)
+    assert native.plan_rank(low) == TWO_LEVEL_RANK < native.min_rank()
+    assert native.min_rank() <= native.plan_rank(boundary) == OPEN_LAMBDA_RANK
+    assert native.check_pole_rank(boundary) == OPEN_LAMBDA_RANK
+    rates = collision_rates(open_lambda, "D2", TEMPERATURE, WAIST)
+    nodes, _ = doppler_mesh(POLE_POINTS)
+    poles = native.poles(boundary, _class_thetas(rates, 0.0, nodes, 0.0))
+    assert poles["mu"].shape == (POLE_POINTS, OPEN_LAMBDA_RANK)
+
+
+@skip_without_library
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda plan_id, basis: native.poles(plan_id, _ROWS), id="poles"),
+        pytest.param(
+            lambda plan_id, basis: native.table(plan_id, _ROWS, _WEIGHTS, _RABI),
+            id="table",
+        ),
+        pytest.param(
+            lambda plan_id, basis: native.pole_sums(
+                _ROWS, _WEIGHTS, _RABI, plan_id, "float64"
+            ),
+            id="pole-sums",
+        ),
+        pytest.param(
+            lambda plan_id, basis: native.pole_sums_jvp(
+                _ROWS, _WEIGHTS, _RABI, _ROWS[None], plan_id, "float64"
+            ),
+            id="pole-sums-jvp",
+        ),
+        pytest.param(
+            lambda plan_id, basis: native.pole_susceptibility(
+                _RABI,
+                basis=basis,
+                sup=build_superoperators(basis),
+                line="D2",
+                delta=0.0,
+                rates=collision_rates(basis, "D2", TEMPERATURE, WAIST),
+                mesh=doppler_mesh(POLE_POINTS),
+            ),
+            id="pole-susceptibility",
+        ),
+    ],
+)
+def test_low_rank_pole_calls_raise(two_level, call):
+    """Below MIN_RANK the pole functions raise ValueError naming r and the limit, not AK_E_SHAPE."""
+    plan_id = native.plan(build_superoperators(two_level), "D2", two_level)
+    match = rf"rank r = {TWO_LEVEL_RANK}, below MIN_RANK = {native.min_rank()}"
+    with pytest.raises(ValueError, match=match):
+        call(plan_id, two_level)
 
 
 def test_plan_failure_names_status(two_level, monkeypatch):

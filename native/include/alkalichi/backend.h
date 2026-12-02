@@ -44,6 +44,7 @@ ak_status ak_plan_destroy(ak_plan plan);
 ak_status ak_direct(ak_plan, const ak_context *, int64_t batch, const double *theta /*[B][6]*/,
                     int32_t n_dir, const double *dtheta /*[n_dir][B][6] or NULL*/,
                     double *readout /*[B][2]*/, double *dreadout /*[n_dir][B][2] or NULL*/);
+/* ak_poles and ak_table return AK_E_SHAPE when rank_oe < ak_cpu_min_rank() (native/cpu/checks.h). */
 ak_status ak_poles(ak_plan, const ak_context *, int64_t n_velocity, const double *theta /*[V][6]*/,
                    int32_t n_dir, const double *dtheta /*[n_dir][V][6] or NULL*/,
                    double *mu, double *gamma /*[V][rank_oe][2]*/, double *e, double *f /*[n_dir][V][rank_oe][2] or NULL*/,
