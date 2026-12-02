@@ -186,11 +186,24 @@ uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6 --metho
 | Mac native | 128² (288²) | 8 | 1.235 | 198 | 0.557 | 131 | 0.163 | 27.1 |
 | Mac native | 256² (576²) | 5 | 1.936 | 200 | 1.186 | 131 | 0.406 | 29.2 |
 | Mac native | 256² (576²) | 8 | 2.558 | 198 | 1.502 | 131 | 0.650 | 33.2 |
+| Box native, 8 threads | 128² (288²) | 5 | 0.489 | 200 | 0.295 | 131 | 0.102 | 1.9 |
+| Box native, 8 threads | 128² (288²) | 8 | 0.816 | 198 | 0.517 | 131 | 0.162 | 3.1 |
+| Box native, 8 threads | 256² (576²) | 5 | 2.174 | 200 | 1.383 | 131 | 0.406 | 4.0 |
+| Box native, 8 threads | 256² (576²) | 8 | 3.457 | 198 | 2.236 | 131 | 0.649 | 5.6 |
+| Box native, 8 threads | 512² (1125²) | 5 | 9.859 | 200 | 6.307 | 131 | 1.619 | 6.4 |
+| Box native, 8 threads | 512² (1125²) | 8 | 15.64 | 198 | 10.27 | 131 | 2.590 | 7.9 |
 
 The reduction leaves the iteration count as it was (±2 calls) and cuts the per-call bytes and the
-memory to about 5/8. Still to run, each with and without `--full-table`: 512² on the Mac
-(`--window 512 --pixel 25e-6 --method native`) and the box CPU (`--threads 8 --ceiling 22.5`
-at 128², 256² and 512²).
+memory to about 5/8. The box rows (Ryzen 3 4100, 2026-12-03, d6372c6, `--threads 8 --ceiling 22.5`,
+under the timing lock) are the measurement on a machine no other timing shares:
+1.59 to 1.67 times faster cold and 1.62 to 1.75 times warm. At 512² cold the reduced solve spends
+3.36 s in the vector sweeps, 2.42 s in the column transforms, 1.82 s in the row transforms, 1.55 s in
+the update pass and 0.50 s in the setup, and moves its bytes at 76 % of the 22.5 GB/s ceiling (75 %
+with 8 populations): the box solve is bandwidth-bound. The operator alone
+(`bench_slab_native.py --window 512 --threads 8 --no-jax`) takes 31.0 ms per call with 5
+populations (rows 9.7, columns 12.9, update 8.4 ms; 45 % of the ceiling) against 73.5 ms with 8
+(14.3, 19.3, 39.9 ms; 30 %). Still to run: 512² on a quiet Mac
+(`--window 512 --pixel 25e-6 --method native`, with and without `--full-table`).
 
 The box GPU cannot allocate the 512² solve (XLA asks for 7.57 GiB of 8), in float32 either. In
 float32 the true residual stalls at 1.4e-5, above the 1e-6 target, so the solve runs through its
@@ -263,9 +276,31 @@ one solve each:
 |---|---|---|---|---|
 | 128² × 100 µm (288²) | 193–196 calls, 1.22–1.46 s | 149–150, 0.76–1.22 s | 95–96, 0.66–0.76 s | 71–76, 0.59–0.62 s |
 | 256² × 50 µm (576²) | 195–196 calls, 0.91–2.80 s | 149–150, 0.61–1.80 s | 95–96, 0.41–1.20 s | 60–76, 0.31–0.93 s |
-| 512² × 25 µm (1125²) | | | | |
 
 Forming the quadratic start took 0.008–0.013 s at 128² and 0.015–0.051 s at 256².
+
+2026-12-03, f811ef6, box (Ryzen 3 4100, `--threads 8`, under the timing lock, load average
+3.7–7.8), same working point, slabs 4–6 of 6, one solve each; "g" is the populations per class
+(8 with `--full-table`). The last column is the time `chi_map` takes to form the quadratic start
+(NumPy, one thread), which the solve times leave out:
+
+```bash
+uv run python benchmarks/bench_slab_march.py --window 512 --threads 8 [--full-table]
+```
+
+| Window (box) | g | Cold | Last deviation | Linear | Quadratic | Forming the quadratic start |
+|---|---|---|---|---|---|---|
+| 128² × 100 µm (288²) | 5 | 196–197 calls, 0.47–0.48 s | 151, 0.34 s | 95–98, 0.22 s | 71–76, 0.17–0.18 s | 0.03 s |
+| 256² × 50 µm (576²) | 5 | 196–197, 2.15–2.36 s | 151, 1.62–1.72 s | 95–98, 1.07–1.11 s | 67–76, 0.78–0.86 s | 0.11–0.13 s |
+| 512² × 25 µm (1125²) | 5 | 196–197, 9.56–10.09 s | 151, 7.15–7.41 s | 95–98, 4.66–4.82 s | 61–68, 3.29–3.65 s | 0.55–2.53 s |
+| 512² × 25 µm (1125²) | 8 | 195–196, 15.55–17.36 s | 149–150, 11.53–11.69 s | 95–96, 7.50–7.92 s | 60–67, 5.36–5.81 s | 1.52–4.66 s |
+
+On the box the quadratic start more than halves the solve of a march slab (3.3 s against 7.2 s at
+512² with 5 populations), but forming it is not free there: 0.55 s at best at 512² (three 0.57 GiB
+deviations combined through NumPy temporaries on one thread, in freshly mapped memory; the first
+measured slab took 2.5 s), against 0.11 s on the Mac with 8 populations. Forming the start inside
+`ak_slab_solve`, on
+the pool and in the solution's own buffer, is the open lever.
 
 A vortex-pair march at the same working point (512² × 25 µm, six consecutive 1 mm slabs at
 z ≈ 4.5 cm; its input field is not in the repo) gave the same picture: 226–235 operator calls
