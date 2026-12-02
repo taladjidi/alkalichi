@@ -101,17 +101,18 @@ int oversubscribed_case() {
     return one_job(n_threads, 4 * n_threads, false) + one_job(4, 32, false);
 }
 
-// An exception on the caller thread must not return while workers still run the job.
-int exception_case() {
+// An exception on the caller thread (on_worker false) or on a worker (true) is rethrown on the
+// caller, not before every thread is done, and does not terminate.
+int exception_case(bool on_worker) {
     for (int attempt = 0; attempt < EXCEPTION_TRIES; ++attempt) {
         std::atomic<int> running{0};
         std::atomic<bool> thrown{false};
         try {
             parallel_for(EXCEPTION_ITEMS, 4, 1, [&](int64_t, int32_t thread) {
                 ++running;
-                if (thread == 0 && !thrown.exchange(true)) {
+                if ((thread != 0) == on_worker && !thrown.exchange(true)) {
                     --running;
-                    throw std::runtime_error("thread 0");
+                    throw std::runtime_error("drawn thread");
                 } else {
                     std::this_thread::sleep_for(WORKER_DELAY);
                     --running;
@@ -121,8 +122,22 @@ int exception_case() {
             return (running != 0) + one_job(4, 32, false); // pool reusable after the throw
         }
     }
-    std::fprintf(stderr, "thread 0 never drew an item\n");
+    std::fprintf(stderr, "the throwing thread never drew an item\n");
     return 1;
+}
+
+// A worker exception while the pool is busy: the call's own threads, rethrown on its caller.
+int busy_exception_case() {
+    std::atomic<int> bad{0};
+    parallel_for(2, 2, 1, [&](int64_t item, int32_t) {
+        if (item == 0) {
+            std::thread other([&] { bad += exception_case(true); });
+            other.join();
+        } else {
+            // the other item keeps a worker in the job
+        }
+    });
+    return bad;
 }
 
 int fork_case() {
@@ -160,7 +175,11 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(name, "oversubscribed") == 0) {
         bad = oversubscribed_case();
     } else if (std::strcmp(name, "exception") == 0) {
-        bad = exception_case();
+        bad = exception_case(false);
+    } else if (std::strcmp(name, "worker_exception") == 0) {
+        bad = exception_case(true);
+    } else if (std::strcmp(name, "busy_exception") == 0) {
+        bad = busy_exception_case();
     } else if (std::strcmp(name, "fork") == 0) {
         bad = fork_case();
     } else {

@@ -1,22 +1,33 @@
 """Deadlock and correctness stress of the native thread pool (native/cpu/pool.cpp).
 
 Each case runs tests/native/pool_stress.cpp in a subprocess with a timeout, so a deadlock fails
-the test instead of hanging the suite.
+the test instead of hanging the suite. The fork test does the same through the Python package.
 """
 
-import os
+import multiprocessing
 import pathlib
-import shutil
 import subprocess
 
+import numpy as np
 import pytest
+from alkalichi import native
+from alkalichi.basis import build_basis
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
+from alkalichi.table import table_intensities
+from conftest import COMPILER
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "tests" / "native" / "pool_stress.cpp"
 SOURCES = (ROOT / "native" / "cpu" / "pool.cpp",)
-COMPILER = os.environ.get("CXX") or shutil.which("c++")
 COMPILE_FLAGS = ("-std=c++20", "-O1", "-pthread")
 CASE_TIMEOUT = 60.0  # s; every case finishes in under 2 s on the M3 Max and the x86 box
+FORK_TEMPERATURE = 423.15  # K; owner table (Note 5)
+FORK_WAIST = 2.23e-3  # m; owner table (Note 5)
+FORK_DETUNING = -2e9  # Hz from F2_F3p
+FORK_CLASSES = 41  # velocity nodes: classes split over the pool threads
+FORK_NODES = 49  # intensity nodes over 1-1e6 W/m^2
 CASES = (
     "serial",
     "nested",
@@ -24,6 +35,8 @@ CASES = (
     "busy",
     "oversubscribed",
     "exception",
+    "worker_exception",
+    "busy_exception",
     "fork",
 )
 
@@ -57,3 +70,45 @@ def test_pool_case(driver, case):
         [str(driver), case], capture_output=True, text=True, timeout=CASE_TIMEOUT
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _fork_table() -> dict:
+    """Plan id and inputs of a Zeeman D2 chi table, with its chi computed here (the pool runs)."""
+    basis = build_basis("Rb87", ("D2",), "zeeman")
+    plan_id = native.plan(build_superoperators(basis), "D2", basis)
+    rates = collision_rates(basis, "D2", FORK_TEMPERATURE, FORK_WAIST)
+    nodes, weights = (np.asarray(a) for a in doppler_mesh(FORK_CLASSES))
+    theta = np.asarray(
+        native.velocity_theta(core_detuning(basis, FORK_DETUNING), rates, nodes)
+    )
+    intensities = table_intensities(1.0, 1e6, FORK_NODES)
+    rabi = np.asarray(rabi_frequency(intensities, basis.reduced_dipole["D2"]))
+    args = (plan_id, theta, weights, rabi)
+    return {"args": args, "chi": native.table(*args)["chi"]}
+
+
+def _child_table(args, chi) -> None:
+    """Child process: recompute the table on the pool inherited across fork; exit 1 if it differs."""
+    raise SystemExit(0 if np.array_equal(native.table(*args)["chi"], chi) else 1)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.filterwarnings(
+    "ignore:.*fork"
+)  # the fork is the test; the child runs no JAX
+def test_fork_after_pool_started():
+    # The child gets a fresh pool (the parent's workers do not exist there); the parent keeps its own.
+    table = _fork_table()
+    child = multiprocessing.get_context("fork").Process(
+        target=_child_table, args=(table["args"], table["chi"])
+    )
+    child.start()
+    child.join(CASE_TIMEOUT)
+    exit_code = child.exitcode
+    if exit_code is None:  # deadlocked
+        child.kill()
+        child.join()
+    else:
+        pass  # finished
+    assert exit_code == 0
+    np.testing.assert_array_equal(native.table(*table["args"])["chi"], table["chi"])

@@ -1,7 +1,7 @@
-"""Native CPU backend: ABI v2 system arrays of the reflection-reduced Liouvillian, and plans.
+"""Native CPU backend: ABI v3 system arrays of the reflection-reduced Liouvillian, and plans.
 
 The shared library is optional. It is built by scikit-build-core from native/ and loaded through ctypes;
-`available()` is False when it is missing or reports another ABI_VERSION. Every array is built here in
+`available()` is False when it is missing or reports another ABI_VERSION (with a warning naming both). Every array is built here in
 NumPy and handed to ak_plan_create.
 `pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
 The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK in native/cpu/checks.cpp);
@@ -14,6 +14,7 @@ import importlib
 import importlib.metadata
 import os
 import pathlib
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -51,7 +52,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 2  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 3  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -245,16 +246,27 @@ def _bind_lapack(lib: ctypes.CDLL) -> bool:
     return lib.ak_cpu_set_lapack(ctypes.pointer(routines)) == AK_OK
 
 
-def _abi_matches(lib: ctypes.CDLL) -> bool:
-    """True if the library reports ABI_VERSION; False for another layout or a build that predates the check."""
+def _abi_version(lib: ctypes.CDLL) -> int | None:
+    """ABI version the library reports; None for a build that predates ak_cpu_abi_version."""
     try:
         version = lib.ak_cpu_abi_version
     except AttributeError:
-        return False
+        return None
     else:
         version.argtypes = ()
         version.restype = ctypes.c_int32
-        return int(version()) == ABI_VERSION
+        return int(version())
+
+
+def _warn_abi(path: pathlib.Path, found: int | None) -> None:
+    """Warn that the library at path is not used: it reports ABI version found, not ABI_VERSION."""
+    reported = "no ABI version" if found is None else f"ABI version {found}"
+    warnings.warn(
+        f"native library {path} reports {reported}, alkalichi expects {ABI_VERSION}: "
+        "it is not used, so build_chi_table falls back to method='direct'; rebuild it "
+        "(uv sync --reinstall-package alkalichi)",
+        UserWarning,
+    )
 
 
 @functools.cache
@@ -267,8 +279,10 @@ def _load() -> ctypes.CDLL | None:
         lib = ctypes.CDLL(str(path))
     except OSError:
         return None
-    if not _abi_matches(lib):
-        return None  # stale build: its structs may not match _System and _Context
+    found = _abi_version(lib)
+    if found != ABI_VERSION:
+        _warn_abi(path, found)
+        return None  # stale build: its structs and symbols may not match _System, _Context, _declare
     else:
         _declare(lib)
     if not _bind_lapack(lib):
@@ -602,7 +616,7 @@ def _pack(
     even: np.ndarray,
     odd: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """ABI v2 arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
+    """ABI v3 arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
     row, col = np.nonzero(pattern)
     rabi = terms[RABI_TERM]
     p_e, q_e = interpolative(rabi[np.ix_(even, odd)])
@@ -629,7 +643,7 @@ def _pack(
 def system_arrays(
     sup: SuperOperators, line: str, basis: Basis
 ) -> dict[str, np.ndarray]:
-    """ABI v2 arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
+    """ABI v3 arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
     terms = _term_matrices(sup, line)
     rhs = _term_rhs(np.asarray(sup.thermal, dtype=float))
     readout = np.asarray(sup.readout[line], dtype=complex)
@@ -708,7 +722,7 @@ def direct(
 
     theta is [B, N_TERMS] and dtheta is [n_dir, B, N_TERMS] (directions first), float64.
     Returns complex128 readout [B] and dreadout [n_dir, B] (None without dtheta). A zero or
-    non-finite pivot propagates NaN into the readout; no per-system status (ABI v2).
+    non-finite pivot propagates NaN into the readout; no per-system status (ABI v3).
     """
     theta = np.ascontiguousarray(theta, dtype=np.float64)
     tangents = (
@@ -786,6 +800,21 @@ def plan_rank(plan_id: int) -> int:
         return rank
 
 
+def below_min_rank(rank: int) -> bool:
+    """Whether the pole kernels reject an even-to-odd coupling rank r, i.e. r < `min_rank()`.
+
+    Args:
+        rank: Even-to-odd coupling rank r of a plan (`plan_rank`).
+
+    Returns:
+        True if r is below the limit.
+
+    Raises:
+        RuntimeError: If the native extension is not built.
+    """
+    return rank < min_rank()
+
+
 def rank_limit_message(rank: int) -> str:
     """Sentence naming a coupling rank r below the pole kernels' limit, and the limit.
 
@@ -818,7 +847,7 @@ def check_pole_rank(plan_id: int) -> int:
         RuntimeError: If the native extension is not built or the plan id is unknown.
     """
     rank = plan_rank(plan_id)
-    if rank < min_rank():
+    if below_min_rank(rank):
         raise ValueError(
             f"{rank_limit_message(rank)}; use the direct solvers "
             "(alkalichi.susceptibility, or build_chi_table with method='direct')"

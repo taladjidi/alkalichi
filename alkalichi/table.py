@@ -244,7 +244,7 @@ def _rank_fallback(method: str, sup: SuperOperators, line: str, basis: Basis) ->
     if method != "poles":
         return method
     rank = native.plan_rank(native.plan(sup, line, basis))
-    if rank < native.min_rank():
+    if native.below_min_rank(rank):
         warnings.warn(
             f"{native.rank_limit_message(rank)}; build_chi_table falls back to method='direct'",
             UserWarning,

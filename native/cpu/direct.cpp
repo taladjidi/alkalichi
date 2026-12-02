@@ -39,7 +39,7 @@ void run_direct_batch(const Plan* plan, ak_precision precision, int32_t n_thread
                       const double* theta, int32_t n_dir, const double* dtheta, double* readout,
                       double* dreadout) {
     // A zero or non-finite pivot propagates NaN into the readout; no per-system status (ABI
-    // v2).
+    // v3).
     const DirectBatch job{plan, n_threads, batch, theta, n_dir, dtheta, readout, dreadout};
     select_kernel(precision)(job);
 }

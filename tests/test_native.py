@@ -5,6 +5,8 @@ import ctypes
 import ctypes.util
 import dataclasses
 import functools
+import pathlib
+import subprocess
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +29,7 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import table_intensities
+from conftest import COMPILER, OPEN_LAMBDA_RANK, TWO_LEVEL_RANK, TWO_PAIRS_RANK
 
 # Rb87 D2 Zeeman live order; SCRATCH/ncpu/rev4/lu/perm_red_live.npy, reproduced from the 6-term reduced pattern.
 ZEEMAN_ORDER = (
@@ -87,8 +90,8 @@ TABLE_STRIDE = (
 )
 NONFINITE_CLASS = 3  # velocity class given a NaN or inf theta in the non-finite tests
 UNKNOWN_PLAN = -1  # plan id never returned by ak_plan_create
-TWO_LEVEL_RANK = 1  # rank_oe of the two_level fixture (test_parity_split)
-OPEN_LAMBDA_RANK = 3  # rank_oe of the open_lambda fixture (test_parity_split)
+STALE_ABI_VERSION = 2  # reported by tests/native/stale_abi.cpp
+STALE_ABI_SOURCE = pathlib.Path(__file__).parent / "native" / "stale_abi.cpp"
 FALLBACK_RTOL = 1e-12  # N4 spec test 3 (ORCH: 1e-11 if it fails); measured 1.23e-15 (Zeeman, 4 nodes, -2 GHz)
 FLOAT32_CLASSES = (
     23  # velocity nodes of doppler_mesh(23), float32 band (N4 spec, test 4)
@@ -117,7 +120,7 @@ skip_without_library = pytest.mark.skipif(
 
 
 def _basis(name, request):
-    if name in ("two_level", "open_lambda"):
+    if name in ("two_level", "two_pairs", "open_lambda"):
         return request.getfixturevalue(name)
     return build_basis("Rb87", ("D2",), name)
 
@@ -128,6 +131,7 @@ def _basis(name, request):
         ("zeeman", (29, 24, 17, 17)),
         ("hyperfine", (20, 16, 14, 14)),
         ("two_level", (2, 2, 1, 1)),
+        ("two_pairs", (4, 4, 2, 2)),
         ("open_lambda", (5, 4, 3, 3)),
     ],
 )
@@ -1084,6 +1088,10 @@ def test_library_calls_raise(call, error, match):
             id="pole-sums-jvp",
         ),
         pytest.param(lambda: native.destroy(0), id="destroy"),
+        pytest.param(native.min_rank, id="min-rank"),
+        pytest.param(lambda: native.plan_rank(0), id="plan-rank"),
+        pytest.param(lambda: native.below_min_rank(0), id="below-min-rank"),
+        pytest.param(lambda: native.check_pole_rank(0), id="check-pole-rank"),
     ],
 )
 def test_without_library_raises(call, monkeypatch):
@@ -1093,11 +1101,15 @@ def test_without_library_raises(call, monkeypatch):
 
 
 @skip_without_library
-def test_min_rank_between_fixtures(two_level, open_lambda):
-    """MIN_RANK rejects the two-level atom (r = 1) and accepts the open Lambda (r = 3)."""
+def test_min_rank_between_fixtures(two_level, two_pairs, open_lambda):
+    """MIN_RANK rejects the two-level atom (r = 1) and two pairs (r = 2), and accepts the open Lambda (r = 3)."""
     low = native.plan(build_superoperators(two_level), "D2", two_level)
+    below = native.plan(build_superoperators(two_pairs), "D2", two_pairs)
     boundary = native.plan(build_superoperators(open_lambda), "D2", open_lambda)
     assert native.plan_rank(low) == TWO_LEVEL_RANK < native.min_rank()
+    assert native.plan_rank(below) == TWO_PAIRS_RANK == native.min_rank() - 1
+    assert native.below_min_rank(TWO_PAIRS_RANK)
+    assert not native.below_min_rank(OPEN_LAMBDA_RANK)
     assert native.min_rank() <= native.plan_rank(boundary) == OPEN_LAMBDA_RANK
     assert native.check_pole_rank(boundary) == OPEN_LAMBDA_RANK
     rates = collision_rates(open_lambda, "D2", TEMPERATURE, WAIST)
@@ -1160,14 +1172,65 @@ def test_plan_failure_names_status(two_level, monkeypatch):
 
 @skip_without_library
 def test_abi_mismatch_disables_library(monkeypatch):
-    """A library of another ABI_VERSION, or one without ak_cpu_abi_version, is not used."""
+    """A library of another ABI_VERSION, or one without ak_cpu_abi_version, is not used, with one warning."""
     libc = ctypes.CDLL(ctypes.util.find_library("c"))
-    assert not native._abi_matches(libc)
-    monkeypatch.setattr(native, "ABI_VERSION", native.ABI_VERSION + 1)
+    assert native._abi_version(libc) is None
+    expected = native.ABI_VERSION + 1
+    monkeypatch.setattr(native, "ABI_VERSION", expected)
     native._load.cache_clear()
     try:
-        assert not native.available()
+        with pytest.warns(UserWarning) as record:
+            assert not native.available()
+            assert not native.available()  # cached: no second warning
     finally:
         monkeypatch.undo()
         native._load.cache_clear()
+    assert len(record) == 1
+    message = str(record[0].message)
+    assert (
+        f"reports ABI version {expected - 1}, alkalichi expects {expected}" in message
+    )
     assert native.available()
+
+
+@pytest.fixture
+def stale_library(tmp_path):
+    """Path of a library that reports ABI version STALE_ABI_VERSION and lacks ak_cpu_min_rank."""
+    if COMPILER is None:
+        pytest.skip("no C++ compiler")
+    else:
+        pass  # compiler found
+    path = tmp_path / f"{native.LIBRARY}.so"
+    subprocess.run(
+        [
+            COMPILER,
+            "-std=c++20",
+            "-shared",
+            "-fPIC",
+            str(STALE_ABI_SOURCE),
+            "-o",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def test_stale_abi_disables_library(stale_library, monkeypatch):
+    """An ABI-2 build, without ak_cpu_min_rank, is not used: available() warns once and is False."""
+    monkeypatch.setattr(native, "_library_path", lambda name: stale_library)
+    native._load.cache_clear()
+    try:
+        with pytest.warns(UserWarning) as record:
+            assert not native.available()
+            assert not native.available()
+    finally:
+        monkeypatch.undo()
+        native._load.cache_clear()
+    assert len(record) == 1
+    message = str(record[0].message)
+    assert str(stale_library) in message
+    assert (
+        f"reports ABI version {STALE_ABI_VERSION}, alkalichi expects {native.ABI_VERSION}"
+        in message
+    )

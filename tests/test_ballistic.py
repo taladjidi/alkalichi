@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from alkalichi.ballistic import (
     PlaneGrid,
+    _centred_offset,
     check_plane_box,
     crop,
     embed,
@@ -17,6 +18,16 @@ from scipy import integrate, special
 SPEED = 284.5  # m/s; most probable Rb87 speed at 150 C
 RATE = 9.39e4  # s^-1; R_SE at 150 C
 WAIST = 0.5e-3  # m; Gaussian test source exp(-2 r^2 / w^2)
+TIE_AXIS_POINTS = 64  # even window: 0 lies half-way between two pixels
+TIE_SPACING = 1e-5  # m; arange axis whose x[0] / dx misses -31.5 by 8.9e-14
+TIE_BOX_SIZES = (
+    67,
+    243,
+    375,
+)  # odd boxes: the centred offset is x.5 (1.5, 89.5, 155.5)
+OFFSET_SPACINGS = (1e-5, 3.3e-5, 2e-4)  # m; window pitches of the non-tie scan
+OFFSET_STARTS = (-2e-3, -1.234e-3, 0.0, 0.77e-3)  # m; window x[0] of the non-tie scan
+OFFSET_SIZES = range(64, 400, 7)  # box sizes of the non-tie scan, even and odd
 BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
 
 
@@ -143,6 +154,39 @@ def test_multiplier_rejects_nonpositive_rate():
     for rate in (0.0, -1.0):
         with pytest.raises(ValueError, match="positive"):
             kernel_multiplier(1.0, SPEED, rate)
+
+
+@pytest.mark.parametrize("size", TIE_BOX_SIZES)
+def test_centred_offset_tie_ignores_axis_rounding(size):
+    # A centred even window in an odd box: x[0] / dx + (size - 1) / 2 is x.5. The arange axis
+    # lands just below it, the linspace axis just above; both round as the exact tie does.
+    half = (TIE_AXIS_POINTS - 1) / 2
+    exact = _centred_offset(np.arange(TIE_AXIS_POINTS) - half, size)
+    stepped = (np.arange(TIE_AXIS_POINTS) - half) * TIE_SPACING
+    spaced = np.linspace(-half * TIE_SPACING, half * TIE_SPACING, TIE_AXIS_POINTS)
+    assert exact == round((size - 1) / 2 - half)  # an exact x.5: half to even
+    assert _centred_offset(stepped, size) == exact
+    assert _centred_offset(spaced, size) == exact
+
+
+def test_centred_offset_rounds_non_ties_as_before():
+    # Every offset not within AXIS_RTOL of x.5 is round(x[0] / dx + (size - 1) / 2), as before
+    # the tie rule, so plane boxes off a tie do not move.
+    checked = 0
+    for n in (59, 60, 64, 101):
+        for spacing in OFFSET_SPACINGS:
+            for start in OFFSET_STARTS:
+                axis = start + np.arange(n) * spacing
+                for size in OFFSET_SIZES:
+                    position = (
+                        float(axis[0]) / float(axis[1] - axis[0]) + (size - 1) / 2
+                    )
+                    if abs(position % 1 - 0.5) > 1e-6:
+                        assert _centred_offset(axis, size) == round(position)
+                        checked += 1
+                    else:  # a tie: test_centred_offset_tie_ignores_axis_rounding
+                        pass
+    assert checked > 0
 
 
 def test_plane_box_is_centred_on_the_cell_axis():

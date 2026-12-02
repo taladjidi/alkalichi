@@ -736,7 +736,10 @@ namespace {
 // The scratch of the calling thread, kept across calls and rebuilt when the plan sizes change. The
 // pool's workers persist, so a warm call allocates nothing. Building one Work per thread on the
 // caller at every call made ak_poles 205 us instead of 157 us (best of 3000, hyperfine, V = 41,
-// 16 threads, M3 Max). Every entry a class reads is written by that class first.
+// 16 threads, M3 Max). Every entry a class reads is written by that class first. It is freed when
+// its thread exits: the pool's workers exit with the process, so each holds one Work (95 kB for
+// the Rb87 Zeeman D2 plan) until then. A failed allocation throws; parallel_for rethrows it on the
+// caller and ak_poles and ak_table return AK_E_MEMORY.
 Work& thread_work(const Plan& p) {
     thread_local std::optional<Work> work;
     if (!work || !work->fits(p)) {

@@ -12,7 +12,8 @@ CMake ≥ 3.26 (`CMakeLists.txt`) and a C++20 compiler with threads. uv rebuilds
 file under `native/`, `CMakeLists.txt` or `pyproject.toml` changes (`[tool.uv]
 cache-keys`). Check the build with
 `uv run python -c "import alkalichi.native as n; print(n.available())"`: `False` means the
-library is missing, failed to load or lacks its LAPACK routines, and
+library is missing, failed to load, reports another ABI version (a warning names it and the
+expected one) or lacks its LAPACK routines, and
 {func}`~alkalichi.table.build_chi_table` then uses the slower `"direct"` method.
 
 ## Checks

@@ -2,9 +2,9 @@
 // jax.ffi.ffi_call on the CPU platform.
 #include <cstdint>
 #include <string>
-#include <thread>
 
 #include "alkalichi/backend.h"
+#include "pool.h"
 #include "xla/ffi/api/ffi.h"
 
 namespace ffi = xla::ffi;
@@ -57,10 +57,10 @@ check_tangent_shapes(const ffi::Buffer<ffi::F64>& theta, const ffi::Buffer<ffi::
     }
 }
 
-// Every host thread, the requested precision, the ABI default cond_max (0 = 1e8).
+// Every thread of the pool, the requested precision, the ABI default cond_max (0 = 1e8).
 ak_context host_context(int32_t precision) {
-    return ak_context{nullptr, AK_HOST, static_cast<int32_t>(std::thread::hardware_concurrency()),
-                      static_cast<ak_precision>(precision), 0.0};
+    return ak_context{nullptr, AK_HOST, Pool::max_threads(), static_cast<ak_precision>(precision),
+                      0.0};
 }
 
 ffi::Error table_error(ak_status code) {

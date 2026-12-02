@@ -187,8 +187,20 @@ def _box_layout(axis: np.ndarray, cell_radius: float) -> tuple[int, int]:
 
 
 def _centred_offset(axis: np.ndarray, size: int) -> int:
-    """Window offset that puts the coordinate 0 nearest the centre (size - 1) / 2 of the box."""
-    return round(float(axis[0]) / _spacing(axis) + (size - 1) / 2)
+    """Window offset that puts the coordinate 0 nearest the centre (size - 1) / 2 of the box.
+
+    A tie (the offset is x.5: even axis size, odd box size) rounds half to even, also when the
+    axis rounding moves the offset by up to AXIS_RTOL of axis[0] / spacing off x.5. Any other
+    offset is rounded as is.
+    """
+    first = float(axis[0]) / _spacing(axis)
+    position = first + (size - 1) / 2
+    half = math.floor(position) + 0.5
+    # the side of a tie must not depend on the rounding of the axis
+    if abs(position - half) <= AXIS_RTOL * abs(first):
+        return round(half)
+    else:
+        return round(position)
 
 
 def _covers(box_axis: np.ndarray, reach: float) -> bool:
