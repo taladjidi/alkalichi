@@ -27,13 +27,12 @@ they stay zero and are left out.
 import sympy as sp
 
 Delta, Omega = sp.symbols("Delta Omega", real=True)
-Gamma, Gamma_t, Gamma_1, p_2 = sp.symbols("Gamma Gamma_t Gamma_1 p_2", positive=True)
+Gamma, Gamma_t, Gamma_1, p_2, gamma = sp.symbols(r"Gamma Gamma_t Gamma_1 p_2 \gamma_\perp", positive=True)
 Gamma_self = sp.Symbol(r"\Gamma_\mathrm{self}", nonnegative=True)
 R_SE = sp.Symbol(r"R_\mathrm{SE}", nonnegative=True)
-gamma = sp.Symbol(r"\gamma_\perp", positive=True)
 widths = {gamma: Gamma / 2 + Gamma_self / 2 + Gamma_t, Gamma_1: Gamma + Gamma_t}
 in_gamma = {Gamma_self: 2 * gamma - Gamma - 2 * Gamma_t}  # widths[gamma] solved for Gamma_self
-population_decay = {Gamma_1: Gamma + Gamma_t}
+population_decay = {Gamma_1: widths[Gamma_1]}
 
 
 def ket_bra(size, row, column):
@@ -60,7 +59,7 @@ Levels $(1, 2, e)$: the light drives $2 \leftrightarrow e$ with $(D_\pi)_{2e} = 
 decays to F = 1 with branching ratio $b$ and to F = 2 with $1 - b$; transit brings
 thermal atoms, $p_1 = 1 - p_2$ in F = 1 and $p_2$ in F = 2. The light does not touch level
 1, so $\rho_{12}$ and $\rho_{1e}$ stay zero. Transit makes the equations regular, so they
-are solved as they stand:
+are solved as they stand, and shown in $\gamma_\perp$ and $\Gamma_1$:
 
 ```{code-cell} python
 b = sp.Symbol("b", positive=True)
@@ -69,19 +68,20 @@ coherence_real, coherence_imag = sp.symbols(r"\rho'_{e2} \rho''_{e2}", real=True
 coherence_symbol = sp.Symbol(r"\rho_{e2}")
 
 rho_e2 = coherence_real + sp.I * coherence_imag
-rho = sp.Matrix([[rho_11, 0, 0], [0, rho_22, sp.conjugate(rho_e2)], [0, rho_e2, rho_ee]])
+open_rho = sp.Matrix([[rho_11, 0, 0], [0, rho_22, sp.conjugate(rho_e2)], [0, rho_e2, rho_ee]])
 open_scheme = {
     "hamiltonian": sp.diag(0, 0, -Delta) - Omega / 2 * (ket_bra(3, 1, 2) + ket_bra(3, 2, 1)),
     "jumps": [sp.sqrt(b) * ket_bra(3, 0, 2), sp.sqrt(1 - b) * ket_bra(3, 1, 2)],
     "ground": sp.diag(1, 1, 0),
     "rho_thermal": sp.diag(1 - p_2, p_2, 0),
 }
-rho_dot = master_equation(rho, **open_scheme)
-
-equations = [rho_dot[0, 0], rho_dot[1, 1], rho_dot[2, 2], sp.re(rho_dot[2, 1]), sp.im(rho_dot[2, 1])]
+open_rho_dot = master_equation(open_rho, **open_scheme)
+equations = [open_rho_dot[0, 0], open_rho_dot[1, 1], open_rho_dot[2, 2], sp.re(open_rho_dot[2, 1]), sp.im(open_rho_dot[2, 1])]
 steady = sp.solve(equations, [rho_11, rho_22, rho_ee, coherence_real, coherence_imag], dict=True)[0]
 open_coherence = sp.factor(rho_e2.subs(steady))
-sp.Eq(coherence_symbol, open_coherence)
+open_shown = sp.collect(sp.factor(open_coherence.subs(in_gamma)), Omega, sp.factor).subs(Gamma + Gamma_t, Gamma_1)
+assert sp.simplify(open_shown.subs(widths) - open_coherence) == 0
+sp.Eq(coherence_symbol, open_shown)
 ```
 
 With $\Gamma_1 = \Gamma + \Gamma_t$ of {doc}`two-level`, this is the two-level coherence
@@ -116,12 +116,12 @@ $r = \Omega^2\gamma_\perp/[2(\gamma_\perp^2 + \Delta^2)]$:
 $\dot\rho_{ee} = r(\rho_{22} - \rho_{ee}) - \Gamma_1\rho_{ee}$.
 
 ```{code-cell} python
-coherence_of_populations = sp.solve(rho_dot[2, 1].subs(coherence_imag, (coherence_symbol - coherence_real) / sp.I), coherence_symbol)[0]
-in_populations = {coherence_real: sp.re(coherence_of_populations), coherence_imag: sp.im(coherence_of_populations)}
+coherence_of_populations = sp.solve(open_rho_dot[2, 1].subs(coherence_imag, (coherence_symbol - coherence_real) / sp.I), coherence_symbol)[0]
+open_in_populations = {coherence_real: sp.re(coherence_of_populations), coherence_imag: sp.im(coherence_of_populations)}
 excitation_rate = Omega**2 * gamma / (2 * (gamma**2 + Delta**2))
 
 assert sp.simplify(coherence_of_populations + Omega / 2 * (rho_22 - rho_ee) / (Delta + sp.I * gamma).subs(widths)) == 0
-assert sp.simplify(rho_dot[2, 2].subs(in_populations) - (excitation_rate * (rho_22 - rho_ee) - Gamma_1 * rho_ee).subs(widths)) == 0
+assert sp.simplify(open_rho_dot[2, 2].subs(open_in_populations) - (excitation_rate * (rho_22 - rho_ee) - Gamma_1 * rho_ee).subs(widths)) == 0
 ```
 
 $\chi$ falls to half at $\Omega^2 = \Omega_s^2(1 + \Delta^2/\gamma_\perp^2)$, where the
@@ -144,16 +144,16 @@ assert sp.simplify(sp.limit(saturation_rate.subs(population_decay).subs(slow_ref
 
 ### Kerr coefficient
 
-As for the two-level atom ({doc}`two-level`), $\mathrm{d}\chi/\mathrm{d}I = (2Nd^2/\varepsilon_0\hbar)\,a_3\,\Omega^2/I$
-at $I = 0$, with $a_3$ the cubic Taylor coefficient of the coherence in $\Omega$, and
-$n_2 = \operatorname{Re}(\mathrm{d}\chi/\mathrm{d}I)/2$ is proportional to $\operatorname{Re}a_3$. Here
+As for the two-level atom, $\mathrm{d}\chi/\mathrm{d}I = (2Nd^2/\varepsilon_0\hbar)\,a_3\,\Omega^2/I$ at $I = 0$, with
+$a_3$ the cubic Taylor coefficient of the coherence in $\Omega$, and $n_2 = \operatorname{Re}(\mathrm{d}\chi/\mathrm{d}I)/2$ is
+proportional to $\operatorname{Re}a_3$. Here, with the two-level $a_3$ of {doc}`two-level` for comparison,
 
 ```{code-cell} python
-TAYLOR_CUBIC = 6  # 3!, the Taylor factor of the third derivative
+TAYLOR_CUBIC = 6  # 3!, dimensionless: a_3 = rho_e2'''(0)/3!, Taylor's theorem (DLMF 1.4.35); alkalichi.susceptibility.TAYLOR_CUBIC
 
 open_linear = sp.factor(sp.diff(open_coherence, Omega).subs(Omega, 0).subs(in_gamma))
 open_cubic = sp.factor(sp.diff(open_coherence, Omega, 3).subs(Omega, 0).subs(in_gamma) / TAYLOR_CUBIC)
-two_level_cubic = -(sp.I * gamma - Delta) * gamma / (2 * Gamma_1 * (gamma**2 + Delta**2) ** 2)  # {doc}`two-level`
+two_level_cubic = -(sp.I * gamma - Delta) * gamma / (2 * Gamma_1 * (gamma**2 + Delta**2) ** 2)
 kerr_ratio = sp.simplify(open_cubic / (p_2 * two_level_cubic.subs(population_decay)))
 
 assert sp.simplify(open_cubic + open_linear * gamma**2 / (omega_s_squared * (gamma**2 + Delta**2)).subs(population_decay)) == 0
@@ -195,13 +195,13 @@ excitation rates $r_F = \mu_F^2\Omega^2\gamma_\perp/[2(\gamma_\perp^2 + \Delta_F
 mu_1, mu_2, b_1, b_2, r_1, r_2 = sp.symbols("mu_1 mu_2 b_1 b_2 r_1 r_2", positive=True)
 omega_hfs = sp.Symbol(r"\omega_\mathrm{hfs}", positive=True)
 L_1, L_2 = sp.symbols("L_1 L_2")
-populations = sp.symbols(r"\rho_{11} \rho_{22} \rho_{e_1e_1} \rho_{e_2e_2}", real=True)
+populations = (rho_11, rho_22, *sp.symbols(r"\rho_{e_1e_1} \rho_{e_2e_2}", real=True))
 parts = sp.symbols(r"\rho'_{e_11} \rho''_{e_11} \rho'_{e_22} \rho''_{e_22}", real=True)
 p_1, dipoles, detunings, lorentzian_symbols = 1 - p_2, (mu_1, mu_2), (Delta - omega_hfs, Delta), (L_1, L_2)
 
-rho = sp.diag(*populations)
+double_rho = sp.diag(*populations)
 for f in (0, 1):
-    rho[2 + f, f], rho[f, 2 + f] = parts[2 * f] + sp.I * parts[2 * f + 1], parts[2 * f] - sp.I * parts[2 * f + 1]
+    double_rho[2 + f, f], double_rho[f, 2 + f] = parts[2 * f] + sp.I * parts[2 * f + 1], parts[2 * f] - sp.I * parts[2 * f + 1]
 dipole_matrix = mu_1 * (ket_bra(4, 0, 2) + ket_bra(4, 2, 0)) + mu_2 * (ket_bra(4, 1, 3) + ket_bra(4, 3, 1))
 branching = [(0, 2, 1 - b_1), (1, 2, b_1), (0, 3, b_2), (1, 3, 1 - b_2)]  # (ground, excited, ratio)
 double_scheme = {
@@ -210,28 +210,28 @@ double_scheme = {
     "ground": sp.diag(1, 1, 0, 0),
     "rho_thermal": sp.diag(p_1, p_2, 0, 0),
 }
-rho_dot = master_equation(rho, **double_scheme)
+double_rho_dot = master_equation(double_rho, **double_scheme)
 
-in_populations = {}
+double_in_populations = {}
 for f in (0, 1):
     real, imag = parts[2 * f : 2 * f + 2]
-    eliminated = sp.solve(rho_dot[2 + f, f].subs(imag, (coherence_symbol - real) / sp.I), coherence_symbol)[0]
+    eliminated = sp.solve(double_rho_dot[2 + f, f].subs(imag, (coherence_symbol - real) / sp.I), coherence_symbol)[0]
     closed = -dipoles[f] * Omega / 2 * (populations[f] - populations[2 + f]) / (detunings[f] + sp.I * gamma)
     assert sp.simplify(eliminated - closed.subs(widths)) == 0
-    in_populations |= {real: sp.re(eliminated), imag: sp.im(eliminated)}
+    double_in_populations |= {real: sp.re(eliminated), imag: sp.im(eliminated)}
 
-rho_11, rho_22, rho_e1, rho_e2 = populations
+rho_e1e1, rho_e2e2 = populations[2:]
 ground_total = rho_11 + rho_22
 rate_equations = [
-    -r_1 * (rho_11 - rho_e1) + Gamma * ((1 - b_1) * rho_e1 + b_2 * rho_e2) - Gamma_t * (rho_11 - p_1) + R_SE * (p_1 * ground_total - rho_11),
-    -r_2 * (rho_22 - rho_e2) + Gamma * (b_1 * rho_e1 + (1 - b_2) * rho_e2) - Gamma_t * (rho_22 - p_2) + R_SE * (p_2 * ground_total - rho_22),
-    r_1 * (rho_11 - rho_e1) - Gamma_1 * rho_e1,
-    r_2 * (rho_22 - rho_e2) - Gamma_1 * rho_e2,
+    -r_1 * (rho_11 - rho_e1e1) + Gamma * ((1 - b_1) * rho_e1e1 + b_2 * rho_e2e2) - Gamma_t * (rho_11 - p_1) + R_SE * (p_1 * ground_total - rho_11),
+    -r_2 * (rho_22 - rho_e2e2) + Gamma * (b_1 * rho_e1e1 + (1 - b_2) * rho_e2e2) - Gamma_t * (rho_22 - p_2) + R_SE * (p_2 * ground_total - rho_22),
+    r_1 * (rho_11 - rho_e1e1) - Gamma_1 * rho_e1e1,
+    r_2 * (rho_22 - rho_e2e2) - Gamma_1 * rho_e2e2,
 ]
 rates_per_rabi_squared = {r: mu**2 * gamma / (2 * (gamma**2 + d**2)) for r, mu, d in zip((r_1, r_2), dipoles, detunings, strict=True)}
 excitation = {r: Omega**2 * rate for r, rate in rates_per_rabi_squared.items()}
 for level, equation in enumerate(rate_equations):
-    assert sp.simplify(rho_dot[level, level].subs(in_populations) - equation.subs(excitation).subs(widths)) == 0
+    assert sp.simplify(double_rho_dot[level, level].subs(double_in_populations) - equation.subs(excitation).subs(widths)) == 0
 ```
 
 These linear equations give the steady state at any intensity. To first order in
@@ -240,7 +240,7 @@ $\Omega^2$, that is in the $r_F$, the population of F = 2 changes by
 ```{code-cell} python
 exact = sp.solve([equation.subs(population_decay) for equation in rate_equations], populations, dict=True)[0]
 first_order = {level: sum(r * sp.diff(value, r).subs({r_1: 0, r_2: 0}) for r in (r_1, r_2)) for level, value in exact.items()}
-sp.Eq(sp.Symbol(r"\delta\rho_{22}"), sp.factor(first_order[rho_22]))
+sp.Eq(sp.Symbol(r"\delta\rho_{22}"), sp.collect(sp.factor(first_order[rho_22]), [Gamma, Gamma_t, R_SE], sp.factor))
 ```
 
 $$
@@ -272,7 +272,7 @@ def ground_change(own, other):
 level_1, level_2 = (r_1, p_1, b_1), (r_2, p_2, b_2)
 assert sp.simplify(first_order[rho_22] - ground_change(level_2, level_1).subs(population_decay)) == 0
 assert sp.simplify(first_order[rho_11] - ground_change(level_1, level_2).subs(population_decay)) == 0
-assert all(sp.simplify(first_order[e] - p * r / (Gamma + Gamma_t)) == 0 for e, p, r in ((rho_e1, p_1, r_1), (rho_e2, p_2, r_2)))
+assert all(sp.simplify(first_order[e] - p * r / (Gamma + Gamma_t)) == 0 for e, p, r in ((rho_e1e1, p_1, r_1), (rho_e2e2, p_2, r_2)))
 
 cubic_times_rabi_squared = sum(-mu**2 / 2 * L * (first_order[populations[f]] - first_order[populations[2 + f]]) for f, (mu, L) in enumerate(zip(dipoles, lorentzian_symbols, strict=True)))
 pump = sp.limit(cubic_times_rabi_squared.subs(slow_refill) * epsilon, epsilon, 0)

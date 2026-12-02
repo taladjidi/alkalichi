@@ -72,27 +72,34 @@ sp.Eq(sp.Symbol(r"\mathrm{d}\operatorname{Tr}\rho/\mathrm{d}t"), sp.factor(rho_d
 
 Without transit the four equations are linearly dependent, so, as
 {func}`alkalichi.steady.steady_state` does, replace one of them by
-$\operatorname{Tr}\rho = 1$ and solve the rest:
-
-```{code-cell} python
-equations = [rho_gg + rho_ee - 1, rho_dot[1, 1], sp.re(rho_dot[1, 0]), sp.im(rho_dot[1, 0])]
-steady = sp.solve(equations, [rho_gg, rho_ee, coherence_real, coherence_imag], dict=True)[0]
-sp.Eq(coherence_symbol, sp.factor(rho_eg.subs(steady)))
-```
-
-```{code-cell} python
-sp.Eq(rho_ee, sp.factor(rho_ee.subs(steady)))
-```
-
-The solution depends on the rates only through the half width of the optical coherence
-$\gamma_\perp$ and the population decay rate $\Gamma_1$,
+$\operatorname{Tr}\rho = 1$ and solve the rest. The solution depends on the rates only
+through the half width of the optical coherence $\gamma_\perp$ and the population decay
+rate $\Gamma_1$, so it is shown with $\Gamma$ and $\Gamma_\mathrm{self}$ eliminated:
 
 $$
 \gamma_\perp = \frac{\Gamma}{2} + \frac{\Gamma_\mathrm{self}}{2} + \Gamma_t, \qquad
-\Gamma_1 = \Gamma + \Gamma_t,
+\Gamma_1 = \Gamma + \Gamma_t.
 $$
 
-in terms of which
+```{code-cell} python
+gamma, Gamma_1 = sp.symbols(r"\gamma_\perp Gamma_1", positive=True)
+widths = {gamma: Gamma / 2 + Gamma_self / 2 + Gamma_t, Gamma_1: Gamma + Gamma_t}
+in_widths = sp.solve([symbol - value for symbol, value in widths.items()], [Gamma, Gamma_self], dict=True)[0]
+equations = [rho_gg + rho_ee - 1, rho_dot[1, 1], sp.re(rho_dot[1, 0]), sp.im(rho_dot[1, 0])]
+steady = sp.solve(equations, [rho_gg, rho_ee, coherence_real, coherence_imag], dict=True)[0]
+coherence_steady = sp.factor(rho_eg.subs(steady).subs(in_widths))
+excited_steady = sp.factor(rho_ee.subs(steady).subs(in_widths))
+
+assert sp.simplify(coherence_steady.subs(widths) - rho_eg.subs(steady)) == 0
+assert sp.simplify(excited_steady.subs(widths) - rho_ee.subs(steady)) == 0
+sp.Eq(coherence_symbol, coherence_steady)
+```
+
+```{code-cell} python
+sp.Eq(rho_ee, excited_steady)
+```
+
+that is
 
 $$
 \rho_{eg} = \frac{\Omega}{2}\,
@@ -100,22 +107,15 @@ $$
 \rho_{ee} = \frac{\Omega^2\gamma_\perp}{2\Gamma_1(\gamma_\perp^2 + \Delta^2) + 2\Omega^2\gamma_\perp}.
 $$
 
-```{code-cell} python
-gamma = sp.Symbol(r"\gamma_\perp", positive=True)
-Gamma_1 = sp.Symbol("Gamma_1", positive=True)
-widths = {gamma: Gamma / 2 + Gamma_self / 2 + Gamma_t, Gamma_1: Gamma + Gamma_t}
-coherence_closed = Omega / 2 * (sp.I * gamma - Delta) / (gamma**2 + Delta**2 + Omega**2 * gamma / Gamma_1)
-excited_closed = Omega**2 * gamma / (2 * Gamma_1 * (gamma**2 + Delta**2) + 2 * Omega**2 * gamma)
-
-assert sp.simplify(rho_eg.subs(steady) - coherence_closed.subs(widths)) == 0
-assert sp.simplify(rho_ee.subs(steady) - excited_closed.subs(widths)) == 0
-```
-
 With neither collisions nor transit, $\gamma_\perp = \Gamma/2$ and $\Gamma_1 = \Gamma$, and
 $\rho_{ee}$ is [Steck, eq. (47)](https://steck.us/alkalidata/rubidium87numbers.pdf#page=11):
 
 ```{code-cell} python
+coherence_closed = Omega / 2 * (sp.I * gamma - Delta) / (gamma**2 + Delta**2 + Omega**2 * gamma / Gamma_1)
+excited_closed = Omega**2 * gamma / (2 * Gamma_1 * (gamma**2 + Delta**2) + 2 * Omega**2 * gamma)
 steck_47 = (Omega / Gamma) ** 2 / (1 + 4 * (Delta / Gamma) ** 2 + 2 * (Omega / Gamma) ** 2)
+assert sp.simplify(coherence_steady - coherence_closed) == 0
+assert sp.simplify(excited_steady - excited_closed) == 0
 assert sp.simplify(rho_ee.subs(steady).subs({Gamma_self: 0, Gamma_t: 0}) - steck_47) == 0
 ```
 

@@ -61,8 +61,8 @@ $1/(z - x) = -i\int_0^\infty e^{is(z - x)}\,\mathrm{d}s$, the Gaussian transform
 $\sqrt\pi e^{-s^2/4}$, and swapping the absolutely convergent integrals leaves
 
 ```{code-cell} python
-s = sp.Symbol("s", positive=True)
-z_r, z_i = sp.Symbol("z_r", real=True), sp.Symbol("z_i", positive=True)
+s, zeta = sp.Symbol("s", positive=True), sp.Symbol("zeta")
+z_r, z_i, z_symbol = sp.Symbol("z_r", real=True), sp.Symbol("z_i", positive=True), sp.Symbol("z")
 z_point = z_r + sp.I * z_i
 
 pole_transform = -sp.I * sp.integrate(sp.exp(sp.I * s * (z_point - x)), (s, 0, sp.oo), conds="none")
@@ -71,7 +71,9 @@ assert sp.simplify(pole_transform - 1 / (z_point - x)) == 0
 assert sp.simplify(gaussian_transform - sp.sqrt(sp.pi) * sp.exp(-(s**2) / 4)) == 0
 
 average = -sp.I / sp.sqrt(sp.pi) * sp.integrate(sp.exp(sp.I * s * z_point) * gaussian_transform, (s, 0, sp.oo), conds="none")
-average
+average_in_z = average.subs(z_r, z_symbol - sp.I * z_i)
+assert average_in_z.free_symbols == {z_symbol}  # depends on z_r and z_i only through z
+average_in_z
 ```
 
 that is $-i\sqrt\pi\,w(z)$, with the Faddeeva function
@@ -89,10 +91,9 @@ Two properties of $w$ serve below: $w' = -2\zeta w + 2i/\sqrt\pi$ and
 $w(\zeta) + w(-\zeta) = 2e^{-\zeta^2}$.
 
 ```{code-cell} python
-zeta = sp.Symbol("zeta")
 faddeeva = sp.Lambda(zeta, sp.exp(-(zeta**2)) * sp.erfc(-sp.I * zeta))
 w = sp.Function("w")
-chi_average = -scale / (k * speed) * average.subs({z_r: Delta / (k * speed), z_i: gamma / (k * speed)})
+chi_average = -scale / (k * speed) * average_in_z.subs(z_symbol, z)
 chi_voigt = sp.I * sp.sqrt(sp.pi) * scale / (k * speed) * w(z)
 
 assert sp.simplify((chi_average - chi_voigt.replace(w, faddeeva)).rewrite(sp.erfc)) == 0
@@ -203,7 +204,7 @@ The error is then that of the trapezoid rule on the whole line. By Poisson summa
 it is the sum of the aliases $\hat g(2\pi j/h)$, $j \neq 0$, of the Fourier transform
 $\hat g(\xi) = \int g(x)\,e^{-i\xi x}\,\mathrm{d}x$ of $g(x) = e^{-x^2}/[\sqrt\pi(z - x)]$.
 With $z = x_r + iy$, $y = \gamma_\perp/ku$, the Fourier route above gives $\hat g$
-exactly, for every real $\xi$:
+exactly, for every real $\xi$, here in $\zeta = z + i\xi/2$:
 
 ```{code-cell} python
 xi, x_r = sp.symbols("xi x_r", real=True)
@@ -211,12 +212,11 @@ y, h, ratio = sp.symbols("y h r", positive=True)
 j = sp.Symbol("j", positive=True, integer=True)
 z_class = x_r + sp.I * y
 
-alias = -sp.I / sp.sqrt(sp.pi) * sp.integrate(
-    sp.exp(sp.I * s * z_class) * gaussian_transform.subs(s, s + xi), (s, 0, sp.oo), conds="none"
-)
-alias_closed = -sp.I * sp.sqrt(sp.pi) * sp.exp(-(xi**2) / 4) * faddeeva(z_class + sp.I * xi / 2)
-assert sp.simplify((alias - alias_closed).rewrite(sp.erfc)) == 0
-alias
+alias = -sp.I / sp.sqrt(sp.pi) * sp.integrate(sp.exp(sp.I * s * z_class) * gaussian_transform.subs(s, s + xi), (s, 0, sp.oo), conds="none")
+alias_in_zeta = sp.factor(alias.subs(x_r, zeta - sp.I * y - sp.I * xi / 2))
+assert not {x_r, y} & alias_in_zeta.free_symbols  # depends on x_r and y only through zeta
+assert sp.simplify((alias_in_zeta + sp.I * sp.sqrt(sp.pi) * sp.exp(-(xi**2) / 4) * faddeeva(zeta)).rewrite(sp.erfc)) == 0
+alias_in_zeta
 ```
 
 that is $\hat g(\xi) = -i\sqrt\pi\,e^{-\xi^2/4}\,w(z + i\xi/2)$. For $j > 0$, $w$ is
