@@ -179,24 +179,45 @@ def test_check_plane_box_rejects_window_or_cell_outside_the_box():
 
 
 FLOAT32_POINTS = (
-    1024  # NLSE-sized axis; float32 linspace steps scatter by ~3e-5 relative here
+    4096  # largest NLSE axis we expect; float32 step scatter grows with max|x| / dx
 )
-FLOAT32_HALF_WIDTH = 15e-3  # m; window half-width, wider than the 12.7 mm cell
+FLOAT32_WINDOWS = (
+    (-15e-3, 15e-3),
+    (0.1, 0.13),
+)  # m; centred, and far off-centre (worst rounding)
+CELL = 12.7e-3  # m; cell radius
+CHIRP = 5e-2  # relative step drift that must be rejected; the bound 4 eps max|x| / dx is 1e-3 centred, 8.5e-3 at [0.1, 0.13] m
 
 
-def test_plane_grid_accepts_float32_axes():
-    axis64 = np.linspace(-FLOAT32_HALF_WIDTH, FLOAT32_HALF_WIDTH, FLOAT32_POINTS)
+@pytest.mark.parametrize("window", FLOAT32_WINDOWS)
+def test_plane_grid_accepts_float32_axes(window):
+    axis64 = np.linspace(*window, FLOAT32_POINTS)
     axis32 = axis64.astype(np.float32)
-    grid32 = plane_grid(axis32, axis32, 12.7e-3)
-    grid64 = plane_grid(axis64, axis64, 12.7e-3)
-    assert grid32.x.dtype == np.float64
-    np.testing.assert_allclose(np.diff(grid32.x), np.diff(grid32.x)[0], rtol=1e-12)
+    grid32 = plane_grid(axis32, axis32, math.inf)
     np.testing.assert_allclose(
-        grid32.x, grid64.x, atol=np.finfo(np.float32).eps * FLOAT32_HALF_WIDTH
+        grid32.x[grid32.offset[0] : grid32.offset[0] + FLOAT32_POINTS],
+        axis64,
+        atol=np.finfo(np.float32).eps * max(map(abs, window)),
     )
-    with pytest.raises(ValueError, match="uniform"):
-        plane_grid(
-            axis32 * np.linspace(1, 1.01, FLOAT32_POINTS, dtype=np.float32),
-            axis32,
-            12.7e-3,
+    chirped = (
+        axis64[0]
+        + np.cumsum(
+            np.r_[0, np.diff(axis64) * np.linspace(1, 1 + CHIRP, FLOAT32_POINTS - 1)]
         )
+    ).astype(np.float32)
+    with pytest.raises(ValueError, match="uniform"):
+        plane_grid(chirped, axis32, math.inf)
+
+
+def test_plane_grid_rejects_fine_nonuniform_and_odd_dtypes():
+    axis = np.arange(64) * 1e-6  # m; 1 um steps, below numpy's default allclose atol
+    chirped = axis * (1 + 5e-3 * axis / axis[-1])
+    with pytest.raises(ValueError, match="uniform"):
+        plane_grid(chirped, axis, math.inf)
+    for bad in (np.r_[axis[:-1], np.nan], np.r_[axis[:-1], np.inf]):
+        with pytest.raises(ValueError, match="uniform"):
+            plane_grid(bad, axis, math.inf)
+    for bad in (axis.astype(np.float16), axis.astype(complex)):
+        with pytest.raises(ValueError, match="float32"):
+            plane_grid(bad, axis, math.inf)
+    np.testing.assert_array_equal(plane_grid(axis, axis, math.inf).x, axis)

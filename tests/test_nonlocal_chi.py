@@ -32,6 +32,7 @@ TEMPERATURE = 423.15  # K; owner regime, 150 C
 DETUNING = -2e9  # Hz from F=2 -> F'=3
 WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
+D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
 
 BASIS = production_basis()
@@ -116,7 +117,13 @@ def test_dark_cell_is_linear_chi():
     _, state = chi_map(no_light, np.zeros(RADIAL.r.size))
     np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
     np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
-    assert medium.wavelength == BASIS.wavelength["D2"]
+
+
+def test_medium_exposes_chi_zero_and_wavelength():
+    medium = nonlocal_medium(RADIAL, TRANSIT_TABLE, default_transport(TRANSIT_TABLE))
+    assert isinstance(medium.chi_zero, complex)
+    np.testing.assert_allclose(medium.chi_zero, _tier1(0.0), rtol=1e-12)
+    assert medium.wavelength == pytest.approx(D2_WAVELENGTH, rel=1e-9)
 
 
 def test_ground_population_is_conserved():

@@ -22,7 +22,7 @@ from scipy import fft, integrate, special
 
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
-AXIS_ULPS = 4.0  # step rounding allowed, in units of eps(dtype) x n: a coordinate rounds by eps max|x| ~ eps n dx / 2, a step by twice that
+AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
 BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/explanation/nonlocal.md)
 
 
@@ -231,30 +231,54 @@ def check_plane_box(grid: "PlaneGrid", cell_radius: float) -> None:
             pass
 
 
-def _uniform_axis(axis) -> np.ndarray:
-    """The axis rebuilt in float64 from its end points, after checking that it is uniform.
+def _uniform_axis(axis: np.ndarray) -> np.ndarray:
+    """A grid axis in float64, after checking that it is uniform.
 
-    The tolerance scales with the input precision, so float32 axes (NLSE's) pass, and the rebuilt
-    axis does not inherit their rounding.
+    float64 and integer axes must be uniform to AXIS_RTOL and are kept as given. float32 axes
+    (NLSE's) are allowed their rounding, AXIS_ULPS eps max|x| per step, and are rebuilt from
+    their end points so that the grid does not inherit it.
+
+    Args:
+        axis: Increasing coordinates, m; float64, float32 or integer, 1D.
+
+    Returns:
+        The axis in float64.
 
     Raises:
-        ValueError: Unless the axis has >= 2 points, uniformly spaced and increasing.
+        ValueError: Unless the axis is 1D, real (float32, float64 or integer), with >= 2 points,
+            uniformly spaced and increasing.
     """
     axis = np.asarray(axis)
-    eps = np.finfo(axis.dtype).eps if np.issubdtype(axis.dtype, np.floating) else 0.0
-    rtol = max(AXIS_RTOL, AXIS_ULPS * eps * axis.size)
-    steps = np.diff(axis.astype(float))
-    if (
-        axis.ndim != 1
-        or axis.size < 2
-        or np.any(steps <= 0)
-        or not np.allclose(steps, steps[0], rtol=rtol)
+    if axis.dtype not in (np.float32, np.float64) and not np.issubdtype(
+        axis.dtype, np.integer
     ):
+        raise ValueError(
+            f"grid axes must be float32, float64 or integer, not {axis.dtype}"
+        )
+    else:
+        pass
+    coords = axis.astype(float)
+    steps = np.diff(coords) if axis.ndim == 1 else np.zeros(0)
+    if axis.ndim != 1 or axis.size < 2 or np.any(steps <= 0):
         raise ValueError(
             "grid axes must be uniform, increasing, with at least 2 points"
         )
     else:
-        return np.linspace(float(axis[0]), float(axis[-1]), axis.size)
+        pass
+    rounding = (
+        AXIS_ULPS * np.finfo(np.float32).eps * np.max(np.abs(coords))
+        if axis.dtype == np.float32
+        else 0.0
+    )
+    step = (coords[-1] - coords[0]) / (axis.size - 1)
+    if not np.max(np.abs(steps - step)) <= AXIS_RTOL * step + rounding:  # NaN fails
+        raise ValueError(
+            "grid axes must be uniform, increasing, with at least 2 points"
+        )
+    elif axis.dtype == np.float32:
+        return np.linspace(coords[0], coords[-1], axis.size)
+    else:
+        return coords
 
 
 def plane_grid(x: np.ndarray, y: np.ndarray, cell_radius: float) -> PlaneGrid:
