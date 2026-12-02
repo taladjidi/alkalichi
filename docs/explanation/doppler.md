@@ -131,7 +131,9 @@ print(f"at {laser[check] / 1e9:.3f} GHz: at rest {at_rest[check]:.4e}, averaged 
 At rest the six transitions are resolved, each with the Lorentzian shape of its
 homogeneous width (the index axis is clipped: at rest $|n - 1|$ reaches $10^{-1}$). The Doppler average replaces each line by its convolution with a
 Gaussian of width $ku$: the lines of a ground level merge into one group, and the peak
-absorption drops by the ratio of the widths. Far from resonance the two spectra meet
+absorption of an isolated line drops by the factor $\sqrt\pi\,\gamma_\perp/ku$, with
+$\gamma_\perp$ the homogeneous half width, in the Doppler limit $\gamma_\perp \ll ku$
+({doc}`../derivations/doppler`). Far from resonance the two spectra meet
 again, because the Gaussian falls off much faster than the Lorentzian wing: at −2 GHz,
 5.5 Doppler widths from the F = 2 group, the average is that of the Lorentzian wing over
 classes that are all nearly at rest. This is why the integrand is smooth there and a few

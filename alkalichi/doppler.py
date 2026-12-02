@@ -44,14 +44,16 @@ def quadrature_error(
 ) -> float:
     """Poisson-summation estimate of the trapezoid error of a sum of Doppler-averaged Lorentzians.
 
-    It is an estimate, not a bound: on one Voigt profile with n_points >= 9 and an estimate
-    above 1e-12, actual / estimate spans 0.08 to 1.12 (scan in notes/design/performance.md).
-
     Each term r is amplitudes_r <1 / (centres_r - k u x + i gamma_perp)> over the Gaussian x.
     With h the node spacing, y = gamma_perp / (k u) and x_r = centres_r / (k u), the error of
     term r is asymptotically |amplitudes_r| / (k u sqrt(pi)) times the pole alias
     2 pi exp(-x_r^2 + y^2) / (exp(2 pi y / h) - 1) plus the Gaussian alias
     2 sqrt(pi) exp(-pi^2 / h^2) / max(|x_r|, |pi / h - y|) (derivation in notes/design/performance.md).
+
+    It is an estimate, not a bound: on one Voigt profile with y = 0.0227 (Rb87 D2 at 423 K,
+    waist 2.23 mm), x_r from -6 to 6 every 0.01, odd n_points from 9 to 2999 and an estimate
+    above 1e-12, actual / estimate spans 0.047 (n_points = 9, |x_r| = 0.75) to 1.15
+    (n_points = 2425, |x_r| = 0.28).
 
     Args:
         n_points: Number of mesh nodes, as in doppler_mesh.

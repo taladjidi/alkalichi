@@ -23,7 +23,8 @@ Truncating at |x| = 6 adds e^{−36}. `quadrature_error` sums both terms over th
 lines g → e, with amplitudes 0.5 · prefactor · ρ_g · |μ_ge|². `velocity_points` returns the
 smallest odd n whose error is at most the tolerance. The estimate is asymptotic, not a
 bound: over odd n from 9 to 2999 at the four test centres, with the estimate above 1e-12,
-actual/estimate spans 0.08 to 1.12. At the n that `velocity_points` returns it is 0.565
+actual/estimate spans 0.08 to 1.12, and 0.047 to 1.15 (1.1483 at n = 2425, |x_r| = 0.28)
+over x_r from −6 to 6 every 0.01 at y = 0.0227. At the n that `velocity_points` returns it is 0.565
 to 1.0001.
 
 **Tolerance.** The phase error is δφ = (k/2) δχ L, so δχ = δφ λ/(π L). Giving the
@@ -47,7 +48,7 @@ quadrature DOPPLER_SHARE = 0.1 of the budget δφ = π/5000 over L = 0.2 m yield
   The weak field is the worst case, as the criterion assumes. `test_default_mesh_nonlinear`
   checks 1e4 and 6.4e5 W/m² at −2 and −5 GHz.
 - **Safety factor (owner, 2026-12-01).** `quadrature_error` is an estimate, and
-  actual/estimate reaches 1.12, so the tolerance is divided by DOPPLER_SAFETY = 1.15:
+  actual/estimate reaches 1.15 (1.1483), so the tolerance is divided by DOPPLER_SAFETY = 1.15:
   6.78e-11 for D2. This moves −2 GHz from 21 to 23 nodes and 0 GHz from 1689 to 1701;
   −5 GHz stays at 17. The table above and the timings below were measured at 21 and 1689.
 - Defaults: 23 at −2 GHz, 17 at −5 GHz (so the claim that 41 nodes suffice at −5 GHz holds),

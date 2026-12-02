@@ -39,7 +39,7 @@ PHASE_TARGET = (
     math.pi / 5000
 )  # rad over CELL_LENGTH; 1/100 of the owner's pi/50 lab accuracy
 DOPPLER_SHARE = 0.1  # fraction of PHASE_TARGET given to the Doppler quadrature
-DOPPLER_SAFETY = 1.15  # quadrature_error is an estimate: actual/estimate reaches 1.12 (notes/design/performance.md); owner 2026-12-01
+DOPPLER_SAFETY = 1.15  # quadrature_error is an estimate: actual/estimate reaches 1.15 above an estimate of 1e-12 (quadrature_error docstring); owner 2026-12-01
 GPU_MATRICES_PER_STEP = 1344  # Liouvillians per lax.map step on GPU; 64 x 21, RTX 3050 f64 1.13 s vs 2.99 s unbatched, flat over 672-2016 (notes/design/performance.md)
 INTENSITY_AXIS = (
     "intensity"  # name of the device-mesh axis the intensities are split over

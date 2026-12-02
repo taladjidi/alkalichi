@@ -17,7 +17,7 @@ DOPPLER_WIDTH = (
 )
 GAMMA_PERP = 0.0226508 * DOPPLER_WIDTH  # rad/s; gamma_perp / (k u) of the owner cell
 TOLERANCE = 1e-10  # target |trapezoid - exact| of the unit-amplitude Voigt profile
-# actual / quadrature_error: 0.565 (-2 GHz) to 1.0001 at these n; 0.08-1.12 over n >= 9
+# actual / quadrature_error: 0.565 (-2 GHz) to 1.0001 at these n; 0.047-1.15 over n >= 9 (quadrature_error docstring)
 ESTIMATE_BAND = (0.3, 1.15)
 UNREACHABLE = {
     "gamma_perp": 1e-6,

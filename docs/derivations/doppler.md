@@ -297,7 +297,7 @@ GRID_TOLERANCE = 1e-10  # relative; measured 2.5e-11
 ALIAS_TOLERANCE = 1e-13  # relative to |<1/(z - x)>|; measured 1.2e-14
 ESTIMATE_TOLERANCE = 1e-12  # relative; measured 3.9e-14
 RATIO_MIN = 0.05  # actual / estimated error; measured 0.06 (n = 9, x_r = -2)
-RATIO_MAX = 1.12  # upper end quoted in the quadrature_error docstring; measured 1.00
+RATIO_MAX = 1.15  # upper end quoted in the quadrature_error docstring; measured 1.00
 
 line = ISOTOPES["Rb87"].lines["D2"]
 two_level = Basis(
