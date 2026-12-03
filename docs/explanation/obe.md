@@ -27,14 +27,19 @@ $$
 + \Gamma \sum_{q} \left(L_q \rho L_q^\dagger - \tfrac12\{L_q^\dagger L_q, \rho\}\right)
 - \frac{\Gamma_\mathrm{self}}{2}\left(\rho_{ge} + \rho_{eg}\right)
 - \Gamma_t\left(\rho - \rho_\mathrm{th}\right)
-+ R_\mathrm{SE}\left(\mathbf{S}\cdot\rho\,\mathbf{S} - \tfrac34\rho\right)_{gg},
++ R_\mathrm{SE}\left(\mathbf{S}\cdot\rho\,\mathbf{S} - \tfrac34\rho\right)_{gg}
++ \frac{g_g}{g_e}R_\mathrm{trap}\sum_q\left(\mathcal{D}[L_q]\rho + \mathcal{D}[L_q^\dagger]\rho\right),
 $$
 
 with one term per physical process, each defined below: the light $H$, spontaneous
 emission at the natural linewidth $\Gamma$ through the jump operators $L_q$, the damping
 of the optical coherences $\rho_{ge}$, $\rho_{eg}$ by self-broadening $\Gamma_\mathrm{self}$,
 transit $\Gamma_t$ towards the thermal state $\rho_\mathrm{th}$, and spin exchange
-$R_\mathrm{SE}$ through the electron spin $\mathbf{S}$, acting on the ground block $gg$ only. This is the degenerate-level master equation of
+$R_\mathrm{SE}$ through the electron spin $\mathbf{S}$, acting on the ground block $gg$ only,
+and radiation trapping $R_\mathrm{trap}$ (off by default), with the degeneracies
+$g_g = 2J+1$ and $g_e = 2J'+1$ of the ground and excited levels ($g_g/g_e = \tfrac12$ on D2,
+1 on D1) and
+$\mathcal{D}[A]\rho = A\rho A^\dagger - \tfrac12\{A^\dagger A, \rho\}$. This is the degenerate-level master equation of
 [Steck §4.3, eq. (53)](https://steck.us/alkalidata/rubidium87numbers.pdf#page=13) extended to all
 the hyperfine levels of the line at once, with the collision and transit terms added.
 
@@ -44,7 +49,7 @@ Hermitian coordinates of $\rho$ (real and imaginary parts),
 $$
 \dot{x} = L x + \Gamma_t x_\mathrm{th}, \qquad
 L = L_0 + \Delta L_\Delta + \Omega L_\Omega + \Gamma_\mathrm{self}L_\mathrm{self}
-+ \Gamma_t L_t + R_\mathrm{SE}L_\mathrm{SE},
++ \Gamma_t L_t + R_\mathrm{SE}L_\mathrm{SE} + R_\mathrm{trap}L_\mathrm{trap},
 $$
 
 where $x_\mathrm{th}$ holds $\rho_\mathrm{th}$, $L_0$ the hyperfine energies and
@@ -130,6 +135,47 @@ Spin exchange
   with $N$ the number density, $\bar v_\mathrm{rel} = \sqrt{16k_BT/(\pi m)}$ the mean
   relative speed and $\sigma = 2.05\times10^{-14}$ cm²
   ([Shuker et al. 2008, §IV.A](https://arxiv.org/abs/0807.3110)).
+
+Radiation trapping
+: off by default (`Rates.trapping` = 0). Fluorescence re-absorbed in the vapour reaches
+  each atom as broadband light, isotropic, unpolarised and flat across the line. Such light
+  drives every dipole-allowed transition, absorption and stimulated emission at the same rate
+  per unit line strength: the thermal-bath term of
+  [Matsko et al. 2001, eq. (1)](https://arxiv.org/pdf/quant-ph/0101147#page=5), here applied to the jump
+  operators $L_q$ of spontaneous emission ({func}`alkalichi.liouvillian.trapping_complex`).
+  $R_\mathrm{trap}$ is the rate at which a ground-state atom absorbs this light. Every ground
+  sublevel absorbs at $R_\mathrm{trap}$ (the factor $g_g/g_e$ normalises it), and every
+  excited sublevel is stimulated down at $(g_g/g_e)R_\mathrm{trap}$. The optical coherences
+  are damped at $(1 + g_g/g_e)R_\mathrm{trap}/2$, $\tfrac34 R_\mathrm{trap}$ on D2 and
+  $R_\mathrm{trap}$ on D1. Starting from the thermal state, the light creates no coherence
+  and keeps the ground uniform. With the laser off,
+  $\sum_e\rho_{ee} = R_\mathrm{trap}/(\Gamma + \Gamma_t + (1 + g_g/g_e)R_\mathrm{trap})$.
+  In the hyperfine basis the absorption jumps carry the level degeneracies,
+  $K = W^{1/2}L^\top W^{-1/2}$ with $W = 2F+1$, and the rates are the same.
+
+  The rate can be set by hand, or closed self-consistently,
+  $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$
+  (`build_chi_table(trapping_factor=f)`,
+  {func}`~alkalichi.susceptibility.trapping_fixed_point`). Here
+  $\langle n_e\rangle$ is the Doppler-averaged excited population per atom
+  ({func}`~alkalichi.susceptibility.excited_population`), and $f$ is the fraction of
+  spontaneous photons absorbed again on the spot. This is the photon-number closure of
+  [Lancor & Walker 2010, eq. (19)](https://pages.physics.wisc.edu/~tgwalker/096.Quenching.pdf#page=6)
+  (there $f = 1$). This $f$ plays the role of the ratio $r_a/r_e$ of
+  [Matsko et al. 2001, eq. (3)](https://arxiv.org/pdf/quant-ph/0101147#page=5); it is not
+  Matsko's own $f$, defined by $r_a/r_e = f/(1+f)$. The photon balance is first order in
+  $\langle n_e\rangle$: the net absorption of the trapped light is
+  $R_\mathrm{trap}(1 - (1 + g_g/g_e)\langle n_e\rangle)$, and the closure drops the
+  $\langle n_e\rangle$ term ($\langle n_e\rangle$ reaches 0.02 at 150 °C and
+  $6.4\times10^5$ W/m², 0.06 with $f = 0.63$). At first order in $I$ it gives the photon balance
+  $\langle n_e\rangle(f) = \langle n_e\rangle(0)\,(\Gamma + \Gamma_t)/(\Gamma + \Gamma_t - f\Gamma)$,
+  which is $\langle n_e\rangle(0)/(1-f)$ for $\Gamma_t = 0$. $f \ge 1$ has no steady state.
+  The closure is local: it ignores where the photons travel and the spectrum they are
+  re-emitted with. Under collisions a fraction
+  $\Gamma_\mathrm{self}/(\Gamma + \Gamma_\mathrm{self}) \approx 0.63$ of the fluorescence is
+  redistributed to the line centre at 150 °C (impact limit), while the rest stays at the laser
+  frequency; $f$ lumps both together. The pole method has no trapping term, so
+  `build_chi_table` falls back to "direct" when trapping is on.
 
 The rates of the reference regime are in the table of {doc}`physical-system`.
 Transit and spin exchange are the only processes that refill F = 2 after the light has

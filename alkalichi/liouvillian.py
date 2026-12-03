@@ -10,7 +10,7 @@ Conventions:
       with Delta = omega_L - omega_0(line centroid).
     - Equation of motion: dx/dt = L x + Gamma_t x_th, with
       L = constant + Delta*detuning[line] + Omega*rabi[line] + Gamma_self*self_broadening[line]
-      + Gamma_t*transit + R_SE*ground_relaxation.
+      + Gamma_t*transit + R_SE*ground_relaxation + R_trap*trapping[line].
 """
 
 from dataclasses import dataclass
@@ -20,7 +20,7 @@ import numpy as np
 from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
 
-from alkalichi.basis import Basis, to_rational
+from alkalichi.basis import Basis, Level, to_rational
 from alkalichi.constants import ISOTOPES
 
 ELECTRON_SPIN_CASIMIR = (
@@ -45,6 +45,8 @@ class SuperOperators:
         self_broadening: Line name mapped to its collisional broadening superoperator.
         transit: Transit-loss superoperator, -I.
         ground_relaxation: Spin-exchange superoperator per unit R_SE.
+        trapping: Line name mapped to its radiation-trapping superoperator per unit R_trap
+            (trapping_complex).
         thermal: Source vector W vec(diag(rho_thermal)).
         trace_row: Row that returns the trace of x.
         readout: Line name mapped to the complex row giving sum_ge mu_ge rho_eg.
@@ -56,6 +58,7 @@ class SuperOperators:
     self_broadening: dict[str, np.ndarray]
     transit: np.ndarray
     ground_relaxation: np.ndarray
+    trapping: dict[str, np.ndarray]
     thermal: np.ndarray
     trace_row: np.ndarray
     readout: dict[str, np.ndarray]
@@ -126,6 +129,50 @@ def coherence_mask(n: int, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     mask[np.ix_(rows, cols)] = 1
     mask[np.ix_(cols, rows)] = 1
     return mask
+
+
+def _level_degeneracy(level: Level) -> float:
+    """Number of Zeeman sublevels a basis level stands for: 1 with an m, 2F+1 for a hyperfine level."""
+    if level.m is None:
+        return float(2 * level.f + 1)
+    else:
+        return 1.0
+
+
+def absorption_jumps(basis: Basis, line: str) -> tuple[np.ndarray, ...]:
+    """Unit-rate absorption jumps K = W^1/2 J^T W^-1/2 of the decay jumps J of one line.
+
+    W is the diagonal of the level degeneracies (1 per Zeeman sublevel, 2F+1 per hyperfine
+    level), so K_eg^2 / J_ge^2 = W_e / W_g: the Einstein relation g_g B_ge = g_e B_eg between
+    the absorption and stimulated-emission rates of one transition. The decay jumps are real.
+    """
+    weight = np.sqrt([_level_degeneracy(level) for level in basis.labels])
+    return tuple(
+        weight[:, None] * jump.T / weight[None, :] for jump in basis.decay[line]
+    )
+
+
+def trapping_complex(basis: Basis, line: str) -> np.ndarray:
+    """Complex radiation-trapping superoperator of one line per unit R_trap, s^-1.
+
+    Broadband, isotropic, unpolarised light with a flat spectrum over the line (Matsko et al.
+    2001, https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 1, generalised from a two-level atom to the
+    decay jumps of the basis): r * sum_J [D(J) + D(K)] with K from absorption_jumps, i.e.
+    stimulated emission and absorption at the same rate r per unit line strength. It also
+    damps the optical coherences. R_trap is the absorption rate of a thermal (uniform) ground
+    state, so r = R_trap / (sum_g rho_th,g sum_K (K^T K)_gg): every ground sublevel absorbs at
+    R_trap and every excited sublevel is stimulated down at (g_g / g_e) R_trap, for a full
+    J -> J' line (sum rule of the Wigner 6-j symbols).
+    """
+    n = basis.energy.size
+    total = np.zeros((n * n, n * n), dtype=complex)
+    uptake = np.zeros(n)
+    for jump, absorption in zip(
+        basis.decay[line], absorption_jumps(basis, line), strict=True
+    ):
+        total += dissipator(jump) + dissipator(absorption)
+        uptake += np.diag(absorption.T @ absorption)
+    return total / float(np.dot(basis.rho_thermal, uptake))
 
 
 def _is_spin_exchange_pair(f_a: int, f_b: int, a: int, b: int) -> bool:
@@ -291,6 +338,7 @@ def restrict(sup: SuperOperators, keep: np.ndarray) -> SuperOperators:
         },
         transit=_restrict_matrix(sup.transit, keep),
         ground_relaxation=_restrict_matrix(sup.ground_relaxation, keep),
+        trapping={line: _restrict_matrix(m, keep) for line, m in sup.trapping.items()},
         thermal=sup.thermal[keep],
         trace_row=sup.trace_row[keep],
         readout={line: row[keep] for line, row in sup.readout.items()},
@@ -349,6 +397,9 @@ def build_full_superoperators(
         },
         transit=-np.eye(n * n),
         ground_relaxation=to_real(_ground_relaxation(basis, factor), v, w),
+        trapping={
+            line: to_real(trapping_complex(basis, line), v, w) for line in basis.lines
+        },
         thermal=(w @ np.diag(basis.rho_thermal).reshape(-1)).real,
         trace_row=np.array([1.0] * n + [0.0] * (n * n - n)),
         readout={line: _line_readout(basis, line, v) for line in basis.lines},

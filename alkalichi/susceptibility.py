@@ -27,9 +27,15 @@ from alkalichi.rates import (
     spin_exchange_rate,
     transit_rate,
 )
-from alkalichi.steady import assemble_liouvillian, steady_state
+from alkalichi.steady import assemble_liouvillian, solver_precision, steady_state
 
 TAYLOR_CUBIC = 6.0  # 3!; coherence = a1 Omega + a3 Omega^3 + ..., a3 = c'''(0) / 3!
+TRAPPING_MAX_STEPS = 32  # Newton steps of trapping_fixed_point; max 10 measured over 0 <= f <= 0.9999, 1e3-6.4e5 W/m^2 (docs/research/checks/trapping_sweep.py)
+# Dimensionless: |last Newton step| / R_trap that ends trapping_fixed_point, per solver
+# precision. float64: R = f Gamma <n_e> to 1e-12 (tests/test_validation.py). float32, measured
+# at 150 C, -2.5 GHz, f = 0.63 and 0.9 (docs/research/checks/trapping_sweep.py): 4-7 steps,
+# R within 4.5e-4 of float64, the 64-per-decade table within 2.3e-5 of float64.
+TRAPPING_RTOL = {"float64": 1e-12, "float32": 1e-5}
 
 
 class Rates(NamedTuple):
@@ -41,6 +47,10 @@ class Rates(NamedTuple):
         transit: Rate Gamma_t at which atoms cross the beam, s^-1; 0 switches transit off.
         ground_relaxation: Spin-exchange rate R_SE, s^-1; 0 switches spin exchange off.
         doppler_width: Doppler width k u, rad/s.
+        trapping: Radiation-trapping rate R_trap, s^-1: the rate at which a ground-state atom
+            of a uniform (thermal) ground state absorbs unpolarised, isotropic light with a
+            flat spectrum over the line (liouvillian.trapping_complex); 0 (default) switches
+            trapping off.
     """
 
     density: Array
@@ -48,6 +58,7 @@ class Rates(NamedTuple):
     transit: Array
     ground_relaxation: Array
     doppler_width: Array
+    trapping: Array | float = 0.0
 
 
 def collision_rates(basis: Basis, line: str, temperature, waist) -> Rates:
@@ -141,6 +152,45 @@ def rabi_frequency(intensity, reduced_dipole):
     )
 
 
+def class_state(
+    rabi,
+    *,
+    sup: SuperOperators,
+    line: str,
+    detuning,
+    rates: Rates,
+    solver: str | None = None,
+) -> Array:
+    """Steady-state coordinates x of one velocity class at Rabi frequency Omega.
+
+    Args:
+        rabi: Rabi frequency Omega, rad/s.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        detuning: Class detuning Delta, rad/s.
+        rates: Collision and Doppler rates.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        The real coordinates x of the steady state (liouvillian.py).
+    """
+    return steady_state(
+        assemble_liouvillian(
+            sup,
+            line,
+            detuning,
+            rabi,
+            rates.self_broadening,
+            rates.transit,
+            rates.ground_relaxation,
+            rates.trapping,
+        ),
+        rates.transit * sup.thermal,
+        sup.trace_row,
+        solver,
+    )
+
+
 def coherence(
     rabi,
     *,
@@ -163,19 +213,8 @@ def coherence(
     Returns:
         Complex readout sum_ge mu_ge rho_eg of the steady state.
     """
-    x = steady_state(
-        assemble_liouvillian(
-            sup,
-            line,
-            detuning,
-            rabi,
-            rates.self_broadening,
-            rates.transit,
-            rates.ground_relaxation,
-        ),
-        rates.transit * sup.thermal,
-        sup.trace_row,
-        solver,
+    x = class_state(
+        rabi, sup=sup, line=line, detuning=detuning, rates=rates, solver=solver
     )
     return x @ sup.readout[line]
 
@@ -315,6 +354,218 @@ def linear_susceptibility(
     )(x)
     return chi_prefactor(rates.density, basis.reduced_dipole[line]) * jnp.sum(
         w * per_class
+    )
+
+
+def _velocity_population(
+    rabi,
+    velocity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    solver: str | None,
+):
+    """Excited-state population of the velocity class u * velocity; populations are x[:n] in level order."""
+    x = class_state(
+        rabi,
+        sup=sup,
+        line=line,
+        detuning=delta - rates.doppler_width * velocity,
+        rates=rates,
+        solver=solver,
+    )
+    return jnp.sum(x[..., basis.excited[line]], axis=-1)
+
+
+def excited_population(
+    intensity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str | None = None,
+):
+    """Doppler-averaged excited-state population <n_e> per atom of one line, at intensity I >= 0.
+
+    Gamma <n_e> is the rate of spontaneous photons per atom, Gamma = basis.decay_rate[line].
+
+    Args:
+        intensity: Intensity I, W/m^2; 0 is allowed (then <n_e> comes from rates.trapping only).
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates.
+        mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        Sum of the excited-state populations of the line, Doppler-averaged.
+    """
+    x, w = mesh
+    rabi = rabi_frequency(intensity, basis.reduced_dipole[line])
+    per_class = jax.vmap(
+        functools.partial(
+            _velocity_population,
+            rabi,
+            basis=basis,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            solver=solver,
+        )
+    )(x)
+    return jnp.sum(w * per_class)
+
+
+class TrappingFixedPoint(NamedTuple):
+    """Self-consistent trapping rate R_trap = f Gamma <n_e>(R_trap) at one intensity.
+
+    Attributes:
+        rate: R_trap, s^-1.
+        steps: Newton (or bisection) steps taken.
+        converged: Whether the last step was within TRAPPING_RTOL of the rate.
+    """
+
+    rate: Array
+    steps: Array
+    converged: Array
+
+
+def check_trapping_factor(factor: float) -> None:
+    """Raise ValueError unless 0 <= factor < 1.
+
+    In the local limit f is the fraction of the spontaneous photons re-absorbed on the spot; at
+    f >= 1 no photon escapes and the weak-field photon balance <n_e>(f) = <n_e>(0) / (1 - f) has
+    no steady state.
+    """
+    if not 0 <= factor < 1:
+        raise ValueError(
+            f"need a trapping factor 0 <= f < 1, got {factor}: at f >= 1 no fluorescence "
+            "escapes and the photon balance has no steady state"
+        )
+    else:
+        pass
+
+
+def _population_at_rate(rate, intensity, *, rates: Rates, **kwargs):
+    """excited_population with rates.trapping replaced by rate."""
+    return excited_population(intensity, rates=rates._replace(trapping=rate), **kwargs)
+
+
+class _Bracket(NamedTuple):
+    """State of the bracketed Newton iteration of trapping_fixed_point, rates in s^-1."""
+
+    rate: Array  # current iterate
+    low: Array  # g(low) <= 0
+    high: Array  # g(high) >= 0
+    change: Array  # |last step|
+    steps: Array
+
+
+def _newton_step(state: _Bracket, *, emission, population) -> _Bracket:
+    """One safeguarded Newton step on g(R) = R - emission * population(R).
+
+    The bracket [low, high] shrinks around the root at every step; a Newton step that leaves
+    it, or has g' <= 0, is replaced by bisection (Press et al., Numerical Recipes, rtsafe).
+    """
+    value, slope = jax.jvp(population, (state.rate,), (jnp.ones_like(state.rate),))
+    residual = state.rate - emission * value
+    derivative = 1 - emission * slope
+    low = jnp.where(residual <= 0, state.rate, state.low)
+    high = jnp.where(residual >= 0, state.rate, state.high)
+    newton = state.rate - residual / derivative
+    inside = (derivative > 0) & (newton >= low) & (newton <= high)
+    new = jnp.where(inside, newton, (low + high) / 2)
+    return _Bracket(new, low, high, jnp.abs(new - state.rate), state.steps + 1)
+
+
+def _newton_continues(state: _Bracket, *, rtol: float):
+    """True while the last step exceeds rtol times the rate and steps remain."""
+    return (state.steps < TRAPPING_MAX_STEPS) & (
+        state.change > rtol * jnp.abs(state.rate)
+    )
+
+
+def trapping_fixed_point(
+    intensity,
+    *,
+    factor,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str | None = None,
+) -> TrappingFixedPoint:
+    """Solve R_trap = f Gamma <n_e>(R_trap) at intensity I, by bracketed Newton from R_trap = 0.
+
+    Photon-number closure of radiation trapping in the local limit (Lancor & Walker 2010,
+    https://pages.physics.wisc.edu/~tgwalker/096.Quenching.pdf#page=6 eq. 19, where every spontaneous
+    photon is re-absorbed, R = Tr[Gamma_s rho_e]; Matsko et al. 2001,
+    https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 3, n_th = r_a rho_aa / r_e): a fraction f of
+    the Gamma <n_e> spontaneous photons per atom is absorbed again by the ground-state atoms,
+    as the unpolarised light of rates.trapping, which it replaces. This f = R_trap / (Gamma <n_e>)
+    plays the role of Matsko's r_a / r_e; it is not Matsko's f, defined by r_a / r_e = f / (1 + f).
+    At weak field (first order in I) this gives
+    <n_e>(f) = <n_e>(0) / (1 - f Gamma / (Gamma + Gamma_t)).
+    The balance counts emitted photons only: the net absorption of the trapped light is
+    R_trap (1 - (1 + g_g / g_e) n_e) per atom (stimulated emission returns photons), so the
+    closure is first order in n_e (<n_e> reaches 0.02 at 6.4e5 W/m^2 at the working point).
+
+    g(R) = R - f Gamma <n_e>(R) is negative at R = 0 and positive at R = f Gamma (<n_e> < 1),
+    so the root is bracketed. g is not monotone under optical pumping (Gamma d<n_e>/dR reaches
+    1.38 at 6.4e5 W/m^2 at the working point: trapping light repumps dark atoms, which then
+    scatter the laser), so plain Newton from 0 can step to R < 0; the bracket prevents it. The
+    root is unique when R / (Gamma <n_e>(R)) increases with R, as measured at the working point
+    (docs/research/checks/trapping_sweep.py). The derivative of <n_e> in R_trap is exact
+    (forward mode). Traceable: no check of f here (check_trapping_factor). Forward-mode
+    differentiable (jax.jvp, jax.jacfwd) in f, I and the rates through the iterations;
+    not in reverse mode (jax.lax.while_loop has no reverse-mode rule).
+
+    Args:
+        intensity: Intensity I, W/m^2.
+        factor: Trapping factor f, 0 <= f < 1.
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates; rates.trapping is ignored.
+        mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        The TrappingFixedPoint.
+    """
+    population = functools.partial(
+        _population_at_rate,
+        intensity=intensity,
+        rates=rates,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        mesh=mesh,
+        solver=solver,
+    )
+    rtol = TRAPPING_RTOL[solver_precision(solver)]
+    emission = factor * basis.decay_rate[line]
+    zero = jnp.zeros((), dtype=jnp.result_type(float))
+    state = jax.lax.while_loop(
+        functools.partial(_newton_continues, rtol=rtol),
+        functools.partial(_newton_step, emission=emission, population=population),
+        _Bracket(zero, zero, zero + emission, zero + jnp.inf, jnp.zeros((), dtype=int)),
+    )
+    return TrappingFixedPoint(
+        state.rate, state.steps, state.change <= rtol * jnp.abs(state.rate)
     )
 
 

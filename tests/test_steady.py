@@ -41,6 +41,18 @@ DOUBLE_SOLVERS = tuple(
     s for s in SOLVERS if SOLVER_PRECISION[s] == "float64"
 )  # float32 misses the closed forms; its error band is checked in test_table
 UNIT_RABI = 1.0  # rad/s; any Liouvillian will do
+TRAPPING_RATIO = (
+    1e-3,
+    1.0,
+    30.0,
+)  # R_trap / Gamma; weak, comparable and saturating trapping
+STIMULATED_RATIO = {
+    "D1": 1.0,
+    "D2": 0.5,
+}  # g_g / g_e = (2J + 1) / (2J' + 1), J = 1/2 (liouvillian.trapping_complex)
+COHERENCE_ATOL = (
+    1e-15  # absolute; laser off, trapping creates no coherence (measured max 6.6e-18)
+)
 TAYLOR_CUBIC = (
     6.0  # 3!; c(Omega) = c1 Omega + c3 Omega^3 + ..., c3 = (d/dOmega)^3 c(0) / 3!
 )
@@ -216,3 +228,98 @@ def test_set_precision_retraces():
     with using_precision("float32"):
         assert f(0.0) == 1.0
     assert f(0.0) == 0.0
+
+
+def test_trapping_off_adds_nothing(two_level):
+    """R_trap = 0 assembles the same L, bit for bit, as the six terms without trapping."""
+    sup = build_superoperators(two_level)
+    rates = PHYSICAL_RATES
+    args = (rates["self"], rates["transit"], rates["spin_exchange"])
+    expected = (
+        sup.constant
+        + 1e9 * sup.detuning["D2"]
+        + rates["omega"] * sup.rabi["D2"]
+        + args[0] * sup.self_broadening["D2"]
+        + args[1] * sup.transit
+        + args[2] * sup.ground_relaxation
+    )
+    liouvillian = assemble_liouvillian(sup, "D2", 1e9, rates["omega"], *args, 0.0)
+    np.testing.assert_array_equal(liouvillian, expected)
+
+
+@pytest.mark.parametrize("ratio", TRAPPING_RATIO)
+@pytest.mark.parametrize("resolution", ("zeeman", "hyperfine"))
+@pytest.mark.parametrize("line", ("D1", "D2"))
+def test_trapping_laser_off(line, resolution, ratio):
+    """Laser off, trapping alone: the ground stays thermal and n_e = R / (Gamma + Gamma_t + R (1 + g_g/g_e)).
+
+    The ground gets no coherence. Rate equations of an incoherently pumped atom: every ground sublevel absorbs at R, every
+    excited one decays at Gamma and is stimulated down at (g_g / g_e) R; the two-level limit
+    (g_g = g_e) is n_e = R / (Gamma + Gamma_t + 2 R).
+    """
+    basis = build_basis("Rb87", ("D1", "D2"), resolution)
+    sup = build_superoperators(basis)
+    rates = PHYSICAL_RATES
+    decay = basis.decay_rate[line]
+    trapping = ratio * decay
+    liouvillian = assemble_liouvillian(
+        sup,
+        line,
+        0.0,
+        0.0,
+        rates["self"],
+        rates["transit"],
+        rates["spin_exchange"],
+        trapping,
+    )
+    source = rates["transit"] * sup.thermal
+    x = np.asarray(steady_state(liouvillian, source, sup.trace_row))
+    n = basis.energy.size
+    populations = x[:n]
+    excited = populations[basis.excited[line]].sum()
+    expected = trapping / (
+        decay + rates["transit"] + trapping * (1 + STIMULATED_RATIO[line])
+    )
+    assert excited == pytest.approx(expected, rel=CLOSED_FORM_RTOL)
+    ground = populations[basis.ground]
+    thermal = basis.rho_thermal[basis.ground]
+    np.testing.assert_allclose(ground, thermal * ground.sum(), rtol=CLOSED_FORM_RTOL)
+    assert np.max(np.abs(x[n:])) < COHERENCE_ATOL
+
+
+@pytest.mark.parametrize("ratio", TRAPPING_RATIO)
+@pytest.mark.parametrize("saturation", TWO_LEVEL_SATURATION)
+@pytest.mark.parametrize("detuning_ratio", TWO_LEVEL_DETUNING)
+def test_two_level_trapping(two_level, ratio, saturation, detuning_ratio):
+    """Closed two-level atom pumped by trapping light at R (absorption = stimulated emission).
+
+    Bloch equations with gamma = (Gamma + Gamma_self) / 2 + R, gamma_1 = Gamma + 2 R and the
+    inversion without laser w_0 = -Gamma / gamma_1: chi = (N d^2 / eps0 hbar) (-w_0)
+    (i gamma - D) / (gamma^2 + D^2 + gamma Omega^2 / gamma_1), and rho_ee = (1 + w_0 / (1 + s)) / 2
+    with s = Omega^2 gamma / (gamma_1 (gamma^2 + D^2)); R = 0 is test_two_level.
+    """
+    gamma_self = GAMMA / 2
+    trapping = ratio * GAMMA
+    gamma = (GAMMA + gamma_self) / 2 + trapping
+    gamma_1 = GAMMA + 2 * trapping
+    inversion = -GAMMA / gamma_1
+    rabi = np.sqrt(saturation * GAMMA * gamma)
+    detuning = detuning_ratio * gamma
+    sup = build_superoperators(two_level)
+    liouvillian = assemble_liouvillian(
+        sup, "D2", detuning, rabi, gamma_self, 0.0, 0.0, trapping
+    )
+    x = np.asarray(steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row))
+    chi = _chi(sup, sup.readout["D2"] @ x, rabi)
+    lorentz = gamma**2 + detuning**2
+    expected = (
+        NUMBER_DENSITY
+        * DIPOLE**2
+        / (VACUUM_PERMITTIVITY * HBAR)
+        * -inversion
+        * (1j * gamma - detuning)
+        / (lorentz + gamma * rabi**2 / gamma_1)
+    )
+    assert abs(chi - expected) <= CLOSED_FORM_RTOL * abs(expected)
+    s = rabi**2 * gamma / (gamma_1 * lorentz)
+    assert x[1] == pytest.approx((1 + inversion / (1 + s)) / 2, rel=CLOSED_FORM_RTOL)

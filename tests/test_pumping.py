@@ -106,6 +106,39 @@ def _local_chi(table, node):
     return np.sum(readout / trace)
 
 
+TRAPPING_RATE = 1e6  # s^-1; fixed R_trap of the tier-2 check
+
+
+@pytest.mark.parametrize("node", [1, 3])
+def test_trapping_rate_reproduces_tier1(node):
+    """A fixed R_trap passed through rates= enters tier 2 as in tier 1."""
+    rates = RATES._replace(trapping=TRAPPING_RATE)
+    table = build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        local_rate=TRANSIT,
+        rates=rates,
+        intensity_min=1e3,
+        intensity_max=1e5,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    intensity = float(table.intensities[node])
+    expected = complex(
+        susceptibility(
+            intensity,
+            basis=BASIS,
+            sup=SUP,
+            line="D2",
+            delta=DELTA,
+            rates=rates,
+            mesh=MESH,
+        )
+    )
+    assert _local_chi(table, node) == pytest.approx(expected, rel=1e-12)
+    assert _local_chi(table, node) != pytest.approx(_local_chi(TABLE, node), rel=1e-6)
+
+
 @pytest.mark.parametrize("node", [1, 3])
 def test_local_populations_reproduce_tier1(node):
     intensity = float(TABLE.intensities[node])

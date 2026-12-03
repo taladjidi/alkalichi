@@ -114,6 +114,12 @@ POLE_JVP_RTOL = 1e-10  # relative to max |reference| (N6 spec); measured on chi,
 # norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
 # meaningless here: some tangent entries are ~1e-10 of the largest)
 F32_TANGENT_BAND = (1e-6, 1e-4)
+TRAPPING_RATE = (
+    1e6  # s^-1; any nonzero radiation-trapping rate, about the closure at f = 0.9
+)
+THETA_JIT_RTOL = (
+    1e-15  # relative; jit rounds delta - k u x differently from eager, measured 2.0e-16
+)
 BASELINE_ENV = "ALKALICHI_CPU_BASELINE"  # BASELINE_ON: baseline kernels on an AVX2 CPU (native/cpu/isa.h)
 BASELINE_ON = "1"  # BASELINE_ON in native/cpu/isa.h; any other value keeps AVX2
 BASELINE_OFF_VALUES = ("0", "")  # values that must not force the baseline
@@ -990,6 +996,37 @@ def test_pole_susceptibility_rejects_intensity_tangent():
     intensity = jnp.asarray([INTENSITY_MIN])
     with pytest.raises(NotImplementedError, match="differentiate theta only"):
         jax.jvp(chi, (intensity,), (intensity,))
+
+
+def test_velocity_theta_rejects_trapping():
+    """The pole terms have no R_trap: a concrete rate raises, a traced one gives NaN rows."""
+    basis = build_basis("Rb87", ("D2",), "zeeman")
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+    delta = float(core_detuning(basis, DELTA_LAB, "F2_F3p"))
+    nodes, _ = doppler_mesh(POLE_POINTS)
+    trapped = rates._replace(trapping=TRAPPING_RATE)
+    with pytest.raises(ValueError, match="does not carry the radiation-trapping term"):
+        native.velocity_theta(delta, trapped, nodes)
+    traced = jax.jit(native.velocity_theta)(delta, trapped, nodes)
+    assert np.all(np.isnan(np.asarray(traced)))
+    off = jax.jit(native.velocity_theta)(delta, rates._replace(trapping=0.0), nodes)
+    eager = native.velocity_theta(delta, rates, nodes)
+    np.testing.assert_allclose(off, eager, rtol=THETA_JIT_RTOL)
+
+
+@skip_without_library
+def test_pole_susceptibility_rejects_trapping():
+    basis, sup, _, rates, delta, nodes, weights = _pole_case()
+    with pytest.raises(ValueError, match="use the direct solver"):
+        native.pole_susceptibility(
+            INTENSITY_MIN,
+            basis=basis,
+            sup=sup,
+            line="D2",
+            delta=delta,
+            rates=rates._replace(trapping=TRAPPING_RATE),
+            mesh=(jnp.asarray(nodes), jnp.asarray(weights)),
+        )
 
 
 @skip_without_library

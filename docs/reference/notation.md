@@ -27,6 +27,9 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $\Gamma_t$ | transit rate | s⁻¹ | `Rates.transit` |
 | $\Gamma_1$ | decay rate of the excited population, $\Gamma + \Gamma_t$ | s⁻¹ | {doc}`../derivations/two-level` |
 | $R_\mathrm{SE}$ | spin-exchange rate | s⁻¹ | `Rates.ground_relaxation` |
+| $R_\mathrm{trap}$ | radiation-trapping rate: absorption rate of a ground-state atom in the re-absorbed, unpolarised, isotropic light, flat across the line | s⁻¹ | `Rates.trapping`, {func}`~alkalichi.liouvillian.trapping_complex` |
+| $f$ | trapping factor: fraction of the spontaneous photons absorbed again on the spot, $R_\mathrm{trap} = f\Gamma\langle n_e\rangle$, $0 \le f < 1$ | — | `trapping_factor` of {func}`~alkalichi.table.build_chi_table`, {func}`~alkalichi.susceptibility.trapping_fixed_point` |
+| $\langle n_e\rangle$ | Doppler-averaged excited population per atom | — | {func}`~alkalichi.susceptibility.excited_population` |
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
 | $\gamma_c$ | rate of velocity-randomising collisions in tier 2 (default $R_\mathrm{SE}$) | s⁻¹ | `Transport.rate` |
 | $T$ | cell temperature | K | `temperature` arguments |

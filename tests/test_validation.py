@@ -3,7 +3,8 @@
 Checks: the far-detuning asymptote of the linear chi (Lorentz tail with the Doppler corrections),
 the first nonlinear order d chi / dI at I = 0 against the two-level, open-Lambda and double-Lambda
 closed forms, the Rb87 Zeeman d chi / dI and saturation intensity against an m-resolved closed form,
-the far-detuned Zeeman / double-Lambda limit, and the chi(I) table slope.
+the far-detuned Zeeman / double-Lambda limit, the chi(I) table slope, and the weak-field photon
+balance of the radiation-trapping closure.
 
 Derivations behind the closed forms (run as one-off calculation records):
     docs/research/checks/open_lambda_kerr.py: sympy derivation of Omega_s^2 of the open Lambda.
@@ -34,10 +35,12 @@ from alkalichi.susceptibility import (
     chi_prefactor,
     collision_rates,
     core_detuning,
+    excited_population,
     intensity_slope,
     linear_susceptibility,
     rabi_frequency,
     susceptibility,
+    trapping_fixed_point,
 )
 from alkalichi.table import build_chi_table
 from pytest import approx
@@ -66,6 +69,16 @@ BRANCHING = {  # dimensionless; driven F -> final F, mu^2-weighted F' branching 
     1: {1: 13 / 18, 2: 5 / 18},
 }
 
+WEAK_INTENSITY = (
+    1e-3  # W/m^2; the photon balance is first order in I, its residual scales as I
+)
+TRAPPING_FACTORS = (
+    0.5,
+    0.9,
+)  # dimensionless; trapping factors f of the photon-balance check
+PHOTON_BALANCE_RTOL = (
+    1e-7  # relative; measured max 1.4e-8 (f = 0.9, Gamma_t = 0), 10x at 1e-2 W/m^2
+)
 HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
 ZEEMAN = build_basis("Rb87", ("D2",), "zeeman")
 SUP_HYPERFINE = build_superoperators(HYPERFINE)
@@ -622,3 +635,33 @@ def test_table_low_intensity_slope():
     slope = intensity_slope(**_kwargs(ZEEMAN, SUP_ZEEMAN, delta))
     i_sat = float(-table.chi_zero.real / slope.real)
     assert complex(fd) == approx(complex(slope), rel=3 * table.intensity_min / i_sat)
+
+
+@pytest.mark.parametrize("transit", (None, 0.0))
+@pytest.mark.parametrize("factor", TRAPPING_FACTORS)
+def test_trapping_photon_balance(factor, transit):
+    """At first order in I, R_trap = f Gamma <n_e> gives <n_e>(f) = <n_e>(0) (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma).
+
+    Photon balance: the laser excites A atoms per second (O(I), from the thermal ground), the
+    trapping light another R = f Gamma <n_e> (every ground sublevel absorbs at R, and the
+    unpolarised light keeps the ground thermal), and they leave at Gamma + Gamma_t. With
+    Gamma_t = 0 it is <n_e>(0) / (1 - f).
+    """
+    rates = RATES if transit is None else RATES._replace(transit=jnp.asarray(transit))
+    kwargs = {
+        "basis": HYPERFINE,
+        "sup": SUP_HYPERFINE,
+        "line": "D2",
+        "delta": core_detuning(HYPERFINE, -2e9),
+        "mesh": MESH,
+    }
+    point = trapping_fixed_point(WEAK_INTENSITY, factor=factor, rates=rates, **kwargs)
+    assert bool(point.converged)
+    trapped = excited_population(
+        WEAK_INTENSITY, rates=rates._replace(trapping=point.rate), **kwargs
+    )
+    bare = excited_population(WEAK_INTENSITY, rates=rates, **kwargs)
+    escape = GAMMA + float(rates.transit)
+    expected = float(bare) * escape / (escape - factor * GAMMA)
+    assert float(trapped) == approx(expected, rel=PHOTON_BALANCE_RTOL)
+    assert float(point.rate) == approx(factor * GAMMA * float(trapped), rel=1e-12)

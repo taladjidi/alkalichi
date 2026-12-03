@@ -7,7 +7,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, table as table_module
+from alkalichi import (
+    native,
+    susceptibility as susceptibility_module,
+    table as table_module,
+)
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
@@ -19,6 +23,7 @@ from alkalichi.susceptibility import (
     default_velocity_points,
     rabi_frequency,
     susceptibility,
+    trapping_fixed_point,
 )
 from alkalichi.table import (
     METHODS,
@@ -100,6 +105,19 @@ def table():
 
 
 SMALL = {"points_per_decade": SMALL_DENSITY, "n_velocity": N_VELOCITY}
+TRAPPING_RATE = (
+    1e6  # s^-1; fixed R_trap of the table checks, about the closure at f = 0.9
+)
+TRAPPING_FACTOR = 0.9  # dimensionless; trapping factor of the closure table
+CLOSURE_GRID = {
+    "intensity_min": 1e3,
+    "intensity_max": 1e5,
+    "points_per_decade": 1,
+}  # W/m^2; three nodes of the owner range for the closure table
+CLOSURE_RTOL = 1e-12  # relative per node, table vs susceptibility at its fixed point
+FALLBACK_VELOCITY = (
+    5  # Doppler nodes; the fallback check compares two tables, not physics
+)
 
 
 @pytest.fixture(scope="module")
@@ -304,17 +322,27 @@ def test_poles_matches_direct_on_resonance():
 def _two_level_chi(basis, rates, delta, intensities):
     """Doppler-averaged two-level chi(I) [N] and chi(0) on the N_VELOCITY mesh, in closed form.
 
-    Per class chi = (N d^2 / eps0 hbar) (i gamma - D) / (gamma^2 + D^2 + gamma Omega^2 / Gamma_1),
-    with gamma = (Gamma + Gamma_self) / 2 + Gamma_t, Gamma_1 = Gamma + Gamma_t and D = delta - k u x
-    (docs/derivations/two-level.md, "Susceptibility and saturation intensity").
+    Per class chi = (N d^2 / eps0 hbar) (-w_0) (i gamma - D) / (gamma^2 + D^2 + gamma Omega^2 / Gamma_1),
+    with gamma = (Gamma + Gamma_self) / 2 + Gamma_t + R, Gamma_1 = Gamma + Gamma_t + 2 R,
+    w_0 = -(Gamma + Gamma_t) / Gamma_1 and D = delta - k u x, R = rates.trapping
+    (docs/derivations/two-level.md, "Susceptibility and saturation intensity"; R as in
+    test_steady.test_two_level_trapping).
     """
     x, w = (np.asarray(a) for a in doppler_mesh(N_VELOCITY))
     decay = basis.decay_rate["D2"]
-    gamma = 0.5 * (decay + float(rates.self_broadening)) + float(rates.transit)
-    gamma_1 = decay + float(rates.transit)
+    trapping = float(rates.trapping)
+    gamma = (
+        0.5 * (decay + float(rates.self_broadening)) + float(rates.transit) + trapping
+    )
+    gamma_1 = decay + float(rates.transit) + 2 * trapping
     d = float(delta) - float(rates.doppler_width) * x
     rabi2 = np.asarray(rabi_frequency(intensities, basis.reduced_dipole["D2"])) ** 2
-    scale = 0.5 * float(chi_prefactor(rates.density, basis.reduced_dipole["D2"]))
+    scale = (
+        0.5
+        * float(chi_prefactor(rates.density, basis.reduced_dipole["D2"]))
+        * (decay + float(rates.transit))
+        / gamma_1
+    )
     numerator = 1j * gamma - d
     chi = scale * np.sum(
         w * numerator / (gamma**2 + d**2 + gamma * rabi2[:, None] / gamma_1), axis=1
@@ -510,3 +538,127 @@ def test_table_points():
     assert table_points(1.0, 1e6, 512) == GRID_POINTS
     with pytest.raises(ValueError, match="intensity_max < inf"):
         table_points(1.0, math.inf, 512)
+
+
+@pytest.mark.parametrize("detuning", (DETUNING, RESONANCE))
+def test_trapping_two_level_closed_form(two_level, detuning):
+    """A fixed R_trap in rates gives the two-level closed form with trapping (method "direct")."""
+    rates = collision_rates(two_level, "D2", T_OWNER, WAIST)._replace(
+        trapping=TRAPPING_RATE
+    )
+    table = build_chi_table(
+        T_OWNER,
+        WAIST,
+        detuning,
+        basis=two_level,
+        rates=rates,
+        method="direct",
+        devices=CPU,
+        **SMALL,
+    )
+    grid = table_intensities(1.0, 1e6, table.n_points)
+    chi, chi_zero = _two_level_chi(
+        two_level, rates, core_detuning(two_level, detuning), grid
+    )
+    assert np.max(np.abs(table.chi / chi - 1)) <= TWO_LEVEL_RTOL
+    assert table.chi_zero == pytest.approx(chi_zero, rel=TWO_LEVEL_RTOL)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize(
+    "trapping", ({"trapping_factor": TRAPPING_FACTOR}, {"trapping": TRAPPING_RATE})
+)
+def test_trapping_poles_falls_back_to_direct(trapping):
+    """With trapping on, "poles" (no R_trap term) warns and gives the "direct" table."""
+    rates = _RATES._replace(trapping=trapping.get("trapping", 0.0))
+    factor = trapping.get("trapping_factor", 0.0)
+    kwargs = {
+        "rates": rates,
+        "trapping_factor": factor,
+        "n_velocity": FALLBACK_VELOCITY,
+        "devices": CPU,
+        **CLOSURE_GRID,
+    }
+    with pytest.warns(UserWarning, match="no radiation-trapping term") as record:
+        fallback = build_chi_table(T_OWNER, WAIST, DETUNING, method="poles", **kwargs)
+    assert record[0].filename == __file__  # stacklevel points at the caller
+    direct = build_chi_table(T_OWNER, WAIST, DETUNING, method="direct", **kwargs)
+    assert fallback.method == "direct"
+    np.testing.assert_array_equal(fallback.chi, direct.chi)
+    assert fallback.chi_zero == direct.chi_zero
+
+
+def test_trapping_factor_table():
+    """Each node is chi at its fixed point R_trap = f Gamma <n_e>; chi_zero is the f = 0 one."""
+    kwargs = {
+        "basis": HYPERFINE,
+        "method": "direct",
+        "n_velocity": N_VELOCITY,
+        "devices": CPU,
+        **CLOSURE_GRID,
+    }
+    trapped = build_chi_table(
+        T_OWNER, WAIST, DETUNING, trapping_factor=TRAPPING_FACTOR, **kwargs
+    )
+    bare = build_chi_table(T_OWNER, WAIST, DETUNING, **kwargs)
+    assert trapped.chi_zero == bare.chi_zero
+    point_kwargs = {
+        "basis": HYPERFINE,
+        "sup": build_superoperators(HYPERFINE),
+        "line": "D2",
+        "delta": core_detuning(HYPERFINE, DETUNING),
+        "rates": collision_rates(HYPERFINE, "D2", T_OWNER, WAIST),
+        "mesh": _MESH,
+    }
+    grid = table_intensities(
+        CLOSURE_GRID["intensity_min"], CLOSURE_GRID["intensity_max"], trapped.n_points
+    )
+    for intensity, chi in zip(grid, trapped.chi, strict=True):
+        point = trapping_fixed_point(intensity, factor=TRAPPING_FACTOR, **point_kwargs)
+        assert bool(point.converged)
+        rates = point_kwargs["rates"]._replace(trapping=point.rate)
+        expected = susceptibility(intensity, **{**point_kwargs, "rates": rates})
+        assert chi == pytest.approx(complex(expected), rel=CLOSURE_RTOL)
+    assert np.all(np.abs(trapped.chi - bare.chi) > 0)
+
+
+@pytest.mark.parametrize("factor", (1.0, -0.1, math.nan))
+def test_trapping_factor_outside_unit_interval_raises(factor):
+    with pytest.raises(ValueError, match="no steady state"):
+        build_chi_table(T_OWNER, WAIST, DETUNING, trapping_factor=factor, **SMALL)
+
+
+def test_trapping_rate_and_factor_together_raise():
+    rates = _RATES._replace(trapping=TRAPPING_RATE)
+    with pytest.raises(ValueError, match="not both"):
+        build_chi_table(
+            T_OWNER,
+            WAIST,
+            DETUNING,
+            rates=rates,
+            trapping_factor=TRAPPING_FACTOR,
+            **SMALL,
+        )
+
+
+def test_negative_trapping_rate_raises():
+    rates = _RATES._replace(trapping=-TRAPPING_RATE)
+    with pytest.raises(ValueError, match="negative radiation-trapping rate"):
+        build_chi_table(T_OWNER, WAIST, DETUNING, rates=rates, **SMALL)
+
+
+def test_unconverged_trapping_raises(monkeypatch):
+    """A fixed point cut short of TRAPPING_RTOL raises RuntimeError before the table is returned."""
+    monkeypatch.setattr(susceptibility_module, "TRAPPING_MAX_STEPS", 1)
+    with pytest.raises(RuntimeError, match="did not converge at 3 intensities"):
+        build_chi_table(
+            T_OWNER,
+            WAIST,
+            DETUNING,
+            basis=HYPERFINE,
+            method="direct",
+            trapping_factor=TRAPPING_FACTOR,
+            n_velocity=FALLBACK_VELOCITY,
+            devices=CPU,
+            **CLOSURE_GRID,
+        )

@@ -181,6 +181,7 @@ def local_pumping(
         rates.self_broadening,
         rates.transit,
         rates.ground_relaxation,
+        rates.trapping,
     )
     a = liouvillian[np.ix_(slow, slow)]
     b = liouvillian[np.ix_(slow, fast)]
@@ -336,6 +337,7 @@ def build_pumping_table(
     basis: Basis | None = None,
     detuning_reference: str = DEFAULT_DETUNING_REFERENCE,
     local_rate: float = 0.0,
+    rates: Rates | None = None,
     intensity_min: float = INTENSITY_MIN,
     intensity_max: float = INTENSITY_MAX,
     points_per_decade: int = PUMPING_POINTS_PER_DECADE,
@@ -357,6 +359,9 @@ def build_pumping_table(
         detuning_reference: Name of the absolute reference of the detuning.
         local_rate: Gamma_loc, s^-1: tier-1 style relaxation to thermal of every coordinate.
             0 (default) when transport replaces transit; Gamma_t with transport off is tier 1.
+        rates: Rates of the cell; defaults to collision_rates at temperature. Its transit is
+            always replaced by local_rate. Pass rates._replace(trapping=R_trap) for a fixed
+            radiation-trapping rate (tier 2 has no trapping closure).
         intensity_min: Lowest positive node, W/m^2.
         intensity_max: Highest node, W/m^2; intensities above it are clamped.
         points_per_decade: Nodes per decade of intensity.
@@ -380,9 +385,11 @@ def build_pumping_table(
         pass
     line = DETUNING_REFERENCES[detuning_reference].line
     delta = core_detuning(basis, detuning, detuning_reference)
-    rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)._replace(
-        transit=jnp.asarray(local_rate)
-    )
+    if rates is None:
+        rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
+    else:
+        pass
+    rates = rates._replace(transit=jnp.asarray(local_rate))
     if n_velocity is None:
         n_velocity = default_velocity_points(
             basis, line, rates, delta, doppler_tolerance(basis.wavelength[line])

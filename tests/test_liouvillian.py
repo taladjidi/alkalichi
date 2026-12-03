@@ -9,6 +9,7 @@ from alkalichi.liouvillian import (
     delta_m_sector,
     hermitian_maps,
     spin_exchange_complex,
+    trapping_complex,
 )
 
 CONFIGS = [
@@ -26,6 +27,13 @@ SPIN_EXCHANGE_CASES = [
     ("Rb85", 2 / 3),
 ]  # coherence factors; notes/research/collisions.md
 RATE_ATOL = 1e-15  # absolute; spin-exchange rate checks
+STIMULATED_RATIO = {
+    "D1": 1.0,
+    "D2": 0.5,
+}  # g_g / g_e = (2J + 1) / (2J' + 1): stimulated-emission rate of an excited sublevel per unit R_trap
+TRAPPING_ATOL = (
+    1e-14  # absolute, per unit R_trap; measured max 4.4e-16 (Rb87 D2 Zeeman)
+)
 
 
 def _parts(sup, line):
@@ -36,6 +44,7 @@ def _parts(sup, line):
         sup.rabi[line],
         sup.self_broadening[line],
         sup.ground_relaxation,
+        sup.trapping[line],
     ]
 
 
@@ -145,3 +154,40 @@ def test_delta_m_sector_is_invariant(isotope, lines, size):
             assert np.count_nonzero(part[np.ix_(drop, keep)]) == 0
     assert np.count_nonzero(full.thermal[drop]) == 0
     assert build_superoperators(basis).constant.shape == (size, size)
+
+
+def _population_index(basis, level):
+    """Flat index a*n+a of the population of a level in a row-major vec."""
+    return level * basis.energy.size + level
+
+
+@pytest.mark.parametrize(("isotope", "lines", "resolution"), INVARIANT_CASES)
+def test_trapping_normalisation(isotope, lines, resolution):
+    """Per unit R_trap, ground sublevels absorb at 1 and excited ones are stimulated at g_g/g_e.
+
+    The thermal ground state fills every excited sublevel equally and gets no coherence
+    (liouvillian.trapping_complex). Building the real form, as build_superoperators does,
+    checks Hermiticity (to_real raises otherwise).
+    """
+    basis = build_basis(isotope, lines, resolution)
+    n = basis.energy.size
+    thermal = np.diag(basis.rho_thermal).reshape(-1)
+    for line in lines:
+        complex_form = trapping_complex(basis, line)
+        diagonal = np.diag(complex_form)
+        ground = diagonal[_population_index(basis, basis.ground)]
+        excited = diagonal[_population_index(basis, basis.excited[line])]
+        np.testing.assert_allclose(ground, -1.0, atol=TRAPPING_ATOL)
+        np.testing.assert_allclose(excited, -STIMULATED_RATIO[line], atol=TRAPPING_ATOL)
+        rate = (complex_form @ thermal).reshape(n, n)
+        assert np.max(np.abs(rate - np.diag(np.diag(rate)))) < TRAPPING_ATOL
+        filled = np.diag(rate)[basis.excited[line]]
+        per_sublevel = filled / np.array(
+            [_sublevels(basis.labels[e]) for e in basis.excited[line]]
+        )
+        np.testing.assert_allclose(per_sublevel, per_sublevel[0], atol=TRAPPING_ATOL)
+
+
+def _sublevels(level):
+    """Zeeman sublevels a basis level stands for."""
+    return 1 if level.m is not None else 2 * level.f + 1

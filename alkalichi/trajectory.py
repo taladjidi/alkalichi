@@ -155,6 +155,7 @@ def _augmented_generator(
         rates.self_broadening,
         rates.transit,
         rates.ground_relaxation,
+        rates.trapping,
     )
     size = sup.thermal.size
     return (

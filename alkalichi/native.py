@@ -26,6 +26,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.linalg as sl
+from jax.core import Tracer
 
 from alkalichi.basis import Basis, Level
 from alkalichi.liouvillian import (
@@ -1268,16 +1269,40 @@ def pole_sums_jvp(
     )
 
 
+def _without_trapping(theta: jax.Array, trapping) -> jax.Array:
+    """theta, if the radiation-trapping rate is 0: the N_TERMS pole terms have no R_trap.
+
+    A traced rate cannot be checked: theta is then NaN unless it is 0, so the pole sums are
+    NaN, as for a singular velocity class.
+
+    Raises:
+        ValueError: If a concrete trapping rate is not 0.
+    """
+    if isinstance(trapping, Tracer):
+        return jnp.where(trapping == 0, theta, jnp.nan)
+    elif trapping != 0:
+        raise ValueError(
+            f"the pole method does not carry the radiation-trapping term (rates.trapping = "
+            f"{float(trapping)} s^-1); use the direct solver (alkalichi.susceptibility)"
+        )
+    else:
+        return theta
+
+
 def velocity_theta(delta, rates: Rates, velocity) -> jax.Array:
     """Theta rows [V, N_TERMS] of the velocity classes u * velocity, Rabi column 0 (traceable).
 
     Args:
         delta: Core detuning of the laser at rest, rad/s.
-        rates: Collision and Doppler rates.
+        rates: Collision and Doppler rates; rates.trapping must be 0.
         velocity: Doppler nodes x [V] in units of the most probable speed u.
 
     Returns:
-        Rows (1, delta - k u x, 0, Gamma_self, Gamma_t, R_SE), float64.
+        Rows (1, delta - k u x, 0, Gamma_self, Gamma_t, R_SE), float64; NaN if a traced
+        rates.trapping is not 0.
+
+    Raises:
+        ValueError: If rates.trapping is concrete and not 0 (no pole term carries it).
     """
     x = jnp.asarray(velocity, dtype=jnp.float64)
     one = jnp.ones_like(x)
@@ -1289,7 +1314,7 @@ def velocity_theta(delta, rates: Rates, velocity) -> jax.Array:
         rates.transit * one,
         rates.ground_relaxation * one,
     )
-    return jnp.stack(columns, axis=1)
+    return _without_trapping(jnp.stack(columns, axis=1), rates.trapping)
 
 
 def _complex(pairs: jax.Array) -> jax.Array:
@@ -1372,7 +1397,8 @@ def pole_susceptibility(
 
     Raises:
         ValueError: If the even-to-odd coupling rank r of the basis is below `min_rank()`
-            (a two-level atom has r = 1); use alkalichi.susceptibility instead.
+            (a two-level atom has r = 1), or if rates.trapping is concrete and not 0 (NaN if
+            traced); use alkalichi.susceptibility instead.
         NotImplementedError: When differentiated through the intensity or the mesh weights.
     """
     x, w = mesh

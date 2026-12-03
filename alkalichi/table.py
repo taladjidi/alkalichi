@@ -19,6 +19,7 @@ from alkalichi.precision import get_precision
 from alkalichi.steady import SOLVER_PRECISION, solver_precision
 from alkalichi.susceptibility import (
     Rates,
+    check_trapping_factor,
     chi_prefactor,
     collision_rates,
     core_detuning,
@@ -26,6 +27,7 @@ from alkalichi.susceptibility import (
     linear_susceptibility,
     rabi_frequency,
     susceptibility,
+    trapping_fixed_point,
 )
 
 INTENSITY_MIN = 1.0  # W/m^2; table lower edge, linear chi(0) is used below it
@@ -46,7 +48,7 @@ INTENSITY_AXIS = (
 )
 # table algorithms; poles needs the native extension and a coupling rank >= native.min_rank()
 METHODS = ("poles", "direct")
-FALLBACK_STACKLEVEL = 3  # frames up to the caller of build_chi_table: _rank_fallback, build_chi_table, caller
+FALLBACK_STACKLEVEL = 3  # frames up to the caller of build_chi_table: _rank_fallback (or _trapping_fallback), build_chi_table, caller
 MIN_TABLE_POINTS = 2  # nodes; fewer cannot hold both grid edges
 
 
@@ -255,6 +257,55 @@ def _rank_fallback(method: str, sup: SuperOperators, line: str, basis: Basis) ->
         return method
 
 
+def _trapping_fallback(method: str, rates: Rates, trapping_factor: float) -> str:
+    """method, or "direct" with a UserWarning if it is "poles" and radiation trapping is on.
+
+    The native pole kernels carry the six terms of native.velocity_theta, not R_trap.
+    """
+    if method == "poles" and (trapping_factor > 0 or float(rates.trapping) != 0):
+        warnings.warn(
+            "the pole method has no radiation-trapping term; build_chi_table falls back to "
+            "method='direct'",
+            UserWarning,
+            stacklevel=FALLBACK_STACKLEVEL,
+        )
+        return "direct"
+    else:
+        return method
+
+
+def _check_trapping(rates: Rates, trapping_factor: float) -> None:
+    """Raise ValueError unless 0 <= trapping_factor < 1, rates.trapping >= 0, and not both set.
+
+    A negative R_trap is not a physical (completely positive) generator; the traced
+    assemble_liouvillian cannot check it, so every table builder checks it here.
+    """
+    check_trapping_factor(trapping_factor)
+    if not float(rates.trapping) >= 0:
+        raise ValueError(
+            f"need rates.trapping >= 0, got {float(rates.trapping)} s^-1: a negative "
+            "radiation-trapping rate is not a physical generator"
+        )
+    elif trapping_factor > 0 and float(rates.trapping) != 0:
+        raise ValueError(
+            "set either rates.trapping (a fixed R_trap) or trapping_factor (R_trap from the "
+            f"closure), not both; got {float(rates.trapping)} s^-1 and {trapping_factor}"
+        )
+    else:
+        pass
+
+
+def _check_converged(converged: np.ndarray) -> None:
+    """Raise RuntimeError if a trapping fixed point did not converge."""
+    if not np.all(converged):
+        raise RuntimeError(
+            f"the trapping fixed point did not converge at {np.sum(~converged)} intensities "
+            "within TRAPPING_MAX_STEPS Newton steps"
+        )
+    else:
+        pass
+
+
 _SUPEROPERATORS: dict[int, tuple[Basis, SuperOperators]] = {}
 
 
@@ -266,10 +317,18 @@ def _superoperators(basis: Basis) -> SuperOperators:
     return _SUPEROPERATORS[key][1]
 
 
+def _closure_chi(intensity, *, factor: float, rates: Rates, **kwargs):
+    """Susceptibility at R_trap = f Gamma <n_e>(R_trap), and whether the fixed point converged."""
+    point = trapping_fixed_point(intensity, factor=factor, rates=rates, **kwargs)
+    chi = susceptibility(intensity, rates=rates._replace(trapping=point.rate), **kwargs)
+    return chi, point.converged
+
+
 def _chunk_chi(
     intensities,
     *,
     batch_size: int | None,
+    trapping_factor: float,
     basis: Basis,
     sup: SuperOperators,
     line: str,
@@ -278,24 +337,39 @@ def _chunk_chi(
     mesh,
     solver: str,
 ):
-    """Susceptibility at each intensity of one device's chunk, batch_size per step."""
-    chi = functools.partial(
-        susceptibility,
-        basis=basis,
-        sup=sup,
-        line=line,
-        delta=delta,
-        rates=rates,
-        mesh=mesh,
-        solver=solver,
-    )
-    return jax.lax.map(chi, intensities, batch_size=batch_size)
+    """Susceptibility at each intensity of one device's chunk, batch_size per step.
+
+    Returns chi and, per intensity, whether the trapping fixed point converged (always True
+    at trapping_factor 0, where rates is used as given).
+    """
+    common = {
+        "basis": basis,
+        "sup": sup,
+        "line": line,
+        "delta": delta,
+        "rates": rates,
+        "mesh": mesh,
+        "solver": solver,
+    }
+    if trapping_factor > 0:
+        chi = functools.partial(_closure_chi, factor=trapping_factor, **common)
+        return jax.lax.map(chi, intensities, batch_size=batch_size)
+    else:
+        chi = functools.partial(susceptibility, **common)
+        values = jax.lax.map(chi, intensities, batch_size=batch_size)
+        return values, jnp.ones(values.shape, dtype=bool)
 
 
-def _sharded_chi(
-    intensities: np.ndarray, devices: Sequence[jax.Device], body
-) -> np.ndarray:
-    """Apply body to the intensities split evenly over devices, padded with the last intensity."""
+def _trim(values, n: int) -> np.ndarray:
+    """The first n entries of values, as a NumPy array."""
+    return np.asarray(values)[:n]
+
+
+def _sharded_chi(intensities: np.ndarray, devices: Sequence[jax.Device], body):
+    """Apply body to the intensities split evenly over devices, padded with the last intensity.
+
+    body returns a pytree of arrays over the intensities; so does _sharded_chi, as NumPy.
+    """
     n_devices = len(devices)
     padded = np.pad(intensities, (0, -len(intensities) % n_devices), mode="edge")
     device_mesh = jax.sharding.Mesh(np.asarray(devices), (INTENSITY_AXIS,))
@@ -304,7 +378,7 @@ def _sharded_chi(
     sharded = jax.shard_map(
         body, mesh=device_mesh, in_specs=spec, out_specs=spec, check_vma=False
     )
-    return np.asarray(sharded(padded))[: len(intensities)]
+    return jax.tree.map(functools.partial(_trim, n=len(intensities)), sharded(padded))
 
 
 def _mesh_arrays(n_velocity: int) -> tuple[jax.Array, ...]:
@@ -317,6 +391,7 @@ def _direct_chi(
     devices: Sequence[jax.Device],
     *,
     batch_size: int | None,
+    trapping_factor: float,
     basis: Basis,
     sup: SuperOperators,
     line: str,
@@ -325,10 +400,14 @@ def _direct_chi(
     mesh,
     solver: str,
 ) -> tuple[np.ndarray, complex]:
-    """Susceptibility at the intensities, sharded over devices, and chi_zero, by the JAX solvers."""
+    """Susceptibility at the intensities, sharded over devices, and chi_zero, by the JAX solvers.
+
+    chi_zero needs no closure: at I = 0 the fixed point is R_trap = 0 (no excited atoms).
+    """
     body = functools.partial(
         _chunk_chi,
         batch_size=batch_size,
+        trapping_factor=trapping_factor,
         basis=basis,
         sup=sup,
         line=line,
@@ -337,7 +416,8 @@ def _direct_chi(
         mesh=mesh,
         solver=solver,
     )
-    chi = _sharded_chi(intensities, devices, body)
+    chi, converged = _sharded_chi(intensities, devices, body)
+    _check_converged(converged)
     linear = functools.partial(
         linear_susceptibility,
         basis=basis,
@@ -396,6 +476,7 @@ def build_chi_table(
     batch_size: int | None = None,
     solver: str | None = None,
     method: str | None = None,
+    trapping_factor: float = 0.0,
 ) -> ChiTable:
     """Tabulate the Doppler-averaged chi(I) of one line on a log-I grid.
 
@@ -432,7 +513,12 @@ def build_chi_table(
         method: Table algorithm in METHODS; defaults to "poles" if the native extension is
             built, else "direct". "poles" falls back to "direct", with a UserWarning that names
             the rank, when the even-to-odd coupling rank r of the basis is below
-            native.min_rank() (a two-level atom has r = 1); table.method records the one used.
+            native.min_rank() (a two-level atom has r = 1), or when radiation trapping is on
+            (rates.trapping or trapping_factor nonzero); table.method records the one used.
+        trapping_factor: Trapping factor f, 0 <= f < 1, of the radiation-trapping closure
+            R_trap = f Gamma <n_e>(R_trap), solved at every intensity
+            (susceptibility.trapping_fixed_point); 0 (default) leaves rates.trapping as given.
+            Not recorded in the table, like rates.
 
     Returns:
         The ChiTable with chi(I_k) and the exact chi_zero.
@@ -440,9 +526,10 @@ def build_chi_table(
     Raises:
         ValueError: On a non-positive temperature or waist, a non-finite detuning, invalid
             edges or points_per_decade, an unknown reference, no devices, an unknown
-            method or solver, "poles" without the native extension, or a singular velocity
-            class in the pole setup.
-        RuntimeError: If the table is not finite.
+            method or solver, "poles" without the native extension, a singular velocity
+            class in the pole setup, a trapping_factor outside [0, 1), or both
+            trapping_factor and rates.trapping nonzero.
+        RuntimeError: If the table is not finite, or a trapping fixed point did not converge.
     """
     check_cell(temperature, detuning, waist)
     n_points = table_points(intensity_min, intensity_max, points_per_decade)
@@ -460,6 +547,7 @@ def build_chi_table(
         rates = collision_rates(basis, line, temperature, waist)
     else:
         pass
+    _check_trapping(rates, trapping_factor)
     if n_velocity is None:
         tolerance = doppler_tolerance(basis.wavelength[line])
         n_velocity = default_velocity_points(basis, line, rates, delta, tolerance)
@@ -477,6 +565,7 @@ def build_chi_table(
         pass
     mesh = _mesh_arrays(n_velocity)
     sup = _superoperators(basis)
+    method = _trapping_fallback(method, rates, trapping_factor)
     method = _rank_fallback(method, sup, line, basis)
     intensities = table_intensities(intensity_min, intensity_max, n_points)
     if method == "poles":
@@ -500,6 +589,7 @@ def build_chi_table(
             intensities,
             devices,
             batch_size=batch_size,
+            trapping_factor=trapping_factor,
             basis=basis,
             sup=sup,
             line=line,

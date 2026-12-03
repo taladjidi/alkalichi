@@ -11,13 +11,16 @@ from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_full_superoperators, build_superoperators
 from alkalichi.susceptibility import (
+    check_trapping_factor,
     chi_prefactor,
     coherence_slope,
     collision_rates,
     core_detuning,
     default_velocity_points,
+    excited_population,
     linear_susceptibility,
     susceptibility,
+    trapping_fixed_point,
 )
 from alkalichi.table import doppler_tolerance
 from scipy.special import wofz
@@ -48,6 +51,21 @@ REGRESSION = {
         0.0010502241777744577 + 1.4618455087717318e-06j,
     ),
 }
+TRAPPING_POINT = 1e5  # s^-1; R_trap of the jvp check, near the closure at 1e4 W/m^2
+TRAPPING_STEP = (
+    10.0  # s^-1; central difference step in R_trap, measured rel error 5.4e-8
+)
+TRAPPING_INTENSITY = 1e4  # W/m^2; owner range
+TRAPPING_RATES = (1e3, 1e6, 1e8)  # s^-1; laser-off trapping rates, weak to saturating
+EXCITED_RTOL = (
+    1e-12  # relative; laser-off <n_e>, measured 6.7e-16 (41 nodes sum to 1 to rounding)
+)
+BAD_FACTORS = (1.0, 1.5, -0.1, math.nan, math.inf)  # trapping factors outside [0, 1)
+CLOSURE_FACTOR = 0.9  # dimensionless; trapping factor f of the closure jvp check
+CLOSURE_STEP = (
+    1e-5  # central-difference step in f; measured rel error 4.1e-9 (1.0e-9 at f = 0.5)
+)
+CLOSURE_JVP_RTOL = 1e-7  # relative; 25x the measured 4.1e-9
 ZEEMAN_BASIS = build_basis("Rb87", ("D2",), "zeeman")
 ZEEMAN_SUP = build_superoperators(ZEEMAN_BASIS)
 ZEEMAN_RATES = collision_rates(ZEEMAN_BASIS, "D2", T_OWNER, WAIST)
@@ -132,6 +150,7 @@ def test_collision_rates():
         122283.79364404037,
         93919.10396310066,
         2291381589.7607503,
+        0.0,  # trapping, off by default
     )
     assert [float(r) for r in RATES] == pytest.approx(expected, rel=1e-12)
 
@@ -285,3 +304,57 @@ def test_zeeman_regression(detuning_lab):
     np.testing.assert_allclose(
         complex(susceptibility(6.4e5, **kwargs)), chi_6p4e5, rtol=1e-9
     )
+
+
+def _chi_of_trapping(trapping):
+    """Susceptibility at TRAPPING_INTENSITY and -2 GHz as a function of R_trap, s^-1."""
+    return susceptibility(
+        TRAPPING_INTENSITY, **_kwargs(-2e9, rates=RATES._replace(trapping=trapping))
+    )
+
+
+def test_trapping_jvp_matches_finite_difference():
+    _, jvp_value = jax.jvp(
+        _chi_of_trapping, (jnp.asarray(TRAPPING_POINT),), (jnp.asarray(1.0),)
+    )
+    finite = (
+        complex(_chi_of_trapping(TRAPPING_POINT + TRAPPING_STEP))
+        - complex(_chi_of_trapping(TRAPPING_POINT - TRAPPING_STEP))
+    ) / (2 * TRAPPING_STEP)
+    np.testing.assert_allclose(complex(jvp_value), finite, rtol=1e-6)
+
+
+def _closure_rate(factor):
+    """Fixed-point R_trap at TRAPPING_INTENSITY and -2 GHz as a function of f."""
+    point = trapping_fixed_point(TRAPPING_INTENSITY, factor=factor, **_kwargs(-2e9))
+    return point.rate
+
+
+def test_closure_jvp_in_factor_matches_finite_difference():
+    """Forward mode through the Newton iterations gives dR_trap/df; reverse mode is refused."""
+    _, tangent = jax.jvp(
+        _closure_rate, (jnp.asarray(CLOSURE_FACTOR),), (jnp.asarray(1.0),)
+    )
+    finite = (
+        float(_closure_rate(CLOSURE_FACTOR + CLOSURE_STEP))
+        - float(_closure_rate(CLOSURE_FACTOR - CLOSURE_STEP))
+    ) / (2 * CLOSURE_STEP)
+    assert float(tangent) == pytest.approx(finite, rel=CLOSURE_JVP_RTOL)
+    with pytest.raises(ValueError, match="Reverse-mode differentiation"):
+        jax.grad(_closure_rate)(CLOSURE_FACTOR)
+
+
+@pytest.mark.parametrize("trapping", TRAPPING_RATES)
+def test_excited_population_laser_off(trapping):
+    """At I = 0 every class holds n_e = R / (Gamma + Gamma_t + R (1 + g_g / g_e)), g_g / g_e = 1/2 on D2."""
+    rates = RATES._replace(trapping=trapping)
+    population = excited_population(0.0, **_kwargs(-2e9, rates=rates))
+    gamma = RB87_D2.decay_rate["D2"]
+    expected = trapping / (gamma + float(RATES.transit) + 1.5 * trapping)
+    assert float(population) == pytest.approx(expected, rel=EXCITED_RTOL)
+
+
+@pytest.mark.parametrize("factor", BAD_FACTORS)
+def test_trapping_factor_outside_unit_interval_raises(factor):
+    with pytest.raises(ValueError, match="no steady state"):
+        check_trapping_factor(factor)

@@ -41,10 +41,11 @@ you pass are the ones used. The table is used as any other ({doc}`use-table`).
 
 ## Compare each term with the full model
 
-The table below switches off one term at a time and divides the nonlinear part of the
-index, $\operatorname{Re}\chi_\mathrm{NL} = \operatorname{Re}[\chi(I) - \chi(0)]$, and
-the absorption $\operatorname{Im}\chi(I)$ by those of the full model, at three
-intensities. A ratio of 1 means the term does not matter there.
+The table below switches off one term at a time (or switches on radiation trapping, which
+is off by default) and divides the nonlinear part of the index,
+$\operatorname{Re}\chi_\mathrm{NL} = \operatorname{Re}[\chi(I) - \chi(0)]$, and the
+absorption $\operatorname{Im}\chi(I)$ by those of the full model, at three intensities. A
+ratio of 1 means the term does not matter there.
 
 ```{code-cell} python
 intensity = np.array([1e3, 1e4, 1e5])  # W/m^2
@@ -53,6 +54,7 @@ variants = {
     "transit": {"rates": rates._replace(transit=0.0)},
     "spin exchange": {"rates": rates._replace(ground_relaxation=0.0)},
     "Zeeman sublevels (hyperfine basis)": {"basis": build_basis("Rb87", ("D2",), "hyperfine")},
+    "radiation trapping on (f = 0.63)": {"trapping_factor": 0.63, "method": "direct"},
 }
 
 
@@ -68,7 +70,7 @@ for name, change in variants.items():
     rows.append(f"| {name} | " + " | ".join(f"{r:.3f}" for r in index / full[0]) + " | "
                 + " | ".join(f"{r:.3f}" for r in absorption / full[1]) + " |")
 columns = [f"{part} at {i:.0e} W/m²" for part in ("Re χ_NL", "Im χ") for i in intensity]
-Markdown("| term switched off | " + " | ".join(columns) + " |\n|---|" + "---|" * len(columns) + "\n"
+Markdown("| change | " + " | ".join(columns) + " |\n|---|" + "---|" * len(columns) + "\n"
          + "\n".join(rows))
 ```
 
@@ -76,7 +78,83 @@ Without self-broadening both ratios fall well below 1; without transit the nonli
 index is about twice as large at low intensity, and without spin exchange larger by less;
 the hyperfine basis stays within a few per cent ({doc}`../explanation/obe` explains why).
 Do not switch off both transit and spin exchange: the steady state then no longer
-describes a vapour.
+describes a vapour. Radiation trapping at $f = 0.63$, the fraction of the fluorescence
+that collisions redistribute to the line centre, barely matters at $10^4$ W/m² and changes
+the nonlinear index by tens of per cent at $10^5$ W/m² (next section). This row runs at the
+page's −2.0 GHz; the trapping study below ran at −2.5 GHz.
+
+## Switch radiation trapping on
+
+Radiation trapping is off by default ($R_\mathrm{trap} = 0$, {doc}`../explanation/obe`).
+It has two switches; set one of them, not both.
+
+A fixed rate: `Rates.trapping` is $R_\mathrm{trap}$ in s⁻¹, the rate at which a ground-state
+atom absorbs the re-absorbed fluorescence. It enters tier 1 and tier 2
+(`build_pumping_table(rates=...)`) like the other rates:
+
+```{code-cell} python
+fixed = build_chi_table(**common, rates=rates._replace(trapping=1e5), method="direct")
+print(fixed.method, fixed.chi_zero, fixed.chi[-1])
+```
+
+A trapping factor: `trapping_factor=f` closes the rate on the fluorescence at every
+intensity, $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle(R_\mathrm{trap})$, with $f$ the
+fraction of spontaneous photons absorbed again on the spot, $0 \le f < 1$.
+{func}`~alkalichi.susceptibility.trapping_fixed_point` solves it at one intensity, and
+{func}`~alkalichi.susceptibility.excited_population` reads $\langle n_e\rangle$ out.
+The closure balances photons at first order in $\langle n_e\rangle$: the net absorption
+of the trapped light is $R_\mathrm{trap}(1 - (1 + g_g/g_e)\langle n_e\rangle)$, and
+$\langle n_e\rangle$ reaches a few per cent here ({doc}`../explanation/obe`).
+
+```{code-cell} python
+import jax.numpy as jnp
+
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.susceptibility import core_detuning, excited_population, trapping_fixed_point
+
+basis = production_basis()
+point_args = {
+    "basis": basis,
+    "sup": build_superoperators(basis),
+    "line": "D2",
+    "delta": core_detuning(basis, common["detuning"]),
+    "mesh": tuple(jnp.asarray(a) for a in doppler_mesh(21)),
+}
+rows = []
+for f in (0.0, 0.5, 0.9, 0.99):
+    point = trapping_fixed_point(1e5, factor=f, rates=rates, **point_args)
+    n_e = excited_population(1e5, rates=rates._replace(trapping=point.rate), **point_args)
+    rows.append(f"| {f} | {float(point.rate):.3e} | {float(n_e):.3e} | {int(point.steps)} |")
+Markdown("| f | R_trap (s⁻¹) | ⟨n_e⟩ | Newton steps |\n|---|---|---|---|\n" + "\n".join(rows))
+```
+
+To sweep $f$ in a table, build one table per value,
+`build_chi_table(**common, trapping_factor=f)`. The pole method has no trapping term:
+with trapping on, `build_chi_table` falls back to `method="direct"` with a `UserWarning`
+(pass `method="direct"` to silence it), and solves the closure at every intensity. At 64
+points per decade (385 intensities, 19 velocity classes, float64, one CPU device, second
+call once compiled) such a table took 2.0 s, against 0.52 s for a direct table without
+trapping, on an M3 Max (`docs/research/checks/trapping_sweep.py`; it varies with load).
+
+Trapping changes $\chi_\mathrm{NL} = \chi(I) - \chi(0)$ in two ways, of opposite signs
+(150 °C, −2.5 GHz from the F = 2 → F′ = 3 line, $f = 0.63$; changes relative to
+$\operatorname{Re}\chi_\mathrm{NL}$ at $f = 0$, both against the trapping-free $\chi(0)$
+that `build_chi_table` stores as `chi_zero`):
+
+| I (W/m²) | linear shift $\chi(0, R) - \chi(0, 0)$ | saturation $\chi(I, R) - \chi(0, R)$ | total |
+|---|---|---|---|
+| $10^3$ | +6.8 % | −0.7 % | +6.1 % |
+| $10^4$ | +7.0 % | −6.4 % | +0.6 % |
+| $10^5$ | +8.4 % | −28.6 % | −20.1 % |
+| $6.4\times10^5$ | +14.9 % | −42.4 % | −27.6 % |
+
+The linear shift is the linear $\chi$ at the rate $R(I)$ the closure reaches, and it
+dominates at low intensity; the saturation by the trapped light grows with $I$ and
+cancels it near $10^4$ W/m². The $f$ at which $\operatorname{Re}\chi_\mathrm{NL}$ moves
+by 10 % is thus not monotonic in $I$: 0.74, 0.91, 0.39 and 0.24 at the four intensities.
+A fixed `Rates.trapping` table stores $\chi(0, R)$ as `chi_zero`, so its
+$\chi_\mathrm{NL}$ holds the saturation part only.
 
 ## Rescale a rate
 

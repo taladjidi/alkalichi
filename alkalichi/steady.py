@@ -45,8 +45,11 @@ def assemble_liouvillian(
     self_broadening,
     transit,
     ground_relaxation,
+    trapping=0.0,
 ) -> Array:
-    """Assemble L = constant + Delta*detuning + Omega*rabi + Gamma_self*self + Gamma_t*transit + R_SE*ground.
+    """Assemble L = constant + Delta*detuning + Omega*rabi + Gamma_self*self + Gamma_t*transit + R_SE*ground + R_trap*trapping.
+
+    The trapping term is added last, so R_trap = 0 gives the same L bit for bit as without it.
 
     Args:
         sup: Superoperators of the basis.
@@ -56,6 +59,7 @@ def assemble_liouvillian(
         self_broadening: Gamma_self, rad/s.
         transit: Gamma_t, rad/s.
         ground_relaxation: R_SE, rad/s.
+        trapping: R_trap, s^-1, on the driven line (liouvillian.trapping_complex); 0 is off.
 
     Returns:
         Liouvillian of shape (..., n*n, n*n).
@@ -69,6 +73,7 @@ def assemble_liouvillian(
         + self_broadening * sup.self_broadening[line]
         + transit * sup.transit
         + ground_relaxation * sup.ground_relaxation
+        + trapping * sup.trapping[line]
     )
 
 

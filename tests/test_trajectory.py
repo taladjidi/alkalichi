@@ -108,6 +108,7 @@ START_ORDER = (0.9, 1.1)  # measured 0.955, 0.981
 ROTATION_DAMPING = 1.0  # a t
 ROTATION_ANGLE = (0.0, 0.5, 1e3, 1e6)  # w t; 1e6 needs 18 squarings
 ROTATION_ATOL = 1e-10  # absolute; measured 5.3e-12 at w t = 1e6
+TIER3_TRAPPING = 1e6  # s^-1; R_trap, about the closure at f = 0.9; within TIER1_RTOL measured 4.7e-10, 3.7e-2 without R_trap in the tier-3 generator
 
 
 def _chi(readout_x, rabi):
@@ -257,9 +258,14 @@ def _production():
     )
 
 
-def test_long_time_matches_tier1():
-    """With transit on, a long constant-field step reaches the tier-1 coherence, at Delta - k v_z."""
+@pytest.mark.parametrize("trapping", (0.0, TIER3_TRAPPING))
+def test_long_time_matches_tier1(trapping):
+    """With transit on, a long constant-field step reaches the tier-1 coherence, at Delta - k v_z.
+
+    With trapping on, this checks that the tier-3 generator carries rates.trapping.
+    """
     basis, sup, rates, delta = _production()
+    rates = rates._replace(trapping=trapping)
     rabi = jnp.array(PRODUCTION_RABI)
     doppler = -2 * pi / basis.wavelength["D2"] * jnp.array(PRODUCTION_VELOCITY)
     count = rabi.size
