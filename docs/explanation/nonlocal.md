@@ -285,7 +285,7 @@ $1.25w$ (19 % at $2w$). To find which approximation causes this, a check script 
 pumping (the Schur generator $S$, readout, trace and $p_\mathrm{th}$ of each class) on
 Monte Carlo test atoms that move with tier 2's collision model: $v_\perp$ redrawn at
 $\gamma_c = R_\mathrm{SE}$, $v_z$ kept, thermal re-emission at the wall
-([`tier25.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/tier25.py)). This "tier 2.5" differs from tier 2 only by the closure,
+([`tier25.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/tier25.py)). This "tier 2.5" differs from tier 2 only by the closure,
 and from tier 3 only by the reduced state. Measured once
 ({doc}`../reference/tier2-accuracy`, closure error, has the ratios bin by bin), tier 2.5
 reproduces tier 3 with the same collision model within 1.6σ out to $2w$, and tier 2 is 7 %
@@ -294,9 +294,9 @@ with its default hard-sphere collisions the ratio is 1.005–1.06 instead: the c
 model is a separate 1–2 % effect near the axis ({doc}`../reference/approximations`). Tier 2's
 numerics are ruled out below 0.25 % (twice the Doppler classes, 128 nodes per decade,
 50 µm pixels, GMRES tolerance 1e-8, all 8 populations;
-[`tier2_variants.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/tier2_variants.py)). A scalar toy, one pumped fraction per atom
+[`tier2_variants.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/tier2_variants.py)). A scalar toy, one pumped fraction per atom
 under a Gaussian pump, gives the same profile, 4–9 % weak on axis and too strong in the
-wing, for pump rates of 1 to 10 times $\gamma_c$ ([`toy_closure.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/toy_closure.py)).
+wing, for pump rates of 1 to 10 times $\gamma_c$ ([`toy_closure.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/toy_closure.py)).
 As for the mechanism, a
 slow atom stays longer in the beam and is pumped more than a fast one, and BGK gives every
 atom leaving a collision the same average pumped state. Our interpretation is that this

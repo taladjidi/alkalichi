@@ -215,7 +215,7 @@ tenth of that budget, with a safety factor 1.15 on the estimate (`PHASE_TARGET`,
 ratio of actual to estimated error, 1.14, measured where the estimate exceeds 10⁻¹² of a
 unit-amplitude line; below, the ratio reaches 2.2, and 13 between 10⁻¹⁴ and 10⁻¹³ (the
 floor of the scan), on errors of at most 1.05 × 10⁻¹², 6.1 × 10⁻¹³ of the line's peak
-([`doppler_safety_floor.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/doppler_safety_floor.py)).
+([`doppler_safety_floor.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/doppler_safety_floor.py)).
 
 The figure compares the actual error of the weak-field $\chi(0)$ at −2 GHz with that tolerance.
 

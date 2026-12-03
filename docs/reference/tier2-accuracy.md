@@ -117,7 +117,7 @@ of 0.558 mm (1σ on the last digits). Tier 3 ran with its default hard-sphere co
 and with tier 2's collisions ($v_\perp$ redrawn, $v_z$ kept), each with 1e5 atoms, 40 µs
 burn-in and 20 µs of samples; tier 2.5 used tier 2's collisions (1.5e5 atoms, 120 µs burn-in,
 60 µs of samples, 107 s on an M3 Max,
-[`tier25.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/tier25.py)).
+[`tier25.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/tier25.py)).
 
 | Bin outer radius | 0.56 mm | 1.12 mm | 1.67 mm | 2.23 mm ($w$) | 2.79 mm | 3.35 mm | 3.90 mm | 4.46 mm ($2w$) |
 |---|---|---|---|---|---|---|---|---|

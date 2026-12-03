@@ -107,7 +107,7 @@ half their separation, where $G$ is below $10^{-9}$ of its peak. The pump solve 
 two excited levels of a V atom, but reading the probe from the populations drops its
 coupling through $\rho_{21}$ and the pump–probe terms at the beat frequency of the two
 beams. A probe solved with these terms (a first-order Floquet calculation,
-[`sas_floquet_probe.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/sas_floquet_probe.py)) gives
+[`sas_floquet_probe.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/sas_floquet_probe.py)) gives
 feature depths between 0.88 and 1.04 times those of the figure at its $s$, 0.88 and
 0.89 for the two cycling dips. The model also has one level per F (no Zeeman sublevels), a probe too
 weak to saturate, and neither collisions nor transit.

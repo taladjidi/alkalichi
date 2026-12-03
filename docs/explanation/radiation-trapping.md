@@ -338,7 +338,8 @@ The tests check the operator against three limits:
 The solution converges as $1/n$ in the number of nodes $n$, not faster: the heavy tail makes
 $M$ act like a fractional Laplacian, whose discretisation error is first order. The page
 uses $n$ = 128 and 256 and extrapolates $2 x_{256} - x_{128}$ (Richardson); the record script
-`docs/research/checks/trapping_profile.py` uses 256 and 512.
+[`trapping_profile.py`](https://github.com/taladjidi/alkalichi/blob/92a028d3eca91038a8325dd58dfa97218538e77a/docs/research/checks/trapping_profile.py)
+uses 256 and 512.
 
 ## Escape and scatterings at the working point
 
