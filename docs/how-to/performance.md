@@ -1,4 +1,7 @@
-# Make table builds faster
+# Make tables and slab solves faster
+
+The first sections are about tier-1 tables; [Slab solves](#slab-solves-tier-2) is about
+{func}`~alkalichi.nonlocal_chi.chi_map`.
 
 A production table, 512 points per decade over $1$ to $10^6$ W/m², is 3073 intensities,
 each a Doppler average over `n_velocity` steady states. These options of
@@ -114,3 +117,85 @@ pole table differs from the float64 one by 2.5 × 10⁻⁷ of the largest $|\chi
 CPU above it is not faster (table above). `table.chi` is complex128 in both cases.
 Changing the precision clears the JAX caches, so the next build compiles again. Tier 2
 ({func}`~alkalichi.nonlocal_chi.chi_map`) always computes in float64.
+
+## Slab solves (tier 2)
+
+{func}`~alkalichi.nonlocal_chi.chi_map` solves one linear system per velocity class with
+restarted GMRES ({doc}`../explanation/nonlocal`). Its time is the number of operator
+applications ("calls") times the time of one. Five choices set it, largest gain first; the numbers
+are at −2.5 GHz, 5 W, 150 °C (19 velocity classes), float64, from
+[benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md),
+which gives the commit, the load and the command of each.
+
+### Choose the solver
+
+| `method=` | Runs | Use it |
+|---|---|---|
+| `"native"` | C++ on the CPU threads: the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it) |
+| `"cuda"` | the same solve on an NVIDIA GPU, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
+| `"jax"` | JAX on the CPU | fallback; the only one on a radial grid or under `jax.jit` |
+
+One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax"` at
+128², and 5.0 s against 47 s at 512² (8 populations, tolerance 10⁻⁶). At 512² × 25 µm a march slab
+(default table and tolerance) takes 0.94–1.04 s with `"cuda"` on an RTX 3050 against
+2.51–2.74 s with `"native"` on the 8 threads of the same machine's Ryzen 3 4100. The three agree to the tolerance and a
+state of one starts another.
+
+Both compiled solvers end a velocity class without a last operator application when the
+residual formed from its Krylov basis meets the tolerance: 19 calls fewer per solve, one
+per class, at any start.
+
+### Keep the reduced table
+
+{func}`~alkalichi.pumping.build_pumping_table` keeps one population per $m \to -m$ pair,
+5 of the 8 sublevels, when the table has that symmetry (`use_reflection=True`, the
+default). The iteration count is unchanged, the memory and the bytes per call drop to
+about 5/8: 1.6 to 1.7 times faster cold on the CPU at 128² to 512² (Ryzen 3 4100,
+8 threads), and 3.5 GiB instead of 5.5 GiB of device memory in a 512² march with
+`"cuda"`. $\chi$ agrees with the full table to 5 × 10⁻¹¹ relative at a solve tolerance of
+10⁻¹⁰ ({doc}`../reference/tier2-accuracy`).
+
+### Pass the state from slab to slab
+
+With `initial=state`, the solve starts from the last three solutions extrapolated one slab
+ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
+the GPU with `"cuda"`). Operator calls per slab on a drifting Gaussian beam at 256²
+(1 % less power and 1 % more waist per slab), at the default tolerance:
+
+| Start | Calls | M3 Max, 16 threads |
+|---|---|---|
+| cold (`initial=None`) | 147–148 | 0.37–0.38 s |
+| last solution only | 99 | 0.23–0.25 s |
+| linear (third slab) | 57 | 0.14–0.16 s |
+| quadratic (fourth slab on) | 37–38 | 0.10–0.11 s |
+
+The extrapolation assumes evenly spaced slabs.
+
+### Loosen or tighten the tolerance
+
+`tolerance` is the relative residual at which each class stops; the default
+`SOLVE_TOLERANCE` is 10⁻⁵ (10⁻⁶ until 2026-12-03). The error on $\delta\chi$ is the range
+over two detunings and two grids of {doc}`../reference/tier2-accuracy`, as a fraction of
+$\max|\delta\chi|$; the calls and seconds are the quadratic-start slab of the table above;
+the last column is a 200-slab march of a vortex pair over 20 cm at 512² on the same Mac
+(under intermittent load; its input field is not in the repository).
+
+| `tolerance` | Error on $\delta\chi$ | Calls per slab | Seconds per slab | 200-slab march |
+|---|---|---|---|---|
+| 1e-4 | 1.7e-5 to 5.4e-5 | | | 200 s |
+| 1e-5 (default) | 2.7e-6 to 3.9e-6 | 37–38 | 0.10–0.11 | 228 s |
+| 1e-6 | 6.2e-7 to 1.2e-6 | 48–57 | 0.12–0.14 | 293 s |
+
+Between 10⁻⁶ and 10⁻⁵ the exit vortices of that march moved by 2.5 nm (25 µm pixels) and
+the transmission by 8 × 10⁻⁷ relative, for 22 % less time. Pass `tolerance=1e-6` to
+reproduce results computed before the change. 10⁻⁴ saved another 12 % of that march for
+about ten times the error; on the Gaussian beam above the default already sits on the
+floor of two calls per class.
+
+### Use thicker slabs
+
+`chi_map` is called once per slab, so the slab thickness sets the number of solves; the
+error is that of holding $\chi$ fixed over a slab. In the vortex march above at tolerance
+10⁻⁵, 2 mm slabs instead of 1 mm took 134 s instead of 228 s and moved the exit vortices
+by 83 nm and the transmission by 1.8 × 10⁻⁴ relative; 4 mm slabs took 82 s, 1.3 µm and
+8.5 × 10⁻⁴. Check the change on your own beam before relying on it.

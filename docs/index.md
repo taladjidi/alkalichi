@@ -18,7 +18,7 @@ ready to be used as the medium of a nonlinear Schrödinger equation (NLSE) propa
   - {doc}`Switch physics terms on and off <how-to/physics-terms>`, or rescale a rate.
   - {doc}`Use a table <how-to/use-table>` in an NLSE propagation.
   - {doc}`Compute χ(x, y) of a slab <how-to/nonlocal-slab>` with tier 2.
-  - {doc}`Make table builds faster <how-to/performance>`.
+  - {doc}`Make tables and slab solves faster <how-to/performance>`.
 - **Understand** the model: the explanation pages, starting with
   {doc}`explanation/physical-system`.
 - **Check** a formula: the {doc}`derivations <derivations/index>` work each closed form out

@@ -103,6 +103,12 @@ alternated rounds; re-run with `bench_stages.py --threads 1|8`. The setup reache
 its stages per class (Mac, 1 thread): dlahqr 34 %, sector solves 31 % (before), residues 12 %,
 reduction 11 %, Hessenberg 10 %.
 
+Mac re-run of 2026-12-03 (working tree of f48f021, `bench_stages.py --detuning=0|-2.5e9
+--threads 1|16`, `--repeats 20`, one run per row, alone in the machine's job queue; the load
+average was not recorded), setup / table: 0 GHz 67.2 / 116.4 ms at 1 thread (6.1 GFLOP/s) and
+5.35 / 9.48 ms at 16 (77 GFLOP/s); −2.5 GHz (19 classes) 0.75 / 1.31 ms at 1 thread and
+0.13 / 0.21 ms at 16. The 0 GHz figures are within 3 % of the "after" rows.
+
 ## Tier-2 slab, `bench_slab.py`
 
 One `chi_map` call at the owner cell (150 °C, −2 GHz, 5 W, waist 2.23 mm), 100 µm pixels,
@@ -263,7 +269,7 @@ multiplied by 0.99 and whose waist by 1.01 per slab, and solves every slab whose
 two earlier deviations cold and from the start `chi_map` builds with 0, 1 and 2 of them.
 
 ```bash
-uv run python benchmarks/bench_slab_march.py --window 256
+uv run python benchmarks/bench_slab_march.py --window 256 --tolerance 1e-6
 ```
 
 2026-12-02, commit e6518ff plus the extrapolation, native solve, float64, −2.5 GHz, 5 W,
@@ -285,7 +291,7 @@ Forming the quadratic start took 0.008–0.013 s at 128² and 0.015–0.051 s at
 (NumPy, one thread), which the solve times leave out:
 
 ```bash
-uv run python benchmarks/bench_slab_march.py --window 512 --threads 8 [--full-table]
+uv run python benchmarks/bench_slab_march.py --window 512 --threads 8 --tolerance 1e-6 [--full-table]
 ```
 
 | Window (box) | g | Cold | Last deviation | Linear | Quadratic | Forming the quadratic start |
@@ -365,6 +371,53 @@ seconds on the box at g = 5 (CPU and GPU): the sweep that forms the residual and
 for delta remain. At g = 8 the box CPU's cold and last-deviation rows are within the load's
 noise.
 
+### Solve tolerance
+
+`SOLVE_TOLERANCE` went from 1e-6 to 1e-5 on 2026-12-03 (f48f021); every row recorded
+before that date, here and under "CUDA slab solve", is at 1e-6. `bench_slab_march.py
+--tolerance 1e-6` reproduces those of the march; `bench_slab_stages.py` has no such option
+and now solves at the default.
+
+2026-12-03, commit f48f021 (box) and f48f021 plus the review fixes of the same day (Mac; no
+solver change), `bench_slab_march.py --window 256|512 --tolerance 1e-6|1e-5 [--threads 8]
+[--method cuda]`, working point as above, default table (g = 5), slabs 4–6 of 6, one solve
+each. Box under the timing lock, load average 1.4–7.6 (each CPU run's own 8 threads
+included); Mac M3 Max, 16 threads, through the job queue, load average 17–23 (the run's own
+16 threads and the tail of a job that had just ended: the seconds are upper bounds).
+
+| Machine, window | Tolerance | Cold | Last deviation | Linear | Quadratic |
+|---|---|---|---|---|---|
+| Mac, 256² | 1e-6 | 177–178 calls, 0.46 s | 132, 0.30–0.31 s | 76–79, 0.17–0.21 s | 48–57, 0.12–0.14 s |
+| Mac, 256² | 1e-5 | 147–148, 0.37–0.38 s | 99, 0.23–0.25 s | 57, 0.14–0.16 s | 37–38, 0.10–0.11 s |
+| Mac, 512² | 1e-6 | 177–178, 1.89–1.94 s | 132, 1.28–1.30 s | 76–79, 0.76–0.83 s | 42–49, 0.47–0.53 s |
+| Mac, 512² | 1e-5 | 147–148, 1.51–1.57 s | 99–100, 0.96–0.98 s | 57, 0.59–0.64 s | 35–40, 0.42–0.46 s |
+| Box CPU, 256² | 1e-6 | 177–178, 2.07–2.24 s | 132, 1.51–1.64 s | 76–79, 0.96–1.02 s | 48–57, 0.70–0.76 s |
+| Box CPU, 256² | 1e-5 | 147–148, 1.83–2.02 s | 99, 1.33–1.43 s | 57, 0.85–0.91 s | 37–38, 0.64–0.68 s |
+| Box CPU, 512² | 1e-6 | 177–178, 9.47–9.67 s | 132, 6.93–6.94 s | 76–79, 4.29–4.46 s | 42–49, 2.82–3.11 s |
+| Box CPU, 512² | 1e-5 | 147–148, 7.82–8.40 s | 99–100, 5.37–5.41 s | 57, 3.46–3.47 s | 35–40, 2.51–2.74 s |
+| Box GPU, 256² | 1e-6 | 177–178, 0.83 s | 132, 0.62 s | 76–79, 0.38–0.39 s | 48–57, 0.27–0.31 s |
+| Box GPU, 256² | 1e-5 | 147–148, 0.69–0.70 s | 99, 0.48 s | 57, 0.31 s | 37–38, 0.23 s |
+| Box GPU, 512² | 1e-6 | 177–178, 3.58–3.60 s | 132, 2.66 s | 76–79, 1.65–1.70 s | 42–49, 1.07–1.19 s |
+| Box GPU, 512² | 1e-5 | 147–148, 2.99–3.01 s | 99–100, 2.06–2.08 s | 57, 1.32 s | 35–40, 0.94–1.04 s |
+
+At 1e-5 the quadratic start of the 256² march sits on two calls per velocity class (38: the
+first residual and one Arnoldi step).
+
+A vortex-pair march at the working point (512² × 25 µm, pair separation 200 µm, 200 slabs
+of 1 mm over 20 cm, `method="native"`; its input field and script are not in the repo),
+2026-12-03, commit 9752f48, Mac M3 Max, 16 threads, under intermittent load (load average
+7–10 from another job: the seconds are upper bounds). Shifts are of the exit plane against
+the first row of each block:
+
+| Tolerance, slab | March | Exit vortices moved by | Transmission changed by (relative) |
+|---|---|---|---|
+| 1e-6, 1 mm | 293.3 s | | |
+| 1e-5, 1 mm | 228.1 s (−22 %) | 2.5 nm | 8.0e-7 |
+| 1e-4, 1 mm | 199.7 s (−32 %) | 12 nm | 2.8e-6 |
+| 1e-5, 1 mm | 228.1 s | | |
+| 1e-5, 2 mm | 133.5 s | 83 nm | 1.8e-4 |
+| 1e-5, 4 mm | 82.1 s | 1.3 µm | 8.5e-4 |
+
 ## CUDA slab solve
 
 `chi_map(..., method="cuda")` runs the native slab solve (`ak_slab_solve`: the same operator,
@@ -384,8 +437,8 @@ Gaussian, one solve each (`bench_slab_march.py`, as "Tier-2 march, initial guess
 ```bash
 uv run --no-sync python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method cuda [--full-table]
 uv run --no-sync python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method native --threads 8 [--full-table]
-uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method cuda [--full-table]
-uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method native --threads 8 [--full-table]
+uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method cuda --tolerance 1e-6 [--full-table]
+uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method native --threads 8 --tolerance 1e-6 [--full-table]
 ```
 
 | Window (box), g | CUDA cold / warm / march | CPU 8 threads cold / warm / march | Speed-up cold / warm / march |
