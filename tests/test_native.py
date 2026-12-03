@@ -30,7 +30,13 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import table_intensities
-from conftest import COMPILER, OPEN_LAMBDA_RANK, TWO_LEVEL_RANK, TWO_PAIRS_RANK
+from conftest import (
+    ATOM_RESONANCE,
+    COMPILER,
+    TWO_LEVEL_RANK,
+    UNCOUPLED_RANK,
+    lab_detuning,
+)
 
 # Rb87 D2 Zeeman live order; SCRATCH/ncpu/rev4/lu/perm_red_live.npy, reproduced from the 6-term reduced pattern.
 ZEEMAN_ORDER = (
@@ -111,6 +117,9 @@ CLOSED_FORM_RTOL = (
 TABLE_TANGENT_RTOL = 1e-11  # relative to max |dchi_ref| (N5 spec test 1); measured 1.50e-14 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
 TANGENT_FALLBACK_RTOL = 1e-11  # relative to max |dchi| (N5 spec test 2); measured 2.70e-13 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
 POLE_JVP_RTOL = 1e-10  # relative to max |reference| (N6 spec); measured on chi, chi_zero, intensity_slope: values 1.30e-14, 9.3e-16, 8.6e-15, d/dT 1.52e-14, 7.8e-16, 8.9e-15 (Zeeman, 23 classes, nodes 0/1536/3072)
+LOW_RANK_JVP_RTOL = 1e-13  # same comparison at r = 1 and 2 (two_level, two_pairs, LOW_RANK_DETUNINGS); measured 1.9e-15 (two_level, Delta = 0, d intensity_slope / dT), 50x margin
+# Hz from F2_F3p; on a hand-built atom (energies 0) 0 Hz is Delta / 2 pi = -2.369 GHz (measured)
+LOW_RANK_DETUNINGS = (DELTA_LAB, 0.0, ATOM_RESONANCE)
 # norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
 # meaningless here: some tangent entries are ~1e-10 of the largest)
 F32_TANGENT_BAND = (1e-6, 1e-4)
@@ -943,9 +952,11 @@ def _max_relative(values, reference):
     return np.max(np.abs(values - reference)) / np.max(np.abs(reference))
 
 
-@skip_without_library
-def test_pole_susceptibility_jvp_temperature():
-    basis, sup, _, _, delta, nodes, weights = _pole_case()
+def _triple_jvp_errors(basis, sup, delta, nodes, weights) -> list[float]:
+    """_max_relative of the pole triple and its d/dT against the direct ones, per part.
+
+    At the POLE_INDICES intensities: chi, chi_zero, intensity_slope, then their tangents.
+    """
     intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)[
         list(POLE_INDICES)
     ]
@@ -958,9 +969,34 @@ def test_pole_susceptibility_jvp_temperature():
     }
     pole = jax.jvp(functools.partial(_pole_triple, **case), (TEMPERATURE,), (1.0,))
     direct = jax.jvp(functools.partial(_direct_triple, **case), (TEMPERATURE,), (1.0,))
-    for pole_part, direct_part in zip(pole, direct, strict=True):
-        for value, reference in zip(pole_part, direct_part, strict=True):
-            assert _max_relative(value, reference) <= POLE_JVP_RTOL
+    return [
+        float(_max_relative(value, reference))
+        for pole_part, direct_part in zip(pole, direct, strict=True)
+        for value, reference in zip(pole_part, direct_part, strict=True)
+    ]
+
+
+@skip_without_library
+def test_pole_susceptibility_jvp_temperature():
+    basis, sup, _, _, delta, nodes, weights = _pole_case()
+    assert max(_triple_jvp_errors(basis, sup, delta, nodes, weights)) <= POLE_JVP_RTOL
+
+
+@skip_without_library
+@pytest.mark.parametrize("detuning", LOW_RANK_DETUNINGS)
+@pytest.mark.parametrize("name", ("two_level", "two_pairs"))
+def test_low_rank_pole_susceptibility_jvp(name, detuning, request):
+    """At r = 1 and 2 the poles and their d/dT (geev path, LAPACK at k = 1 and 2) give the direct ones."""
+    basis = request.getfixturevalue(name)
+    sup = build_superoperators(basis)
+    delta = float(core_detuning(basis, lab_detuning(basis, detuning), "F2_F3p"))
+    nodes, weights = doppler_mesh(POLE_POINTS)
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+    thetas = _class_thetas(rates, delta, nodes, 0.0)
+    status = native.poles(native.plan(sup, "D2", basis), thetas)["status"]
+    assert np.all(status == native.STATUS_POLES)  # no class on the LU fallback
+    errors = _triple_jvp_errors(basis, sup, delta, nodes, weights)
+    assert max(errors) <= LOW_RANK_JVP_RTOL
 
 
 @skip_without_library
@@ -1217,21 +1253,20 @@ def test_without_library_raises(call, monkeypatch):
 
 
 @skip_without_library
-def test_min_rank_between_fixtures(two_level, two_pairs, open_lambda):
-    """MIN_RANK rejects the two-level atom (r = 1) and two pairs (r = 2), and accepts the open Lambda (r = 3)."""
-    low = native.plan(build_superoperators(two_level), "D2", two_level)
-    below = native.plan(build_superoperators(two_pairs), "D2", two_pairs)
-    boundary = native.plan(build_superoperators(open_lambda), "D2", open_lambda)
-    assert native.plan_rank(low) == TWO_LEVEL_RANK < native.min_rank()
-    assert native.plan_rank(below) == TWO_PAIRS_RANK == native.min_rank() - 1
-    assert native.below_min_rank(TWO_PAIRS_RANK)
-    assert not native.below_min_rank(OPEN_LAMBDA_RANK)
-    assert native.min_rank() <= native.plan_rank(boundary) == OPEN_LAMBDA_RANK
-    assert native.check_pole_rank(boundary) == OPEN_LAMBDA_RANK
-    rates = collision_rates(open_lambda, "D2", TEMPERATURE, WAIST)
+def test_min_rank_between_fixtures(uncoupled, two_level):
+    """MIN_RANK rejects the uncoupled basis (r = 0) and accepts the two-level atom (r = 1)."""
+    below = native.plan(build_superoperators(uncoupled), "D2", uncoupled)
+    boundary = native.plan(build_superoperators(two_level), "D2", two_level)
+    assert native.plan_rank(below) == UNCOUPLED_RANK == native.min_rank() - 1
+    assert native.below_min_rank(UNCOUPLED_RANK)
+    assert not native.below_min_rank(TWO_LEVEL_RANK)
+    assert native.min_rank() == native.plan_rank(boundary) == TWO_LEVEL_RANK
+    assert native.check_pole_rank(boundary) == TWO_LEVEL_RANK
+    rates = collision_rates(two_level, "D2", TEMPERATURE, WAIST)
     nodes, _ = doppler_mesh(POLE_POINTS)
     poles = native.poles(boundary, _class_thetas(rates, 0.0, nodes, 0.0))
-    assert poles["mu"].shape == (POLE_POINTS, OPEN_LAMBDA_RANK)
+    assert poles["mu"].shape == (POLE_POINTS, TWO_LEVEL_RANK)
+    assert np.all(poles["status"] == native.STATUS_POLES)
 
 
 @skip_without_library
@@ -1269,12 +1304,29 @@ def test_min_rank_between_fixtures(two_level, two_pairs, open_lambda):
         ),
     ],
 )
-def test_low_rank_pole_calls_raise(two_level, call):
-    """Below MIN_RANK the pole functions raise ValueError naming r and the limit, not AK_E_SHAPE."""
-    plan_id = native.plan(build_superoperators(two_level), "D2", two_level)
-    match = rf"rank r = {TWO_LEVEL_RANK}, below MIN_RANK = {native.min_rank()}"
+def test_low_rank_pole_calls_raise(uncoupled, call):
+    """Below MIN_RANK (r = 0) the pole functions raise ValueError naming r and the limit, not AK_E_SHAPE."""
+    plan_id = native.plan(build_superoperators(uncoupled), "D2", uncoupled)
+    match = rf"rank r = {UNCOUPLED_RANK}, below MIN_RANK = {native.min_rank()}"
     with pytest.raises(ValueError, match=match):
-        call(plan_id, two_level)
+        call(plan_id, uncoupled)
+
+
+@skip_without_library
+@pytest.mark.parametrize(
+    ("function", "call"),
+    [
+        ("ak_poles", lambda plan_id: native.poles(plan_id, _ROWS)),
+        ("ak_table", lambda plan_id: native.table(plan_id, _ROWS, _WEIGHTS, _RABI)),
+    ],
+)
+def test_low_rank_c_calls_return_shape(uncoupled, function, call, monkeypatch):
+    """Past the Python rank check, the C ABI rejects r = 0 itself (check_rank, native/cpu/checks.cpp)."""
+    plan_id = native.plan(build_superoperators(uncoupled), "D2", uncoupled)
+    monkeypatch.setattr(native, "check_pole_rank", native.plan_rank)
+    match = rf"{function} failed with status {AK_SHAPE_ERROR} \(AK_E_SHAPE\)"
+    with pytest.raises(RuntimeError, match=match):
+        call(plan_id)
 
 
 def test_plan_failure_names_status(two_level, monkeypatch):

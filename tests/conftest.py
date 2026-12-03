@@ -1,8 +1,8 @@
 """Bases shared by the superoperator tests, and the slab tests' operator residual and medium.
 
-Hand-built two-level, open-Lambda and two-pair bases; operator_residuals, the residual the slab
-tests check the libraries' reported residual against; synthetic_case, the synthetic slab medium of
-the CPU and CUDA slab tests, with class_reference, their A M y of one class.
+Hand-built two-level, uncoupled, open-Lambda and two-pair bases; operator_residuals, the residual
+the slab tests check the libraries' reported residual against; synthetic_case, the synthetic slab
+medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class.
 """
 
 import dataclasses
@@ -26,6 +26,7 @@ from alkalichi.nonlocal_chi import (
     _slab_data,
 )
 from alkalichi.pumping import interpolate_rows, interpolation_weights
+from alkalichi.susceptibility import core_detuning
 from jax import tree_util
 
 TEST_CPU_DEVICES = (
@@ -42,10 +43,10 @@ D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
 RB87_MASS = 1.44316089500e-25  # kg; Steck Rb87 Table 1
 SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
 RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
-# Even-to-odd coupling rank r of each fixture (test_native test_parity_split)
-TWO_LEVEL_RANK = 1
-TWO_PAIRS_RANK = 2
-OPEN_LAMBDA_RANK = 3
+# Even-to-odd coupling rank r of a fixture (test_native test_min_rank_between_fixtures)
+UNCOUPLED_RANK = 0  # no dipole: below MIN_RANK = 1 (native/cpu/checks.cpp)
+TWO_LEVEL_RANK = 1  # MIN_RANK
+ATOM_RESONANCE = None  # low-rank detuning parameter of Delta = 0 (lab_detuning)
 # Synthetic slab medium (synthetic_case)
 SYNTHETIC_SEED = 20261202  # random S, multiplier, I and rhs
 SYNTHETIC_BOX = (9, 12)  # box: non-square, even and odd sides
@@ -197,6 +198,24 @@ def two_level() -> Basis:
     jump = np.zeros((2, 2))
     jump[0, 1] = 1
     return _basis(labels, [0], [1], [[0, 1], [1, 0]], [jump], [1, 0])
+
+
+@pytest.fixture
+def uncoupled(two_level) -> Basis:
+    """The two-level atom without its dipole: the light couples nothing (r = 0)."""
+    dipole = {line: np.zeros_like(d) for line, d in two_level.pi_dipole.items()}
+    return dataclasses.replace(two_level, pi_dipole=dipole)
+
+
+def lab_detuning(basis: Basis, detuning: float | None) -> float:
+    """Lab detuning in Hz from F2_F3p; ATOM_RESONANCE gives the one of Delta = 0 for basis.
+
+    A hand-built basis has all its energies at 0, so the lab 0 Hz is not its resonance.
+    """
+    if detuning is ATOM_RESONANCE:
+        return -float(core_detuning(basis, 0.0, "F2_F3p")) / (2 * pi)
+    else:
+        return detuning
 
 
 @pytest.fixture

@@ -3,11 +3,9 @@
 
 namespace {
 
-// Smallest rank_oe the pole kernels take. It came from LAPACK's Schur step, which carried
-// W = [q, Re t, Im t] as rows 1..3 of a k x k Z (IHIZ = 3 <= N = k); schur.h carries them as a
-// 3 x k block at any k, and the kernels are tested at k = 1 and 2 (tests/test_schur.py). The
-// limit is kept for now: a basis of lower rank takes the direct solver (alkalichi/table.py).
-constexpr int MIN_RANK = 3;
+// Smallest rank_oe the pole kernels take: rank 0 has no even-to-odd coupling, hence no pole.
+// ak_poles and ak_table return AK_E_SHAPE below it (tests/test_native.py).
+constexpr int MIN_RANK = 1;
 
 } // namespace
 

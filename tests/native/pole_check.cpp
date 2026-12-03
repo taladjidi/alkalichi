@@ -5,9 +5,8 @@
 // build_reduced). The LAPACK routines are bound to stubs that abort: the Schur path (n_dir = 0)
 // never calls them. Modes (argv[1]):
 //   poles: reads a count, then per case k, cond_max, M (k x k, column-major), q (k) and t (k
-//     pairs re, im); prints the info of schur_reduce on M, the return of ak_poles, then the
-//     return, status, slope, cubic, mu and gamma (re, im pairs) of run_poles, which skips the
-//     argument checks (so it runs below MIN_RANK).
+//     pairs re, im); prints the info of schur_reduce on M, then the return, status, slope, cubic,
+//     mu and gamma (re, im pairs) of ak_poles.
 //   memory: prints the return of ak_poles on a warm pool, then while every operator new throws
 //     std::bad_alloc on a plan of new sizes (thread_work reallocates), then again unarmed.
 //   getrs: prints how many solutions of small_getrs with several right-hand sides differ in any
@@ -36,7 +35,7 @@ constexpr int SCRATCH_PER_ORDER = 2;      // hessenberg_reduce scratch: 2 n entr
 constexpr int SCHUR_ROWS = 1;             // rows carried by the Schur check of M: q alone
 constexpr int MEMORY_CLASSES = 8;         // velocity classes of the memory mode
 constexpr int MEMORY_THREADS[] = {1, 2};  // inline, then through the pool
-constexpr int WARM_RANK = 3;              // memory mode: rank of the warm plan (MIN_RANK)
+constexpr int WARM_RANK = 1;              // memory mode: rank of the warm plan, below COLD_RANK
 constexpr int COLD_RANK = 4;              // memory mode: a rank the threads have no scratch for
 constexpr uint64_t GETRS_SEED = 20261203; // std::mt19937_64 seed (SEED of test_schur.py)
 constexpr int GETRS_SYSTEMS = 2000;       // random systems of the getrs mode
@@ -105,7 +104,6 @@ struct Outputs {
     Outputs(int64_t n_velocity, int k)
         : mu(n_velocity * k), gamma(n_velocity * k), slope(n_velocity), cubic(n_velocity),
           status(n_velocity) {}
-    PoleOut out() { return {mu.data(), gamma.data(), slope.data(), cubic.data(), status.data()}; }
 };
 
 // The class theta = (1, 0, ...) repeated n_velocity times.
@@ -171,12 +169,10 @@ bool pole_case() {
     std::memcpy(t.data(), t_parts.data(), t_parts.size() * sizeof(double));
     const ak_plan id = add_plan(k, m, q, t);
     const ak_context ctx = host_context(1, cond_max);
-    Outputs checked(1, k);
     Outputs o(1, k);
     const std::vector<double> theta = unit_theta(1);
-    const ak_status run = run_poles(plans[id], STUBS, ctx, 1, theta.data(), Directions{}, o.out());
-    std::printf("%d\n%d\n%d\n%d\n", schur_info(k, m, q), call_poles(id, ctx, theta, checked), run,
-                o.status[0]);
+    const ak_status run = call_poles(id, ctx, theta, o);
+    std::printf("%d\n%d\n%d\n", schur_info(k, m, q), run, o.status[0]);
     print_complex(o.slope);
     print_complex(o.cubic);
     print_complex(o.mu);

@@ -34,7 +34,7 @@ from alkalichi.table import (
     table_intensities,
     table_points,
 )
-from conftest import TWO_LEVEL_RANK, TWO_PAIRS_RANK
+from conftest import ATOM_RESONANCE, UNCOUPLED_RANK, lab_detuning
 
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
@@ -81,7 +81,8 @@ RESONANCE_RTOL = 2e-11  # relative per node, poles vs direct at 0 GHz; measured 
 GPU_VELOCITY = 21  # Doppler nodes of the GPU batch-size default check
 GPU_BATCH = 64  # GPU_MATRICES_PER_STEP 1344 / 21
 EXACT_NODES = (0, 24, 48)  # first, middle and last node of a 49-node table
-TWO_LEVEL_RTOL = 1e-12  # relative per node; measured 6.7e-16 on chi, 4.3e-19 on chi_zero (41 classes, 49 nodes, -2 GHz and 0 Hz); two_pairs 6.7e-16, 2.2e-16
+TWO_LEVEL_RTOL = 1e-12  # relative per node; measured 6.7e-16 on chi, 4.3e-19 on chi_zero (41 classes, 49 nodes, -2 GHz and 0 Hz); two_pairs 6.7e-16, 2.2e-16; at Delta = 0 3.6e-15, 8.3e-18
+LOW_RANK_POLES_RTOL = 1e-13  # relative per node, poles vs direct at r = 1 and 2; measured 5.7e-15 on chi (two_pairs, Delta = 0), 2.2e-16 on chi_zero (two_level and two_pairs, 41 classes, 49 nodes, -2 GHz, 0 Hz and Delta = 0), 17x margin
 
 
 def _exact(intensity):
@@ -387,41 +388,61 @@ def _two_level_chi(basis, rates, delta, intensities):
 
 
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.filterwarnings("error::UserWarning")  # no fallback to "direct"
 @pytest.mark.parametrize("method", (None, "poles"))
-@pytest.mark.parametrize("detuning", (DETUNING, RESONANCE))
-@pytest.mark.parametrize(
-    ("name", "rank"), (("two_level", TWO_LEVEL_RANK), ("two_pairs", TWO_PAIRS_RANK))
-)
-def test_low_rank_falls_back_to_direct(name, rank, method, detuning, request):
-    """Below native.min_rank() "poles" warns and gives the direct table, the two-level closed form.
+@pytest.mark.parametrize("detuning", (DETUNING, RESONANCE, ATOM_RESONANCE))
+@pytest.mark.parametrize("name", ("two_level", "two_pairs"))
+def test_low_rank_poles_match_direct(name, method, detuning, request):
+    """At r = 1 and 2 "poles" runs, as the default too, and gives the direct table and the closed form.
 
-    Two pairs (r = 2) is just below the limit; each pair holds half the atoms, so its chi is the two-level one.
+    Each pair of two_pairs (r = 2) holds half the atoms, so its chi is the two-level (r = 1) one.
     """
     basis = request.getfixturevalue(name)
-    match = rf"rank r = {rank}, below MIN_RANK = {native.min_rank()}"
+    lab = lab_detuning(basis, detuning)
+    poles = build_chi_table(
+        T_OWNER, WAIST, lab, basis=basis, method=method, devices=CPU, **SMALL
+    )
+    direct = build_chi_table(
+        T_OWNER, WAIST, lab, basis=basis, method="direct", devices=CPU, **SMALL
+    )
+    assert (poles.method, poles.batch_size) == ("poles", None)
+    assert np.max(np.abs(poles.chi / direct.chi - 1)) <= LOW_RANK_POLES_RTOL
+    assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=LOW_RANK_POLES_RTOL)
+    rates = collision_rates(basis, "D2", T_OWNER, WAIST)
+    delta = core_detuning(basis, lab)
+    thetas = native.velocity_theta(delta, rates, doppler_mesh(N_VELOCITY)[0])
+    plan_id = native.plan(build_superoperators(basis), "D2", basis)
+    status = native.poles(plan_id, thetas)["status"]
+    assert np.all(status == native.STATUS_POLES)  # no class on the LU fallback
+    grid = table_intensities(1.0, 1e6, poles.n_points)
+    chi, chi_zero = _two_level_chi(basis, rates, delta, grid)
+    assert np.max(np.abs(poles.chi / chi - 1)) <= TWO_LEVEL_RTOL
+    assert poles.chi_zero == pytest.approx(chi_zero, rel=TWO_LEVEL_RTOL)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("method", (None, "poles"))
+def test_uncoupled_falls_back_to_direct(uncoupled, method):
+    """Below native.min_rank() (r = 0) "poles" warns and gives the direct table: chi = 0 without a dipole."""
+    match = rf"rank r = {UNCOUPLED_RANK}, below MIN_RANK = {native.min_rank()}"
     with pytest.warns(UserWarning, match=match) as record:
         fallback = build_chi_table(
             T_OWNER,
             WAIST,
-            detuning,
-            basis=basis,
+            DETUNING,
+            basis=uncoupled,
             method=method,
             devices=CPU,
             **SMALL,
         )
     assert record[0].filename == __file__  # stacklevel points at the caller
     direct = build_chi_table(
-        T_OWNER, WAIST, detuning, basis=basis, method="direct", devices=CPU, **SMALL
+        T_OWNER, WAIST, DETUNING, basis=uncoupled, method="direct", devices=CPU, **SMALL
     )
     assert (fallback.method, fallback.batch_size) == ("direct", direct.batch_size)
     np.testing.assert_array_equal(fallback.chi, direct.chi)
     assert fallback.chi_zero == direct.chi_zero
-    rates = collision_rates(basis, "D2", T_OWNER, WAIST)
-    delta = core_detuning(basis, detuning)
-    grid = table_intensities(1.0, 1e6, fallback.n_points)
-    chi, chi_zero = _two_level_chi(basis, rates, delta, grid)
-    assert np.max(np.abs(fallback.chi / chi - 1)) <= TWO_LEVEL_RTOL
-    assert fallback.chi_zero == pytest.approx(chi_zero, rel=TWO_LEVEL_RTOL)
+    assert not np.any(fallback.chi) and not fallback.chi_zero
 
 
 def _singular_table(table, *args, **kwargs):

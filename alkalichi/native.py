@@ -4,8 +4,9 @@ The shared library is optional. It is built by scikit-build-core from native/ an
 `available()` is False when it is missing or reports another ABI_VERSION (with a warning naming both). Every array is built here in
 NumPy and handed to ak_plan_create.
 `pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
-The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK in native/cpu/checks.cpp);
-`poles`, `table`, `pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
+The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK = 1 in
+native/cpu/checks.cpp): a basis whose light couples no level (r = 0) has no pole. `poles`, `table`,
+`pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
 `slab_create`, `slab_prepare`, `slab_apply`, `slab_solve` and `slab_destroy` wrap the tier-2 plane
 slab operator (ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`;
 alkalichi.cuda wraps the CUDA library's through the same private helpers. `combine` forms a linear
@@ -1397,8 +1398,8 @@ def pole_susceptibility(
 
     Raises:
         ValueError: If the even-to-odd coupling rank r of the basis is below `min_rank()`
-            (a two-level atom has r = 1), or if rates.trapping is concrete and not 0 (NaN if
-            traced); use alkalichi.susceptibility instead.
+            (r = 0: the light couples no level), or if rates.trapping is concrete and
+            not 0 (NaN if traced); use alkalichi.susceptibility instead.
         NotImplementedError: When differentiated through the intensity or the mesh weights.
     """
     x, w = mesh

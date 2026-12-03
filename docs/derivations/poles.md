@@ -353,9 +353,8 @@ with the ⁸⁷Rb D2 data of {func}`~alkalichi.basis.build_basis`, at the rates 
 reference regime of {doc}`../explanation/poles` (150 °C, $w$ = 2.23 mm, spin exchange
 included) and on three Gauss–Hermite Doppler classes. Their blocks and ranks must be
 those derived above, and the pole sum must match the direct solve
-{func}`~alkalichi.susceptibility.coherence`. The native pole code needs $r \ge 3$
-(rank limit of {doc}`../explanation/poles`), so only the open Λ also compares the poles
-and residues of {func}`alkalichi.native.poles`, and $\chi(I)$, $\chi(0)$ and
+{func}`~alkalichi.susceptibility.coherence`. Both also compare the poles and residues of
+{func}`alkalichi.native.poles`, and $\chi(I)$, $\chi(0)$ and
 $\mathrm{d}\chi/\mathrm{d}I$ at $I = 0$ of {func}`alkalichi.native.pole_susceptibility`
 with $(2Nd^2/\varepsilon_0\hbar)\sum_v w_v\sum_j\gamma_{vj}/(1 - \Omega^2\mu_{vj})$ and
 its coefficients $\sum_j\gamma_j$ and $\sum_j\gamma_j\mu_j$. Errors are relative per
@@ -447,8 +446,6 @@ for name, (atom, reduced, poles) in toys.items():
         mu, residue = sympy_poles(poles, theta, rates)
         sums = pole_sums(mu, residue)
         errors.append(relative(direct_solves(sup, theta, rates), sums))
-        if atom is two_level:  # r = 1 < MIN_RANK: no native poles
-            continue
         table = native.poles(native.plan(sup, "D2", basis), theta)
         assert np.all(table["status"] == 0) and table["mu"].shape[1] == reduced.shape[0]  # r poles per class
         nearest = np.argmin(np.abs(table["mu"][:, :, None] - mu[:, None, :]), axis=2)  # sympy pole of each native one

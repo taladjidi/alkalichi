@@ -515,8 +515,9 @@ def build_chi_table(
         method: Table algorithm in METHODS; defaults to "poles" if the native extension is
             built, else "direct". "poles" falls back to "direct", with a UserWarning that names
             the rank, when the even-to-odd coupling rank r of the basis is below
-            native.min_rank() (a two-level atom has r = 1), or when radiation trapping is on
-            (rates.trapping or trapping_factor nonzero); table.method records the one used.
+            native.min_rank() (r = 0: the light couples no level), or when radiation
+            trapping is on (rates.trapping or trapping_factor nonzero); table.method records
+            the one used.
         trapping_factor: Trapping factor f, 0 <= f < 1, of the radiation-trapping closure
             R_trap = f Gamma <n_e>(R_trap), solved at every intensity
             (susceptibility.trapping_fixed_point); 0 (default) leaves rates.trapping as given.

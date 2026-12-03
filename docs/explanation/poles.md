@@ -60,17 +60,13 @@ built); {doc}`../how-to/performance` gives the timings.
 
 ## Rank limit of the native kernels
 
-The native pole kernels need $r \ge 3$ (`MIN_RANK` in `native/cpu/checks.cpp`, returned
-by {func}`alkalichi.native.min_rank`). It came from LAPACK's Schur step, which carried the
-three vectors $\beta$, $\mathrm{Re}\,\tau$ and $\mathrm{Im}\,\tau$ of
-{doc}`../derivations/poles` as the first three rows of an $r \times r$ work matrix, which a
-smaller system does not have. The library's own Schur step (`native/cpu/schur.h`) carries
-them as a $3 \times r$ block at any $r$; the limit stays until the kernels are tested at
-$r = 1$ and 2. It belongs to the kernel, not to the method. Every basis that
-{func}`~alkalichi.basis.build_basis` makes for one Rb line has $r \ge 6$ (⁸⁷Rb D1
-hyperfine), so only hand-built bases reach it; a two-level atom has $r = 1$, the open
-Λ of {doc}`../derivations/poles` $r = 3$. Below the limit,
-{func}`~alkalichi.table.build_chi_table` falls back to the direct method with a
+The native pole kernels take any $r \ge 1$ (`MIN_RANK` in `native/cpu/checks.cpp`,
+returned by {func}`alkalichi.native.min_rank`): a two-level atom has $r = 1$, the open Λ
+of {doc}`../derivations/poles` $r = 3$, and every basis that
+{func}`~alkalichi.basis.build_basis` makes for one Rb line $r \ge 6$ (⁸⁷Rb D1
+hyperfine). $r = 0$ means that the light couples no level of the basis, so $\chi$ has no
+pole; only a hand-built basis without a dipole reaches it.
+There {func}`~alkalichi.table.build_chi_table` falls back to the direct method with a
 `UserWarning` that names $r$ and the limit, and records `method="direct"` in the table.
 {func}`alkalichi.native.poles` and {func}`alkalichi.native.pole_susceptibility`, which
 return the poles or their sums themselves, raise `ValueError` instead.

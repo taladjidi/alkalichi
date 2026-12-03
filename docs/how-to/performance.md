@@ -32,8 +32,8 @@ When the native CPU extension is built (`uv sync` builds it), `build_chi_table` 
 `method="poles"`: one pole setup per velocity class, then a sum of poles at every
 intensity, threaded over the CPU cores in one call ({doc}`../explanation/poles`). Without the extension it falls back
 to `method="direct"`, which solves every (intensity, velocity) steady state with the JAX
-solvers. It also falls back, with a `UserWarning`, on a hand-built basis whose coupling
-rank is below the limit of the native kernels ({doc}`../explanation/poles`). Check which
+solvers. It also falls back, with a `UserWarning`, on a hand-built basis whose light
+couples no level (coupling rank 0, {doc}`../explanation/poles`). Check which
 one a table used with `table.method`, and force the JAX path with
 
 ```python

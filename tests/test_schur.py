@@ -4,8 +4,8 @@ tests/native/schur_check.cpp is built with native/cpu/schur.cpp alone, so it run
 extension. Checked against closed forms and against scipy.linalg.schur (LAPACK dgees: dgehrd,
 dorghr, then dlahqr below order 75), the LAPACK path schur.cpp replaces. tests/native/pole_check.cpp
 runs the Schur path of ak_poles (native/cpu/poles.cpp) on reduced systems it sets directly: the
-fallbacks no physical system reaches, the ranks below MIN_RANK, and std::bad_alloc. Both drivers
-are built with the flags of the library (CMakeLists.txt).
+fallbacks no physical system reaches, the ranks 1 and 2 of the 2 x 2 closed form, and
+std::bad_alloc. Both drivers are built with the flags of the library (CMakeLists.txt).
 """
 
 import pathlib
@@ -60,15 +60,16 @@ OVERFLOW_PATTERN = (
     (-1.0, 1.0, 1.0),
 )  # x OVERFLOW_SCALE: info 3
 POLE_RTOL = 1e-14  # mu, gamma, sum gamma = slope against numpy eigenvectors; measured 9.3e-16 (M3 Max)
-AK_E_SHAPE = AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status (alkalichi/native.py)
-AK_E_MEMORY = AK_STATUS_NAMES.index("AK_E_MEMORY")
+AK_E_MEMORY = AK_STATUS_NAMES.index("AK_E_MEMORY")  # ak_status (alkalichi/native.py)
+POLE_CODES = 3  # integers per case of pole_check's poles mode: schur info, ak_poles return, status
 NONCONVERGENT_DIAGONAL = (
     1.0,
     2.0,
     3.0,
 )  # M: Z = I, cond = 1, so only info > 0 can fall back
 COND_MAX_DEFAULT = 0.0  # ak_context.cond_max: 0 selects 1e8 (backend.h)
-LOW_RANKS = (1, 2)  # below MIN_RANK = 3 (native/cpu/checks.cpp)
+LOW_RANKS = (1, 2)  # ranks of the closed-form poles of _two_by_two_poles
+DOUBLE_EIGENVALUE = 1.5  # a of the degenerate k = 2 cases diag(a, a) and the Jordan block [[a, 1], [0, a]]
 GETRS_DIFFER = 0  # solutions of the getrs mode that differ in any bit (small.h claim)
 REAL_EIGENVALUES = (
     3.5,
@@ -339,8 +340,7 @@ def test_schur_real_eigenvalues_have_positive_zero_wi(schur_binary):
 def _poles(binary, cases):
     """Outputs of pole_check's poles mode for each case (m, q, t, cond_max).
 
-    Returns per case (schur_info, ak_poles status, run_poles status, class status, slope, cubic,
-    mu, gamma).
+    Returns per case (schur_info, ak_poles status, class status, slope, cubic, mu, gamma).
     """
     lines = [str(len(cases))]
     for m, q, t, cond_max in cases:
@@ -356,7 +356,7 @@ def _poles(binary, cases):
     outputs = []
     for m, _, _, _ in cases:
         k = m.shape[0]
-        codes = [int(next(values)) for _ in range(4)]
+        codes = [int(next(values)) for _ in range(POLE_CODES)]
         parts = np.array([float(next(values)) for _ in range(2 * (2 + 2 * k))])
         complex_values = parts[0::2] + 1j * parts[1::2]
         outputs.append(
@@ -408,12 +408,12 @@ def test_pole_setup_falls_back_when_qr_does_not_converge(
     m = np.diag(NONCONVERGENT_DIAGONAL)
     k = m.shape[0]
     case = (m, np.ones(k), np.ones(k, dtype=complex), COND_MAX_DEFAULT)
-    ((info, checked, run, status, slope, cubic, mu, gamma),) = _poles(
+    ((info, run, status, slope, cubic, mu, gamma),) = _poles(
         nonconvergent_binary, [case]
     )
-    ((info_real, _, _, status_real, *_),) = _poles(pole_binary, [case])
+    ((info_real, _, status_real, *_),) = _poles(pole_binary, [case])
     assert info == k and info_real == 0 and status_real == STATUS_POLES
-    assert checked == run == AK_OK and status == STATUS_FALLBACK
+    assert run == AK_OK and status == STATUS_FALLBACK
     assert not np.any(mu) and not np.any(gamma)
     assert np.isfinite(slope) and np.isfinite(cubic)
 
@@ -430,30 +430,27 @@ def test_pole_setup_falls_back_on_nan_residue(pole_binary):
         m = np.array([[1.0, s, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]])
         cases.append((m, np.array([0.0, 0.0, 1.0]), np.ones(3, dtype=complex), np.inf))
     overflow, finite = _poles(pole_binary, cases)
-    assert overflow[:4] == (0, AK_OK, AK_OK, STATUS_FALLBACK)
-    assert finite[:4] == (0, AK_OK, AK_OK, STATUS_POLES)
+    assert overflow[:POLE_CODES] == (0, AK_OK, STATUS_FALLBACK)
+    assert finite[:POLE_CODES] == (0, AK_OK, STATUS_POLES)
 
 
 @pytest.mark.parametrize(
     "m",
     [
         pytest.param(np.array([[-0.5]]), id="k1"),
+        pytest.param(np.array([[0.0]]), id="k1-zero"),
         pytest.param(np.array([[1.0, 2.0], [0.5, 3.0]]), id="k2-real"),
         pytest.param(np.array([[0.5, 2.0], [-1.0, 0.5]]), id="k2-pair"),
         pytest.param(np.random.default_rng(SEED).standard_normal((3, 3)), id="k3"),
     ],
 )
 def test_pole_kernels_at_low_rank(pole_binary, m):
-    """The Schur path gives the closed-form poles at k = 1 and 2; ak_poles still rejects them.
-
-    ak_poles returns AK_E_SHAPE below MIN_RANK = 3 (native/cpu/checks.cpp); run_poles, which it
-    calls after its checks, runs the same kernels at any k.
-    """
+    """ak_poles gives the closed-form poles at k = 1 and 2 (MIN_RANK = 1, native/cpu/checks.cpp)."""
     k = m.shape[0]
     rng = np.random.default_rng(SEED + k)
     q = rng.standard_normal(k)
     t = rng.standard_normal(k) + 1j * rng.standard_normal(k)
-    ((_, checked, run, status, slope, _, mu, gamma),) = _poles(
+    ((_, run, status, slope, _, mu, gamma),) = _poles(
         pole_binary, [(m, q, t, COND_MAX_DEFAULT)]
     )
     mu_closed, gamma_closed = _closed_form_poles(m, q, t)
@@ -467,13 +464,48 @@ def test_pole_kernels_at_low_rank(pole_binary, m):
     else:
         pass  # k = 3: no closed form, numpy eigenvectors only
     order = np.argsort(mu)
-    assert checked == (AK_E_SHAPE if k in LOW_RANKS else AK_OK)
     assert run == AK_OK and status == STATUS_POLES
     assert np.max(np.abs(mu[order] - mu_closed)) <= POLE_RTOL * np.max(np.abs(m))
     assert np.max(np.abs(gamma[order] - gamma_closed)) <= POLE_RTOL * np.max(
         np.abs(gamma_closed)
     )
     assert abs(np.sum(gamma) - slope) <= POLE_RTOL * np.max(np.abs(gamma_closed))
+
+
+@pytest.mark.parametrize(
+    ("m", "expected"),
+    [
+        pytest.param(np.diag([DOUBLE_EIGENVALUE] * 2), STATUS_POLES, id="double"),
+        pytest.param(
+            np.array([[DOUBLE_EIGENVALUE, 1.0], [0.0, DOUBLE_EIGENVALUE]]),
+            STATUS_FALLBACK,
+            id="jordan",
+        ),
+    ],
+)
+def test_pole_kernels_at_double_pole(pole_binary, m, expected):
+    """A double eigenvalue a at k = 2: one double pole if M is diagonalizable, else the fallback.
+
+    diag(a, a) has the residue t q at a; the Jordan block has no eigenvector basis, so its cond
+    fails and mu = gamma = 0. Both keep slope = t q and cubic = t M q, the 1/z and 1/z^2
+    coefficients of t (z I - M)^-1 q at large z.
+    """
+    k = m.shape[0]
+    rng = np.random.default_rng(SEED + k)
+    q = rng.standard_normal(k)
+    t = rng.standard_normal(k) + 1j * rng.standard_normal(k)
+    ((info, run, status, slope, cubic, mu, gamma),) = _poles(
+        pole_binary, [(m, q, t, COND_MAX_DEFAULT)]
+    )
+    scale = abs(t) @ abs(m) @ abs(q)
+    assert (info, run, status) == (0, AK_OK, expected)
+    assert abs(slope - t @ q) <= POLE_RTOL * abs(t) @ abs(q)
+    assert abs(cubic - t @ m @ q) <= POLE_RTOL * scale
+    if expected == STATUS_POLES:
+        assert np.all(mu == DOUBLE_EIGENVALUE)
+        assert abs(np.sum(gamma) - t @ q) <= POLE_RTOL * abs(t) @ abs(q)
+    else:
+        assert not np.any(mu) and not np.any(gamma)
 
 
 def test_pole_setup_bad_alloc_is_memory_error(pole_binary):
