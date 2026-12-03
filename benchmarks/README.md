@@ -124,6 +124,10 @@ after (PAIR_FLOP 20), 241822 before:
 | e3db3b7 | 16 | 5.35 | 9.43 | 77 (10–14 %) |
 | schur.h and residues | 16 | 3.90 | 7.97 | 101 (13–18 %) |
 
+On the box (Ryzen 3 4100, gcc 15, `--detuning=0 --repeats 20`, load 1 to 3, 2026-12-03) the
+same change takes the setup from 119.8 to 78.1 ms at 1 thread and from 24.0 to 15.5 ms at 8
+(−35 %), and the table from 174.7 to 133.1 ms and from 36.4 to 27.7 ms.
+
 At −2.5 GHz (19 classes, best of 200 calls) the setup went from 0.745 to 0.519 ms at 1
 thread and from 0.095 to 0.075 ms at 16. The schur.h step alone (without the residue
 change) gave 53.7 / 103.1 ms at 1 thread and 4.39 / 8.47 ms at 16.
