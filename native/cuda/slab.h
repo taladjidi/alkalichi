@@ -8,6 +8,7 @@
 #include "alkalichi/backend.h"
 #include "device.h"
 #include "slab_tables.h"
+#include "sweeps.h"
 
 // State of one tier-2 plane slab on the GPU (ak_slab_* of alkalichi/cuda.h): the shared host
 // tables (native/cpu/slab_tables.h), their device copies, the complex box and its cuFFT plan.
@@ -18,7 +19,11 @@
 constexpr int64_t PARTS = 2; // doubles of a complex value (re, im): the components of a box field
 // stage_ms of ak_slab_apply: the operator's passes, in order (backend.h AK_SLAB_STAGES).
 constexpr int STAGE_PUMP = 0, STAGE_CONVOLVE = 1, STAGE_DRAIN = 2;
+constexpr int STAGE_SETUP =
+    AK_SLAB_STAGES + 1; // ak_slab_report.stage_ms: after the sweeps (backend.h)
 static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of ak_slab_apply");
+// Slots of a true residual's block sums (Sweeps.partial): |r|^2, then |drive|^2.
+constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1, RESIDUAL_SUMS = 2;
 
 // What every pixel kernel reads, by value.
 struct Geometry {
@@ -83,10 +88,19 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
 // (as native/cpu/slab_operator.h apply_preconditioner).
 void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* y,
                           double* delta);
-// b = m G * [m (S - S0) p_th] of class v and drive = m (S - S0) p_th, both packed; thermal [g] on
-// the device.
-void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal, double* b,
-               double* drive);
+// |r| and the drive's |m (S - S0) p_th| of one true residual.
+struct Residual {
+    double norm;
+    double drive;
+};
+// r = b - A M y of class v in one convolution, b = m G * [m (S - S0) p_th] never formed (as
+// native/cpu/slab_operator.h ResidualRows): the drive plus the pump of x = M y (stored), r = conv -
+// x. y null is y = 0: r = b, stored untouched, timed on `clock` as STAGE_SETUP; else as the
+// operator's three passes. thermal [g] on the device; the block sums go
+// through sw (rows >= blocks of the box); waits for them.
+Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
+                       int64_t v, const double* thermal, const double* y, double* stored,
+                       double* r);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for
 // I = 0 (as native/cpu/slab_operator.h dwell_time); waits for it.
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity);

@@ -1,6 +1,7 @@
 #ifndef ALKALICHI_CUDA_SWEEPS_H
 #define ALKALICHI_CUDA_SWEEPS_H
 
+#include <algorithm>
 #include <cstdint>
 
 #include "device.h"
@@ -46,14 +47,16 @@ template <int SUMS> __device__ void block_sums(double (&values)[SUMS]) {
 }
 
 // The reductions' scratch for one solve of Krylov dimension `restart`: block partials
-// [SWEEP_BLOCKS][slots], their sums, and a pinned copy for the host. slots = restart + 2: the dots
-// of up to restart + 1 vectors and w . w.
+// [max(SWEEP_BLOCKS, rows)][slots], their sums, and a pinned copy for the host. slots = restart +
+// 2: the dots of up to restart + 1 vectors and w . w; rows: the blocks of a pixel kernel that also
+// sums through it (the true residual).
 struct Sweeps {
     int64_t slots;
     Device<double> partial, sums;
     Pinned<double> host;
-    explicit Sweeps(int64_t restart)
-        : slots(restart + 2), partial(device<double>(SWEEP_BLOCKS * slots)),
+    Sweeps(int64_t restart, int64_t rows)
+        : slots(restart + 2),
+          partial(device<double>(std::max<int64_t>(SWEEP_BLOCKS, rows) * slots)),
           sums(device<double>(slots)), host(pinned<double>(slots)) {}
 };
 

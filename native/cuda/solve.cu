@@ -5,7 +5,9 @@
 // V_i = scale_i U_i: the operator takes scale_i, the dots and the updates take it in their
 // coefficients, so no sweep rescales a vector. As on the CPU, a cycle whose estimate meets the
 // tolerance forms its residual from its basis; if that meets the tolerance too, the class ends
-// with delta = M y and no operator call, else the operator recomputes the true residual.
+// with delta = M y and no operator call, else the operator recomputes the true residual. Every true
+// residual b - A M y is one convolution of the drive plus the pump of M y (true_residual): b is
+// never formed, and the stopping reference tau |m (S - S0) p_th| comes from the drive it forms.
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -20,15 +22,15 @@
 
 namespace {
 
-constexpr int64_t EXTRA_VECTORS = 3; // b, y and M y next to the restart + 1 basis vectors
+constexpr int64_t EXTRA_VECTORS = 2; // y and M y next to the restart + 1 basis vectors
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
-constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
+static_assert(STAGE_SETUP == STAGE_SWEEPS + 1, "stage_ms layout of ak_slab_report");
 constexpr int STAGE_READOUT = STAGE_SETUP + 1;
 constexpr int STAGE_END = STAGE_READOUT + 1; // closes the last stage; never accumulated
 static_assert(STAGE_END == AK_SLAB_SOLVE_STAGES, "stage_ms layout of ak_slab_report");
 
-// One solve's device vectors: the basis [restart + 1][n], then b, y and M y.
+// One solve's device vectors: the basis [restart + 1][n], then y and M y.
 struct Vectors {
     int64_t n;
     Device<double> data;
@@ -45,8 +47,8 @@ struct Krylov {
     int64_t v;
     int64_t n;
     int32_t restart;
-    double* basis; // [restart + 1][n] U_i
-    double* b;
+    double* basis;         // [restart + 1][n] U_i
+    const double* thermal; // [g] on the device
     double* y;
     double* stored; // M y of the operator calls; the formed residual
     double* delta;
@@ -100,22 +102,20 @@ void correct(Krylov& kr, int64_t count, const double* z) {
     kr.moved += update_moved(count);
 }
 
-// U_0 = A M y - b = -r, delta = M y; returns |r|. scale_0 = -1 / |r| then makes V_0 = r / |r|.
-double residual(Krylov& kr) {
-    apply(kr, kr.y, 1.0, kr.delta, column(kr, 0));
-    kr.clock.mark(STAGE_SWEEPS);
-    const double one[1] = {1.0};
-    kr.moved += update_moved(1);
-    return update(kr.sweeps, kr.stream, kr.b, 1, kr.n, one, column(kr, 0));
+// U_0 = r = b - A M y and delta = M y (y null: r = b, timed as setup and not counted as a call).
+Residual residual(Krylov& kr, const double* y) {
+    kr.calls += y != nullptr ? 1 : 0;
+    return true_residual(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, kr.thermal, y, kr.delta,
+                         column(kr, 0));
 }
 
-// One Arnoldi cycle from V_0 = sign U_0 / r_norm: the basis and the small problem. Returns how
-// it ended; update_solution then moves y.
-Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double sign, double atol) {
+// One Arnoldi cycle from V_0 = U_0 / r_norm: the basis and the small problem. Returns how it
+// ended; update_solution then moves y.
+Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
     const int64_t ld = kr.restart + 1;
     std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
     hs.beta[0] = r_norm;
-    kr.scale[0] = sign / r_norm;
+    kr.scale[0] = 1.0 / r_norm;
     std::vector<double> h(static_cast<std::size_t>(ld) + 1);
     Cycle cycle{0, false};
     for (int64_t k = 0; k < kr.restart; ++k) {
@@ -169,36 +169,26 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
 // GMRES for one class; returns its residual relative to tau |m (S - S0) p_th| (0 for a zero
 // drive), as the CPU's: b - A M y from the operator, or formed from the last cycle's basis when
 // that met the tolerance.
-double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* thermal,
-                   const double* initial, double tau) {
-    kr.clock.mark(STAGE_SETUP);
-    build_rhs(kr.s, kr.stream, kr.v, thermal, kr.b, column(kr, 0)); // V_0 holds the drive till r0
-    double b_dot[1] = {0.0}, drive_dot[1] = {0.0};
-    kr.clock.mark(STAGE_SWEEPS);
-    dots(kr.sweeps, kr.stream, nullptr, 0, kr.n, column(kr, 0), drive_dot);
-    dots(kr.sweeps, kr.stream, nullptr, 0, kr.n, kr.b, b_dot);
-    kr.moved += 2 * dots_moved(0);
-    const double reference = tau * std::sqrt(drive_dot[0]); // the deviation the drive builds in tau
+double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(double);
+    if (initial != nullptr) {
+        kr.clock.mark(STAGE_SETUP);
+        warm_start(kr.s, kr.stream, kr.v, tau, initial, kr.y);
+    } else {
+        check(cudaMemsetAsync(kr.y, 0, bytes, kr.stream));
+        check(cudaMemsetAsync(kr.delta, 0, bytes, kr.stream)); // delta = M 0
+    }
+    const Residual first = residual(kr, initial != nullptr ? kr.y : nullptr);
+    const double reference = tau * first.drive; // the deviation the drive builds in tau
     if (reference == 0.0) {
         check(cudaMemsetAsync(kr.delta, 0, bytes, kr.stream));
         return 0.0;
     }
     const double atol = problem.tolerance * reference;
-    double r_norm = std::sqrt(b_dot[0]), sign = 1.0;
-    if (initial != nullptr) {
-        kr.clock.mark(STAGE_SETUP);
-        warm_start(kr.s, kr.stream, kr.v, tau, initial, kr.y);
-        r_norm = residual(kr);
-        sign = -1.0;
-    } else { // A M 0 = 0: r = b, no operator call
-        check(cudaMemsetAsync(kr.y, 0, bytes, kr.stream));
-        check(cudaMemsetAsync(kr.delta, 0, bytes, kr.stream));
-        check(cudaMemcpyAsync(column(kr, 0), kr.b, bytes, cudaMemcpyDeviceToDevice, kr.stream));
-    }
+    double r_norm = first.norm;
     Hessenberg hs(kr.restart);
     for (int32_t outer = 0; outer < problem.max_restarts && r_norm > atol; ++outer) {
-        const Cycle cycle = arnoldi_cycle(kr, hs, r_norm, sign, atol);
+        const Cycle cycle = arnoldi_cycle(kr, hs, r_norm, atol);
         const std::optional<double> formed = update_solution(kr, hs, cycle, atol);
         if (formed.has_value() && *formed <= atol) {
             apply_preconditioner(kr.s, kr.stream, kr.v, kr.y, kr.delta); // no operator call
@@ -206,8 +196,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* the
             kr.formed = true;
             r_norm = *formed;
         } else {
-            r_norm = residual(kr); // the true residual, the next cycle's r0
-            sign = -1.0;
+            r_norm = residual(kr, kr.y).norm; // the true residual, the next cycle's r0
         }
     }
     return r_norm / reference;
@@ -247,7 +236,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
     Vectors vectors(n, restart);
-    Sweeps sweeps(restart);
+    Sweeps sweeps(restart, blocks(s.box_x * s.box_y));
     double* basis = vectors.data.get();
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         Krylov kr{s,
@@ -258,15 +247,14 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
                   n,
                   p.restart,
                   basis,
+                  tables.thermal.get(),
                   basis + (restart + 1) * n,
                   basis + (restart + 2) * n,
-                  basis + (restart + 3) * n,
                   deviation + v * n,
                   std::vector<double>(static_cast<std::size_t>(restart) + 1),
                   report.stage_ms};
         const double residual =
-            solve_class(kr, p, tables.thermal.get(), initial != nullptr ? initial + v * n : nullptr,
-                        report.tau);
+            solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau);
         report.residual = worst(report.residual, residual);
         report.operator_calls += kr.calls;
         report.formed_classes += kr.formed ? 1 : 0;

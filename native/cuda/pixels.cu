@@ -1,6 +1,7 @@
 // Pixel kernels of the CUDA tier-2 slab (slab.h): one thread per box pixel (the operator's passes,
 // the right-hand side, the dwell time, the warm start) or per window pixel (the chi readout), with
 // the per-pixel arithmetic shared with the CPU library (native/cpu/slab_pixel.h).
+#include <cmath>
 #include <vector>
 
 #include "slab.h"
@@ -101,8 +102,7 @@ __global__ void precondition_kernel(Geometry geo, ClassTables k, const double* y
     }
 }
 
-// Pass 3 on the mask: out = stored - conv (SUBTRACT, A M y) or out = conv (the right-hand side).
-template <bool SUBTRACT>
+// Pass 3 on the mask: out = stored - conv (A M y).
 __global__ void drain_kernel(Geometry geo, const double* stored, const double2* box, double* out) {
     const int64_t i = thread_index();
     if (i >= geo.plane) {
@@ -114,9 +114,8 @@ __global__ void drain_kernel(Geometry geo, const double* stored, const double2* 
     }
     for (int64_t c = 0; c < geo.n_ground; ++c) {
         const double2 z = box[c / PARTS * geo.plane + i];
-        const double conv = c % PARTS == 0 ? z.x : z.y;
         const int64_t e = c * geo.pixels + p;
-        out[e] = SUBTRACT ? stored[e] - conv : conv;
+        out[e] = stored[e] - (c % PARTS == 0 ? z.x : z.y);
     }
 }
 
@@ -135,20 +134,83 @@ __global__ void multiply_kernel(Geometry geo, const double* weight, double2* box
     }
 }
 
-// The drive (S - S0) p_th on the window and the mask into the box, zero elsewhere.
-__global__ void drive_kernel(Geometry geo, ClassTables k, const double* thermal, double2* box) {
+// Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive (S - S0) p_th on
+// the window and the mask, plus (gamma_c + S) x with x = M y stored unless y is null, into the box;
+// partial[block][RESIDUAL_DRIVE] = the block's |drive|^2. Every thread reaches block_sums.
+template <int G>
+__global__ void fill_kernel(Geometry geo, ClassTables k, const double* thermal, const double* y,
+                            double* stored, double2* box, double* partial, int64_t slots) {
     const int64_t i = thread_index();
-    if (i >= geo.plane) {
-        return;
-    }
-    const int64_t w = window_of(geo, i), g = geo.n_ground;
-    if (geo.packed_of[i] < 0 || w < 0) {
+    double sums[1] = {0.0};
+    const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
+    if (p >= 0) {
+        const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
+        double values[stack_size<G>()];
+        if (w >= 0) {
+            drive(g, k.generator + geo.node_index[w] * g * g, geo.node_weight[w], k.outside,
+                  thermal, values);
+        } else {
+            for (int64_t c = 0; c < g; ++c) {
+                values[c] = 0.0;
+            }
+        }
+        for (int64_t c = 0; c < g; ++c) {
+            sums[0] += values[c] * values[c];
+        }
+        if (y != nullptr) {
+            double yv[stack_size<G>()], xv[stack_size<G>()], pv[stack_size<G>()];
+            for (int64_t c = 0; c < g; ++c) {
+                yv[c] = y[c * geo.pixels + p];
+            }
+            precondition_pixel<G>(geo, k, g, w, yv, xv);
+            if (w >= 0) {
+                matvec_between<G>(g, k.generator + geo.node_index[w] * g * g, geo.node_weight[w],
+                                  xv, pv);
+            } else {
+                matvec<G>(g, k.outside, xv, pv);
+            }
+            for (int64_t c = 0; c < g; ++c) {
+                stored[c * geo.pixels + p] = xv[c];
+                values[c] += pv[c] + geo.rate * xv[c];
+            }
+        } else {
+            // y = 0: the drive alone
+        }
+        store_pairs(geo, values, i, box);
+    } else if (i < geo.plane) {
         store_zero(geo, i, box);
-        return;
+    } else {
+        // past the box: only the block sum
     }
-    double d[MAX_GROUND];
-    drive(g, k.generator + geo.node_index[w] * g * g, geo.node_weight[w], k.outside, thermal, d);
-    store_pairs(geo, d, i, box);
+    block_sums(sums);
+    if (threadIdx.x == 0) {
+        partial[int64_t{blockIdx.x} * slots + RESIDUAL_DRIVE] = sums[0];
+    }
+}
+
+// Pass 3 of a true residual on the mask: r = conv - stored (conv if y was null);
+// partial[block][RESIDUAL_NORM] = the block's |r|^2.
+__global__ void residual_kernel(Geometry geo, const double* stored, const double2* box, double* r,
+                                double* partial, int64_t slots) {
+    const int64_t i = thread_index();
+    double sums[1] = {0.0};
+    const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
+    if (p >= 0) {
+        for (int64_t c = 0; c < geo.n_ground; ++c) {
+            const double2 z = box[c / PARTS * geo.plane + i];
+            const int64_t e = c * geo.pixels + p;
+            const double value =
+                (c % PARTS == 0 ? z.x : z.y) - (stored != nullptr ? stored[e] : 0.0);
+            r[e] = value;
+            sums[0] += value * value;
+        }
+    } else {
+        // off the mask or past the box: only the block sum
+    }
+    block_sums(sums);
+    if (threadIdx.x == 0) {
+        partial[int64_t{blockIdx.x} * slots + RESIDUAL_NORM] = sums[0];
+    }
 }
 
 // Field 0 = I on the window and the mask (real part), every other value 0.
@@ -291,7 +353,7 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
     clock.mark(STAGE_CONVOLVE);
     convolve(s, geo, stream);
     clock.mark(STAGE_DRAIN);
-    drain_kernel<true><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, stored, s.box.get(), out);
+    drain_kernel<<<blocks(geo.plane), THREADS, 0, stream>>>(geo, stored, s.box.get(), out);
     check_launch();
 }
 
@@ -305,18 +367,26 @@ void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, con
     check_launch();
 }
 
-void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal, double* b,
-               double* drive) {
+Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
+                       int64_t v, const double* thermal, const double* y, double* stored,
+                       double* r) {
     const Geometry geo = geometry(s);
-    drive_kernel<<<blocks(geo.plane), THREADS, 0, stream>>>(geo, device_class(s, v), thermal,
-                                                            s.box.get());
+    const ClassTables k = device_class(s, v);
+    const bool call = y != nullptr; // r = b alone is setup
+    clock.mark(call ? STAGE_PUMP : STAGE_SETUP);
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        fill_kernel<G><<<blocks(geo.plane), THREADS, 0, stream>>>(
+            geo, k, thermal, y, stored, s.box.get(), sw.partial.get(), sw.slots);
+    });
     check_launch();
-    drain_kernel<false>
-        <<<blocks(geo.plane), THREADS, 0, stream>>>(geo, nullptr, s.box.get(), drive);
-    check_launch();
+    clock.mark(call ? STAGE_CONVOLVE : STAGE_SETUP);
     convolve(s, geo, stream);
-    drain_kernel<false><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, nullptr, s.box.get(), b);
+    clock.mark(call ? STAGE_DRAIN : STAGE_SETUP);
+    residual_kernel<<<blocks(geo.plane), THREADS, 0, stream>>>(
+        geo, y != nullptr ? stored : nullptr, s.box.get(), r, sw.partial.get(), sw.slots);
     check_launch();
+    reduce(sw, stream, blocks(geo.plane), RESIDUAL_SUMS);
+    return {std::sqrt(sw.host[RESIDUAL_NORM]), std::sqrt(sw.host[RESIDUAL_DRIVE])};
 }
 
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity) {
