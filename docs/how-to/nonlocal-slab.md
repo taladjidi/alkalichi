@@ -101,9 +101,12 @@ The state holds the solutions of the last three slabs instead of one. Each is ve
 classes × ground states × pixels of the cell on the box with `method="native"` or
 `method="cuda"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
 default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`), and ×
-pixels of the padded box with `method="jax"` (1125² there, about 1.6 times more). During a
-call your state, the extrapolated start and the new solution coexist: about five such
-arrays at the peak.
+pixels of the padded box with `method="jax"` (1125² there, about 1.6 times more). With
+`method="native"` or `method="cuda"` the extrapolated start is a new array, formed in one
+pass of the library, and the new solution is written over it, never over your state: four
+such arrays at the peak during a call, beside the Krylov basis of one velocity class (33
+vectors of ground states × cell pixels with `"native"`). With `method="jax"` the start and
+the new solution are separate: about five.
 
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the

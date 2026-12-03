@@ -298,9 +298,22 @@ uv run python benchmarks/bench_slab_march.py --window 512 --threads 8 [--full-ta
 On the box the quadratic start more than halves the solve of a march slab (3.3 s against 7.2 s at
 512² with 5 populations), but forming it is not free there: 0.55 s at best at 512² (three 0.57 GiB
 deviations combined through NumPy temporaries on one thread, in freshly mapped memory; the first
-measured slab took 2.5 s), against 0.11 s on the Mac with 8 populations. Forming the start inside
-`ak_slab_solve`, on
-the pool and in the solution's own buffer, is the open lever.
+measured slab took 2.5 s), against 0.11 s on the Mac with 8 populations.
+
+`chi_map(method="native")` now forms the start with `ak_combine` (`native.combine`): one pass
+on the pool's threads, in tasks of one 2 MiB huge page, into a new array that the solve then
+overwrites. With 64 KiB tasks (the vector sweeps') the threads faulted each huge page of the
+new array together and each zeroed its own copy: slower than NumPy above 32 MiB (0.094 s against
+0.071 s for 128 MB, 0.032 s with 2 MiB tasks). 2026-12-03, box, `--threads 8`, under the timing
+lock, g = 5, slabs 4–6 of 6; before is 50af974 (NumPy), after is 50af974 plus `ak_combine`.
+The operator calls of every solve are unchanged:
+
+| Window (box) | g | Quadratic start, before / after | Linear start, before / after | Load average, before / after |
+|---|---|---|---|---|
+| 128² × 100 µm (288²) | 5 | 0.029–0.030 / 0.0096–0.0102 s | 0.018 / 0.0083–0.0084 s | 2.3 / 2.6 |
+| 256² × 50 µm (576²) | 5 | 0.112–0.113 / 0.038–0.040 s | 0.069 / 0.033–0.037 s | 4.3 / 3.9 |
+| 512² × 25 µm (1125²) | 5 | 0.55–2.53 (f811ef6) / 0.15–0.32 s | not recorded / 0.13–0.35 s | not recorded / 7.4 |
+| 512² × 25 µm (1125²) | 8 | 1.52–4.66 (f811ef6) / 0.25–0.54 s | not recorded / 0.21–0.49 s | not recorded / 8.1 |
 
 A vortex-pair march at the same working point (512² × 25 µm, six consecutive 1 mm slabs at
 z ≈ 4.5 cm; its input field is not in the repo) gave the same picture: 226–235 operator calls
@@ -343,7 +356,7 @@ uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method nat
 
 Operator calls: 196–200 cold, 131 warm, 60–76 march. Forming the quadratic start takes
 0.05 s (g = 5) and 0.10–0.14 s (g = 8) on the GPU at 512², against 0.51–0.98 s and
-0.72–3.2 s on the CPU.
+0.72–3.2 s on the CPU with NumPy (before `ak_combine`, "Tier-2 march, initial guess").
 
 Stages of the 512² cold solve (GPU ms, `stage_ms` of `--method cuda`), against the box GPU
 peaks (130 GFLOP/s f64, 206 GB/s triad, "Machines"):

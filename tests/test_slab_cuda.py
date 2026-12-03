@@ -198,7 +198,7 @@ def test_restart_outside_its_bound_raises(restart):
 @needs_device
 def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     rng = np.random.default_rng(SEED)
-    hosts = [rng.standard_normal((3, 5, 7)) for _ in range(cuda.MAX_TERMS)]
+    hosts = [rng.standard_normal((3, 5, 7)) for _ in range(native.COMBINE_MAX_TERMS)]
     coefficients = (3.0, -3.0, 1.0, 0.5)
     combined = cuda.combine(coefficients, tuple(map(cuda.DeviceArray.from_host, hosts)))
     expected = sum(c * h for c, h in zip(coefficients, hosts, strict=True))

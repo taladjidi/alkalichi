@@ -78,6 +78,23 @@ START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, s
 TAU_RTOL = (
     1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
 )
+SEED = 20261203  # random arrays of the combine tests
+COMBINE_SHAPE = (
+    5,
+    4,
+    32768,
+)  # 655 360 doubles: 2.5 tasks of 262144 (COMBINE_CHUNK, native/cpu/slab_solve.cpp)
+COMBINE_COEFFICIENTS = (
+    3.0,
+    -3.0,
+    1.0,
+    0.5,
+)  # native.COMBINE_MAX_TERMS terms; the quadratic start's first 3
+ALIGN_OFFSET = (
+    4  # bytes; a pointer off the ABI's 8-byte alignment (tests/test_slab_native.py)
+)
+TOO_MANY_TERMS = native.COMBINE_MAX_TERMS + 1  # arrays of a combine ak_combine refuses
+START_CHI_RTOL = 1e-12  # max |chi - chi from the NumPy start| / max |chi - chi_zero|: the starts differ by rounding (FMA on arm64); measured 9.7e-16 on an M3 Max, 0 on x86-64
 
 
 def _gaussian(radius, power, waist):
@@ -109,6 +126,7 @@ def _solve(
     n_threads=native.N_THREADS,
     readout=None,
     trace=None,
+    overwrite=False,
 ):
     """native.slab_solve of chi_map's problem (the counts and tau chi_map drops)."""
     table = medium.table
@@ -116,7 +134,7 @@ def _solve(
     return native.slab_solve(
         _slab(medium), intensity, np.asarray(index), np.asarray(weight), table.thermal,
         table.readout if readout is None else readout, table.trace if trace is None else trace,
-        tolerance, restart, max_restarts, initial, n_threads,
+        tolerance, restart, max_restarts, initial, n_threads, overwrite=overwrite,
     )  # fmt: skip
 
 
@@ -224,7 +242,7 @@ def _expected_start(medium, state, held, method):
 def _recorded(solver, starts, *args, **kwargs):
     """solver(*args, **kwargs), its `initial` copied to the host into starts before the call.
 
-    Method "cuda" writes the solution over a fresh device start, so it is read before the solve.
+    The library methods write the solution over a fresh start, so it is read before the solve.
     """
     call = inspect.signature(solver).bind(*args, **kwargs)
     starts.append(np.array(call.arguments["initial"]))
@@ -419,3 +437,138 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
         chi_map(medium, intensity, method="native")
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
         _solve(medium, intensity, restart=native.SLAB_MAX_RESTART + 1)
+
+
+def _combine_bound(coefficients, arrays):
+    """Per element, count eps sum_k |c_k a_k|: count roundings each in ak_combine and NumPy."""
+    magnitude = sum(
+        abs(c) * np.abs(a) for c, a in zip(coefficients, arrays, strict=True)
+    )
+    return len(arrays) * np.finfo(np.float64).eps * magnitude
+
+
+def _raw_combine(out, addresses, count, n):
+    """ak_combine's status on raw addresses, coefficients 1."""
+    pointers, weights = native._combine_terms((1.0,) * len(addresses), addresses)
+    return native._library().ak_combine(out, pointers, weights, count, n)
+
+
+def test_combine_matches_numpy_and_may_write_over_an_array():
+    rng = np.random.default_rng(SEED)
+    arrays = tuple(rng.standard_normal(COMBINE_SHAPE) for _ in COMBINE_COEFFICIENTS)
+    for count in range(1, native.COMBINE_MAX_TERMS + 1):
+        coefficients, terms = COMBINE_COEFFICIENTS[:count], arrays[:count]
+        combined = native.combine(coefficients, terms)
+        expected = sum(c * a for c, a in zip(coefficients, terms, strict=True))
+        assert np.all(
+            np.abs(combined - expected) <= _combine_bound(coefficients, terms)
+        )
+    over = arrays[1].copy()
+    addresses = [
+        arrays[0].ctypes.data,
+        over.ctypes.data,
+        *(a.ctypes.data for a in arrays[2:]),
+    ]
+    pointers, weights = native._combine_terms(COMBINE_COEFFICIENTS, addresses)
+    status = native._library().ak_combine(
+        over.ctypes.data, pointers, weights, len(arrays), over.size
+    )
+    assert status == native.AK_OK
+    np.testing.assert_array_equal(over, combined)
+
+
+def test_combine_rejects_arguments():
+    one = np.ones(4)
+    with pytest.raises(ValueError, match="one coefficient each"):
+        native.combine((1.0, 2.0), (one,))
+    with pytest.raises(ValueError, match="need 1 to"):
+        native.combine((), ())
+    with pytest.raises(ValueError, match="need 1 to"):
+        native.combine((1.0,) * TOO_MANY_TERMS, (one,) * TOO_MANY_TERMS)
+    with pytest.raises(ValueError, match="one shape"):
+        native.combine((1.0, 1.0), (one, np.ones(5)))
+    out, address = np.empty(4), one.ctypes.data
+    arg, align = (
+        native.AK_STATUS_NAMES.index("AK_E_ARG"),
+        native.AK_STATUS_NAMES.index("AK_E_ALIGN"),
+    )
+    assert _raw_combine(out.ctypes.data, [address], 0, out.size) == arg
+    assert (
+        _raw_combine(
+            out.ctypes.data, [address] * TOO_MANY_TERMS, TOO_MANY_TERMS, out.size
+        )
+        == arg
+    )
+    assert _raw_combine(out.ctypes.data, [address], 1, -1) == arg
+    assert _raw_combine(None, [address], 1, out.size) == arg
+    assert _raw_combine(out.ctypes.data, [None], 1, out.size) == arg
+    assert _raw_combine(out.ctypes.data + ALIGN_OFFSET, [address], 1, 1) == align
+    assert _raw_combine(out.ctypes.data, [address + ALIGN_OFFSET], 1, 1) == align
+    assert _raw_combine(out.ctypes.data, [address], 1, 0) == native.AK_OK
+
+
+def test_overwrite_writes_the_solution_over_the_start():
+    """ak_slab_solve may write over its initial: each class reads its slice before writing it."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    _, state = chi_map(medium, intensity, method="native")
+    warm = WARM_FACTOR * intensity
+    reference = _solve(medium, warm, state.deviation)
+    start = state.deviation.copy()
+    solved = _solve(medium, warm, start, overwrite=True)
+    assert solved.deviation is start
+    assert solved.operator_calls == reference.operator_calls
+    np.testing.assert_array_equal(solved.deviation, reference.deviation)
+    np.testing.assert_array_equal(solved.chi, reference.chi)
+    assert _solve(medium, warm, overwrite=True).residual <= SOLVE_TOLERANCE
+    frozen = state.deviation.copy()
+    frozen.flags.writeable = False
+    with pytest.raises(ValueError, match="writeable"):
+        _solve(medium, warm, frozen, overwrite=True)
+
+
+def _arrays(state):
+    """The deviation and the history of a state."""
+    return (state.deviation, *state.history)
+
+
+def _spied(solver, calls, *args, **kwargs):
+    """solver(*args, **kwargs), appending (its `initial`, its result) to calls."""
+    call = inspect.signature(solver).bind(*args, **kwargs)
+    result = solver(*args, **kwargs)
+    calls.append((call.arguments["initial"], result))
+    return result
+
+
+def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
+    """chi_map writes each slab's solution over the start it formed, never over a state.
+
+    The start from ak_combine costs the operator calls, and gives the chi, of the NumPy start
+    3 s0 - 3 s1 + s2 that chi_map formed before (_expected_start), up to its rounding.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    *earlier, last = (
+        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        for k in range(MARCH_SLABS)
+    )
+    state, states, kept, calls = None, [], [], []
+    spy = functools.partial(_spied, native.slab_solve, calls)
+    with mock.patch.object(native, "slab_solve", spy):
+        for intensity in earlier:
+            _, state = chi_map(medium, intensity, state, method="native")
+            states.append(state)
+            kept.append(tuple(np.array(a) for a in _arrays(state)))
+        chi, _ = chi_map(medium, last, state, method="native")
+    for held, copies in zip(states, kept, strict=True):
+        for array, copied in zip(_arrays(held), copies, strict=True):
+            np.testing.assert_array_equal(array, copied)
+    (cold, _), (own, from_own), *extrapolated = calls
+    assert cold is None
+    assert own is states[0].deviation
+    assert from_own.deviation is not own
+    for start, solution in extrapolated:  # linear, then quadratic: new arrays
+        assert solution.deviation is start
+    numpy_start = _expected_start(medium, state, EXTRAPOLATION_HISTORY, "native")
+    reference = _solve(medium, last, numpy_start)
+    assert calls[-1][1].operator_calls == reference.operator_calls
+    assert _chi_error(chi, reference.chi, medium.chi_zero) <= START_CHI_RTOL

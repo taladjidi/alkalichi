@@ -18,7 +18,7 @@ import functools
 import math
 import weakref
 from dataclasses import dataclass, field
-from typing import NamedTuple, TypeVar
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -60,9 +60,6 @@ LIBRARY_NEEDS = {
     "CUDAHOSTCXX exported) and keep them exported for every uv run, or use uv run --no-sync",
 }  # what a library method needs, for its ValueError
 EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 60-76 operator calls per slab against 95-96 linear and 149-150 from the last deviation at 128^2 and 256^2, about 4 per class (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
-
-# A SlabState deviation: on the box (JAX array) or packed on the cell's pixels (NumPy array)
-Deviation = TypeVar("Deviation", Array, np.ndarray)
 
 
 @dataclass(frozen=True)
@@ -157,7 +154,7 @@ class SlabState(NamedTuple):
         residual: True relative residual of the linear solve, the largest over the velocity classes.
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
             in either form; chi_map starts the next slab from the polynomial through them and
-            deviation (see _extrapolate).
+            deviation (see _extrapolation_coefficients).
     """
 
     deviation: Array | np.ndarray | cuda.DeviceArray
@@ -550,7 +547,7 @@ def _slab(medium: NonlocalMedium, method: str = "native") -> int:
     return medium.slabs[method]
 
 
-def _extrapolation_coefficients(count: int) -> tuple[int, ...]:
+def _extrapolation_coefficients(count: int) -> tuple[float, ...]:
     """c_k = (-1)^k C(count, k + 1): sum_k c_k s_(n-k) is the polynomial through count points at n + 1.
 
     Args:
@@ -559,19 +556,20 @@ def _extrapolation_coefficients(count: int) -> tuple[int, ...]:
     Returns:
         The coefficients of the newest, second newest, ... deviation.
     """
-    return tuple((-1) ** k * math.comb(count, k + 1) for k in range(count))
+    return tuple(float((-1) ** k * math.comb(count, k + 1)) for k in range(count))
 
 
-def _extrapolate(deviations: tuple[Deviation, ...]) -> Deviation:
-    """Next slab's guess sum_k c_k deviations[k] (_extrapolation_coefficients), newest first.
+def _extrapolate(deviations: tuple[Array, ...]) -> Array:
+    """Next slab's guess on the box for _solve: sum_k c_k deviations[k], newest first.
+
+    The library methods form theirs with their library's combine (_library_start).
 
     Args:
-        deviations: Deviations of the latest slabs, newest first, all NumPy or all JAX arrays
-            of one shape.
+        deviations: Deviations of the latest slabs on the box, newest first, JAX arrays of one
+            shape.
 
     Returns:
-        The guess, of the deviations' type: the single deviation itself, without a copy, or
-        one new array (with NumPy accumulated in place; each term's product is a temporary).
+        The guess: the single deviation itself, or a new array (_extrapolation_coefficients).
     """
     newest, *older = deviations
     if older:
@@ -631,27 +629,60 @@ def _packed(
         method: The library method of the solve, whose slab gives the packed shape.
 
     Returns:
-        It packed on the cell's pixels: the array itself if packed (a host copy of a
-        DeviceArray), packed from the box if not.
+        It packed on the cell's pixels: the array itself if a packed NumPy array, else a new
+        array: a host copy of a packed DeviceArray or JAX array (whose host view is read-only),
+        packed from the box if boxed. Only the array itself may be the caller's.
 
     Raises:
         ValueError: If it fits neither form (_state_layout).
     """
-    if _state_layout(medium, deviation, _box_state_shape(medium), method) == "packed":
-        return np.asarray(deviation)
+    layout = _state_layout(medium, deviation, _box_state_shape(medium), method)
+    match layout:
+        case "packed" if isinstance(deviation, np.ndarray | cuda.DeviceArray):
+            return np.asarray(deviation)
+        case "packed":
+            return np.array(deviation)
+        case _:
+            return native.pack(np.asarray(medium.mask), np.asarray(deviation))
+
+
+def _library_start(library, deviations: tuple):
+    """A library method's start from packed deviations, newest first (native or cuda arrays).
+
+    Args:
+        library: alkalichi.native or alkalichi.cuda, whose combine takes the deviations.
+        deviations: Packed deviations of the latest slabs, newest first, of the library's kind.
+
+    Returns:
+        The single deviation itself; else a new array, sum_k c_k deviations[k]
+        (_extrapolation_coefficients) formed by library.combine in one pass.
+    """
+    if len(deviations) == 1:
+        return deviations[0]
     else:
-        return native.pack(np.asarray(medium.mask), np.asarray(deviation))
+        coefficients = _extrapolation_coefficients(len(deviations))
+        return library.combine(coefficients, deviations)
 
 
 def _native_initial(
     medium: NonlocalMedium, initial: SlabState | None
 ) -> np.ndarray | None:
-    """The initial deviation packed for ak_slab_solve, extrapolated from the state's deviations."""
+    """The initial deviation packed on the host, extrapolated there from the state's deviations.
+
+    Args:
+        medium: The plane medium the state is used on.
+        initial: The previous slab's state, or None.
+
+    Returns:
+        None without a state; the state's deviation packed (itself if it is a host packed
+        array) without a history; else a new array, sum_k c_k deviations[k] in one pass on the
+        CPU library's threads (native.combine).
+    """
     if initial is None:
         return None
     else:
-        return _extrapolate(
-            tuple(_packed(medium, d, "native") for d in _deviations(initial))
+        return _library_start(
+            native, tuple(_packed(medium, d, "native") for d in _deviations(initial))
         )
 
 
@@ -675,19 +706,16 @@ def _device_initial(
         initial: The previous slab's state, or None.
 
     Returns:
-        None without a state; the state's deviation itself without a history; else a new
-        DeviceArray, sum_k c_k deviations[k] (_extrapolation_coefficients) in one device pass.
-        Host deviations are uploaded for the pass and freed after it.
+        None without a state; the state's deviation itself without a history (uploaded if on
+        the host); else a new DeviceArray, sum_k c_k deviations[k] in one device pass
+        (cuda.combine). Host deviations are uploaded for the pass and freed after it.
     """
     if initial is None:
         return None
     else:
-        deviations = tuple(_on_device(medium, d) for d in _deviations(initial))
-    if len(deviations) == 1:
-        return deviations[0]
-    else:
-        coefficients = _extrapolation_coefficients(len(deviations))
-        return cuda.combine(tuple(float(c) for c in coefficients), deviations)
+        return _library_start(
+            cuda, tuple(_on_device(medium, d) for d in _deviations(initial))
+        )
 
 
 def _box_state_shape(medium: NonlocalMedium) -> tuple:
@@ -704,8 +732,9 @@ def _native_chi_map(
 ) -> tuple[Array, SlabState]:
     """chi_map by ak_slab_solve of library method: the whole solve and the readout in one call.
 
-    Method "cuda" extrapolates the start on the GPU and, when the start is a new array (not the
-    state's own deviation), writes the solution over it.
+    The start is extrapolated by the library ("native" on the host, "cuda" on the GPU); when it
+    is a new array, not the state's own deviation, the solution is written over it. The state's
+    deviation and history are never written: the caller may keep them.
     """
     table = medium.table
     index, weight = interpolation_weights(table.intensities, intensity)
@@ -723,13 +752,12 @@ def _native_chi_map(
     match method:
         case "cuda":
             start = _device_initial(medium, initial)
-            fresh = initial is not None and start is not initial.deviation
-            solution = cuda.slab_solve(
-                _slab(medium, method), *problem, start, overwrite=fresh
-            )
         case _:
             start = _native_initial(medium, initial)
-            solution = native.slab_solve(_slab(medium), *problem, start)
+    fresh = initial is not None and start is not initial.deviation
+    solution = SLAB_LIBRARIES[method].slab_solve(
+        _slab(medium, method), *problem, start, overwrite=fresh
+    )
     state = _next_state(initial, solution.deviation, solution.residual)
     return jnp.asarray(solution.chi), _converged(state, tolerance)
 
@@ -854,12 +882,16 @@ def chi_map(
         chi on the window, complex, the intensity's shape; and the SlabState, which holds this
         slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
         n_velocity x n_g x P float64 with a library method (P the cell's pixels on the box,
-        810 693 at 512^2 x 25 um) and n_velocity x n_g x box with "jax". During a call the
-        caller's state (3), the extrapolated guess and the new deviation coexist: about 5
-        deviations at peak. Method "cuda" keeps its states on the GPU (cuda.DeviceArray) and
-        writes the solution over the guess: its device peak is 4 deviations, the Krylov basis
-        (KRYLOV_DIMENSION + 4) n_g P float64 and the slab; at 512^2 x 25 um (n_velocity 19)
-        about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8 (docs/how-to/nonlocal-slab.md).
+        810 693 at 512^2 x 25 um) and n_velocity x n_g x box with "jax". The library methods
+        form the extrapolated guess in a new array (in one pass of their library) and write the
+        solution over it, never over the caller's state: during a call the caller's state (3)
+        and the guess coexist, 4 deviations at peak, beside the Krylov basis of one class at a
+        time, (KRYLOV_DIMENSION + 3) n_g P float64 with "native" (a state of another method is
+        converted for the call). With "jax" the guess and the new deviation are separate: about
+        5 deviations at peak. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its
+        device peak is 4 deviations, the Krylov basis (KRYLOV_DIMENSION + 4) n_g P float64 and
+        the slab; at 512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at
+        n_g = 8 (docs/how-to/nonlocal-slab.md).
 
     Raises:
         ValueError: If the intensity does not have the window's shape, the initial state does

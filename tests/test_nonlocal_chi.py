@@ -1,4 +1,5 @@
 import dataclasses
+import functools
 import inspect
 import math
 from unittest import mock
@@ -22,6 +23,7 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     Transport,
     _extrapolate,
+    _library_start,
     _slab_data,
     _solve,
     chi_map,
@@ -104,6 +106,16 @@ GUESS_COEFFICIENTS = (
     (3.0, -3.0, 1.0),
 )  # of s_n, s_(n-1), s_(n-2) in the start from 0, 1, 2 earlier deviations: constant, linear, quadratic extrapolation in the slab index (Lagrange through equally spaced points)
 START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
+EXTRAPOLATORS = [
+    pytest.param((jnp, _extrapolate), id="jax"),
+    pytest.param(
+        (np, functools.partial(_library_start, native)),
+        id="native",
+        marks=pytest.mark.skipif(
+            not native.available(), reason="native extension not built"
+        ),
+    ),
+]  # (array module, extrapolation) of each method's start: _solve's on the box, ak_combine's packed
 
 
 def _tier1(intensity):
@@ -226,18 +238,19 @@ def test_warm_start_and_nonconvergence():
         chi_map(medium, intensity, tolerance=1e-30)
 
 
-@pytest.mark.parametrize("module", [np, jnp], ids=["numpy", "jax"])
-def test_extrapolation_is_exact_on_polynomials(module):
+@pytest.mark.parametrize("extrapolator", EXTRAPOLATORS)
+def test_extrapolation_is_exact_on_polynomials(extrapolator):
     """Count deviations on a polynomial of degree count - 1 in k extrapolate to its next value."""
+    module, extrapolate = extrapolator
     for count in range(1, EXTRAPOLATION_HISTORY + 2):
         values = np.polynomial.polynomial.polyval(
             np.arange(count + 1), POLYNOMIAL[:count]
         )
         newest_first = tuple(module.full(2, values[k]) for k in reversed(range(count)))
-        guess = _extrapolate(newest_first)
+        guess = extrapolate(newest_first)
         np.testing.assert_array_equal(np.asarray(guess), values[count])
     single = module.ones(2)
-    assert _extrapolate((single,)) is single
+    assert extrapolate((single,)) is single
 
 
 def _counted_start(medium, intensity, initial):

@@ -9,7 +9,9 @@ each slab started from the state of the one before. Every slab whose state holds
 EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
 the start chi_map builds out of the state with its history cut to 0, 1 and 2 entries
 ("previous", "linear", "quadratic"): operator calls and wall s of each solve, and the s to form
-the start (on the GPU with "cuda"). One timed solve each: on a loaded machine the calls are the
+the start (one pass of the library's combine: on the CPU library's threads with "native", on the
+GPU with "cuda"; the new array's page faults included). One timed solve each: on a loaded
+machine the calls are the
 robust number. With "cuda" each row also gives the device MiB in use at the peak of the
 chi_map call that solves the slab above the use before the march (the march's own step: 3 held
 deviations, the start the solution overwrites, the Krylov basis and the slab), polled with

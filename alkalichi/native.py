@@ -8,7 +8,8 @@ The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RAN
 `poles`, `table`, `pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
 `slab_create`, `slab_prepare`, `slab_apply`, `slab_solve` and `slab_destroy` wrap the tier-2 plane
 slab operator (ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`;
-alkalichi.cuda wraps the CUDA library's through the same private helpers.
+alkalichi.cuda wraps the CUDA library's through the same private helpers. `combine` forms a linear
+combination of host arrays on the library's threads (ak_combine), as a march start.
 """
 
 import ctypes
@@ -60,7 +61,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 6  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 7  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -89,6 +90,9 @@ SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
 SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dimension
 SLAB_SOLVE_STAGES = (
     6  # AK_SLAB_SOLVE_STAGES in backend.h: stage_ms entries of ak_slab_solve
+)
+COMBINE_MAX_TERMS = (
+    4  # AK_COMBINE_MAX_TERMS in backend.h: arrays of one combine (native or cuda)
 )
 UNIT_INTENSITY = 1.0  # W/m^2; intensity_slope = chi_prefactor * Omega(UNIT_INTENSITY)^2 * cubic, Omega^2 linear in I
 
@@ -338,6 +342,14 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_table.restype = ctypes.c_int
+    lib.ak_combine.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.c_int64,
+    )
+    lib.ak_combine.restype = ctypes.c_int
     _declare_slab(lib)
 
 
@@ -1816,6 +1828,30 @@ def _slab_solution(chi: np.ndarray, deviation, report: _SlabReport) -> SlabSolut
     )
 
 
+def _solution_buffer(
+    shape: _SlabShape, start: np.ndarray | None, overwrite: bool
+) -> np.ndarray:
+    """Where `slab_solve` writes the deviation: start with overwrite, else a new [V, g, P] array.
+
+    Args:
+        shape: The slab's shapes.
+        start: The C-contiguous float64 initial deviation, or None.
+        overwrite: Write over start (ak_slab_solve's deviation may alias its initial).
+
+    Returns:
+        The output array.
+
+    Raises:
+        ValueError: If overwrite is asked of a read-only start.
+    """
+    if not overwrite or start is None:
+        return np.empty((shape.n_velocity, shape.n_ground, shape.pixels))
+    elif not start.flags.writeable:
+        raise ValueError("overwrite needs a writeable initial deviation")
+    else:
+        return start
+
+
 def slab_solve(
     slab_id: int,
     intensity,
@@ -1829,6 +1865,8 @@ def slab_solve(
     max_restarts: int,
     initial=None,
     n_threads: int = N_THREADS,
+    *,
+    overwrite: bool = False,
 ) -> SlabSolution:
     """Solve every velocity class of a plane slab and read chi out (ak_slab_solve).
 
@@ -1845,13 +1883,18 @@ def slab_solve(
         max_restarts: Restarts at most.
         initial: Previous deviation packed [V, g, P], or None to start from 0.
         n_threads: Threads; clamped to [1, the pool's].
+        overwrite: Write the deviation over initial's memory (one deviation less at the peak):
+            initial itself if it is C-contiguous float64, else the converted copy. Ignored
+            without initial.
 
     Returns:
-        The SlabSolution.
+        The SlabSolution; with overwrite its deviation is initial itself when initial is
+        C-contiguous float64.
 
     Raises:
-        ValueError: If the slab is unknown, node_index is not of an integer dtype or an array
-            does not fit the slab (readout and trace need the generator's node count).
+        ValueError: If the slab is unknown, node_index is not of an integer dtype, an array
+            does not fit the slab (readout and trace need the generator's node count), or
+            overwrite is asked of a read-only initial.
         RuntimeError: If ak_slab_solve fails (status named), e.g. restart above
             AK_SLAB_MAX_RESTART. A NaN residual is returned, not raised.
     """
@@ -1864,7 +1907,7 @@ def slab_solve(
         (tolerance, restart, max_restarts),
     )
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
-    deviation = np.empty((shape.n_velocity, shape.n_ground, shape.pixels))
+    deviation = _solution_buffer(shape, start, overwrite)
     chi, report = _solve_slab(
         _SolveCall(_library(), context, slab_id),
         problem.struct,
@@ -1873,6 +1916,67 @@ def slab_solve(
         deviation.ctypes.data,
     )
     return _slab_solution(chi, deviation, report)
+
+
+def _check_combine(n_coefficients: int, shapes: list[tuple[int, ...]]) -> None:
+    """Raise ValueError unless the arrays of a combine (native or cuda) fit ak_combine.
+
+    Args:
+        n_coefficients: Coefficients given.
+        shapes: Shapes of the arrays given.
+
+    Raises:
+        ValueError: If the counts differ or are outside [1, COMBINE_MAX_TERMS], or the shapes
+            differ.
+    """
+    if n_coefficients != len(shapes) or not 1 <= len(shapes) <= COMBINE_MAX_TERMS:
+        raise ValueError(
+            f"need 1 to {COMBINE_MAX_TERMS} arrays, one coefficient each; got {len(shapes)}, "
+            f"{n_coefficients}"
+        )
+    elif len(set(shapes)) != 1:
+        raise ValueError(f"arrays of one shape needed, got {set(shapes)}")
+    else:
+        pass
+
+
+def _combine_terms(
+    coefficients: tuple[float, ...], addresses: list[int]
+) -> tuple[ctypes.Array, ctypes.Array]:
+    """The (arrays, coefficients) arguments of ak_combine or ak_cuda_combine."""
+    pointers = (ctypes.c_void_p * len(addresses))(*addresses)
+    weights = (ctypes.c_double * len(coefficients))(*coefficients)
+    return pointers, weights
+
+
+def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
+    """sum_k coefficients[k] arrays[k] in one new array, on the library's threads (ak_combine).
+
+    One pass over the arrays in chunks of one 2 MiB huge page: the new array's pages are first
+    touched by the pool's threads, not by one. Each array is taken as C-contiguous
+    float64 (a copy if it is not).
+
+    Args:
+        coefficients: One per array, at most COMBINE_MAX_TERMS.
+        arrays: Array-likes of one shape.
+
+    Returns:
+        The combination, a new float64 array of their shape.
+
+    Raises:
+        ValueError: If the counts differ or are outside [1, COMBINE_MAX_TERMS], or the shapes
+            differ.
+        RuntimeError: If the library is not built, or ak_combine fails (status named).
+    """
+    hosts = [np.ascontiguousarray(a, dtype=np.float64) for a in arrays]
+    _check_combine(len(coefficients), [h.shape for h in hosts])
+    out = np.empty(hosts[0].shape)
+    pointers, weights = _combine_terms(coefficients, [h.ctypes.data for h in hosts])
+    status = int(
+        _library().ak_combine(out.ctypes.data, pointers, weights, len(hosts), out.size)
+    )
+    _check_status("ak_combine", status)
+    return out
 
 
 def _destroy_slab(lib: ctypes.CDLL, slabs: dict[int, _SlabShape], slab_id: int) -> int:

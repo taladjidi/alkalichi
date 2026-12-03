@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 6 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 7 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -124,6 +124,14 @@ typedef struct {
 ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
                         const double *initial /*[V][g][P] delta0 or NULL*/, double *deviation /*[V][g][P]*/,
                         double *chi /*[Wx][Wy] complex interleaved*/, ak_slab_report *report);
+#define AK_COMBINE_MAX_TERMS 4 /* arrays of one ak_combine or ak_cuda_combine (cuda.h): the quadratic extrapolation of a march start sums 3 */
+/* out = sum_k coefficients[k] arrays[k] over n doubles, blocking; out may be one of the arrays (each element is read
+   before it is written). Runs on the pool's threads in chunks of one 2 MiB huge page, so the pages of a freshly
+   allocated out are first touched in parallel, one huge page by one thread. AK_E_ARG for a null pointer, count outside
+   [1, AK_COMBINE_MAX_TERMS] or n < 0; AK_E_ALIGN for out or an array off 8 bytes; AK_E_MEMORY if a pool thread cannot
+   start. */
+ak_status ak_combine(double *out, const double *const *arrays /*[count]*/, const double *coefficients /*[count]*/,
+                     int32_t count, int64_t n);
 // clang-format on
 
 #ifdef __cplusplus

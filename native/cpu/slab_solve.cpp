@@ -1,7 +1,8 @@
 // Tier-2 plane slab solve (ak_slab_solve in backend.h): per velocity class, right-preconditioned
 // restarted GMRES on packed vectors with one classical Gram-Schmidt pass per Arnoldi step (JAX's
 // gmres does two), Givens rotations, JAX's breakdown threshold and a restart test on the true
-// residual; then the chi readout. A NaN residual ends the class and is reported as NaN.
+// residual; then the chi readout. A NaN residual ends the class and is reported as NaN. Also
+// ak_combine, the linear combination that forms a march start, in chunks of one huge page.
 #include <sys/mman.h>
 
 #include <algorithm>
@@ -25,6 +26,10 @@ constexpr int64_t EXTRA_VECTORS = 2;  // b and y next to the restart + 1 basis v
 constexpr int64_t LANES =
     8;                     // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 constexpr double MS = 1e3; // ms per s
+// Doubles per pool task of ak_combine: 2 MiB, one transparent huge page on x86-64 Linux (NumPy
+// asks for huge pages on its large arrays). In SWEEP_CHUNK tasks the threads fault each huge page
+// of a new out together, each zeroing its own: 0.094 s against 0.032 s for 128 MB on 8 threads.
+constexpr int64_t COMBINE_CHUNK = 262144;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
@@ -357,6 +362,45 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     return AK_OK;
 }
 
+// The terms of one ak_combine, copied: out may alias an array, never the copies.
+struct Terms {
+    const double* arrays[AK_COMBINE_MAX_TERMS];
+    double coefficients[AK_COMBINE_MAX_TERMS];
+    int32_t count;
+};
+
+// The terms of an ak_combine call with count in [1, AK_COMBINE_MAX_TERMS]: AK_E_ARG for a null
+// array, AK_E_ALIGN for one off the ABI alignment.
+ak_status combine_terms(const double* const* arrays, const double* coefficients, int32_t count,
+                        Terms& terms) {
+    terms.count = count;
+    for (int32_t k = 0; k < count; ++k) {
+        if (arrays[k] == nullptr) {
+            return AK_E_ARG;
+        } else if (!aligned(arrays[k])) {
+            return AK_E_ALIGN;
+        } else {
+            terms.arrays[k] = arrays[k];
+            terms.coefficients[k] = coefficients[k];
+        }
+    }
+    return AK_OK;
+}
+
+// Chunk c of out = sum_k c_k a_k over n doubles; each element's terms are read before it is
+// written.
+void combine_chunk(const Terms& terms, double* out, int64_t n, int64_t c) {
+    const int64_t begin = c * COMBINE_CHUNK;
+    const int64_t end = std::min(n, begin + COMBINE_CHUNK);
+    for (int64_t e = begin; e < end; ++e) {
+        double sum = 0.0;
+        for (int32_t k = 0; k < terms.count; ++k) {
+            sum += terms.coefficients[k] * terms.arrays[k][e];
+        }
+        out[e] = sum;
+    }
+}
+
 } // namespace
 
 extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx,
@@ -380,6 +424,29 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         std::lock_guard<std::mutex> hold(found->busy);
         return solve(*found, *ctx, *problem, initial, deviation, chi, *report);
     } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
+
+extern "C" AK_EXPORT ak_status ak_combine(double* out, const double* const* arrays,
+                                          const double* coefficients, int32_t count, int64_t n) {
+    if (out == nullptr || arrays == nullptr || coefficients == nullptr || count < 1 ||
+        count > AK_COMBINE_MAX_TERMS || n < 0) {
+        return AK_E_ARG;
+    }
+    if (!aligned(out)) {
+        return AK_E_ALIGN;
+    }
+    Terms terms{};
+    const ak_status checked = combine_terms(arrays, coefficients, count, terms);
+    if (checked != AK_OK) {
+        return checked;
+    }
+    try {
+        parallel_for((n + COMBINE_CHUNK - 1) / COMBINE_CHUNK, Pool::max_threads(), 1,
+                     [&](int64_t c, int32_t) { combine_chunk(terms, out, n, c); });
+        return AK_OK;
+    } catch (...) { // a pool thread that cannot start
         return AK_E_MEMORY;
     }
 }

@@ -27,9 +27,6 @@ TO_DEVICE = (
     1  # ak_cuda_copy direction in native/include/alkalichi/cuda.h: host to device
 )
 TO_HOST = 0  # ak_cuda_copy direction: device to host
-MAX_TERMS = (
-    4  # AK_CUDA_MAX_TERMS in native/include/alkalichi/cuda.h: arrays of one combine
-)
 AK_E_MEMORY = native.AK_STATUS_NAMES.index("AK_E_MEMORY")  # ak_status in backend.h
 OUT_OF_MEMORY = (
     "out of GPU memory: start chi_map without the extrapolation history "
@@ -218,34 +215,26 @@ def combine(
     """sum_k coefficients[k] arrays[k] on the device, in one new array (ak_cuda_combine).
 
     Args:
-        coefficients: One per array, at most MAX_TERMS.
+        coefficients: One per array, at most native.COMBINE_MAX_TERMS.
         arrays: DeviceArrays of one shape.
 
     Returns:
         The combination, a new DeviceArray.
 
     Raises:
-        ValueError: If the counts differ or are outside [1, MAX_TERMS], or the shapes differ.
+        ValueError: If the counts differ or are outside [1, native.COMBINE_MAX_TERMS], or the
+            shapes differ.
         RuntimeError: If ak_cuda_combine fails (out of memory names the remedies).
     """
-    shapes = {a.shape for a in arrays}
-    if len(coefficients) != len(arrays) or not 1 <= len(arrays) <= MAX_TERMS:
-        raise ValueError(
-            f"need 1 to {MAX_TERMS} arrays, one coefficient each; got {len(arrays)}, "
-            f"{len(coefficients)}"
-        )
-    elif len(shapes) != 1:
-        raise ValueError(f"arrays of one shape needed, got {shapes}")
-    else:
-        out = DeviceArray(arrays[0].shape)
-    addresses = (ctypes.c_void_p * len(arrays))(*(a.address for a in arrays))
-    weights = (ctypes.c_double * len(arrays))(*coefficients)
+    native._check_combine(len(coefficients), [a.shape for a in arrays])
+    out = DeviceArray(arrays[0].shape)
+    pointers, weights = native._combine_terms(coefficients, [a.address for a in arrays])
     elements = out.nbytes // out.dtype.itemsize
     _check(
         "ak_cuda_combine",
         int(
             _library().ak_cuda_combine(
-                out.address, addresses, weights, len(arrays), elements
+                out.address, pointers, weights, len(arrays), elements
             )
         ),
     )

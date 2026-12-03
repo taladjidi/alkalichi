@@ -95,8 +95,8 @@ namespace {
 
 // The terms of one ak_cuda_combine, passed by value.
 struct Terms {
-    const double* arrays[AK_CUDA_MAX_TERMS];
-    double coefficients[AK_CUDA_MAX_TERMS];
+    const double* arrays[AK_COMBINE_MAX_TERMS];
+    double coefficients[AK_COMBINE_MAX_TERMS];
     int32_t count;
 };
 
@@ -165,7 +165,7 @@ extern "C" AK_EXPORT ak_status ak_cuda_combine(double* out, const double* const*
                                                const double* coefficients, int32_t count,
                                                int64_t n) {
     if (out == nullptr || arrays == nullptr || coefficients == nullptr || count < 1 ||
-        count > AK_CUDA_MAX_TERMS || n < 0) {
+        count > AK_COMBINE_MAX_TERMS || n < 0) {
         return AK_E_ARG;
     }
     try {
