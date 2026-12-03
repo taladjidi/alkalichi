@@ -577,6 +577,51 @@ Two more facts matter for its use:
 - it depends on the populations it changes (previous section), so a fixed rate is a first
   iteration, not a solution.
 
+## Fed back into tier 1
+
+The record script
+[`trapping_feed.py`](https://github.com/taladjidi/alkalichi/blob/88995044dd2cb70c55b27fc6e8ee140a1e498f47/docs/research/checks/trapping_feed.py)
+does that first iteration at the working point (5 W, −2.5 GHz, entrance window). It takes
+the bleached Holstein solve above, replaces its free source scale by the absorption that
+tier 1 gives at each radius, $s(r) \propto I(r)\,\mathrm{Im}\,\chi(I(r), R_\mathrm{trap}(r))$,
+iterates the two to a fixed point, and evaluates tier 1 at $(I(r), R_\mathrm{trap}(r))$.
+The gross rate is $R_\mathrm{trap}(r) = R_\mathrm{net}(r) / (1 - \tfrac32 n(r))$ with the
+local excited fraction. The ranges below span the Rayleigh light re-absorbed in the cell,
+from none to all of it (source × 1.296). The index is given as the phase rate
+$(k/2)\,[\mathrm{Re}\,\chi - \mathrm{Re}\,\chi(I \to 0)]$; the linear index of the vapour is
+9.05 rad/mm.
+
+| quantity | no trapping | Voigt | Doppler core |
+|---|---|---|---|
+| bleaching factor $b$ | 1 | 0.127 to 0.098 | 0.074 to 0.062 |
+| $R_\mathrm{trap}$ on the axis (s⁻¹) | 0 | 1.7 × 10⁸ to 2.3 × 10⁸ | 3.1 × 10⁸ to 3.8 × 10⁸ |
+| the same in transit rates | 0 | 1410 to 1870 | 2560 to 3110 |
+| laser absorption / linear, on the axis | 0.503 | 0.419 to 0.403 | 0.389 to 0.382 |
+| phase rate on the axis (rad/mm) | −3.22 | −7.94 to −8.18 | −8.40 to −8.51 |
+| at $r$ = 2 mm | −1.52 | −4.20 to −4.45 | −5.46 to −5.52 |
+| at $r$ = 6 mm | 0.00 | −0.48 to −0.56 | −1.57 |
+| axis minus 2 mm | −1.71 | −3.74 | −2.94 to −2.98 |
+
+Three readings:
+
+- on the axis the trapped light removes 88 to 94 % of the vapour's index, against 36 % for
+  the laser alone: there the trapped pumping, not the laser, sets $\chi$;
+- the index difference across the beam, which is what focuses or defocuses it, grows by 1.7
+  to 2.2;
+- the response extends beyond the beam: at 6 mm, where the laser does nothing, 5 to 17 %
+  of the index is removed.
+
+With the source scale closed, the rate on the axis is bracketed within a factor 2.2,
+against 50 across the bleached variants of the previous sections. The atom side
+absorbs what the photon side delivers: the net trapped absorption of the tier-1 atoms,
+summed over the cell section, is 0.999 to 1.0005 of the Holstein one.
+
+These numbers are a bracket, not a prediction. The photon transport still uses the
+on-axis bleaching at every radius, which lets too much light escape, so the rates are
+probably low; this is not tested, because the cylinder operator takes one $k$ for the whole
+cell. Tier 1 has no atomic transport, `Rates.trapping` takes the trapped light as
+spectrally flat, and nothing here holds beyond the entrance, where the laser has decayed.
+
 ## What is left out
 
 The model leaves out, by choice or because the needed data are missing:
