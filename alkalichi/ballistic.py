@@ -30,6 +30,8 @@ TIE_ULPS = 16.0  # tie band of _centred_offset, in eps (first^2 + |position|) pi
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
 CONVOLUTION_RTOL = 1e-12  # ||C - C_H||_F / ||C||_F of the hierarchical radial convolution matrix; G * f then differs from the dense QDHT by <= 3.4e-12 of max|G * f| on random fields and 9.4e-13 on the slab solver's fields, n = 1024-4096 (measured); at 1e-14 the rounding of C sets the ranks (529 at n = 2048)
 BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
+FFT_LEVEL_NS = 2.05  # ns per box point and per log2(n) of one slab convolution's FFTW transforms at n^2 (g = 5: r2c and c2r rows, c2c column bands), fit with FFT_ODD_NS over the 5- and 7-smooth n in [240, 1300], rms 1.8 ns; M3 Max, one thread, MEASURE plans (benchmarks/profiles/2026-12-03-cpu-levers.md)
+FFT_ODD_NS = 8.5  # ns per box point added at odd n, where r2c lacks the half-length complex transform; same fit (1125: 27 ns per point measured, 1152: 20)
 
 
 def kernel(radius: float, speed: float, rate: float) -> float:
@@ -184,18 +186,38 @@ def _box_layout(axis: np.ndarray, cell_radius: float) -> tuple[int, int]:
 
     Without a wall the window is the periodic box. With one, the cell axis 0 sits within half a
     pixel of the box centre (size - 1) / 2, and the box, counting each pixel's width, reaches
-    max(R (1 + BOX_MARGIN), |window|) on both sides. The size is the smallest such 5-smooth one,
-    because rfft2 + irfft2 of 184 fields takes 54 ms at 298^2 (2 x 149) and 12 ms at 300^2.
+    max(R (1 + BOX_MARGIN), |window|) on both sides. The size is the cheapest such one by
+    _fast_size.
     """
     if math.isfinite(cell_radius):
         spacing = _spacing(axis)
         reach = max(cell_radius * (1 + BOX_MARGIN), abs(axis[0]), abs(axis[-1]))
-        size = fft.next_fast_len(math.ceil(2 * reach / spacing), real=True)
+        size = _fast_size(math.ceil(2 * reach / spacing))
         while not _covers(_box_axis(axis, size, _centred_offset(axis, size)), reach):
-            size = fft.next_fast_len(size + 1, real=True)
+            size = _fast_size(size + 1)
         return size, _centred_offset(axis, size)
     else:
         return axis.size, 0
+
+
+def _fast_size(minimum: int) -> int:
+    """The 5-smooth box size n in [minimum, 2 minimum] (a power of 2 is one) of least _fft_cost.
+
+    5-smooth because rfft2 + irfft2 of 184 fields takes 54 ms at 298^2 (2 x 149) and 12 ms at
+    300^2; by cost because an odd size costs 1.4 x per point, so 1152 = 2^7 3^2 replaces
+    1125 = 3^2 5^3.
+    """
+    sizes = (
+        n
+        for n in range(minimum, 2 * minimum + 1)
+        if fft.next_fast_len(n, real=True) == n
+    )
+    return min(sizes, key=_fft_cost)
+
+
+def _fft_cost(n: int) -> float:
+    """Modelled FFTW time of one slab convolution (g = 5) on an n^2 box, ns."""
+    return n * n * (FFT_LEVEL_NS * math.log2(n) + FFT_ODD_NS * (n % 2))
 
 
 def _centred_offset(axis: np.ndarray, size: int) -> int:

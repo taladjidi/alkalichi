@@ -5,6 +5,7 @@ import pytest
 from alkalichi.ballistic import (
     PlaneGrid,
     _centred_offset,
+    _fast_size,
     check_plane_box,
     crop,
     embed,
@@ -194,6 +195,17 @@ def test_plane_grid_pads_window_to_cover_cell():
     boxed = embed(window, grid.box_shape, grid.offset)
     np.testing.assert_array_equal(crop(boxed, grid.window_shape(), grid.offset), window)
     assert float(np.abs(boxed).sum()) == pytest.approx(float(np.abs(window).sum()))
+
+
+def test_box_size_takes_the_cheaper_even_transform():
+    """1118 points (512^2 pixels of 25 um) take 1152 = 2^7 3^2, not the odd 1125 = 3^2 5^3.
+
+    26.5 against 34.2 ms a convolution (M3 Max, benchmarks/profiles/2026-12-03-cpu-levers.md);
+    even 5-smooth sizes stay.
+    """
+    assert _fast_size(1118) == 1152
+    assert _fast_size(559) == 576
+    assert _fast_size(16) == 16
 
 
 def test_plane_grid_without_wall_keeps_window():

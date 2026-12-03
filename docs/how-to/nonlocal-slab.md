@@ -45,9 +45,10 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
    {func}`~alkalichi.ballistic.radial_grid` is the radial alternative.
 4. Combine them with {func}`~alkalichi.nonlocal_chi.nonlocal_medium`.
 
-{func}`~alkalichi.ballistic.plane_grid` pads the window to the smallest 5-smooth box (prime
-factors 2, 3 and 5 only) that holds the cell, because the FFT of a 298² box takes 4.5×
-as long as that of a 300² box; the errors and run times of each grid are in
+{func}`~alkalichi.ballistic.plane_grid` pads the window to the 5-smooth box (prime
+factors 2, 3 and 5 only) that holds the cell at the least modelled FFT cost, because the FFT
+of a 298² box takes 4.5× as long as that of a 300² box and an odd size costs 1.4× per point
+(1152² rather than 1125² at 512² pixels of 25 µm); the errors and run times of each grid are in
 {doc}`../reference/tier2-accuracy`.
 
 ```{code-cell} python
@@ -106,7 +107,7 @@ The state holds the solutions of the last three slabs instead of one. Each is ve
 classes × ground states × pixels of the cell on the box with `method="native"` or
 `method="cuda"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
 default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`), and ×
-pixels of the padded box with `method="jax"` (1125² there, about 1.6 times more). With
+pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more). With
 `method="native"` or `method="cuda"` the extrapolated start is a new array, formed in one
 pass of the library, and the new solution is written over it, never over your state: four
 such arrays at the peak during a call, beside the Krylov basis of one velocity class (32
