@@ -1,0 +1,987 @@
+"""Cartoons of the explanation pages: drawing primitives and one function per figure.
+
+The pages compute every number with alkalichi and pass it in; this module only draws (and
+checks that a printed fraction is exact, exact_fraction). Executed MyST-NB pages run in
+their own directory, so a page of docs/explanation imports it with ``from cartoons import ...``.
+Each colour has one meaning in every figure (the role constants below), taken from the pages'
+tableau-colorblind10 cycle. Each figure function returns its figure; the page shows it with
+``plt.show()``.
+"""
+
+import itertools
+from fractions import Fraction
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
+
+# Colour roles, tableau-colorblind10 cycle (matplotlib style of the pages).
+LASER_COLOUR = "C1"  # orange: the laser and its absorption arrows
+BEAM_FILL = "C8"  # light orange: peak of a beam's intensity
+ATOM_COLOUR = "C0"  # blue: an atom, its electron, its path and its curves
+SECOND_ATOM_COLOUR = "C4"  # light blue: a second atom of the same figure
+PHOTON_COLOUR = "C5"  # dark orange: spontaneous photons (wavy arrows)
+COLLISION_COLOUR = "C3"  # dark grey: collisions between atoms and what they move
+NUCLEUS_COLOUR = "C2"  # light grey: nucleus of a spin cartoon
+# Light blue, light orange, light grey: one shade per group of rates, in the order of the
+# groups (atomic populations, optical coherences, motion).
+BAND_COLOURS = ("C7", "C8", "C9")
+LEVEL_COLOUR = "k"
+GUIDE_COLOUR = "0.45"  # dashed paths, circles, virtual levels, axis labels
+BACKGROUND = "white"
+PRIME = "\u2032"  # prime of F', escaped for ruff RUF001
+
+# Exact fractions printed on the figures.
+MAX_DENOMINATOR = (
+    24  # D2 branching ratios are multiples of 1/6, spin-exchange rates of R_SE/8
+)
+FRACTION_ATOL = 1e-12  # a printed fraction equals the computed value to rounding
+
+# Sizes, in points, and drawing order.
+LABEL_SIZE = 11  # atom, level and arrow labels
+EQUATION_SIZE = 12  # equations written on a figure
+LEVEL_LW = 2.2  # level bars
+ARROW_LW = 1.6  # straight and wavy arrows
+GUIDE_LW = 1.0  # dashed paths and circles
+ARROW_HEAD = 12  # mutation scale of the arrow heads
+ATOM_EDGE_LW = 1.0
+MARKER_SIZE = 4  # collision points
+VERTICAL = 90  # deg, rotation of a label along a vertical arrow
+BEAM_Z, GUIDE_Z, ARROW_Z, ATOM_Z, SPIN_Z = 0, 1, 2, 3, 4  # zorder, back to front
+
+# Geometry shared by the cartoons, in the data units of the axes.
+ATOM_RADIUS = 0.13  # atom disc radius
+LABEL_PAD = 0.08  # gap between an object and its label
+WAVE_PERIODS_PER_UNIT = 4.0  # periods of a wavy arrow per data unit of length
+WAVE_AMPLITUDE = 0.05  # half height of the wiggle of a wavy arrow
+WAVE_POINTS = 200  # samples of a wavy arrow
+WAVE_HEAD_LENGTH = 0.12  # straight end of a wavy arrow that carries the head
+BEAM_PIXELS = 301  # pixels per side of a beam cross-section image
+BEAM_SIDE_ALPHA = 0.55  # opacity of a beam seen from the side
+GAUSSIAN_EXPONENT = 2.0  # I = I0 exp(-2 r^2 / w^2): w is the 1/e^2 intensity radius
+UNIT_WAIST = 1.0  # beam sections drawn in units of the waist w
+TIME_SPAN = 1.0  # sketched time axes run from 0 to this, arbitrary units
+TWO_PANELS = (1.0, 1.5)  # width ratios of a cartoon next to a plot or a level scheme
+
+# Light: a beam seen from the side, an atom moving along it, and its two levels.
+LIGHT_SIZE = (6.4, 2.6)  # in
+LIGHT_XLIM, LIGHT_YLIM = (-0.2, 7.4), (-1.75, 1.1)
+LIGHT_BEAM = (0.0, 3.6, 0.0, 0.32)  # x start, x end, y centre, half width
+LIGHT_ATOM_X, LIGHT_VELOCITY = 1.4, 0.9  # atom position and velocity arrow length
+LIGHT_K_ARROW = (2.6, 3.5)  # x span of the wavevector arrow, on the beam axis
+LIGHT_LEVEL_X = (4.6, 6.0)  # x span of the levels
+LIGHT_GROUND_Y, LIGHT_EXCITED_Y, LIGHT_VIRTUAL_Y = -0.9, 0.9, 0.35  # level heights
+LIGHT_DRIVE_X, LIGHT_GAP_X = 5.0, 5.75  # x of the laser arrow and of the detuning arrow
+LIGHT_EQUATION_Y = -1.3  # top of the equation line, below the ground level
+
+# Spontaneous emission: hyperfine ladder of the D2 line, evenly spaced (not to scale).
+# Each excited bar starts right of the decays of the levels above it, so that no photon
+# seems to leave a level it only crosses.
+DECAY_SIZE = (6.4, 3.4)  # in
+DECAY_XLIM, DECAY_YLIM = (-0.3, 9.6), (-0.3, 4.4)
+DECAY_LEVEL_END = 6.3  # right end of every level
+DECAY_GROUND_Y = {1: 0.0, 2: 0.7}  # y of F = 1, 2
+DECAY_EXCITED_Y = {0: 3.0, 1: 3.35, 2: 3.7, 3: 4.05}  # y of F' = 0 to 3
+DECAY_EXCITED_START = {3: 0.0, 2: 1.9, 1: 3.95, 0: 5.7}  # left end of each excited bar
+DECAY_UNDRIVEN = 0  # F' that the light from F = 2 cannot reach (|F' - F| > 1)
+DECAY_LASER_INSET = 0.25  # x of a laser arrow from the left end of its excited bar
+DECAY_COLUMN_X = {3: 1.1, 2: 3.0, 1: 5.0}  # x of the middle of the decays of each F'
+DECAY_SPREAD = 0.45  # half the x distance between the two decay arrows of one F'
+DECAY_TEXT_X = 7.0  # x of the equations
+DECAY_TEXT_Y = (2.2, 1.55)  # y of the two equation lines
+DECAY_LABEL_FRACTION = (
+    0.4  # height of a branching label along its arrow, from the bottom
+)
+
+# Self-broadening: two colliding atoms, and one atom's optical coherence with phase jumps.
+SELF_SIZE = (6.4, 2.6)  # in
+SELF_XLIM, SELF_YLIM = (-1.2, 1.2), (-0.9, 0.9)
+SELF_ATOMS = ((-0.7, 0.0), (0.7, 0.0))  # excited and ground atom
+SELF_PERIODS = 6.0  # oscillations of the sketched coherence over TIME_SPAN
+SELF_COLLISIONS = (0.27, 0.48, 0.79)  # times of the sketched collisions, in TIME_SPAN
+SELF_PHASES = (2.3, -1.9, 2.6)  # phase jump at each sketched collision, rad
+SELF_DECAY = 2.2  # decay constant of the sketched average, per TIME_SPAN
+SELF_SAMPLES = 1500  # time samples of the sketch
+SELF_COHERENCE_LIMIT = 1.6  # half height of the coherence axis, room for the legend
+SELF_LEGEND_COLUMNS = 2
+
+# Transit: beam section in units of the waist w.
+TRANSIT_SIZE = (6.4, 3.0)  # in
+TRANSIT_ANGLES = (np.deg2rad(25.0), np.deg2rad(-40.0))  # direction of each atom's path
+VELOCITY_ARROW_PER_U = 1.0  # velocity arrow length per unit of speed u, in w
+TRANSIT_THERMAL_STYLE = {"color": GUIDE_COLOUR, "ls": "--", "lw": GUIDE_LW}
+
+# Spin exchange: an electron-spin swap, and the ground Zeeman ladder.
+SPIN_SIZE = (6.4, 2.9)  # in
+SPIN_PAIR_XLIM, SPIN_PAIR_YLIM = (-0.5, 1.9), (-0.55, 1.75)
+NUCLEUS_RADIUS, ELECTRON_RADIUS = 0.2, 0.08  # spin cartoon discs
+NUCLEAR_ARROW, ELECTRON_ARROW = 0.28, 0.2  # half lengths of the spin arrows
+ELECTRON_OFFSET = (0.36, 0.0)  # electron position from its nucleus
+SPIN_NUCLEI = ((0.0, 0.0), (1.0, 0.0))  # nuclei of the two atoms, in each row
+SPIN_ROW_GAP = 1.2  # y between the before (top) and after (bottom) rows
+SPIN_ELECTRONS_BEFORE, SPIN_ELECTRONS_AFTER = (1, -1), (-1, 1)  # electron spin signs
+SPIN_LADDER_XLIM, SPIN_LADDER_YLIM = (-2.6, 3.6), (-0.85, 2.2)
+SPIN_LADDER_Y = {1: 0.0, 2: 1.2}  # y of the F = 1 and F = 2 sublevels
+SPIN_SUBLEVEL_WIDTH = 0.7  # bar length of a sublevel; the pitch is 1 per unit of m
+SPIN_SAME_F_BEND = 0.6  # arc3 curvature of the arrow between neighbours of one F
+SPIN_M_LABEL_Y = -0.45  # y of the m labels
+
+# Radiation trapping: beam section and a chain of re-absorbed photons, in units of w.
+TRAP_SIZE = (6.4, 2.8)  # in
+TRAP_EXTENT = 2.3  # half width of the drawn section, in w
+TRAP_CHAIN = ((0.15, -0.1), (1.6, 0.9), (0.6, 1.9), (-1.5, 1.2), (-1.0, -1.6))  # atoms
+TRAP_TEXT_X = 3.0  # room right of the section for the equations, in w
+TRAP_TEXT_Y = (0.25, -0.35)  # y of the two text lines, in w
+
+# Rate scales: one logarithmic axis of rates, with the time scale on top.
+SCALE_SIZE = (6.4, 2.8)  # in
+SCALE_LIMITS = (1e4, 1e10)  # s^-1
+SCALE_LABEL_HEIGHTS = (0.25, 0.45)  # label heights of alternate rates, axes fraction
+SCALE_LABEL_SIDES = ("right", "left")  # alignment of alternate rate labels
+SCALE_GROUP_Y = 0.97  # top of the group names, axes fraction
+SCALE_GROUP_WIDTH = 3.0  # factor each group band reaches beyond its outer rates
+SCALE_RATIO_Y = (
+    0.62  # height of the ratio arrow between the first two groups, axes fraction
+)
+SCALE_MARKER_SIZE = 7
+
+# Transport: one atom's path in the cell cross-section, in mm.
+TRANSPORT_SIZE = (6.4, 3.4)  # in
+TRANSPORT_MARGIN = 1.08  # drawn half height, in cell radii
+TRANSPORT_TEXT_X = 1.15  # x of the labels and equations, in cell radii
+TRANSPORT_TEXT_WIDTH = 1.6  # room right of the cell for them, in cell radii
+TRANSPORT_TEXT_Y = (0.55, 0.2, -0.15, -0.5)  # y of the text lines, in cell radii
+TRANSPORT_BAR_Y = -0.85  # y of the mean-free-path scale bar, in cell radii
+TRANSPORT_ATOM_RADIUS = 0.06  # in cell radii
+
+
+def exact_fraction(value):
+    """The fraction that a computed ratio or rate is, checked to rounding.
+
+    Args:
+        value: The computed value.
+
+    Returns:
+        The Fraction with denominator <= MAX_DENOMINATOR.
+
+    Raises:
+        ValueError: If value is not that fraction to FRACTION_ATOL.
+    """
+    fraction = Fraction(float(value)).limit_denominator(MAX_DENOMINATOR)
+    if abs(float(value) - fraction) > FRACTION_ATOL:
+        raise ValueError(
+            f"{value} is not a fraction with denominator <= {MAX_DENOMINATOR}"
+        )
+    else:
+        return fraction
+
+
+def new_cartoon(ax, xlim, ylim):
+    """Turns ax into a blank drawing area with equal scales on x and y.
+
+    Args:
+        ax: Matplotlib axes.
+        xlim: (left, right) data limits.
+        ylim: (bottom, top) data limits.
+    """
+    ax.set(xlim=xlim, ylim=ylim, aspect="equal")
+    ax.axis("off")
+
+
+def draw_atom(ax, xy, colour, radius=ATOM_RADIUS):
+    """Draws an atom as a filled disc with a black edge.
+
+    Args:
+        ax: Matplotlib axes.
+        xy: Centre, data units.
+        colour: Fill colour.
+        radius: Disc radius, data units.
+    """
+    ax.add_patch(
+        Circle(
+            xy, radius, facecolor=colour, edgecolor="k", lw=ATOM_EDGE_LW, zorder=ATOM_Z
+        )
+    )
+
+
+def draw_arrow(
+    ax, start, end, colour, style="-|>", lw=ARROW_LW, bend=0.0, zorder=ARROW_Z
+):
+    """Draws an arrow from start to end, straight or bent into an arc.
+
+    Args:
+        ax: Matplotlib axes.
+        start: Tail, data units.
+        end: Head, data units.
+        colour: Line colour.
+        style: Matplotlib arrow style; "<|-|>" for a double arrow, "|-|" for a scale bar.
+        lw: Line width, pt.
+        bend: Curvature of the arc (matplotlib arc3 rad); 0 is straight, > 0 bends to the left.
+        zorder: Drawing order.
+    """
+    ax.add_patch(
+        FancyArrowPatch(
+            start,
+            end,
+            arrowstyle=style,
+            mutation_scale=ARROW_HEAD,
+            color=colour,
+            lw=lw,
+            shrinkA=0,
+            shrinkB=0,
+            connectionstyle=f"arc3,rad={bend}",
+            zorder=zorder,
+        )
+    )
+
+
+def draw_wavy_arrow(ax, start, end, colour=PHOTON_COLOUR):
+    """Draws a photon: a sine wave from start that ends in a straight arrow head at end.
+
+    Args:
+        ax: Matplotlib axes.
+        start: Tail, data units.
+        end: Head, data units.
+        colour: Line colour.
+    """
+    start, end = np.asarray(start, float), np.asarray(end, float)
+    length = np.hypot(*(end - start))
+    along = (end - start) / length
+    normal = np.array([-along[1], along[0]])
+    s = np.linspace(0.0, length - WAVE_HEAD_LENGTH, WAVE_POINTS)
+    wave = WAVE_AMPLITUDE * np.sin(2 * np.pi * WAVE_PERIODS_PER_UNIT * s)
+    path = start + s[:, None] * along + wave[:, None] * normal
+    ax.plot(*path.T, color=colour, lw=ARROW_LW, solid_capstyle="round")
+    draw_arrow(ax, path[-1], end, colour)
+
+
+def draw_level(ax, x_span, y, label=None, colour=LEVEL_COLOUR, ls="-"):
+    """Draws an energy level as a horizontal bar, with its label to the right.
+
+    Args:
+        ax: Matplotlib axes.
+        x_span: (left, right) ends of the bar, data units.
+        y: Height, data units.
+        label: Text right of the bar, or None.
+        colour: Bar colour.
+        ls: Line style; "--" for a virtual level.
+    """
+    ax.plot(
+        x_span,
+        (y, y),
+        color=colour,
+        lw=LEVEL_LW if ls == "-" else GUIDE_LW,
+        ls=ls,
+        solid_capstyle="butt",
+    )
+    if label is not None:
+        ax.text(
+            x_span[1] + LABEL_PAD,
+            y,
+            label,
+            va="center",
+            fontsize=LABEL_SIZE,
+            color=colour,
+        )
+
+
+def draw_gap(ax, x, y_from, y_to, label):
+    """Draws a vertical arrow from one height to another, labelled on its right.
+
+    Args:
+        ax: Matplotlib axes.
+        x: Abscissa, data units.
+        y_from: Tail height, data units.
+        y_to: Head height, data units.
+        label: Text right of the arrow.
+    """
+    draw_arrow(ax, (x, y_from), (x, y_to), GUIDE_COLOUR, lw=GUIDE_LW)
+    ax.text(
+        x + LABEL_PAD, np.mean([y_from, y_to]), label, va="center", fontsize=LABEL_SIZE
+    )
+
+
+def draw_beam_side(ax, x_span, y, half_width):
+    """Draws a laser beam seen from the side: a light band along x.
+
+    Args:
+        ax: Matplotlib axes.
+        x_span: (start, end) of the beam, data units.
+        y: Beam axis, data units.
+        half_width: Half width of the band, data units.
+    """
+    ax.add_patch(
+        Rectangle(
+            (x_span[0], y - half_width),
+            x_span[1] - x_span[0],
+            2 * half_width,
+            facecolor=BEAM_FILL,
+            edgecolor="none",
+            alpha=BEAM_SIDE_ALPHA,
+            zorder=BEAM_Z,
+        )
+    )
+
+
+def draw_beam_section(ax, waist, extent):
+    """Draws a Gaussian beam cross-section centred on 0, with its dashed 1/e^2 circle.
+
+    Args:
+        ax: Matplotlib axes.
+        waist: 1/e^2 intensity radius w, data units.
+        extent: Half width of the square image, data units.
+    """
+    grid = np.linspace(-extent, extent, BEAM_PIXELS)
+    radius = np.hypot(grid[:, None], grid[None, :])
+    intensity = np.exp(-GAUSSIAN_EXPONENT * radius**2 / waist**2)
+    colours = LinearSegmentedColormap.from_list("beam", [BACKGROUND, BEAM_FILL])
+    ax.imshow(
+        intensity,
+        extent=(-extent, extent, -extent, extent),
+        origin="lower",
+        cmap=colours,
+        zorder=BEAM_Z,
+    )
+    ax.add_patch(
+        Circle(
+            (0.0, 0.0),
+            waist,
+            fill=False,
+            ls="--",
+            lw=GUIDE_LW,
+            edgecolor=GUIDE_COLOUR,
+            zorder=GUIDE_Z,
+        )
+    )
+
+
+def draw_spin(ax, xy, sign, colour, half_length):
+    """Draws a spin as a vertical arrow centred on xy, up for sign > 0 and down otherwise.
+
+    Args:
+        ax: Matplotlib axes.
+        xy: Centre of the arrow, data units.
+        sign: Direction of the spin.
+        colour: Arrow colour.
+        half_length: Half length of the arrow, data units.
+    """
+    offset = np.array([0.0, half_length if sign > 0 else -half_length])
+    draw_arrow(
+        ax, np.asarray(xy) - offset, np.asarray(xy) + offset, colour, zorder=SPIN_Z
+    )
+
+
+def light_figure(rabi_text):
+    """Light: an atom moving along the beam sees the laser shifted by kv, red of its line.
+
+    Args:
+        rabi_text: Mathtext of the Rabi frequency definition.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=LIGHT_SIZE, layout="constrained")
+    new_cartoon(ax, LIGHT_XLIM, LIGHT_YLIM)
+    x0, x1, y, half = LIGHT_BEAM
+    draw_beam_side(ax, (x0, x1), y, half)
+    draw_arrow(ax, (LIGHT_K_ARROW[0], y), (LIGHT_K_ARROW[1], y), LASER_COLOUR)
+    ax.text(
+        LIGHT_K_ARROW[1],
+        y + half + LABEL_PAD,
+        r"laser $\omega_L$, $k$",
+        ha="right",
+        va="bottom",
+        fontsize=LABEL_SIZE,
+        color=LASER_COLOUR,
+    )
+    draw_atom(ax, (LIGHT_ATOM_X, y), ATOM_COLOUR)
+    draw_arrow(
+        ax,
+        (LIGHT_ATOM_X + ATOM_RADIUS, y),
+        (LIGHT_ATOM_X + LIGHT_VELOCITY, y),
+        ATOM_COLOUR,
+    )
+    ax.text(
+        LIGHT_ATOM_X,
+        y - half - LABEL_PAD,
+        "atom, velocity $v$",
+        ha="center",
+        va="top",
+        fontsize=LABEL_SIZE,
+        color=ATOM_COLOUR,
+    )
+    draw_level(ax, LIGHT_LEVEL_X, LIGHT_GROUND_Y, "$g$")
+    draw_level(ax, LIGHT_LEVEL_X, LIGHT_EXCITED_Y, "$e$")
+    draw_level(ax, LIGHT_LEVEL_X, LIGHT_VIRTUAL_Y, colour=GUIDE_COLOUR, ls="--")
+    draw_arrow(
+        ax,
+        (LIGHT_DRIVE_X, LIGHT_GROUND_Y),
+        (LIGHT_DRIVE_X, LIGHT_VIRTUAL_Y),
+        LASER_COLOUR,
+    )
+    ax.text(
+        LIGHT_DRIVE_X - LABEL_PAD,
+        np.mean([LIGHT_GROUND_Y, LIGHT_VIRTUAL_Y]),
+        r"$\omega_L - kv$" "\n" r"$\Omega$",
+        ha="right",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=LASER_COLOUR,
+    )
+    draw_gap(ax, LIGHT_GAP_X, LIGHT_EXCITED_Y, LIGHT_VIRTUAL_Y, r"$\Delta - kv < 0$")
+    ax.text(
+        np.mean(LIGHT_XLIM),
+        LIGHT_EQUATION_Y,
+        rf"$\Delta = \omega_L - \omega_0$,   {rabi_text}",
+        ha="center",
+        va="top",
+        fontsize=EQUATION_SIZE,
+    )
+    return fig
+
+
+def decay_arrows(ax, x, y_top, ends, labels):
+    """Draws the decay arrows of one excited level side by side, each labelled on its right.
+
+    Args:
+        ax: Matplotlib axes.
+        x: Abscissa of the middle of the group.
+        y_top: Height of the excited level.
+        ends: Height of the ground level each arrow ends on.
+        labels: Branching-ratio text of each arrow.
+    """
+    offsets = (
+        np.linspace(-DECAY_SPREAD, DECAY_SPREAD, len(ends)) if len(ends) > 1 else [0.0]
+    )
+    for dx, y_end, label in zip(offsets, ends, labels, strict=True):
+        draw_wavy_arrow(ax, (x + dx, y_top), (x + dx, y_end))
+        ax.text(
+            x + dx + LABEL_PAD + WAVE_AMPLITUDE,
+            y_end + DECAY_LABEL_FRACTION * (y_top - y_end),
+            label,
+            ha="left",
+            va="center",
+            fontsize=LABEL_SIZE,
+            color=PHOTON_COLOUR,
+        )
+
+
+def decay_figure(branching, gamma_text):
+    """Spontaneous emission: the laser from F = 2 and the decays of the levels it reaches.
+
+    Args:
+        branching: (F', F) mapped to the branching-ratio text of the decay F' -> F, for the
+            excited levels that the light from F = 2 reaches.
+        gamma_text: Mathtext of the natural decay rate.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=DECAY_SIZE, layout="constrained")
+    new_cartoon(ax, DECAY_XLIM, DECAY_YLIM)
+    for f, y in DECAY_GROUND_Y.items():
+        draw_level(ax, (DECAY_EXCITED_START[3], DECAY_LEVEL_END), y, f"F = {f}")
+    for fp, y in DECAY_EXCITED_Y.items():
+        colour = GUIDE_COLOUR if fp == DECAY_UNDRIVEN else LEVEL_COLOUR
+        draw_level(
+            ax,
+            (DECAY_EXCITED_START[fp], DECAY_LEVEL_END),
+            y,
+            f"F{PRIME} = {fp}",
+            colour,
+        )
+    for fp, x in DECAY_COLUMN_X.items():
+        laser_x = DECAY_EXCITED_START[fp] + DECAY_LASER_INSET
+        draw_arrow(
+            ax,
+            (laser_x, DECAY_GROUND_Y[2]),
+            (laser_x, DECAY_EXCITED_Y[fp]),
+            LASER_COLOUR,
+        )
+        targets = sorted(
+            (f for f in DECAY_GROUND_Y if (fp, f) in branching), reverse=True
+        )
+        decay_arrows(
+            ax,
+            x,
+            DECAY_EXCITED_Y[fp],
+            [DECAY_GROUND_Y[f] for f in targets],
+            [branching[fp, f] for f in targets],
+        )
+    laser_x = DECAY_EXCITED_START[3] + DECAY_LASER_INSET
+    ax.text(
+        laser_x - LABEL_PAD,
+        DECAY_GROUND_Y[2] + LABEL_PAD,
+        "laser",
+        rotation=VERTICAL,
+        ha="right",
+        va="bottom",
+        fontsize=LABEL_SIZE,
+        color=LASER_COLOUR,
+    )
+    ax.text(
+        DECAY_TEXT_X,
+        DECAY_TEXT_Y[0],
+        r"${\sum}_q L_q^\dagger L_q = P_e$",
+        fontsize=EQUATION_SIZE,
+        va="center",
+    )
+    ax.text(
+        DECAY_TEXT_X, DECAY_TEXT_Y[1], gamma_text, fontsize=EQUATION_SIZE, va="center"
+    )
+    return fig
+
+
+def sketch_coherence(times):
+    """Sketched Re rho_ge of one atom: a cosine whose phase jumps at SELF_COLLISIONS.
+
+    Args:
+        times: Times, in TIME_SPAN.
+
+    Returns:
+        The sketched coherence at times.
+    """
+    phase = np.zeros_like(times)
+    for at, jump in zip(SELF_COLLISIONS, SELF_PHASES, strict=True):
+        phase += np.where(times >= at, jump, 0.0)
+    return np.cos(2 * np.pi * SELF_PERIODS * times + phase)
+
+
+def self_broadening_figure(rate_text):
+    """Self-broadening: resonant collisions interrupt the phase of the optical coherence.
+
+    Args:
+        rate_text: Mathtext of the self-broadening rate.
+
+    Returns:
+        The figure.
+    """
+    fig, (ax_pair, ax_phase) = plt.subplots(
+        1, 2, figsize=SELF_SIZE, width_ratios=TWO_PANELS, layout="constrained"
+    )
+    new_cartoon(ax_pair, SELF_XLIM, SELF_YLIM)
+    for (x, y), colour, name in zip(
+        SELF_ATOMS,
+        (ATOM_COLOUR, SECOND_ATOM_COLOUR),
+        ("excited", "ground"),
+        strict=True,
+    ):
+        draw_atom(ax_pair, (x, y), colour)
+        ax_pair.text(
+            x,
+            y - ATOM_RADIUS - LABEL_PAD,
+            name,
+            ha="center",
+            va="top",
+            fontsize=LABEL_SIZE,
+        )
+    (xe, ye), (xg, yg) = SELF_ATOMS
+    draw_arrow(
+        ax_pair,
+        (xe + ATOM_RADIUS, ye),
+        (xg - ATOM_RADIUS, yg),
+        COLLISION_COLOUR,
+        style="<|-|>",
+    )
+    ax_pair.text(
+        np.mean([xe, xg]),
+        ye + LABEL_PAD,
+        r"$\propto 1/r^3$",
+        ha="center",
+        va="bottom",
+        fontsize=LABEL_SIZE,
+        color=COLLISION_COLOUR,
+    )
+    ax_pair.set_title(rate_text, fontsize=EQUATION_SIZE)
+    times = np.linspace(0.0, TIME_SPAN, SELF_SAMPLES)
+    carrier = 2 * np.pi * SELF_PERIODS * times
+    ax_phase.plot(
+        times, sketch_coherence(times), color=ATOM_COLOUR, lw=GUIDE_LW, label="one atom"
+    )
+    ax_phase.plot(
+        times,
+        np.exp(-SELF_DECAY * times) * np.cos(carrier),
+        color=LEVEL_COLOUR,
+        lw=ARROW_LW,
+        label="average over atoms",
+    )
+    for at in SELF_COLLISIONS:
+        ax_phase.axvline(at, color=COLLISION_COLOUR, lw=GUIDE_LW, ls=":")
+    ax_phase.set(
+        xticks=[],
+        yticks=[],
+        ylim=(-SELF_COHERENCE_LIMIT, SELF_COHERENCE_LIMIT),
+        xlabel="time: collisions dotted",
+        ylabel=r"Re $\rho_{ge}$",
+    )
+    ax_phase.legend(fontsize="small", loc="upper right", ncols=SELF_LEGEND_COLUMNS)
+    ax_phase.set_title(
+        r"$\dot\rho_{ge} = -(\Gamma_\mathrm{self}/2)\,\rho_{ge}$",
+        fontsize=EQUATION_SIZE,
+    )
+    return fig
+
+
+def transit_figure(times, populations, speeds, thermal, transit_factor, half_length):
+    """Transit: two atoms cross the beam on straight paths, and their F = 2 populations.
+
+    Args:
+        times: Time of each sample, µs, one array per atom; 0 on the beam axis.
+        populations: F = 2 population at each sample, one array per atom.
+        speeds: Speed of each atom across the beam, in units of u.
+        thermal: Thermal F = 2 population.
+        transit_factor: Coefficient c of Gamma_t = c u / w.
+        half_length: Each path starts and ends this far from the beam axis, in w.
+
+    Returns:
+        The figure.
+    """
+    fig, (ax_beam, ax_pop) = plt.subplots(
+        1, 2, figsize=TRANSIT_SIZE, layout="constrained"
+    )
+    new_cartoon(ax_beam, (-half_length, half_length), (-half_length, half_length))
+    draw_beam_section(ax_beam, UNIT_WAIST, half_length)
+    draw_arrow(ax_beam, (0.0, 0.0), (0.0, UNIT_WAIST), GUIDE_COLOUR, lw=GUIDE_LW)
+    ax_beam.text(
+        LABEL_PAD,
+        UNIT_WAIST / 2,
+        "$w$",
+        fontsize=LABEL_SIZE,
+        va="center",
+        color=GUIDE_COLOUR,
+    )
+    colours = (ATOM_COLOUR, SECOND_ATOM_COLOUR)
+    for index, (angle, speed, colour) in enumerate(
+        zip(TRANSIT_ANGLES, speeds, colours, strict=True)
+    ):
+        direction = np.array([np.cos(angle), np.sin(angle)])
+        start = -half_length * direction
+        ax_beam.plot(*np.array([start, -start]).T, color=colour, ls="--", lw=GUIDE_LW)
+        entry = start + ATOM_RADIUS * direction
+        draw_atom(ax_beam, entry, colour)
+        tail = entry + ATOM_RADIUS * direction
+        draw_arrow(
+            ax_beam, tail, tail + VELOCITY_ARROW_PER_U * speed * direction, colour
+        )
+        ax_beam.text(
+            entry[0],
+            entry[1] + np.sign(angle) * (ATOM_RADIUS + LABEL_PAD),
+            f"$v_{index + 1}$",
+            ha="center",
+            va="bottom" if angle > 0 else "top",
+            color=colour,
+            fontsize=LABEL_SIZE,
+        )
+    ax_beam.set_title(
+        rf"$\Gamma_t = {transit_factor:.3f}\,u/w$", fontsize=EQUATION_SIZE
+    )
+    for index, (t, p, speed, colour) in enumerate(
+        zip(times, populations, speeds, colours, strict=True)
+    ):
+        ax_pop.plot(t, p, color=colour, label=rf"$v_{index + 1} = {speed:g}\,u$")
+    ax_pop.axhline(
+        thermal, **TRANSIT_THERMAL_STYLE, label=r"thermal, $\rho_\mathrm{th}$"
+    )
+    ax_pop.set(xlabel="time (µs)", ylabel="population of F = 2")
+    ax_pop.set_title("while crossing the beam", fontsize=LABEL_SIZE)
+    ax_pop.legend(fontsize="small", loc="lower left")
+    return fig
+
+
+def draw_spin_atom(ax, nucleus, electron_sign):
+    """Draws an atom as a nucleus with its spin up and an electron with spin up or down.
+
+    Args:
+        ax: Matplotlib axes.
+        nucleus: Centre of the nucleus, data units.
+        electron_sign: Direction of the electron spin.
+    """
+    electron = np.asarray(nucleus) + ELECTRON_OFFSET
+    draw_atom(ax, nucleus, NUCLEUS_COLOUR, NUCLEUS_RADIUS)
+    draw_spin(ax, nucleus, 1, LEVEL_COLOUR, NUCLEAR_ARROW)
+    draw_atom(ax, electron, ATOM_COLOUR, ELECTRON_RADIUS)
+    draw_spin(ax, electron, electron_sign, ATOM_COLOUR, ELECTRON_ARROW)
+
+
+def draw_spin_collision(ax):
+    """Draws two atoms before (top row) and after (bottom row) a spin-exchange collision."""
+    new_cartoon(ax, SPIN_PAIR_XLIM, SPIN_PAIR_YLIM)
+    for y, signs in zip(
+        (SPIN_ROW_GAP, 0.0), (SPIN_ELECTRONS_BEFORE, SPIN_ELECTRONS_AFTER), strict=True
+    ):
+        for (x, y0), sign in zip(SPIN_NUCLEI, signs, strict=True):
+            draw_spin_atom(ax, (x, y0 + y), sign)
+    middle = np.mean([x for x, _ in SPIN_NUCLEI]) + ELECTRON_OFFSET[0] / 2
+    top, bottom = SPIN_ROW_GAP - NUCLEUS_RADIUS - LABEL_PAD, NUCLEUS_RADIUS + LABEL_PAD
+    draw_arrow(ax, (middle, top), (middle, bottom), COLLISION_COLOUR)
+    ax.text(
+        middle + LABEL_PAD,
+        np.mean([top, bottom]),
+        "collision",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=COLLISION_COLOUR,
+    )
+    ax.set_title(r"$m_I$ kept, $\mathbf{S}$ exchanged", fontsize=EQUATION_SIZE)
+
+
+def draw_zeeman_ladder(ax, levels, width):
+    """Draws Zeeman sublevels, one bar per m at x = m, each level labelled F on the right.
+
+    Args:
+        ax: Matplotlib axes.
+        levels: F mapped to the height of its sublevels, data units.
+        width: Bar length of a sublevel, data units.
+    """
+    for f, y in levels.items():
+        for m in range(-f, f + 1):
+            draw_level(ax, (m - width / 2, m + width / 2), y)
+        ax.text(f + width, y, f"F = {f}", va="center", fontsize=LABEL_SIZE)
+    top = max(levels)
+    for m in range(-top, top + 1):
+        ax.text(
+            m,
+            SPIN_M_LABEL_Y,
+            f"{m:+d}" if m else "0",
+            ha="center",
+            va="center",
+            fontsize=LABEL_SIZE,
+            color=GUIDE_COLOUR,
+        )
+    ax.text(
+        -top - width,
+        SPIN_M_LABEL_Y,
+        "$m$",
+        ha="right",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=GUIDE_COLOUR,
+    )
+
+
+def spin_exchange_figure(rates, rate_text):
+    """Spin exchange: electrons swap spins, nuclei keep theirs; the rates out of F = 2, m = 2.
+
+    Args:
+        rates: (F, m) mapped to the rate text of the transfer from F = 2, m = 2 to (F, m).
+        rate_text: Mathtext of the spin-exchange rate.
+
+    Returns:
+        The figure.
+    """
+    fig, (ax_pair, ax_ladder) = plt.subplots(
+        1, 2, figsize=SPIN_SIZE, width_ratios=TWO_PANELS, layout="constrained"
+    )
+    draw_spin_collision(ax_pair)
+    new_cartoon(ax_ladder, SPIN_LADDER_XLIM, SPIN_LADDER_YLIM)
+    draw_zeeman_ladder(ax_ladder, SPIN_LADDER_Y, SPIN_SUBLEVEL_WIDTH)
+    top = max(SPIN_LADDER_Y)
+    source = np.array([top, SPIN_LADDER_Y[top]])
+    draw_atom(ax_ladder, source, ATOM_COLOUR)
+    for (f, m), text in rates.items():
+        end = np.array([m, SPIN_LADDER_Y[f]])
+        mid = np.mean([source, end], axis=0)
+        if (
+            f == top
+        ):  # neighbour of the same F: an arc above the bars, labelled above it
+            draw_arrow(
+                ax_ladder,
+                source - [ATOM_RADIUS, 0.0],
+                end,
+                COLLISION_COLOUR,
+                bend=SPIN_SAME_F_BEND,
+            )
+            ax_ladder.text(
+                mid[0],
+                mid[1] + SPIN_SAME_F_BEND / 2,
+                text,
+                ha="center",
+                va="bottom",
+                fontsize=LABEL_SIZE,
+                color=COLLISION_COLOUR,
+            )
+        else:  # other F: a straight arrow, labelled right of its lower half
+            draw_arrow(ax_ladder, source - [ATOM_RADIUS, 0.0], end, COLLISION_COLOUR)
+            ax_ladder.text(
+                mid[0] + LABEL_PAD,
+                mid[1],
+                text,
+                ha="left",
+                va="top",
+                fontsize=LABEL_SIZE,
+                color=COLLISION_COLOUR,
+            )
+    ax_ladder.set_title(rate_text, fontsize=EQUATION_SIZE)
+    return fig
+
+
+def trapping_figure(closure_text, light_text):
+    """Radiation trapping: fluorescence is absorbed again and re-emitted from atom to atom.
+
+    Args:
+        closure_text: Mathtext of the self-consistent trapping rate.
+        light_text: What the trapped light is, one short line.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=TRAP_SIZE, layout="constrained")
+    new_cartoon(
+        ax, (-TRAP_EXTENT, TRAP_EXTENT + TRAP_TEXT_X), (-TRAP_EXTENT, TRAP_EXTENT)
+    )
+    draw_beam_section(ax, UNIT_WAIST, TRAP_EXTENT)
+    for start, end in itertools.pairwise(TRAP_CHAIN):
+        start, end = np.asarray(start), np.asarray(end)
+        gap = (ATOM_RADIUS + LABEL_PAD) * (end - start) / np.hypot(*(end - start))
+        draw_wavy_arrow(ax, start + gap, end - gap)
+    for atom in TRAP_CHAIN:
+        draw_atom(ax, atom, ATOM_COLOUR)
+    ax.text(
+        TRAP_EXTENT + LABEL_PAD,
+        TRAP_TEXT_Y[0],
+        closure_text,
+        fontsize=EQUATION_SIZE,
+        va="center",
+    )
+    ax.text(
+        TRAP_EXTENT + LABEL_PAD,
+        TRAP_TEXT_Y[1],
+        light_text,
+        fontsize=LABEL_SIZE,
+        va="center",
+    )
+    return fig
+
+
+def reciprocal(x):
+    """1/x, inf at 0 without a warning: the forward and inverse map of a rate-to-time axis."""
+    with np.errstate(divide="ignore"):
+        return 1.0 / np.asarray(x, dtype=float)
+
+
+def rate_scales_figure(rates, groups):
+    """Rate scales: the rates on one logarithmic axis, grouped, with the times 1/rate on top.
+
+    An arrow from the fastest rate of the first group to the slowest of the second is
+    labelled with their ratio.
+
+    Args:
+        rates: Mathtext label of each process mapped to its rate, s^-1, in increasing order.
+        groups: Name of each group mapped to the labels of its rates, in increasing order.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=SCALE_SIZE, layout="constrained")
+    for index, (label, rate) in enumerate(rates.items()):
+        height = SCALE_LABEL_HEIGHTS[index % len(SCALE_LABEL_HEIGHTS)]
+        ax.plot([rate, rate], [0.0, height], color=LEVEL_COLOUR, lw=GUIDE_LW)
+        ax.plot(rate, 0.0, "o", color=LEVEL_COLOUR, ms=SCALE_MARKER_SIZE, clip_on=False)
+        ax.text(
+            rate,
+            height,
+            label,
+            ha=SCALE_LABEL_SIDES[index % len(SCALE_LABEL_SIDES)],
+            va="bottom",
+            fontsize=LABEL_SIZE,
+        )
+    for (name, members), shade in zip(groups.items(), itertools.cycle(BAND_COLOURS)):
+        low, high = (
+            rates[members[0]] / SCALE_GROUP_WIDTH,
+            rates[members[-1]] * SCALE_GROUP_WIDTH,
+        )
+        ax.axvspan(low, high, color=shade, zorder=BEAM_Z)
+        ax.text(
+            np.sqrt(low * high),
+            SCALE_GROUP_Y,
+            name,
+            ha="center",
+            va="top",
+            fontsize=LABEL_SIZE,
+        )
+    members = list(groups.values())
+    slow, fast = rates[members[0][-1]], rates[members[1][0]]
+    draw_arrow(
+        ax,
+        (slow, SCALE_RATIO_Y),
+        (fast, SCALE_RATIO_Y),
+        GUIDE_COLOUR,
+        style="<|-|>",
+        lw=GUIDE_LW,
+    )
+    ax.text(
+        np.sqrt(slow * fast),
+        SCALE_RATIO_Y + LABEL_PAD,
+        rf"$\times\,{fast / slow:.0f}$",
+        ha="center",
+        va="bottom",
+        fontsize=LABEL_SIZE,
+    )
+    ax.set(
+        xscale="log", xlim=SCALE_LIMITS, ylim=(0.0, 1.0), yticks=[], xlabel="rate (s⁻¹)"
+    )
+    for side in ("left", "right"):
+        ax.spines[side].set_visible(False)
+    top = ax.secondary_xaxis("top", functions=(reciprocal, reciprocal))
+    top.set_xlabel("time 1/rate (s)")
+    return fig
+
+
+def transport_figure(path, waist, cell_radius, free_path, rate_text):
+    """Transport: an atom pumped in the beam flies out of it, colliding every ~ell, to the wall.
+
+    Args:
+        path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
+        waist: Beam waist w, mm.
+        cell_radius: Inner cell radius R, mm.
+        free_path: Mean free path ell = u / gamma_c, mm.
+        rate_text: Mathtext of the mean free path and the collision rate.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=TRANSPORT_SIZE, layout="constrained")
+    extent = TRANSPORT_MARGIN * cell_radius
+    new_cartoon(
+        ax, (-extent, extent + TRANSPORT_TEXT_WIDTH * cell_radius), (-extent, extent)
+    )
+    draw_beam_section(ax, waist, cell_radius)
+    ax.add_patch(
+        Circle((0.0, 0.0), cell_radius, fill=False, lw=LEVEL_LW, edgecolor=LEVEL_COLOUR)
+    )
+    ax.plot(*path.T, color=ATOM_COLOUR, lw=ARROW_LW)
+    ax.plot(*path[1:-1].T, "o", color=COLLISION_COLOUR, ms=MARKER_SIZE, zorder=ATOM_Z)
+    draw_atom(ax, path[0], ATOM_COLOUR, TRANSPORT_ATOM_RADIUS * cell_radius)
+    text_x = TRANSPORT_TEXT_X * cell_radius
+    lines = (
+        rate_text,
+        f"beam: $w$ = {waist:.2f} mm",
+        f"wall: $R$ = {cell_radius:.1f} mm, thermal again",
+        "collisions: dots",
+    )
+    for index, (y, line) in enumerate(zip(TRANSPORT_TEXT_Y, lines, strict=True)):
+        ax.text(
+            text_x,
+            y * cell_radius,
+            line,
+            va="center",
+            fontsize=EQUATION_SIZE if index == 0 else LABEL_SIZE,
+        )
+    bar_y = TRANSPORT_BAR_Y * cell_radius
+    draw_arrow(
+        ax,
+        (text_x, bar_y),
+        (text_x + free_path, bar_y),
+        LEVEL_COLOUR,
+        style="|-|",
+        lw=GUIDE_LW,
+    )
+    ax.text(
+        text_x + free_path + LABEL_PAD * cell_radius,
+        bar_y,
+        rf"$\ell$ = {free_path:.2f} mm",
+        va="center",
+        fontsize=LABEL_SIZE,
+    )
+    return fig

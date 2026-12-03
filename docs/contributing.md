@@ -33,7 +33,8 @@ uv run sphinx-build -W --keep-going -b html docs docs/_build/html
 
 The docs build re-executes a page only when its source changed (MyST-NB cache in
 `docs/_build/.jupyter_cache`). After a change to `alkalichi/`, re-execute every page
-with `ALKALICHI_NB_EXECUTION=force uv run sphinx-build ...`, as CI does.
+with `ALKALICHI_NB_EXECUTION=force uv run sphinx-build ...`, as CI does. An edit to
+`docs/explanation/cartoons.py` alone needs the same force: the cache does not see it.
 
 ## Conventions
 - Google docstrings (ruff pydocstyle `google`).

@@ -98,6 +98,53 @@ $\Delta n$ along (log panel). This wing is not exponential, because the transpor
 is not: the length over which it falls by a factor e grows with the distance from the
 axis (printed above), on the scale of the mean free path $\ell$.
 
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-nonlocal-path
+    caption: |
+      One atom pumped on the beam axis, moved by {func}`~alkalichi.transport.advance` with the
+      collisions of tier 2 (fresh transverse velocity at the rate $\gamma_c$): it flies straight
+      between collisions until the wall makes it thermal again. Path and lengths to scale; the
+      atom and the dots are markers. One random path.
+---
+import dataclasses
+import math
+
+import jax
+import jax.numpy as jnp
+
+from alkalichi.table import CELL_LENGTH
+from alkalichi.transport import (
+    MEAN_RELATIVE_SPEED, CollisionModel, Ensemble, EventKind, default_kinetics, thermal_velocities)
+from alkalichi.transport import advance as transport_advance
+from cartoons import transport_figure
+
+MM_PER_M = 1e3
+PATH_SEED = 4  # a path with 13 collisions; the mean number of flights to the wall is R^2/(2 ell^2) = 9
+WALL_TIMES = 10  # the step lasts this many mean wall times R^2/(4D) from the axis, D = u^2/(2 gamma_c)
+RATE_RTOL = 1e-12  # the kinetics' mean collision rate is tier 2's gamma_c
+
+kinetics = dataclasses.replace(
+    default_kinetics(table.temperature, CELL_LENGTH), model=CollisionModel.TRANSVERSE)  # tier 2's collisions
+mean_rate = kinetics.density * kinetics.cross_section * MEAN_RELATIVE_SPEED * kinetics.speed  # s^-1
+assert math.isclose(mean_rate, transport.rate, rel_tol=RATE_RTOL)
+step_key, velocity_key = jax.random.split(jax.random.key(PATH_SEED))
+atom = Ensemble(jnp.array([[0.0, 0.0, CELL_LENGTH / 2]]), thermal_velocities(velocity_key, 1, kinetics.speed))
+diffusion = transport.speed**2 / (2 * transport.rate)  # m^2/s
+_, events = transport_advance(atom, step_key, WALL_TIMES * transport.cell_radius**2 / (4 * diffusion), kinetics)
+walls = np.flatnonzero(np.asarray(events.kind[0]) == EventKind.WALL)
+if walls.size == 0:
+    raise RuntimeError("the drawn atom did not reach the wall; raise WALL_TIMES")
+else:
+    path = np.vstack([np.zeros(2), np.asarray(events.position[0, : walls[0] + 1, :2])])
+transport_figure(MM_PER_M * path, MM_PER_M * WAIST, MM_PER_M * transport.cell_radius,
+                 MM_PER_M * transport.speed / transport.rate, r"$\ell = u/\gamma_c$, $\gamma_c = R_\mathrm{SE}$")
+plt.show()
+```
+
 ## Model
 
 **Transported state.** These are the 8 ground Zeeman populations $p$ of each Doppler

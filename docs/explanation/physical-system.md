@@ -264,6 +264,34 @@ matters. The ground-state populations, in contrast, relax only by atoms leaving 
 a long memory, and even a weak beam pumps it. This separation drives all the nonlinear
 behaviour (see {doc}`obe` and {doc}`susceptibility`).
 
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-rate-scales
+    caption: |
+      The rates of the table on one axis, with the time 1/rate on top. The arrow gives the ratio
+      between the two groups' closest rates, computed from the table.
+---
+from cartoons import rate_scales_figure
+
+scales = {  # s^-1, increasing
+    r"$R_\mathrm{SE}$": float(rates.ground_relaxation),
+    r"$\Gamma_t$": float(rates.transit),
+    r"$\Gamma$": gamma,
+    r"$\Gamma_\mathrm{self}$": float(rates.self_broadening),
+    r"$ku$": float(rates.doppler_width),
+}
+groups = {
+    "ground\npopulations": [r"$R_\mathrm{SE}$", r"$\Gamma_t$"],
+    "optical\ncoherences": [r"$\Gamma$", r"$\Gamma_\mathrm{self}$"],
+    "Doppler": [r"$ku$"],
+}
+rate_scales_figure(scales, groups)
+plt.show()
+```
+
 ### Density
 
 alkalichi takes the saturated vapour pressure $P_v$ from
