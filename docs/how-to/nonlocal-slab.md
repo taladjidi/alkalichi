@@ -82,8 +82,9 @@ for power in (1.0, 0.99):  # W; the second slab has lost 1 % of the power
           f"relative residual {float(state.residual):.1e}")
 ```
 
-`state.residual` is the true relative residual of the linear solve, the largest over
-the velocity classes; `chi_map` raises `RuntimeError` if it exceeds ten times
+`state.residual` is the relative residual $|b - AMy|/|b|$ of the linear solve, the
+largest over the velocity classes (the native libraries may form it from the last Krylov
+basis instead of applying the operator once more; the two agree to rounding); `chi_map` raises `RuntimeError` if it exceeds ten times
 `tolerance` (`SOLVE_TOLERANCE` = 10⁻⁶ by default, in {mod}`alkalichi.nonlocal_chi`).
 `initial=` must come from a slab on the same medium: a state of another shape raises
 `ValueError`.

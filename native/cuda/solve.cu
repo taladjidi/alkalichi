@@ -3,9 +3,12 @@
 // (native/cpu/slab_solve.cpp, jax.scipy.sparse.linalg.gmres): the vectors and their sweeps on the
 // device, the Hessenberg on the host (native/cpu/hessenberg.h). The basis is kept unnormalised,
 // V_i = scale_i U_i: the operator takes scale_i, the dots and the updates take it in their
-// coefficients, so no sweep rescales a vector.
+// coefficients, so no sweep rescales a vector. As on the CPU, a cycle whose estimate meets the
+// tolerance forms its residual from its basis; if that meets the tolerance too, the class ends
+// with delta = M y and no operator call, else the operator recomputes the true residual.
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 #include "alkalichi/cuda.h"
@@ -45,7 +48,7 @@ struct Krylov {
     double* basis; // [restart + 1][n] U_i
     double* b;
     double* y;
-    double* stored; // M y of the operator calls
+    double* stored; // M y of the operator calls; the formed residual
     double* delta;
     std::vector<double> scale; // [restart + 1] V_i = scale_i U_i
     double* stage_ms;          // report->stage_ms
@@ -105,14 +108,15 @@ double residual(Krylov& kr) {
     return update(kr.sweeps, kr.stream, kr.b, 1, kr.n, one, column(kr, 0));
 }
 
-// One Arnoldi cycle from V_0 = sign U_0 / r_norm; y += V z. The caller recomputes the residual.
-void arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double sign, double atol) {
+// One Arnoldi cycle from V_0 = sign U_0 / r_norm: the basis and the small problem. Returns how
+// it ended; update_solution then moves y.
+Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double sign, double atol) {
     const int64_t ld = kr.restart + 1;
     std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
     hs.beta[0] = r_norm;
     kr.scale[0] = sign / r_norm;
     std::vector<double> h(static_cast<std::size_t>(ld) + 1);
-    int64_t used = 0;
+    Cycle cycle{0, false};
     for (int64_t k = 0; k < kr.restart; ++k) {
         double* w = column(kr, k + 1);
         apply(kr, column(kr, k), kr.scale[static_cast<std::size_t>(k)], kr.stored, w);
@@ -127,19 +131,42 @@ void arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double sign, doubl
         }
         triangularise(hs, k, h.data());
         std::copy(h.begin(), h.begin() + k + 1, hs.r.begin() + k * ld);
-        used = k + 1;
+        cycle = {k + 1, breakdown};
         if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
             break;
         } else {
             // keep extending the basis
         }
     }
-    std::vector<double> z(static_cast<std::size_t>(used));
-    back_substitute(hs, used, kr.restart, z.data());
-    correct(kr, used, z.data());
+    return cycle;
 }
 
-// GMRES for one class; returns its true relative residual (0 for b = 0).
+// y += V z, z = R^-1 g of the cycle. When its estimate meets atol, also forms the residual
+// r = sum_i a_i V_i (residual_coefficients) in `stored` and returns |r|; else nothing.
+std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cycle& cycle,
+                                      double atol) {
+    std::vector<double> z(static_cast<std::size_t>(cycle.used));
+    back_substitute(hs, cycle.used, kr.restart, z.data());
+    correct(kr, cycle.used, z.data());
+    if (!estimate_met(hs, cycle, atol)) {
+        return std::nullopt;
+    } else {
+        // form the residual below
+    }
+    const int64_t count = cycle.used + 1;
+    std::vector<double> c(static_cast<std::size_t>(count));
+    residual_coefficients(hs, cycle.used, c.data());
+    for (int64_t i = 0; i < count; ++i) { // stored -= c_i U_i from 0: c_i = -a_i scale_i
+        c[static_cast<std::size_t>(i)] *= -kr.scale[static_cast<std::size_t>(i)];
+    }
+    const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(double);
+    check(cudaMemsetAsync(kr.stored, 0, bytes, kr.stream));
+    kr.moved += 1 + update_moved(count);
+    return update(kr.sweeps, kr.stream, kr.basis, count, kr.n, c.data(), kr.stored);
+}
+
+// GMRES for one class; returns its relative residual (0 for b = 0): b - A M y from the operator,
+// or formed from the last cycle's basis when that met the tolerance.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* thermal,
                    const double* initial, double tau) {
     kr.clock.mark(STAGE_SETUP);
@@ -168,9 +195,16 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* the
     }
     Hessenberg hs(kr.restart);
     for (int32_t outer = 0; outer < problem.max_restarts && r_norm > atol; ++outer) {
-        arnoldi_cycle(kr, hs, r_norm, sign, atol);
-        r_norm = residual(kr);
-        sign = -1.0;
+        const Cycle cycle = arnoldi_cycle(kr, hs, r_norm, sign, atol);
+        const std::optional<double> formed = update_solution(kr, hs, cycle, atol);
+        if (formed.has_value() && *formed <= atol) {
+            apply_preconditioner(kr.s, kr.stream, kr.v, kr.y, kr.delta); // no operator call
+            kr.moved += 2;
+            r_norm = *formed;
+        } else {
+            r_norm = residual(kr); // the true residual, the next cycle's r0
+            sign = -1.0;
+        }
     }
     return r_norm / b_norm;
 }

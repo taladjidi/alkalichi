@@ -10,7 +10,7 @@ frozen for the slab, the problem is linear in delta = F - p_th:
     delta - m G * [(gamma_c + S) delta] = m G * [m (S p_th + s)],    m = 1 on the disk,
 
 solved by GMRES, right-preconditioned per pixel by (1 - tau S)^-1 with tau the kernel's dwell
-time at the beam's scales, with the true residual checked afterwards. chi per pixel is
+time at the beam's scales, with the residual |b - A M y| checked afterwards. chi per pixel is
 sum_j (readout_j . F_j) / (trace_j . F_j), as in tier 1.
 """
 
@@ -151,7 +151,9 @@ class SlabState(NamedTuple):
             n_g counts the table's kept populations: on a reflection-reduced table each is one
             representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
             every sublevel on the box (PumpingTable).
-        residual: True relative residual of the linear solve, the largest over the velocity classes.
+        residual: Relative residual |b - A M y| / |b| of the linear solve, the largest over the
+            velocity classes; "native" and "cuda" may form it from the last Krylov basis, the
+            same to rounding.
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
             in either form; chi_map starts the next slab from the polynomial through them and
             deviation (see _extrapolation_coefficients).
@@ -606,7 +608,7 @@ def _next_state(
     Args:
         initial: The state the slab was started from, or None.
         deviation: The slab's solution, box or packed.
-        residual: Its true relative residual.
+        residual: Its relative residual.
 
     Returns:
         The SlabState, whose history is the initial state's deviations, newest first, up to

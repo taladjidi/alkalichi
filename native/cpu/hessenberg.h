@@ -8,7 +8,8 @@
 
 // The small problem of one Arnoldi cycle of the tier-2 GMRES, on the host for both libraries
 // (native/cpu/slab_solve.cpp, native/cuda/solve.cu): jax.scipy.sparse.linalg.gmres's Givens
-// rotations, breakdown threshold and back substitution.
+// rotations, breakdown threshold and back substitution, and the coefficients of the cycle's
+// residual in its basis.
 
 // jax gmres breakdown threshold: no new direction once |w after| <= BREAKDOWN |w before|.
 constexpr double BREAKDOWN = std::numeric_limits<double>::epsilon();
@@ -69,6 +70,32 @@ inline void back_substitute(const Hessenberg& hs, int64_t count, int32_t restart
             sum -= hs.r[static_cast<std::size_t>(j * ld + i)] * z[j];
         }
         z[i] = sum / hs.r[static_cast<std::size_t>(i * ld + i)];
+    }
+}
+
+// How an Arnoldi cycle ended: the basis vectors it built past V_0, and whether it broke down.
+struct Cycle {
+    int64_t used;
+    bool breakdown;
+};
+
+// True iff the cycle's residual can be formed from its basis and the Givens estimate |beta_used|
+// meets atol: false after a breakdown (the dropped direction breaks A M V = V H) or a NaN.
+inline bool estimate_met(const Hessenberg& hs, const Cycle& cycle, double atol) {
+    return !cycle.breakdown && std::abs(hs.beta[static_cast<std::size_t>(cycle.used)]) <= atol;
+}
+
+// a[0..count] with r = sum_i a_i V_i the residual after the cycle's update y += V z, z = R^-1 g:
+// A M V_count = V_(count+1) Hbar and r_old = beta_0 V_0 give r = V_(count+1) (beta_0 e_0 - Hbar z),
+// and with Q = G_(count-1) ... G_0 (Q Hbar = [R; 0], Q beta_0 e_0 = g) that is
+// Q^T (g - [R z; 0]) = g_count Q^T e_count: e_count rotated by G_(count-1)^T, ..., G_0^T.
+inline void residual_coefficients(const Hessenberg& hs, int64_t count, double* a) {
+    for (int64_t i = 0; i < count; ++i) {
+        a[i] = 0.0;
+    }
+    a[count] = hs.beta[static_cast<std::size_t>(count)];
+    for (int64_t i = count - 1; i >= 0; --i) { // G_i^T: the rotation by (cs_i, -sn_i)
+        rotate(a, i, hs.cs[static_cast<std::size_t>(i)], -hs.sn[static_cast<std::size_t>(i)]);
     }
 }
 

@@ -6,7 +6,8 @@
 #include "slab.h"
 
 // The pixel work of the tier-2 plane slab on packed vectors [g][P] of one velocity class: the
-// operator A M y, the right-hand side, the dwell time, the warm start and the chi readout.
+// operator A M y, its preconditioner M y, the right-hand side, the dwell time, the warm start and
+// the chi readout.
 
 ClassTables class_tables(const Slab& s, int64_t v);
 
@@ -45,6 +46,11 @@ class DriveRows : public RowWork {
 // Dwell time tau = <I, G * I> / <I, I> with I on the window and the mask, 0 for I = 0 (as
 // nonlocal_chi._dwell_time); one convolution of one component. Adds its pass times to stage_ms.
 double dwell_time(const Slab& s, const double* intensity, int32_t threads, double* stage_ms);
+
+// delta = M y of one class: the interpolated M per window pixel, M0 off the window (the x = M y
+// that OperatorRows stores, without the pump and the convolution). Needs the slab prepared.
+void apply_preconditioner(const Slab& s, ClassTables k, const double* y, double* delta,
+                          int32_t threads);
 
 // y = M^-1 delta of one class: the interpolated M solved by LU per window pixel, (1 - tau S0)
 // delta off the window. Needs the slab prepared with tau.

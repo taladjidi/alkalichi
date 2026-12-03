@@ -37,6 +37,17 @@ __device__ void store_zero(const Geometry& geo, int64_t i, double2* box) {
     }
 }
 
+// xv = M yv at box pixel i of window index w (-1 off the window): interpolated M, or M0.
+template <int G>
+__device__ void precondition_pixel(const Geometry& geo, const ClassTables& k, int64_t g, int64_t w,
+                                   const double* yv, double* xv) {
+    if (w >= 0) {
+        matvec_between<G>(g, k.inverse + geo.node_index[w] * g * g, geo.node_weight[w], yv, xv);
+    } else {
+        matvec<G>(g, k.inverse_outside, yv, xv);
+    }
+}
+
 // Pass 1 of A M (scale y): x = M (scale y) stored, (gamma_c + S) x into the box; zero off the mask.
 template <int G>
 __global__ void pump_kernel(Geometry geo, ClassTables k, const double* y, double scale,
@@ -50,18 +61,15 @@ __global__ void pump_kernel(Geometry geo, ClassTables k, const double* y, double
         store_zero(geo, i, box);
         return;
     }
-    const int64_t g = width<G>(geo.n_ground), gg = g * g, w = window_of(geo, i);
+    const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
     double yv[stack_size<G>()], xv[stack_size<G>()], pv[stack_size<G>()];
     for (int64_t c = 0; c < g; ++c) {
         yv[c] = scale * y[c * geo.pixels + p];
     }
+    precondition_pixel<G>(geo, k, g, w, yv, xv);
     if (w >= 0) {
-        const int64_t node = geo.node_index[w] * gg;
-        const double t = geo.node_weight[w];
-        matvec_between<G>(g, k.inverse + node, t, yv, xv);
-        matvec_between<G>(g, k.generator + node, t, xv, pv);
+        matvec_between<G>(g, k.generator + geo.node_index[w] * g * g, geo.node_weight[w], xv, pv);
     } else {
-        matvec<G>(g, k.inverse_outside, yv, xv);
         matvec<G>(g, k.outside, xv, pv);
     }
     for (int64_t c = 0; c < g; ++c) {
@@ -69,6 +77,28 @@ __global__ void pump_kernel(Geometry geo, ClassTables k, const double* y, double
         pv[c] += geo.rate * xv[c];
     }
     store_pairs(geo, pv, i, box);
+}
+
+// delta = M y at each mask pixel.
+template <int G>
+__global__ void precondition_kernel(Geometry geo, ClassTables k, const double* y, double* delta) {
+    const int64_t i = thread_index();
+    if (i >= geo.plane) {
+        return;
+    }
+    const int64_t p = geo.packed_of[i];
+    if (p < 0) {
+        return;
+    }
+    const int64_t g = width<G>(geo.n_ground);
+    double yv[stack_size<G>()], xv[stack_size<G>()];
+    for (int64_t c = 0; c < g; ++c) {
+        yv[c] = y[c * geo.pixels + p];
+    }
+    precondition_pixel<G>(geo, k, g, window_of(geo, i), yv, xv);
+    for (int64_t c = 0; c < g; ++c) {
+        delta[c * geo.pixels + p] = xv[c];
+    }
 }
 
 // Pass 3 on the mask: out = stored - conv (SUBTRACT, A M y) or out = conv (the right-hand side).
@@ -244,6 +274,16 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
     convolve(s, geo, stream);
     clock.mark(STAGE_DRAIN);
     drain_kernel<true><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, stored, s.box.get(), out);
+    check_launch();
+}
+
+void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* y,
+                          double* delta) {
+    const Geometry geo = geometry(s);
+    const ClassTables k = device_class(s, v);
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        precondition_kernel<G><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, y, delta);
+    });
     check_launch();
 }
 

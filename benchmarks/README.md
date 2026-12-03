@@ -322,6 +322,49 @@ the quadratic start against about 3 s for the solve. 75 calls is about 4 per vel
 (initial residual, 2 Arnoldi steps, true residual), so a higher order would mostly amplify the
 solves' residual noise.
 
+2026-12-03, 70c0e8d before, plus the formed residual after: a cycle whose Givens estimate meets
+the tolerance forms its residual from its Krylov basis (in the sweep that updates y), and when
+that meets the tolerance too the class ends with delta = M y per pixel instead of one more
+operator call. Every row saves 19 calls, one per velocity class; the reported residual agrees
+with the operator's to 4.4e-17 (`tests/test_slab_solve_native.py`). 256² × 50 µm (576²), g = 5,
+slabs 4–6 of 6, one solve each; the Mac at 16 threads under load 5–10 (another job running), the
+box under the timing lock at load 3.5–5.2:
+
+| Machine | Cold | Last deviation | Linear | Quadratic |
+|---|---|---|---|---|
+| Mac, before | 196–197 calls, 0.51–0.56 s | 151, 0.35–0.40 s | 95–98, 0.22–0.26 s | 67–76, 0.16–0.20 s |
+| Mac, after | 177–178, 0.52–0.58 s | 132, 0.35–0.38 s | 76–79, 0.21–0.25 s | 48–57, 0.15–0.17 s |
+| Box CPU, 8 threads, before | 196–197, 2.11–2.13 s | 151, 1.58–1.62 s | 95–98, 1.02–1.06 s | 67–76, 0.77–0.85 s |
+| Box CPU, 8 threads, after | 177–178, 2.06–2.07 s | 132, 1.51–1.53 s | 76–79, 0.94–0.97 s | 48–57, 0.68–0.76 s |
+| Box GPU, before | 196–197, 0.89 s | 151, 0.68 s | 95–98, 0.44–0.46 s | 67–76, 0.33–0.37 s |
+| Box GPU, after | 177–178, 0.83–0.84 s | 132, 0.62 s | 76–79, 0.38–0.39 s | 48–57, 0.27–0.31 s |
+
+512² × 25 µm (1125²), 2026-12-03, slabs 4–6 of 6, one solve each; before is 70c0e8d, after is
+70c0e8d plus the formed residual. Box under the timing lock (CPU `--threads 8`, load average
+3.4–8.7 from the runs themselves); Mac M3 Max, 16 threads, load average 2–15 before and 4–15 after
+(the after rows ran beside another job: their upper ends are upper bounds). "g" is the
+populations per class (8 with `--full-table`):
+
+| Machine | g | Cold | Last deviation | Linear | Quadratic |
+|---|---|---|---|---|---|
+| Mac, before | 5 | 196–197 calls, 3.17–3.53 s | 151, 2.16–2.27 s | 95–98, 1.42–1.44 s | 61–68, 0.94–1.03 s |
+| Mac, after | 5 | 177–178, 2.28–3.06 s | 132, 1.70–2.07 s | 76–79, 1.04–1.31 s | 42–49, 0.67–0.84 s |
+| Mac, before | 8 | 195–196, 5.33–5.57 s | 149–150, 3.80–3.84 s | 95–96, 2.43–2.48 s | 60–67, 1.60–1.76 s |
+| Mac, after | 8 | 176–177, 4.37–5.48 s | 130–131, 3.37–3.82 s | 76–77, 2.07–2.37 s | 41–48, 1.01–1.92 s |
+| Box CPU, before | 5 | 196–197, 9.84–10.39 s | 151, 7.35–7.37 s | 95–98, 4.84–5.06 s | 61–68, 3.42–3.75 s |
+| Box CPU, after | 5 | 177–178, 9.36–9.76 s | 132, 6.84–6.85 s | 76–79, 4.28–4.33 s | 42–49, 2.86–3.10 s |
+| Box CPU, before | 8 | 195–196, 15.48–17.00 s | 149–150, 11.62–11.74 s | 95–96, 7.65–7.75 s | 60–67, 5.27–5.77 s |
+| Box CPU, after | 8 | 176–177, 16.34–16.89 s | 130–131, 11.80–11.99 s | 76–77, 7.49–7.67 s | 41–48, 4.96–5.37 s |
+| Box GPU, before | 5 | 196–197, 3.82–3.84 s | 151, 2.92–2.93 s | 95–98, 1.93–1.97 s | 61–68, 1.34–1.46 s |
+| Box GPU, after | 5 | 177–178, 3.57–3.59 s | 132, 2.66–2.67 s | 76–79, 1.66–1.71 s | 42–49, 1.07–1.19 s |
+| Box GPU, before | 8 | 195–196, 5.46–5.49 s | 149–150, 4.22–4.25 s | 95–96, 2.83–2.85 s | 60–67, 1.97–2.14 s |
+| Box GPU, after | 8 | 176–177, 5.12–5.15 s | 130–131, 3.86–3.89 s | 76–77, 2.46–2.48 s | 41–48, 1.59–1.76 s |
+
+A march slab (quadratic start) loses 19 of its 61–68 calls, about 29 %, and 15–20 % of its
+seconds on the box at g = 5 (CPU and GPU): the sweep that forms the residual and the pixel pass
+for delta remain. At g = 8 the box CPU's cold and last-deviation rows are within the load's
+noise.
+
 ## CUDA slab solve
 
 `chi_map(..., method="cuda")` runs the native slab solve (`ak_slab_solve`: the same operator,

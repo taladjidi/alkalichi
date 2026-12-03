@@ -1,8 +1,12 @@
 // Tier-2 plane slab solve (ak_slab_solve in backend.h): per velocity class, right-preconditioned
 // restarted GMRES on packed vectors with one classical Gram-Schmidt pass per Arnoldi step (JAX's
-// gmres does two), Givens rotations, JAX's breakdown threshold and a restart test on the true
-// residual; then the chi readout. A NaN residual ends the class and is reported as NaN. Also
-// ak_combine, the linear combination that forms a march start, in chunks of one huge page.
+// gmres does two), Givens rotations and JAX's breakdown threshold; then the chi readout. A cycle
+// whose estimate meets the tolerance forms its residual from its basis (A M V = V Hbar holds to
+// rounding with or without orthogonality): if that meets the tolerance too, the class ends with
+// delta = M y and no operator call; else, and after a breakdown, a NaN or a cycle that ran out,
+// the true residual b - A M y is recomputed by the operator and the next cycle restarts from it.
+// A NaN residual ends the class and is reported as NaN. Also ak_combine, the linear combination
+// that forms a march start, in chunks of one huge page.
 #include <sys/mman.h>
 
 #include <algorithm>
@@ -10,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <vector>
 
 #include "checks.h"
@@ -26,6 +31,8 @@ constexpr int64_t EXTRA_VECTORS = 2;  // b and y next to the restart + 1 basis v
 constexpr int64_t LANES =
     8;                     // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 constexpr double MS = 1e3; // ms per s
+// Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1.
+constexpr int64_t FORM_BLOCK = 1024;
 // Doubles per pool task of ak_combine: 2 MiB, one transparent huge page on x86-64 Linux (NumPy
 // asks for huge pages on its large arrays). In SWEEP_CHUNK tasks the threads fault each huge page
 // of a new out together, each zeroing its own: 0.094 s against 0.032 s for 128 MB on 8 threads.
@@ -171,6 +178,37 @@ void correct_chunk(Krylov& kr, int64_t count, const double* z, int64_t c) {
     }
 }
 
+// The elements [first, last) of y += sum_i z_i V_i (i < count) and r = sum_i a_i V_i (i <= count);
+// returns <r, r>. Each V_i is read once for both.
+double correct_form_block(Krylov& kr, int64_t count, const double* z, const double* a,
+                          int64_t first, int64_t last) {
+    double r[FORM_BLOCK] = {};
+    double* y = kr.y;
+    for (int64_t i = 0; i < count; ++i) {
+        const double* v = column(kr, i);
+        for (int64_t e = first; e < last; ++e) {
+            y[e] += z[i] * v[e];
+            r[e - first] += a[i] * v[e];
+        }
+    }
+    const double* v = column(kr, count);
+    for (int64_t e = first; e < last; ++e) {
+        r[e - first] += a[count] * v[e];
+    }
+    return dot(r, r, 0, last - first);
+}
+
+// Chunk c of correct_form_block, block by block; <r, r> into partial slot 0.
+void correct_form_chunk(Krylov& kr, int64_t count, const double* z, const double* a, int64_t c) {
+    int64_t begin = 0, end = 0;
+    chunk_range(kr, c, begin, end);
+    double sum = 0.0;
+    for (int64_t first = begin; first < end; first += FORM_BLOCK) {
+        sum += correct_form_block(kr, count, z, a, first, std::min(end, first + FORM_BLOCK));
+    }
+    chunk_partial(kr, c)[0] = sum;
+}
+
 void scale_chunk(Krylov& kr, double factor, double* w, int64_t c) {
     int64_t begin = 0, end = 0;
     chunk_range(kr, c, begin, end);
@@ -223,6 +261,18 @@ void correct_sweep(Krylov& kr, int64_t count, const double* z) {
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
+// y += sum_i z_i V_i (i < count); returns |sum_i a_i V_i| (i <= count), r never stored.
+double correct_form_sweep(Krylov& kr, int64_t count, const double* z, const double* a) {
+    const Clock::time_point start = Clock::now();
+    parallel_for(chunk_count(kr), kr.threads, 1,
+                 [&](int64_t c, int32_t) { correct_form_chunk(kr, count, z, a, c); });
+    double sum = 0.0;
+    reduce_chunks(kr, 1, &sum);
+    kr.moved += count + 3;
+    kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
+    return std::sqrt(sum);
+}
+
 void scale_sweep(Krylov& kr, double factor, double* w) {
     const Clock::time_point start = Clock::now();
     parallel_for(chunk_count(kr), kr.threads, 1,
@@ -238,15 +288,15 @@ void apply_operator(Krylov& kr, const double* y, double* out, double* stored) {
     ++kr.calls;
 }
 
-// One Arnoldi cycle from V_0 = r / |r| (V_0 holds r on entry); y += V z. Returns nothing: the
-// caller recomputes the true residual.
-void arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
+// One Arnoldi cycle from V_0 = r / |r| (V_0 holds r on entry): the basis and the small problem.
+// Returns how it ended; update_solution then moves y.
+Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
     const int64_t ld = kr.restart + 1;
     std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
     hs.beta[0] = r_norm;
     scale_sweep(kr, 1.0 / r_norm, column(kr, 0));
     std::vector<double> h(static_cast<std::size_t>(ld) + 1);
-    int64_t used = 0;
+    Cycle cycle{0, false};
     for (int64_t k = 0; k < kr.restart; ++k) {
         double* w = column(kr, k + 1);
         apply_operator(kr, column(kr, k), w, nullptr);
@@ -261,16 +311,37 @@ void arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
         }
         triangularise(hs, k, h.data());
         std::copy(h.begin(), h.begin() + k + 1, hs.r.begin() + k * ld);
-        used = k + 1;
+        cycle = {k + 1, breakdown};
         if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
             break;
         } else {
             // keep extending the basis
         }
     }
-    std::vector<double> z(static_cast<std::size_t>(used));
-    back_substitute(hs, used, kr.restart, z.data());
-    correct_sweep(kr, used, z.data());
+    return cycle;
+}
+
+// y += V z, z = R^-1 g of the cycle. When its estimate meets atol, the same sweep forms the
+// residual from the basis (residual_coefficients) and its norm is returned; else nothing.
+std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cycle& cycle,
+                                      double atol) {
+    std::vector<double> z(static_cast<std::size_t>(cycle.used));
+    back_substitute(hs, cycle.used, kr.restart, z.data());
+    if (!estimate_met(hs, cycle, atol)) {
+        correct_sweep(kr, cycle.used, z.data());
+        return std::nullopt;
+    }
+    std::vector<double> a(static_cast<std::size_t>(cycle.used) + 1);
+    residual_coefficients(hs, cycle.used, a.data());
+    return correct_form_sweep(kr, cycle.used, z.data(), a.data());
+}
+
+// delta = M y, the solution, without the operator's convolution.
+void store_solution(Krylov& kr) {
+    const Clock::time_point start = Clock::now();
+    apply_preconditioner(kr.s, kr.k, kr.y, kr.delta, kr.threads);
+    kr.moved += 2;
+    kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
 double norm(Krylov& kr, const double* v) {
@@ -285,7 +356,8 @@ void build_rhs(Krylov& kr, const double* thermal) {
     kr.stage_ms[STAGE_SETUP] += std::accumulate(ms, ms + AK_SLAB_STAGES, 0.0);
 }
 
-// GMRES for one class; returns its true relative residual (0 for b = 0).
+// GMRES for one class; returns its relative residual (0 for b = 0): b - A M y from the operator,
+// or formed from the last cycle's basis when that met the tolerance.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
     build_rhs(kr, problem.thermal);
     const double b_norm = norm(kr, kr.b);
@@ -310,9 +382,15 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     // NaN > atol is false: a NaN residual (NaN intensity or initial) ends the class, checked per
     // restart
     for (int32_t outer = 0; outer < problem.max_restarts && r_norm > atol; ++outer) {
-        arnoldi_cycle(kr, hs, r_norm, atol);
-        apply_operator(kr, kr.y, r, kr.delta);
-        r_norm = residual_sweep(kr, r);
+        const Cycle cycle = arnoldi_cycle(kr, hs, r_norm, atol);
+        const std::optional<double> formed = update_solution(kr, hs, cycle, atol);
+        if (formed.has_value() && *formed <= atol) {
+            store_solution(kr); // the class ends without an operator call
+            r_norm = *formed;
+        } else {
+            apply_operator(kr, kr.y, r, kr.delta); // the true residual, the next cycle's r0
+            r_norm = residual_sweep(kr, r);
+        }
     }
     return r_norm / b_norm;
 }

@@ -6,7 +6,9 @@ import functools
 import gc
 import inspect
 import math
+import pathlib
 import pickle
+import subprocess
 from unittest import mock
 
 import jax
@@ -29,6 +31,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table, interpolation_weights
+from conftest import COMPILER, operator_residuals
 
 pytestmark = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -43,7 +46,7 @@ SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (benchmarks/bench_slab_stages.py)
 CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over tolerance
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
-SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 354 calls cold at 32^2, 5 cycles a class
+SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 331 calls cold at 32^2, 5 cycles a class
 POWER_DRIFT = (
     0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption
 )
@@ -79,6 +82,10 @@ TAU_RTOL = (
     1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
 )
 SEED = 20261203  # random arrays of the combine tests
+RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
+HESSENBERG_CHECK = pathlib.Path(__file__).parent / "native" / "hessenberg_check.cpp"
+HESSENBERG_RTOL = 1e-14  # its max |a - (beta_0 e_0 - Hbar z)| / (beta_0 + |Hbar| |z|): 3.3e-16 measured (M3 Max); a sign error in the rotations gives 2.0
+CHECK_TIMEOUT = 60.0  # s; the check runs in well under 1 s
 COMBINE_SHAPE = (
     5,
     4,
@@ -272,8 +279,8 @@ def test_march_extrapolates_the_initial_guess(methods):
     """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
 
     Operator calls of the 5th slab at 32^2 from the start chi_map hands its solver with 0, 1, 2
-    earlier deviations, measured on this commit (cold 246): 184, 120, 109 on each march of
-    MARCHES; the quadratic start's chi within 0.78-1.12 x SOLVE_TOLERANCE of the cold chi.
+    earlier deviations, measured on this commit (cold 223, M3 Max): 161, 97, 86 on each CPU
+    march of MARCHES; the quadratic start's chi within 0.78-1.12 x SOLVE_TOLERANCE of the cold chi.
     """
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
@@ -417,6 +424,42 @@ def test_chi_and_state_are_bitwise_at_any_thread_count():
         np.testing.assert_array_equal(solution.deviation, reference.deviation)
 
 
+def test_reported_residual_is_the_operators():
+    """Cold and from a march's start, the reported residual is max_v |b - A delta| / |b| by "jax"."""
+    medium, radius = _medium(SMALL_WINDOW)
+    *earlier, last = (
+        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        for k in range(MARCH_SLABS)
+    )
+    state = None
+    for intensity in earlier:
+        _, state = chi_map(medium, intensity, state, method="native")
+    assert len(state.history) == EXTRAPOLATION_HISTORY
+    _, marched = chi_map(medium, last, state, method="native")
+    for solved in (_solve(medium, last), marched):
+        classes = operator_residuals(medium, last, solved.deviation)
+        assert solved.residual == pytest.approx(classes.max(), abs=RESIDUAL_ATOL)
+        assert classes.max() <= SOLVE_TOLERANCE
+
+
+def test_residual_coefficients_match_the_hessenberg(tmp_path):
+    """hessenberg.h residual_coefficients is beta_0 e_0 - Hbar z on random cycles of the small problem."""
+    if COMPILER is None:
+        pytest.skip("no C++ compiler")
+    else:
+        pass  # compiler found
+    binary = tmp_path / "hessenberg_check"
+    include = pathlib.Path(__file__).parents[1] / "native" / "cpu"
+    subprocess.run(
+        [COMPILER, "-std=c++20", "-O1", f"-I{include}", str(HESSENBERG_CHECK), "-o", str(binary)],
+        check=True,
+    )  # fmt: skip
+    result = subprocess.run(
+        [str(binary)], capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=True
+    )
+    assert float(result.stdout) <= HESSENBERG_RTOL
+
+
 def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
@@ -424,12 +467,20 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     short = _solve(medium, intensity, restart=SHORT_RESTART)
     assert short.residual <= SOLVE_TOLERANCE
     assert short.operator_calls > reference.operator_calls
+    assert short.residual == pytest.approx(
+        operator_residuals(medium, intensity, short.deviation).max(), abs=RESIDUAL_ATOL
+    )
     error = _chi_error(short.chi, reference.chi, medium.chi_zero)
     assert error <= CHI_SLACK * SOLVE_TOLERANCE
     cut = _solve(medium, intensity, restart=SHORT_RESTART, max_restarts=1)
     n_velocity = medium.table.generator.shape[1]
-    assert cut.residual > RESIDUAL_SLACK * SOLVE_TOLERANCE
+    assert (
+        cut.residual > RESIDUAL_SLACK * SOLVE_TOLERANCE
+    )  # one cycle does not converge
     assert cut.operator_calls <= n_velocity * (SHORT_RESTART + 1)
+    assert cut.residual == pytest.approx(
+        operator_residuals(medium, intensity, cut.deviation).max(), abs=RESIDUAL_ATOL
+    )
     monkeypatch.setattr(nonlocal_chi, "MAX_RESTARTS", 0)
     with pytest.raises(
         RuntimeError, match=r"did not converge: relative residual 1\.000e"

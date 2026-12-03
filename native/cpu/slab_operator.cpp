@@ -14,7 +14,8 @@
 namespace {
 
 constexpr int64_t DWELL_SUMS = 2; // per box row: spread <I, G * I>, then norm <I, I>
-constexpr int64_t ROW_CHUNK = 1;  // window rows per pool task in warm_start and chi_readout
+// Rows per pool task in apply_preconditioner, warm_start and chi_readout.
+constexpr int64_t ROW_CHUNK = 1;
 
 // Box columns [start, end) of row x that are on the window and the mask segment.
 struct Run {
@@ -159,6 +160,24 @@ class DwellRows : public RowWork {
     double* partial_;
 };
 
+// delta = M y on the mask segment of row x.
+template <int G>
+void precondition_row(const Slab& s, const ClassTables& k, const double* y, double* delta,
+                      int64_t x) {
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    const Run run = window_run(s, x);
+    const int64_t g = width<G>(s.n_ground);
+    double yv[MAX_GROUND], xv[MAX_GROUND];
+    for (int64_t j = span.start; j < span.end; ++j) {
+        const int64_t packed = span.packed + j - span.start;
+        gather<G>(s, y, packed, yv);
+        precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv, xv);
+        for (int64_t c = 0; c < g; ++c) {
+            delta[c * s.pixels + packed] = xv[c];
+        }
+    }
+}
+
 void warm_row(const Slab& s, const ClassTables& k, double tau, const double* delta, double* y,
               int64_t x) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
@@ -250,6 +269,14 @@ double dwell_time(const Slab& s, const double* intensity, int32_t threads, doubl
         norm += partial[static_cast<std::size_t>(DWELL_SUMS * x + 1)];
     }
     return norm > 0.0 ? spread / norm : 0.0;
+}
+
+void apply_preconditioner(const Slab& s, ClassTables k, const double* y, double* delta,
+                          int32_t threads) {
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        parallel_for(s.box_x, threads, ROW_CHUNK,
+                     [&](int64_t x, int32_t) { precondition_row<G>(s, k, y, delta, x); });
+    });
 }
 
 void warm_start(const Slab& s, ClassTables k, double tau, const double* delta, double* y,

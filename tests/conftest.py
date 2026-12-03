@@ -1,4 +1,8 @@
-"""Hand-built two-level, open-Lambda and two-pair bases shared by the superoperator tests."""
+"""Bases shared by the superoperator tests, and the slab tests' operator residual.
+
+Hand-built two-level, open-Lambda and two-pair bases; operator_residuals, the residual the slab
+tests check the libraries' reported residual against.
+"""
 
 import dataclasses
 import os
@@ -8,7 +12,9 @@ from math import pi
 import jax
 import numpy as np
 import pytest
+from alkalichi import native
 from alkalichi.basis import Basis, Level
+from alkalichi.nonlocal_chi import _operator, _slab_data
 
 TEST_CPU_DEVICES = (
     4  # CPU devices, so build_chi_table splits its intensities in the tests
@@ -45,6 +51,27 @@ def _basis(labels, ground, excited, pi_dipole, jumps, thermal) -> Basis:
         reduced_dipole={"D2": D2_REDUCED_DIPOLE},
         wavelength={"D2": D2_WAVELENGTH},
         mass=RB87_MASS,
+    )
+
+
+def operator_residuals(medium, intensity, deviation) -> np.ndarray:
+    """|b - A delta| / |b| per velocity class, b and A delta by method "jax" (nonlocal_chi)."""
+    grid, table = medium.grid, medium.table
+    window_shape, offset = grid.window_shape(), tuple(grid.offset)
+    generator, _, _, rhs, _ = _slab_data(
+        np.asarray(intensity), table.intensities, table.generator, table.readout, table.trace,
+        table.thermal, medium.convolve, medium.mask, medium.weight, window_shape,
+        tuple(grid.box_shape), offset,
+    )  # fmt: skip
+    box = native.unpack(np.asarray(medium.mask), np.asarray(deviation))
+    applied = _operator(
+        box, medium.convolve, medium.mask, generator, medium.outside,
+        medium.transport.rate, window_shape, offset,
+    )  # fmt: skip
+    classes = rhs.shape[0]
+    error = np.asarray(applied - rhs).reshape(classes, -1)
+    return np.linalg.norm(error, axis=1) / np.linalg.norm(
+        np.asarray(rhs).reshape(classes, -1), axis=1
     )
 
 

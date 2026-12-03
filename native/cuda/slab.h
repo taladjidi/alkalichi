@@ -75,6 +75,10 @@ ClassTables device_class(const CudaSlab& s, int64_t v);
 // `clock` as stages 0, 1, 2 (AK_SLAB_STAGES).
 void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, int64_t v,
                     const double* y, double scale, double* stored, double* out);
+// delta = M y of class v: the x = M y the pump pass stores, without the pump and the convolution
+// (as native/cpu/slab_operator.h apply_preconditioner).
+void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* y,
+                          double* delta);
 // b = m G * [m (S - S0) p_th] of class v; thermal [g] on the device.
 void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal, double* b);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for

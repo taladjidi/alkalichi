@@ -20,6 +20,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table, interpolation_weights
+from conftest import operator_residuals
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
@@ -44,6 +45,8 @@ SOLVE_CHI_RTOL = (
 COMBINE_RTOL = (
     1e-15  # max |combine - numpy| / max |numpy|: one fused multiply-add per term
 )
+SHORT_RESTART = 3  # Krylov dimension at which the first cycle does not converge (tests/test_slab_solve_native.py)
+RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|, as tests/test_slab_solve_native.py
 TOO_MANY = 10**12  # float64 elements no device holds: 8 TB
 
 needs_device = pytest.mark.skipif(
@@ -125,15 +128,29 @@ def _library_solve(library, medium, intensity, initial=None, restart=KRYLOV_DIME
 @needs_device
 @pytest.mark.parametrize("use_reflection", [True, False], ids=["reduced", "full"])
 def test_slab_solve_matches_native(use_reflection):
-    """Same GMRES in float64: same operator calls, tau and chi to rounding; warm beats cold."""
+    """Same GMRES in float64: same calls, tau and chi; the residual the operator's; warm wins.
+
+    Cold, warm and cold at SHORT_RESTART, where the classes restart.
+    """
     medium, radius = _medium(SMALL_WINDOW, use_reflection=use_reflection)
     intensity = _gaussian(radius, POWER, WAIST)
     gpu = _library_solve(cuda, medium, intensity)
     cpu = _library_solve(native, medium, intensity)
     gpu_warm = _library_solve(cuda, medium, WARM_FACTOR * intensity, gpu.deviation)
     cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
-    for solved, reference in ((gpu, cpu), (gpu_warm, cpu_warm)):
+    short = (
+        _library_solve(library, medium, intensity, restart=SHORT_RESTART)
+        for library in (cuda, native)
+    )
+    for solved, reference, drive in (
+        (gpu, cpu, intensity),
+        (gpu_warm, cpu_warm, WARM_FACTOR * intensity),
+        (*short, intensity),
+    ):
         assert isinstance(solved.deviation, cuda.DeviceArray)
+        assert solved.residual == pytest.approx(
+            operator_residuals(medium, drive, solved.deviation).max(), abs=RESIDUAL_ATOL
+        )
         assert solved.operator_calls == reference.operator_calls
         assert solved.tau == pytest.approx(reference.tau, rel=TAU_RTOL)
         np.testing.assert_allclose(

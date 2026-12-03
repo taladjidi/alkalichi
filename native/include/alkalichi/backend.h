@@ -94,15 +94,17 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
    A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window; Krylov dimension `restart`, at most `max_restarts`
-   restarts, stopped once |b - A M y| <= tolerance |b|. Classical Gram-Schmidt in one pass, Givens rotations, the true
-   residual recomputed at every restart (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
+   restarts, stopped once |b - A M y| <= tolerance |b|. Classical Gram-Schmidt in one pass, Givens rotations. A cycle
+   whose Givens estimate meets the tolerance forms its residual from its basis (A M V = V Hbar to rounding); if that
+   meets it too, the class ends with delta = M y per pixel and no operator call. Else, and after a breakdown, the true
+   residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask; the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
    first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class with b = 0 gets delta = 0 and
    residual 0. The Krylov basis lives in an anonymous private mmap for the call. deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART] or
    max_restarts < 0. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
 #define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
-#define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps, setup (dwell time, prepare, right-hand side, warm start), chi readout */
+#define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout */
 typedef struct {
   const double *intensity;   /* [Wx][Wy] I on the window, W/m^2 */
   const int32_t *node_index; /* [Wx][Wy] as ak_slab_prepare */
@@ -115,7 +117,7 @@ typedef struct {
   int32_t max_restarts;      /* >= 0 */
 } ak_slab_problem;
 typedef struct {
-  double residual;        /* largest true relative residual over the classes; NaN if any is NaN */
+  double residual;        /* largest |b - A M y| / |b| over the classes (formed or by the operator); NaN if any is NaN */
   double tau;             /* dwell time, s */
   int64_t operator_calls; /* A M y over all classes */
   int64_t sweep_bytes;    /* compulsory bytes of the vector sweeps (Gram-Schmidt, residuals, updates) */
