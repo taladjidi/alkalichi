@@ -129,6 +129,9 @@ export ALKALICHI_CUDA=1 CUDACXX=/usr/local/cuda/bin/nvcc CUDAHOSTCXX=g++
 uv sync
 ```
 
+`CUDAHOSTCXX` must be a compiler that the toolkit's nvcc accepts: when the default `g++` is
+newer than it supports, the build stops at "unsupported GNU version" and an older one has
+to be named (`CUDAHOSTCXX=g++-15` for CUDA 13.3 beside GCC 16).
 `CUDAARCHS` defaults to the GPU of the machine that builds. Keep these variables exported
 for every later `uv run`, or run `uv run --no-sync`: `uv run` rebuilds the package when
 `ALKALICHI_CUDA` changes, and without it the rebuild drops the CUDA library, so
