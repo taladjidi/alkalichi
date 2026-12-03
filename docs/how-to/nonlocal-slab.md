@@ -111,8 +111,9 @@ pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more
 `method="native"` or `method="cuda"` the extrapolated start is a new array, formed in one
 pass of the library, and the new solution is written over it, never over your state: four
 such arrays at the peak during a call, beside the Krylov basis of one velocity class (32
-vectors of ground states × cell pixels with `"native"`). With `method="jax"` the start and
-the new solution are separate: about five.
+vectors of ground states × cell pixels with `"native"`, kept with the medium between calls:
+about 1 GiB at 512² × 25 µm). With `method="jax"` the start and the new solution are
+separate: about five.
 
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the

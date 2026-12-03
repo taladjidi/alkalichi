@@ -454,6 +454,18 @@ def test_copies_create_their_own_slab(duplicate):
     assert twin.slabs["native"] != original
 
 
+def test_kept_basis_gives_a_fresh_slabs_answer():
+    """The slab keeps its Krylov vectors between solves, remapped when restart changes."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    _solve(medium, intensity, restart=SHORT_RESTART)
+    _solve(medium, intensity)
+    kept = _solve(medium, intensity)
+    fresh = _solve(_medium(SMALL_WINDOW)[0], intensity)
+    np.testing.assert_array_equal(kept.chi, fresh.chi)
+    np.testing.assert_array_equal(kept.deviation, fresh.deviation)
+
+
 def test_chi_and_state_are_bitwise_at_any_thread_count():
     medium, radius = _medium(64)
     intensity = _gaussian(radius, POWER, WAIST)

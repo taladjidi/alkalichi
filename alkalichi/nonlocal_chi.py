@@ -929,12 +929,12 @@ def chi_map(
         form the extrapolated guess in a new array (in one pass of their library) and write the
         solution over it, never over the caller's state: during a call the caller's state (3)
         and the guess coexist, 4 deviations at peak, beside the Krylov basis of one class at a
-        time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native" (a state of another method is
-        converted for the call). With "jax" the guess and the new deviation are separate: about
-        5 deviations at peak. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its
-        device peak is 4 deviations, the Krylov basis (KRYLOV_DIMENSION + 4) n_g P float64 and
-        the slab; at 512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at
-        n_g = 8 (docs/how-to/nonlocal-slab.md).
+        time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native", kept with the medium (a state
+        of another method is converted for the call). With "jax" the guess and the new
+        deviation are separate: about 5 deviations at peak. Method "cuda" keeps its states on
+        the GPU (cuda.DeviceArray): its device peak is 4 deviations, the Krylov basis
+        (KRYLOV_DIMENSION + 4) n_g P float64 and the slab; at 512^2 x 25 um (n_velocity 19)
+        about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8 (docs/how-to/nonlocal-slab.md).
 
     Raises:
         ValueError: If the intensity does not have the window's shape, the initial state does

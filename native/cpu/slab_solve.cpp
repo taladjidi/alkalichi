@@ -11,7 +11,6 @@
 // after a breakdown, a NaN or a cycle that ran out, the true residual is recomputed and the next
 // cycle restarts from it. A NaN residual ends the class and is reported as NaN. Also ak_combine,
 // the linear combination that forms a march start, in chunks of one huge page's size.
-#include <sys/mman.h>
 
 #include <algorithm>
 #include <chrono>
@@ -58,29 +57,6 @@ using Clock = std::chrono::steady_clock;
 double elapsed_ms(Clock::time_point start) {
     return MS * std::chrono::duration<double>(Clock::now() - start).count();
 }
-
-// Anonymous private mapping of `count` doubles, unmapped on destruction; data() is null on failure.
-class Mapping {
-  public:
-    explicit Mapping(int64_t count) : bytes_(static_cast<std::size_t>(count) * sizeof(double)) {
-        void* p = mmap(nullptr, bytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        data_ = p == MAP_FAILED ? nullptr : static_cast<double*>(p);
-    }
-    ~Mapping() {
-        if (data_ != nullptr) {
-            munmap(data_, bytes_);
-        } else {
-            // nothing mapped
-        }
-    }
-    Mapping(const Mapping&) = delete;
-    Mapping& operator=(const Mapping&) = delete;
-    double* data() const { return data_; }
-
-  private:
-    std::size_t bytes_;
-    double* data_ = nullptr;
-};
 
 // What the sweep chunks read and write: vectors of n = g P doubles and the per-chunk sums.
 struct Vectors {
@@ -417,14 +393,22 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     report.stage_ms[STAGE_SETUP] += elapsed_ms(start);
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
-    const Mapping vectors((restart + 1 + EXTRA_VECTORS) * n);
-    if (vectors.data() == nullptr) {
+    const int64_t count = (restart + 1 + EXTRA_VECTORS) * n;
+    if (s.vectors == nullptr ||
+        s.vectors->bytes() != static_cast<std::size_t>(count) * sizeof(double)) {
+        s.vectors.reset(); // the old mapping goes first: one at the peak
+        s.vectors = std::make_unique<Mapping>(count);
+    } else {
+        // the last solve's vectors: their pages are already faulted in
+    }
+    if (s.vectors->data() == nullptr) {
+        s.vectors.reset();
         return AK_E_MEMORY;
     }
     std::vector<double> partial(
         static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2)));
     for (int64_t v = 0; v < s.n_velocity; ++v) {
-        double* basis = vectors.data();
+        double* basis = s.vectors->data();
         Krylov kr{s,
                   class_tables(s, v),
                   threads,

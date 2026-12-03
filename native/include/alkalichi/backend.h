@@ -110,7 +110,8 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask; the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
    first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class without drive gets delta = 0 and
-   residual 0. The Krylov basis lives in an anonymous private mmap for the call. deviation may alias initial.
+   residual 0. The Krylov basis lives in an anonymous private mmap kept with the slab for its next solve (remapped when restart
+   or the shapes change, freed by ak_slab_destroy). deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART] or
    max_restarts < 0. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
 #define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
