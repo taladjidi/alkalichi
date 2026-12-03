@@ -906,12 +906,14 @@ def _box_state_shape(medium: NonlocalMedium) -> tuple:
 
 def _native_chi_map(
     medium: NonlocalMedium,
-    intensity: np.ndarray,
+    intensity,
     initial: SlabState | None,
     tolerance: float,
     method: str,
-) -> tuple[Array, SlabState]:
+) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """chi_map by ak_slab_solve of library method: the whole solve and the readout in one call.
+
+    A device intensity ("cuda" only) gives chi on the device, complex128.
 
     The library interpolates the intensity on the table nodes itself (as interpolation_weights).
     The start is extrapolated by the library ("native" and "metal" on the host, "cuda" on the GPU); when it
@@ -939,7 +941,11 @@ def _native_chi_map(
         _slab(medium, method), *problem, start, overwrite=fresh
     )
     state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
-    return jnp.asarray(solution.chi), _converged(state, tolerance)
+    chi = solution.chi
+    return (
+        chi if isinstance(chi, cuda.DeviceArray) else jnp.asarray(chi),
+        _converged(state, tolerance),
+    )
 
 
 def _boxed(
@@ -1284,12 +1290,13 @@ def chi_map(
     initial: SlabState | None = None,
     tolerance: float = SOLVE_TOLERANCE,
     method: str | None = None,
-) -> tuple[Array, SlabState]:
+) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """Nonlocal susceptibility of one slab for a frozen intensity map.
 
     Method "native" runs the whole solve and the readout in one call of the CPU library
     (alkalichi.native.slab_solve, float64), "cuda" in one call of the CUDA library
-    (alkalichi.cuda.slab_solve, float64, never picked by default), "metal" in one call of the
+    (alkalichi.cuda.slab_solve, never picked by default: float32 certified in float64, or
+    float32 alone under set_precision("float32")), "metal" in one call of the
     Metal library (alkalichi.metal.slab_solve, never picked by default): float32 GMRES on the
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
@@ -1302,6 +1309,8 @@ def chi_map(
         medium: Precomputed medium.
         intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
             Pixels outside the cell use the thermal populations (no vapour there physically).
+            With "cuda" it may also be a float64 C-contiguous device array of the window's shape
+            (__cuda_array_interface__, e.g. a CuPy array; the solve runs on its stream).
             On a plane grid it may also be finer than the window, (f_x n_x, f_y n_y) with whole
             f_x, f_y >= 1 (not both 1), not with "cuda" ("metal" solves on the GPU and reads chi
             out on the CPU): the medium is then built on the
@@ -1342,7 +1351,8 @@ def chi_map(
 
     Returns:
         chi on the window (on the fine window for a finer intensity), complex, the intensity's
-        shape; and the SlabState (on the window, also for a finer intensity), which holds this
+        shape: a JAX array, or a complex128 cuda.DeviceArray for a device intensity; and the
+        SlabState (on the window, also for a finer intensity), which holds this
         slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
         n_velocity x n_g x P float64 with a library method (P the cell's pixels on the box,
         810 693 at 512^2 x 25 um) and n_velocity x n_g x box with "jax". The library methods
@@ -1390,7 +1400,11 @@ def chi_map(
     if any(factor != 1 for factor in factors):
         return _fine_chi_map(medium, intensity, factors, initial, tolerance, method)
     elif method in SLAB_LIBRARIES:
-        concrete = np.asarray(intensity, dtype=float)
+        concrete = (
+            intensity
+            if method == "cuda" and cuda.on_device(intensity)
+            else np.asarray(intensity, dtype=float)
+        )
         return _native_chi_map(medium, concrete, initial, tolerance, method)
     else:
         return _jax_chi_map(

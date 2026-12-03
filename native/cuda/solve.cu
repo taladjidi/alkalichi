@@ -292,15 +292,15 @@ template <class T> const T* thermal_of(const ProblemTables& tables) {
     }
 }
 
-// chi of the deviation into the host array chi.
+// chi of the deviation into chi, host or device memory.
 void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& tables,
               const double* deviation, double* chi) {
     const int64_t count = PARTS * s.window_x * s.window_y;
     Device<double> device_chi = device<double>(count);
     chi_readout(s, stream, {tables.thermal.get(), tables.readout.get(), tables.trace.get()},
                 deviation, device_chi.get());
-    check(cudaMemcpyAsync(chi, device_chi.get(), count * sizeof(double), cudaMemcpyDeviceToHost,
-                          stream));
+    check(
+        cudaMemcpyAsync(chi, device_chi.get(), count * sizeof(double), cudaMemcpyDefault, stream));
     check(cudaStreamSynchronize(stream));
 }
 

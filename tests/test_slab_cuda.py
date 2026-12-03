@@ -288,6 +288,47 @@ def test_unknown_solver_raises():
 
 
 @needs_device
+@pytest.mark.parametrize("power", [POWER, 0.0], ids=["lit", "dark"])
+def test_device_intensity_gives_the_host_chi_on_the_device(power):
+    # Same solve, same inputs: the chi of a device intensity is the host path's to the bit.
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, power, WAIST)
+    host, host_state = chi_map(medium, intensity, method="cuda")
+    chi, state = chi_map(medium, cuda.DeviceArray.from_host(intensity), method="cuda")
+    assert isinstance(chi, cuda.DeviceArray)
+    assert chi.dtype == np.complex128
+    assert chi.shape == (SMALL_WINDOW, SMALL_WINDOW)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))
+    assert state.residual == host_state.residual
+    if power == 0.0:
+        np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
+    else:
+        pass
+
+
+@pytest.mark.parametrize(
+    "interface",
+    [
+        {"typestr": "<f4"},
+        {"shape": (SMALL_WINDOW, SMALL_WINDOW + 1)},
+        {"strides": (8, 8 * SMALL_WINDOW)},
+        {"mask": object()},
+    ],
+    ids=["float32", "shape", "transposed", "masked"],
+)
+def test_device_intensity_outside_the_contract_raises(interface):
+    # Checked before any device call: runs without CUDA.
+    window = (SMALL_WINDOW, SMALL_WINDOW)
+    array = type("Foreign", (), {})()
+    array.__cuda_array_interface__ = {
+        "shape": window, "typestr": "<f8", "data": (1, False), "version": 3, **interface,
+    }  # fmt: skip
+    assert cuda.on_device(array)
+    with pytest.raises(ValueError, match="a device intensity must be float64"):
+        cuda._device_window(array, window)
+
+
+@needs_device
 @pytest.mark.parametrize("prepared", ["tau", "tau=0"])
 def test_slab_apply_matches_native(prepared):
     """A M y on the GPU and the CPU, prepared on a Gaussian's node weights; at tau = 0, M = 1."""
@@ -441,6 +482,8 @@ def test_device_array_round_trip():
     host = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
     device = cuda.DeviceArray.from_host(host)
     np.testing.assert_array_equal(np.asarray(device), host)
+    # JAX reads its __cuda_array_interface__ first: a CPU JAX must still get the values.
+    np.testing.assert_array_equal(np.asarray(jnp.asarray(device)), host)
     assert np.asarray(device, dtype=np.float32).dtype == np.float32
     with pytest.raises(ValueError, match="no host view"):
         np.array(device, copy=False)

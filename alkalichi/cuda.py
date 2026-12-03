@@ -20,6 +20,7 @@ import pathlib
 import warnings
 import weakref
 
+import jax.numpy as jnp
 import numpy as np
 
 from alkalichi import native
@@ -38,6 +39,8 @@ SOLVER_PRECISIONS = {
     "float32": 1,
     "mixed": 2,
 }  # slab_solve's solvers (steady.SOLVER_PRECISION names): ak_precision AK_F64, AK_F32, AK_MIXED in backend.h
+CUDA_ARRAY_INTERFACE = 3  # __cuda_array_interface__ version (numba.readthedocs.io)
+DEVICE_INTENSITY = np.dtype(np.float64)  # what slab_solve reads from a device intensity
 MAX_CORRECTIONS = (
     3  # float32 corrections of a "mixed" class (native/cuda/solve.cu MAX_CORRECTIONS)
 )
@@ -143,30 +146,32 @@ def _free(address: int) -> None:
 
 
 class DeviceArray:
-    """A C-contiguous float64 array in device memory, freed once unreachable.
+    """A C-contiguous float64 (or complex128) array in device memory, freed once unreachable.
 
     Not copyable or picklable (copy, deepcopy and pickle raise TypeError): a copy would share the
-    device memory without owning it. Copy it to the host with np.asarray first.
+    device memory without owning it. Copy it to the host with np.asarray first, or view it on the
+    device through its __cuda_array_interface__ (cupy.asarray, torch.as_tensor, ...), which keeps
+    it alive.
 
     Attributes:
         shape: The array's shape.
-        dtype: float64.
+        dtype: float64, or complex128 (chi of a device intensity).
         address: Device address of the first element.
     """
 
-    dtype = np.dtype(np.float64)
-
-    def __init__(self, shape: tuple[int, ...]) -> None:
+    def __init__(self, shape: tuple[int, ...], dtype=np.float64) -> None:
         """Allocate an uninitialised array of shape.
 
         Args:
             shape: The array's shape.
+            dtype: Its element type.
 
         Raises:
             RuntimeError: If the CUDA library is not available or ak_cuda_alloc fails (out of
                 memory names the remedies).
         """
         self.shape = tuple(int(n) for n in shape)
+        self.dtype = np.dtype(dtype)
         out = ctypes.c_void_p()
         _check(
             "ak_cuda_alloc",
@@ -210,7 +215,7 @@ class DeviceArray:
         if copy is False:
             raise ValueError("a DeviceArray has no host view; copy it with np.asarray")
         else:
-            host = np.empty(self.shape)
+            host = np.empty(self.shape, dtype=self.dtype)
         _check(
             "ak_cuda_copy",
             int(
@@ -220,6 +225,26 @@ class DeviceArray:
             ),
         )
         return host if dtype is None else host.astype(dtype, copy=False)
+
+    def __jax_array__(self):
+        """A JAX array of a host copy: jnp.asarray reads this before __cuda_array_interface__.
+
+        shortcut: copies through the host even under a CUDA jaxlib; read the interface instead
+        once JAX runs the slab on the GPU.
+        """
+        return jnp.asarray(self.__array__())
+
+    @property
+    def __cuda_array_interface__(self) -> dict:
+        """CUDA array interface version 3: C-contiguous, writable, its work complete (no stream)."""
+        return {
+            "shape": self.shape,
+            "typestr": self.dtype.str,
+            "data": (self.address, False),
+            "version": CUDA_ARRAY_INTERFACE,
+            "strides": None,
+            "stream": None,
+        }
 
     def __reduce_ex__(self, protocol):
         """Refuse copy, deepcopy and pickle: a copy would share the device memory it frees."""
@@ -260,9 +285,46 @@ def combine(
     return out
 
 
-def _context(precision: int = native.PRECISIONS["float64"]) -> native._Context:
-    """ak_context of the CUDA calls: device memory, the legacy default stream, an ak_precision."""
-    return native._Context(None, AK_DEVICE, native.N_THREADS, precision, 0.0)
+def _context(
+    precision: int = native.PRECISIONS["float64"], stream: int | None = None
+) -> native._Context:
+    """ak_context of the CUDA calls: device memory, a stream (None: legacy default), an ak_precision."""
+    return native._Context(stream, AK_DEVICE, native.N_THREADS, precision, 0.0)
+
+
+def on_device(array) -> bool:
+    """True iff array is in device memory: it has a __cuda_array_interface__."""
+    return hasattr(array, "__cuda_array_interface__")
+
+
+def _device_window(array, window_shape: tuple[int, int]) -> tuple[int, int | None]:
+    """Address and stream of a device intensity (__cuda_array_interface__) of the window.
+
+    The stream is the interface's: 1 the legacy default stream, 2 the per-thread one, else a
+    cudaStream_t, None for none; ak_slab_solve runs on it, after the producer's work.
+
+    Raises:
+        ValueError: Unless the array is float64, C-contiguous, unmasked and of window_shape.
+    """
+    interface = array.__cuda_array_interface__
+    shape = tuple(interface["shape"])
+    strides = interface.get("strides")
+    contiguous = strides is None or tuple(strides) == (
+        window_shape[1] * DEVICE_INTENSITY.itemsize,
+        DEVICE_INTENSITY.itemsize,
+    )
+    if (
+        np.dtype(interface["typestr"]) != DEVICE_INTENSITY
+        or shape != tuple(window_shape)
+        or not contiguous
+        or interface.get("mask") is not None
+    ):
+        raise ValueError(
+            f"a device intensity must be float64, C-contiguous and unmasked, of the window's "
+            f"shape {tuple(window_shape)}; got {interface['typestr']} {shape}, strides {strides}"
+        )
+    else:
+        return int(interface["data"][0]), interface.get("stream")
 
 
 def _solver_precision(solver: str | None) -> int:
@@ -432,7 +494,8 @@ def slab_solve(
     Args:
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
             intensity, as `slab_prepare`).
-        intensity: I on the window [Wx, Wy], W/m^2.
+        intensity: I on the window [Wx, Wy], W/m^2: a host array, or a float64 C-contiguous
+            device array (__cuda_array_interface__; the solve runs on its stream).
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
         trace: Trace vectors at the table nodes [n_nodes, V, g].
@@ -450,7 +513,7 @@ def slab_solve(
 
     Returns:
         The SlabSolution; its deviation is a DeviceArray (initial itself with overwrite), chi a
-        host array.
+        host array, or a complex128 DeviceArray for a device intensity.
 
     Raises:
         ValueError: If the slab is unknown, an array does not fit the slab (checked before any
@@ -461,12 +524,25 @@ def slab_solve(
     """
     precision = _solver_precision(solver)
     shape = slab_shape(slab_id)
+    device = on_device(intensity)
+    address, stream = (
+        _device_window(intensity, shape.window_shape) if device else (None, None)
+    )
     problem = native._slab_problem(
         shape,
         None if initial is None else tuple(np.shape(initial)),
-        (intensity, thermal, readout, trace),
+        (
+            np.empty(shape.window_shape) if device else intensity,
+            thermal,
+            readout,
+            trace,
+        ),
         (tolerance, restart, max_restarts),
-    )
+    )  # a device intensity: an unread host stand-in checks the shape, its address is replaced
+    if device:
+        problem.struct.intensity = address
+    else:
+        pass
     start = (
         initial
         if initial is None or isinstance(initial, DeviceArray)
@@ -477,12 +553,18 @@ def slab_solve(
         if overwrite and start is not None
         else DeviceArray((shape.n_velocity, shape.n_ground, shape.pixels))
     )
-    chi, report = native._solve_slab(
-        native._SlabCall(_library(), _context(precision), slab_id, _check),
+    if device:
+        chi = DeviceArray(shape.window_shape, np.complex128)
+        chi_address = chi.address
+    else:
+        host_chi = np.empty(shape.window_shape, dtype=np.complex128)
+        chi, chi_address = host_chi, host_chi.ctypes.data
+    report = native._solve_slab(
+        native._SlabCall(_library(), _context(precision, stream), slab_id, _check),
         problem.struct,
-        shape.window_shape,
         None if start is None else start.address,
         deviation.address,
+        chi_address,
     )
     return native._slab_solution(chi, deviation, report)
 

@@ -223,7 +223,8 @@ class SlabSolution(NamedTuple):
     """Result of `slab_solve`.
 
     Attributes:
-        chi: Susceptibility on the window [Wx, Wy], complex.
+        chi: Susceptibility on the window [Wx, Wy], complex; on the GPU from alkalichi.cuda for a
+            device intensity.
         deviation: delta = F - p_th packed on the mask [V, g, P]; on the GPU from alkalichi.cuda.
         residual: Largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (relative to the
             deviation the drive builds in one dwell time): by the operator, or formed from the
@@ -236,7 +237,7 @@ class SlabSolution(NamedTuple):
         stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h).
     """
 
-    chi: np.ndarray
+    chi: "np.ndarray | DeviceArray"
     deviation: "np.ndarray | DeviceArray"
     residual: float
     tau: float
@@ -1835,26 +1836,25 @@ def _slab_problem(
 def _solve_slab(
     call: _SlabCall,
     problem: _SlabProblem,
-    window_shape: tuple[int, int],
     initial: int | None,
     deviation: int,
-) -> tuple[np.ndarray, _SlabReport]:
+    chi: int,
+) -> _SlabReport:
     """ak_slab_solve of call with the deviation pointers initial and deviation.
 
     Args:
         call: Library, context and slab.
         problem: The ak_slab_problem struct of `_slab_problem`; its arrays must outlive the call.
-        window_shape: (Wx, Wy) of chi.
         initial: Address of the initial deviation, None to start from 0.
         deviation: Address of the deviation's output.
+        chi: Address of chi's output [Wx, Wy] complex128.
 
     Returns:
-        chi [Wx, Wy] and the report.
+        The report.
 
     Raises:
         RuntimeError: From call.check if ak_slab_solve fails.
     """
-    chi = np.empty(window_shape, dtype=np.complex128)
     report = _SlabReport()
     status = int(
         call.lib.ak_slab_solve(
@@ -1863,15 +1863,15 @@ def _solve_slab(
             ctypes.pointer(problem),
             initial,
             deviation,
-            chi.ctypes.data,
+            chi,
             ctypes.pointer(report),
         )
     )
     call.check("ak_slab_solve", status)
-    return chi, report
+    return report
 
 
-def _slab_solution(chi: np.ndarray, deviation, report: _SlabReport) -> SlabSolution:
+def _slab_solution(chi, deviation, report: _SlabReport) -> SlabSolution:
     """The SlabSolution of an ak_slab_solve call."""
     return SlabSolution(
         chi,
@@ -1965,12 +1965,13 @@ def slab_solve(
     )
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
     deviation = _solution_buffer(shape, start, overwrite)
-    chi, report = _solve_slab(
+    chi = np.empty(shape.window_shape, dtype=np.complex128)
+    report = _solve_slab(
         _SlabCall(_library(), context, slab_id),
         problem.struct,
-        shape.window_shape,
         None if start is None else start.ctypes.data,
         deviation.ctypes.data,
+        chi.ctypes.data,
     )
     return _slab_solution(chi, deviation, report)
 

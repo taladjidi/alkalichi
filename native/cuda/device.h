@@ -60,13 +60,14 @@ template <class T> Pinned<T> pinned(int64_t count) {
     return Pinned<T>(static_cast<T*>(pinned_bytes(count * static_cast<int64_t>(sizeof(T)))));
 }
 
-// count T host -> device on `stream`, then waits for it: src may be freed on return.
+// count T host or device -> device on `stream` (unified addressing tells which), then waits for
+// it: src may be freed on return.
 template <class T> void upload(T* dst, const T* src, int64_t count, cudaStream_t stream) {
-    check(cudaMemcpyAsync(dst, src, count * sizeof(T), cudaMemcpyHostToDevice, stream));
+    check(cudaMemcpyAsync(dst, src, count * sizeof(T), cudaMemcpyDefault, stream));
     check(cudaStreamSynchronize(stream));
 }
 
-// A device copy of host `count` T.
+// A device copy of `count` T in host or device memory.
 template <class T> Device<T> device_copy(const T* src, int64_t count, cudaStream_t stream) {
     Device<T> d = device<T>(count);
     upload(d.get(), src, count, stream);
