@@ -1,0 +1,396 @@
+"""Radiation trapping: flight probabilities, the Holstein kernel and the cylinder operator.
+
+The closed forms are Holstein's high-optical-depth transmissions and fundamental-mode
+escape factors (Holstein, Phys. Rev. 72, 1212 (1947) and Phys. Rev. 83, 1159 (1951)), as
+quoted by Colbert, PhD thesis, Lehigh 1990, eqs. 2.3.9a-b,
+https://preserve.lehigh.edu/system/files/derivatives/coverpage/425321.pdf#page=43, and by
+Huennekens & Gallagher, PRA 28, 238 (1983), eqs. (6a)-(9b),
+https://www.lehigh.edu/~jph7/website/Publications/RadiationDiffusion.pdf#page=3; the exact
+Lorentzian transmission and the thin-cylinder limit are derived in
+docs/explanation/radiation-trapping.md.
+"""
+
+import itertools
+import math
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from alkalichi import trapping
+from alkalichi.ballistic import radial_grid
+from alkalichi.basis import build_basis
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.susceptibility import (
+    collision_rates,
+    core_detuning,
+    linear_susceptibility,
+)
+from scipy import integrate, special
+
+TEMPERATURE = 273.15 + 150.0  # K; the working cell
+WAIST = 2.23e-3  # m; beam waist of the working point (sets the transit rate)
+WORKING_DETUNING = -2.5e9  # Hz from F = 2 -> F' = 3
+WING_DETUNING = -20e9  # Hz; a point of the log-spaced wing grid
+REFERENCE_NODES = 401  # Doppler nodes of the converged linear_susceptibility reference
+ABSORPTION_RTOL = (
+    1e-6  # k(nu) vs linear_susceptibility; measured 1.4e-8 (core, -2.5 GHz)
+)
+LINE_NODES = 401  # x = (nu - nu0) / (1/e half width) on [-8, 8] for the Gaussian line; Doppler asymptote and cylinder g unchanged to 1e-9 from 3201 nodes (measured)
+LINE_CUTOFF = 8.0  # |x| of the Gaussian line grid; exp(-64) is below rounding
+LORENTZ_NODES = 600  # Gauss-Legendre nodes in theta, x = tan(theta), for the Lorentzian line; T vs the closed form 3.4e-12 up to a = 1e4 (measured)
+BICKLEY_ARGUMENTS = (0.0, 1e-3, 0.5, 3.0, 20.0)
+BICKLEY_RTOL = 1e-7  # measured 1.5e-8 (Ki_2 at 1e-3), 2.5e-11 (Ki_3 at 1e-3)
+QUAD_RTOL = 1e-13  # scipy quad
+LORENTZ_DEPTHS = (0.1, 10.0, 1e3, 1e4)  # k0 rho
+LORENTZ_RTOL = 1e-9  # T vs exp(-a/2) I0(a/2); measured 3.4e-12
+DOPPLER_DEPTHS = (
+    1e4,
+    1e6,
+    1e8,
+)  # k0 rho; remainder of the two-term asymptote ~ 0.63 / ln^2(a), measured
+CYLINDER_DEPTH = 1e4  # k0 R of the escape-factor checks
+CYLINDER_NODES = (
+    64,
+    128,
+)  # radial nodes; g converges as 1/n, so 2 g(128) - g(64) is extrapolated
+DOPPLER_ESCAPE_RTOL = 0.03  # vs eq. 8b; measured 0.016 (0.019 from 128/256; 0.040 at k0 R = 1e3, 0.105 at 1e2: Holstein's asymptote)
+LORENTZ_ESCAPE_RTOL = 0.015  # vs eq. 9b; measured 0.0065 (0.0068 from 128/256)
+THIN_DEPTH = 1e-5  # k0 R of the optically thin checks
+THIN_RTOL = 5 * THIN_DEPTH  # the closed form drops attenuation, O(k R); measured 3.8e-5
+THICK_DEPTH = 1e3  # k0 R of the conservation checks
+CONSERVATION_ATOL = (
+    1e-12  # rows + escape, absorbed + escaped vs emitted; measured 1e-15 and 6e-14
+)
+RECIPROCITY_RTOL = 1e-12  # of max area P; measured 3e-18
+ESCAPE_RTOL = 1e-5  # uniform-source escape vs the line integral; measured 2.6e-6
+RADIAL_NODES = 64
+STRENGTH_RTOL = 1e-4  # int k dnu vs the Einstein-A sum rule; measured 1.5e-5 (the grid stops at +-1 THz)
+D2_DEGENERACY_RATIO = 4 / 2  # g_e / g_g = (2J' + 1) / (2J + 1) of the D2 line
+REFERENCE_SPLITTINGS = {  # Hz; Steck Rb87 rev 2.3.4 Fig. 2, https://steck.us/alkalidata/rubidium87numbers.pdf#page=26
+    "ground": 6.834682610904290e9,  # F = 1 <-> F = 2
+    "F3_F2": 266.6500e6,  # F' = 3 <-> F' = 2
+    "F2_F1": 156.9470e6,  # F' = 2 <-> F' = 1
+    "F1_F0": 72.2180e6,  # F' = 1 <-> F' = 0
+}
+THERMAL_SHARES = {1: 3 / 8, 2: 5 / 8}  # F-level populations (2F + 1) / 8
+STRENGTH_FACTORS = {  # S_FF' of D2; Steck Rb87 Table 8, https://steck.us/alkalidata/rubidium87numbers.pdf#page=20
+    (2, 3): 7 / 10,
+    (2, 2): 1 / 4,
+    (2, 1): 1 / 20,
+    (1, 2): 5 / 12,
+    (1, 1): 5 / 12,
+    (1, 0): 1 / 6,
+}
+EMISSION_GRID = (
+    -3.0e9,
+    10.0e9,
+    13001,
+)  # Hz, Hz, points: 1 MHz steps over both hyperfine groups
+EMISSION_ATOL = 5e-9  # of the normalised weights (peaks ~1e-4); measured 2.3e-9, from kHz-level differences between the package energies and Steck's splittings; a 1 MHz shift gives ~5e-7
+SOURCE_WIDTH = 0.2  # of R; Gaussian source exp(-2 r^2 / w^2) of the solve checks
+
+
+@pytest.fixture(scope="module")
+def vapour():
+    """Hyperfine Rb87 D2 basis, superoperators, rates and spectrum of the working cell."""
+    basis = build_basis("Rb87", ("D2",), "hyperfine")
+    sup = build_superoperators(basis)
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+    return basis, sup, rates, trapping.absorption_spectrum(basis, sup, "D2", rates)
+
+
+def _gaussian_line(depth):
+    """Pure Doppler line: k = depth exp(-x^2), CFR emission exp(-x^2) / sqrt(pi) dx."""
+    x = np.linspace(-LINE_CUTOFF, LINE_CUTOFF, LINE_NODES)
+    weight = np.full(x.size, x[1] - x[0])
+    weight[[0, -1]] /= 2
+    return depth * np.exp(-(x**2)), np.exp(-(x**2)) / math.sqrt(math.pi) * weight
+
+
+def _lorentz_line(depth):
+    """Pure Lorentzian line: k = depth / (1 + x^2), emission dx / (pi (1 + x^2)), x = tan(theta)."""
+    nodes, weights = np.polynomial.legendre.leggauss(LORENTZ_NODES)
+    return depth * np.cos(math.pi / 2 * nodes) ** 2, weights / 2
+
+
+def _line_centres():
+    """D2 hyperfine line centres from Steck's splittings, Hz from F = 2 -> F' = 3."""
+    upper = {3: 0.0}
+    upper[2] = upper[3] - REFERENCE_SPLITTINGS["F3_F2"]
+    upper[1] = upper[2] - REFERENCE_SPLITTINGS["F2_F1"]
+    upper[0] = upper[1] - REFERENCE_SPLITTINGS["F1_F0"]
+    lower = {2: 0.0, 1: -REFERENCE_SPLITTINGS["ground"]}
+    return {(f, fp): upper[fp] - lower[f] for f, fp in STRENGTH_FACTORS}
+
+
+def _reference_emission(detuning, weight, width):
+    """Sum over lines of (F share) S_FF' exp(-((nu - nu_FF') / width)^2), normalised."""
+    centres = _line_centres()
+    profile = sum(
+        THERMAL_SHARES[line[0]]
+        * factor
+        * np.exp(-(((detuning - centres[line]) / width) ** 2))
+        for line, factor in STRENGTH_FACTORS.items()
+    )
+    weights = profile * weight
+    return weights / weights.sum()
+
+
+def _bounds(radius, cell_radius):
+    """Annulus boundaries of cylinder_operator: 0, midpoints, the wall."""
+    return np.concatenate([[0.0], (radius[1:] + radius[:-1]) / 2, [cell_radius]])
+
+
+def _bickley_integrand(theta, order, x):
+    """cos^(n-1) theta exp(-x / cos theta), the integrand of Ki_n(x)."""
+    cosine = math.cos(theta)
+    return cosine ** (order - 1) * math.exp(-x / cosine) if cosine > 0 else 0.0
+
+
+def _bickley_quad(order, x):
+    """Ki_n(x) by scipy quad of its definition."""
+    return integrate.quad(
+        _bickley_integrand,
+        0.0,
+        math.pi / 2,
+        args=(order, x),
+        epsabs=0.0,
+        epsrel=QUAD_RTOL,
+        limit=200,
+    )[0]
+
+
+def _emission(vapour, kind):
+    """CFR emission weights of the working spectrum, full Voigt or Doppler core."""
+    basis, _, rates, spectrum = vapour
+    match kind:
+        case "voigt":
+            return trapping.voigt_emission(spectrum)
+        case "doppler":
+            return trapping.doppler_emission(spectrum, basis, "D2", rates)
+        case _:
+            raise ValueError(kind)
+
+
+def _ring_average(radius, cell_radius):
+    """Annulus averages of R E((r / R)^2), the thin-cylinder first flight per <k>."""
+    bounds = _bounds(radius, cell_radius)
+    return np.array(
+        [
+            integrate.quad(
+                _ring_integrand, inner, outer, args=(cell_radius,), epsrel=1e-12
+            )[0]
+            / (math.pi * (outer**2 - inner**2))
+            for inner, outer in itertools.pairwise(bounds)
+        ]
+    )
+
+
+def _ring_integrand(r, cell_radius):
+    """2 pi r R E(m = r^2 / R^2), scipy's ellipe parameter convention."""
+    return 2 * math.pi * r * cell_radius * special.ellipe((r / cell_radius) ** 2)
+
+
+def _chord_flight(y, cell_radius, absorption, emission):
+    """S of the full chord at impact parameter y."""
+    chord = 2 * math.sqrt(max(cell_radius**2 - y**2, 0.0))
+    return float(trapping.flight_integral(np.array([chord]), absorption, emission)[0])
+
+
+def _extrapolated_escape(absorption, emission):
+    """2 g(n2) - g(n1) on the CYLINDER_NODES grids of a unit cylinder: g converges as 1/n."""
+    coarse, fine = (
+        trapping.escape_factor(
+            trapping.cylinder_operator(radial_grid(n, 1.0).r, 1.0, absorption, emission)
+        )
+        for n in CYLINDER_NODES
+    )
+    return 2 * fine - coarse
+
+
+@pytest.mark.parametrize("order", [2, 3])
+def test_bickley_matches_its_definition(order):
+    got = trapping.bickley(order, np.array(BICKLEY_ARGUMENTS))
+    want = [_bickley_quad(order, x) for x in BICKLEY_ARGUMENTS]
+    np.testing.assert_allclose(got, want, rtol=BICKLEY_RTOL, atol=0)
+
+
+def test_bickley_at_zero():
+    got = [float(trapping.bickley(n, 0.0)) for n in (1, 2, 3)]
+    np.testing.assert_allclose(got, [math.pi / 2, 1.0, math.pi / 4], rtol=1e-14)
+
+
+def test_absorption_matches_linear_susceptibility(vapour):
+    basis, sup, rates, spectrum = vapour
+    mesh = tuple(jnp.asarray(a) for a in doppler_mesh(REFERENCE_NODES))
+    for detuning in (WORKING_DETUNING, WING_DETUNING):
+        index = int(np.argmin(abs(spectrum.detuning - detuning)))
+        chi = linear_susceptibility(
+            basis=basis,
+            sup=sup,
+            line="D2",
+            delta=core_detuning(basis, spectrum.detuning[index]),
+            rates=rates,
+            mesh=mesh,
+        )
+        want = 2 * math.pi / basis.wavelength["D2"] * float(chi.imag)
+        assert spectrum.absorption[index] == pytest.approx(want, rel=ABSORPTION_RTOL)
+
+
+def test_line_strength_matches_einstein_a(vapour):
+    """The line strength int k dnu equals N lambda^2 (g_e / g_g) A / (8 pi).
+
+    Hilborn eq. 29, sigma(omega) = (g_e / g_g) lambda^2 g(omega) A / 4, integrated over
+    nu = omega / 2 pi (https://arxiv.org/pdf/physics/0202029#page=6).
+    """
+    basis, _, rates, spectrum = vapour
+    wavelength = basis.wavelength["D2"]
+    want = (
+        float(rates.density)
+        * wavelength**2
+        * D2_DEGENERACY_RATIO
+        * basis.decay_rate["D2"]
+        / (8 * math.pi)
+    )
+    got = spectrum.absorption @ spectrum.weight
+    assert got == pytest.approx(want, rel=STRENGTH_RTOL)
+
+
+def test_doppler_emission_lines(vapour):
+    """Doppler-core emission: Gaussians of width k u at Steck's line centres, strengths (F share) S_FF'."""
+    basis, _, rates, _ = vapour
+    detuning = np.linspace(*EMISSION_GRID)
+    weight = np.full(detuning.size, detuning[1] - detuning[0])
+    weight[[0, -1]] /= 2
+    grid = trapping.Spectrum(detuning, np.zeros(detuning.size), weight)
+    got = trapping.doppler_emission(grid, basis, "D2", rates)
+    want = _reference_emission(
+        detuning, weight, float(rates.doppler_width) / (2 * math.pi)
+    )
+    np.testing.assert_allclose(got, want, rtol=0, atol=EMISSION_ATOL)
+
+
+def test_lorentz_transmission_closed_form():
+    """Pure Lorentzian line: T(a) = exp(-a/2) I0(a/2), a = k0 rho, -> (pi a)^-1/2 (eq. 2.3.9b)."""
+    absorption, emission = _lorentz_line(1.0)
+    got = trapping.transmission(np.array(LORENTZ_DEPTHS), absorption, emission)
+    want = special.ive(0, np.array(LORENTZ_DEPTHS) / 2)
+    np.testing.assert_allclose(got, want, rtol=LORENTZ_RTOL, atol=0)
+    depth = LORENTZ_DEPTHS[-1]
+    # first correction of the asymptote is 1 / (4 a) (DLMF 10.40.1, https://dlmf.nist.gov/10.40.E1)
+    assert got[-1] * math.sqrt(math.pi * depth) == pytest.approx(1, abs=1 / (2 * depth))
+
+
+def test_doppler_transmission_asymptote():
+    """Pure Doppler line: T(a) -> (1 - gamma_E / (2 ln a)) / (a sqrt(pi ln a)) (eq. 2.3.9a)."""
+    absorption, emission = _gaussian_line(1.0)
+    for depth in DOPPLER_DEPTHS:
+        got = trapping.transmission(np.array([depth]), absorption, emission)[0]
+        log = math.log(depth)
+        want = (1 - np.euler_gamma / (2 * log)) / (depth * math.sqrt(math.pi * log))
+        assert got == pytest.approx(want, rel=1 / log**2)
+
+
+@pytest.mark.parametrize(
+    ("line", "holstein", "rtol"),
+    [
+        (
+            _gaussian_line,
+            1.60 / (CYLINDER_DEPTH * math.sqrt(math.pi * math.log(CYLINDER_DEPTH))),
+            DOPPLER_ESCAPE_RTOL,
+        ),
+        (
+            _lorentz_line,
+            1.115 / math.sqrt(math.pi * CYLINDER_DEPTH),
+            LORENTZ_ESCAPE_RTOL,
+        ),
+    ],
+)
+def test_cylinder_escape_factor_matches_holstein(line, holstein, rtol):
+    """Fundamental-mode escape factor of an infinite cylinder, eqs. (8b) and (9b)."""
+    absorption, emission = line(CYLINDER_DEPTH)
+    assert _extrapolated_escape(absorption, emission) == pytest.approx(
+        holstein, rel=rtol
+    )
+
+
+def test_thin_cylinder_first_flight():
+    """Thin cylinder, k R << 1, uniform source: reabsorbed = <k> R E((r/R)^2), escape -> 1."""
+    absorption, emission = _gaussian_line(THIN_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    operator = trapping.cylinder_operator(radius, 1.0, absorption, emission)
+    mean_k = emission @ absorption
+    got = trapping.reabsorbed(operator, np.ones(radius.size))
+    np.testing.assert_allclose(
+        got, mean_k * _ring_average(radius, 1.0), rtol=THIN_RTOL, atol=0
+    )
+    assert operator.escape.min() > 1 - 2 * mean_k
+    assert trapping.escape_factor(operator) > 1 - 2 * mean_k
+    np.testing.assert_allclose(
+        trapping.scattering_count(operator),
+        1 - operator.escape,
+        rtol=2 * (1 - operator.escape.min()),
+    )
+
+
+def test_photon_conservation():
+    """Absorbed + escaped = emitted, per annulus and for the steady state."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    operator = trapping.cylinder_operator(radius, 1.0, absorption, emission)
+    np.testing.assert_allclose(
+        operator.transfer.sum(axis=1) + operator.escape,
+        1,
+        rtol=0,
+        atol=CONSERVATION_ATOL,
+    )
+    source = np.exp(-2 * radius**2 / SOURCE_WIDTH**2)
+    excited = trapping.holstein_solve(operator, source)
+    np.testing.assert_allclose(
+        excited - trapping.reabsorbed(operator, excited),
+        source,
+        rtol=0,
+        atol=CONSERVATION_ATOL,
+    )
+    escaped = (operator.area * operator.escape) @ excited
+    assert escaped == pytest.approx(operator.area @ source, abs=CONSERVATION_ATOL)
+
+
+def test_reciprocity():
+    """area[a] P[a, b] = area[b] P[b, a]."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    operator = trapping.cylinder_operator(
+        radial_grid(RADIAL_NODES, 1.0).r, 1.0, absorption, emission
+    )
+    flux = operator.area[:, None] * operator.transfer
+    np.testing.assert_allclose(flux, flux.T, rtol=0, atol=RECIPROCITY_RTOL * flux.max())
+
+
+def test_uniform_source_escape():
+    """Escape of a uniform source = (1 / (pi R^2)) int_{-R}^{R} S(2 sqrt(R^2 - y^2)) dy."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    operator = trapping.cylinder_operator(
+        radial_grid(RADIAL_NODES, 1.0).r, 1.0, absorption, emission
+    )
+    got = operator.area @ operator.escape / operator.area.sum()
+    want = (
+        integrate.quad(
+            _chord_flight,
+            -1.0,
+            1.0,
+            args=(1.0, absorption, emission),
+            epsabs=0,
+            epsrel=1e-10,
+            limit=200,
+        )[0]
+        / math.pi
+    )
+    assert got == pytest.approx(want, rel=ESCAPE_RTOL)
+
+
+def test_cylinder_operator_rejects_nodes_outside_the_wall():
+    with pytest.raises(ValueError, match="increasing node radii"):
+        trapping.cylinder_operator(
+            np.array([0.5, 1.5]), 1.0, *_gaussian_line(THICK_DEPTH)
+        )

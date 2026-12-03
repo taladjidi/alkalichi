@@ -74,6 +74,7 @@ explanation/poles
 explanation/tiers
 explanation/nonlocal
 explanation/dense-vapour
+explanation/radiation-trapping
 ```
 
 ```{toctree}

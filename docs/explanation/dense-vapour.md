@@ -148,7 +148,9 @@ and both ground levels; it is the form that applies to the model's $\chi$.
 **Radiation trapping.** A photon emitted on resonance is reabsorbed within a few µm (the
 resonant absorption length above), so the fluorescence of the pumped atoms does not leave
 the beam. In the model it does: spontaneous emission returns the atom to its ground
-levels and the photon is lost. Trapped light is nearly unpolarised and repumps the atoms
+levels and the photon is lost, unless `Rates.trapping` switches a local trapping rate on
+({doc}`../how-to/physics-terms`); {doc}`radiation-trapping` computes the photon transport
+for the working cell. Trapped light is nearly unpolarised and repumps the atoms
 it reaches, so it acts against the optical pumping that makes the nonlinearity. Matsko et
 al. measured the decay of a Zeeman coherence on the ⁸⁷Rb D1 line with a 2 mm beam and
 estimate that reabsorption inside the beam becomes significant above about

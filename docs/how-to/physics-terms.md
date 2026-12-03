@@ -156,6 +156,9 @@ by 10 % is thus not monotonic in $I$: 0.74, 0.91, 0.39 and 0.24 at the four inte
 A fixed `Rates.trapping` table stores $\chi(0, R)$ as `chi_zero`, so its
 $\chi_\mathrm{NL}$ holds the saturation part only.
 
+Neither $f$ nor $R_\mathrm{trap}$ is known from this model: {doc}`../explanation/radiation-trapping`
+computes the photon transport that sets them, for the working cell.
+
 ## Rescale a rate
 
 For example, use the thesis transit rate $1.128\,u/w$ instead of alkalichi's

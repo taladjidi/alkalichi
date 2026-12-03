@@ -1,0 +1,468 @@
+"""Radiation trapping: the Holstein-Biberman kernel of resonance photons in a cylinder, in numpy.
+
+Under complete frequency redistribution (CFR) an excited atom emits a photon with spectrum
+phi(nu) in a random direction. It is absorbed at distance rho with density
+K(rho) = -(dT/drho) / (4 pi rho^2), where T(rho) = int phi(nu) exp(-k(nu) rho) dnu is the
+probability to fly farther than rho, and the excited fraction obeys n = s + K * n
+(Holstein, Phys. Rev. 72, 1212 (1947); stated as Colbert, PhD thesis, Lehigh 1990,
+eqs. 2.3.1-2.3.4, https://preserve.lehigh.edu/system/files/derivatives/coverpage/425321.pdf#page=41).
+A spectrum enters every function only as its absorption coefficients k_j and emission
+weights phi_j dnu_j (summing to 1): T(rho) = sum_j phi_j dnu_j exp(-k_j rho).
+
+In an infinite cylinder with a source uniform along z, the z-integrated kernel is a 2D
+kernel whose survival probability beyond a transverse distance s is
+T_perp(s) = sum_j phi_j dnu_j Ki_2(k_j s), with the Bickley-Naylor functions
+Ki_n(x) = int_0^{pi/2} cos^(n-1) theta exp(-x / cos theta) d theta
+(docs/explanation/radiation-trapping.md derives it). cylinder_operator discretises the
+2D problem by collision probabilities: annuli centred on the nodes of a radial grid, straight
+lines through them, and the exact flight integrals S(s) = int_0^s T_perp along each line,
+with walls that absorb every photon reaching them.
+"""
+
+import functools
+import math
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from scipy import interpolate
+
+from alkalichi.basis import Basis
+from alkalichi.doppler import convolution_grid, doppler_mesh
+from alkalichi.liouvillian import SuperOperators
+from alkalichi.susceptibility import (
+    Rates,
+    chi_prefactor,
+    coherence_slope,
+    core_detuning,
+    linear_susceptibility,
+)
+
+CORE_SPAN = (
+    -5.0e9,
+    12.0e9,
+)  # Hz from F = 2 -> F' = 3; >= 4.6 GHz (12 Doppler widths at 150 C) beyond the outer Rb87 D2 lines at -0.42 and +6.57 GHz
+POINTS_PER_LINEWIDTH = 4  # core grid nodes per homogeneous FWHM 2 gamma_perp, as in docs/explanation/doppler.md
+WING_EDGE = 1.0e12  # Hz; last wing detuning: Lorentzian emission beyond it is 2 gamma / (pi WING_EDGE) ~ 5e-6 of the line at 150 C, and k < 1e-3 /m there
+WING_POINTS = 300  # log-spaced wing detunings per side; ratio 1.018 between neighbours on the left wing
+WING_NODES = 41  # Doppler nodes of the wing chi(0); trapezoid weights sum to 1 to rounding from 41 nodes (alkalichi.doppler.doppler_mesh)
+SPECTRUM_BATCH = 512  # class detunings per vectorised batch of steady-state solves
+BICKLEY_NODES = 64  # Gauss-Legendre nodes in theta on [0, pi/2] for Ki_n(x)
+DEPTH_RANGE = (
+    1e-9,
+    1e3,
+)  # optical depths x of the flight table F(x) = pi / 4 - Ki_3(x); F = x below, pi / 4 above (Ki_3(1e3) < e^-1000)
+DEPTH_POINTS = 2000  # log-spaced x of the flight table
+CHORD_FLOOR = 1e-12  # m; shortest flight of the S(s) table, where S(s) / s = 1 - pi <k> s / 4 differs from 1 by < 1e-6 for <k> < 1e6 /m
+CHORD_POINTS = (
+    4000  # log-spaced s of the S(s) table, from CHORD_FLOOR to the cell diameter
+)
+CHORD_CHUNK = 200  # s points per flight_integral call while tabulating S (memory: CHORD_CHUNK x spectrum size)
+CHORD_NODES = 4  # Gauss-Legendre lines per annulus, in u with y = b_out - (b_out - b_in) u^2, which removes the sqrt(b_out - y) of the chord length
+
+
+class Spectrum(NamedTuple):
+    """Absorption spectrum of a vapour on a frequency grid.
+
+    Attributes:
+        detuning: Lab detuning from the reference transition, Hz, increasing, (m,).
+        absorption: Intensity absorption coefficient k = (2 pi / lambda) Im chi(0), 1/m, (m,).
+        weight: Trapezoid quadrature weights of the detuning grid, Hz, (m,).
+    """
+
+    detuning: np.ndarray
+    absorption: np.ndarray
+    weight: np.ndarray
+
+
+class CylinderOperator(NamedTuple):
+    """Collision probabilities of photons between the annuli of an infinite cylinder.
+
+    Attributes:
+        transfer: P[a, b], probability that a photon emitted uniformly in annulus a is
+            absorbed in annulus b, (n, n).
+        escape: Probability that a photon emitted in annulus a reaches the wall, (n,);
+            transfer.sum(1) + escape = 1 to rounding.
+        area: Annulus areas of the line quadrature, m^2, (n,).
+    """
+
+    transfer: np.ndarray
+    escape: np.ndarray
+    area: np.ndarray
+
+
+def absorption_spectrum(
+    basis: Basis, sup: SuperOperators, line: str, rates: Rates
+) -> Spectrum:
+    """Linear absorption coefficient k(nu) of the vapour, core grid plus Lorentzian wings.
+
+    On the uniform core grid CORE_SPAN, k is the Doppler convolution of the exact class
+    slopes (alkalichi.doppler.convolution_grid). The wings, log-spaced out to WING_EDGE, use
+    linear_susceptibility on a WING_NODES mesh. Both are chi(0) of the package, with its
+    hyperfine structure, self-broadening and both ground levels.
+
+    Args:
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        rates: Collision and Doppler rates.
+
+    Returns:
+        The Spectrum, detunings from the default reference of core_detuning.
+    """
+    gamma_perp = (basis.decay_rate[line] + float(rates.self_broadening)) / 2 + float(
+        rates.transit
+    )
+    step = 2 * gamma_perp / (2 * math.pi) / POINTS_PER_LINEWIDTH
+    laser, classes, weights = convolution_grid(
+        CORE_SPAN, step, float(rates.doppler_width) / (2 * math.pi)
+    )
+    slopes = jax.lax.map(
+        functools.partial(coherence_slope, sup, line, rates=rates),
+        jnp.asarray(core_detuning(basis, classes)),
+        batch_size=SPECTRUM_BATCH,
+    )
+    prefactor = chi_prefactor(float(rates.density), basis.reduced_dipole[line])
+    core = prefactor * np.convolve(np.asarray(slopes), weights, mode="valid").imag
+    left = -np.geomspace(WING_EDGE, -CORE_SPAN[0], WING_POINTS + 1)[:-1]
+    right = np.geomspace(CORE_SPAN[1], WING_EDGE, WING_POINTS + 1)[1:]
+    mesh = tuple(jnp.asarray(a) for a in doppler_mesh(WING_NODES))
+    wings = jax.lax.map(
+        functools.partial(
+            _wing_chi, basis=basis, sup=sup, line=line, rates=rates, mesh=mesh
+        ),
+        jnp.asarray(core_detuning(basis, np.concatenate([left, right]))),
+    )
+    detuning = np.concatenate([left, laser, right])
+    chi_imag = np.concatenate(
+        [np.asarray(wings[: left.size]).imag, core, np.asarray(wings[left.size :]).imag]
+    )
+    return Spectrum(
+        detuning,
+        2 * math.pi / basis.wavelength[line] * chi_imag,
+        _trapezoid_weights(detuning),
+    )
+
+
+def _wing_chi(delta, *, basis, sup, line, rates, mesh):
+    """chi(0) at core detuning delta, for jax.lax.map."""
+    return linear_susceptibility(
+        basis=basis, sup=sup, line=line, delta=delta, rates=rates, mesh=mesh
+    )
+
+
+def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
+    """Trapezoid weights of the increasing nodes x: sum(w f) is the trapezoid integral."""
+    half = np.diff(x) / 2
+    return np.concatenate([half, [0.0]]) + np.concatenate([[0.0], half])
+
+
+def voigt_emission(spectrum: Spectrum) -> np.ndarray:
+    """CFR emission weights phi_j dnu_j proportional to k: the full Voigt profile.
+
+    Kirchhoff's relation phi(nu) = k(nu) / int k holds with statistical excited
+    populations. It also redistributes the natural Lorentzian wings, which are coherent
+    scattering in the atom frame; see docs/explanation/radiation-trapping.md.
+
+    Args:
+        spectrum: Absorption spectrum.
+
+    Returns:
+        Emission weights, (m,), summing to 1.
+    """
+    weights = spectrum.absorption * spectrum.weight
+    return weights / weights.sum()
+
+
+def doppler_emission(
+    spectrum: Spectrum, basis: Basis, line: str, rates: Rates
+) -> np.ndarray:
+    """CFR emission weights of the Doppler core only: each hyperfine line a Gaussian of width k u.
+
+    The lines have the strengths rho_g pi_ge^2 of default_velocity_points and no
+    homogeneous width (Holstein's Doppler limit; Huennekens & Colbert, JQSRT 41, 439
+    (1989), https://www.lehigh.edu/~jph7/website/Publications/OnRadiativeTransport.pdf,
+    advise ignoring natural broadening in the trapping integrals).
+
+    Args:
+        spectrum: Absorption spectrum; only its grid is used.
+        basis: Level basis of the isotope.
+        line: "D1" or "D2".
+        rates: Collision and Doppler rates.
+
+    Returns:
+        Emission weights, (m,), summing to 1.
+    """
+    energy = np.asarray(basis.energy)
+    ground = np.asarray(basis.ground)
+    excited = np.asarray(basis.excited[line])
+    resonance = energy[excited][None, :] - energy[ground][:, None]  # rad/s
+    centres = (resonance - core_detuning(basis, 0.0)) / (2 * math.pi)  # Hz, lab
+    strengths = (
+        np.asarray(basis.rho_thermal)[ground][:, None]
+        * np.asarray(basis.pi_dipole[line])[np.ix_(ground, excited)] ** 2
+    )
+    width = float(rates.doppler_width) / (2 * math.pi)
+    offsets = (spectrum.detuning[:, None] - centres.ravel()[None, :]) / width
+    weights = np.exp(-(offsets**2)) @ strengths.ravel() * spectrum.weight
+    return weights / weights.sum()
+
+
+def transmission(distance, absorption, emission) -> np.ndarray:
+    """Probability T(rho) that an emitted photon flies farther than rho.
+
+    Args:
+        distance: Distances rho, m, any shape.
+        absorption: Absorption coefficients k_j, 1/m, (m,).
+        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+
+    Returns:
+        T(rho), shape of distance.
+    """
+    return np.exp(-np.multiply.outer(distance, absorption)) @ emission
+
+
+def kernel(distance, absorption, emission) -> np.ndarray:
+    """Holstein kernel K(rho) = -(dT/drho) / (4 pi rho^2), 1/m^3; int K d^3 r = 1.
+
+    Args:
+        distance: Distances rho > 0, m, any shape.
+        absorption: Absorption coefficients k_j, 1/m, (m,).
+        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+
+    Returns:
+        K(rho), shape of distance.
+    """
+    flux = np.exp(-np.multiply.outer(distance, absorption)) @ (emission * absorption)
+    return flux / (4 * math.pi * np.asarray(distance) ** 2)
+
+
+def bickley(order: int, x) -> np.ndarray:
+    """Bickley-Naylor function Ki_n(x) = int_0^{pi/2} cos^(n-1) theta exp(-x / cos theta) d theta.
+
+    Gauss-Legendre in theta with BICKLEY_NODES nodes. Ki_1(0) = pi / 2, Ki_2(0) = 1,
+    Ki_3(0) = pi / 4, and dKi_n / dx = -Ki_(n-1).
+
+    Args:
+        order: n >= 1.
+        x: Arguments x >= 0, any shape.
+
+    Returns:
+        Ki_n(x), shape of x.
+    """
+    cosine, weight = _theta_rule()
+    decay = np.exp(-np.multiply.outer(x, 1 / cosine))
+    return decay @ (weight * cosine ** (order - 1))
+
+
+def _theta_rule() -> tuple[np.ndarray, np.ndarray]:
+    """cos(theta) at the Gauss-Legendre nodes on [0, pi/2], and the weights."""
+    nodes, weights = np.polynomial.legendre.leggauss(BICKLEY_NODES)
+    return np.cos(math.pi / 4 * (nodes + 1)), math.pi / 4 * weights
+
+
+def transverse_transmission(distance, absorption, emission) -> np.ndarray:
+    """Probability T_perp(s) that a photon lands beyond transverse distance s (z-integrated).
+
+    Args:
+        distance: Transverse distances s, m, (p,).
+        absorption: Absorption coefficients k_j, 1/m, (m,).
+        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+
+    Returns:
+        T_perp(s) = sum_j phi_j dnu_j Ki_2(k_j s), (p,).
+    """
+    return np.array([bickley(2, absorption * s) @ emission for s in distance])
+
+
+def flight_integral(distance, absorption, emission) -> np.ndarray:
+    """S(s) = int_0^s T_perp(t) dt = sum_j phi_j dnu_j (pi / 4 - Ki_3(k_j s)) / k_j, m.
+
+    Args:
+        distance: Transverse distances s >= 0, m, (p,).
+        absorption: Absorption coefficients k_j > 0, 1/m, (m,).
+        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+
+    Returns:
+        S(s), (p,).
+    """
+    table = _depth_table()
+    depth = np.multiply.outer(distance, absorption)
+    return _log_table(table, depth) @ (emission / absorption)
+
+
+def _depth_table() -> interpolate.CubicSpline:
+    """Cubic spline of ln F against ln x, F(x) = pi / 4 - Ki_3(x), on DEPTH_RANGE."""
+    depth = np.geomspace(*DEPTH_RANGE, DEPTH_POINTS)
+    cosine, weight = _theta_rule()
+    flight = -np.expm1(-np.multiply.outer(depth, 1 / cosine)) @ (weight * cosine**2)
+    return interpolate.CubicSpline(np.log(depth), np.log(flight))
+
+
+def _log_table(table: interpolate.CubicSpline, x) -> np.ndarray:
+    """f(x) from a ln f(ln x) spline: f proportional to x below its range, constant above."""
+    x = np.asarray(x, dtype=float)
+    log_x = np.log(x, out=np.full_like(x, -np.inf), where=x > 0)
+    low, high = table.x[0], table.x[-1]
+    return np.exp(table(np.clip(log_x, low, high)) + np.minimum(log_x - low, 0.0))
+
+
+def cylinder_operator(
+    radius: np.ndarray, cell_radius: float, absorption, emission
+) -> CylinderOperator:
+    """Collision probabilities between the annuli centred on the radial nodes, absorbing wall.
+
+    The annulus of node i spans the midpoints to its neighbours (0 for the first, the wall
+    for the last). Lines of impact parameter y in [0, R] cross the annuli in segments; along
+    a line, a photon born uniformly on segment [a0, a1] is absorbed on a later segment
+    [b0, b1] with probability
+    (S(b0 - a0) - S(b0 - a1) - S(b1 - a0) + S(b1 - a1)) / (a1 - a0), on its own segment
+    with 1 - S(a1 - a0) / (a1 - a0), and escapes past the last boundary otherwise. Rotation
+    symmetry makes the line integral over y with a fixed direction the full 2D average.
+    Per line the probabilities sum to 1 exactly, and the line quadrature also defines the
+    areas, so photons are conserved to rounding and area[a] P[a, b] = area[b] P[b, a].
+
+    Args:
+        radius: Node radii, m, increasing in (0, cell_radius), (n,); e.g. RadialGrid.r.
+        cell_radius: Wall radius R, m.
+        absorption: Absorption coefficients k_j > 0, 1/m, (m,).
+        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+
+    Returns:
+        The CylinderOperator.
+
+    Raises:
+        ValueError: If the nodes are not increasing inside (0, cell_radius).
+    """
+    radius = np.asarray(radius, dtype=float)
+    if not (radius[0] > 0 and radius[-1] < cell_radius and np.all(np.diff(radius) > 0)):
+        raise ValueError(
+            f"need increasing node radii inside (0, {cell_radius}); got {radius[0]} ... {radius[-1]}"
+        )
+    else:
+        bounds = np.concatenate([[0.0], (radius[1:] + radius[:-1]) / 2, [cell_radius]])
+    table = _chord_table(2 * cell_radius, absorption, emission)
+    n = radius.size
+    nodes, weights = np.polynomial.legendre.leggauss(CHORD_NODES)
+    flux = np.zeros((n, n + 1))  # emitter annulus x (absorber annulus, then the wall)
+    length = np.zeros(n)
+    for inner in range(n):
+        width = bounds[inner + 1] - bounds[inner]
+        for node, weight in zip((nodes + 1) / 2, weights / 2, strict=True):
+            y = bounds[inner + 1] - width * node**2
+            dy = 4 * width * node * weight  # |dy/du| du, doubled for the lines at -y
+            line_flux, line_length = _line_probabilities(table, bounds[inner:], y)
+            flux[inner:, inner:n] += dy * line_flux[:, :-1]
+            flux[inner:, n] += dy * line_flux[:, -1]
+            length[inner:] += dy * line_length
+    return CylinderOperator(flux[:, :n] / length[:, None], flux[:, n] / length, length)
+
+
+def _chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline:
+    """Cubic spline of ln S against ln s, s from CHORD_FLOOR to longest, from flight_integral."""
+    distance = np.geomspace(CHORD_FLOOR, longest, CHORD_POINTS)
+    flight = np.concatenate(
+        [
+            flight_integral(chunk, absorption, emission)
+            for chunk in np.array_split(distance, CHORD_POINTS // CHORD_CHUNK)
+        ]
+    )
+    return interpolate.CubicSpline(np.log(distance), np.log(flight))
+
+
+def _line_probabilities(
+    table: interpolate.CubicSpline, bounds: np.ndarray, y: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Flux between the annuli crossed by the line of impact parameter y, and their lengths.
+
+    Args:
+        table: S(s) spline from _chord_table.
+        bounds: Annulus boundaries from the innermost annulus the line crosses to the wall,
+            (count + 1,), with bounds[0] <= y < bounds[1].
+        y: Impact parameter, m.
+
+    Returns:
+        Length-weighted probabilities (count, count + 1): [a, b] for absorption in annulus b, last
+        column for escape; and the chord length in each annulus, (count,).
+    """
+    half = np.sqrt(bounds[1:] ** 2 - y**2)
+    points = np.concatenate([-half[::-1], half])
+    count = half.size
+    annulus = np.abs(
+        np.arange(2 * count - 1) - (count - 1)
+    )  # segment -> annulus, relative
+    reach = np.maximum(points[None, :] - points[:, None], 0.0)
+    flight = _log_table(table, reach)
+    second = flight[:-1, :-1] - flight[1:, :-1] - flight[:-1, 1:] + flight[1:, 1:]
+    segment = np.diff(points)
+    pair = second + np.diag(segment)
+    escape = flight[:-1, -1] - flight[1:, -1]
+    onehot = np.equal.outer(annulus, np.arange(count)).astype(float)
+    flux = np.concatenate(
+        [onehot.T @ pair @ onehot, (onehot.T @ escape)[:, None]], axis=1
+    )
+    return flux, onehot.T @ segment
+
+
+def holstein_solve(operator: CylinderOperator, source: np.ndarray) -> np.ndarray:
+    """Steady excited fraction n = s + M n of the Holstein equation on the annuli.
+
+    M[b, a] = area[a] P[a, b] / area[b] turns the excited fraction of annulus a into
+    excitations per atom of annulus b: emission rate Gamma n_a, absorbed share P[a, b].
+
+    Args:
+        operator: Collision probabilities of the cylinder.
+        source: Excited fraction s that the direct excitation would give per annulus, (n,).
+
+    Returns:
+        Excited fraction n, (n,).
+    """
+    reabsorption = _reabsorption_matrix(operator)
+    return np.linalg.solve(np.eye(source.size) - reabsorption, source)
+
+
+def reabsorbed(operator: CylinderOperator, excitation: np.ndarray) -> np.ndarray:
+    """M n: excitations per atom by photons from the excited fraction n, in units of Gamma.
+
+    Gamma reabsorbed(op, n) with the solution n of holstein_solve is the trapping pumping
+    rate R_trap per atom, s^-1; with the source s alone, its first-reabsorption part.
+
+    Args:
+        operator: Collision probabilities of the cylinder.
+        excitation: Excited fraction per annulus, (n,).
+
+    Returns:
+        Reabsorbed excitation per annulus, (n,).
+    """
+    return _reabsorption_matrix(operator) @ excitation
+
+
+def _reabsorption_matrix(operator: CylinderOperator) -> np.ndarray:
+    """M[b, a] = area[a] P[a, b] / area[b]."""
+    return (operator.area[:, None] * operator.transfer).T / operator.area[:, None]
+
+
+def escape_factor(operator: CylinderOperator) -> float:
+    """Holstein escape factor g = 1 - lambda_max(P): decay rate of the fundamental mode / Gamma.
+
+    Args:
+        operator: Collision probabilities of the cylinder.
+
+    Returns:
+        g.
+    """
+    return 1.0 - float(np.max(np.linalg.eigvals(operator.transfer).real))
+
+
+def scattering_count(operator: CylinderOperator) -> np.ndarray:
+    """Mean number of reabsorptions before escape of a photon emitted in each annulus.
+
+    Args:
+        operator: Collision probabilities of the cylinder.
+
+    Returns:
+        N = (1 - P)^-1 P 1, (n,).
+    """
+    transfer = operator.transfer
+    return np.linalg.solve(np.eye(transfer.shape[0]) - transfer, transfer.sum(axis=1))
