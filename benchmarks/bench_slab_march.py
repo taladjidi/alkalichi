@@ -1,7 +1,7 @@
 """Operator calls and seconds of tier-2 march slabs against their initial guess, as one JSON line.
 
 Usage: uv run python benchmarks/bench_slab_march.py --window 256 [--slabs 6] [--threads 16]
-       [--full-table] [--method cuda|metal]
+       [--full-table] [--method cuda|metal] [--host-check]
 The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel = WINDOW * PIXEL
 / window). A Gaussian beam whose power is multiplied by --power-drift and whose waist by
 --waist-drift from one slab to the next is marched with chi_map (--method, "native", "cuda" or "metal"),
@@ -17,7 +17,8 @@ MiB in use at the peak of the chi_map call that solves the slab above the use be
 (the march's own step: 3 held deviations, the start the solution overwrites, the Krylov basis and
 the slab), polled with cudaMemGetInfo. With "metal" each solve also gives the library's costs
 (metal.slab_stats): command buffers waited for, float64 checks, refinement passes, GPU ms,
-check ms and their exposed part.
+check ms and their exposed part, and the classes checked in float64 ("host_checked"; all of them
+with --host-check, which turns the device acceptance off).
 """
 
 import argparse
@@ -88,6 +89,9 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
     )
+    parser.add_argument(
+        "--host-check", action="store_true", help="metal: check every class in float64"
+    )
     return parser.parse_args()
 
 
@@ -115,7 +119,7 @@ def _timed(
         stats = metal.slab_stats(_slab(medium, "metal"))
         row["metal"] = {
             name: _significant(getattr(stats, name)) for name, _ in metal.Stats._fields_
-        }
+        } | {"host_checked": stats.host_checked}
     else:
         pass  # the CPU and CUDA libraries report no more
     return row
@@ -154,6 +158,10 @@ def _step(
 def main() -> None:
     """March --slabs slabs, compare the starts of the measured ones, print one JSON line."""
     args = _arguments()
+    if args.method == "metal":
+        metal.configure(host_check=args.host_check)
+    else:
+        pass  # host_check is the Metal solve's
     pixel = WINDOW * PIXEL / args.window
     medium, _ = _medium(
         argparse.Namespace(

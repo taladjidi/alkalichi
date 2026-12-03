@@ -1,18 +1,16 @@
 // float32 Metal kernels of the tier-2 plane slab (native/metal/slab.cpp, solve.cpp): ports of
 // native/cuda/pixels.cu and sweeps.cu with the arithmetic of native/cpu/slab_pixel.h, one velocity
-// class per dispatch. The host prepends "#define G <g>" (ground states) and compiles this source at
-// run time with fast math off. Tables are column-major g x g blocks, class-major
-// [V][n_nodes][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row] floats, row = 2 (By / 2 +
-// 1), transformed in place by VkFFT (real to complex).
+// class per dispatch. The host prepends the defines G (ground states), SWEEP_THREADS (threads of a
+// sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h (slab.cpp
+// kernel_prelude), and compiles this source at run time with fast math off. Tables are column-major
+// g x g blocks, class-major [V][n_nodes][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row]
+// floats, row = 2 (By / 2 + 1), transformed in place by VkFFT (real to complex).
 #include <metal_stdlib>
 using namespace metal;
 
 #define GG (G * G)
 
-constant uint SWEEP_THREADS = 256; // threads of a sweep group: slab.cpp SWEEP_THREADS
-constant uint SWEEP_CHUNK = 8192;  // entries of one float32 partial sum: slab.cpp SWEEP_CHUNK
-constant uint SIMD = 32;           // lanes of a SIMD group on Apple GPUs
-constant uint DOT_BLOCK = 8;       // vectors per dots dispatch: slab.cpp DOT_BLOCK
+constant uint SIMD = 32; // lanes of a SIMD group on Apple GPUs
 
 struct Geo {
     uint box_x, box_y, row, half_y; // row: floats per padded box row; half_y = By / 2 + 1
@@ -389,6 +387,7 @@ dots(device const float* vectors [[buffer(0)]], constant uint& n [[buffer(1)]],
     }
 }
 
+// dots_1 .. dots_DOT_BLOCK (slab.h): slab.cpp compile looks each up (AK_E_PLAN if one is missing).
 #define DOTS_INSTANCE(B)                                                                           \
     template [[host_name("dots_" #B)]] kernel void dots<B>(                                        \
         device const float*, constant uint&, device const float*, device float*, constant uint4&,  \

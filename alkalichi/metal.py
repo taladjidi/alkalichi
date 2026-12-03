@@ -1,11 +1,13 @@
-"""Metal backend of the tier-2 plane slab solve: the library _alkalichi_metal, float32 certified in float64.
+"""Metal backend of the tier-2 plane slab solve: the library _alkalichi_metal, float32 on the GPU.
 
 The library (native/metal) is built on Apple by default (``ALKALICHI_METAL=0 uv sync`` leaves it
-out). Each class is solved by restarted GMRES in float32 on the GPU, then its residual
-b - A delta is formed in float64 on the CPU through the native library's slab (overlapped with
-the GPU's next class); a class above the tolerance gets up to REFINEMENTS correction solves. The
-reported residual is that float64 one: the solve is certified as the native one is, and
-`slab_solve` raises if any class stays above the tolerance (no RESIDUAL_SLACK).
+out). Each class is solved by restarted GMRES in float32 on the GPU. A class whose float32 true
+residual plus a measured margin (native/metal/solve.cpp, DEVICE_MARGIN) is within the tolerance is
+accepted there and reports that sum: a measured bound, not a rigorous one. Any other class, and
+every class with ``configure(host_check=True)``, has its residual b - A delta formed in float64
+on the CPU through the native library's slab (overlapped with the GPU's next class) and gets up
+to REFINEMENTS correction solves; it reports that float64 residual, and `slab_solve` raises if
+it stays above the tolerance (no RESIDUAL_SLACK).
 `available()` is False without the library, without the native library (it supplies the float64
 check), without a Metal device, or for another ABI version; nothing selects it automatically
 (nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's, with their
@@ -51,6 +53,8 @@ class Options(ctypes.Structure):
         inner_scale: The float32 stopping tolerance over the tolerance, >= 1 (> 1 forces
             refinements).
         lanes: Classes solved at once, each by its own host thread, 1 to LANES (overlap 0 uses 1).
+        host_check: 1 checks every class in float64 on the CPU; 0 accepts a class on the device
+            when its float32 residual is below the tolerance by the measured margin.
     """
 
     _fields_ = [
@@ -58,6 +62,7 @@ class Options(ctypes.Structure):
         ("check_threads", ctypes.c_int32),
         ("inner_scale", ctypes.c_double),
         ("lanes", ctypes.c_int32),
+        ("host_check", ctypes.c_int32),
     ]
 
 
@@ -76,6 +81,11 @@ class Stats(ctypes.Structure):
         ("device_mb", ctypes.c_double),
         ("worst_class", ctypes.c_int64),
     ]
+
+    @property
+    def host_checked(self) -> int:
+        """Classes checked in float64 on the CPU: one check per such class plus one per refinement."""
+        return self.checks - self.refinements
 
 
 def _declare(lib: ctypes.CDLL) -> None:
@@ -167,6 +177,7 @@ def configure(
     check_threads: int = 0,
     inner_scale: float = 1.0,
     lanes: int = LANES,
+    host_check: bool = False,
 ) -> None:
     """Set the process-wide options of the Metal solve (ak_metal_configure).
 
@@ -177,12 +188,16 @@ def configure(
             solve stops early and the float64 check sends classes to refinement (tests).
         lanes: Classes solved at once, each by its own host thread so that one's round trip hides
             behind the other's GPU work, 1 to LANES; overlap=False uses 1.
+        host_check: Check every class in float64 on the CPU (the residual is then certified); False
+            accepts a class on the device when its float32 true residual plus the measured margin
+            1e-6 (native/metal/solve.cpp DEVICE_MARGIN; measured, not rigorous) is within the
+            tolerance, and reports that sum as its residual.
 
     Raises:
         RuntimeError: If the library is not available or rejects the options (AK_E_SHAPE for
             inner_scale < 1, check_threads < 0 or lanes outside 1 to LANES).
     """
-    options = Options(int(overlap), check_threads, inner_scale, lanes)
+    options = Options(int(overlap), check_threads, inner_scale, lanes, int(host_check))
     native._check_status(
         "ak_metal_configure", _library().ak_metal_configure(ctypes.pointer(options))
     )
@@ -314,20 +329,22 @@ def slab_solve(
     *,
     overwrite: bool = False,
 ) -> native.SlabSolution:
-    """Solve every velocity class of a plane slab on the GPU, certified in float64, and read chi out.
+    """Solve every velocity class of a plane slab on the GPU, accepted or checked, and read chi out.
 
     Args are those of native.slab_solve (ak_slab_solve of the Metal library); the arrays stay
     on the host. n_threads drives the host passes and the float64 checks.
 
     Returns:
-        The SlabSolution: its residual is the largest float64 |b - A delta| over classes divided
-        by the reference tau |m (S - S0) p_th| (as native's), at most the tolerance;
+        The SlabSolution: its residual is the largest class residual, at most the tolerance: the
+        float64 |b - A delta| over the reference tau |m (S - S0) p_th| (as native's) of a class
+        checked on the CPU, the float32 one plus the measured margin 1e-6 of a class accepted
+        on the device (`configure` host_check=True checks every class);
         operator_calls the float32 GPU applications (the float64 ones are `slab_stats`.checks),
         stage_ms as in native/include/alkalichi/metal.h.
 
     Raises:
         ValueError, RuntimeError: As native.slab_solve.
-        RuntimeError: If a class's float64 residual still exceeds the tolerance after REFINEMENTS
+        RuntimeError: If a checked class's float64 residual still exceeds the tolerance after REFINEMENTS
             correction solves; the message names the class and its residual.
     """
     shape = slab_shape(slab_id)

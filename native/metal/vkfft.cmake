@@ -27,6 +27,9 @@ set(ALKALICHI_VKFFT_DOWNLOAD_DIR "${ALKALICHI_VKFFT_DOWNLOAD_DIR_DEFAULT}" CACHE
     "Directory the VkFFT tarball is kept in between builds")
 
 set(ALKALICHI_VKFFT_TARBALL "${ALKALICHI_VKFFT_DOWNLOAD_DIR}/vkfft-1.3.4.tar.gz")
+set(ALKALICHI_VKFFT_HELP "Set ALKALICHI_VKFFT_URL to a local copy of the v1.3.4 tarball, or \
+ALKALICHI_VKFFT_DOWNLOAD_DIR to a directory holding vkfft-1.3.4.tar.gz, or build without the Metal \
+library: ALKALICHI_METAL=0 uv sync (docs/contributing.md).")
 
 # Puts the tarball at TARBALL, unless it is there already, checked against ALKALICHI_VKFFT_SHA256.
 function(alkalichi_vkfft_fetch TARBALL)
@@ -38,16 +41,22 @@ function(alkalichi_vkfft_fetch TARBALL)
   if(kept STREQUAL ALKALICHI_VKFFT_SHA256)
     # kept from an earlier build
   elseif(EXISTS "${ALKALICHI_VKFFT_URL}")
-    file(COPY_FILE "${ALKALICHI_VKFFT_URL}" "${TARBALL}")
+    get_filename_component(directory "${TARBALL}" DIRECTORY)
+    file(MAKE_DIRECTORY "${directory}") # file(DOWNLOAD) makes it, COPY_FILE does not
+    file(COPY_FILE "${ALKALICHI_VKFFT_URL}" "${TARBALL}" RESULT copied)
+    if(NOT copied EQUAL 0)
+      message(FATAL_ERROR "VkFFT: copying ${ALKALICHI_VKFFT_URL} to ${TARBALL} failed: "
+              "${copied}. ${ALKALICHI_VKFFT_HELP}")
+    else()
+      # copied
+    endif()
   else()
     file(DOWNLOAD "${ALKALICHI_VKFFT_URL}" "${TARBALL}" STATUS status)
     list(GET status 0 code)
     if(NOT code EQUAL 0)
       file(REMOVE "${TARBALL}")
-      message(FATAL_ERROR "VkFFT: downloading ${ALKALICHI_VKFFT_URL} failed: ${status}. Set "
-              "ALKALICHI_VKFFT_URL to a local copy of the v1.3.4 tarball, or "
-              "ALKALICHI_VKFFT_DOWNLOAD_DIR to a directory holding vkfft-1.3.4.tar.gz, or build "
-              "without the Metal library: ALKALICHI_METAL=0 uv sync (docs/contributing.md).")
+      message(FATAL_ERROR "VkFFT: downloading ${ALKALICHI_VKFFT_URL} failed: ${status}. "
+              "${ALKALICHI_VKFFT_HELP}")
     else()
       # downloaded
     endif()

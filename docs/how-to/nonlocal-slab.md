@@ -151,25 +151,32 @@ remedies: start without the history (`state._replace(history=())`, 1.1 GiB less 
 default table), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
 
-On a Mac, `method="metal"` runs GMRES in float32 on the GPU and certifies it in float64:
-each velocity class's residual is formed again on the CPU from the float32 solution widened
-to float64 (overlapped with the GPU's next class), and a class that misses `tolerance` is
-refined, so `state.residual` is a float64 residual, the largest over the classes, and the
-state is float64 on the host as with `"native"`. Its $\chi$ differs from `"native"`'s by
-at most 4.2 × 10⁻⁷ of the light-induced change. In a march (`chi_map`'s default quadratic
-start) a slab takes 16.4, 47.8 and 195 ms at 128², 256² and 512² against 16.9, 65.0 and
-269 ms with `"native"`; a cold slab 43, 88 and 346 ms against 70, 362 and 1412 ms. These
-are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the
-default reduced table (19 classes × 5 populations), with this solver on commit f143dff
+On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 10⁻⁶ below
+`tolerance`. A velocity class whose float32 residual plus that margin meets `tolerance` is
+accepted on the GPU, and that sum is its residual. The margin is 7.6 times the largest
+float32 error of the residual measured on Gaussian, vortex and speckled beams: measured, not
+a rigorous bound. Any other class has its residual formed again in float64 on the CPU from
+the float32 solution widened to float64 (overlapped with the GPU's next class), and is
+refined if it misses `tolerance`. `alkalichi.metal.configure(host_check=True)` checks every
+class that way, so that `state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or
+less every class is checked anyway. The state is float64 on the host as with `"native"`.
+Its $\chi$ differs from `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on
+4-slab marches (GMRES stops a step later than native's), 5.8 × 10⁻⁷ with `host_check`. In a
+march (`chi_map`'s default quadratic start) a slab takes 17.0, 30.9 and 113 ms at 128², 256²
+and 512² against 17.0, 65.7 and 281 ms with `"native"` (16.4, 46.8 and 196 ms with
+`host_check`); a cold slab 45, 84 and 309 ms against 74, 340 and 1376 ms. These are medians
+of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default reduced
+table (19 classes × 5 populations)
 (`benchmarks/profiles/2026-12-03-metal-solve.md`). It is never picked by default; the Metal library is built by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves
 it out, and `method="metal"` then raises `ValueError`, as on a radial grid).
 
 The GPU holds the slab and, per class being solved (two at once), its Krylov basis and
 start in float32 and one transform box: about 80 MB at 128², 317 MB at 256² and 1.27 GB at
-512² (`alkalichi.metal.slab_stats`), in memory it shares with the CPU; at 1024² × 12.5 µm the
+512² (`alkalichi.metal.slab_stats` on the M3 Max), in memory it shares with the CPU; at 1024² × 12.5 µm the
 same per-pixel count gives about 5 GB (a closed form, not measured).
 `alkalichi.metal.configure` sets process-wide options: `lanes=1` solves one class at a
-time (about half the GPU memory when set before the first solve, up to 2.4 times slower),
+time (about half the GPU memory when set before the first solve; up to 2.4 times slower at
+128²–256², as fast at 512² warm: 206.6 against 204.6 ms, on the M3 Max),
 `overlap=False` checks each class after its solve, `check_threads` sizes the float64 check.
 
 ```{code-cell} python

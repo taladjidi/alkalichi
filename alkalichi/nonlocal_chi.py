@@ -1140,8 +1140,10 @@ def chi_map(
     (alkalichi.native.slab_solve, float64), "cuda" in one call of the CUDA library
     (alkalichi.cuda.slab_solve, float64, never picked by default), "metal" in one call of the
     Metal library (alkalichi.metal.slab_solve, never picked by default): float32 GMRES on the
-    Mac GPU, each class's residual then formed in float64 on the CPU and refined until it meets
-    the tolerance, so its state and residual are float64 as "native"'s; "jax" is the jitted JAX
+    Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
+    rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
+    refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class);
+    its state is float64 on the host as "native"'s; "jax" is the jitted JAX
     GMRES. All solve the same system to the same tolerance: their chi agree to within
     10 x tolerance of the light-induced change.
 

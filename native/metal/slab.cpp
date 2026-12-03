@@ -23,9 +23,11 @@
 namespace {
 
 constexpr int FFT_FORWARD = -1, FFT_INVERSE = 1; // VkFFTAppend directions
-constexpr uint64_t COALESCED_BYTES = 16; // VkFFT coalescedMemory: 32 or 64 split an axis of the
-                                         // 1125^2 box (2026-12-03-metal-kernels.md)
-constexpr int64_t LOOKUP_ROWS = 16;      // window rows per pool chunk of the node lookup
+constexpr uint64_t COALESCED_BYTES = 16;     // VkFFT coalescedMemory: 32 or 64 split an axis of the
+                                             // 1125^2 box (2026-12-03-metal-kernels.md)
+constexpr int64_t LOOKUP_ROWS = 16;          // window rows per pool chunk of the node lookup
+constexpr double MS_PER_S = 1e3;             // GPUStartTime and GPUEndTime are in s
+constexpr std::size_t MIN_BUFFER_BYTES = 16; // least bytes of a buffer: none is made empty
 constexpr uint32_t MULTIPLY_GROUP_X = 64, MULTIPLY_GROUP_Y = 4; // threads of a multiply group
 
 std::mutex g_registry;
@@ -69,11 +71,18 @@ MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, 
     }
 }
 
-// slab.metal compiled with "#define G g", fast math off (the float32 error budget of
+// The defines slab.metal takes from the host: its one definition of each value is slab.h's.
+std::string kernel_prelude(int64_t g) {
+    return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
+           std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
+           "u\n";
+}
+
+// slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
 // 2026-12-03-metal-kernels.md assumes IEEE division and no reassociation).
 std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
     NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-    const std::string source = "#define G " + std::to_string(g) + "\n" + ALKALICHI_METAL_KERNELS;
+    const std::string source = kernel_prelude(g) + ALKALICHI_METAL_KERNELS;
     MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
     options->setFastMathEnabled(false);
     NS::Error* error = nullptr;
@@ -326,7 +335,7 @@ double Batch::run() {
     if (buffer_->status() != MTL::CommandBufferStatusCompleted) {
         throw Failure{AK_E_DEVICE};
     } else {
-        return (buffer_->GPUEndTime() - buffer_->GPUStartTime()) * 1e3;
+        return (buffer_->GPUEndTime() - buffer_->GPUStartTime()) * MS_PER_S;
     }
 }
 
@@ -356,7 +365,7 @@ const ak_metal_cpu& cpu() {
 }
 
 Buffer shared_buffer(MTL::Device* device, std::size_t bytes) {
-    const std::size_t size = std::max<std::size_t>(bytes, 16);
+    const std::size_t size = std::max<std::size_t>(bytes, MIN_BUFFER_BYTES);
     Buffer b(device->newBuffer(size, MTL::ResourceStorageModeShared));
     if (b.get() == nullptr) {
         throw Failure{AK_E_MEMORY};

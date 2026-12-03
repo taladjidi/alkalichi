@@ -4,7 +4,9 @@
 certified scheme of `2026-12-03-mixed-precision.md`), the chunk dots combined and the Givens
 rotations applied on the host in float64, then one float64 residual per velocity class on the
 CPU, overlapped with the GPU's next classes, and at most 3 refinements per class. Timed against
-`method="native"` on the same Mac.
+`method="native"` on the same Mac. The default now accepts a class on the device by a measured
+margin instead ("Device acceptance", last section); the sections before it time the float64
+check of every class, `metal.configure(host_check=True)`.
 
 ## Configuration
 
@@ -145,3 +147,68 @@ Plus the CPU check's slab (the native library's, on the host). 1024² was not ru
   32² to 1e-6.
 - χ against native: at most 4.2e-7 (cold, 512²), 3.7e-7 warm, below the 10 × tolerance of the
   light-induced change both are held to; the float64 residual meets 1e-5 in every class.
+
+## Device acceptance
+
+A class whose float32 true residual r32 (|b − AMy| / reference, on the device) satisfies
+r32 + `DEVICE_MARGIN` ≤ tolerance is accepted without the float64 check and reports
+r32 + `DEVICE_MARGIN`; its float32 GMRES aims at tolerance − `DEVICE_MARGIN`. Every other class,
+every class with `metal.configure(host_check=True)`, and every class at a tolerance at or below
+the margin goes through the float64 check and its refinements as before.
+
+- `DEVICE_MARGIN` = 1e-6 = 7.6 × the largest |r32 − r64| measured, 1.32e-7 (512² vortex, 1 W,
+  march). r64 is the float64 check of the same widened solution; the scratch diagnostic build
+  printed both per class (scratch `quick/margin.py`, `quick/margin_table.py`; M3 Max, the
+  tests' medium of `tests/test_slab_metal.py` `_medium`, 23 classes, 12 mm window, tolerance
+  1e-5, 2070 classes over the cases below; beams as in the τ table above, at 1 W and 5 W). Max
+  |r32 − r64| per case, cold (23 classes) / the 4-slab march (92 classes, drift 0.99 in power
+  and 1.01 in waist per slab):
+
+  | window | Gaussian 1 W | Gaussian 5 W | vortex 1 W | vortex 5 W | speckled 1 W | speckled 5 W |
+  |---|---|---|---|---|---|---|
+  | 128² | 3.2e-8 / 1.1e-7 | 9.0e-9 / 3.1e-8 | 4.0e-8 / 1.3e-7 | 1.1e-8 / 3.0e-8 | 2.2e-8 / 6.7e-8 | 3.6e-9 / 1.3e-8 |
+  | 256² | 3.6e-8 / 6.6e-8 | 9.9e-9 / 2.8e-8 | 3.4e-8 / 1.3e-7 | 1.2e-8 / 3.1e-8 | 2.1e-8 / 6.5e-8 | 4.3e-9 / 1.6e-8 |
+  | 512² | 2.1e-8 / 9.0e-8 | 6.6e-9 / 2.6e-8 | 4.9e-8 / 1.3e-7 | 7.1e-9 / 2.9e-8 | 1.3e-8 / 6.9e-8 | 4.0e-9 / 1.4e-8 |
+
+  The sign is mixed (r64 > r32 in one half to two thirds of the classes); 1 W runs about 4
+  times 5 W (a weaker drive, a smaller reference); the window does not grow it.
+- The margin is measured, not rigorous. A rigorous bound on the float32 operator's error is
+  the FFT convolution's (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed.,
+  Thm 24.2, forward and inverse transform of 1152² points, log2 = 20.3 stages, η ≈ 6.7u):
+  with |u|, |m G*(λu)| and |δ| each at most 0.82 of the reference (diagnostic build), about
+  1.2e-5 of the reference: above the 1e-5 tolerance and 450 times the measured error, so it
+  would accept no class. `metal.configure(host_check=True)` is the certified mode.
+
+Timed in one queue session on the M3 Max (16 threads, 19 classes × 5 populations, tolerance
+1e-5; this patch on c0fb7e0; load 4.4–10.0, the solves' own threads included). Cold and warm:
+`quick/median.py W 9 check` (scratch), median of 9 (min–max) as above; march: `bench_slab_march.py
+--window W --tolerance 1e-5 --method native | metal --host-check | metal`, quadratic start, slabs
+3–5 × 3 reruns, median of 9. "forced" is `host_check=True`; stages are medians, ms, GPU summed
+over the two lanes; checked: classes checked in float64 per solve (`Stats.host_checked`); χ
+error as in the configuration, against native on the same start:
+
+| window | start | native | metal forced | metal default | gain | GPU | host | check | exposed | checked | calls forced / default | χ error forced / default |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 128² | march | 17.0 (15.7–21.3) | 16.4 (15.5–17.2) | 17.0 (15.7–17.4) | −4 % | 10.4 | 8.4 | 1.2 | 0.1 | 0 | 37–40 / 57–59 | – |
+| 128² | warm | 23.5 | 19.8 | 21.1 | −7 % | 14.3 | 10.7 | 1.4 | 0.0 | 0 | 57 / 76 | 2.1e-7 / 2.1e-7 |
+| 128² | cold | 73.6 | 46.1 | 44.5 | 3 % | 33.2 | 23.7 | 0.5 | 0.0 | 0 | 149 / 169 | 2.9e-7 / 2.9e-7 |
+| 256² | march | 65.7 (63.6–70.2) | 46.8 (45.4–47.7) | 30.9 (27.8–32.2) | 34 % | 27.5 | 9.7 | 3.5 | 0.1 | 0 | 36–38 / 53–59 | – |
+| 256² | warm | 98.2 | 50.2 | 40.6 | 19 % | 39.3 | 13.4 | 4.4 | 0.1 | 0 | 57 / 76 | 2.5e-7 / 2.5e-7 |
+| 256² | cold | 340.4 | 86.5 | 84.3 | 3 % | 98.1 | 28.0 | 2.0 | 0.1 | 0 | 149 / 169 | 3.5e-7 / 3.5e-7 |
+| 512² | march | 280.5 (267.3–302.1) | 195.8 (190.9–203.4) | 113.3 (105.7–119.2) | 42 % | 152.4 | 17.3 | 11.1 | 0.4 | 0 | 35–39 / 53–59 | – |
+| 512² | warm | 424.5 (421.0–434.5) | 201.9 (199.9–212.3) | 145.0 (140.3–146.4) | 28 % | 213.1 | 16.3 | 12.1 | 0.4 | 0 | 57 / 76 | 3.7e-7 / 3.7e-7 |
+| 512² | cold | 1376 (1370–1484) | 353.9 (344.8–451.5) | 309.4 (307.8–311.9) | 13 % | 502.4 | 32.0 | 7.2 | 0.4 | 0 | 149 / 169 | 4.2e-7 / 4.2e-7 |
+
+(gain: forced over default, 1 − default / forced; stages of the default.)
+
+- No class was checked in float64 in any default solve here, nor on the 4-slab marches of the
+  three beams at 5 W at 128² to 512² (scratch `quick/accept_probe.py`). The "check" stage left
+  is the widening of each class's float32 solution to float64 (the returned state).
+- Each class that ended on its Krylov estimate takes one more device application for its true
+  residual: +19 to +20 calls a solve. At 128² that cancels the check it saves.
+- χ: the bench gives none for the march; on the probe's marches the default differs from
+  native by at most 1.8e-5 (vortex, second slab, every window), since GMRES aims at
+  tolerance − margin and stops a step after native's, and the next starts differ; forced, at
+  most 5.8e-7.
+- Next bound of the 512² march: the GPU, 152 ms summed over the two lanes against 113 ms of
+  wall, with 19 of its 53–59 device applications the acceptance residuals of formed classes.

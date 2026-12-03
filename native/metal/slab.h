@@ -21,9 +21,10 @@
 // implementation); the others see the transform through encode_transform.
 
 constexpr uint32_t PIXEL_GROUP_X = 32, PIXEL_GROUP_Y = 8; // threads of a pixel kernel group
-constexpr uint32_t SWEEP_THREADS = 256;                   // slab.metal SWEEP_THREADS
-constexpr uint32_t SWEEP_CHUNK = 8192; // entries of one float32 partial sum: slab.metal SWEEP_CHUNK
-constexpr int32_t DOT_BLOCK = 8;       // vectors per dots dispatch: slab.metal DOT_BLOCK
+constexpr uint32_t SWEEP_THREADS = 256; // threads of a sweep group (defined for slab.metal too)
+constexpr uint32_t SWEEP_CHUNK =
+    8192;                        // entries of one float32 partial sum (defined for slab.metal)
+constexpr int32_t DOT_BLOCK = 8; // vectors per dots dispatch: slab.metal's dots_1 .. dots_8
 
 // A failed Metal or VkFFT call, or a failed CPU slab call: its status.
 struct Failure {

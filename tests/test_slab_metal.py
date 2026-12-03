@@ -1,7 +1,8 @@
 """Metal tier-2 plane slab solve (alkalichi.metal, chi_map method "metal") against the CPU library.
 
-The GPU solves in float32 and the CPU certifies each class in float64: residuals are checked
-against the float64 operator (conftest.operator_residuals), chi against the float64 native solve.
+The GPU solves in float32; each class is accepted on the device by the measured margin or checked
+in float64 on the CPU: residuals are checked against the float64 operator
+(conftest.operator_residuals), chi against the float64 native solve.
 """
 
 import functools
@@ -52,7 +53,7 @@ WAIST_DRIFT = 1.01  # waist ratio of consecutive march slabs (tests/test_slab_cu
 MARCH_SLABS = 4  # slabs of the march test; the last starts from a full history
 SEED = 20261202  # random y
 APPLY_RTOL = 1e-6  # max |A M y metal - native| / max |native|: float32 operator, 4.0e-7 at 512^2 (benchmarks/profiles/2026-12-03-metal-kernels.md)
-CHI_RTOL = 2e-6  # max |chi_metal - chi_native| / max |chi_native - chi_zero| at the same tolerance: 7.3e-7 at most on 7-slab marches (benchmarks/profiles/2026-12-03-mixed-precision.md)
+CHI_RTOL = 2e-6  # max |chi_metal - chi_native| / max |chi_native - chi_zero| at the same tolerance with host_check (the same GMRES steps): 7.3e-7 at most on 7-slab marches (benchmarks/profiles/2026-12-03-mixed-precision.md)
 FLOOR_TOLERANCE = 1e-6  # tolerance of the floor test: float32 reaches it, TF32 or one long float32 dot sum does not (mixed-precision study)
 FLOOR_SLACK = (
     1.1  # true residual over FLOOR_TOLERANCE allowed: 1.02 measured in the study
@@ -68,9 +69,14 @@ TIGHT_TOLERANCE = 1e-9  # below the float32 floor: met by the float64 refinement
 FORCING_SCALE = (
     1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
 )
-HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start (tests/test_slab_cuda.py CHI_SLACK)
+HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start or another stopping step, as device acceptance's (tests/test_slab_cuda.py CHI_SLACK; 1.8 measured, 128^2 to 512^2 vortex march)
 DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_cuda.py)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
+DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
+BEAMS = ("gaussian", "vortex", "speckled")  # profiles of the device-acceptance test
+SPECKLE_DEPTH = 0.5  # relative intensity modulation of the speckled beam
+SPECKLE_ORDER = 7  # azimuthal order of the speckled beam's modulation
+SPECKLE_SCALE = 1e-4  # m; radial scale of the speckled beam's modulation, sin(r / this)
 BROKEN_ENTRY = (
     1,
     0,
@@ -86,9 +92,38 @@ def _gaussian(radius, power, waist):
     return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
 
 
-def _assert_bound(reported, true):
-    """The reported residual bounds the float64 one from above, within the margin on its reference."""
-    assert true - RESIDUAL_ATOL <= reported <= true * (1 + REPORT_RTOL) + RESIDUAL_ATOL
+def _beam(name, window, power, waist):
+    """Gaussian, vortex or speckled beam on _medium(window)'s window, W/m^2.
+
+    The charge-1 vortex is 2 r^2 / w^2 times the Gaussian (the same power).
+    """
+    x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
+    radius = np.hypot(x[:, None], x[None, :])
+    gaussian = _gaussian(radius, power, waist)
+    match name:
+        case "gaussian":
+            return gaussian
+        case "vortex":
+            return gaussian * 2 * radius**2 / waist**2
+        case "speckled":
+            angle = np.arctan2(x[None, :], x[:, None])
+            modulation = np.cos(SPECKLE_ORDER * angle) * np.sin(radius / SPECKLE_SCALE)
+            return gaussian * (1 + SPECKLE_DEPTH * modulation)
+        case _:
+            raise ValueError(f"unknown beam {name!r}")
+
+
+def _assert_bound(reported, true, margin=0.0):
+    """The reported residual bounds the float64 one from above, within its margins.
+
+    The margin on the reference, plus `margin`: 2 DEVICE_MARGIN for device-accepted classes (their
+    margin and the float32 error it covers).
+    """
+    assert (
+        true - RESIDUAL_ATOL
+        <= reported
+        <= true * (1 + REPORT_RTOL) + RESIDUAL_ATOL + margin
+    )
 
 
 @functools.cache
@@ -185,7 +220,7 @@ def test_generic_ground_count_matches_jax():
 
 @needs_device
 def test_cold_and_warm_are_certified_and_match_native():
-    """Every class's float64 residual meets the tolerance, the reported one is their maximum, chi is native's."""
+    """Every class's float64 residual meets the tolerance, the reported one bounds them, chi is native's."""
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     cpu, cpu_state = chi_map(medium, intensity, method="native")
@@ -198,12 +233,13 @@ def test_cold_and_warm_are_certified_and_match_native():
     ):
         residuals = operator_residuals(medium, drive, solved.deviation)
         assert residuals.max() <= SOLVE_TOLERANCE
-        _assert_bound(solved.residual, residuals.max())
+        _assert_bound(solved.residual, residuals.max(), 2 * DEVICE_MARGIN)
         assert (
             isinstance(solved.deviation, np.ndarray)
             and solved.deviation.dtype == np.float64
         )
-        assert _chi_error(chi, reference, medium.chi_zero) <= CHI_RTOL
+        error = _chi_error(chi, reference, medium.chi_zero)
+        assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
 
 
 @needs_device
@@ -217,20 +253,61 @@ def test_dwell_time_matches_native():
 
 
 @needs_device
-def test_march_matches_native():
-    """A MARCH_SLABS march from the extrapolated starts: chi within CHI_RTOL of native's at every slab."""
-    medium, radius = _medium(SMALL_WINDOW)
+@pytest.mark.parametrize("beam", BEAMS)
+def test_device_acceptance_bounds_every_class(beam):
+    """Device acceptance, cold then along a MARCH_SLABS march: every class meets the tolerance.
+
+    Every class's float64 residual meets the tolerance, the reported one bounds them, chi is
+    native's to the tolerance (GMRES aims below it, so it may stop a step after native's); the
+    march's last slab checks fewer than all classes in float64 (else device acceptance never
+    fires).
+    """
+    medium, _ = _medium(SMALL_WINDOW)
     states = {"native": None, "metal": None}
     for k in range(MARCH_SLABS):
-        intensity = _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        intensity = _beam(
+            beam, SMALL_WINDOW, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k
+        )
         chis = {}
         for method in states:
             chis[method], states[method] = chi_map(
                 medium, intensity, states[method], method=method
             )
-        assert states["metal"].residual <= SOLVE_TOLERANCE
-        assert _chi_error(chis["metal"], chis["native"], medium.chi_zero) <= CHI_RTOL
+        residuals = operator_residuals(medium, intensity, states["metal"].deviation)
+        assert residuals.max() <= SOLVE_TOLERANCE
+        _assert_bound(states["metal"].residual, residuals.max(), 2 * DEVICE_MARGIN)
+        error = _chi_error(chis["metal"], chis["native"], medium.chi_zero)
+        assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
     assert len(states["metal"].history) == EXTRAPOLATION_HISTORY
+    n_velocity = states["metal"].deviation.shape[0]
+    assert metal.slab_stats(_slab(medium, "metal")).host_checked < n_velocity
+
+
+@needs_device
+@pytest.mark.parametrize(
+    ("options", "tolerance"),
+    [({"host_check": True}, SOLVE_TOLERANCE), ({}, FLOOR_TOLERANCE)],
+)
+def test_host_check_checks_every_class(options, tolerance):
+    """host_check, or a tolerance at the margin: every class is checked in float64.
+
+    The reported residual is the float64 one within the reference's margin, chi is native's to
+    float32.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    try:
+        metal.configure(**options)
+        solved = _library_solve(metal, medium, intensity, tolerance=tolerance)
+        stats = metal.slab_stats(_slab(medium, "metal"))
+    finally:
+        metal.configure()
+    assert stats.host_checked == solved.deviation.shape[0]
+    residuals = operator_residuals(medium, intensity, solved.deviation)
+    assert residuals.max() <= tolerance
+    _assert_bound(solved.residual, residuals.max())
+    cpu = _library_solve(native, medium, intensity, tolerance=tolerance)
+    assert _chi_error(solved.chi, cpu.chi, medium.chi_zero) <= CHI_RTOL
 
 
 @needs_device
@@ -394,6 +471,10 @@ def test_configure_rejects_bad_options():
     ):
         with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
             metal.configure(**options)
+    metal.configure(
+        lanes=metal.LANES
+    )  # LANES is AK_METAL_LANES: the largest the library takes
+    metal.configure()
 
 
 def test_metal_without_library_raises(monkeypatch):
