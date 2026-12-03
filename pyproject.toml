@@ -5,7 +5,7 @@ description = "Susceptibility of hot alkali vapours from the optical Bloch equat
 readme = "README.md"
 authors = [{ name = "Tangui Aladjidi" }]
 license = { text = "GPLv3" }
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
   "jax>=0.7",
   "numpy>=2",

@@ -18,8 +18,7 @@ blocks in order in one Python session.
 
 Neither package is on PyPI. Install NLSE as its
 [installation page](https://taladjidi.github.io/NLSE/installation.html) says, then
-alkalichi in the same environment. NLSE installs alkalichi from Python 3.12 only
-(alkalichi itself accepts 3.11, but its tests hang there on Linux):
+alkalichi in the same environment. alkalichi needs Python 3.12 or newer:
 
 ```bash
 uv sync --group alkalichi   # inside a clone of NLSE
