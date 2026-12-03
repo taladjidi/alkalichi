@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 8 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 9 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */

@@ -53,15 +53,12 @@ LAPACK_ROUTINES = (
     "zgetrf",
     "zgetrs",
     "zgecon",
-    "dgehrd",
-    "dormhr",
-    "dlahqr",
-)  # cython_lapack
+)  # cython_lapack; the geev path of the pole setup (native/cpu/poles.cpp)
 N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 8  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 9  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -245,7 +242,7 @@ _SLABS: dict[int, _SlabShape] = {}  # shapes of the live slabs, by id
 
 
 class _Lapack(ctypes.Structure):
-    """ctypes mirror of ak_lapack: seven LAPACK addresses in LAPACK_ROUTINES order."""
+    """ctypes mirror of ak_lapack: four LAPACK addresses in LAPACK_ROUTINES order."""
 
     _fields_ = [(name, ctypes.c_void_p) for name in LAPACK_ROUTINES]
 

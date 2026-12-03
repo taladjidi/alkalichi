@@ -23,26 +23,12 @@ using zgetrs_t = void(const char* trans, const int* n, const int* nrhs, std::com
 using zgecon_t = void(const char* norm, const int* n, std::complex<double>* a, const int* lda,
                       const double* anorm, double* rcond, std::complex<double>* work, double* rwork,
                       int* info);
-// dgehrd: LAPACK dgehrd, Hessenberg reduction.
-using dgehrd_t = void(const int* n, const int* ilo, const int* ihi, double* a, const int* lda,
-                      double* tau, double* work, const int* lwork, int* info);
-// dormhr: LAPACK dormhr, apply the Hessenberg reflectors from dgehrd.
-using dormhr_t = void(const char* side, const char* trans, const int* m, const int* n,
-                      const int* ilo, const int* ihi, double* a, const int* lda, double* tau,
-                      double* c, const int* ldc, double* work, const int* lwork, int* info);
-// dlahqr: LAPACK dlahqr, double-shift QR on a Hessenberg matrix (logicals passed as int).
-using dlahqr_t = void(const int* wantt, const int* wantz, const int* n, const int* ilo,
-                      const int* ihi, double* h, const int* ldh, double* wr, double* wi,
-                      const int* iloz, const int* ihiz, double* z, const int* ldz, int* info);
 
 struct ak_lapack {
     dgeev_t* dgeev;
     zgetrf_t* zgetrf;
     zgetrs_t* zgetrs;
     zgecon_t* zgecon;
-    dgehrd_t* dgehrd;
-    dormhr_t* dormhr;
-    dlahqr_t* dlahqr;
 };
 
 extern "C" AK_EXPORT ak_status ak_cpu_set_lapack(const ak_lapack* routines);

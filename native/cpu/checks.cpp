@@ -91,7 +91,6 @@ extern "C" AK_EXPORT int32_t ak_cpu_avx2_selected() {
 }
 
 bool lapack_bound(const ak_lapack* lap) {
-    return lap != nullptr && lap->dgehrd != nullptr && lap->dormhr != nullptr &&
-           lap->dlahqr != nullptr && lap->dgeev != nullptr && lap->zgetrf != nullptr &&
+    return lap != nullptr && lap->dgeev != nullptr && lap->zgetrf != nullptr &&
            lap->zgetrs != nullptr && lap->zgecon != nullptr;
 }
