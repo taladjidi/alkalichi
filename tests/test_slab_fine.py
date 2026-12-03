@@ -47,13 +47,14 @@ COMPONENTS = (
     0.5,
 )  # deviation of each kept population, a fraction of p_th: chi is blind to delta proportional to p_th
 NEEDS_METAL = pytest.mark.skipif(
-    not (metal.available() and native.available()),
+    not metal.available(),
     reason="Metal extension, Metal device or native extension missing",
 )
+METAL = pytest.param("metal", marks=NEEDS_METAL)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
 FINE_LIBRARIES = [  # methods whose fine readout is the CPU library's
     pytest.param("native", marks=NEEDS_NATIVE),
-    pytest.param("metal", marks=NEEDS_METAL),
+    METAL,
 ]
 FACTORS = ((2, 2), (3, 1), (1, 4))  # (f_x, f_y) of the tests
 UNIFORM_RTOL = 1e-12  # chi of a uniform beam against the window's: Lagrange weights sum to 1 to rounding, 1.1e-15 measured
@@ -360,8 +361,12 @@ def test_library_matches_the_jax_reference(method, window):
     medium = _medium(x, x)
     intensity = _fine_intensity(x, x, (2, 3), centre=centre)
     reference, _ = chi_map(medium, intensity, method="jax")
-    chi, _ = chi_map(medium, intensity, method=method)
+    chi, state = chi_map(medium, intensity, method=method)
     assert _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    # The method's own slab solved it (no fallback), and its state is packed on the host.
+    assert method in medium.slabs
+    assert isinstance(state.deviation, np.ndarray)
+    assert state.deviation.shape == nonlocal_chi._packed_shape(medium, method)
 
 
 @NEEDS_NATIVE
@@ -437,7 +442,7 @@ def test_state_is_the_windows_and_starts_the_next_slab(method):
     )
 
 
-@pytest.mark.parametrize("method", [*FINE_METHODS, FINE_LIBRARIES[1]])
+@pytest.mark.parametrize("method", [*FINE_METHODS, METAL])
 def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
     # The state lives on the window either way: a same-shape call's state starts a fine call on
     # the same medium, whose state starts a same-shape call again. A medium of another factor has
