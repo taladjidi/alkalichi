@@ -15,6 +15,8 @@ F = 2 → F′ = 3 transition; {doc}`detuning` covers the others).
 import matplotlib.pyplot as plt
 import numpy as np
 
+from alkalichi.constants import ISOTOPES
+from alkalichi.pumping import build_pumping_table
 from alkalichi.susceptibility import collision_rates
 from alkalichi.table import build_chi_table, production_basis, table_intensities
 ```
@@ -59,6 +61,7 @@ WAIST = 2.23e-3  # m
 DETUNINGS = np.arange(-6.0e9, -0.9e9, 0.5e9)  # Hz from F = 2 -> F' = 3
 INTENSITY_RANGE = (1e3, 1e5)  # W/m^2, one table node per decade
 WING = (-6.0e9, -3.0e9)  # Hz, where the printed power laws are measured
+DETUNING = -2.0e9  # Hz from F = 2 -> F' = 3, the reference regime, for the isotope comparison
 
 detunings = DETUNINGS
 tables = [
@@ -91,3 +94,40 @@ print(f"at {detunings[closest] / 1e9:g} GHz: Delta n(1e5 W/m^2) / Delta n(1e3 W/
 Between −6 and −3 GHz the index change at 10³ W/m² grows faster than $\alpha_0$, and at
 −1 GHz it saturates (both printed above; {doc}`../explanation/susceptibility` explains
 why). The same loop scans `temperature` or `waist`.
+
+## Model a natural-abundance or enriched cell
+
+The cell is isotopically pure by default: every Rb atom is of the basis isotope. For a
+natural-abundance or enriched cell, give {func}`~alkalichi.susceptibility.collision_rates`
+the fraction $\eta$ of the Rb atoms that are that isotope (`isotope_fraction`) and pass the
+rates to the tier-1 or tier-2 table with `rates=`. Only the density of absorbers, $N = \eta N_\mathrm{Rb}$,
+changes; the self-broadening and spin exchange come from collisions with every Rb atom and
+keep the total density $N_\mathrm{Rb}$ ({func}`~alkalichi.susceptibility.collision_rates`
+cites the sources).
+
+```{code-cell} python
+pure = collision_rates(basis, "D2", TEMPERATURE, WAIST)
+natural = collision_rates(basis, "D2", TEMPERATURE, WAIST, isotope_fraction=ISOTOPES["Rb87"].abundance)
+grid = {"intensity_min": INTENSITY_RANGE[0], "intensity_max": INTENSITY_RANGE[1], "points_per_decade": 1}
+for name, r in (("pure", pure), ("natural", natural)):
+    chi_table = build_chi_table(TEMPERATURE, WAIST, DETUNING, rates=r, **grid)
+    pumping = build_pumping_table(TEMPERATURE, DETUNING, rates=r, **grid)
+    print(f"{name:8s}: N = {float(r.density):.3e} m^-3, Gamma_self = {float(r.self_broadening):.3e} rad/s, "
+          f"R_SE = {float(r.ground_relaxation):.3e} s^-1, chi(0) = {chi_table.chi_zero:.3e}, "
+          f"tier-2 chi(0) = {pumping.readout[0].sum(axis=0) @ pumping.thermal:.3e}")
+```
+
+The density, and with it $\chi$ in both tiers (tier 2 reads $\chi(0)$ out of the
+thermal populations at the first node), is the pure cell's times the abundance (0.2783 for ⁸⁷Rb,
+[Steck Table 2](https://steck.us/alkalidata/rubidium87numbers.pdf#page=17)); the widths
+do not move. Two consequences:
+
+- The optical depth of the fluorescence scales with $\eta$ too, so a trapping factor
+  `trapping_factor=f` computed for the pure cell overstates the trapping: compute $f$
+  again from the $\eta$ rates ({func}`~alkalichi.trapping.absorption_spectrum`,
+  {doc}`../explanation/radiation-trapping`).
+- `ChiTable` and `PumpingTable` record the temperature but not $\eta$, so the temperature
+  alone no longer identifies the cell: keep $\eta$ with the tables you save.
+
+alkalichi computes the $\chi$ of one isotope: the other isotope's lines are not added, so
+$\eta$ alone does not describe a mixed cell at a detuning near them.

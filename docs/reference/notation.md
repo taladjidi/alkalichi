@@ -33,7 +33,9 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
 | $\gamma_c$ | rate of velocity-randomising collisions in tier 2 (default $R_\mathrm{SE}$) | s⁻¹ | `Transport.rate` |
 | $T$ | cell temperature | K | `temperature` arguments |
-| $N$ | number density of the isotope | m⁻³ | `Rates.density`, {func}`~alkalichi.rates.number_density` |
+| $N$ | number density of the isotope, $\eta N_\mathrm{Rb}$ | m⁻³ | `Rates.density` |
+| $N_\mathrm{Rb}$ | number density of all Rb atoms, from the vapour pressure; sets $\Gamma_\mathrm{self}$, $R_\mathrm{SE}$ and $\gamma_c$ | m⁻³ | {func}`~alkalichi.rates.number_density`, `Kinetics.density` |
+| $\eta$ | isotope fraction: share of the Rb atoms that are the basis isotope, 1 (default) in a pure cell | — | `isotope_fraction` of {func}`~alkalichi.susceptibility.collision_rates` |
 | $u$ | most probable speed $\sqrt{2k_BT/m}$ | m/s | {func}`~alkalichi.rates.most_probable_speed`, `Transport.speed` |
 | $ku$ | Doppler width | rad/s | `Rates.doppler_width` |
 | $v$ | atomic velocity along the beam | m/s | velocity classes, `n_velocity` |

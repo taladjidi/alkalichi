@@ -92,7 +92,7 @@ class Kinetics:
 
     Attributes:
         speed: Most probable speed u = sqrt(2 k_B T / m) of the vapour, m/s.
-        density: Background number density N, m^-3.
+        density: Background number density N_Rb of all Rb atoms (every isotope collides), m^-3.
         cross_section: Velocity-changing cross section sigma_vc, m^2; 0 switches collisions off.
         radius: Inner cell radius R, m.
         length: Slab length L, the period in z, m.

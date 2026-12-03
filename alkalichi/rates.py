@@ -70,7 +70,7 @@ def self_broadening_rate(line_name: str, line: LineData, density):
     Args:
         line_name: "D1" or "D2", selects the Weller 2011 prefactor.
         line: Line data of the transition.
-        density: Number density, m^-3.
+        density: Number density N_Rb of all Rb atoms (every isotope perturbs), m^-3.
 
     Returns:
         Gamma_self, rad/s (FWHM).
@@ -106,7 +106,7 @@ def spin_exchange_rate(temperature, mass, density):
     Args:
         temperature: Vapour temperature, K.
         mass: Atomic mass, kg.
-        density: Number density, m^-3.
+        density: Number density N_Rb of all Rb atoms (every isotope perturbs), m^-3.
 
     Returns:
         Spin-exchange rate, s^-1.

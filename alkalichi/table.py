@@ -497,6 +497,8 @@ def build_chi_table(
         rates: Rates of the cell; defaults to collision_rates at temperature and waist.
             Pass a modified copy (rates._replace(transit=0.0)) to switch a physics term
             off; temperature and waist are then only recorded in the table.
+            collision_rates(..., isotope_fraction=eta) gives a natural-abundance or
+            enriched cell (the table does not record eta).
         intensity_min: Lower grid edge, W/m^2.
         intensity_max: Upper grid edge, W/m^2.
         points_per_decade: Grid nodes per decade of intensity.

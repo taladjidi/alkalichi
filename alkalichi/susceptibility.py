@@ -36,13 +36,20 @@ TRAPPING_MAX_STEPS = 32  # Newton steps of trapping_fixed_point; max 10 measured
 # at 150 C, -2.5 GHz, f = 0.63 and 0.9 (docs/research/checks/trapping_sweep.py): 4-7 steps,
 # R within 4.5e-4 of float64, the 64-per-decade table within 2.3e-5 of float64.
 TRAPPING_RTOL = {"float64": 1e-12, "float32": 1e-5}
+# Dimensionless; fraction of the Rb atoms that are the basis isotope in an isotopically pure
+# cell, the default of collision_rates (owner's 87Rb cell, decision 2026-12-03).
+PURE_ISOTOPE_FRACTION = 1.0
+# Dimensionless; largest isotope fraction, every Rb atom of the basis isotope (a fraction).
+MAX_ISOTOPE_FRACTION = 1.0
 
 
 class Rates(NamedTuple):
     """Collision and Doppler rates of one vapour cell.
 
     Attributes:
-        density: Number density N, m^-3.
+        density: Number density N of the basis isotope, m^-3: eta N_Rb in a cell where a
+            fraction eta of the N_Rb rubidium atoms are that isotope (collision_rates). It is
+            the only rate that sets the size of chi (chi_prefactor).
         self_broadening: Self-broadening rate Gamma_self, rad/s.
         transit: Rate Gamma_t at which atoms cross the beam, s^-1; 0 switches transit off.
         ground_relaxation: Spin-exchange rate R_SE, s^-1; 0 switches spin exchange off.
@@ -61,27 +68,71 @@ class Rates(NamedTuple):
     trapping: Array | float = 0.0
 
 
-def collision_rates(basis: Basis, line: str, temperature, waist) -> Rates:
+def collision_rates(
+    basis: Basis,
+    line: str,
+    temperature,
+    waist,
+    *,
+    isotope_fraction: float = PURE_ISOTOPE_FRACTION,
+) -> Rates:
     """Density and all collision and Doppler rates at temperature T and beam waist w.
+
+    The Steck 2.3.4 eq. 1 vapour pressure of the Rb metal
+    (https://steck.us/alkalidata/rubidium87numbers.pdf#page=3) gives the density N_Rb of
+    all Rb atoms; a fraction eta = isotope_fraction of them are the basis isotope (1, the
+    default, for a pure cell, ISOTOPES[...].abundance for a natural one). The absorbers
+    scale with eta: density = eta N_Rb sets chi in every tier and the trapping optical
+    depth (Siddons 2008 eq. 24, https://arxiv.org/pdf/0805.1139#page=9, and eq. A.3,
+    https://arxiv.org/pdf/0805.1139#page=17). The perturbers are all Rb atoms: Gamma_self
+    and R_SE (so the tier-2 gamma_c = R_SE) use N_Rb, as does transport.default_kinetics.
+    Whether 85Rb-87Rb pairs broaden as resonantly as identical atoms is not settled: Weller
+    2011 derives beta for identical atoms (eq. 1, https://arxiv.org/pdf/1107.3092#page=1).
+    Their beta, fitted against N_Rb on the 87Rb D1 line of a natural cell, agrees with
+    that identical-atom value (https://arxiv.org/pdf/1107.3092#page=4): empirical support for
+    the convention, not a resolution. This follows ElecSus, whose one Gamma_self(N_Rb)
+    broadens both isotopes
+    (https://github.com/jameskeaveney/ElecSus/blob/0de6a48c54ecda47eda9d4750673a57454c94e43/elecsus/libs/spectra.py#L558-L581).
+    R_SE keeps the like-atom cross section; the 85Rb-87Rb one is 17 % lower, 1.70(21)e-14
+    cm^2 (Jarrett 1964, https://doi.org/10.1103/PhysRev.133.A111).
+
+    Limit: chi is the basis isotope's alone. The other isotope's lines are not added, so
+    eta alone does not model a mixed cell near them (chi, or the trapping they cause).
 
     Args:
         basis: Level basis of the isotope.
         line: "D1" or "D2".
         temperature: Cell temperature, K.
         waist: Beam waist (1/e^2 intensity radius), m.
+        isotope_fraction: Fraction eta of the Rb atoms that are the basis isotope, a
+            scalar 0 < eta <= 1 (dimensionless); 1 (default) is an isotopically pure cell.
 
     Returns:
         The Rates of the cell.
+
+    Raises:
+        ValueError: If isotope_fraction is not in (0, 1].
     """
-    density = number_density(temperature)
+    fraction = float(isotope_fraction)
+    _check_isotope_fraction(fraction)
+    total_density = number_density(temperature)
     mass = basis.mass
     return Rates(
-        density,
-        self_broadening_rate(line, ISOTOPES[basis.isotope].lines[line], density),
+        fraction * total_density,
+        self_broadening_rate(line, ISOTOPES[basis.isotope].lines[line], total_density),
         transit_rate(temperature, mass, waist),
-        spin_exchange_rate(temperature, mass, density),
+        spin_exchange_rate(temperature, mass, total_density),
         2 * math.pi / basis.wavelength[line] * most_probable_speed(temperature, mass),
     )
+
+
+def _check_isotope_fraction(isotope_fraction: float) -> None:
+    """Raise ValueError unless 0 < isotope_fraction <= 1 (a fraction of the Rb atoms)."""
+    if not 0 < isotope_fraction <= MAX_ISOTOPE_FRACTION:
+        raise ValueError(
+            "need an isotope fraction 0 < eta <= 1 (fraction of the Rb atoms that are the "
+            f"basis isotope), got {isotope_fraction}"
+        )
 
 
 def core_detuning(

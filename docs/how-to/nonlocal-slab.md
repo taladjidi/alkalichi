@@ -34,7 +34,9 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
 
 1. Tabulate the local pumping of the cell with
    {func}`~alkalichi.pumping.build_pumping_table`: temperature in K, detuning in Hz from
-   the default reference. It picks the Doppler mesh and the intensity nodes itself.
+   the default reference. It picks the Doppler mesh and the intensity nodes itself. For a
+   natural-abundance or enriched cell, pass `rates=collision_rates(..., isotope_fraction=eta)`
+   ({doc}`cell-parameters`).
 2. Get the transport of the cell with {func}`~alkalichi.nonlocal_chi.default_transport`;
    build a {class}`~alkalichi.nonlocal_chi.Transport` yourself to change the speed, the
    collision rate or the cell radius.

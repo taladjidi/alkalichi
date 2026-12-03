@@ -204,7 +204,7 @@ $$
 \qquad n \simeq 1 + \tfrac12\operatorname{Re}\chi, \qquad \alpha = k\operatorname{Im}\chi,
 $$
 
-with $N$ the atomic density, $n$ the refractive index and $\alpha$ the intensity
+with $N$ the number density of the isotope, $n$ the refractive index and $\alpha$ the intensity
 absorption coefficient. In a weak field the ground levels keep their thermal populations
 $\rho^\mathrm{th}_{gg}$ (1/8 per ground sublevel), and $\chi$ reduces to one complex
 Lorentzian per transition and velocity class, a sum of Voigt profiles once averaged over $v$:
@@ -297,7 +297,7 @@ plt.show()
 alkalichi takes the saturated vapour pressure $P_v$ from
 [Steck eq. (1)](https://steck.us/alkalidata/rubidium87numbers.pdf#page=3), the Alcock
 form, quoted to ±5 % over 298–550 K, with separate solid and liquid branches, and the
-ideal-gas law $N = P_v/(k_BT)$ ({func}`~alkalichi.rates.vapour_pressure`,
+ideal-gas law $N_\mathrm{Rb} = P_v/(k_BT)$ ({func}`~alkalichi.rates.vapour_pressure`,
 {func}`~alkalichi.rates.number_density`). For liquid Rb, above 39.30 °C,
 
 $$

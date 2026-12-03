@@ -7,10 +7,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi.basis import build_basis
-from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
+from alkalichi.constants import HBAR, ISOTOPES, VACUUM_PERMITTIVITY
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_full_superoperators, build_superoperators
+from alkalichi.rates import (
+    most_probable_speed,
+    number_density,
+    self_broadening_rate,
+    spin_exchange_rate,
+    transit_rate,
+)
 from alkalichi.susceptibility import (
+    Rates,
     check_trapping_factor,
     chi_prefactor,
     coherence_slope,
@@ -32,6 +40,11 @@ RB87_D2 = build_basis("Rb87", ("D2",), "hyperfine")
 RB85_D2 = build_basis("Rb85", ("D2",), "hyperfine")
 SUP = build_superoperators(RB87_D2)
 RATES = collision_rates(RB87_D2, "D2", T_OWNER, WAIST)
+NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
+NATURAL_RATES = collision_rates(
+    RB87_D2, "D2", T_OWNER, WAIST, isotope_fraction=NATURAL_FRACTION
+)
+BAD_ISOTOPE_FRACTIONS = (0.0, -0.1, 1.5, math.nan, math.inf)  # outside (0, 1]
 K = 2 * np.pi / RB87_D2.wavelength["D2"]  # rad/m; D2 wavenumber
 MESH41 = tuple(jnp.asarray(a) for a in doppler_mesh(41))
 REGRESSION = {
@@ -119,12 +132,12 @@ def _transition(basis, ground_f, excited_f):
     )
 
 
-def _voigt(detuning_lab):
+def _voigt(detuning_lab, rates=RATES):
     delta = core_detuning(RB87_D2, detuning_lab)
-    gamma_perp = (RB87_D2.decay_rate["D2"] + float(RATES.self_broadening)) / 2 + float(
-        RATES.transit
+    gamma_perp = (RB87_D2.decay_rate["D2"] + float(rates.self_broadening)) / 2 + float(
+        rates.transit
     )
-    ku = float(RATES.doppler_width)
+    ku = float(rates.doppler_width)
     energy = np.asarray(RB87_D2.energy)
     rho = np.asarray(RB87_D2.rho_thermal)
     pi = np.asarray(RB87_D2.pi_dipole["D2"])
@@ -134,7 +147,7 @@ def _voigt(detuning_lab):
             z = (delta - (energy[e] - energy[g]) + 1j * gamma_perp) / ku
             total += rho[g] * pi[g, e] ** 2 * 1j * math.sqrt(math.pi) * wofz(z) / ku
     return (
-        0.5 * chi_prefactor(float(RATES.density), RB87_D2.reduced_dipole["D2"]) * total
+        0.5 * chi_prefactor(float(rates.density), RB87_D2.reduced_dipole["D2"]) * total
     )
 
 
@@ -153,6 +166,38 @@ def test_collision_rates():
         0.0,  # trapping, off by default
     )
     assert [float(r) for r in RATES] == pytest.approx(expected, rel=1e-12)
+
+
+def _cell_rates(fraction):
+    """Rates of the owner cell from alkalichi.rates alone: fraction N_Rb absorbers, N_Rb widths."""
+    total = number_density(T_OWNER)
+    mass = RB87_D2.mass
+    return Rates(
+        fraction * total,
+        self_broadening_rate("D2", ISOTOPES["Rb87"].lines["D2"], total),
+        transit_rate(T_OWNER, mass, WAIST),
+        spin_exchange_rate(T_OWNER, mass, total),
+        2 * math.pi / RB87_D2.wavelength["D2"] * most_probable_speed(T_OWNER, mass),
+    )
+
+
+def test_collision_rates_default_is_the_pure_cell():
+    """The default (eta = 1) gives the rates of the pure cell bit for bit, all from N_Rb."""
+    explicit = collision_rates(RB87_D2, "D2", T_OWNER, WAIST, isotope_fraction=1.0)
+    for rates in (RATES, explicit):
+        assert [float(r) for r in rates] == [float(r) for r in _cell_rates(1.0)]
+
+
+def test_isotope_fraction_scales_only_the_density():
+    """The fraction eta scales the absorbers; Gamma_self, R_SE and the Doppler width do not."""
+    assert float(NATURAL_RATES.density) == NATURAL_FRACTION * float(RATES.density)
+    assert [float(r) for r in NATURAL_RATES[1:]] == [float(r) for r in RATES[1:]]
+
+
+@pytest.mark.parametrize("fraction", BAD_ISOTOPE_FRACTIONS)
+def test_isotope_fraction_outside_unit_interval_raises(fraction):
+    with pytest.raises(ValueError, match="isotope fraction"):
+        collision_rates(RB87_D2, "D2", T_OWNER, WAIST, isotope_fraction=fraction)
 
 
 @pytest.mark.parametrize(
@@ -192,6 +237,18 @@ def test_weak_field_voigt(detuning_lab):
     mesh = tuple(jnp.asarray(a) for a in doppler_mesh(n))
     chi = linear_susceptibility(**_kwargs(detuning_lab, mesh=mesh))
     assert abs(complex(chi) - _voigt(detuning_lab)) <= tolerance
+
+
+@pytest.mark.parametrize("detuning_lab", [0.0, -2e9, 5e9])
+def test_weak_field_voigt_natural_abundance(detuning_lab):
+    """In a natural cell chi(0) is the Voigt closed form with eta N_Rb absorbers and the N_Rb width."""
+    tolerance = doppler_tolerance(RB87_D2.wavelength["D2"])
+    delta = core_detuning(RB87_D2, detuning_lab)
+    n = default_velocity_points(RB87_D2, "D2", NATURAL_RATES, delta, tolerance)
+    mesh = tuple(jnp.asarray(a) for a in doppler_mesh(n))
+    chi = linear_susceptibility(**_kwargs(detuning_lab, mesh=mesh, rates=NATURAL_RATES))
+    closed_form = _voigt(detuning_lab, _cell_rates(NATURAL_FRACTION))
+    assert abs(complex(chi) - closed_form) <= tolerance
 
 
 @pytest.mark.parametrize("intensity", NONLINEAR_INTENSITIES)

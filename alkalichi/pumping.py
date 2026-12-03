@@ -362,6 +362,8 @@ def build_pumping_table(
         rates: Rates of the cell; defaults to collision_rates at temperature. Its transit is
             always replaced by local_rate. Pass rates._replace(trapping=R_trap) for a fixed
             radiation-trapping rate (tier 2 has no trapping closure).
+            collision_rates(..., isotope_fraction=eta) gives a natural-abundance or
+            enriched cell (the table does not record eta).
         intensity_min: Lowest positive node, W/m^2.
         intensity_max: Highest node, W/m^2; intensities above it are clamped.
         points_per_decade: Nodes per decade of intensity.

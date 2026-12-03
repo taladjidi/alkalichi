@@ -244,8 +244,8 @@ Spin exchange
   [Gharavipour et al., NJP 19, 063027 (2017), eqs. (3)–(4)](https://libra.unine.ch/bitstreams/3c284b85-f081-4534-8c76-425b79f5e2cb/download)
   ({func}`alkalichi.liouvillian.ground_relaxation_complex`).
 
-  In both bases the rate is $R_\mathrm{SE} = N\sigma\bar v_\mathrm{rel}$
-  with $N$ the number density, $\bar v_\mathrm{rel} = \sqrt{16k_BT/(\pi m)}$ the mean
+  In both bases the rate is $R_\mathrm{SE} = N_\mathrm{Rb}\sigma\bar v_\mathrm{rel}$
+  with $N_\mathrm{Rb}$ the number density of all Rb atoms, $\bar v_\mathrm{rel} = \sqrt{16k_BT/(\pi m)}$ the mean
   relative speed and $\sigma = 2.05\times10^{-14}$ cm²
   ([Shuker et al. 2008, §IV.A](https://arxiv.org/abs/0807.3110)).
 

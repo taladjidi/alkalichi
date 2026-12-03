@@ -27,7 +27,9 @@ pip install git+https://github.com/taladjidi/alkalichi   # anywhere else
 
 ## Tier 1: a χ(I) table
 
-1. Build the table with {func}`~alkalichi.table.build_chi_table`.
+1. Build the table with {func}`~alkalichi.table.build_chi_table`. For a natural-abundance
+   or enriched cell, pass it `rates=collision_rates(..., isotope_fraction=eta)`
+   ({doc}`cell-parameters`).
 2. Hand its nodes, $\chi$ and $\chi(0)$ to NLSE's `ChiTable.from_arrays`.
 3. Build an `NLSE` with no medium of its own (`n2=0`, `alpha=0`) at the table's
    wavelength and assign `simu.chi`.
@@ -78,7 +80,8 @@ table with a larger `intensity_max` in that case. What NLSE does with the table
 
 ## Tier 2: χ(x, y) per slab
 
-1. Build the pumping table with {func}`~alkalichi.pumping.build_pumping_table`.
+1. Build the pumping table with {func}`~alkalichi.pumping.build_pumping_table` (a
+   natural-abundance or enriched cell takes `rates=` as in tier 1).
 2. Build the same bare `NLSE` at the table's wavelength.
 3. Build alkalichi's medium on the solver's own axes
    ({doc}`nonlocal-slab` details these calls).

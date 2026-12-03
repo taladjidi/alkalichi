@@ -13,6 +13,7 @@ from alkalichi import (
     table as table_module,
 )
 from alkalichi.basis import build_basis
+from alkalichi.constants import ISOTOPES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.precision import get_precision, using_precision
@@ -115,6 +116,8 @@ CLOSURE_GRID = {
     "points_per_decade": 1,
 }  # W/m^2; three nodes of the owner range for the closure table
 CLOSURE_RTOL = 1e-12  # relative per node, table vs susceptibility at its fixed point
+NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
+ISOTOPE_RTOL = 1e-14  # relative per node; measured 2.2e-16 poles, 1.1e-16 direct (41 classes, 3 nodes, -2 GHz)
 FALLBACK_VELOCITY = (
     5  # Doppler nodes; the fallback check compares two tables, not physics
 )
@@ -253,6 +256,39 @@ def test_default_mesh_on_resonance():
         pytest.skip("1701 classes cost 3.9 s without the native extension")
     else:
         assert table.n_velocity == DEFAULT_VELOCITY[RESONANCE]
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(
+            "poles",
+            marks=pytest.mark.skipif(
+                not native.available(), reason="native extension not built"
+            ),
+        ),
+        "direct",
+    ],
+)
+def test_isotope_fraction_scales_the_table(method):
+    """With eta N_Rb absorbers and unchanged widths, chi(I) and chi(0) are eta times the pure cell's."""
+    rates = collision_rates(
+        ZEEMAN, "D2", T_OWNER, WAIST, isotope_fraction=NATURAL_FRACTION
+    )
+    common = {
+        "n_velocity": N_VELOCITY,
+        "devices": CPU,
+        "method": method,
+        **CLOSURE_GRID,
+    }
+    pure = build_chi_table(T_OWNER, WAIST, DETUNING, **common)
+    natural = build_chi_table(T_OWNER, WAIST, DETUNING, rates=rates, **common)
+    np.testing.assert_allclose(
+        natural.chi, NATURAL_FRACTION * pure.chi, rtol=ISOTOPE_RTOL, atol=0
+    )
+    assert natural.chi_zero == pytest.approx(
+        NATURAL_FRACTION * pure.chi_zero, rel=ISOTOPE_RTOL
+    )
 
 
 def test_rates_override_switches_transit_off():

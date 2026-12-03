@@ -7,6 +7,7 @@ import pytest
 from alkalichi import native
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
+from alkalichi.constants import ISOTOPES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
@@ -36,6 +37,10 @@ from test_nonlocal_chi import _gaussian
 TEMPERATURE = 423.15  # K; owner regime, 150 C
 DETUNING = -2e9  # Hz from F=2 -> F'=3
 WAIST = 2.23e-3  # m; owner beam
+NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
+ISOTOPE_RTOL = (
+    1e-14  # relative; readout ratio measured 3.3e-16 (5 classes, 3 nodes, -2 GHz)
+)
 N_VELOCITY = 5  # Doppler nodes; small for speed, the identities hold at any count
 N_SUBLEVELS = 8  # Rb87 ground sublevels: 2 (2I + 1), I = 3/2
 N_KEPT = 5  # one per m -> -m orbit: F = 1 m = -1, 0 and F = 2 m = -2, -1, 0
@@ -154,6 +159,29 @@ def test_local_populations_reproduce_tier1(node):
         )
     )
     assert _local_chi(TABLE, node) == pytest.approx(expected, rel=1e-12)
+
+
+def test_isotope_fraction_scales_the_readout_only():
+    """The fraction eta scales chi (the readout); pumping and R_SE, set by N_Rb, are unchanged."""
+    rates = collision_rates(
+        BASIS, "D2", TEMPERATURE, WAIST, isotope_fraction=NATURAL_FRACTION
+    )
+    natural = build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        local_rate=TRANSIT,
+        rates=rates,
+        intensity_min=1e3,
+        intensity_max=1e5,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    np.testing.assert_array_equal(natural.generator, TABLE.generator)
+    np.testing.assert_array_equal(natural.trace, TABLE.trace)
+    assert natural.spin_exchange_rate == TABLE.spin_exchange_rate
+    np.testing.assert_allclose(
+        natural.readout, NATURAL_FRACTION * TABLE.readout, rtol=ISOTOPE_RTOL, atol=0
+    )
 
 
 def test_zero_node_readout_is_linear_susceptibility():

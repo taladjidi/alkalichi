@@ -21,8 +21,8 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
 The light field $E = \tfrac12\mathcal{E}e^{-i\omega t} + \mathrm{c.c.}$ drives a
 polarisation $P = \varepsilon_0\chi E$ of the vapour. For a single transition of dipole
 $\mu$, $\chi = 2N\mu\rho_{eg}/(\varepsilon_0\mathcal{E})$
-([Aladjidi 2023, §3.2.1](https://theses.hal.science/tel-04391272)), with $N$ the atomic
-number density and $\rho_{eg}$ the steady-state optical coherence ({doc}`obe`). alkalichi
+([Aladjidi 2023, §3.2.1](https://theses.hal.science/tel-04391272)), with $N$ the number
+density of the isotope and $\rho_{eg}$ the steady-state optical coherence ({doc}`obe`). alkalichi
 sums this over all the $\pi$ transitions of the D2 line, with $\mu$ written in units of the
 reduced dipole $d = \langle J\|er\|J'\rangle$ = 3.584 × 10⁻²⁹ C m
 ([Steck Table 7](https://steck.us/alkalidata/rubidium87numbers.pdf#page=20)), and averages over

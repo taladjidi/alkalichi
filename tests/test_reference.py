@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from alkalichi import reference
 from alkalichi.ballistic import plane_grid
-from alkalichi.constants import HBAR, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY
+from alkalichi.constants import HBAR, ISOTOPES, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     delta_m_sector,
@@ -26,6 +26,7 @@ from alkalichi.liouvillian import (
     hermitian_maps,
 )
 from alkalichi.propagation import field_intensity, gaussian_field
+from alkalichi.rates import number_density
 from alkalichi.reference import (
     ERROR_BATCHES,
     Atoms,
@@ -137,6 +138,10 @@ ORDER_LORENTZIAN = 1 + ORDER_DETUNING**2  # 1 + delta^2: I_s and alpha_0 scale w
 # dE/dz = -(alpha / 2)(1 + i delta) E: ln(E_out / E_in) per ln(u / u_0)
 ORDER_FIELD_PER_LN_INTENSITY = 0.5 * complex(1.0, ORDER_DETUNING)
 UNIT_DENSITY = 1.0  # m^-3; _coupling at it is the coupling per atom density
+NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
+PREFACTOR_RTOL = (
+    1e-14  # relative; chi_prefactor vs 2 eta N_Rb d^2 / (eps0 hbar); measured 0
+)
 # Error of ln(E_out / E_in), from the scalar recursion of the scheme on d ln u / dz = -alpha_0 / (1 + u):
 # 2.1e-3 at 4 slabs and 6.0e-4 at 8 (ratio 3.52); chi frozen at the entry gives 2.6e-2 and 1.4e-2 (1.91).
 ORDER_ATOL = 3e-3
@@ -727,6 +732,21 @@ def test_error_scales_as_inverse_sqrt_atoms(two_level):
     ratio = _weak_error(two_level, SMALL_ATOMS) / _weak_error(two_level, WEAK_ATOMS)
     spread = ERROR_SPREAD / math.sqrt(ratio.size)
     assert abs(np.mean(np.log(ratio)) - math.log(ERROR_RATIO)) <= Z_SCORE * spread
+
+
+def test_isotope_fraction_sets_the_reference_prefactor():
+    """Tier 3 reads eta N_Rb absorbers, 2 eta N_Rb d^2 / (eps0 hbar); its collisions keep N_Rb."""
+    basis = production_basis()
+    rates = collision_rates(
+        basis, "D2", TEMPERATURE, PRODUCTION_WAIST, isotope_fraction=NATURAL_FRACTION
+    )
+    detuning = core_detuning(basis, PRODUCTION_DETUNING)
+    kinetics = _kinetics(PRODUCTION_RADIUS)
+    medium = reference_medium(basis, "D2", detuning, rates, kinetics)
+    total = float(number_density(TEMPERATURE))
+    dipole = basis.reduced_dipole["D2"]
+    want = 2 * NATURAL_FRACTION * total * dipole**2 / (VACUUM_PERMITTIVITY * HBAR)
+    assert medium.chi_prefactor == pytest.approx(want, rel=PREFACTOR_RTOL)
 
 
 def test_production_spin_stays_zero():

@@ -19,8 +19,10 @@ import pytest
 from alkalichi import trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
+from alkalichi.constants import ISOTOPES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
+from alkalichi.rates import number_density
 from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
@@ -66,6 +68,10 @@ RECIPROCITY_RTOL = 1e-12  # of max area P; measured 3e-18
 ESCAPE_RTOL = 1e-5  # uniform-source escape vs the line integral; measured 2.6e-6
 RADIAL_NODES = 64
 STRENGTH_RTOL = 1e-4  # int k dnu vs the Einstein-A sum rule; measured 1.5e-5 (the grid stops at +-1 THz)
+NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
+ISOTOPE_RTOL = (
+    1e-12  # relative per grid point, natural k vs eta x pure k; measured 4.4e-16
+)
 D2_DEGENERACY_RATIO = 4 / 2  # g_e / g_g = (2J' + 1) / (2J + 1) of the D2 line
 REFERENCE_SPLITTINGS = {  # Hz; Steck Rb87 rev 2.3.4 Fig. 2, https://steck.us/alkalidata/rubidium87numbers.pdf#page=26
     "ground": 6.834682610904290e9,  # F = 1 <-> F = 2
@@ -255,6 +261,34 @@ def test_line_strength_matches_einstein_a(vapour):
     )
     got = spectrum.absorption @ spectrum.weight
     assert got == pytest.approx(want, rel=STRENGTH_RTOL)
+
+
+def test_isotope_fraction_scales_the_absorption(vapour):
+    """A natural cell absorbs eta times the pure cell's k(nu), with the strength of eta N_Rb atoms.
+
+    The widths keep N_Rb, so the profile is unchanged; the strength is Hilborn eq. 29 as in
+    test_line_strength_matches_einstein_a, with eta N_Rb from the vapour pressure.
+    """
+    basis, sup, _, pure = vapour
+    rates = collision_rates(
+        basis, "D2", TEMPERATURE, WAIST, isotope_fraction=NATURAL_FRACTION
+    )
+    natural = trapping.absorption_spectrum(basis, sup, "D2", rates)
+    np.testing.assert_allclose(
+        natural.absorption,
+        NATURAL_FRACTION * pure.absorption,
+        rtol=ISOTOPE_RTOL,
+        atol=0,
+    )
+    want = (
+        NATURAL_FRACTION
+        * float(number_density(TEMPERATURE))
+        * basis.wavelength["D2"] ** 2
+        * D2_DEGENERACY_RATIO
+        * basis.decay_rate["D2"]
+        / (8 * math.pi)
+    )
+    assert natural.absorption @ natural.weight == pytest.approx(want, rel=STRENGTH_RTOL)
 
 
 def test_doppler_emission_lines(vapour):
