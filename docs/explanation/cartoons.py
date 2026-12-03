@@ -3,7 +3,7 @@
 The pages compute every number with alkalichi and pass it in; this module only draws (and
 checks that a printed fraction is exact, exact_fraction). Executed MyST-NB pages run in
 their own directory, so a page of docs/explanation imports it with ``from cartoons import ...``.
-Each colour has one meaning in every figure (the role constants below), taken from the pages'
+Within a figure each colour has one meaning (the role constants below), taken from the pages'
 tableau-colorblind10 cycle. Each figure function returns its figure; the page shows it with
 ``plt.show()``.
 """
@@ -14,18 +14,22 @@ from fractions import Fraction
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
 
 # Colour roles, tableau-colorblind10 cycle (matplotlib style of the pages).
-LASER_COLOUR = "C1"  # orange: the laser and its absorption arrows
+LASER_COLOUR = "C1"  # orange: the driving laser (the pump) and its absorption arrows
+# Mid blue: light that is not the drive, spontaneous photons (wavy) and the weak probe (thin).
+WEAK_LIGHT_COLOUR = "C4"
 BEAM_FILL = "C8"  # light orange: peak of a beam's intensity
 ATOM_COLOUR = "C0"  # blue: an atom, its electron, its path and its curves
-SECOND_ATOM_COLOUR = "C4"  # light blue: a second atom of the same figure
-PHOTON_COLOUR = "C5"  # dark orange: spontaneous photons (wavy arrows)
+# Mid blue as the weak light (the cycle has three hues): no figure has both a second atom and
+# weak light, and light blue is too faint on white for a label.
+SECOND_ATOM_COLOUR = "C4"
 COLLISION_COLOUR = "C3"  # dark grey: collisions between atoms and what they move
 NUCLEUS_COLOUR = "C2"  # light grey: nucleus of a spin cartoon
 # Light blue, light orange, light grey: one shade per group of rates, in the order of the
-# groups (atomic populations, optical coherences, motion).
+# groups (atomic populations, optical coherences, motion); that figure has no atom or beam.
 BAND_COLOURS = ("C7", "C8", "C9")
 LEVEL_COLOUR = "k"
 GUIDE_COLOUR = "0.45"  # dashed paths, circles, virtual levels, axis labels
@@ -155,6 +159,48 @@ TRANSPORT_TEXT_Y = (0.55, 0.2, -0.15, -0.5)  # y of the text lines, in cell radi
 TRANSPORT_BAR_Y = -0.85  # y of the mean-free-path scale bar, in cell radii
 TRANSPORT_ATOM_RADIUS = 0.06  # in cell radii
 
+# Saturated absorption: beams, velocity classes and hyperfine pumping.
+PUMP_LW = 2.6  # strong pump beam or arrow
+PROBE_LW = GUIDE_LW  # weak probe beam or arrow
+
+# SAS setup, seen from above: laser, splitter, mirrors, cell and photodiode.
+SETUP_SIZE = (6.4, 2.5)  # in
+SETUP_XLIM, SETUP_YLIM = (-0.2, 7.0), (-0.95, 1.8)
+SETUP_LASER = (0.0, 1.0, 0.0, 0.2)  # x start, x end, y centre, half height of the laser
+SETUP_SPLITTER_X = 1.6  # x of the beam splitter, on the laser axis y = 0
+SETUP_PROBE_Y, SETUP_PUMP_Y = 0.85, 1.15  # y of the probe and of the returning pump
+SETUP_MIRROR_X = 6.7  # x of the two mirrors that send the pump back
+SETUP_PUMP_END = 2.2  # x where the drawn pump ends, past the cell
+SETUP_CELL = (2.8, 5.0, 0.55, 1.45)  # x start, x end, y bottom, y top of the cell
+SETUP_DIODE = (6.0, 0.7, 0.2, 0.3)  # x, y of the lower left corner, width, height
+SETUP_OPTIC_HALF = 0.18  # half length of a mirror or the splitter along x
+SETUP_ATOM = (3.5, 1.0)  # atom in the cell, between the two beams
+SETUP_ATOM_RADIUS = 0.1
+SETUP_VELOCITY = 0.6  # length of the velocity arrow, along the probe
+SETUP_EQUATION_Y = -0.55  # y of the equation line
+RISING, FALLING = 1.0, -1.0  # slope of a mirror bar: rising or falling to the right
+
+# Velocity classes: one ground level, two excited levels (spacing not to scale).
+CLASSES_SIZE = (6.4, 3.0)  # in
+CLASSES_XLIM, CLASSES_YLIM = (-0.3, 3.3), (-0.6, 4.1)
+CLASSES_LEVEL_X = (0.0, 2.6)  # x span of the levels
+CLASSES_GROUND_Y = 0.0
+CLASSES_EXCITED_Y = (3.0, 3.8)  # y of F'_1 and F'_2: the frequencies nu_1 < nu_2
+CLASSES_PAIR_GAP = 0.3  # x from the pump arrow to the probe arrow of one class
+CLASSES_DIP_X = 1.1  # x of the pump arrow of the class v = 0
+CLASSES_CROSS_X = (0.5, 1.7)  # x of the pump arrows of the classes +v and -v
+
+# Hyperfine pumping: the decay ladder with the pump on F' = 3 and F' = 2.
+PUMPING_SIZE = (6.4, 3.9)  # in
+PUMPING_YLIM = (-1.5, 4.4)
+# x of the middle of the decays of each pumped F'
+PUMPING_COLUMN_X = {3: DECAY_COLUMN_X[3], 2: 3.05}
+PUMPING_SPREAD = 0.6  # half the x distance between the two decays of F' = 2
+PUMPING_DARK_X = (4.7, 5.05, 5.4)  # atoms resting in F = 1
+PUMPING_BRACKET_X = 7.35  # x of the bar that spans both ground levels
+PUMPING_THERMAL_X = 8.2  # x of the thermal vapour label
+PUMPING_EQUATION_Y = (-0.75, -1.2)  # y of the two equation lines
+
 
 def exact_fraction(value):
     """The fraction that a computed ratio or rate is, checked to rounding.
@@ -236,7 +282,7 @@ def draw_arrow(
     )
 
 
-def draw_wavy_arrow(ax, start, end, colour=PHOTON_COLOUR):
+def draw_wavy_arrow(ax, start, end, colour=WEAK_LIGHT_COLOUR):
     """Draws a photon: a sine wave from start that ends in a straight arrow head at end.
 
     Args:
@@ -441,7 +487,7 @@ def light_figure(rabi_text):
     return fig
 
 
-def decay_arrows(ax, x, y_top, ends, labels):
+def decay_arrows(ax, x, y_top, ends, labels, spread):
     """Draws the decay arrows of one excited level side by side, each labelled on its right.
 
     Args:
@@ -450,10 +496,9 @@ def decay_arrows(ax, x, y_top, ends, labels):
         y_top: Height of the excited level.
         ends: Height of the ground level each arrow ends on.
         labels: Branching-ratio text of each arrow.
+        spread: Half the x distance between the outer arrows.
     """
-    offsets = (
-        np.linspace(-DECAY_SPREAD, DECAY_SPREAD, len(ends)) if len(ends) > 1 else [0.0]
-    )
+    offsets = np.linspace(-spread, spread, len(ends)) if len(ends) > 1 else [0.0]
     for dx, y_end, label in zip(offsets, ends, labels, strict=True):
         draw_wavy_arrow(ax, (x + dx, y_top), (x + dx, y_end))
         ax.text(
@@ -463,8 +508,69 @@ def decay_arrows(ax, x, y_top, ends, labels):
             ha="left",
             va="center",
             fontsize=LABEL_SIZE,
-            color=PHOTON_COLOUR,
+            color=WEAK_LIGHT_COLOUR,
         )
+
+
+def draw_hyperfine_ladder(ax, laser_label):
+    """Draws the D2 hyperfine levels F = 1, 2 and F' = 0 to 3, and labels the laser arrows.
+
+    Args:
+        ax: Matplotlib axes.
+        laser_label: Text along the leftmost laser arrow, from F = 2 to F' = 3.
+    """
+    for f, y in DECAY_GROUND_Y.items():
+        draw_level(ax, (DECAY_EXCITED_START[3], DECAY_LEVEL_END), y, f"F = {f}")
+    for fp, y in DECAY_EXCITED_Y.items():
+        colour = GUIDE_COLOUR if fp == DECAY_UNDRIVEN else LEVEL_COLOUR
+        draw_level(
+            ax,
+            (DECAY_EXCITED_START[fp], DECAY_LEVEL_END),
+            y,
+            f"F{PRIME} = {fp}",
+            colour,
+        )
+    ax.text(
+        DECAY_EXCITED_START[3] + DECAY_LASER_INSET - LABEL_PAD,
+        DECAY_GROUND_Y[2] + LABEL_PAD,
+        laser_label,
+        rotation=VERTICAL,
+        ha="right",
+        va="bottom",
+        fontsize=LABEL_SIZE,
+        color=LASER_COLOUR,
+    )
+
+
+def draw_drive(ax, fp, x, spread, branching, lw):
+    """Draws the laser arrow from F = 2 to one F' and the decays of that F'.
+
+    Args:
+        ax: Matplotlib axes.
+        fp: The excited level F'.
+        x: Abscissa of the middle of its decays.
+        spread: Half the x distance between its two decays.
+        branching: (F', F) mapped to the label of the decay F' -> F; F without an
+            entry gets no arrow.
+        lw: Line width of the laser arrow, pt.
+    """
+    laser_x = DECAY_EXCITED_START[fp] + DECAY_LASER_INSET
+    draw_arrow(
+        ax,
+        (laser_x, DECAY_GROUND_Y[2]),
+        (laser_x, DECAY_EXCITED_Y[fp]),
+        LASER_COLOUR,
+        lw=lw,
+    )
+    targets = sorted((f for f in DECAY_GROUND_Y if (fp, f) in branching), reverse=True)
+    decay_arrows(
+        ax,
+        x,
+        DECAY_EXCITED_Y[fp],
+        [DECAY_GROUND_Y[f] for f in targets],
+        [branching[fp, f] for f in targets],
+        spread,
+    )
 
 
 def decay_figure(branching, gamma_text):
@@ -480,46 +586,9 @@ def decay_figure(branching, gamma_text):
     """
     fig, ax = plt.subplots(figsize=DECAY_SIZE, layout="constrained")
     new_cartoon(ax, DECAY_XLIM, DECAY_YLIM)
-    for f, y in DECAY_GROUND_Y.items():
-        draw_level(ax, (DECAY_EXCITED_START[3], DECAY_LEVEL_END), y, f"F = {f}")
-    for fp, y in DECAY_EXCITED_Y.items():
-        colour = GUIDE_COLOUR if fp == DECAY_UNDRIVEN else LEVEL_COLOUR
-        draw_level(
-            ax,
-            (DECAY_EXCITED_START[fp], DECAY_LEVEL_END),
-            y,
-            f"F{PRIME} = {fp}",
-            colour,
-        )
+    draw_hyperfine_ladder(ax, "laser")
     for fp, x in DECAY_COLUMN_X.items():
-        laser_x = DECAY_EXCITED_START[fp] + DECAY_LASER_INSET
-        draw_arrow(
-            ax,
-            (laser_x, DECAY_GROUND_Y[2]),
-            (laser_x, DECAY_EXCITED_Y[fp]),
-            LASER_COLOUR,
-        )
-        targets = sorted(
-            (f for f in DECAY_GROUND_Y if (fp, f) in branching), reverse=True
-        )
-        decay_arrows(
-            ax,
-            x,
-            DECAY_EXCITED_Y[fp],
-            [DECAY_GROUND_Y[f] for f in targets],
-            [branching[fp, f] for f in targets],
-        )
-    laser_x = DECAY_EXCITED_START[3] + DECAY_LASER_INSET
-    ax.text(
-        laser_x - LABEL_PAD,
-        DECAY_GROUND_Y[2] + LABEL_PAD,
-        "laser",
-        rotation=VERTICAL,
-        ha="right",
-        va="bottom",
-        fontsize=LABEL_SIZE,
-        color=LASER_COLOUR,
-    )
+        draw_drive(ax, fp, x, DECAY_SPREAD, branching, ARROW_LW)
     ax.text(
         DECAY_TEXT_X,
         DECAY_TEXT_Y[0],
@@ -984,4 +1053,276 @@ def transport_figure(path, waist, cell_radius, free_path, rate_text):
         va="center",
         fontsize=LABEL_SIZE,
     )
+    return fig
+
+
+def draw_optic(ax, xy, slope):
+    """Draws a mirror or a beam splitter seen from above, as a short bar at 45 degrees.
+
+    Args:
+        ax: Matplotlib axes.
+        xy: Centre, data units.
+        slope: RISING for a bar rising to the right, FALLING for one falling.
+    """
+    half = np.array([SETUP_OPTIC_HALF, slope * SETUP_OPTIC_HALF])
+    ax.plot(
+        *np.array([np.subtract(xy, half), np.add(xy, half)]).T,
+        color=LEVEL_COLOUR,
+        lw=LEVEL_LW,
+    )
+
+
+def draw_ray(ax, points, colour, lw):
+    """Draws a laser beam along a broken line, with a head halfway along each segment.
+
+    Args:
+        ax: Matplotlib axes.
+        points: Corners of the beam, in the order the light runs, data units.
+        colour: Matplotlib colour of the beam.
+        lw: Line width, pt.
+    """
+    for start, end in itertools.pairwise(points):
+        ax.plot(*np.array([start, end]).T, color=colour, lw=lw, zorder=GUIDE_Z)
+        draw_arrow(ax, start, np.mean([start, end], axis=0), colour, lw=lw)
+
+
+def draw_label(ax, xy, text, colour=LEVEL_COLOUR, va="center"):
+    """Writes a centred label.
+
+    Args:
+        ax: Matplotlib axes.
+        xy: Anchor, data units.
+        text: The label.
+        colour: Text colour.
+        va: Vertical alignment of the text on its anchor.
+    """
+    ax.text(*xy, text, ha="center", va=va, fontsize=LABEL_SIZE, color=colour)
+
+
+def setup_hardware(ax):
+    """Draws the laser, the splitter, the mirrors, the cell and the photodiode of the SAS setup.
+
+    Args:
+        ax: Matplotlib axes.
+    """
+    x0, x1, y, half = SETUP_LASER
+    ax.add_patch(Rectangle((x0, y - half), x1 - x0, 2 * half, color=LEVEL_COLOUR))
+    draw_label(ax, (np.mean([x0, x1]), y - half - LABEL_PAD), r"laser, $\nu$", va="top")
+    draw_optic(ax, (SETUP_SPLITTER_X, y), RISING)
+    draw_optic(ax, (SETUP_SPLITTER_X, SETUP_PROBE_Y), RISING)
+    draw_optic(ax, (SETUP_MIRROR_X, y), RISING)
+    draw_optic(ax, (SETUP_MIRROR_X, SETUP_PUMP_Y), FALLING)
+    left, right, bottom, top = SETUP_CELL
+    ax.add_patch(
+        Rectangle(
+            (left, bottom),
+            right - left,
+            top - bottom,
+            fill=False,
+            lw=ARROW_LW,
+            edgecolor=LEVEL_COLOUR,
+        )
+    )
+    draw_label(
+        ax, (np.mean([left, right]), top + LABEL_PAD), "cell (Rb vapour)", va="bottom"
+    )
+    corner_x, corner_y, width, height = SETUP_DIODE
+    ax.add_patch(Rectangle((corner_x, corner_y), width, height, color=LEVEL_COLOUR))
+    draw_label(ax, (corner_x + width / 2, corner_y - LABEL_PAD), "photodiode", va="top")
+
+
+def setup_figure(equation):
+    """SAS setup: a strong pump and a weak probe cross the cell in opposite directions.
+
+    Args:
+        equation: Mathtext of the frequencies of the two beams in the frame of the atom.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=SETUP_SIZE, layout="constrained")
+    new_cartoon(ax, SETUP_XLIM, SETUP_YLIM)
+    setup_hardware(ax)
+    laser_end, axis = SETUP_LASER[1], SETUP_LASER[2]
+    pump = [
+        (laser_end, axis),
+        (SETUP_MIRROR_X, axis),
+        (SETUP_MIRROR_X, SETUP_PUMP_Y),
+        (SETUP_PUMP_END, SETUP_PUMP_Y),
+    ]
+    draw_ray(ax, pump, LASER_COLOUR, PUMP_LW)
+    probe = [
+        (SETUP_SPLITTER_X, axis),
+        (SETUP_SPLITTER_X, SETUP_PROBE_Y),
+        (SETUP_DIODE[0], SETUP_PROBE_Y),
+    ]
+    draw_ray(ax, probe, WEAK_LIGHT_COLOUR, PROBE_LW)
+    draw_label(
+        ax,
+        (np.mean([SETUP_CELL[1], SETUP_MIRROR_X]), SETUP_PUMP_Y + LABEL_PAD),
+        "pump",
+        LASER_COLOUR,
+        "bottom",
+    )
+    draw_label(
+        ax,
+        (np.mean([SETUP_SPLITTER_X, SETUP_CELL[0]]), SETUP_PROBE_Y - LABEL_PAD),
+        "probe",
+        WEAK_LIGHT_COLOUR,
+        "top",
+    )
+    draw_atom(ax, SETUP_ATOM, ATOM_COLOUR, SETUP_ATOM_RADIUS)
+    tip = (SETUP_ATOM[0] + SETUP_VELOCITY, SETUP_ATOM[1])
+    draw_arrow(ax, (SETUP_ATOM[0] + SETUP_ATOM_RADIUS, SETUP_ATOM[1]), tip, ATOM_COLOUR)
+    ax.text(
+        tip[0] + LABEL_PAD,
+        tip[1],
+        "$v$",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=ATOM_COLOUR,
+    )
+    draw_label(ax, (np.mean(SETUP_XLIM), SETUP_EQUATION_Y), equation)
+    return fig
+
+
+def draw_class(ax, x, frequency, shift, label):
+    """Draws the pump and probe arrows of one velocity class, and names the class below.
+
+    Args:
+        ax: Matplotlib axes.
+        x: Abscissa of the pump arrow; the probe arrow is CLASSES_PAIR_GAP to its right.
+        frequency: Laser frequency nu, as a height.
+        shift: Doppler shift v / lambda of the class, as a height.
+        label: Name of the class.
+    """
+    draw_arrow(
+        ax, (x, CLASSES_GROUND_Y), (x, frequency + shift), LASER_COLOUR, lw=PUMP_LW
+    )
+    probe_x = x + CLASSES_PAIR_GAP
+    draw_arrow(
+        ax,
+        (probe_x, CLASSES_GROUND_Y),
+        (probe_x, frequency - shift),
+        WEAK_LIGHT_COLOUR,
+        lw=PROBE_LW,
+    )
+    draw_label(
+        ax,
+        (x + CLASSES_PAIR_GAP / 2, CLASSES_GROUND_Y - LABEL_PAD),
+        label,
+        ATOM_COLOUR,
+        "top",
+    )
+
+
+def class_levels(ax, title):
+    """Draws the ground level and the two excited levels of a velocity-class panel.
+
+    Args:
+        ax: Matplotlib axes.
+        title: Panel title.
+    """
+    new_cartoon(ax, CLASSES_XLIM, CLASSES_YLIM)
+    draw_level(ax, CLASSES_LEVEL_X, CLASSES_GROUND_Y, "$F$")
+    for index, y in enumerate(CLASSES_EXCITED_Y, start=1):
+        draw_level(ax, CLASSES_LEVEL_X, y, f"$F'_{index}$")
+    ax.set_title(title, fontsize=LABEL_SIZE)
+
+
+def classes_figure(equations):
+    """Velocity classes: the Lamb dip at v = 0 and the crossover halfway between two lines.
+
+    Args:
+        equations: Mathtext of the resonance conditions of the probe and the pump.
+
+    Returns:
+        The figure.
+    """
+    fig, (ax_dip, ax_cross) = plt.subplots(
+        1, 2, figsize=CLASSES_SIZE, layout="constrained"
+    )
+    low, high = CLASSES_EXCITED_Y
+    class_levels(ax_dip, r"Lamb dip, $\nu = \nu_1$")
+    draw_class(ax_dip, CLASSES_DIP_X, low, 0.0, "$v = 0$")
+    class_levels(ax_cross, r"crossover, $\nu = (\nu_1 + \nu_2)/2$")
+    middle, shift = np.mean(CLASSES_EXCITED_Y), (high - low) / 2
+    draw_level(ax_cross, CLASSES_LEVEL_X, middle, r"$\nu$", GUIDE_COLOUR, "--")
+    for x, sign, label in zip(CLASSES_CROSS_X, (1, -1), ("$+v$", "$-v$"), strict=True):
+        draw_class(ax_cross, x, middle, sign * shift, label)
+    beams = ((LASER_COLOUR, PUMP_LW), (WEAK_LIGHT_COLOUR, PROBE_LW))
+    handles = [Line2D([], [], color=colour, lw=lw) for colour, lw in beams]
+    fig.legend(
+        handles,
+        ["pump", "probe"],
+        loc="outside upper center",
+        ncols=len(handles),
+        frameon=False,
+    )
+    fig.supxlabel(equations, fontsize=EQUATION_SIZE)
+    return fig
+
+
+def pumping_figure(branching, notes, equations):
+    """Hyperfine pumping: the pump on F' = 2 empties F = 2 into the dark F = 1; transit refills.
+
+    Args:
+        branching: (F', F) mapped to the label of the decay F' -> F, for F' = 3 and 2.
+        notes: Text lines right of the ladder.
+        equations: Mathtext lines under the ladder.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=PUMPING_SIZE, layout="constrained")
+    new_cartoon(ax, DECAY_XLIM, PUMPING_YLIM)
+    draw_hyperfine_ladder(ax, "pump")
+    for fp, x in PUMPING_COLUMN_X.items():
+        draw_drive(ax, fp, x, PUMPING_SPREAD, branching, PUMP_LW)
+    dark_y = DECAY_GROUND_Y[1] + ATOM_RADIUS
+    for x in PUMPING_DARK_X:
+        draw_atom(ax, (x, dark_y), ATOM_COLOUR)
+    draw_label(
+        ax,
+        (np.mean(PUMPING_DARK_X), DECAY_GROUND_Y[1] - LABEL_PAD),
+        "dark to the pump",
+        ATOM_COLOUR,
+        "top",
+    )
+    ground = sorted(DECAY_GROUND_Y.values())
+    draw_arrow(
+        ax,
+        (PUMPING_BRACKET_X, ground[0]),
+        (PUMPING_BRACKET_X, ground[-1]),
+        GUIDE_COLOUR,
+        "|-|",
+        GUIDE_LW,
+    )
+    middle = np.mean(ground)
+    draw_arrow(
+        ax,
+        (PUMPING_BRACKET_X, middle),
+        (PUMPING_THERMAL_X, middle),
+        ATOM_COLOUR,
+        "<|-|>",
+    )
+    draw_label(
+        ax,
+        (np.mean([PUMPING_BRACKET_X, PUMPING_THERMAL_X]), middle + LABEL_PAD),
+        r"$\Gamma_t$",
+        ATOM_COLOUR,
+        "bottom",
+    )
+    ax.text(
+        PUMPING_THERMAL_X + LABEL_PAD,
+        middle,
+        "thermal\nvapour",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=ATOM_COLOUR,
+    )
+    for y, line in zip(DECAY_TEXT_Y, notes, strict=True):
+        ax.text(DECAY_TEXT_X, y, line, va="center", fontsize=EQUATION_SIZE)
+    for y, line in zip(PUMPING_EQUATION_Y, equations, strict=True):
+        draw_label(ax, (np.mean(DECAY_XLIM), y), line)
     return fig

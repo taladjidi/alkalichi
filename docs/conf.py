@@ -33,6 +33,7 @@ extensions = [
 ]
 myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence", "deflist"]
 myst_heading_anchors = 3
+numfig = True  # {numref} names the figures of a page
 # "cache" re-executes a page only when its source changes, not when alkalichi does: CI and
 # releases set ALKALICHI_NB_EXECUTION=force.
 nb_execution_mode = os.environ.get("ALKALICHI_NB_EXECUTION", "cache")

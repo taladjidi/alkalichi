@@ -57,7 +57,45 @@ transitions $\nu_i$, $\nu_j$ that share a level, $\nu = (\nu_i + \nu_j)/2$, wher
 atoms with $v/\lambda = (\nu_j - \nu_i)/2$ see the probe on one transition and the pump
 on the other, a crossover.
 
-The figure is an illustrative SAS model, not a fit to a measured spectrum. Each isotope
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-sas-setup
+    caption: |
+      The SAS setup seen from above, a sketch not to scale. The splitter sends the weak probe
+      (thin, blue) through the cell to the photodiode, and the strong pump (thick, orange) back through the same
+      volume in the opposite direction. An atom moving at $v$ along the probe sees the pump at
+      $f = \nu + v/\lambda$ and the probe at $\nu - v/\lambda$.
+---
+from cartoons import setup_figure
+
+setup_figure(r"atom at $v$:   pump at $f = \nu + v/\lambda$,   probe at $\nu - v/\lambda$")
+plt.show()
+```
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-sas-classes
+    caption: |
+      Which atoms make a feature, a sketch with the levels not to scale: the pump (thick, orange) and the
+      probe (thin, blue) in the frame of each velocity class. Left, at $\nu = \nu_1$ the class $v = 0$
+      sees both beams on F → F′₁, so the probe meets the hole the pump burns: a Lamb dip. Right,
+      at $\nu = (\nu_1 + \nu_2)/2$ the class $+v$, $v/\lambda = (\nu_2 - \nu_1)/2$, sees the pump
+      on F′₂ and the probe on F′₁, and the class $-v$ the reverse: both beams address the same
+      atoms, a crossover.
+---
+from cartoons import classes_figure
+
+classes_figure(r"probe: $\nu - v/\lambda = \nu_i$        pump: $\nu + v/\lambda = \nu_j$")
+plt.show()
+```
+
+The spectrum figure ({numref}`fig-sas-spectrum`) is an illustrative SAS model, not a fit to a measured spectrum. Each isotope
 is an open atom with one level per F: its two ground levels F and its four excited levels
 F′ ({func}`~alkalichi.basis.build_basis`, hyperfine resolution), each F′ decaying into
 both F at the total rate $\Gamma$, with the branching ratios
@@ -101,7 +139,7 @@ without transit, solved in the same way by {func}`~alkalichi.steady.steady_state
 first order in $s$, $D_i = 1 - s\sum_j c_{ij}\,L(f - \nu_j)$ with
 $c_{ij} = S_j\,(1 + \delta_{ij})$, over the transitions $j$ that share the ground level of
 $i$: the pump on $j$ empties that level, and for $j = i$ also fills the probed excited
-level. At the $s$ of the figure this is not enough: in the class $v = 0$ of ⁸⁷Rb
+level. At the $s$ of the spectrum this is not enough: in the class $v = 0$ of ⁸⁷Rb
 F = 2 → F′ = 3, the hole $1 - D_i$ is 0.41, where the first order gives $2sS_i = 0.70$;
 at $v = 0$ on resonance the closed V atom has the hole $2sS_i/(1 + 2sS_i)$ of a two-level
 atom (within $1.3\times10^{-3}$ on every transition, from the pump on the other F′ of the
@@ -124,11 +162,11 @@ and $\Gamma_1 = \Gamma + \Gamma_t$ of {doc}`../derivations/saturated-absorption`
 under 1.3 % here). For the cycling transitions ($b_j = 1$) it is the closed atom to first
 order. Every other transition carries the extra term $(1 - b_j)\Gamma/\Gamma_t$, the
 decays into the other ground level per atom and per transit, with $\Gamma/\Gamma_t = 167$
-for the $w$ = 1 mm beams of the figure: hyperfine pumping saturates a transition at
+for the $w$ = 1 mm beams of the spectrum: hyperfine pumping ({numref}`fig-sas-pumping`) saturates a transition at
 $s \approx \Gamma_t/[(1 - b_j)S_j\Gamma]$, 0.048 on ⁸⁷Rb F = 2 → F′ = 2, where the closed
 atom needs $s = 1/2S_j = 2$. The transit sets this scale: without a refill of its ground levels an open atom
 ends in the other ground level and stops absorbing, and $\Gamma_t \propto 1/w$, so a wider beam
-saturates at a lower intensity. In the class $v = 0$ (hole figure below), the open and closed
+saturates at a lower intensity. In the class $v = 0$ ({numref}`fig-sas-holes`), the open and closed
 holes of the cycling F = 2 → F′ = 3 nearly coincide, and those of F′ = 2 and F′ = 1 reach
 half their full depth at a pump about $[1 + (1 - b_j)\Gamma/\Gamma_t]/2$ = 42 and 70 times
 weaker; the formula above follows the exact solve within 1 % on every transition at
@@ -347,7 +385,53 @@ open_change = probe_terms(SAS_FULL_SPAN, SAS_FULL_STEP, sas_rows, sas_lattice, s
 ```
 
 ```{code-cell} python
-:tags: [remove-input]
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-sas-pumping
+    caption: |
+      Hyperfine pumping on the ⁸⁷Rb D2 line, levels not to scale. The pump on F = 2 → F′ = 2
+      excites atoms that fall back into F = 2 with the branching ratio $b$ and into F = 1 with
+      $1 - b$, where they are dark to the pump; only the transit replaces them by thermal atoms,
+      at the rate $\Gamma_t$. The cycling F = 2 → F′ = 3 ($b$ = 1) loses no atom, as the closed
+      atom. F′ = 0 (grey) is not reached from F = 2. $b$, $S$ of F = 2 → F′ = 2, $\Gamma/\Gamma_t$
+      and the two saturation parameters are computed by the page, for the $w$ = 1 mm beams.
+---
+from cartoons import exact_fraction, pumping_figure
+
+PUMPED_F, OPEN_FP, CYCLING_FP = 2, 2, 3  # the worked example and the cycling transition of Rb87
+
+gamma = ISOTOPES["Rb87"].lines[SAS_LINE].decay_rate
+transit = float(open_atom("Rb87")[1].transit)
+open_b = exact_fraction(branching_ratio("Rb87", PUMPED_F, OPEN_FP))
+strength = exact_fraction(next(row[5] for row in sas_rows if row[:3] == ("Rb87", PUMPED_F, OPEN_FP)))
+branching = {
+    (CYCLING_FP, PUMPED_F): f"$b$ = {exact_fraction(branching_ratio('Rb87', PUMPED_F, CYCLING_FP))}",
+    (OPEN_FP, PUMPED_F): f"$b$ = {open_b}",
+    (OPEN_FP, PUMPED_F - 1): f"$1 - b$ = {1 - open_b}",
+}
+pumping_s = transit / (float((1 - open_b) * strength) * gamma)
+notes = (f"$S$ = {strength}", rf"$\Gamma/\Gamma_t$ = {gamma / transit:.0f}")
+equations = (
+    rf"open atom: $s \approx \Gamma_t/[(1 - b)S\Gamma]$ = {pumping_s:.3f}",
+    rf"closed atom: $s = 1/2S$ = {1 / (2 * strength)}",
+)
+pumping_figure(branching, notes, equations)
+plt.show()
+```
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-sas-holes
+    caption: |
+      Hole $1 - D_i$ of the class $v = 0$ against the pump saturation $s$, ⁸⁷Rb F = 2: open atom
+      (solid), closed V atom (dashed) and rate equations (dots); the grey line is the $s$ of the
+      spectrum.
+---
 HOLE_GROUP = ("Rb87", 2)  # ground level of the hole curves
 HOLE_SATURATIONS = np.geomspace(1e-4, 1.0, 25)  # s of the hole curves
 RATE_EQUATION_MAX_S = 0.1  # largest s drawn for the rate equations, first order in s S_j <= 0.07
@@ -392,16 +476,25 @@ beams. In the closed V atom, a probe solved with these terms (a first-order Floq
 calculation,
 [`sas_floquet_probe.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/sas_floquet_probe.py))
 gives feature depths between 0.88 and 1.04 times those of the populations alone at the
-$s$ of the figure, 0.88 and 0.89 for the two cycling dips; this ratio is not measured for
+$s$ of the spectrum, 0.88 and 0.89 for the two cycling dips; this ratio is not measured for
 the open atom.
 
-The figure plots what the photodiode behind the cell records, the probe transmission
+The spectrum ({numref}`fig-sas-spectrum`) plots what the photodiode behind the cell records, the probe transmission
 $T(\nu) = \exp[-d\,A(\nu)/\max A_0]$, where $A_0$ is the absorption with the pump off
 and $d$ its peak optical depth: a Doppler-free dip of the absorption is a narrow peak
 of the transmission.
 
 ```{code-cell} python
-:tags: [remove-input]
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-sas-spectrum
+    caption: |
+      Probe transmission of the illustrative SAS model of natural Rb: the four Doppler groups
+      for the open atom with the pump on (top), and each group zoomed (bottom) with the pump off
+      and on, for the closed V atom and the open atom.
+---
 FAN_SPACING = 0.17e9  # Hz between the fanned F' labels of one group on the full span
 LEADER_TOP, LABEL_Y, GROUP_Y = 1.1, 1.22, 1.62  # transmission axis: dashed line top, F' label, group label
 LEADER_LW = 0.5  # pt; line from a dashed line to its fanned label
