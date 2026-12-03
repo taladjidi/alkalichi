@@ -7,6 +7,7 @@ import gc
 import inspect
 import math
 import pickle
+import re
 from unittest import mock
 
 import jax
@@ -464,7 +465,7 @@ def test_chi_and_state_are_bitwise_at_any_thread_count():
 
 
 def test_reported_residual_is_the_operators():
-    """Cold and from a march's start, the reported residual is max_v |b - A delta| / |b| by "jax"."""
+    """Cold and from a march's start, the reported residual is max_v operator_residuals."""
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
         _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
@@ -503,8 +504,10 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
         operator_residuals(medium, intensity, cut.deviation).max(), abs=RESIDUAL_ATOL
     )
     monkeypatch.setattr(nonlocal_chi, "MAX_RESTARTS", 0)
-    with pytest.raises(
-        RuntimeError, match=r"did not converge: relative residual 1\.000e"
+    cold = operator_residuals(medium, intensity, np.zeros_like(cut.deviation)).max()
+    with pytest.raises(  # no cycle: the zero start's |b| / (tau |m (S - S0) p_th|)
+        RuntimeError,
+        match="did not converge: relative residual " + re.escape(f"{cold:.3e}"),
     ):
         chi_map(medium, intensity, method="native")
     with pytest.raises(RuntimeError, match="AK_E_ARG"):

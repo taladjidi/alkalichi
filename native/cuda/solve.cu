@@ -166,24 +166,26 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
     return update(kr.sweeps, kr.stream, kr.basis, count, kr.n, c.data(), kr.stored);
 }
 
-// GMRES for one class; returns its relative residual (0 for b = 0): b - A M y from the operator,
-// or formed from the last cycle's basis when that met the tolerance.
+// GMRES for one class; returns its residual relative to tau |m (S - S0) p_th| (0 for a zero
+// drive), as the CPU's: b - A M y from the operator, or formed from the last cycle's basis when
+// that met the tolerance.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* thermal,
                    const double* initial, double tau) {
     kr.clock.mark(STAGE_SETUP);
-    build_rhs(kr.s, kr.stream, kr.v, thermal, kr.b);
-    double b_dot[1] = {0.0};
+    build_rhs(kr.s, kr.stream, kr.v, thermal, kr.b, column(kr, 0)); // V_0 holds the drive till r0
+    double b_dot[1] = {0.0}, drive_dot[1] = {0.0};
     kr.clock.mark(STAGE_SWEEPS);
+    dots(kr.sweeps, kr.stream, nullptr, 0, kr.n, column(kr, 0), drive_dot);
     dots(kr.sweeps, kr.stream, nullptr, 0, kr.n, kr.b, b_dot);
-    kr.moved += dots_moved(0);
-    const double b_norm = std::sqrt(b_dot[0]);
+    kr.moved += 2 * dots_moved(0);
+    const double reference = tau * std::sqrt(drive_dot[0]); // the deviation the drive builds in tau
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(double);
-    if (b_norm == 0.0) {
+    if (reference == 0.0) {
         check(cudaMemsetAsync(kr.delta, 0, bytes, kr.stream));
         return 0.0;
     }
-    const double atol = problem.tolerance * b_norm;
-    double r_norm = b_norm, sign = 1.0;
+    const double atol = problem.tolerance * reference;
+    double r_norm = std::sqrt(b_dot[0]), sign = 1.0;
     if (initial != nullptr) {
         kr.clock.mark(STAGE_SETUP);
         warm_start(kr.s, kr.stream, kr.v, tau, initial, kr.y);
@@ -208,7 +210,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* the
             sign = -1.0;
         }
     }
-    return r_norm / b_norm;
+    return r_norm / reference;
 }
 
 // The problem's host arrays the kernels read, on the device.

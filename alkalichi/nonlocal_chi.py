@@ -151,7 +151,8 @@ class SlabState(NamedTuple):
             n_g counts the table's kept populations: on a reflection-reduced table each is one
             representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
             every sublevel on the box (PumpingTable).
-        residual: Relative residual |b - A M y| / |b| of the linear solve, the largest over the
+        residual: Residual |b - A M y| / (tau |m (S - S0) p_th|) of the linear solve (relative
+            to the deviation the drive builds in one dwell time tau), the largest over the
             velocity classes; "native" and "cuda" may form it from the last Krylov basis, the
             same to rounding.
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
@@ -288,6 +289,15 @@ def _dwell_time(intensity, convolve, weight) -> Array:
     return jnp.where(norm > 0, spread / jnp.where(norm > 0, norm, 1.0), 0.0)
 
 
+def _drive_norms(generator, outside, thermal, mask, window_shape, offset) -> Array:
+    """|m (S - S0) p_th| on the window per class: generator (n_v, g, h, *grid), outside (n_v, g, h)."""
+    dark = outside[..., *([None] * len(offset))]
+    drive = crop(mask, window_shape, offset) * jnp.einsum(
+        "vgh...,h->vg...", generator - dark, thermal
+    )
+    return jnp.sqrt(jnp.sum(drive * drive, axis=tuple(range(1, drive.ndim))))
+
+
 def _pixel_inverse(generator, tau) -> Array:
     """(1 - tau S)^-1 per class and pixel; generator (n_v, g, h, *grid) -> same layout."""
     n_grid = generator.ndim - PIXEL_MATRIX_AXES
@@ -343,6 +353,7 @@ def _solve_class(
     initial,
     generator,
     outside,
+    drive,
     *,
     tolerance,
     tau,
@@ -357,14 +368,16 @@ def _solve_class(
     """Right-preconditioned GMRES for the delta of the classes in the leading axis.
 
     GMRES solves A M y = b with M = (1 - tau S)^-1 per pixel, so its residual is the true one;
-    delta = M y, and the warm start is y0 = (1 - tau S) delta0. The system is solved for
-    rhs / |rhs|: jax GMRES drops Krylov vectors below an absolute threshold, which would leave
-    a class with a rounding-level drive unsolved. A zero right-hand side gives delta = 0 and
-    residual 0.
+    delta = M y, and the warm start is y0 = (1 - tau S) delta0. It stops at |b - A M y| <=
+    tolerance tau |m (S - S0) p_th| (drive, the class's norm of _drive_norms), the deviation
+    the drive builds in one dwell time (the native libraries' reference, which never form |b|). The system is solved for rhs / |rhs|:
+    jax GMRES drops Krylov vectors below an absolute threshold, which would leave a class with
+    a rounding-level drive unsolved. A zero drive gives delta = 0 and residual 0.
     """
     norm = jnp.linalg.norm(rhs)
-    dark = norm == 0
-    scale = jnp.where(dark, 1.0, norm)
+    reference = tau * jnp.linalg.norm(drive)
+    dark = reference == 0
+    scale = jnp.where(norm == 0, 1.0, norm)
     common = {
         "convolve": convolve,
         "mask": mask,
@@ -389,8 +402,8 @@ def _solve_class(
         system,
         rhs / scale,
         x0=start / scale,
-        tol=tolerance,
-        atol=0.0,
+        tol=0.0,
+        atol=tolerance * reference / scale,
         restart=restart,
         maxiter=maxiter,
         solve_method="incremental",
@@ -399,7 +412,9 @@ def _solve_class(
         preconditioner, preconditioner_outside, preconditioned, window_shape, offset
     )
     error = jnp.linalg.norm(_operator(solution, **common) - rhs)
-    return jnp.where(dark, 0.0, solution), jnp.where(dark, 0.0, error / scale)
+    return jnp.where(dark, 0.0, solution), jnp.where(
+        dark, 0.0, error / jnp.where(dark, 1.0, reference)
+    )
 
 
 @functools.partial(
@@ -410,6 +425,7 @@ def _solve(
     initial,
     tolerance,
     tau,
+    drive,
     convolve,
     mask,
     generator,
@@ -421,6 +437,8 @@ def _solve(
     maxiter,
 ):
     """Solve delta one velocity class at a time; return it and the largest class residual.
+
+    drive is |m (S - S0) p_th| per class (_drive_norms), the reference of the stopping test.
 
     The operator does not couple the classes, so each gets its own GMRES: the Krylov basis
     holds one class instead of all (5x less peak memory at 23 classes and no slower,
@@ -440,7 +458,13 @@ def _solve(
     )
     solution, residual = jax.lax.map(
         lambda fields: solve(*fields),
-        (rhs[:, None], initial[:, None], generator[:, None], outside[:, None]),
+        (
+            rhs[:, None],
+            initial[:, None],
+            generator[:, None],
+            outside[:, None],
+            drive[:, None],
+        ),
     )
     return solution[:, 0], jnp.max(residual)
 
@@ -841,11 +865,15 @@ def _jax_chi_map(
     if float(jnp.linalg.norm(rhs)) == 0.0:
         state = _next_state(initial, jnp.zeros_like(rhs), 0.0)
     else:
+        drive = _drive_norms(
+            generator, medium.outside, thermal, medium.mask, window_shape, offset
+        )
         solution, residual = _solve(
             rhs,
             guess,
             tolerance,
             tau,
+            drive,
             medium.convolve,
             medium.mask,
             generator,
@@ -901,7 +929,7 @@ def chi_map(
         form the extrapolated guess in a new array (in one pass of their library) and write the
         solution over it, never over the caller's state: during a call the caller's state (3)
         and the guess coexist, 4 deviations at peak, beside the Krylov basis of one class at a
-        time, (KRYLOV_DIMENSION + 3) n_g P float64 with "native" (a state of another method is
+        time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native" (a state of another method is
         converted for the call). With "jax" the guess and the new deviation are separate: about
         5 deviations at peak. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its
         device peak is 4 deviations, the Krylov basis (KRYLOV_DIMENSION + 4) n_g P float64 and

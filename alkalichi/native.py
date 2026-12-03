@@ -210,7 +210,8 @@ class SlabSolution(NamedTuple):
     Attributes:
         chi: Susceptibility on the window [Wx, Wy], complex.
         deviation: delta = F - p_th packed on the mask [V, g, P]; on the GPU from alkalichi.cuda.
-        residual: Largest |b - A M y| / |b| over the classes: by the operator, or formed from the
+        residual: Largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (relative to the
+            deviation the drive builds in one dwell time): by the operator, or formed from the
             last cycle's basis (the same to rounding) when that met the tolerance.
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.

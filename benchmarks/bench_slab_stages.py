@@ -52,6 +52,7 @@ from alkalichi.nonlocal_chi import (
     RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
     _apply_pixels,
+    _drive_norms,
     _pixel_inverse,
     _preconditioned,
     _slab_data,
@@ -232,7 +233,8 @@ def _solve(medium, slab, initial, convolve, shapes, tolerance: float):
     """The linear solve of chi_map to the relative residual tolerance, for a given convolution."""
     generator, _, _, rhs, tau = slab
     window_shape, _, offset = shapes
-    return solve_classes(rhs, initial, tolerance, tau, convolve, medium.mask, generator, jnp.asarray(medium.outside),
+    drive = _drive_norms(generator, medium.outside, medium.table.thermal, medium.mask, window_shape, offset)  # fmt: skip
+    return solve_classes(rhs, initial, tolerance, tau, drive, convolve, medium.mask, generator, jnp.asarray(medium.outside),
                          medium.transport.rate, window_shape, offset, KRYLOV_DIMENSION, MAX_RESTARTS)  # fmt: skip
 
 

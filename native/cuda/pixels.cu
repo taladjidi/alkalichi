@@ -305,11 +305,14 @@ void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, con
     check_launch();
 }
 
-void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal,
-               double* b) {
+void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal, double* b,
+               double* drive) {
     const Geometry geo = geometry(s);
     drive_kernel<<<blocks(geo.plane), THREADS, 0, stream>>>(geo, device_class(s, v), thermal,
                                                             s.box.get());
+    check_launch();
+    drain_kernel<false>
+        <<<blocks(geo.plane), THREADS, 0, stream>>>(geo, nullptr, s.box.get(), drive);
     check_launch();
     convolve(s, geo, stream);
     drain_kernel<false><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, nullptr, s.box.get(), b);

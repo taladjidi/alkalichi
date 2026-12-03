@@ -1,12 +1,16 @@
 // Tier-2 plane slab solve (ak_slab_solve in backend.h): per velocity class, right-preconditioned
 // restarted GMRES on packed vectors with one classical Gram-Schmidt pass per Arnoldi step (JAX's
-// gmres does two), Givens rotations and JAX's breakdown threshold; then the chi readout. A cycle
-// whose estimate meets the tolerance forms its residual from its basis (A M V = V Hbar holds to
-// rounding with or without orthogonality): if that meets the tolerance too, the class ends with
-// delta = M y and no operator call; else, and after a breakdown, a NaN or a cycle that ran out,
-// the true residual b - A M y is recomputed by the operator and the next cycle restarts from it.
-// A NaN residual ends the class and is reported as NaN. Also ak_combine, the linear combination
-// that forms a march start, in chunks of one huge page's size.
+// gmres does two), Givens rotations and JAX's breakdown threshold; then the chi readout. Every
+// true residual b - A M y is one convolution of the drive plus the pump of M y (ResidualRows): b
+// is never formed, so the stopping test |r| <= tolerance tau |m (S - S0) p_th| takes its
+// reference from the drive the residual pass forms: the deviation the drive alone builds in one
+// dwell time tau, |b| when G * keeps the drive's shape (<= |b| by Cauchy-Schwarz when the drive
+// is the intensity's). A cycle whose estimate meets the tolerance forms its
+// residual from its basis (A M V = V Hbar holds to rounding with or without orthogonality): if
+// that meets the tolerance too, the class ends with delta = M y and no operator call; else, and
+// after a breakdown, a NaN or a cycle that ran out, the true residual is recomputed and the next
+// cycle restarts from it. A NaN residual ends the class and is reported as NaN. Also ak_combine,
+// the linear combination that forms a march start, in chunks of one huge page's size.
 #include <sys/mman.h>
 
 #include <algorithm>
@@ -27,7 +31,7 @@
 namespace {
 
 constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep (64 KiB, in L1/L2)
-constexpr int64_t EXTRA_VECTORS = 2;  // b and y next to the restart + 1 basis vectors
+constexpr int64_t EXTRA_VECTORS = 1;  // y next to the restart + 1 basis vectors
 constexpr int64_t LANES =
     8;                     // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 constexpr double MS = 1e3; // ms per s
@@ -83,7 +87,6 @@ struct Vectors {
     int64_t n;
     int32_t restart;
     double* basis; // [restart + 1][n]
-    double* b;
     double* y;
     std::vector<double>& partial; // [chunks][restart + 2] per-chunk sums
 };
@@ -170,16 +173,6 @@ void update_chunk(const Vectors& vec, int64_t count, const double* h, double* w,
     chunk_partial(vec, c)[0] = dot(w, w, begin, end);
 }
 
-// Chunk c of r = b - r, then <r, r> into partial slot 0.
-void residual_chunk(const Vectors& vec, double* r, int64_t c) {
-    int64_t begin = 0, end = 0;
-    chunk_range(vec, c, begin, end);
-    for (int64_t e = begin; e < end; ++e) {
-        r[e] = vec.b[e] - r[e];
-    }
-    chunk_partial(vec, c)[0] = dot(r, r, begin, end);
-}
-
 // Chunk c of y += sum_i z_i V_i (i < count).
 void correct_chunk(const Vectors& vec, int64_t count, const double* z, int64_t c) {
     int64_t begin = 0, end = 0;
@@ -256,18 +249,6 @@ double gram_update(Krylov& kr, int64_t count, const double* h, double* w) {
     return std::sqrt(sum);
 }
 
-// r = b - r; returns |r|.
-double residual_sweep(Krylov& kr, double* r) {
-    const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr.vec), kr.threads, 1,
-                 [&](int64_t c, int32_t) { residual_chunk(kr.vec, r, c); });
-    double sum = 0.0;
-    reduce_chunks(kr.vec, 1, &sum);
-    kr.moved += 3;
-    kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
-    return std::sqrt(sum);
-}
-
 void correct_sweep(Krylov& kr, int64_t count, const double* z) {
     const Clock::time_point start = Clock::now();
     parallel_for(chunk_count(kr.vec), kr.threads, 1,
@@ -296,10 +277,9 @@ void scale_sweep(Krylov& kr, double factor, double* w) {
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
-// out = A M y; stores delta = M y when `stored` is not null.
-void apply_operator(Krylov& kr, const double* y, double* out, double* stored) {
-    convolve_box(kr.s, OperatorRows(kr.s, kr.k, y, out, stored), kr.s.n_ground, kr.threads,
-                 kr.stage_ms);
+// out = A M y.
+void apply_operator(Krylov& kr, const double* y, double* out) {
+    convolve_box(kr.s, OperatorRows(kr.s, kr.k, y, out), kr.s.n_ground, kr.threads, kr.stage_ms);
     ++kr.calls;
 }
 
@@ -314,7 +294,7 @@ Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
     Cycle cycle{0, false};
     for (int64_t k = 0; k < kr.vec.restart; ++k) {
         double* w = column(kr.vec, k + 1);
-        apply_operator(kr, column(kr.vec, k), w, nullptr);
+        apply_operator(kr, column(kr.vec, k), w);
         const double before = gram_dots(kr, k + 1, w, h.data());
         const double after = gram_update(kr, k + 1, h.data(), w);
         const bool breakdown = !(after > BREAKDOWN * before);
@@ -359,40 +339,56 @@ void store_solution(Krylov& kr) {
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
-double norm(Krylov& kr, const double* v) {
-    double sum = 0.0;
-    return gram_dots(kr, 0, v, &sum);
-}
+// |b - A M y| and the drive's |m (S - S0) p_th| of one true residual.
+struct Residual {
+    double norm;  // |r|
+    double drive; // |m (S - S0) p_th|
+};
 
-// Right-hand side b of the class into b; its pass times go to the setup stage.
-void build_rhs(Krylov& kr, const double* thermal) {
+// r = b - A M y in one convolution (ResidualRows), delta = M y. y null is y = 0: r = b, the
+// right-hand side, not counted as an operator call and timed in the setup stage.
+Residual true_residual(Krylov& kr, const double* thermal, const double* y, double* r) {
+    std::vector<double> sums(static_cast<std::size_t>(RESIDUAL_SUMS * kr.s.box_x), 0.0);
     double ms[AK_SLAB_STAGES] = {};
-    convolve_box(kr.s, DriveRows(kr.s, kr.k, thermal, kr.vec.b), kr.s.n_ground, kr.threads, ms);
-    kr.stage_ms[STAGE_SETUP] += std::accumulate(ms, ms + AK_SLAB_STAGES, 0.0);
+    convolve_box(kr.s, ResidualRows(kr.s, kr.k, thermal, y, r, kr.delta, sums.data()),
+                 kr.s.n_ground, kr.threads, ms);
+    if (y != nullptr) {
+        ++kr.calls;
+        for (int i = 0; i < AK_SLAB_STAGES; ++i) {
+            kr.stage_ms[i] += ms[i];
+        }
+    } else {
+        kr.stage_ms[STAGE_SETUP] += std::accumulate(ms, ms + AK_SLAB_STAGES, 0.0);
+    }
+    Residual total{0.0, 0.0};
+    for (int64_t x = 0; x < kr.s.box_x; ++x) { // in row order: the same sum at any thread count
+        total.norm += sums[static_cast<std::size_t>(RESIDUAL_SUMS * x)];
+        total.drive += sums[static_cast<std::size_t>(RESIDUAL_SUMS * x + 1)];
+    }
+    return {std::sqrt(total.norm), std::sqrt(total.drive)};
 }
 
-// GMRES for one class; returns its relative residual (0 for b = 0): b - A M y from the operator,
-// or formed from the last cycle's basis when that met the tolerance.
+// GMRES for one class; returns its residual relative to tau |m (S - S0) p_th| (0 for a class
+// without drive): b - A M y from the operator, or formed from the last cycle's basis when that met
+// the tolerance.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
-    build_rhs(kr, problem.thermal);
-    const double b_norm = norm(kr, kr.vec.b);
-    if (b_norm == 0.0) {
-        std::fill(kr.delta, kr.delta + kr.vec.n, 0.0);
-        return 0.0;
-    }
-    const double atol = problem.tolerance * b_norm;
-    double* r = column(kr.vec, 0);
     if (initial != nullptr) {
         const Clock::time_point start = Clock::now();
         warm_start(kr.s, kr.k, tau, initial, kr.vec.y, kr.threads);
         kr.stage_ms[STAGE_SETUP] += elapsed_ms(start);
-        apply_operator(kr, kr.vec.y, r, kr.delta);
     } else {
         std::fill(kr.vec.y, kr.vec.y + kr.vec.n, 0.0);
-        std::fill(kr.delta, kr.delta + kr.vec.n, 0.0);
-        std::fill(r, r + kr.vec.n, 0.0); // A M 0 = 0: no operator call
     }
-    double r_norm = residual_sweep(kr, r);
+    double* r = column(kr.vec, 0);
+    const Residual first =
+        true_residual(kr, problem.thermal, initial != nullptr ? kr.vec.y : nullptr, r);
+    const double reference = tau * first.drive; // the deviation the drive builds in one dwell
+    if (reference == 0.0) {
+        std::fill(kr.delta, kr.delta + kr.vec.n, 0.0);
+        return 0.0;
+    }
+    const double atol = problem.tolerance * reference;
+    double r_norm = first.norm;
     Hessenberg hs(kr.vec.restart);
     // NaN > atol is false: a NaN residual (NaN intensity or initial) ends the class, checked per
     // restart
@@ -404,11 +400,11 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
             kr.formed = true;
             r_norm = *formed;
         } else {
-            apply_operator(kr, kr.vec.y, r, kr.delta); // the true residual, the next cycle's r0
-            r_norm = residual_sweep(kr, r);
+            // the true residual, the next cycle's r0
+            r_norm = true_residual(kr, problem.thermal, kr.vec.y, r).norm;
         }
     }
-    return r_norm / b_norm;
+    return r_norm / reference;
 }
 
 // Every class, then chi; the slab's lock is held.
@@ -429,13 +425,12 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2)));
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* basis = vectors.data();
-        Krylov kr{
-            s,
-            class_tables(s, v),
-            threads,
-            {n, p.restart, basis, basis + (restart + 1) * n, basis + (restart + 2) * n, partial},
-            deviation + v * n,
-            report.stage_ms};
+        Krylov kr{s,
+                  class_tables(s, v),
+                  threads,
+                  {n, p.restart, basis, basis + (restart + 1) * n, partial},
+                  deviation + v * n,
+                  report.stage_ms};
         const double residual =
             solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau);
         report.residual = worst(report.residual, residual);

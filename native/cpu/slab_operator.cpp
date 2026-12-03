@@ -5,7 +5,6 @@
 #include "slab_operator.h"
 
 #include <algorithm>
-#include <cstring>
 #include <vector>
 
 #include "pool.h"
@@ -106,25 +105,85 @@ void pump_row(const Slab& s, const ClassTables& k, const double* y, double* stor
 
 // Pass 3 of A M y on the mask segment of row x: out = M y - rows (the convolution).
 template <int G>
-void update_row(const Slab& s, const ClassTables& k, const double* y, const double* stored,
-                double* out, int64_t x, const double* rows) {
+void update_row(const Slab& s, const ClassTables& k, const double* y, double* out, int64_t x,
+                const double* rows) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const Run run = window_run(s, x);
     const int64_t stride = row_stride(s), g = width<G>(s.n_ground);
     double yv[MAX_GROUND], xv[MAX_GROUND];
     for (int64_t j = span.start; j < span.end; ++j) {
         const int64_t packed = span.packed + j - span.start;
-        if (stored != nullptr) {
-            gather<G>(s, stored, packed, xv);
-        } else {
-            gather<G>(s, y, packed, yv);
-            precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv,
-                            xv);
-        }
+        gather<G>(s, y, packed, yv);
+        precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv, xv);
         for (int64_t c = 0; c < g; ++c) {
             out[c * s.pixels + packed] = xv[c] - rows[c * stride + j];
         }
     }
+}
+
+// rows = 0 on the mask segment of row x, and stored = M 0 = 0 there unless it is null.
+void zero_segment(const Slab& s, int64_t x, double* rows, double* stored) {
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    const int64_t stride = row_stride(s), width = span.end - span.start;
+    for (int64_t c = 0; c < s.n_ground; ++c) {
+        std::fill(rows + c * stride + span.start, rows + c * stride + span.end, 0.0);
+        if (stored != nullptr) {
+            std::fill(stored + c * s.pixels + span.packed,
+                      stored + c * s.pixels + span.packed + width, 0.0);
+        } else {
+            // the caller does not keep M y
+        }
+    }
+}
+
+// rows += m (S - S0) p_th on the window part of row x (the drive; 0 off the window, where S = S0);
+// returns its |.|^2 over the row.
+double add_drive(const Slab& s, const ClassTables& k, const double* thermal, int64_t x,
+                 double* rows) {
+    const Run run = window_run(s, x);
+    const int64_t stride = row_stride(s), g = s.n_ground;
+    double d[MAX_GROUND];
+    double squares = 0.0;
+    for (int64_t j = run.start; j < run.end; ++j) {
+        const int64_t w = window_index(s, x, j);
+        drive(g, k.generator + s.node_index[w] * g * g, s.node_weight[w], k.outside, thermal, d);
+        for (int64_t c = 0; c < g; ++c) {
+            rows[c * stride + j] += d[c];
+            squares += d[c] * d[c];
+        }
+    }
+    return squares;
+}
+
+// Pass 3 of b - A M y on the mask segment of row x: out = rows (the convolution) - M y, with M y
+// from stored, recomputed from y, or 0 (both null); returns |out|^2 over the segment.
+template <int G>
+double residual_row(const Slab& s, const ClassTables& k, const double* y, const double* stored,
+                    double* out, int64_t x, const double* rows) {
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    const Run run = window_run(s, x);
+    const int64_t stride = row_stride(s), g = width<G>(s.n_ground);
+    double yv[MAX_GROUND], xv[MAX_GROUND] = {};
+    double residual = 0.0;
+    for (int64_t j = span.start; j < span.end; ++j) {
+        const int64_t packed = span.packed + j - span.start;
+        if (stored != nullptr) {
+            gather<G>(s, stored, packed, xv);
+        } else if (y != nullptr) {
+            gather<G>(s, y, packed, yv);
+            precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv,
+                            xv);
+        } else {
+            // y = 0: M y = 0
+        }
+        for (int64_t c = 0; c < g; ++c) {
+            const double convolved = rows[c * stride + j];
+            const double r = convolved - xv[c];
+            out[c * s.pixels + packed] = r;
+            residual += r * r;
+        }
+    }
+    return residual;
 }
 
 // The dwell time's row work: rows = I on the window and the mask; partial[x] = (sum I G * I,
@@ -224,40 +283,32 @@ ClassTables class_tables(const Slab& s, int64_t v) {
 void OperatorRows::fill(int64_t x, double* rows) const {
     zero_off_segment(s_, x, s_.n_ground, rows);
     with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        pump_row<G>(s_, k_, y_, stored_, x, rows);
+        pump_row<G>(s_, k_, y_, nullptr, x, rows);
     });
 }
 
 void OperatorRows::drain(int64_t x, const double* rows) const {
     with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        update_row<G>(s_, k_, y_, stored_, out_, x, rows);
+        update_row<G>(s_, k_, y_, out_, x, rows);
     });
 }
 
-void DriveRows::fill(int64_t x, double* rows) const {
-    const Run run = window_run(s_, x);
-    const int64_t stride = row_stride(s_);
-    double d[MAX_GROUND];
-    for (int64_t c = 0; c < s_.n_ground; ++c) {
-        std::fill(rows + c * stride, rows + c * stride + s_.box_y, 0.0);
+void ResidualRows::fill(int64_t x, double* rows) const {
+    zero_off_segment(s_, x, s_.n_ground, rows);
+    if (y_ != nullptr) {
+        with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+            pump_row<G>(s_, k_, y_, stored_, x, rows);
+        });
+    } else {
+        zero_segment(s_, x, rows, stored_);
     }
-    for (int64_t j = run.start; j < run.end; ++j) {
-        const int64_t w = window_index(s_, x, j);
-        drive(s_.n_ground, k_.generator + s_.node_index[w] * s_.n_ground * s_.n_ground,
-              s_.node_weight[w], k_.outside, thermal_, d);
-        for (int64_t c = 0; c < s_.n_ground; ++c) {
-            rows[c * stride + j] = d[c];
-        }
-    }
+    sums_[RESIDUAL_SUMS * x + 1] = add_drive(s_, k_, thermal_, x, rows);
 }
 
-void DriveRows::drain(int64_t x, const double* rows) const {
-    const RowSpan& span = s_.rows[static_cast<std::size_t>(x)];
-    const int64_t stride = row_stride(s_);
-    for (int64_t c = 0; c < s_.n_ground; ++c) {
-        std::memcpy(b_ + c * s_.pixels + span.packed, rows + c * stride + span.start,
-                    sizeof(double) * (span.end - span.start));
-    }
+void ResidualRows::drain(int64_t x, const double* rows) const {
+    with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        sums_[RESIDUAL_SUMS * x] = residual_row<G>(s_, k_, y_, stored_, out_, x, rows);
+    });
 }
 
 double dwell_time(const Slab& s, const double* intensity, int32_t threads, double* stage_ms) {

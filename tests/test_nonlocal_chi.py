@@ -24,6 +24,7 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     SlabState,
     Transport,
+    _drive_norms,
     _extrapolate,
     _library_start,
     _slab_data,
@@ -354,11 +355,15 @@ def _solve_scaled(medium, intensity, drive, tolerance, initial):
         offset,
     )
     scale = jnp.asarray(drive).reshape(-1, *([1] * (rhs.ndim - 1)))
+    norms = _drive_norms(
+        generator, medium.outside, table.thermal, medium.mask, window_shape, offset
+    )
     solution, residual = _solve(
         scale * rhs,
         jnp.zeros_like(rhs) if initial is None else initial,
         tolerance,
         tau,
+        jnp.asarray(drive) * norms,
         medium.convolve,
         medium.mask,
         generator,

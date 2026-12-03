@@ -19,6 +19,7 @@ from alkalichi import native
 from alkalichi.ballistic import _rfft_convolve
 from alkalichi.basis import Basis, Level
 from alkalichi.nonlocal_chi import (
+    _drive_norms,
     _move_grid_last,
     _operator,
     _pixel_inverse,
@@ -42,7 +43,7 @@ D2_REDUCED_DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3
 D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
 RB87_MASS = 1.44316089500e-25  # kg; Steck Rb87 Table 1
 SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
-RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
+RESIDUAL_ATOL = 1e-14  # |reported - max_v operator_residuals|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
 # Even-to-odd coupling rank r of a fixture (test_native test_min_rank_between_fixtures)
 UNCOUPLED_RANK = 0  # no dipole: below MIN_RANK = 1 (native/cpu/checks.cpp)
 TWO_LEVEL_RANK = 1  # MIN_RANK
@@ -104,10 +105,13 @@ def _basis(labels, ground, excited, pi_dipole, jumps, thermal) -> Basis:
 
 
 def operator_residuals(medium, intensity, deviation) -> np.ndarray:
-    """|b - A delta| / |b| per velocity class, b and A delta by method "jax" (nonlocal_chi)."""
+    """|b - A delta| / (tau |m (S - S0) p_th|) per velocity class, all by method "jax".
+
+    The libraries' reference (slab_solve.cpp): the deviation the drive builds in one dwell time.
+    """
     grid, table = medium.grid, medium.table
     window_shape, offset = grid.window_shape(), tuple(grid.offset)
-    generator, _, _, rhs, _ = _slab_data(
+    generator, _, _, rhs, tau = _slab_data(
         np.asarray(intensity), table.intensities, table.generator, table.readout, table.trace,
         table.thermal, medium.convolve, medium.mask, medium.weight, window_shape,
         tuple(grid.box_shape), offset,
@@ -119,9 +123,15 @@ def operator_residuals(medium, intensity, deviation) -> np.ndarray:
     )  # fmt: skip
     classes = rhs.shape[0]
     error = np.asarray(applied - rhs).reshape(classes, -1)
-    return np.linalg.norm(error, axis=1) / np.linalg.norm(
-        np.asarray(rhs).reshape(classes, -1), axis=1
+    drive = _drive_norms(
+        generator,
+        medium.outside,
+        medium.table.thermal,
+        medium.mask,
+        window_shape,
+        offset,
     )
+    return np.linalg.norm(error, axis=1) / (float(tau) * np.asarray(drive))
 
 
 def class_reference(y, case, velocity):

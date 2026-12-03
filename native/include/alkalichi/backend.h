@@ -103,12 +103,13 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
    A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window; Krylov dimension `restart`, at most `max_restarts`
-   restarts, stopped once |b - A M y| <= tolerance |b|. Classical Gram-Schmidt in one pass, Givens rotations. A cycle
+   restarts, stopped once |b - A M y| <= tolerance tau |m (S - S0) p_th| (the deviation the drive builds in one dwell
+   time; b is never formed, each true residual is one convolution of the drive and the pump). Classical Gram-Schmidt in one pass, Givens rotations. A cycle
    whose Givens estimate meets the tolerance forms its residual from its basis (A M V = V Hbar to rounding); if that
    meets it too, the class ends with delta = M y per pixel and no operator call. Else, and after a breakdown, the true
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask; the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
-   first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class with b = 0 gets delta = 0 and
+   first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class without drive gets delta = 0 and
    residual 0. The Krylov basis lives in an anonymous private mmap for the call. deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART] or
    max_restarts < 0. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
@@ -124,7 +125,7 @@ typedef struct {
   int32_t max_restarts;      /* >= 0 */
 } ak_slab_problem;
 typedef struct {
-  double residual;        /* largest |b - A M y| / |b| over the classes (formed or by the operator); NaN if any is NaN */
+  double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (formed or by the operator); NaN if any is NaN */
   double tau;             /* dwell time, s */
   int64_t operator_calls; /* A M y over all classes */
   int64_t formed_classes; /* classes that ended on their formed residual, without a closing operator call */

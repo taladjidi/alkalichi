@@ -83,8 +83,10 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
 // (as native/cpu/slab_operator.h apply_preconditioner).
 void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* y,
                           double* delta);
-// b = m G * [m (S - S0) p_th] of class v; thermal [g] on the device.
-void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal, double* b);
+// b = m G * [m (S - S0) p_th] of class v and drive = m (S - S0) p_th, both packed; thermal [g] on
+// the device.
+void build_rhs(const CudaSlab& s, cudaStream_t stream, int64_t v, const double* thermal, double* b,
+               double* drive);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for
 // I = 0 (as native/cpu/slab_operator.h dwell_time); waits for it.
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity);

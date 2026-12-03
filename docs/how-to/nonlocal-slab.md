@@ -84,7 +84,8 @@ for power in (1.0, 0.99):  # W; the second slab has lost 1 % of the power
           f"relative residual {float(state.residual):.1e}")
 ```
 
-`state.residual` is the relative residual $|b - AMy|/|b|$ of the linear solve, the
+`state.residual` is the residual $|b - AMy|/(\tau|m(S - S_0)p_\mathrm{th}|)$ of the linear solve,
+relative to the deviation the drive builds in one dwell time $\tau$, the
 largest over the velocity classes (the native libraries may form it from the last Krylov
 basis instead of applying the operator once more; the two agree to rounding); `chi_map` raises `RuntimeError` if it exceeds ten times
 `tolerance` (`SOLVE_TOLERANCE` = 10⁻⁵ by default, in {mod}`alkalichi.nonlocal_chi`; what a
@@ -108,7 +109,7 @@ default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`
 pixels of the padded box with `method="jax"` (1125² there, about 1.6 times more). With
 `method="native"` or `method="cuda"` the extrapolated start is a new array, formed in one
 pass of the library, and the new solution is written over it, never over your state: four
-such arrays at the peak during a call, beside the Krylov basis of one velocity class (33
+such arrays at the peak during a call, beside the Krylov basis of one velocity class (32
 vectors of ground states × cell pixels with `"native"`). With `method="jax"` the start and
 the new solution are separate: about five.
 

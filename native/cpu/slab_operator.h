@@ -6,17 +6,19 @@
 #include "slab.h"
 
 // The pixel work of the tier-2 plane slab on packed vectors [g][P] of one velocity class: the
-// operator A M y, its preconditioner M y, the right-hand side, the dwell time, the warm start and
-// the chi readout.
+// operator A M y, its residual b - A M y, its preconditioner M y, the dwell time, the warm start
+// and the chi readout.
 
 ClassTables class_tables(const Slab& s, int64_t v);
 
-// out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); stores
-// x = M y in `stored` unless it is null (then pass 3 recomputes M y).
+constexpr int64_t RESIDUAL_SUMS = 2; // ResidualRows sums per box row: |r|^2, then |drive|^2
+
+// out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); pass 3
+// recomputes M y.
 class OperatorRows : public RowWork {
   public:
-    OperatorRows(const Slab& s, ClassTables k, const double* y, double* out, double* stored)
-        : s_(s), k_(k), y_(y), out_(out), stored_(stored) {}
+    OperatorRows(const Slab& s, ClassTables k, const double* y, double* out)
+        : s_(s), k_(k), y_(y), out_(out) {}
     void fill(int64_t x, double* rows) const override;
     void drain(int64_t x, const double* rows) const override;
 
@@ -25,14 +27,18 @@ class OperatorRows : public RowWork {
     ClassTables k_;
     const double* y_;
     double* out_;
-    double* stored_;
 };
 
-// b = m G * [m (S - S0) p_th], (S - S0) on the window only (convolve_box with g components).
-class DriveRows : public RowWork {
+// r = b - A M y = m G * [m (S - S0) p_th + (gamma_c + S) M y] - M y in one convolution
+// (convolve_box with g components): the right-hand side b = m G * [m (S - S0) p_th] is never
+// formed. y null is y = 0 (then r = b). Stores x = M y in `stored` unless it is null; per box row
+// x, sums[2 x] = |r|^2 over the row's mask segment and sums[2 x + 1] = |m (S - S0) p_th|^2 over
+// its window part.
+class ResidualRows : public RowWork {
   public:
-    DriveRows(const Slab& s, ClassTables k, const double* thermal, double* b)
-        : s_(s), k_(k), thermal_(thermal), b_(b) {}
+    ResidualRows(const Slab& s, ClassTables k, const double* thermal, const double* y, double* out,
+                 double* stored, double* sums)
+        : s_(s), k_(k), thermal_(thermal), y_(y), out_(out), stored_(stored), sums_(sums) {}
     void fill(int64_t x, double* rows) const override;
     void drain(int64_t x, const double* rows) const override;
 
@@ -40,7 +46,10 @@ class DriveRows : public RowWork {
     const Slab& s_;
     ClassTables k_;
     const double* thermal_;
-    double* b_;
+    const double* y_;
+    double* out_;
+    double* stored_;
+    double* sums_;
 };
 
 // Dwell time tau = <I, G * I> / <I, I> with I on the window and the mask, 0 for I = 0 (as
