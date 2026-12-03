@@ -60,7 +60,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 10  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 11  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -201,6 +201,20 @@ class _SlabReport(ctypes.Structure):
         ("formed_classes", ctypes.c_int64),
         ("sweep_bytes", ctypes.c_int64),
         ("stage_ms", ctypes.c_double * SLAB_SOLVE_STAGES),
+    ]
+
+
+class _SlabFine(ctypes.Structure):
+    """Mirror of ak_slab_fine in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("factor_x", ctypes.c_int32),
+        ("factor_y", ctypes.c_int32),
+        ("intensity", ctypes.c_void_p),
+        ("runs", ctypes.c_void_p),
+        ("thermal", ctypes.c_void_p),
+        ("readout", ctypes.c_void_p),
+        ("trace", ctypes.c_void_p),
     ]
 
 
@@ -359,6 +373,14 @@ def _declare(lib: ctypes.CDLL) -> None:
     )
     lib.ak_combine.restype = ctypes.c_int
     _declare_slab(lib)
+    lib.ak_slab_fine_chi.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.POINTER(_SlabFine),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_slab_fine_chi.restype = ctypes.c_int
 
 
 def _declare_slab(lib: ctypes.CDLL) -> None:
@@ -1950,6 +1972,101 @@ def slab_solve(
         deviation.ctypes.data,
     )
     return _slab_solution(chi, deviation, report)
+
+
+def _check_fine_arrays(
+    shape: _SlabShape, factors: tuple[int, int], arrays: list[np.ndarray]
+) -> None:
+    """Raise ValueError unless factors >= 1 and intensity, runs, thermal and deviation fit them.
+
+    Args:
+        shape: The slab's shapes.
+        factors: (fx, fy).
+        arrays: [intensity, runs, thermal, deviation] as `slab_fine_chi`.
+    """
+    fx, fy = factors
+    wx, wy = shape.window_shape
+    expected = [
+        (fx * wx, fy * wy),
+        (fx * wx, 2),
+        (shape.n_ground,),
+        (shape.n_velocity, shape.n_ground, shape.pixels),
+    ]
+    got = [a.shape for a in arrays]
+    if min(fx, fy) < 1:
+        raise ValueError(f"factors must be >= 1, got {factors}")
+    elif got != expected:
+        raise ValueError(
+            f"need intensity, runs, thermal and deviation {expected}, got {got}"
+        )
+    else:
+        pass
+
+
+def slab_fine_chi(
+    slab_id: int,
+    intensity,
+    factors: tuple[int, int],
+    runs,
+    thermal,
+    readout,
+    trace,
+    deviation,
+    n_threads: int = N_THREADS,
+) -> np.ndarray:
+    """Susceptibility on a window fx x fy times finer than the slab's (ak_slab_fine_chi).
+
+    The deviation is interpolated to each fine pixel (quintic Lagrange through the stencil pixels on the cell mask, backend.h) and chi
+    read out there at the fine intensity, in one pass that never stores the fine deviation.
+
+    Args:
+        slab_id: From `slab_create`; it need not be prepared.
+        intensity: I on the fine window [fx Wx, fy Wy], W/m^2.
+        factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
+        runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
+        thermal: p_th [g].
+        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
+        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        deviation: The slab's deviation packed [V, g, P] (`slab_solve`).
+        n_threads: Threads; clamped to [1, the pool's].
+
+    Returns:
+        chi [fx Wx, fy Wy], complex128.
+
+    Raises:
+        ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
+        RuntimeError: If ak_slab_fine_chi fails (status named), e.g. a run outside the fine row.
+    """
+    shape = slab_shape(slab_id)
+    arrays = [
+        np.require(intensity, dtype=np.float64, requirements=HOST_LAYOUT),
+        np.require(runs, dtype=np.int32, requirements=HOST_LAYOUT),
+        np.require(thermal, dtype=np.float64, requirements=HOST_LAYOUT),
+        np.require(deviation, dtype=np.float64, requirements=HOST_LAYOUT),
+    ]
+    _check_fine_arrays(shape, factors, arrays)
+    readout = np.require(readout, dtype=np.complex128, requirements=HOST_LAYOUT)
+    trace = np.require(trace, dtype=np.float64, requirements=HOST_LAYOUT)
+    _check_readout(shape, readout, trace)
+    intensity, runs, thermal, deviation = arrays
+    fine = _SlabFine(
+        int(factors[0]),
+        int(factors[1]),
+        *(a.ctypes.data for a in (intensity, runs, thermal, readout, trace)),
+    )
+    chi = np.empty(intensity.shape, dtype=np.complex128)
+    context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
+    status = int(
+        _library().ak_slab_fine_chi(
+            slab_id,
+            ctypes.pointer(context),
+            ctypes.pointer(fine),
+            deviation.ctypes.data,
+            chi.ctypes.data,
+        )
+    )
+    _check_status("ak_slab_fine_chi", status)
+    return chi
 
 
 def _check_combine(n_coefficients: int, shapes: list[tuple[int, ...]]) -> None:

@@ -187,6 +187,88 @@ for s, level in enumerate(basis.ground):
           f"{sublevels[:, s].sum():+.3e}")
 ```
 
+## Read chi out on a finer grid
+
+The populations vary on the scale the atoms travel between collisions, much more smoothly than
+the field: a vortex core or a fringe needs a fine pixel, while the populations do not. Pass
+`chi_map` an intensity `f` times finer than the window, and it solves the populations on the
+window and reads $\chi$ out on the fine grid, at the cost of a readout instead of a solve on the
+fine grid.
+
+1. Take the fine axes `x_fine`, `y_fine` of your propagation.
+2. Build the medium on every `f`-th point: `plane_grid(x_fine[::f], y_fine[::f], R)`.
+3. Call `chi_map(medium, intensity)` with the fine intensity, shape
+   `(f * len(x_fine[::f]), f * len(y_fine[::f]))`: there is no keyword, the shape selects the
+   mode, and `f` may differ between the axes. Any other shape raises `ValueError`.
+
+```{code-cell} python
+factor = 2
+x_fine = (np.arange(factor * n_pixels) - (factor * n_pixels - 1) / 2) * (width / (factor * n_pixels))
+coarse = nonlocal_medium(plane_grid(x_fine[::factor], x_fine[::factor], transport.cell_radius),
+                         pumping, transport)
+radius_fine = np.hypot(x_fine[:, None], x_fine[None, :])
+intensity_fine = 2 * power / (math.pi * waist**2) * np.exp(-2 * radius_fine**2 / waist**2)
+chi_fine, coarse_state = chi_map(coarse, intensity_fine)
+print(chi_fine.shape, coarse_state.deviation.shape)
+```
+
+Fine pixel `(u, w)` lies at window coordinates `(u / f_x, w / f_y)`: fine pixel `f i` is window
+pixel `i`, and the last `f - 1` fine pixels of each axis lie past the window's last pixel, read
+from the box beyond it. The populations are solved from the intensity at every `f`-th fine pixel
+(point sampling) and interpolated to each fine pixel by a 6-point Lagrange stencil along `x`,
+then `y`, through the stencil pixels inside the cell only (quintic, down to constant next to the
+wall); $\chi$ is then read out at the fine intensity. Fine pixels outside the cell take the
+thermal populations at their own intensity, as on the same grid, so their $\chi$ is $\chi(0)$
+only where they are dark. The state is the
+window's, and starts the next call (fine or not) as `initial=`. `method="native"` does the
+interpolation and the readout in one pass that never stores the fine populations;
+`method="jax"` is its plain reference; `method="cuda"` and a radial grid raise `ValueError`.
+
+Nothing records the factor: it is implicit in the shape ratio, and the state holds neither the
+factor nor the fine shape. Keep these yourself:
+
+- the medium on `x_fine[::f]`, `y_fine[::f]`, starting at the first fine point. A medium on
+  `x_fine[1::f]` has the same shape and is accepted silently, but every $\chi$ is then one fine
+  pixel off; `chi_map` cannot detect it without the axes.
+- `len(x_fine) % f == 0` (and for `y`): any other fine shape raises `ValueError`.
+- one medium per state: a state from a same-shape call starts a fine call on the same medium and
+  back, but a medium built with another `f` has another window, and its state raises
+  `ValueError` ("fits neither").
+
+Error against `chi_map` on the fine grid (max over the lit pixels of |χ − χ_fine| /
+max |χ_fine − χ(0)|; 150 °C, −2.5 GHz, 512² × 25 µm fine window, commit 0ec07e7, `benchmarks/profiles/2026-12-03-coarse-readout.md`):
+
+| field | f = 2 | f = 4 | f = 8 |
+|---|---|---|---|
+| Gaussian, 5 W, waist 2.23 mm | 1.8e-5 | 1.8e-5 | 1.8e-5 |
+| the same beam two waists from the wall (every pixel) | 5.0e-5 | 3.1e-4 | 8.7e-4 |
+| vortex pair 200 µm apart, cores 50 µm, at 4 cm | 8.8e-3 | 1.8e-2 | 3.4e-2 |
+| the same pair at 12 cm | 3.0e-4 | 3.8e-3 | 6.1e-2 |
+
+On vortex planes, f = 2 is fine (below 1 % at the rim of the cores, and the 20 cm march of the
+pair ends at +50.42° and 438.6 µm against +51.04° and 438.5 µm on the fine grid). f = 4 is
+within a few per cent at the cores, and f = 8 is for smooth beams only. The error sits at the
+rim of the cores, where the window samples them: a finer interpolant does not lower it.
+
+On 12 threads of an M3 Max (commit f143dff with this mode), a warm call at 1024² × 12.5 µm takes
+1.15 s, 0.32 s and 0.086 s at f = 2, 4 and 8, against 4.4 s on the fine grid. Its peak memory is
+4.0, 1.3 and 0.68 GB, against 8.7 GB. The fine readout takes 29, 25 and 23 ms of it. At
+2048² × 6.25 µm (commit 0ec07e7, before the solver changes of f143dff) the readout took 119, 101
+and 91 ms, of warm calls of 5.3, 1.5 and 0.44 s
+(`benchmarks/profiles/2026-12-03-coarse-readout.md`).
+
+Do not use the mode:
+
+- when the beam is still lit at the window edge: the last `f - 1` fine pixels of each axis lie
+  past the window's last pixel, where the solve sees the dark outside the window, and the error
+  grows there (5.1e-3 at f = 2 on a 64² × 100 µm window cutting a Gaussian, against 5.1e-6 for
+  128² × 100 µm, which holds the beam). Without a wall (infinite cell radius) the window is
+  periodic, as the transport is, and those pixels and the first interval interpolate across the
+  edge to the opposite side;
+- with `f = 8` on a field with vortex cores or fringes a few coarse pixels wide: keep it for
+  smooth beams;
+- for a radial grid, or with `method="cuda"` (not ported yet).
+
 ## Pass the result to the propagation
 
 `chi` has the shape of the intensity map. Use it in the medium substep of your

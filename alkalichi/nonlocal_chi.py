@@ -59,6 +59,14 @@ LIBRARY_NEEDS = {
     "cuda": "the CUDA extension and a CUDA device: build it with ALKALICHI_CUDA=1 uv sync (CUDACXX, "
     "CUDAHOSTCXX exported) and keep them exported for every uv run, or use uv run --no-sync",
 }  # what a library method needs, for its ValueError
+FINE_STENCIL = (
+    -2,
+    -1,
+    0,
+    1,
+    2,
+    3,
+)  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
 EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 36-40 operator calls per slab against 57 linear, 99 from the last deviation and 147-148 cold at 128^2 and 256^2 at SOLVE_TOLERANCE, about 2 per velocity class (the first residual and one Arnoldi step) (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
 
 
@@ -116,7 +124,8 @@ class NonlocalMedium:
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
         slabs: Internal: the slab ids of the library methods ("native", "cuda"), {method: slab
-            id}, each created on first use and destroyed with the medium. Not carried by
+            id}, each created on first use and destroyed with the medium, and the fine masks of
+            chi_map's fine readouts, {("runs", f_x, f_y): runs}. Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
     """
 
@@ -891,6 +900,229 @@ def _jax_chi_map(
     ), state
 
 
+def _fine_factors(
+    shape: tuple[int, ...], window_shape: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Fine pixels per window pixel along each axis: shape = (f_x W_x, f_y W_y), whole f >= 1.
+
+    Raises:
+        ValueError: Unless each axis of shape is a whole multiple >= 1 of the window's.
+    """
+    whole = len(shape) == len(window_shape) and all(
+        n >= w and n % w == 0 for n, w in zip(shape, window_shape, strict=True)
+    )
+    if whole:
+        return tuple(n // w for n, w in zip(shape, window_shape, strict=True))
+    else:
+        raise ValueError(
+            f"intensity shape {shape} differs from the window {window_shape} and is not a "
+            "whole multiple of it: need (f_x W_x, f_y W_y) with integers f_x, f_y >= 1"
+        )
+
+
+def _fine_axis(
+    axis: np.ndarray, box_axis: np.ndarray, offset: int, factor: int
+) -> np.ndarray:
+    """Fine coordinates of a window axis: window pixel u // f plus (u % f) / f of its spacing, m.
+
+    The fine pixels at u = f i are the window's own coordinates (box_axis[offset + i]), so the fine
+    mask agrees with the medium's there; the last f - 1 lie past the window's last pixel.
+    """
+    fine = np.arange(axis.size * factor)
+    step = float(axis[1] - axis[0]) / factor
+    return box_axis[offset + fine // factor] + (fine % factor) * step
+
+
+def _fine_mask(
+    grid: PlaneGrid, cell_radius: float, factors: tuple[int, ...]
+) -> np.ndarray:
+    """Cell mask on the fine window, bool [f_x W_x, f_y W_y]: radius < R as the medium's mask."""
+    fine_x, fine_y = (
+        _fine_axis(axis, box, offset, factor)
+        for axis, box, offset, factor in zip(
+            (grid.x, grid.y), grid.box_axes(), grid.offset, factors, strict=True
+        )
+    )
+    return np.hypot(fine_x[:, None], fine_y[None, :]) < cell_radius
+
+
+def _fine_runs(
+    medium: NonlocalMedium, grid: PlaneGrid, factors: tuple[int, ...]
+) -> np.ndarray:
+    """The fine mask as runs [f_x W_x, 2] int32, columns [start, end) of each fine row; cached.
+
+    A disk cut by the window holds one run per row. Kept in medium.slabs by ("runs", f_x, f_y).
+    """
+    key = ("runs", *factors)
+    if key not in medium.slabs:
+        inside = _fine_mask(grid, medium.transport.cell_radius, factors)
+        lit = inside.any(axis=1)
+        start = np.where(lit, np.argmax(inside, axis=1), 0)
+        end = np.where(lit, inside.shape[1] - np.argmax(inside[:, ::-1], axis=1), 0)
+        medium.slabs[key] = np.stack([start, end], axis=1).astype(np.int32)
+    else:
+        pass
+    return medium.slabs[key]
+
+
+def _fine_stencil(size: int, factor: int) -> tuple[np.ndarray, np.ndarray]:
+    """Stencil window pixels [f W, 6] and fractions [f W] of the fine pixels u of an axis.
+
+    The pixels are u // f + FINE_STENCIL, the fraction t = (u % f) / f.
+    """
+    fine = np.arange(size * factor)
+    return fine[:, None] // factor + np.asarray(FINE_STENCIL), (fine % factor) / factor
+
+
+def _lagrange_weights(t: Array, valid: Array) -> Array:
+    """Weights (..., 6) at t (...) of the Lagrange polynomial through the valid stencil points.
+
+    valid (..., 6) marks the points it goes through; the others get weight 0. As lagrange_weights
+    in native/cpu/slab_fine.h, product order included.
+    """
+    columns = []
+    for k, node in enumerate(FINE_STENCIL):
+        weight = jnp.ones_like(t)
+        for r in (r for r in range(len(FINE_STENCIL)) if r != k):
+            other = FINE_STENCIL[r]
+            weight = weight * jnp.where(
+                valid[..., r], (t - other) / (node - other), 1.0
+            )
+        columns.append(jnp.where(valid[..., k], weight, 0.0))
+    return jnp.stack(columns, axis=-1)
+
+
+def _fine_deviation(
+    medium: NonlocalMedium, grid: PlaneGrid, box: Array, factors
+) -> Array:
+    """The deviation on the fine window (n_velocity, n_g, f_x W_x, f_y W_y), as ak_slab_fine_chi.
+
+    Along x for each box column of the window and the stencil's 5 more, through the stencil rows on
+    the mask; then along y through the columns that had one; 0 off the fine mask.
+    """
+    (rows, t_x), (columns, t_y) = (
+        _fine_stencil(size, factor)
+        for size, factor in zip(grid.window_shape(), factors, strict=True)
+    )
+    (offset_x, offset_y), (box_x, box_y) = grid.offset, grid.box_shape
+    rows = (offset_x + rows) % box_x
+    first, last = FINE_STENCIL[0], FINE_STENCIL[-1]
+    tile = (offset_y + np.arange(first, grid.window_shape()[1] + last)) % box_y
+    on_mask = np.asarray(medium.mask)[rows[:, None, :], tile[None, :, None]] != 0
+    along_x = _lagrange_weights(jnp.asarray(t_x)[:, None], jnp.asarray(on_mask))
+    tiled = jnp.einsum(
+        "uck,vguck->vguc", along_x, box[:, :, rows[:, None, :], tile[None, :, None]]
+    )
+    columns = columns - first  # tile index of window column j is j - FINE_STENCIL[0]
+    had_tap = on_mask.any(axis=-1)[:, columns]
+    along_y = _lagrange_weights(jnp.asarray(t_y)[None, :], jnp.asarray(had_tap))
+    deviation = jnp.einsum("uwk,vguwk->vguw", along_y, tiled[:, :, :, columns])
+    return deviation * _fine_mask(grid, medium.transport.cell_radius, factors)
+
+
+def _fine_tables(table: PumpingTable, intensity: Array) -> tuple[Array, Array]:
+    """Readout and trace at each pixel's intensity, (n_velocity, n_g, *grid), as _slab_data."""
+    index, weight = interpolation_weights(jnp.asarray(table.intensities), intensity)
+    readout, trace = (
+        _move_grid_last(
+            interpolate_rows(jnp.asarray(rows), index, weight), intensity.ndim
+        )
+        for rows in (table.readout, table.trace)
+    )
+    return readout, trace
+
+
+def _native_fine_chi_map(
+    medium: NonlocalMedium,
+    grid: PlaneGrid,
+    intensity: np.ndarray,
+    factors: tuple[int, ...],
+    initial: SlabState | None,
+    tolerance: float,
+) -> tuple[Array, SlabState]:
+    """chi_map of a fine intensity by "native": the solve on its window pixels, the fine readout.
+
+    The slab is solved on the intensity at every f-th fine pixel (point restriction); its packed
+    deviation is then interpolated to each fine pixel and chi read out there in one pass of the
+    CPU library (native.slab_fine_chi), which never stores the fine deviation.
+    """
+    fx, fy = factors
+    _, state = _native_chi_map(
+        medium, intensity[::fx, ::fy], initial, tolerance, "native"
+    )
+    table = medium.table
+    chi = native.slab_fine_chi(
+        _slab(medium),
+        intensity,
+        (fx, fy),
+        _fine_runs(medium, grid, factors),
+        table.thermal,
+        table.readout,
+        table.trace,
+        state.deviation,
+    )
+    return jnp.asarray(chi), state
+
+
+def _jax_fine_chi_map(
+    medium: NonlocalMedium,
+    grid: PlaneGrid,
+    intensity: Array,
+    factors: tuple[int, ...],
+    initial: SlabState | None,
+    tolerance: float,
+) -> tuple[Array, SlabState]:
+    """chi_map of a fine intensity by "jax": the reference of _native_fine_chi_map.
+
+    Solves as _jax_chi_map on every f-th fine pixel, then forms the fine deviation
+    (_fine_deviation) and reads chi out at the fine intensity. It holds the fine deviation, n_velocity
+    n_g f_x W_x f_y W_y float64, and gathers of len(FINE_STENCIL) = 6 times that.
+    """
+    fx, fy = factors
+    _, state = _jax_chi_map(medium, intensity[::fx, ::fy], initial, tolerance)
+    box = _boxed(medium, state.deviation, _box_state_shape(medium))
+    deviation = _fine_deviation(medium, grid, box, factors)
+    readout, trace = _fine_tables(medium.table, intensity)
+    return _chi(deviation, jnp.asarray(medium.table.thermal), readout, trace), state
+
+
+def _fine_chi_map(
+    medium: NonlocalMedium,
+    intensity,
+    factors: tuple[int, ...],
+    initial: SlabState | None,
+    tolerance: float,
+    method: str,
+) -> tuple[Array, SlabState]:
+    """chi_map of an intensity f_x x f_y times finer than the window ("native" or "jax").
+
+    Raises:
+        ValueError: On a radial grid, or for method "cuda".
+    """
+    grid = medium.grid
+    if not isinstance(grid, PlaneGrid):
+        raise ValueError(
+            f"an intensity finer than the window (factors {factors}) needs a plane grid"
+        )
+    else:
+        match method:
+            case "cuda":
+                raise ValueError(
+                    "method 'cuda' reads chi out on the window only: pass an intensity of "
+                    f"the window's shape {grid.window_shape()}, or use 'native' or 'jax'"
+                )
+            case "native":
+                concrete = np.asarray(intensity, dtype=float)
+                return _native_fine_chi_map(
+                    medium, grid, concrete, factors, initial, tolerance
+                )
+            case _:
+                traced = jnp.asarray(intensity, dtype=float)
+                return _jax_fine_chi_map(
+                    medium, grid, traced, factors, initial, tolerance
+                )
+
+
 def chi_map(
     medium: NonlocalMedium,
     intensity,
@@ -910,6 +1142,27 @@ def chi_map(
         medium: Precomputed medium.
         intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
             Pixels outside the cell use the thermal populations (no vapour there physically).
+            On a plane grid it may also be finer than the window, (f_x n_x, f_y n_y) with whole
+            f_x, f_y >= 1 (not both 1), "native" or "jax" only: the medium is then built on the
+            coarse axes X[::f_x], Y[::f_y] of the fine axes X, Y, and fine pixel (u, w) lies at
+            window coordinates (u / f_x, w / f_y), the last f - 1 fine pixels of each axis past
+            the window's last pixel. The populations are solved on the window from the intensity
+            at every f-th fine pixel (fine pixel f i is window pixel i); the deviation is
+            interpolated to each fine pixel along x, then y, by Lagrange through those of the 6
+            nearest box pixels (wrapped on the periodic box) that are inside the cell: quintic
+            through 6, down to constant through 1, so pixels next to the wall extrapolate the
+            cell's deviation; the last f - 1 fine pixels of each axis take the box beyond the
+            window. Without a wall (infinite cell radius) the box is the window, periodic as the
+            transport is: the stencils of the first interval and of the last f - 1 fine pixels
+            then reach the opposite edge. Near the wall the x-then-y order makes chi of a
+            symmetric beam unsymmetric under the exchange of the axes, by no more than the
+            interpolation error there. chi is read out there at the fine intensity. Fine pixels
+            outside the cell (radius >= R on the fine coordinates) take no deviation: chi of the thermal
+            populations at their own intensity, as the same-grid readout does off the cell (so
+            f = 1 is bit-identical); it is chi(0) there only where they are dark. "native" does
+            the interpolation and the readout in one pass that never stores the fine deviation;
+            "jax" is its plain reference (it holds the fine deviation). Error against the solve
+            on the fine grid: docs/how-to/nonlocal-slab.md, "Read chi out on a finer grid".
         initial: Previous slab's state; None starts from delta = 0. GMRES starts from the
             polynomial extrapolation through the state's deviation and its history (up to
             EXTRAPOLATION_HISTORY earlier slabs): constant, linear or quadratic in the slab
@@ -922,7 +1175,8 @@ def chi_map(
             extension is built (and the intensity is not a JAX tracer), else "jax".
 
     Returns:
-        chi on the window, complex, the intensity's shape; and the SlabState, which holds this
+        chi on the window (on the fine window for a finer intensity), complex, the intensity's
+        shape; and the SlabState (on the window, also for a finer intensity), which holds this
         slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
         n_velocity x n_g x P float64 with a library method (P the cell's pixels on the box,
         810 693 at 512^2 x 25 um) and n_velocity x n_g x box with "jax". The library methods
@@ -937,21 +1191,32 @@ def chi_map(
         about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8 (docs/how-to/nonlocal-slab.md).
 
     Raises:
-        ValueError: If the intensity does not have the window's shape, the initial state does
-            not fit the medium, or the method is unknown, or "native" or "cuda" without its
+        ValueError: If the intensity is neither the window's shape nor a whole multiple of
+            it, or finer than the window on a radial grid or with "cuda"; if the initial state
+            does not fit the medium, or the method is unknown, or "native" or "cuda" without its
             library (or device) or on a radial grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance, or "cuda" runs out
             of device memory (the message names the remedies).
+
+    Notes:
+        For a finer intensity the factors are implicit in the shape ratio: nothing records them,
+        and the SlabState records neither factor nor fine shape. So the caller must keep:
+
+        - the fine axes X, Y with the medium built on X[::f_x], Y[::f_y]. A medium on X[1::f_x]
+          has the same shape and is accepted silently, but shifts chi by one fine pixel; this
+          cannot be detected without the axes.
+        - len(X) % f_x == 0 and len(Y) % f_y == 0 (else the shape is no whole multiple: ValueError).
+        - one medium per state: a state of the same window fits a fine call and a same-shape call
+          alike (it lives on the window), but not a medium of another factor, whose window
+          differs (ValueError "fits neither").
     """
-    window_shape = medium.grid.window_shape()
     if method is None:
         method = _default_method(medium, intensity)
     else:
         _check_method(medium.grid, method)
-    if np.shape(intensity) != window_shape:
-        raise ValueError(
-            f"intensity shape {np.shape(intensity)} differs from the window {window_shape}"
-        )
+    factors = _fine_factors(np.shape(intensity), medium.grid.window_shape())
+    if any(factor != 1 for factor in factors):
+        return _fine_chi_map(medium, intensity, factors, initial, tolerance, method)
     elif method in SLAB_LIBRARIES:
         concrete = np.asarray(intensity, dtype=float)
         return _native_chi_map(medium, concrete, initial, tolerance, method)

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 10 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 11 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -136,6 +136,27 @@ typedef struct {
 ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
                         const double *initial /*[V][g][P] delta0 or NULL*/, double *deviation /*[V][g][P]*/,
                         double *chi /*[Wx][Wy] complex interleaved*/, ak_slab_report *report);
+/* Fine readout of a coarse slab (nonlocal_chi.chi_map with an intensity fx x fy times finer than the window): chi on
+   the fine window [fx Wx][fy Wy]. Fine pixel (u, w) lies at coarse window coordinates (u / fx, w / fy); its deviation
+   is the Lagrange interpolation, along x then along y, of `deviation` (ak_slab_solve's, packed) at those of the box
+   points floor(u / fx) - 2 .. + 3 and floor(w / fy) - 2 .. + 3 of the window (wrapped modulo Bx and By) that lie on
+   the mask: quintic through 6, down to constant through 1 (along x per box column; along y over the columns with a
+   tap). Fine pixels outside runs take delta = 0. chi is then read out as ak_slab_solve's, at each fine pixel's
+   intensity (node lookup as ak_slab_prepare). Factor 1 on both axes, with runs the mask's on the window, gives
+   ak_slab_solve's chi bit for bit. The fine deviation is never stored. Needs no prepare; runs on
+   min(ctx->n_threads, threads at create) threads. Errors: AK_E_PLAN unknown slab; AK_E_ARG null pointer or a factor
+   < 1; AK_E_SHAPE precision not AK_F64 or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
+   bytes; AK_E_DEVICE memory not AK_HOST; AK_E_MEMORY allocation failed. */
+typedef struct {
+  int32_t factor_x, factor_y; /* fx, fy >= 1: fine pixels per window pixel along x and y */
+  const double *intensity;    /* [fx Wx][fy Wy] I on the fine window, W/m^2 */
+  const int32_t *runs;        /* [fx Wx][2] the fine mask: columns [start, end) of each fine row inside the cell */
+  const double *thermal;      /* [g] p_th */
+  const double *readout;      /* [n_nodes][V][g] complex, interleaved (re, im) */
+  const double *trace;        /* [n_nodes][V][g] */
+} ak_slab_fine;
+ak_status ak_slab_fine_chi(ak_slab slab, const ak_context *ctx, const ak_slab_fine *fine,
+                           const double *deviation /*[V][g][P]*/, double *chi /*[fx Wx][fy Wy] complex interleaved*/);
 #define AK_COMBINE_MAX_TERMS 4 /* arrays of one ak_combine or ak_cuda_combine (cuda.h): the quadratic extrapolation of a march start sums 3 */
 /* out = sum_k coefficients[k] arrays[k] over n doubles, blocking; out may be one of the arrays (each element is read
    before it is written). Runs on the pool's threads in chunks of 2 MiB, the size of one transparent huge page, so a
