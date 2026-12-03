@@ -6,6 +6,15 @@ kernelspec:
 
 # The dense-vapour regime
 
+```{code-cell} python
+:tags: [remove-cell]
+import matplotlib.pyplot as plt
+
+%config InlineBackend.figure_formats = ["svg"]
+plt.style.use("tableau-colorblind10")
+plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+```
+
 alkalichi describes each atom with its own optical Bloch equations ({doc}`obe`): the
 other atoms enter only through self-broadening, a dephasing rate proportional to the
 density, and through spin exchange. This page checks that picture at the working point of
@@ -84,9 +93,77 @@ Markdown("| quantity | value |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a,
 
 There are about 50 atoms in a cube of side $\lambda$, and $N/k^3 \approx 0.2$ atoms in a
 cube of side $\lambda/2\pi$: the mean spacing is below $\lambda$ but still above
-$\lambda/2\pi$, where the near-field dipole–dipole coupling dominates. The self-broadening is already
+$\lambda/2\pi$, where the near-field dipole–dipole coupling dominates
+({numref}`fig-dense-atoms`). The self-broadening is already
 larger than the natural width. The vapour is opaque on resonance over a few µm, and still
-absorbs strongly at −2.5 GHz over the length of the cell.
+absorbs strongly at −2.5 GHz over the length of the cell ({numref}`fig-dense-scales`).
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-dense-atoms
+    caption: |
+      The vapour at the scale of its light, lengths to scale: the atoms of a slice one mean
+      spacing $N^{-1/3}$ thick, seen face on, have the mean spacing of the gas in the plane of
+      the slice. Positions are random, the discs are markers. The wave has the wavelength
+      $\lambda$ of the D2 line; the dashed circle of radius $1/k = \lambda/2\pi$ around one atom
+      marks the near field, and the bars compare the three lengths. $N\lambda^3$ and $N/k^3$
+      count the atoms in a cube of side $\lambda$ and $1/k$.
+---
+from cartoons import DENSE_SPAN, dense_atoms_figure
+
+SLICE_SEED = 7  # random positions of the drawn atoms
+NM = 1e-9  # m per nm
+
+assert round(density * wavelength**3, -1) == 50  # "about 50 atoms in a cube of side lambda"
+assert round(density / k**3, 1) == 0.2  # "N/k^3 ~ 0.2"
+spacing = density ** (-1 / 3)  # m
+rng = np.random.default_rng(SLICE_SEED)
+atoms = rng.uniform(0.0, DENSE_SPAN, (rng.poisson(density * spacing * (DENSE_SPAN * wavelength) ** 2), 2))  # in lambda
+bars = {
+    rf"$\lambda$ = {wavelength / NM:.0f} nm": 1.0,
+    rf"$N^{{-1/3}}$ = {spacing / NM:.0f} nm": spacing / wavelength,
+    rf"$1/k$ = {1 / (k * NM):.0f} nm": 1 / (k * wavelength),
+}
+lines = (rf"$N\lambda^3$ = {density * wavelength**3:.0f}", rf"$N/k^3$ = {density / k**3:.2f}")
+dense_atoms_figure(atoms, 1 / (k * wavelength), bars, lines)
+plt.show()
+```
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-dense-scales
+    caption: |
+      The lengths of the regime on one logarithmic axis, to scale: $1/k$, the mean spacing,
+      $\lambda$ and the resonant absorption length $1/\alpha_0$ on F = 2 → F′ = 3, then the
+      waist $w$, the absorption length $1/\alpha$ at −2.5 GHz and the cell length $L$. The arrow
+      gives the ratio $\alpha_0 w$: a photon emitted on resonance is absorbed deep inside the beam.
+---
+from cartoons import length_scales_figure
+
+lengths = {  # m, increasing
+    r"$1/k$": 1 / k,
+    r"$N^{-1/3}$": spacing,
+    r"$\lambda$": wavelength,
+    r"$1/\alpha_0$": 1 / alpha_resonant,
+    r"$w$": WAIST,
+    r"$1/\alpha$": 1 / alpha_laser,
+    r"$L$": CELL_LENGTH,
+}
+assert list(lengths.values()) == sorted(lengths.values())
+assert round(alpha_laser * CELL_LENGTH, 1) == 11.5  # "at an optical depth of 11.5"
+groups = {
+    "light and atoms": [r"$1/k$", r"$N^{-1/3}$", r"$\lambda$", r"$1/\alpha_0$"],
+    "beam and cell": [r"$w$", r"$1/\alpha$", r"$L$"],
+}
+length_scales_figure(lengths, groups, rf"optical depth at {LASER_DETUNING / GHZ:+.1f} GHz: $\alpha L$ = {alpha_laser * CELL_LENGTH:.1f}")
+plt.show()
+```
 
 ## Negligible here
 
@@ -146,7 +223,7 @@ and both ground levels; it is the form that applies to the model's $\chi$.
 ## Not negligible
 
 **Radiation trapping.** A photon emitted on resonance is reabsorbed within a few µm (the
-resonant absorption length above), so the fluorescence of the pumped atoms does not leave
+resonant absorption length above, {numref}`fig-dense-scales`), so the fluorescence of the pumped atoms does not leave
 the beam. In the model it does: spontaneous emission returns the atom to its ground
 levels and the photon is lost, unless `Rates.trapping` switches a local trapping rate on
 ({doc}`../how-to/physics-terms`); {doc}`radiation-trapping` computes the photon transport
@@ -226,9 +303,44 @@ print(f"per +{TEMPERATURE_STEP:.0f} K: density +{float(warm_rates.density) / den
       f"transmission x {math.exp(-(alpha_warm - alpha_laser) * CELL_LENGTH):.2f}")
 ```
 
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-dense-wing
+    caption: |
+      The weak-field absorption $\alpha$ of the model (blue) between the F = 2 lines and the laser
+      (orange), and with self-broadening switched off (dashed): at the laser the gap (arrow) is
+      the share of the self-broadened wing. In the grey band the detuning from F = 2 → F′ = 3 is
+      beyond the Weisskopf frequency $\omega_w$ computed above, outside the impact regime, where
+      the wing is no longer this Lorentzian. The detuning axis, and with it the edge of the band,
+      is measured from F = 2 → F′ = 3, the page's convention. Computed with the page's
+      susceptibility.
+---
+from cartoons import wing_figure
+
+WING_SPAN = (-5.0e9, 1.0e9)  # Hz from F2_F3p: past the impact edge, the laser and the F = 2 lines
+WING_POINTS = 241  # detunings of the curves, 25 MHz apart
+
+assert round(omega_w / abs(LASER_DETUNING), 1) == 1.4  # "only by a factor of about 1.4"
+assert alpha_natural < alpha_laser / 2  # "most of it comes from self-broadening"
+wing = np.linspace(*WING_SPAN, WING_POINTS)
+natural_rates = rates._replace(self_broadening=0.0)
+wing_figure(
+    wing / GHZ,
+    np.array([k * weak_field_chi(d, rates).imag for d in wing]),
+    np.array([k * weak_field_chi(d, natural_rates).imag for d in wing]),
+    LASER_DETUNING / GHZ,
+    -omega_w / GHZ,
+    f"self-broadening\n{1 - alpha_natural / alpha_laser:.0%}",
+)
+plt.show()
+```
+
 At −2.5 GHz the Doppler-resonant atoms contribute nothing (the Gaussian factor above),
 so the model's absorption is all Lorentzian wing, and most of it comes from
-self-broadening. Outside the impact regime the wing is not a Lorentzian of width
+self-broadening ({numref}`fig-dense-wing`). Outside the impact regime the wing is not a Lorentzian of width
 $\Gamma_\mathrm{self}$: the redistribution and absorption rates then depend on the
 detuning through two different effective parameters, and the Bloch equations with a
 fixed dephasing rate cannot reproduce both

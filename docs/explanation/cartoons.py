@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
-from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
+from matplotlib.patches import Arc, Circle, FancyArrowPatch, Rectangle, Wedge
 
 # Colour roles, tableau-colorblind10 cycle (matplotlib style of the pages).
 LASER_COLOUR = "C1"  # orange: the driving laser (the pump) and its absorption arrows
@@ -52,6 +52,8 @@ ARROW_HEAD = 12  # mutation scale of the arrow heads
 ATOM_EDGE_LW = 1.0
 MARKER_SIZE = 4  # collision points
 VERTICAL = 90  # deg, rotation of a label along a vertical arrow
+TURN = 2 * np.pi  # rad per period of a drawn wave
+DIAMETER_PER_RADIUS = 2  # matplotlib arcs take the diameter
 BEAM_Z, GUIDE_Z, ARROW_Z, ATOM_Z, SPIN_Z = 0, 1, 2, 3, 4  # zorder, back to front
 
 # Geometry shared by the cartoons, in the data units of the axes.
@@ -201,6 +203,63 @@ PUMPING_BRACKET_X = 7.35  # x of the bar that spans both ground levels
 PUMPING_THERMAL_X = 8.2  # x of the thermal vapour label
 PUMPING_EQUATION_Y = (-0.75, -1.2)  # y of the two equation lines
 
+# Length scales: the rate-scales layout on an axis of lengths.
+LENGTH_LIMITS = (2e-8, 1.0)  # m
+
+# Dense vapour: a slice of the gas one mean spacing thick, in units of the wavelength lambda.
+DENSE_SIZE = (4.8, 3.6)  # in
+DENSE_XLIM, DENSE_YLIM = (-0.1, 3.9), (-1.12, 2.5)
+DENSE_SPAN = 2.0  # side of the drawn slice, in lambda
+DENSE_ATOM_RADIUS = 0.03  # atom marker, in lambda; not to scale
+DENSE_WAVE_Y = 2.3  # axis of the sketched light wave, in lambda
+DENSE_WAVE_AMPLITUDE = 0.1  # half height of the sketched wave, in lambda
+DENSE_WAVE_POINTS = 400  # samples of the sketched wave
+DENSE_BAR_Y = (-0.25, -0.55, -0.85)  # y of the scale bars under the slice, in lambda
+# Short end caps, so that the caps of bars that start at the same x stay apart.
+DENSE_BAR_STYLE = "|-|,widthA=0.4,widthB=0.4"
+DENSE_TEXT_X = 2.3  # x of the text lines, in lambda
+DENSE_TEXT_Y = (1.4, 0.9)  # y of the text lines, in lambda
+
+# Self-broadened wing: absorption against detuning, the impact limit shaded.
+WING_SIZE = (6.4, 3.2)  # in
+WING_BAND = BAND_COLOURS[2]  # light grey: detunings outside the impact regime
+WING_BAND_LABEL_Y = 0.95  # top of the band label, axes fraction
+WING_NATURAL_STYLE = {"color": GUIDE_COLOUR, "ls": "--", "lw": ARROW_LW}
+
+# Where the laser's excitation goes: the two levels, the laser's virtual level, two branches.
+SOURCE_SIZE = (6.4, 2.6)  # in
+SOURCE_XLIM, SOURCE_YLIM = (-0.2, 7.9), (-1.2, 1.25)
+SOURCE_LEVEL_X = (0.0, 4.4)  # x span of the levels
+SOURCE_GROUND_Y, SOURCE_EXCITED_Y, SOURCE_VIRTUAL_Y = -0.9, 0.9, 0.2  # level heights
+SOURCE_LASER_X = 0.4  # x of the laser arrow
+SOURCE_GAP_X = 0.9  # x of the detuning arrow
+SOURCE_RAYLEIGH_X = 1.7  # x of the Rayleigh photon
+SOURCE_COLLISION_X = 3.3  # x of the collision arrow and of the resonance photon
+SOURCE_PHOTON_DX = 0.35  # x from the collision arrow to the resonance photon
+SOURCE_TEXT_X = 5.5  # x of the equations
+SOURCE_TEXT_Y = (0.35, -0.35)  # y of the two equation lines
+
+# Photon walk: one path of resonance photons from the axis to the wall, in mm.
+WALK_SIZE = (6.4, 3.5)  # in
+WALK_MARGIN = 1.05  # drawn half width, in cell radii
+WALK_PATH_LW = 0.7  # pt; thin, so that the um flights merge into small tangles
+WALK_ATOM_RADIUS = 0.05  # first atom, in cell radii
+
+# Cylinder operator: a quarter of the cell section, the axis in the lower left corner, in
+# units of the cell radius R. Ring radii come from the page; atoms and flights are schematic.
+OPERATOR_SIZE = (4.4, 3.4)  # in
+OPERATOR_XLIM, OPERATOR_YLIM = (-0.06, 1.42), (-0.06, 1.06)  # escape label on the right
+OPERATOR_QUARTER = (0.0, 90.0)  # deg, angular span of the drawn quarter
+OPERATOR_ATOM_RADIUS = 0.035  # atom marker, in R; not to scale
+OPERATOR_NODE_SIZE = 3  # pt, node markers, on the lower edge of the quarter
+OPERATOR_LABEL_PAD = 0.04  # gap between a flight or the wall and its label, in R
+OPERATOR_RING_LABEL_ANGLE = np.deg2rad(82.0)  # direction of the ring labels
+OPERATOR_EMITTER_ANGLE = np.deg2rad(32.0)  # emitting atom, in ring a
+OPERATOR_ABSORBER_ANGLE = np.deg2rad(62.0)  # absorbing atom, in ring b
+OPERATOR_NEAR_ANGLE = np.deg2rad(60.0)  # atom of ring a hit by a short flight
+OPERATOR_ESCAPE_ANGLE = np.deg2rad(8.0)  # point where a flight hits the wall
+OPERATOR_FLIGHT_LABEL_AT = 0.65  # share of its flight before the P_ab label
+
 
 def exact_fraction(value):
     """The fraction that a computed ratio or rate is, checked to rounding.
@@ -285,6 +344,9 @@ def draw_arrow(
 def draw_wavy_arrow(ax, start, end, colour=WEAK_LIGHT_COLOUR):
     """Draws a photon: a sine wave from start that ends in a straight arrow head at end.
 
+    The wave holds a whole number of periods, close to WAVE_PERIODS_PER_UNIT per unit of
+    length, so that it ends on the line from start to end and the head continues it.
+
     Args:
         ax: Matplotlib axes.
         start: Tail, data units.
@@ -295,8 +357,10 @@ def draw_wavy_arrow(ax, start, end, colour=WEAK_LIGHT_COLOUR):
     length = np.hypot(*(end - start))
     along = (end - start) / length
     normal = np.array([-along[1], along[0]])
-    s = np.linspace(0.0, length - WAVE_HEAD_LENGTH, WAVE_POINTS)
-    wave = WAVE_AMPLITUDE * np.sin(2 * np.pi * WAVE_PERIODS_PER_UNIT * s)
+    wave_length = length - WAVE_HEAD_LENGTH
+    periods = max(1, round(WAVE_PERIODS_PER_UNIT * wave_length))
+    s = np.linspace(0.0, wave_length, WAVE_POINTS)
+    wave = WAVE_AMPLITUDE * np.sin(TURN * periods * s / wave_length)
     path = start + s[:, None] * along + wave[:, None] * normal
     ax.plot(*path.T, color=colour, lw=ARROW_LW, solid_capstyle="round")
     draw_arrow(ax, path[-1], end, colour)
@@ -332,7 +396,7 @@ def draw_level(ax, x_span, y, label=None, colour=LEVEL_COLOUR, ls="-"):
         )
 
 
-def draw_gap(ax, x, y_from, y_to, label):
+def draw_gap(ax, x, y_from, y_to, label, colour=GUIDE_COLOUR):
     """Draws a vertical arrow from one height to another, labelled on its right.
 
     Args:
@@ -341,8 +405,9 @@ def draw_gap(ax, x, y_from, y_to, label):
         y_from: Tail height, data units.
         y_to: Head height, data units.
         label: Text right of the arrow.
+        colour: Arrow colour.
     """
-    draw_arrow(ax, (x, y_from), (x, y_to), GUIDE_COLOUR, lw=GUIDE_LW)
+    draw_arrow(ax, (x, y_from), (x, y_to), colour, lw=GUIDE_LW)
     ax.text(
         x + LABEL_PAD, np.mean([y_from, y_to]), label, va="center", fontsize=LABEL_SIZE
     )
@@ -929,6 +994,105 @@ def reciprocal(x):
         return 1.0 / np.asarray(x, dtype=float)
 
 
+def draw_scale_stems(ax, values):
+    """Draws each value as a stem on a logarithmic axis, labels alternating in height and side.
+
+    Args:
+        ax: Matplotlib axes, log x.
+        values: Mathtext label of each quantity mapped to its value, in increasing order.
+    """
+    for index, (label, value) in enumerate(values.items()):
+        height = SCALE_LABEL_HEIGHTS[index % len(SCALE_LABEL_HEIGHTS)]
+        ax.plot([value, value], [0.0, height], color=LEVEL_COLOUR, lw=GUIDE_LW)
+        ax.plot(
+            value, 0.0, "o", color=LEVEL_COLOUR, ms=SCALE_MARKER_SIZE, clip_on=False
+        )
+        ax.text(
+            value,
+            height,
+            label,
+            ha=SCALE_LABEL_SIDES[index % len(SCALE_LABEL_SIDES)],
+            va="bottom",
+            fontsize=LABEL_SIZE,
+        )
+
+
+def draw_scale_groups(ax, values, groups):
+    """Shades each group of values with a light band, named at the top.
+
+    Args:
+        ax: Matplotlib axes, log x.
+        values: Mathtext label of each quantity mapped to its value.
+        groups: Name of each group mapped to the labels of its values, in increasing order.
+    """
+    for (name, members), shade in zip(groups.items(), itertools.cycle(BAND_COLOURS)):
+        low, high = (
+            values[members[0]] / SCALE_GROUP_WIDTH,
+            values[members[-1]] * SCALE_GROUP_WIDTH,
+        )
+        ax.axvspan(low, high, color=shade, zorder=BEAM_Z)
+        ax.text(
+            np.sqrt(low * high),
+            SCALE_GROUP_Y,
+            name,
+            ha="center",
+            va="top",
+            fontsize=LABEL_SIZE,
+        )
+
+
+def draw_scale_ratio(ax, low, high):
+    """Draws a double arrow from low to high on a logarithmic axis, labelled with high / low.
+
+    Args:
+        ax: Matplotlib axes, log x.
+        low: Smaller value.
+        high: Larger value.
+    """
+    draw_arrow(
+        ax,
+        (low, SCALE_RATIO_Y),
+        (high, SCALE_RATIO_Y),
+        GUIDE_COLOUR,
+        style="<|-|>",
+        lw=GUIDE_LW,
+    )
+    ax.text(
+        np.sqrt(low * high),
+        SCALE_RATIO_Y + LABEL_PAD,
+        rf"$\times\,{high / low:.0f}$",
+        ha="center",
+        va="bottom",
+        fontsize=LABEL_SIZE,
+    )
+
+
+def scales_figure(values, groups, limits, xlabel):
+    """Scales: values on one logarithmic axis, grouped, with the ratio of the first two groups.
+
+    An arrow from the largest value of the first group to the smallest of the second is
+    labelled with their ratio.
+
+    Args:
+        values: Mathtext label of each quantity mapped to its value, in increasing order.
+        groups: Name of each group mapped to the labels of its values, in increasing order.
+        limits: (left, right) of the axis.
+        xlabel: Axis label, with the unit.
+
+    Returns:
+        The figure and its axes.
+    """
+    fig, ax = plt.subplots(figsize=SCALE_SIZE, layout="constrained")
+    draw_scale_stems(ax, values)
+    draw_scale_groups(ax, values, groups)
+    members = list(groups.values())
+    draw_scale_ratio(ax, values[members[0][-1]], values[members[1][0]])
+    ax.set(xscale="log", xlim=limits, ylim=(0.0, 1.0), yticks=[], xlabel=xlabel)
+    for side in ("left", "right"):
+        ax.spines[side].set_visible(False)
+    return fig, ax
+
+
 def rate_scales_figure(rates, groups):
     """Rate scales: the rates on one logarithmic axis, grouped, with the times 1/rate on top.
 
@@ -942,59 +1106,58 @@ def rate_scales_figure(rates, groups):
     Returns:
         The figure.
     """
-    fig, ax = plt.subplots(figsize=SCALE_SIZE, layout="constrained")
-    for index, (label, rate) in enumerate(rates.items()):
-        height = SCALE_LABEL_HEIGHTS[index % len(SCALE_LABEL_HEIGHTS)]
-        ax.plot([rate, rate], [0.0, height], color=LEVEL_COLOUR, lw=GUIDE_LW)
-        ax.plot(rate, 0.0, "o", color=LEVEL_COLOUR, ms=SCALE_MARKER_SIZE, clip_on=False)
-        ax.text(
-            rate,
-            height,
-            label,
-            ha=SCALE_LABEL_SIDES[index % len(SCALE_LABEL_SIDES)],
-            va="bottom",
-            fontsize=LABEL_SIZE,
-        )
-    for (name, members), shade in zip(groups.items(), itertools.cycle(BAND_COLOURS)):
-        low, high = (
-            rates[members[0]] / SCALE_GROUP_WIDTH,
-            rates[members[-1]] * SCALE_GROUP_WIDTH,
-        )
-        ax.axvspan(low, high, color=shade, zorder=BEAM_Z)
-        ax.text(
-            np.sqrt(low * high),
-            SCALE_GROUP_Y,
-            name,
-            ha="center",
-            va="top",
-            fontsize=LABEL_SIZE,
-        )
-    members = list(groups.values())
-    slow, fast = rates[members[0][-1]], rates[members[1][0]]
-    draw_arrow(
-        ax,
-        (slow, SCALE_RATIO_Y),
-        (fast, SCALE_RATIO_Y),
-        GUIDE_COLOUR,
-        style="<|-|>",
-        lw=GUIDE_LW,
-    )
-    ax.text(
-        np.sqrt(slow * fast),
-        SCALE_RATIO_Y + LABEL_PAD,
-        rf"$\times\,{fast / slow:.0f}$",
-        ha="center",
-        va="bottom",
-        fontsize=LABEL_SIZE,
-    )
-    ax.set(
-        xscale="log", xlim=SCALE_LIMITS, ylim=(0.0, 1.0), yticks=[], xlabel="rate (s⁻¹)"
-    )
-    for side in ("left", "right"):
-        ax.spines[side].set_visible(False)
+    fig, ax = scales_figure(rates, groups, SCALE_LIMITS, "rate (s⁻¹)")
     top = ax.secondary_xaxis("top", functions=(reciprocal, reciprocal))
     top.set_xlabel("time 1/rate (s)")
     return fig
+
+
+def length_scales_figure(lengths, groups, title):
+    """Length scales: the lengths on one logarithmic axis, grouped, with a ratio arrow.
+
+    Args:
+        lengths: Mathtext label of each length mapped to its value, m, in increasing order.
+        groups: Name of each group mapped to the labels of its lengths, in increasing order;
+            the arrow runs from the longest of the first group to the shortest of the second.
+        title: Mathtext above the axis.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = scales_figure(lengths, groups, LENGTH_LIMITS, "length (m)")
+    ax.set_title(title, fontsize=EQUATION_SIZE)
+    return fig
+
+
+def draw_wall(ax, radius):
+    """Draws the cell wall in a cross-section, a black circle centred on 0.
+
+    Args:
+        ax: Matplotlib axes.
+        radius: Inner cell radius, data units.
+
+    Returns:
+        The circle, to clip paths to the cell.
+    """
+    wall = Circle((0.0, 0.0), radius, fill=False, lw=LEVEL_LW, edgecolor=LEVEL_COLOUR)
+    ax.add_patch(wall)
+    return wall
+
+
+def draw_scale_bar(ax, start, length, label, pad, style="|-|"):
+    """Draws a horizontal scale bar from start, labelled on its right.
+
+    Args:
+        ax: Matplotlib axes.
+        start: Left end, data units.
+        length: Bar length, data units.
+        label: Text right of the bar.
+        pad: Gap between the bar and its label, data units.
+        style: Matplotlib arrow style of the bar and its end caps.
+    """
+    x, y = start
+    draw_arrow(ax, (x, y), (x + length, y), LEVEL_COLOUR, style=style, lw=GUIDE_LW)
+    ax.text(x + length + pad, y, label, va="center", fontsize=LABEL_SIZE)
 
 
 def transport_figure(path, waist, cell_radius, free_path, rate_text):
@@ -1016,9 +1179,7 @@ def transport_figure(path, waist, cell_radius, free_path, rate_text):
         ax, (-extent, extent + TRANSPORT_TEXT_WIDTH * cell_radius), (-extent, extent)
     )
     draw_beam_section(ax, waist, cell_radius)
-    ax.add_patch(
-        Circle((0.0, 0.0), cell_radius, fill=False, lw=LEVEL_LW, edgecolor=LEVEL_COLOUR)
-    )
+    draw_wall(ax, cell_radius)
     ax.plot(*path.T, color=ATOM_COLOUR, lw=ARROW_LW)
     ax.plot(*path[1:-1].T, "o", color=COLLISION_COLOUR, ms=MARKER_SIZE, zorder=ATOM_Z)
     draw_atom(ax, path[0], ATOM_COLOUR, TRANSPORT_ATOM_RADIUS * cell_radius)
@@ -1037,21 +1198,12 @@ def transport_figure(path, waist, cell_radius, free_path, rate_text):
             va="center",
             fontsize=EQUATION_SIZE if index == 0 else LABEL_SIZE,
         )
-    bar_y = TRANSPORT_BAR_Y * cell_radius
-    draw_arrow(
+    draw_scale_bar(
         ax,
-        (text_x, bar_y),
-        (text_x + free_path, bar_y),
-        LEVEL_COLOUR,
-        style="|-|",
-        lw=GUIDE_LW,
-    )
-    ax.text(
-        text_x + free_path + LABEL_PAD * cell_radius,
-        bar_y,
+        (text_x, TRANSPORT_BAR_Y * cell_radius),
+        free_path,
         rf"$\ell$ = {free_path:.2f} mm",
-        va="center",
-        fontsize=LABEL_SIZE,
+        LABEL_PAD * cell_radius,
     )
     return fig
 
@@ -1325,4 +1477,452 @@ def pumping_figure(branching, notes, equations):
         ax.text(DECAY_TEXT_X, y, line, va="center", fontsize=EQUATION_SIZE)
     for y, line in zip(PUMPING_EQUATION_Y, equations, strict=True):
         draw_label(ax, (np.mean(DECAY_XLIM), y), line)
+    return fig
+
+
+def draw_wave(ax, x_span, y, amplitude):
+    """Draws light as a sine of unit period along x, in the laser colour.
+
+    Args:
+        ax: Matplotlib axes.
+        x_span: (start, end) of the wave, data units.
+        y: Axis of the wave, data units.
+        amplitude: Half height, data units.
+    """
+    x = np.linspace(*x_span, DENSE_WAVE_POINTS)
+    ax.plot(x, y + amplitude * np.sin(TURN * x), color=LASER_COLOUR, lw=ARROW_LW)
+
+
+def dense_atoms_figure(atoms, near_field, bars, lines):
+    """Dense vapour: the atoms of a thin slice of the gas against the wavelength, to scale.
+
+    Lengths are in units of the wavelength lambda: the wave above the slice has period 1.
+
+    Args:
+        atoms: Atom positions in the slice, (n, 2), within [0, DENSE_SPAN] on both axes.
+        near_field: Radius 1/k of the circle around the atom nearest the middle, in lambda.
+        bars: Label of each scale bar under the slice mapped to its length, in lambda.
+        lines: Text lines right of the slice.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=DENSE_SIZE, layout="constrained")
+    new_cartoon(ax, DENSE_XLIM, DENSE_YLIM)
+    ax.add_patch(
+        Rectangle(
+            (0.0, 0.0),
+            DENSE_SPAN,
+            DENSE_SPAN,
+            fill=False,
+            lw=GUIDE_LW,
+            edgecolor=GUIDE_COLOUR,
+        )
+    )
+    for xy in atoms:
+        draw_atom(ax, xy, ATOM_COLOUR, DENSE_ATOM_RADIUS)
+    middle = atoms[np.argmin(np.hypot(*(atoms - DENSE_SPAN / 2).T))]
+    ax.add_patch(
+        Circle(
+            middle,
+            near_field,
+            fill=False,
+            ls="--",
+            lw=GUIDE_LW,
+            edgecolor=GUIDE_COLOUR,
+            zorder=GUIDE_Z,
+        )
+    )
+    draw_wave(ax, (0.0, DENSE_SPAN), DENSE_WAVE_Y, DENSE_WAVE_AMPLITUDE)
+    ax.text(
+        DENSE_SPAN + LABEL_PAD,
+        DENSE_WAVE_Y,
+        r"light, $\lambda$",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=LASER_COLOUR,
+    )
+    for y, (label, length) in zip(DENSE_BAR_Y, bars.items(), strict=True):
+        draw_scale_bar(ax, (0.0, y), length, label, LABEL_PAD, DENSE_BAR_STYLE)
+    for y, line in zip(DENSE_TEXT_Y, lines, strict=True):
+        ax.text(DENSE_TEXT_X, y, line, va="center", fontsize=EQUATION_SIZE)
+    return fig
+
+
+def wing_figure(detuning, absorption, natural, laser, impact_edge, share_text):
+    """Self-broadened wing: the absorption near the laser, with and without self-broadening.
+
+    Args:
+        detuning: Detunings, GHz, increasing.
+        absorption: Absorption coefficient of the model at each detuning, m^-1.
+        natural: The same without self-broadening, m^-1.
+        laser: Laser detuning, GHz.
+        impact_edge: Detuning below which the impact regime ends, GHz.
+        share_text: Label of the self-broadened share of the absorption at the laser.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=WING_SIZE, layout="constrained")
+    ax.axvspan(detuning[0], impact_edge, color=WING_BAND, zorder=BEAM_Z)
+    ax.text(
+        np.mean([detuning[0], impact_edge]),
+        WING_BAND_LABEL_Y,
+        "outside the\nimpact regime",
+        transform=ax.get_xaxis_transform(),
+        ha="center",
+        va="top",
+        fontsize=LABEL_SIZE,
+    )
+    ax.semilogy(
+        detuning,
+        absorption,
+        color=ATOM_COLOUR,
+        lw=ARROW_LW,
+        label=r"model, $\Gamma + \Gamma_\mathrm{self}$",
+    )
+    ax.semilogy(
+        detuning, natural, **WING_NATURAL_STYLE, label=r"natural wing only, $\Gamma$"
+    )
+    ax.axvline(laser, color=LASER_COLOUR, lw=ARROW_LW, label="laser")
+    low, high = (
+        np.interp(laser, detuning, natural),
+        np.interp(laser, detuning, absorption),
+    )
+    draw_arrow(ax, (laser, low), (laser, high), COLLISION_COLOUR, style="<|-|>")
+    ax.text(
+        laser + LABEL_PAD,
+        low,
+        share_text,
+        va="top",
+        fontsize=LABEL_SIZE,
+        color=COLLISION_COLOUR,
+    )
+    ax.set(
+        xlim=(detuning[0], detuning[-1]),
+        xlabel=f"detuning from F = 2 → F{PRIME} = 3 (GHz)",
+        ylabel=r"$\alpha$ (m⁻¹)",
+    )
+    ax.legend(fontsize="small", loc="lower right")
+    return fig
+
+
+def draw_photon(ax, x, y_from, y_to, colour, label):
+    """Draws a vertical photon from one height to another, labelled on its right.
+
+    Args:
+        ax: Matplotlib axes.
+        x: Abscissa, data units.
+        y_from: Tail height, data units.
+        y_to: Head height, data units.
+        colour: Colour of the photon and its label.
+        label: Text right of the photon.
+    """
+    draw_wavy_arrow(ax, (x, y_from), (x, y_to), colour)
+    ax.text(
+        x + LABEL_PAD + WAVE_AMPLITUDE,
+        np.mean([y_from, y_to]),
+        label,
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=colour,
+    )
+
+
+def source_figure(rayleigh_text, line_text, equation):
+    """Trapping source: a laser excitation is scattered at the laser or moved onto the line.
+
+    The laser, its virtual level, its detuning and the Rayleigh photon are in the laser
+    colour; the collision is the only grey arrow and the photon on the line the only blue.
+
+    Args:
+        rayleigh_text: Label of the Rayleigh photon, re-emitted at the laser frequency.
+        line_text: Label of the photon emitted on the line after a collision.
+        equation: Two lines of mathtext right of the levels.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=SOURCE_SIZE, layout="constrained")
+    new_cartoon(ax, SOURCE_XLIM, SOURCE_YLIM)
+    draw_level(ax, SOURCE_LEVEL_X, SOURCE_GROUND_Y, "$g$")
+    draw_level(ax, SOURCE_LEVEL_X, SOURCE_EXCITED_Y, "$e$")
+    draw_level(ax, SOURCE_LEVEL_X, SOURCE_VIRTUAL_Y, colour=LASER_COLOUR, ls="--")
+    draw_arrow(
+        ax,
+        (SOURCE_LASER_X, SOURCE_GROUND_Y),
+        (SOURCE_LASER_X, SOURCE_VIRTUAL_Y),
+        LASER_COLOUR,
+    )
+    ax.text(
+        SOURCE_LASER_X - LABEL_PAD,
+        np.mean([SOURCE_GROUND_Y, SOURCE_VIRTUAL_Y]),
+        r"laser $\omega_L$",
+        rotation=VERTICAL,
+        ha="right",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=LASER_COLOUR,
+    )
+    draw_gap(
+        ax, SOURCE_GAP_X, SOURCE_EXCITED_Y, SOURCE_VIRTUAL_Y, r"$\Delta$", LASER_COLOUR
+    )
+    draw_photon(
+        ax,
+        SOURCE_RAYLEIGH_X,
+        SOURCE_VIRTUAL_Y,
+        SOURCE_GROUND_Y,
+        LASER_COLOUR,
+        rayleigh_text,
+    )
+    draw_arrow(
+        ax,
+        (SOURCE_COLLISION_X, SOURCE_VIRTUAL_Y),
+        (SOURCE_COLLISION_X, SOURCE_EXCITED_Y),
+        COLLISION_COLOUR,
+    )
+    ax.text(
+        SOURCE_COLLISION_X - LABEL_PAD,
+        np.mean([SOURCE_VIRTUAL_Y, SOURCE_EXCITED_Y]),
+        "collision",
+        ha="right",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=COLLISION_COLOUR,
+    )
+    draw_photon(
+        ax,
+        SOURCE_COLLISION_X + SOURCE_PHOTON_DX,
+        SOURCE_EXCITED_Y,
+        SOURCE_GROUND_Y,
+        WEAK_LIGHT_COLOUR,
+        line_text,
+    )
+    for y, line in zip(SOURCE_TEXT_Y, equation, strict=True):
+        ax.text(SOURCE_TEXT_X, y, line, va="center", fontsize=EQUATION_SIZE)
+    return fig
+
+
+def draw_walk(ax, path, waist, cell_radius, title):
+    """Draws one photon path in the cell section over the beam, clipped at the wall.
+
+    Args:
+        ax: Matplotlib axes.
+        path: Emitter, then each point of absorption, then the end of the escaping
+            flight, mm, shape (n, 2).
+        waist: Beam waist w, mm.
+        cell_radius: Inner cell radius R, mm.
+        title: Panel title.
+    """
+    extent = WALK_MARGIN * cell_radius
+    new_cartoon(ax, (-extent, extent), (-extent, extent))
+    draw_beam_section(ax, waist, cell_radius)
+    wall = draw_wall(ax, cell_radius)
+    (line,) = ax.plot(*path.T, color=WEAK_LIGHT_COLOUR, lw=WALK_PATH_LW, zorder=ARROW_Z)
+    line.set_clip_path(wall)
+    draw_atom(ax, path[0], ATOM_COLOUR, WALK_ATOM_RADIUS * cell_radius)
+    ax.set_title(title, fontsize=LABEL_SIZE)
+
+
+def walk_figure(paths, waist, cell_radius):
+    """Photon walk: resonance photons carry an excitation from the axis to the wall.
+
+    Args:
+        paths: Title of each panel mapped to its path, mm, shape (n, 2); see draw_walk.
+        waist: Beam waist w, mm.
+        cell_radius: Inner cell radius R, mm.
+
+    Returns:
+        The figure.
+    """
+    fig, axes = plt.subplots(
+        1, len(paths), figsize=WALK_SIZE, layout="constrained", squeeze=False
+    )
+    for ax, (title, path) in zip(axes.ravel(), paths.items(), strict=True):
+        draw_walk(ax, path, waist, cell_radius, title)
+    return fig
+
+
+def polar(radius, angle):
+    """The point at a radius and a direction from the origin.
+
+    Args:
+        radius: Distance from the origin, data units.
+        angle: Direction from the x axis, rad.
+
+    Returns:
+        The point, (2,).
+    """
+    return radius * np.array([np.cos(angle), np.sin(angle)])
+
+
+def draw_arc(ax, radius, angles, colour, lw, ls="-"):
+    """Draws an arc of a circle centred on 0 between two directions.
+
+    Args:
+        ax: Matplotlib axes.
+        radius: Radius, data units.
+        angles: (start, end) directions of the arc, deg.
+        colour: Line colour.
+        lw: Line width, pt.
+        ls: Line style.
+    """
+    diameter = DIAMETER_PER_RADIUS * radius
+    ax.add_patch(
+        Arc(
+            (0.0, 0.0),
+            diameter,
+            diameter,
+            theta1=angles[0],
+            theta2=angles[1],
+            edgecolor=colour,
+            lw=lw,
+            ls=ls,
+            zorder=GUIDE_Z,
+        )
+    )
+
+
+def draw_rings(ax, bounds, shades):
+    """Draws the rings of a quarter section: shaded bands, dashed boundaries, edges and wall.
+
+    Args:
+        ax: Matplotlib axes.
+        bounds: Ring boundaries from 0 to the wall, increasing, data units.
+        shades: Index of each shaded ring mapped to its fill colour.
+    """
+    start, end = OPERATOR_QUARTER
+    for index, shade in shades.items():
+        outer = bounds[index + 1]
+        ax.add_patch(
+            Wedge(
+                (0.0, 0.0),
+                outer,
+                start,
+                end,
+                width=outer - bounds[index],
+                color=shade,
+                zorder=BEAM_Z,
+            )
+        )
+    for radius in bounds[1:-1]:
+        draw_arc(ax, radius, OPERATOR_QUARTER, GUIDE_COLOUR, GUIDE_LW, "--")
+    for angle in np.deg2rad(OPERATOR_QUARTER):
+        ax.plot(
+            *np.array([(0.0, 0.0), polar(bounds[-1], angle)]).T,
+            color=GUIDE_COLOUR,
+            lw=GUIDE_LW,
+            zorder=GUIDE_Z,
+        )
+    draw_arc(ax, bounds[-1], OPERATOR_QUARTER, LEVEL_COLOUR, LEVEL_LW)
+
+
+def draw_flight(ax, start, end, gap_start, gap_end):
+    """Draws a straight photon flight between two points, clear of the atoms at its ends.
+
+    Args:
+        ax: Matplotlib axes.
+        start: Emitting atom, data units.
+        end: Point of absorption, data units.
+        gap_start: Length left free at the start, data units.
+        gap_end: Length left free at the end, data units.
+    """
+    along = (end - start) / np.hypot(*(end - start))
+    draw_arrow(ax, start + gap_start * along, end - gap_end * along, WEAK_LIGHT_COLOUR)
+
+
+def label_flight(ax, start, end, text):
+    """Writes a label beside a flight, on its left, OPERATOR_FLIGHT_LABEL_AT along it.
+
+    Args:
+        ax: Matplotlib axes.
+        start: Start of the flight, data units.
+        end: End of the flight, data units.
+        text: The label.
+    """
+    along = (end - start) / np.hypot(*(end - start))
+    normal = np.array([-along[1], along[0]])
+    anchor = start + OPERATOR_FLIGHT_LABEL_AT * (end - start)
+    ax.text(
+        *(anchor + OPERATOR_LABEL_PAD * normal),
+        text,
+        ha="right" if normal[0] < 0 else "left",
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=WEAK_LIGHT_COLOUR,
+    )
+
+
+def draw_flights(ax, source, targets, wall, flight_names):
+    """Draws an emitting atom, two flights absorbed by atoms and one that reaches the wall.
+
+    Args:
+        ax: Matplotlib axes.
+        source: Emitting atom, data units.
+        targets: Absorbing atoms, the first in ring b, data units.
+        wall: Radius of the wall, data units.
+        flight_names: Labels of the flight to targets[0] and of the flight to the wall.
+    """
+    for target in targets:
+        draw_flight(ax, source, target, OPERATOR_ATOM_RADIUS, OPERATOR_ATOM_RADIUS)
+        draw_atom(ax, target, ATOM_COLOUR, OPERATOR_ATOM_RADIUS)
+    label_flight(ax, source, targets[0], flight_names[0])
+    draw_flight(
+        ax, source, polar(wall, OPERATOR_ESCAPE_ANGLE), OPERATOR_ATOM_RADIUS, 0.0
+    )
+    ax.text(
+        *polar(wall + OPERATOR_LABEL_PAD, OPERATOR_ESCAPE_ANGLE),
+        flight_names[1],
+        va="center",
+        fontsize=LABEL_SIZE,
+        color=WEAK_LIGHT_COLOUR,
+    )
+    draw_atom(ax, source, ATOM_COLOUR, OPERATOR_ATOM_RADIUS)
+
+
+def operator_figure(bounds, nodes, pair, ring_names, flight_names):
+    """Cylinder operator: an atom of ring a emits; a photon is absorbed in ring b or escapes.
+
+    Lengths are in units of the cell radius R. The quarter of the section has the axis in its
+    lower left corner and the wall as its arc.
+
+    Args:
+        bounds: Ring boundaries from 0 to the wall at 1, increasing.
+        nodes: Node radii, one per ring.
+        pair: (a, b), the indices of the emitting and of the absorbing ring.
+        ring_names: Labels of rings a and b.
+        flight_names: Labels of the flight absorbed in ring b and of the flight that
+            reaches the wall.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=OPERATOR_SIZE, layout="constrained")
+    new_cartoon(ax, OPERATOR_XLIM, OPERATOR_YLIM)
+    emitter, absorber = pair
+    draw_rings(ax, bounds, {emitter: BAND_COLOURS[0], absorber: BAND_COLOURS[2]})
+    ax.plot(
+        nodes,
+        np.zeros_like(nodes),
+        "o",
+        color=LEVEL_COLOUR,
+        ms=OPERATOR_NODE_SIZE,
+        zorder=ATOM_Z,
+    )
+    for index, name in zip(pair, ring_names, strict=True):
+        draw_label(
+            ax,
+            polar(np.mean(bounds[index : index + 2]), OPERATOR_RING_LABEL_ANGLE),
+            name,
+        )
+    draw_flights(
+        ax,
+        polar(nodes[emitter], OPERATOR_EMITTER_ANGLE),
+        (
+            polar(nodes[absorber], OPERATOR_ABSORBER_ANGLE),
+            polar(nodes[emitter], OPERATOR_NEAR_ANGLE),
+        ),
+        bounds[-1],
+        flight_names,
+    )
     return fig

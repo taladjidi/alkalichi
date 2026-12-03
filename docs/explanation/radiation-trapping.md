@@ -89,7 +89,7 @@ section **The trapped pumping rate** separates gross and net.
 
 **The source.** The laser excites $R_L = \alpha I/(N\hbar\omega)$ atoms per atom and per
 second, with $\alpha$ = 57.5 m⁻¹ the linear absorption coefficient at −2.5 GHz. Only a
-share of these excitations emits on the resonance lines. For a weakly driven two-level
+share of these excitations emits on the resonance lines ({numref}`fig-trap-source`). For a weakly driven two-level
 atom with coherence decay rate $\gamma_\perp$, the coherent part $|\rho_{eg}|^2/\rho_{ee}$
 of the excitation is $\Gamma/2\gamma_\perp$: it is re-emitted at the laser frequency
 (Rayleigh scattering, absorbed again with $k = \alpha$). The rest, a share
@@ -98,6 +98,29 @@ $\gamma_\perp = (\Gamma + \Gamma_\mathrm{self})/2$, is redistributed onto the li
 self-broadening collisions. The ratio of the two parts is what
 [Carlsten, Szöke and Raymer, PRA 15, 1029 (1977)](https://doi.org/10.1103/PhysRevA.15.1029)
 measure as the fluorescence to Rayleigh ratio. So $s = p R_L/\Gamma$.
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-trap-source
+    caption: |
+      Where the laser's excitations go, levels not to scale. The laser at $\omega_L$ (orange)
+      drives the atom $\Delta$ below its line, to the dashed virtual level. A share $1 - p$ is
+      scattered at the laser frequency (Rayleigh, orange). In the share $p$ a self-broadening
+      collision (grey) moves the excitation onto the line, and the atom emits there (blue): this
+      is the light that is trapped.
+---
+from cartoons import source_figure
+
+source_figure(
+    "$1 - p$: Rayleigh,\nat $\\omega_L$",
+    r"$p$: on the line",
+    (r"$p = \Gamma_\mathrm{self}/(\Gamma + \Gamma_\mathrm{self})$", r"$s = p R_L/\Gamma$"),
+)
+plt.show()
+```
 
 The Rayleigh light does not leave the cell. From the axis, an isotropic photon of
 absorption coefficient $\alpha$ escapes the infinite cylinder with probability
@@ -294,12 +317,58 @@ where the exponential kernel has nothing left. The local slope $\mathrm{d}\ln T_
 \mathrm{d}\ln s$ is −0.43 at 1 mm for Voigt emission, close to the Lorentz value −1/2, and
 −1.5 for the Doppler core (record script). A single flight is therefore almost local. But an
 excitation is re-emitted hundreds to tens of thousands of times before it escapes (next
-section), and the rare long flights carry it to the walls.
+section), and the rare long flights carry it to the walls ({numref}`fig-trap-walk`).
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-trap-walk
+    caption: |
+      One photon path from the axis to the wall for each emission spectrum, in the cell section
+      (beam shaded, $w$ dashed): the emitter (disc, a marker, not to scale) and the flights
+      (blue), to scale. Each flight has the transverse length distribution $T_\perp(s)$ above
+      and a random direction, as in the transverse problem below. Each panel draws one random
+      path, not a typical one: its number of absorptions is not the mean scattering count of
+      the next section. Most flights are a few µm long and merge into small tangles; a few long
+      ones carry the excitation to the wall.
+---
+from cartoons import walk_figure
+
+WALK_SEED = 1  # random flights of the drawn paths
+WALK_FLIGHTS = 10**6  # flights drawn per path, more than any drawn path uses
+WALK_GRID = np.geomspace(1e-7, 2 * CELL_RADIUS, 400)  # m; T_perp(2R) and beyond: the photon leaves the cell
+MM_PER_M = 1e3
+
+
+def photon_walk(phi, rng):
+    """One path from the axis: emitter, points of absorption, end of the escaping flight (m)."""
+    survival = trapping.transverse_transmission(WALK_GRID, spectrum.absorption, phi)
+    assert np.all(np.diff(survival) < 0)  # decreasing, so that it can be inverted
+    flights = np.interp(rng.uniform(size=WALK_FLIGHTS), survival[::-1], WALK_GRID[::-1])
+    angle = rng.uniform(0.0, 2 * np.pi, WALK_FLIGHTS)
+    points = np.cumsum(flights[:, None] * np.column_stack([np.cos(angle), np.sin(angle)]), axis=0)
+    out = np.flatnonzero(np.hypot(*points.T) >= CELL_RADIUS)
+    if out.size == 0:
+        raise RuntimeError("the drawn photon did not reach the wall; raise WALK_FLIGHTS")
+    else:
+        return np.vstack([np.zeros(2), points[: out[0] + 1]])
+
+
+rng = np.random.default_rng(WALK_SEED)
+paths = {}
+for name, phi in emissions.items():
+    path = photon_walk(phi, rng)
+    paths[name] = MM_PER_M * path
+walk_figure(paths, MM_PER_M * WAIST, MM_PER_M * CELL_RADIUS)
+plt.show()
+```
 
 ## The cylinder operator
 
 {func}`~alkalichi.trapping.cylinder_operator` discretises the transverse problem by
-collision probabilities, a standard method of neutron transport. The cell is cut into annuli
+collision probabilities, a standard method of neutron transport ({numref}`fig-trap-operator`). The cell is cut into annuli
 centred on the nodes of {func}`~alkalichi.ballistic.radial_grid`, with boundaries halfway
 between nodes, at 0 and at the wall. Straight lines at impact parameter $y$ cross the annuli;
 along a line, the probability that a photon born uniformly in one segment is absorbed in
@@ -313,6 +382,33 @@ $A_a P_{ab} = A_b P_{ba}$ (reciprocity) to rounding; the tests check both. The s
 state is $n = s + M n$ with $M_{ba} = A_a P_{ab}/A_b$
 ({func}`~alkalichi.trapping.holstein_solve`), and $R_\mathrm{trap} = \Gamma M n$
 ({func}`~alkalichi.trapping.reabsorbed`).
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-trap-operator
+    caption: |
+      The collision probabilities in a quarter of the cell section: the axis is the lower left
+      corner, the wall the thick arc. The annulus boundaries (dashed) are to scale for a few
+      nodes of {func}`~alkalichi.ballistic.radial_grid` (dots) instead of 128 or 256; the atoms
+      and the photon flights (blue) are schematic. A photon emitted in annulus $a$ (light blue)
+      is absorbed in annulus $b$ (light grey) with probability $P_{ab}$, or in another annulus
+      (here $a$ itself), or reaches the wall, which absorbs it: it escapes with probability
+      $1 - \sum_b P_{ab}$. With $A_a$ the area of annulus $a$, reciprocity reads
+      $A_a P_{ab} = A_b P_{ba}$.
+---
+from cartoons import operator_figure
+
+SKETCH_NODES = 5  # annuli of the sketch
+SKETCH_PAIR = (2, 4)  # emitting and absorbing annulus of the drawn photon
+
+nodes = radial_grid(SKETCH_NODES, CELL_RADIUS).r / CELL_RADIUS
+bounds = np.concatenate([[0.0], (nodes[1:] + nodes[:-1]) / 2, [1.0]])  # as in trapping.cylinder_operator
+operator_figure(bounds, nodes, SKETCH_PAIR, ("$a$", "$b$"), ("$P_{ab}$", "escape"))
+plt.show()
+```
 
 The tests check the operator against three limits:
 
