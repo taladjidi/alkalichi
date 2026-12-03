@@ -12,14 +12,33 @@
 
 #if defined(__linux__)
 #include <linux/futex.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
 namespace {
 
-// Pool workers at most; larger requests spawn and join their own threads (no idle surplus kept).
-const int32_t MAX_THREADS = static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency()));
+#if defined(__linux__)
+// CPUs the loading thread may run on, as os.process_cpu_count (native.N_THREADS): its affinity
+// mask (taskset, cgroup cpusets); every hardware thread if the mask does not fit a cpu_set_t (1024
+// CPUs).
+int32_t usable_cpus() {
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
+        return CPU_COUNT(&mask);
+    } else {
+        return static_cast<int32_t>(std::thread::hardware_concurrency());
+    }
+}
+#else
+// Every hardware thread: macOS has no CPU affinity mask.
+int32_t usable_cpus() { return static_cast<int32_t>(std::thread::hardware_concurrency()); }
+#endif
+
+// Pool workers at most, one per usable CPU; larger requests spawn and join their own threads (no
+// idle surplus kept).
+const int32_t MAX_THREADS = std::max(1, usable_cpus());
 
 // How long a thread polls a word before it sleeps on it: jobs called back to back skip the wake.
 // NLSE native/cpu/pool.cpp:30 (9981ca3), timed: 2000 pauses took 32 us on Zen 2, 0.6 us on M3 Max.

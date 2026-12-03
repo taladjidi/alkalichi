@@ -63,7 +63,8 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
    mask pixels in row-major box order (one contiguous segment per row). out may alias y.
    Ownership: ak_slab_create and ak_slab_prepare copy what they keep; the caller's arrays may be freed on return.
    Threading: ak_slab_apply runs on min(ctx->n_threads, threads at create) threads, at least 1; the threads at
-   create are the pool's (Pool::max_threads, one per hardware thread), one scratch slot each. Calls on one slab
+   create are the pool's (Pool::max_threads, one per CPU of the process's affinity mask on Linux, as
+   os.process_cpu_count; one per hardware thread on macOS), one scratch slot each. Calls on one slab
    are serialised by its lock (two threads may call them; one runs at a time); distinct slabs run concurrently.
    Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, node index or class out of range, precision not
    AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
@@ -128,8 +129,9 @@ ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_probl
                         double *chi /*[Wx][Wy] complex interleaved*/, ak_slab_report *report);
 #define AK_COMBINE_MAX_TERMS 4 /* arrays of one ak_combine or ak_cuda_combine (cuda.h): the quadratic extrapolation of a march start sums 3 */
 /* out = sum_k coefficients[k] arrays[k] over n doubles, blocking; out may be one of the arrays (each element is read
-   before it is written). Runs on the pool's threads in chunks of one 2 MiB huge page, so the pages of a freshly
-   allocated out are first touched in parallel, one huge page by one thread. AK_E_ARG for a null pointer, count outside
+   before it is written). Runs on the pool's threads in chunks of 2 MiB, the size of one transparent huge page, so a
+   freshly allocated out is first touched in parallel, each huge page by at most two threads (out need not be 2
+   MiB-aligned: a chunk may straddle two huge pages). AK_E_ARG for a null pointer, count outside
    [1, AK_COMBINE_MAX_TERMS] or n < 0; AK_E_ALIGN for out or an array off 8 bytes; AK_E_MEMORY if a pool thread cannot
    start. */
 ak_status ak_combine(double *out, const double *const *arrays /*[count]*/, const double *coefficients /*[count]*/,

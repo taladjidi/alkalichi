@@ -285,7 +285,8 @@ def slab_create(
 
     Raises:
         ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
-        RuntimeError: If the library is not available, or ak_slab_create fails (status named).
+        RuntimeError: If the library is not available, or ak_slab_create fails (status named;
+            out of device memory names the remedies).
     """
     even = np.asarray(multiplier, dtype=np.float64)
     _check_even(even)
@@ -299,6 +300,7 @@ def slab_create(
         outside,
         window_shape,
         offset,
+        _check,
     )
 
 
@@ -329,7 +331,8 @@ def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
     Raises:
         ValueError: If the slab is unknown, node_index is not of an integer dtype or the arrays
             are not [Wx, Wy].
-        RuntimeError: If ak_slab_prepare fails (status named).
+        RuntimeError: If ak_slab_prepare fails (status named; out of device memory names the
+            remedies).
     """
     native._prepare_slab(
         _library(),
@@ -339,6 +342,7 @@ def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
         tau,
         node_index,
         node_weight,
+        _check,
     )
 
 

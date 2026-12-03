@@ -6,7 +6,7 @@
 // delta = M y and no operator call; else, and after a breakdown, a NaN or a cycle that ran out,
 // the true residual b - A M y is recomputed by the operator and the next cycle restarts from it.
 // A NaN residual ends the class and is reported as NaN. Also ak_combine, the linear combination
-// that forms a march start, in chunks of one huge page.
+// that forms a march start, in chunks of one huge page's size.
 #include <sys/mman.h>
 
 #include <algorithm>
@@ -31,11 +31,17 @@ constexpr int64_t EXTRA_VECTORS = 2;  // b and y next to the restart + 1 basis v
 constexpr int64_t LANES =
     8;                     // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 constexpr double MS = 1e3; // ms per s
-// Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1.
+// Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1. 256,
+// 1024 and 4096 time alike: bench_slab_march.py --window 256 (V 19, g 5, 202 621 pixels, 16
+// threads, M3 Max, 1-min load 3.9-9.5 with the benchmark's own), median s of 18 solves each, cold
+// 0.377, 0.378, 0.379 (all within 0.360-0.418), quadratic start 0.106, 0.105, 0.105 (all within
+// 0.100-0.117), same operator calls.
 constexpr int64_t FORM_BLOCK = 1024;
-// Doubles per pool task of ak_combine: 2 MiB, one transparent huge page on x86-64 Linux (NumPy
-// asks for huge pages on its large arrays). In SWEEP_CHUNK tasks the threads fault each huge page
-// of a new out together, each zeroing its own: 0.094 s against 0.032 s for 128 MB on 8 threads.
+// Doubles per pool task of ak_combine: 2 MiB, the size of one transparent huge page on x86-64
+// Linux (NumPy asks for huge pages on its large arrays). NumPy does not align out to 2 MiB, so a
+// task straddles two huge pages and each huge page of a new out is first touched by at most two
+// threads. In SWEEP_CHUNK tasks many threads fault each huge page together, each zeroing its own:
+// 0.094 s against 0.032 s for 128 MB on 8 threads.
 constexpr int64_t COMBINE_CHUNK = 262144;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;

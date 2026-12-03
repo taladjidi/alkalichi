@@ -1,5 +1,5 @@
 // Check of residual_coefficients (native/cpu/hessenberg.h), built and run by
-// tests/test_slab_solve_native.py: on random cycles of the small problem, the coefficients a of
+// tests/test_hessenberg.py: on random cycles of the small problem, the coefficients a of
 // the residual in the basis against beta_0 e_0 - Hbar z formed directly. Prints the largest
 // |a - (beta_0 e_0 - Hbar z)| over beta_0 + |Hbar| |z| (max norms).
 #include <algorithm>

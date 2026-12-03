@@ -28,6 +28,8 @@ D2_DECAY_RATE = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3
 D2_REDUCED_DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3
 D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
 RB87_MASS = 1.44316089500e-25  # kg; Steck Rb87 Table 1
+SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
+RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
 # Even-to-odd coupling rank r of each fixture (test_native test_parity_split)
 TWO_LEVEL_RANK = 1
 TWO_PAIRS_RANK = 2

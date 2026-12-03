@@ -2,6 +2,7 @@ import dataclasses
 import functools
 import inspect
 import math
+import re
 from unittest import mock
 
 import jax
@@ -21,6 +22,7 @@ from alkalichi.nonlocal_chi import (
     RADIAL_WALL_MARGIN,
     RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
+    SlabState,
     Transport,
     _extrapolate,
     _library_start,
@@ -105,6 +107,13 @@ GUESS_COEFFICIENTS = (
     (2.0, -1.0),
     (3.0, -3.0, 1.0),
 )  # of s_n, s_(n-1), s_(n-2) in the start from 0, 1, 2 earlier deviations: constant, linear, quadratic extrapolation in the slab index (Lagrange through equally spaced points)
+WRONG_STATE_WINDOW = (
+    8  # pixels per side of the plane window of the wrong-shape state test
+)
+WRONG_STATE_HALF_WIDTH = (
+    1e-3  # m; half width of that window, as test_uniform_beam_with_transport_is_tier1
+)
+CUT_PIXELS = 1  # pixels cut off the last box axis of the wrong-shape state
 START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
 EXTRAPOLATORS = [
     pytest.param((jnp, _extrapolate), id="jax"),
@@ -116,6 +125,17 @@ EXTRAPOLATORS = [
         ),
     ),
 ]  # (array module, extrapolation) of each method's start: _solve's on the box, ak_combine's packed
+
+
+def _method_array(values: np.ndarray, method: str):
+    """The array values as a deviation of method: a DeviceArray for "cuda", a JAX array for "jax", else NumPy."""
+    match method:
+        case "cuda":
+            return cuda.DeviceArray.from_host(values)
+        case "jax":
+            return jnp.asarray(values)
+        case _:
+            return values
 
 
 def _tier1(intensity):
@@ -412,6 +432,25 @@ def test_rejects_bad_shapes_and_grids():
     short = state._replace(deviation=state.deviation[..., :-1])
     with pytest.raises(ValueError, match="initial state shape"):
         chi_map(medium, np.zeros(RADIAL.r.size), initial=short)
+
+
+@pytest.mark.parametrize("method", PLANE_METHODS)
+def test_wrong_shape_state_raises_one_message_for_every_method(method):
+    # A deviation of neither the box's nor the packed shape, in the method's own array type.
+    x = np.linspace(-WRONG_STATE_HALF_WIDTH, WRONG_STATE_HALF_WIDTH, WRONG_STATE_WINDOW)
+    transport = Transport(
+        TRANSIT_TABLE.speed, TRANSIT_TABLE.spin_exchange_rate, math.inf
+    )
+    medium = nonlocal_medium(plane_grid(x, x, math.inf), TRANSIT_TABLE, transport)
+    box = (*TRANSIT_TABLE.generator.shape[1:3], *medium.grid.box_shape)
+    short = (*box[:-1], box[-1] - CUT_PIXELS)
+    wrong = SlabState(_method_array(np.zeros(short), method), SOLVE_TOLERANCE, ())
+    expected = (
+        f"initial state shape {short} fits neither the medium's box {box} "
+        "nor its packed pixels"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+        chi_map(medium, np.zeros(medium.grid.window_shape()), wrong, method=method)
 
 
 @pytest.mark.parametrize(

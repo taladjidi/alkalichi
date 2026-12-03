@@ -5,12 +5,14 @@ import functools
 import math
 import pickle
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import cuda, native
-from alkalichi.ballistic import plane_grid
+from alkalichi.ballistic import _rfft_convolve, plane_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
+    EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     SOLVE_TOLERANCE,
@@ -20,7 +22,9 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table, interpolation_weights
-from conftest import operator_residuals
+from conftest import RESIDUAL_ATOL, SHORT_RESTART, operator_residuals
+from jax import tree_util
+from test_slab_native import SMALL_GROUND, _classes, _reference, _small_case
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
@@ -45,9 +49,21 @@ SOLVE_CHI_RTOL = (
 COMBINE_RTOL = (
     1e-15  # max |combine - numpy| / max |numpy|: one fused multiply-add per term
 )
-SHORT_RESTART = 3  # Krylov dimension at which the first cycle does not converge (tests/test_slab_solve_native.py)
-RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|, as tests/test_slab_solve_native.py
 TOO_MANY = 10**12  # float64 elements no device holds: 8 TB
+FAKE_SLAB = -1  # slab id no library returns
+SPECIALISED_GROUND = (
+    5,
+    8,
+)  # ground counts with their own kernels (with_ground, native/cpu/slab_pixel.h)
+BROKEN_ENTRY = (
+    1,
+    0,
+)  # (kx, ky) multiplier index moved by one ulp; its mirror (-1, 0) is not
+POWER_DRIFT = 0.99  # power ratio of consecutive slabs of the march test (tests/test_slab_solve_native.py)
+WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs of the march test (tests/test_slab_solve_native.py)
+MARCH_SLABS = (
+    5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
+)
 
 needs_device = pytest.mark.skipif(
     not (cuda.available() and native.available()),
@@ -74,6 +90,18 @@ def _medium(window, *, use_reflection=True):
         plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
     )
     return medium, np.hypot(x[:, None], x[None, :])
+
+
+def _even_case() -> dict:
+    """The synthetic slab of tests/test_slab_native.py (g = SMALL_GROUND) with an even multiplier.
+
+    m(kx, ky) is replaced by (m(kx, ky) + m(-kx, ky)) / 2, even to the bit, as the CUDA slab needs.
+    """
+    case = _small_case()
+    multiplier = np.asarray(case["multiplier"])
+    even = np.mean([multiplier, np.roll(multiplier[::-1], 1, axis=0)], axis=0)
+    convolve = tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(even))
+    return {**case, "multiplier": even, "convolve": convolve}
 
 
 def _chi_error(chi, reference, chi_zero):
@@ -301,3 +329,97 @@ def test_cuda_without_library_raises(monkeypatch):
     monkeypatch.setattr(cuda, "_load", lambda: None)
     with pytest.raises(ValueError, match="needs the CUDA extension"):
         chi_map(medium, _gaussian(radius, POWER, WAIST), method="cuda")
+
+
+def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
+    # Pure NumPy, and slab_create checks before it loads the library: runs without CUDA.
+    medium, _ = _medium(SMALL_WINDOW)
+    multiplier = np.asarray(medium.convolve.keywords["multiplier"])
+    cuda._check_even(multiplier)
+    cuda._check_even(_even_case()["multiplier"])
+    odd = multiplier.copy()
+    odd[BROKEN_ENTRY] = np.nextafter(odd[BROKEN_ENTRY], np.inf)
+    with pytest.raises(ValueError, match="needs an even multiplier"):
+        cuda._check_even(odd)
+    with pytest.raises(ValueError, match="needs an even multiplier"):
+        cuda.slab_create(
+            medium.mask, odd, medium.transport.rate, medium.table.generator,
+            medium.outside, medium.grid.window_shape(), tuple(medium.grid.offset),
+        )  # fmt: skip
+
+
+class _OutOfMemory:
+    """Stand-in for the CUDA library whose slab calls report AK_E_MEMORY."""
+
+    @staticmethod
+    def ak_slab_create(*_arguments) -> int:
+        """Status of a slab the device cannot hold."""
+        return cuda.AK_E_MEMORY
+
+    @staticmethod
+    def ak_slab_prepare(*_arguments) -> int:
+        """Status of node arrays the device cannot hold."""
+        return cuda.AK_E_MEMORY
+
+
+def test_slab_calls_name_the_remedies_when_out_of_memory(monkeypatch):
+    # The library is replaced: runs without CUDA.
+    case = _even_case()
+    shape = native._SlabShape(case["window_shape"], *case["outside"].shape[:2], 0, 0)
+    monkeypatch.setattr(cuda, "_load", _OutOfMemory)
+    monkeypatch.setitem(cuda._SLABS, FAKE_SLAB, shape)
+    with pytest.raises(
+        RuntimeError, match=r"^ak_slab_create: out of GPU memory.*smaller window$"
+    ):
+        cuda.slab_create(
+            case["mask"], case["multiplier"], case["rate"], case["nodes"],
+            case["outside"], case["window_shape"], case["offset"],
+        )  # fmt: skip
+    with pytest.raises(
+        RuntimeError, match=r"^ak_slab_prepare: out of GPU memory.*smaller window$"
+    ):
+        cuda.slab_prepare(FAKE_SLAB, case["tau"], case["index"], case["weight"])
+
+
+@needs_device
+def test_generic_ground_count_matches_jax():
+    """A M y at g = SMALL_GROUND, the kernels' generic path (G = 0), against the JAX operator."""
+    case = _even_case()
+    mask = np.asarray(case["mask"])
+    assert SMALL_GROUND not in SPECIALISED_GROUND
+    slab_id = cuda.slab_create(
+        mask, case["multiplier"], case["rate"], np.asarray(case["nodes"]),
+        np.asarray(case["outside"]), case["window_shape"], case["offset"],
+    )  # fmt: skip
+    try:
+        cuda.slab_prepare(slab_id, float(case["tau"]), case["index"], case["weight"])
+        for velocity in _classes(case):
+            y = np.asarray(case["rhs"][velocity])
+            out, _ = cuda.slab_apply(slab_id, velocity, native.pack(mask, y))
+            reference = _reference(y, case, velocity)
+            error = np.linalg.norm(native.unpack(mask, out) - reference)
+            assert error <= OPERATOR_RTOL * np.linalg.norm(reference)
+    finally:
+        cuda.slab_destroy(slab_id)
+
+
+@needs_device
+def test_cuda_march_keeps_the_callers_states():
+    """chi_map writes each slab's solution over the start it formed, never over a state.
+
+    The first warm slab starts from the state's own deviation, the later ones from new
+    extrapolated starts (cuda.combine): no state's deviation or history changes afterwards.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    state, states, kept = None, [], []
+    for k in range(MARCH_SLABS):
+        intensity = _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        _, solved = chi_map(medium, intensity, state, method="cuda")
+        assert state is None or solved.deviation is not state.deviation
+        state = solved
+        states.append(state)
+        kept.append(tuple(np.asarray(a) for a in (state.deviation, *state.history)))
+    assert len(state.history) == EXTRAPOLATION_HISTORY
+    for held, copies in zip(states, kept, strict=True):
+        for array, copied in zip((held.deviation, *held.history), copies, strict=True):
+            np.testing.assert_array_equal(np.asarray(array), copied)

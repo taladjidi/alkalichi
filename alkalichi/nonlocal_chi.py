@@ -691,8 +691,21 @@ def _native_initial(
 def _on_device(
     medium: NonlocalMedium, deviation: Array | np.ndarray | cuda.DeviceArray
 ) -> cuda.DeviceArray:
-    """A state's deviation packed on the GPU: a DeviceArray itself, else packed and uploaded."""
-    if isinstance(deviation, cuda.DeviceArray):
+    """A state's deviation packed on the GPU.
+
+    Args:
+        medium: The plane medium the state is used on.
+        deviation: A deviation of the state, box (method "jax") or packed (a library method).
+
+    Returns:
+        It packed on the cell's pixels: the array itself if a packed DeviceArray, else packed
+        on the host (`_packed`) and uploaded.
+
+    Raises:
+        ValueError: If it fits neither form (_state_layout), as with the other methods.
+    """
+    layout = _state_layout(medium, deviation, _box_state_shape(medium), "cuda")
+    if layout == "packed" and isinstance(deviation, cuda.DeviceArray):
         return deviation
     else:
         return cuda.DeviceArray.from_host(_packed(medium, deviation, "cuda"))

@@ -23,7 +23,9 @@ class Pool {
     // std::runtime_error (the workers' items stay in the parent) and a worker's body returns into
     // the end of its thread.
     static bool try_run(int32_t n_threads, Body body, void* job);
-    // Most threads a job runs on the pool, caller included: one per hardware thread.
+    // Most threads a job runs on the pool, caller included: one per CPU the process may run on when
+    // the library loads (its affinity mask on Linux, as os.process_cpu_count; every hardware thread
+    // on macOS).
     static int32_t max_threads();
 };
 

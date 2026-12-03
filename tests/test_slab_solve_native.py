@@ -6,9 +6,7 @@ import functools
 import gc
 import inspect
 import math
-import pathlib
 import pickle
-import subprocess
 from unittest import mock
 
 import jax
@@ -31,7 +29,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table, interpolation_weights
-from conftest import COMPILER, operator_residuals
+from conftest import RESIDUAL_ATOL, SHORT_RESTART, operator_residuals
 
 pytestmark = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -46,7 +44,6 @@ SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (benchmarks/bench_slab_stages.py)
 CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over tolerance
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
-SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
 POWER_DRIFT = (
     0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption
 )
@@ -82,10 +79,6 @@ TAU_RTOL = (
     1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
 )
 SEED = 20261203  # random arrays of the combine tests
-RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
-HESSENBERG_CHECK = pathlib.Path(__file__).parent / "native" / "hessenberg_check.cpp"
-HESSENBERG_RTOL = 1e-14  # its max |a - (beta_0 e_0 - Hbar z)| / (beta_0 + |Hbar| |z|): 3.3e-16 measured (M3 Max); a sign error in the rotations gives 2.0
-CHECK_TIMEOUT = 60.0  # s; the check runs in well under 1 s
 COMBINE_SHAPE = (
     5,
     4,
@@ -102,6 +95,38 @@ ALIGN_OFFSET = (
 )
 TOO_MANY_TERMS = native.COMBINE_MAX_TERMS + 1  # arrays of a combine ak_combine refuses
 START_CHI_RTOL = 1e-12  # max |chi - chi from the NumPy start| / max |chi - chi_zero|: the starts differ by rounding (FMA on arm64); measured 9.7e-16 on an M3 Max, 0 on x86-64
+FLOOR_TOLERANCE = 1e-15  # relative residual under the rounding floor of the 32^2 problem (5.6e-15 reached, M3 Max): the Givens estimates of 11 of its 23 classes meet it, their formed residuals miss it
+LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE: 751 calls in all, at most 61 steps a class (M3 Max)
+UNIT_SLAB_PIXELS = (
+    1  # pixels per side of the box, window and mask of the one-pixel slab
+)
+UNIT_SLAB_GROUND = 1  # its ground-state components g
+UNIT_SLAB_OFFSET = (0, 0)  # box index of its window pixel
+UNIT_SLAB_NODES = (
+    2  # its table nodes, the fewest ak_slab_create takes; both hold the same S
+)
+UNIT_SLAB_TAU = (
+    1.0  # s; its dwell time <I, G * I> / <I, I>: multiplier 1, so G * x = tau x
+)
+UNIT_SLAB_RATE = 2.0  # s^-1; its gamma_c
+UNIT_SLAB_THERMAL = 1.0  # its p_th
+UNIT_SLAB_GENERATOR = -1.5  # s^-1; S of its regular class: b = tau (S - S0) p_th = 0.5, a power of 2, so V_0 = b / |b| = 1 exactly and the first Arnoldi step breaks down exactly
+UNIT_SLAB_OUTSIDE = -2.0  # s^-1; S0 of its regular class
+UNIT_SLAB_DEVIATION = (
+    UNIT_SLAB_TAU
+    * (UNIT_SLAB_GENERATOR - UNIT_SLAB_OUTSIDE)
+    * UNIT_SLAB_THERMAL
+    / (1 - UNIT_SLAB_TAU * (UNIT_SLAB_RATE + UNIT_SLAB_GENERATOR))
+)  # closed form of its delta: A delta = b, A = 1 - tau (gamma_c + S) on one pixel; 1
+SINGULAR_GENERATOR = (
+    1.0  # s^-1; S with 1 - tau S = 0: a NaN node inverse M, b stays finite
+)
+SINGULAR_OUTSIDE = 0.5  # s^-1; S0 of that class: b = 0.5
+UNIT_SLAB_RESTARTS = 3  # max_restarts of the one-pixel solves: a NaN class not ended would cost 2 calls per restart
+BREAKDOWN_CALLS = 2  # operator calls of a one-pixel class: its Arnoldi step, then the true residual (1 if a breakdown were accepted on its formed residual)
+UNIT_SLAB_RTOL = (
+    1e-15  # its delta against the closed form: exact (0) measured on the M3 Max
+)
 
 
 def _gaussian(radius, power, waist):
@@ -443,24 +468,6 @@ def test_reported_residual_is_the_operators():
         assert classes.max() <= SOLVE_TOLERANCE
 
 
-def test_residual_coefficients_match_the_hessenberg(tmp_path):
-    """hessenberg.h residual_coefficients is beta_0 e_0 - Hbar z on random cycles of the small problem."""
-    if COMPILER is None:
-        pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
-    binary = tmp_path / "hessenberg_check"
-    include = pathlib.Path(__file__).parents[1] / "native" / "cpu"
-    subprocess.run(
-        [COMPILER, "-std=c++20", "-O1", f"-I{include}", str(HESSENBERG_CHECK), "-o", str(binary)],
-        check=True,
-    )  # fmt: skip
-    result = subprocess.run(
-        [str(binary)], capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=True
-    )
-    assert float(result.stdout) <= HESSENBERG_RTOL
-
-
 def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
@@ -489,6 +496,88 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
         chi_map(medium, intensity, method="native")
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
         _solve(medium, intensity, restart=native.SLAB_MAX_RESTART + 1)
+
+
+def test_met_estimate_under_the_rounding_floor_is_not_reported():
+    """A class whose Givens estimate meets a tolerance its residual misses reports the residual.
+
+    Under the rounding floor the estimate keeps falling while the residual does not. With one
+    restart and a basis no class exhausts (one that did would cost LONG_RESTART + 1 calls
+    alone), every cycle ends on a met estimate, so a solver that trusted it would report at
+    most the tolerance. The test does not tell the operator call that follows a missed formed
+    residual from ending on that formed residual: same solution and residual, one call apart,
+    and the report counts the calls of all classes together.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    solved = _solve(
+        medium,
+        intensity,
+        tolerance=FLOOR_TOLERANCE,
+        restart=LONG_RESTART,
+        max_restarts=1,
+    )
+    assert solved.operator_calls <= LONG_RESTART
+    assert FLOOR_TOLERANCE < solved.residual < SOLVE_TOLERANCE
+
+
+def _unit_slab_solve(generators, outsides):
+    """native.slab_solve, cold, of the one-pixel slab: g = 1, one class per S (s^-1) in generators.
+
+    One pixel of box, window and mask and a multiplier of 1 make G * x = tau x, so class v has
+    b = tau (S_v - S0_v) p_th and A = 1 - tau (gamma_c + S_v).
+    """
+    n_velocity = len(generators)
+    pixel = (UNIT_SLAB_PIXELS, UNIT_SLAB_PIXELS)
+    block = (n_velocity, UNIT_SLAB_GROUND, UNIT_SLAB_GROUND)  # [V, g, g]
+    nodes = (UNIT_SLAB_NODES, n_velocity, UNIT_SLAB_GROUND)  # [n_nodes, V, g]
+    generator = np.broadcast_to(
+        np.reshape(generators, block), (UNIT_SLAB_NODES, *block)
+    )
+    slab_id = native.slab_create(
+        np.ones(pixel), np.ones(pixel), UNIT_SLAB_RATE, generator,
+        np.reshape(outsides, block), pixel, UNIT_SLAB_OFFSET,
+    )  # fmt: skip
+    try:
+        return native.slab_solve(
+            slab_id, np.ones(pixel), np.zeros(pixel, dtype=np.int32), np.zeros(pixel),
+            np.full(UNIT_SLAB_GROUND, UNIT_SLAB_THERMAL), np.ones(nodes, dtype=complex),
+            np.ones(nodes), SOLVE_TOLERANCE, KRYLOV_DIMENSION, UNIT_SLAB_RESTARTS,
+        )  # fmt: skip
+    finally:
+        native.slab_destroy(slab_id)
+
+
+def test_breakdown_ends_its_cycle_on_an_operator_call():
+    """A cycle that breaks down is not accepted on its formed residual: the operator checks it.
+
+    The one-pixel slab's Krylov space is span(b), so its first Arnoldi step breaks down; the class
+    ends on the true residual after one more call, with delta the closed form.
+    """
+    solved = _unit_slab_solve((UNIT_SLAB_GENERATOR,), (UNIT_SLAB_OUTSIDE,))
+    assert solved.tau == UNIT_SLAB_TAU
+    assert solved.operator_calls == BREAKDOWN_CALLS
+    assert solved.residual <= SOLVE_TOLERANCE
+    np.testing.assert_allclose(
+        solved.deviation, UNIT_SLAB_DEVIATION, rtol=UNIT_SLAB_RTOL
+    )
+
+
+def test_nan_in_a_cycle_ends_its_class_and_is_reported():
+    """A NaN from the operator inside a cycle ends its class on its next call; residual NaN.
+
+    Class 0 has 1 - tau S = 0, a NaN node inverse: from a finite r0 = b its first Arnoldi step
+    gives NaN. Class 1, the breakdown class, is solved after it: the reported NaN survives its
+    finite residual (std::max(0.0, NaN) would have dropped it) and its delta is the closed form.
+    """
+    solved = _unit_slab_solve(
+        (SINGULAR_GENERATOR, UNIT_SLAB_GENERATOR), (SINGULAR_OUTSIDE, UNIT_SLAB_OUTSIDE)
+    )
+    singular, regular = solved.deviation
+    assert np.isnan(solved.residual)
+    assert solved.operator_calls == len(solved.deviation) * BREAKDOWN_CALLS
+    assert np.isnan(singular).all()
+    np.testing.assert_allclose(regular, UNIT_SLAB_DEVIATION, rtol=UNIT_SLAB_RTOL)
 
 
 def _combine_bound(coefficients, arrays):
@@ -557,6 +646,19 @@ def test_combine_rejects_arguments():
     assert _raw_combine(out.ctypes.data + ALIGN_OFFSET, [address], 1, 1) == align
     assert _raw_combine(out.ctypes.data, [address + ALIGN_OFFSET], 1, 1) == align
     assert _raw_combine(out.ctypes.data, [address], 1, 0) == native.AK_OK
+
+
+def test_combine_copies_a_misaligned_array():
+    """An array off the ABI's 8-byte alignment is copied, not refused (AK_E_ALIGN)."""
+    values = np.random.default_rng(SEED).standard_normal(COMBINE_SHAPE)
+    raw = np.empty(values.nbytes + ALIGN_OFFSET, dtype=np.uint8)
+    shifted = raw[ALIGN_OFFSET:].view(np.float64).reshape(COMBINE_SHAPE)
+    shifted[...] = values
+    assert not shifted.flags.aligned
+    coefficient = COMBINE_COEFFICIENTS[0]
+    np.testing.assert_array_equal(
+        native.combine((coefficient,), (shifted,)), coefficient * values
+    )
 
 
 def test_overwrite_writes_the_solution_over_the_start():

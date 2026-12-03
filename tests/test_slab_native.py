@@ -55,6 +55,7 @@ AK_F32 = 1  # ak_precision AK_F32 in backend.h
 ALIGN_OFFSET = 4  # bytes; a pointer off the ABI's 8-byte alignment
 SMALL_BOX = (9, 12)  # synthetic box: non-square, even and odd sides
 SMALL_WINDOW = ((4, 5), (2, 6))  # window shape and offset in it, off-centre
+# g = 3 runs the pixel kernels' generic path (G = 0 of with_ground, native/cpu/slab_pixel.h)
 SMALL_CLASSES, SMALL_GROUND, SMALL_NODES = 2, 3, 4  # synthetic table
 
 

@@ -5,6 +5,7 @@ the test instead of hanging the suite. The fork test does the same through the P
 """
 
 import multiprocessing
+import os
 import pathlib
 import subprocess
 
@@ -28,6 +29,7 @@ FORK_WAIST = 2.23e-3  # m; owner table (Note 5)
 FORK_DETUNING = -2e9  # Hz from F2_F3p
 FORK_CLASSES = 41  # velocity nodes: classes split over the pool threads
 FORK_NODES = 49  # intensity nodes over 1-1e6 W/m^2
+AFFINITY_CPUS = 2  # CPUs of the affinity mask the max_threads case runs under
 CASES = (
     "serial",
     "nested",
@@ -73,6 +75,35 @@ def test_pool_case(driver, case):
         [str(driver), case], capture_output=True, text=True, timeout=CASE_TIMEOUT
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "sched_setaffinity"), reason="no CPU affinity mask (Linux only)"
+)
+def test_max_threads_follows_the_affinity_mask(driver):
+    """Pool::max_threads counts the CPUs of the affinity mask, as native.N_THREADS does.
+
+    The driver starts under a mask of AFFINITY_CPUS CPUs (inherited from this thread), fewer
+    than the hardware threads a count of every CPU would give.
+    """
+    allowed = os.sched_getaffinity(0)
+    mask = set(sorted(allowed)[:AFFINITY_CPUS])
+    if len(mask) >= (os.cpu_count() or 1):
+        pytest.skip("the mask must leave out a hardware thread")
+    else:
+        pass  # the mask is a strict subset
+    os.sched_setaffinity(0, mask)
+    try:
+        result = subprocess.run(
+            [str(driver), "max_threads"],
+            capture_output=True,
+            text=True,
+            timeout=CASE_TIMEOUT,
+            check=True,
+        )
+    finally:
+        os.sched_setaffinity(0, allowed)
+    assert int(result.stdout) == len(mask)
 
 
 def _fork_table() -> dict:

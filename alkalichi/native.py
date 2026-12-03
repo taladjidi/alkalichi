@@ -477,6 +477,14 @@ def _status_error(function: str, code: int) -> RuntimeError:
     return RuntimeError(f"{function} failed with status {code} ({name})")
 
 
+def _check_status(function: str, status: int) -> None:
+    """Raise _status_error(function, status) unless status is AK_OK."""
+    if status != AK_OK:
+        raise _status_error(function, status)
+    else:
+        pass
+
+
 def _precision_code(precision: str) -> int:
     """ak_precision value of a precision name; ValueError if it is not in PRECISIONS."""
     if precision not in PRECISIONS:
@@ -1471,8 +1479,9 @@ def _create_slab(
     outside,
     window_shape: tuple[int, int],
     offset: tuple[int, int],
+    check: Callable[[str, int], None] = _check_status,
 ) -> int:
-    """`slab_create` on library lib (CPU or CUDA), its shapes recorded in slabs."""
+    """`slab_create` on library lib (CPU or CUDA), its shapes recorded in slabs; check raises on a bad status."""
     arrays = [
         np.ascontiguousarray(a, dtype=np.float64)
         for a in (mask, multiplier, generator, outside)
@@ -1483,18 +1492,18 @@ def _create_slab(
         *(a.ctypes.data for a in arrays),
     )  # fmt: skip
     out = ctypes.c_int64(0)
-    status = int(lib.ak_slab_create(ctypes.pointer(medium), ctypes.pointer(out)))
-    if status != AK_OK:
-        raise _status_error("ak_slab_create", status)
-    else:
-        slabs[int(out.value)] = _SlabShape(
-            tuple(window_shape),
-            arrays[3].shape[0],
-            arrays[3].shape[1],
-            int(np.count_nonzero(arrays[0])),
-            arrays[2].shape[0],
-        )
-        return int(out.value)
+    check(
+        "ak_slab_create",
+        int(lib.ak_slab_create(ctypes.pointer(medium), ctypes.pointer(out))),
+    )
+    slabs[int(out.value)] = _SlabShape(
+        tuple(window_shape),
+        arrays[3].shape[0],
+        arrays[3].shape[1],
+        int(np.count_nonzero(arrays[0])),
+        arrays[2].shape[0],
+    )
+    return int(out.value)
 
 
 def slab_create(
@@ -1579,8 +1588,9 @@ def _prepare_slab(
     tau: float,
     node_index,
     node_weight,
+    check: Callable[[str, int], None] = _check_status,
 ) -> None:
-    """`slab_prepare` on library lib (CPU or CUDA) in context, for a slab of window window_shape."""
+    """`slab_prepare` on library lib (CPU or CUDA) in context, for a slab of window window_shape; check raises on a bad status."""
     index = _node_index(node_index)
     weight = np.ascontiguousarray(node_weight, dtype=np.float64)
     if index.shape != window_shape or weight.shape != window_shape:
@@ -1597,10 +1607,7 @@ def _prepare_slab(
                 weight.ctypes.data,
             )
         )
-    if status != AK_OK:
-        raise _status_error("ak_slab_prepare", status)
-    else:
-        pass
+    check("ak_slab_prepare", status)
 
 
 def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
@@ -1758,14 +1765,6 @@ def _slab_problem(
         int(max_restarts),
     )
     return _Problem(struct, arrays)
-
-
-def _check_status(function: str, status: int) -> None:
-    """Raise _status_error(function, status) unless status is AK_OK."""
-    if status != AK_OK:
-        raise _status_error(function, status)
-    else:
-        pass
 
 
 class _SolveCall(NamedTuple):
@@ -1953,9 +1952,10 @@ def _combine_terms(
 def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
     """sum_k coefficients[k] arrays[k] in one new array, on the library's threads (ak_combine).
 
-    One pass over the arrays in chunks of one 2 MiB huge page: the new array's pages are first
-    touched by the pool's threads, not by one. Each array is taken as C-contiguous
-    float64 (a copy if it is not).
+    One pass over the arrays in chunks of 2 MiB, the size of one huge page: the new array's
+    pages are first touched by the pool's threads, not by one, each huge page by at most two
+    (NumPy does not align the array to 2 MiB). Each array is taken as C-contiguous, aligned
+    float64 (a copy if it is not: ak_combine refuses a pointer off 8 bytes).
 
     Args:
         coefficients: One per array, at most COMBINE_MAX_TERMS.
@@ -1969,7 +1969,7 @@ def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
             differ.
         RuntimeError: If the library is not built, or ak_combine fails (status named).
     """
-    hosts = [np.ascontiguousarray(a, dtype=np.float64) for a in arrays]
+    hosts = [np.require(a, dtype=np.float64, requirements=("C", "A")) for a in arrays]
     _check_combine(len(coefficients), [h.shape for h in hosts])
     out = np.empty(hosts[0].shape)
     pointers, weights = _combine_terms(coefficients, [h.ctypes.data for h in hosts])

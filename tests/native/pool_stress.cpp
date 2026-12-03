@@ -1,5 +1,6 @@
 // Stress driver for native/cpu/pool.{h,cpp}, built and run by tests/test_pool.py.
-// Usage: pool_stress <case>; exit 0 on success. A deadlock shows up as the caller's timeout.
+// Usage: pool_stress <case>; exit 0 on success. A deadlock shows up as the caller's timeout. Case
+// max_threads prints Pool::max_threads() instead.
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -330,6 +331,9 @@ int main(int argc, char** argv) {
         bad = fork_caller_body_case();
     } else if (std::strcmp(name, "fork_during_job") == 0) {
         bad = fork_during_job_case();
+    } else if (std::strcmp(name, "max_threads") == 0) {
+        std::printf("%d\n", Pool::max_threads());
+        return 0;
     } else {
         std::fprintf(stderr, "unknown case %s\n", name);
         return 2;
