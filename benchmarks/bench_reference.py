@@ -16,7 +16,17 @@ import json
 import platform
 import time
 
+import jax
 import numpy as np
+from alkalichi.ballistic import plane_grid
+from alkalichi.constants import CELL_RADIUS
+from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
+from alkalichi.propagation import field_intensity, gaussian_field
+from alkalichi.pumping import build_pumping_table
+from alkalichi.reference import Sampling, reference_medium, relax_slab, thermal_atoms
+from alkalichi.susceptibility import collision_rates, core_detuning
+from alkalichi.table import production_basis
+from alkalichi.transport import CollisionModel, default_kinetics
 
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
@@ -24,30 +34,30 @@ DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02 (~150 rad at
 POWER = 5.0  # W; owner working point 2026-12-02
 PIXEL = 100e-6  # m; window pixel, 22 per waist (benchmarks/bench_slab.py)
 WINDOW = 128  # pixels per side: 12.8 mm, inside the 25.4 mm cell; edge I = 7e-8 I_0
+LINE = "D2"  # driven line
+ATOMS = 100_000  # test atoms of the default run
 STEP = 1e-6  # s; transport step, >> 1 / Gamma = 26 ns
+BURN_IN = 40  # steps; 40 us from cold (NOTES)
+SAMPLES = 20  # estimator steps
 LENGTH = 0.2  # m; owner cell length, the z period of the test atoms
 BINS = 12  # radial bins of chi(r)
 BIN_RANGE = 3.0  # outer edge / waist: I = 1.5e-8 I_0 beyond
-SEED = 0
+SEED = 0  # thermal_atoms key
+TRANSPORT_SEED = 1  # relax_slab key
 MM_PER_M = 1e3
 TIME_DIGITS = 2  # decimals of the printed wall times, s
 NO_COLLISIONS = "none"  # --collisions value for sigma_vc = 0
-COLLISIONS = (
-    "hard_sphere",
-    "strong",
-    "transverse",
-    NO_COLLISIONS,
-)  # the CollisionModel values (alkalichi/transport.py), then no collisions
+COLLISIONS = (*(model.value for model in CollisionModel), NO_COLLISIONS)
 
 
 def _arguments() -> argparse.Namespace:
     """Command-line arguments of the benchmark."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--atoms", type=int, default=100_000)
+    parser.add_argument("--atoms", type=int, default=ATOMS)
     parser.add_argument(
-        "--burn-in", type=int, default=40, help="steps; 40 us from cold (NOTES)"
+        "--burn-in", type=int, default=BURN_IN, help="steps before the estimator"
     )
-    parser.add_argument("--samples", type=int, default=20, help="estimator steps")
+    parser.add_argument("--samples", type=int, default=SAMPLES, help="estimator steps")
     parser.add_argument(
         "--step",
         type=float,
@@ -76,44 +86,18 @@ def _bin_means(values: np.ndarray, radius: np.ndarray, edges: np.ndarray) -> np.
     return np.array([values[index == b].mean() for b in range(edges.size - 1)])
 
 
-def main() -> None:
-    """Relax one slab from cold under the owner beam and print chi(r) beside tier 2."""
-    args = _arguments()
-    import jax
-    from alkalichi.ballistic import plane_grid
-    from alkalichi.constants import CELL_RADIUS
-    from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
-    from alkalichi.propagation import field_intensity, gaussian_field
-    from alkalichi.pumping import build_pumping_table
-    from alkalichi.reference import (
-        Sampling,
-        reference_medium,
-        relax_slab,
-        thermal_atoms,
-    )
-    from alkalichi.susceptibility import collision_rates, core_detuning
-    from alkalichi.table import production_basis
-    from alkalichi.transport import CollisionModel, default_kinetics
-
+def _kinetics(collisions: str):
+    """Tier 3's kinetics for a --collisions value: a CollisionModel, or sigma_vc = 0."""
     kinetics = default_kinetics(T_OWNER, LENGTH)
-    if args.collisions == NO_COLLISIONS:
-        kinetics = dataclasses.replace(kinetics, cross_section=0.0)
+    if collisions == NO_COLLISIONS:
+        return dataclasses.replace(kinetics, cross_section=0.0)
     else:
-        kinetics = dataclasses.replace(kinetics, model=CollisionModel(args.collisions))
-    basis = production_basis()
-    medium = reference_medium(
-        basis,
-        "D2",
-        core_detuning(basis, DETUNING),
-        collision_rates(basis, "D2", T_OWNER, WAIST),
-        kinetics,
-    )
-    x = (np.arange(WINDOW) - WINDOW / 2) * PIXEL
-    grid = plane_grid(x, x, CELL_RADIUS)
-    intensity = field_intensity(gaussian_field(grid, POWER, WAIST))
-    edges = np.linspace(0.0, BIN_RANGE * WAIST, BINS + 1)
-    sampling = Sampling(args.step, args.burn_in, args.samples, edges)
-    config = {
+        return dataclasses.replace(kinetics, model=CollisionModel(collisions))
+
+
+def _configuration(args: argparse.Namespace) -> dict:
+    """The run's configuration, printed before and with the wall times."""
+    return {
         "machine": platform.machine(),
         "devices": str(jax.devices()),
         "temperature_K": T_OWNER,
@@ -130,21 +114,55 @@ def main() -> None:
         "full_table": args.full_table,
         "collisions": args.collisions,
     }
-    print(json.dumps(config))
+
+
+def _tier3(args: argparse.Namespace, grid, intensity, edges: np.ndarray):
+    """relax_slab from cold at the owner regime, and its wall time with compilation, s."""
+    basis = production_basis()
+    medium = reference_medium(
+        basis=basis,
+        line=LINE,
+        detuning=core_detuning(basis, DETUNING),
+        rates=collision_rates(basis, LINE, T_OWNER, WAIST),
+        kinetics=_kinetics(args.collisions),
+    )
+    sampling = Sampling(
+        step=args.step, burn_in=args.burn_in, samples=args.samples, edges=edges
+    )
     start = time.perf_counter()
     atoms = thermal_atoms(jax.random.key(SEED), args.atoms, medium)
     result = relax_slab(
-        medium, sampling, grid, intensity, atoms, jax.random.key(SEED + 1)
+        medium=medium,
+        sampling=sampling,
+        grid=grid,
+        intensity=intensity,
+        atoms=atoms,
+        key=jax.random.key(TRANSPORT_SEED),
     )
     result.chi.block_until_ready()
-    tier3_seconds = time.perf_counter() - start
+    return result, time.perf_counter() - start
+
+
+def _tier2(full_table: bool, grid, intensity):
+    """chi_map of the same slab, and its wall time with the table build, s."""
     start = time.perf_counter()
-    table = build_pumping_table(T_OWNER, DETUNING, use_reflection=not args.full_table)
-    tier2, _ = chi_map(
-        nonlocal_medium(grid, table, default_transport(table)), intensity
-    )
-    tier2.block_until_ready()
-    tier2_seconds = time.perf_counter() - start
+    table = build_pumping_table(T_OWNER, DETUNING, use_reflection=not full_table)
+    chi, _ = chi_map(nonlocal_medium(grid, table, default_transport(table)), intensity)
+    chi.block_until_ready()
+    return chi, time.perf_counter() - start
+
+
+def main() -> None:
+    """Relax one slab from cold under the owner beam and print chi(r) beside tier 2."""
+    args = _arguments()
+    x = (np.arange(WINDOW) - WINDOW / 2) * PIXEL
+    grid = plane_grid(x, x, CELL_RADIUS)
+    intensity = field_intensity(gaussian_field(grid, POWER, WAIST))
+    edges = np.linspace(0.0, BIN_RANGE * WAIST, BINS + 1)
+    config = _configuration(args)
+    print(json.dumps(config))
+    result, tier3_seconds = _tier3(args, grid, intensity, edges)
+    tier2, tier2_seconds = _tier2(args.full_table, grid, intensity)
     timing = {
         "tier3_wall_s": round(tier3_seconds, TIME_DIGITS),
         "tier3_atom_steps_per_s": round(config["atom_steps"] / tier3_seconds),

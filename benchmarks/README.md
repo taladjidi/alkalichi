@@ -11,7 +11,11 @@ timing lock so two runs never share the cores.
 | `bench_slab.py` | wall time and peak RSS of one tier-2 slab (`chi_map`), as one JSON line |
 | `bench_slab_stages.py` | one tier-2 slab cold and warm, its stages on one velocity class (ms, GFLOP/s, GB/s) and memory peaks, as one JSON line |
 | `bench_slab_march.py` | operator calls and wall time of tier-2 march slabs cold and from each initial guess `chi_map` builds, as one JSON line |
+| `bench_slab_gmres.py` | operator calls per velocity class of one cold tier-2 slab under the JAX GMRES, per preconditioner, as one JSON line |
 | `bench_slab_native.py` | native slab operator `ak_slab_apply` of one class, ms and GB/s per pass, against the JAX matvec, as one JSON line |
+| `bench_reference.py` | wall time and χ(r) of one tier-3 slab (`relax_slab`) beside tier 2's `chi_map`, configuration as JSON |
+| `bench_trajectory.py` | tier 3's internal evolution (`trajectory.advance`): atom-steps/s and step error, as one JSON line |
+| `bench_transport.py` | tier 3's atom transport (`transport.advance`): atom-steps/s, as one JSON line |
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
 | `peak.c` | CPU f64 FMA peak and STREAM triad bandwidth, pthreads |
 | `gpupeak.cu` | GPU f64 and f32 FMA peak and triad bandwidth |
@@ -21,9 +25,9 @@ uv run python benchmarks/bench_table.py --devices 16
 uv run python benchmarks/bench_table.py --backend cuda
 uv run python benchmarks/precision.py --devices 16
 uv run python benchmarks/bench_slab.py --window 128
-uv run python benchmarks/bench_stages.py --detuning=0 --threads 16 --peak-gflops 676
+uv run python benchmarks/bench_stages.py --detuning=0 --threads 16 --peak-gflops 700
 clang -O3 -march=native -pthread -o peak benchmarks/peak.c && ./peak 16
-nvcc -O3 -arch=sm_86 -o gpupeak benchmarks/gpupeak.cu && ./gpupeak
+nvcc -ccbin g++-15 -O3 -arch=sm_86 -o gpupeak benchmarks/gpupeak.cu && ./gpupeak  # CUDA 13.3 rejects gcc 16
 ```
 
 ## Machines
@@ -34,9 +38,25 @@ nvcc -O3 -arch=sm_86 -o gpupeak benchmarks/gpupeak.cu && ./gpupeak
 | box CPU | AMD Ryzen 3 4100 (Zen 2, AVX2), 4 cores / 8 threads, L3 4 MiB | jax 0.12.1, scipy-openblas 0.3.31.dev (DYNAMIC_ARCH) |
 | box GPU | NVIDIA RTX 3050 (sm_86, 20 SMs, 8 GB) | driver 620.70.10, CUDA 13.3, jax 0.12.1 |
 
-Peaks (`peak.c`, `gpupeak.cu`): Mac f64 557–773 GFLOP/s on 16 threads (two runs), triad
-163–187 GB/s; box CPU f64 259–284 GFLOP/s on 8 threads, triad 21.8–22.5 GB/s; box GPU
-f64 130 GFLOP/s, f32 8195 GFLOP/s, triad 206 GB/s.
+Peaks (`peak.c`, `gpupeak.cu`), 2026-12-03, `peak.c` as fixed that day, three runs per row
+through each machine's job queue: Mac (Apple clang 21.0.0, load average 3.7–4.0 at the start)
+f64 52.8–59.8 GFLOP/s on 1 thread, 628–681 on 12, 694–709 on 16, triad 172 GB/s on 16; box CPU
+(clang 22.1.8 `-O3 -march=native`, queue empty, load average 1.5–1.7) f64 65.1 GFLOP/s on 1
+thread, 243–260 on 4, 250–261 on 8, triad 21.4–22.1 GB/s on 8; box GPU (nvcc with
+g++ 15 as host, queue empty, GPU idle) f64 128–129 GFLOP/s, f32 8104–8106 GFLOP/s, triad
+206 GB/s. All 8 FMA chains of `gpupeak.cu` are emitted (`cuobjdump -sass` counts 40 FMA per
+kernel, the loop unrolled 5 times), so it has no dropped chain like `peak.c` had; the 130 and
+8195 GFLOP/s of an earlier run, used in the sections below, are within 1.2 % of these.
+
+The box ceiling is 262.8 GFLOP/s: 4 cores × 4.107 GHz (`lscpu` maximum; the 1-thread run gives
+65.1 / 16 = 4.07 GHz) × 16 flop per cycle (2 FMA pipes × 4 f64 lanes × 2). SMT adds no FMA
+pipe, so 8 threads give what 4 do. Until 2026-12-03 `peak.c` started its first accumulator at
+0, where `acc + acc * c` keeps it, so the compiler dropped that FMA (11 of the 12 counted were
+emitted: 11 `vfmadd` on the box, 22 `fmla` on the Mac) and every peak was 12/11 too high: Mac
+557–773 on 16 threads and 58.9 on 1, box 259–284 on 8 (above the ceiling) and 54.9 on 1. The
+old box 1-thread run was also slowed by something else (load not recorded): 54.9 × 11/12 = 50.3
+against 65.1 today, which is 99 % of the one-core ceiling of 65.7. The fractions of peak in
+"Native stages" below are computed against the fixed peaks of this section.
 
 ## End-to-end, `bench_table.py`
 
@@ -70,26 +90,27 @@ measurements: `notes/design/performance.md`.
 
 The owner's cell as above, Schur path, float64, 3073 intensities: sectors ne 29, no 24, ranks
 ke = k 17; 1701 classes at 0 GHz, 23 at −2 GHz. Setup = one `ak_poles` call, table = one
-`ak_table` call, eval = table − setup; best of `--repeats` warm calls. `setup_flops` is
-241822 flop per class (closed form; a Zen 2 perf count, `fp_ret_sse_avx_ops.all`, gave 245680).
+`ak_table` call, eval = table − setup; best of `--repeats` warm calls. `setup_flops` was
+241822 flop per class (closed form of b854abe; its perf count has no recorded command and the
+code it counted is gone: "Flop count" below has today's).
 Before = b854abe; after = the interleaved `small_getrs` and the AVX2 Ω evaluation
 (`ALKALICHI_CPU_BASELINE=1` times the baseline evaluation on the same build). Mac: Apple clang
 21.0.0, `-O3 -fno-math-errno -ffp-contract=fast -mcpu=apple-m1`. Box: GCC 16.2.1, same flags
-without `-mcpu`. eval.cpp and eval_avx2.cpp add the CMakeLists.txt fast-math flags. Peak: `peak.c`
-at the same thread count (Mac 1 thread 58.9, 16 threads 557–773; box 1 thread 54.9, 8 threads
-259–284 GFLOP/s).
+without `-mcpu`. eval.cpp and eval_avx2.cpp add the CMakeLists.txt fast-math flags. Peak: the fixed
+`peak.c` at the same thread count ("Machines": Mac 1 thread 52.8–59.8, 16 threads 694–709; box
+1 thread 65.1, 8 threads 250–261 GFLOP/s), measured on 2026-12-03, not alongside the rows.
 
 | Machine | Configuration | Threads | Setup (ms) | Table (ms) | Setup GFLOP/s (of peak) |
 |---|---|---|---|---|---|
-| Mac | 0 GHz, before | 1 | 72.7 | 121.9 | 5.7 (9.6 %) |
-| Mac | 0 GHz, after | 1 | 65.6 | 114.3 | 6.3 (10.6 %) |
-| Mac | 0 GHz, before | 16 | 5.87 | 9.94 | 70 (9–13 %) |
-| Mac | 0 GHz, after | 16 | 5.23 | 9.31 | 79 (10–14 %) |
-| box CPU | 0 GHz, before | 1 | 126.8 | 256.7 | 3.2 (5.9 %) |
-| box CPU | 0 GHz, after | 1 | 119.7 | 175.4 | 3.4 (6.3 %) |
+| Mac | 0 GHz, before | 1 | 72.7 | 121.9 | 5.7 (9.5–10.8 %) |
+| Mac | 0 GHz, after | 1 | 65.6 | 114.3 | 6.3 (10.5–11.9 %) |
+| Mac | 0 GHz, before | 16 | 5.87 | 9.94 | 70 (9.9–10.1 %) |
+| Mac | 0 GHz, after | 16 | 5.23 | 9.31 | 79 (11.1–11.4 %) |
+| box CPU | 0 GHz, before | 1 | 126.8 | 256.7 | 3.2 (4.9 %) |
+| box CPU | 0 GHz, after | 1 | 119.7 | 175.4 | 3.4 (5.2 %) |
 | box CPU | 0 GHz, after, baseline eval | 1 | — | 252.0 | — |
-| box CPU | 0 GHz, before | 8 | 26.0 | 54.1 | 15.8 (5.6–6.1 %) |
-| box CPU | 0 GHz, after | 8 | 26.7 | 42.0 | 15.4 (5.4–5.9 %) |
+| box CPU | 0 GHz, before | 8 | 26.0 | 54.1 | 15.8 (6.1–6.3 %) |
+| box CPU | 0 GHz, after | 8 | 26.7 | 42.0 | 15.4 (5.9–6.2 %) |
 | box CPU | 0 GHz, after, baseline eval | 8 | — | 63.7 | — |
 | box CPU | −2 GHz, before | 1 | 1.76 | 3.51 | 3.2 |
 | box CPU | −2 GHz, after | 1 | 1.69 | 2.41 | 3.3 |
@@ -99,7 +120,7 @@ at the same thread count (Mac 1 thread 58.9, 16 threads 557–773; box 1 thread 
 All rows are to be re-run: both machines were loaded (Mac load average 6–7, box 8 from
 another user's job). Mac rows: `--repeats 10`, best of three alternated runs per row. Box rows:
 the same two calls from a scratch timer, best of 10 (0 GHz) or 50 (−2 GHz) calls, min over three
-alternated rounds; re-run with `bench_stages.py --threads 1|8`. The setup reaches 6–14 % of peak.
+alternated rounds; re-run with `bench_stages.py --threads 1|8`. The setup reaches 5–12 % of peak.
 
 Mac re-run of 2026-12-03 (working tree of f48f021, `bench_stages.py --detuning=0|-2.5e9
 --threads 1|16`, `--repeats 20`, one run per row, alone in the machine's job queue; the load
@@ -107,22 +128,18 @@ average was not recorded), setup / table: 0 GHz 67.2 / 116.4 ms at 1 thread (6.1
 5.35 / 9.48 ms at 16 (77 GFLOP/s); −2.5 GHz (19 classes) 0.75 / 1.31 ms at 1 thread and
 0.13 / 0.21 ms at 16. The 0 GHz figures are within 3 % of the "after" rows.
 
-Schur step without LAPACK (2026-12-03, Mac, alone in the job queue, load average 2–3). The
-stages of e3db3b7 per class at 0 GHz, 1 thread, from an instrumented copy (38.5 µs per class):
-assemble 1.2 µs, sector solves 8.8, reduction 4.8, dgehrd + dormhr 4.2, dlahqr 13.2, residues
-6.3; LAPACK was 45 % of the setup. `native/cpu/schur.h` ports dgehd2 and dlahqr and carries the
-three rows [q, Re t, Im t] instead of a k x k Z: 10.6 µs per class against 17.1 for the LAPACK
-calls on the same 1701 matrices (Hessenberg 2.4 against 4.1). The residues then use real
-arithmetic and one reciprocal per pair instead of two `__divdc3` divisions. `bench_stages.py
---detuning=0`, `--repeats 20`, best of two alternated runs; setup_flops is 231214 per class
-after (PAIR_FLOP 20), 241822 before:
+Schur step without LAPACK (2026-12-03, Mac, alone in the job queue, load average 2–3).
+`native/cpu/schur.h` (now `schur.cpp`) ports dgehd2 and dlahqr and carries the three rows
+[q, Re t, Im t] instead of a k x k Z; the residues then use real arithmetic and one reciprocal
+per pair instead of two `__divdc3` divisions. `bench_stages.py --detuning=0`, `--repeats 20`,
+best of two alternated runs; setup_flops is 243352 per class after ("Flop count" below) and was 241822 before:
 
 | Configuration | Threads | Setup (ms) | Table (ms) | Setup GFLOP/s (of peak) |
 |---|---|---|---|---|
-| e3db3b7 | 1 | 65.8 | 114.4 | 6.2 (10.6 %) |
-| schur.h and residues | 1 | 48.4 | 97.9 | 8.1 (13.8 %) |
-| e3db3b7 | 16 | 5.35 | 9.43 | 77 (10–14 %) |
-| schur.h and residues | 16 | 3.90 | 7.97 | 101 (13–18 %) |
+| e3db3b7 | 1 | 65.8 | 114.4 | 6.2 (10.4–11.7 %) |
+| schur.h and residues | 1 | 48.4 | 97.9 | 8.5 (14.2–16.1 %) |
+| e3db3b7 | 16 | 5.35 | 9.43 | 77 (10.9–11.1 %) |
+| schur.h and residues | 16 | 3.90 | 7.97 | 106 (15.0–15.3 %) |
 
 On the box (Ryzen 3 4100, gcc 15, `--detuning=0 --repeats 20`, load 1 to 3, 2026-12-03) the
 same change takes the setup from 119.8 to 78.1 ms at 1 thread and from 24.0 to 15.5 ms at 8
@@ -132,6 +149,26 @@ At −2.5 GHz (19 classes, best of 200 calls) the setup went from 0.745 to 0.519
 thread and from 0.095 to 0.075 ms at 16. The schur.h step alone (without the residue
 change) gave 53.7 / 103.1 ms at 1 thread and 4.39 / 8.47 ms at 16.
 
+### Flop count
+
+`setup_flops` (QR_FLOP 12, PAIR_FLOP 20) is 243352 flop per class at 8a60b7d. A hardware count
+of the same code: 2026-12-03, box (Ryzen 3 4100, Linux perf, `fp_ret_sse_avx_ops.all`, which
+counts an FMA as 2 flop), 8a60b7d, AVX2 kernels (`avx2_selected` true, `ALKALICHI_CPU_BASELINE`
+unset), 1 thread, queue empty, load average 0.6–0.8. Two runs that differ by 100 `ak_poles`
+calls, so the import, the plan and the warm-ups cancel:
+
+```bash
+for r in 20 120; do
+  perf stat -x, -e fp_ret_sse_avx_ops.all uv run --no-sync python benchmarks/bench_stages.py \
+    --detuning=0 --threads 1 --repeats $r --setup-only
+done
+```
+
+(count at 120 − count at 20) / (100 × classes): 242653 flop per class at 0 GHz (1701 classes)
+and 245121 at `--detuning=-2.5e9` (19 classes); two rounds of each agreed to 1e-9. The closed
+form before (QR_FLOP 10, 231214) was 4.9 % and 6.0 % low; the Hessenberg and Schur steps are
+iterative and QR_FLOP 12 absorbs their error: 0.3 % above and 0.7 % below.
+
 ## Tier-2 slab, `bench_slab.py`
 
 One `chi_map` call at the owner cell (150 °C, −2 GHz, 5 W, waist 2.23 mm), 100 µm pixels,
@@ -140,7 +177,8 @@ one per m → −m pair, `--full-table` today), padded box 288², GMRES toleranc
 Mac CPU. "Joint" is one GMRES over all classes (before 2026-12-02), "per class" one GMRES
 per class under `jax.lax.map`. Seconds are the calls after the first (no compilation). The
 machine was loaded during both runs (load average 9–13), so the times are upper bounds;
-the memory is not affected.
+the memory is not affected. They predate the native solve (`chi_map`'s default on a plane
+window since 2026-12-02) and are not re-timed: "Tier-2 slab stages" has the current solves.
 
 | Window | Solve | s per slab | Peak RSS, GB | Residual |
 |---|---|---|---|---|
@@ -397,9 +435,11 @@ noise.
 ### Solve tolerance
 
 `SOLVE_TOLERANCE` went from 1e-6 to 1e-5 on 2026-12-03 (f48f021); every row recorded
-before that date, here and under "CUDA slab solve", is at 1e-6. `bench_slab_march.py
---tolerance 1e-6` reproduces those of the march; `bench_slab_stages.py` has no such option
-and now solves at the default.
+before that date, here and under "CUDA slab solve", is at 1e-6, and so is every
+`bench_slab_stages.py` row in this file (all predate f48f021). `bench_slab_march.py
+--tolerance 1e-6` reproduces those of the march and `bench_slab_stages.py --tolerance 1e-6`
+those of the slab stages; both default to `SOLVE_TOLERANCE` and record the tolerance in
+their JSON line (`bench_slab_stages.py` since 2026-12-03).
 
 2026-12-03, commit f48f021 (box) and f48f021 plus the review fixes of the same day (Mac; no
 solver change), `bench_slab_march.py --window 256|512 --tolerance 1e-6|1e-5 [--threads 8]
@@ -528,3 +568,49 @@ On the 8 GB card (7.2 to 7.3 GiB free when idle) the full table at 512² leaves 
 one more deviation kept beside the march (0.92 GiB) fits, a second one or a larger window runs
 out of memory, which raises
 `RuntimeError` naming the remedies.
+
+## Tier-2 GMRES preconditioner, `bench_slab_gmres.py`
+
+Operator calls per velocity class of one cold slab under `chi_map`'s JAX GMRES (each class its
+own GMRES, restart 30), with the right preconditioner M = (1 − τS)⁻¹ at τ = the dwell time
+(`chi_map`'s), τ = 1/γ_c, and τ = 0 (none). The calls include the initial residual and the
+final true residual. 2026-12-03, 8a60b7d, Mac M3 Max, JAX float64, through the job queue
+(load average 3.4–4.6, counts only), 150 °C, −2.5 GHz, 19 classes, g = 5, window side 12 mm.
+The 64² × 187.5 µm (box 160²) and 128² × 93.75 µm (box 300²) windows give the same counts
+with a preconditioner (ranges below cover both).
+
+```bash
+uv run python benchmarks/bench_slab_gmres.py --window 64 --pixel 187.5e-6 --power 0.5|5 --tolerance 1e-5|1e-6
+uv run python benchmarks/bench_slab_gmres.py --radial 2048 --waist 1e-4 --power 0.56 --tolerance 1e-5|1e-6
+```
+
+| Beam | Tolerance | Dwell τ (default) | 1/γ_c | None |
+|---|---|---|---|---|
+| w = 2.23 mm, 0.5 W | 1e-5 | 9–12 calls, 182 in all | 9–13, 190 | 11–295, 637–642; true residual 4.5e-4–5.8e-4 |
+| w = 2.23 mm, 5 W | 1e-5 | 10–16, 206 | 11–17, 231 | 13–427, 1392–1466; 9.9e-4–1.4e-3 |
+| w = 2.23 mm, 0.5 W | 1e-6 | 10–14, 204 | 10–16, 219 | 12–306, 676–681; 3.2e-5–3.4e-5 |
+| w = 2.23 mm, 5 W | 1e-6 | 11–19, 237 | 13–22, 277 | 14–443, 1415–1481; 8.5e-5–1.2e-4 |
+| w₀ = 0.1 mm, 0.56 W, radial 2048 | 1e-5 | 10–20, 225 | 16–101, 606 | 10–162, 487; 6.5e-5 |
+| w₀ = 0.1 mm, 0.56 W, radial 2048 | 1e-6 | 11–23, 259 | 19–87, 714 | 12–168, 424; 1.9e-5 |
+
+τ is 5.7 µs (dwell) at w = 2.23 mm, 0.51 µs at w₀ = 0.1 mm, and 1/γ_c = 10.6 µs. Without a
+preconditioner GMRES stops on its own residual estimate while the true residual is 6 to 140
+times the tolerance: the counts in that column are not converged solves.
+
+## Tier 3, `bench_trajectory.py` and `bench_transport.py`
+
+Recovered on 2026-12-03 from the runs behind two earlier figures (4.4e3 atom-steps/s for the
+internal evolution at 10⁴ atoms, production basis, h = 1e-7 s; 1.17e6 atom-steps/s for the
+transport at 10⁵ atoms, 1 µs steps; their commit and load were not recorded). Fresh rows:
+8a60b7d, Mac M3 Max, JAX 0.12.1 on the CPU, through the job queue, load average 5.1–5.7 (the
+runs' own threads and the tail of the job before).
+
+```bash
+uv run python benchmarks/bench_trajectory.py --atoms 10000 --basis sector --step 1e-7
+uv run python benchmarks/bench_transport.py --atoms 100000 --step 1e-6 --steps 50
+```
+
+| Script | Configuration | Rate | Notes |
+|---|---|---|---|
+| `bench_trajectory.py` | 10⁴ atoms, sector basis (106 unknowns), h = 1e-7 s, −2 GHz, 5 W peak, best of 3 | 5.0e3 atom-steps/s (1.99 s per step) | 11 squarings; 4.5e7 flop per atom-step nominal, 226 GFLOP/s; max \|δx\| 6.1e-13 against the eigendecomposition |
+| `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | widest record 5 events (one capacity replay at least) |

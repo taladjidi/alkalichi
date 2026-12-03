@@ -1,15 +1,19 @@
 """Native pole setup and evaluation of one chi(I) table, timed apart, as one JSON line.
 
-Usage: uv run python benchmarks/bench_stages.py --detuning=-2e9 --threads 16 --peak-gflops 773
+Usage: uv run python benchmarks/bench_stages.py --detuning=-2e9 --threads 16 --peak-gflops 700
 setup = one ak_poles call (the Schur path build_chi_table takes); table = one ak_table call
 (setup, LU fallback, evaluation); eval = table - setup. Each is the best of --repeats warm
 calls. Setup GFLOP/s uses setup_flops (closed form); the fraction of peak needs --peak-gflops
 (the f64 FMA line of benchmarks/peak.c at the same thread count). ALKALICHI_CPU_BASELINE=1 in the
-environment times the baseline kernels on an AVX2 CPU.
+environment times the baseline kernels on an AVX2 CPU; the JSON line records that variable and
+whether the AVX2 kernels ran. --setup-only skips the table, so that a hardware count of the
+process (Linux perf) taken at two --repeats values differs by ak_poles calls alone
+(benchmarks/README.md "Native stages").
 """
 
 import argparse
 import json
+import os
 import platform
 import time
 
@@ -38,9 +42,15 @@ WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
 GIGA = 1e9  # flop per GFLOP
 MS = 1e3  # ms per s
-QR_FLOP = 10  # schur_reduce (dlahqr) flop per k^2 (k + 4): ~2 double-shift sweeps per eigenvalue
+# schur_reduce (native/cpu/schur.cpp, dlahqr port) flop per k^2 (k + 4), about 2 double-shift
+# sweeps per eigenvalue; fitted so that setup_flops matches the perf count of 8a60b7d (Zen 2,
+# benchmarks/README.md "Native stages"): 242653 flop per class at 0 GHz, 245121 at -2.5 GHz.
+QR_FLOP = 12
 # Residue pair (poles.cpp eigen_residue): lam - T_ii 2, reciprocal 9, product 6, norm 3 flop.
-PAIR_FLOP = 20  # flop per residue pair; counted from the code, not perf-counted
+PAIR_FLOP = 20  # flop per residue pair; counted from the code
+BASELINE_ENV = (
+    "ALKALICHI_CPU_BASELINE"  # "1" forces the baseline kernels (native/cpu/isa.h)
+)
 
 
 def _arguments() -> argparse.Namespace:
@@ -51,6 +61,9 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--peak-gflops", type=float, default=None, help="peak.c f64")
+    parser.add_argument(
+        "--setup-only", action="store_true", help="time ak_poles alone, no ak_table"
+    )
     return parser.parse_args()
 
 
@@ -68,10 +81,11 @@ def _hessenberg_flops(k: int) -> int:
 def setup_flops(ne: int, no: int, ke: int, k: int) -> int:
     """Flop of one velocity class of the Schur pole setup (n_dir = 0), closed form.
 
-    ne, no: even and odd sector sizes; ke, k: rank_eo and rank_oe. The terms below matched a
-    perf count (fp_ret_sse_avx_ops.all, Zen 2, Rb87 D2 Zeeman, 0 GHz) to within 0.1 % except the
-    iterative LAPACK stages (dgehrd 7 %, dlahqr 4 % above their model); total 245680 counted.
-    That count predates native/cpu/schur.h and the real-arithmetic residues (PAIR_FLOP).
+    ne, no: even and odd sector sizes; ke, k: rank_eo and rank_oe. The direct stages are counted
+    from the code; the Hessenberg and Schur steps (native/cpu/schur.cpp hessenberg_reduce and
+    schur_reduce, ports of dgehd2 and dlahqr that carry 3 rows) are iterative, and QR_FLOP absorbs
+    their error: the total is within 0.3 % (0 GHz) and 0.7 % (-2.5 GHz) of a perf count
+    (fp_ret_sse_avx_ops.all, Zen 2, 8a60b7d; benchmarks/README.md "Native stages").
     """
     assemble = 10 * (ne * ne + no * no) + 10 * ne  # poles.cpp assemble, combine_terms
     solves = (  # poles.cpp solve_sectors: small_getrf, small_getrs
@@ -87,7 +101,7 @@ def setup_flops(ne: int, no: int, ke: int, k: int) -> int:
         + 2 * k * k
         + 8 * k
     )
-    qr = QR_FLOP * k * k * (k + 4)  # dlahqr (schur_form)
+    qr = QR_FLOP * k * k * (k + 4)  # schur.cpp schur_reduce
     residues = (  # poles.cpp triangular_residues: vectors, then one division per pole pair
         8 * (k - 1) * k * (k + 1) // 3 + 8 * k * (k + 1) + PAIR_FLOP * k * (k - 1)
     )
@@ -140,7 +154,11 @@ def main() -> None:
     )
     native.N_THREADS = args.threads
     setup = _best_ms(lambda: native.poles(plan_id, theta), args.repeats)
-    table = _best_ms(lambda: native.table(plan_id, theta, weights, rabi), args.repeats)
+    table = (
+        None
+        if args.setup_only
+        else _best_ms(lambda: native.table(plan_id, theta, weights, rabi), args.repeats)
+    )
     flops = setup_flops(*sizes) * theta.shape[0]
     gflops = flops / (setup / MS) / GIGA
     record = {
@@ -153,9 +171,11 @@ def main() -> None:
         "sizes_ne_no_ke_k": sizes,
         "threads": args.threads,
         "repeats": args.repeats,
+        "avx2_selected": native.avx2_selected(),
+        BASELINE_ENV: os.environ.get(BASELINE_ENV),
         "setup_ms": setup,
         "table_ms": table,
-        "eval_ms": table - setup,
+        "eval_ms": None if table is None else table - setup,
         "setup_flop": flops,
         "setup_gflops": gflops,
         "setup_peak_fraction": None

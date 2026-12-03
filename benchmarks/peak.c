@@ -15,8 +15,9 @@ typedef double v4d __attribute__((vector_size(32)));
 static void* fma_thread(void* arg) {
     v4d acc[NACC];
     v4d m = {1.0000001, 1.0000001, 1.0000001, 1.0000001}, c = {1e-9, 1e-9, 1e-9, 1e-9};
+    /* k + 1, not k: an accumulator that starts at 0 stays 0, and the compiler drops its FMA. */
     for (int k = 0; k < NACC; k++)
-        acc[k] = (v4d){k, k, k, k};
+        acc[k] = (v4d){k + 1, k + 1, k + 1, k + 1};
     for (long i = 0; i < ITER; i++) {
 #pragma clang loop unroll(full)
         for (int k = 0; k < NACC; k++)

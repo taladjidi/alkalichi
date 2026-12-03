@@ -151,9 +151,10 @@ jacfwd) reuse the same factors, and match the two-level closed form to 1e-10.
   `custom_jvp` reuses the factors: dx = −M⁻¹(dM x + db). The build uses
   scikit-build-core, with clang-format and clang-tidy on the sources.
   - Baseline: 64.5k solves in 0.280 s on the Mac (16 devices) is ≈183 GFLOP/s
-    dense-equivalent, 24–33% of the 557–773 GFLOP/s peak.
+    dense-equivalent, 26% of the 694–709 GFLOP/s peak (`peak.c` as fixed on
+    2026-12-03; the 557–773 quoted before was 12/11 too high and taken under load).
   - Projection: about 9× on the solve, from 4.5× fewer flops times 2× efficiency (50% of
-    peak against 24%).
+    peak against 26%).
 - **Phase C, CUDA sm_86.** One warp per matrix in f32, refined in f64 as in §6. The 22 KB
   f32 factor fits in shared memory (100 KB per SM on sm_86, so 4 warps per SM). The 32 lanes
   split each column update of the schedule. The kernel is compared against cuSOLVER

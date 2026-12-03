@@ -4,6 +4,8 @@ Usage: uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6 
        uv run python benchmarks/bench_slab_stages.py --radial 2048
        uv run python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method native
 --full-table keeps the 8 ground populations the table reduces to 5 by default (n_ground).
+--tolerance is the relative residual of every solve (default chi_map's SOLVE_TOLERANCE); the
+JSON line records it.
 The slab is solved cold (delta = 0), then again at WARM_FACTOR of the power from the cold state,
 as a z-march does. The stages are timed apart on one velocity class, warm, best of --repeats:
 "matvec" is one preconditioned operator, "pass" one Gram-Schmidt pass of the jax GMRES against
@@ -167,6 +169,9 @@ def _arguments() -> argparse.Namespace:
         action="store_true",
         help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
     )
+    parser.add_argument(
+        "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
+    )
     return parser.parse_args()
 
 
@@ -223,15 +228,15 @@ def _slab(medium, intensity, shapes):
     )  # fmt: skip
 
 
-def _solve(medium, slab, initial, convolve, shapes):
-    """The linear solve of chi_map with its defaults, for a given convolution."""
+def _solve(medium, slab, initial, convolve, shapes, tolerance: float):
+    """The linear solve of chi_map to the relative residual tolerance, for a given convolution."""
     generator, _, _, rhs, tau = slab
     window_shape, _, offset = shapes
-    return solve_classes(rhs, initial, SOLVE_TOLERANCE, tau, convolve, medium.mask, generator, jnp.asarray(medium.outside),
+    return solve_classes(rhs, initial, tolerance, tau, convolve, medium.mask, generator, jnp.asarray(medium.outside),
                          medium.transport.rate, window_shape, offset, KRYLOV_DIMENSION, MAX_RESTARTS)  # fmt: skip
 
 
-def _counted_calls(medium, slab, initial, shapes) -> int:
+def _counted_calls(medium, slab, initial, shapes, tolerance: float) -> int:
     """Convolutions of one solve: every operator application of every class."""
     _CALLS[0] = 0
     jax.block_until_ready(
@@ -241,6 +246,7 @@ def _counted_calls(medium, slab, initial, shapes) -> int:
             initial,
             tree_util.Partial(_counted, inner=medium.convolve),
             shapes,
+            tolerance,
         )
     )
     jax.effects_barrier()
@@ -341,13 +347,14 @@ def _rates(
     }  # fmt: skip
 
 
-def _timed_solve(medium, slab, initial, shapes, repeats: int) -> dict[str, float]:
-    """Wall time of the whole solve, its operator count and residual."""
-    seconds = _best(
-        _solve, medium, slab, initial, medium.convolve, shapes, repeats=repeats
-    )
-    _, residual = _solve(medium, slab, initial, medium.convolve, shapes)
-    return {"s": _significant(seconds), "operator_calls": _counted_calls(medium, slab, initial, shapes),
+def _timed_solve(
+    medium, slab, initial, shapes, args: argparse.Namespace
+) -> dict[str, float]:
+    """Wall time of the whole solve (best of args.repeats), its operator count and residual."""
+    solve = (medium, slab, initial, medium.convolve, shapes, args.tolerance)
+    seconds = _best(_solve, *solve, repeats=args.repeats)
+    _, residual = _solve(*solve)
+    return {"s": _significant(seconds), "operator_calls": _counted_calls(medium, slab, initial, shapes, args.tolerance),
             "residual": float(residual)}  # fmt: skip
 
 
@@ -415,7 +422,9 @@ def _native_timed(
     best, best_s = None, math.inf
     for _ in range(args.repeats):
         start = time.perf_counter()
-        solution = _native_solve(medium, intensity, initial, args.method, args.threads)
+        solution = _native_solve(
+            medium, intensity, initial, args.method, args.threads, args.tolerance
+        )
         seconds = time.perf_counter() - start
         if seconds < best_s:
             best, best_s = solution, seconds
@@ -536,13 +545,14 @@ class GpuPeak:
         self._thread.join()
 
 
-def _gpu_memory(medium, intensity, before: int) -> dict[str, float]:
+def _gpu_memory(medium, intensity, before: int, tolerance: float) -> dict[str, float]:
     """Device MiB of the CUDA slab and of an untimed cold and warm solve, with closed forms.
 
     Args:
         medium: A plane medium whose CUDA slab exists.
         intensity: The cold slab's intensity; the warm one is WARM_FACTOR of it.
         before: _gpu_used() before the slab was created.
+        tolerance: Relative residual of both solves.
 
     Returns:
         "slab" (after creation - before), "cold_peak" and "warm_peak_with_input" (above the
@@ -551,9 +561,11 @@ def _gpu_memory(medium, intensity, before: int) -> dict[str, float]:
     """
     after_slab = _gpu_used()
     with GpuPeak() as cold_peak:
-        cold = _native_solve(medium, intensity, None, "cuda", 0)
+        cold = _native_solve(medium, intensity, None, "cuda", 0, tolerance)
     with GpuPeak() as warm_peak:
-        _native_solve(medium, WARM_FACTOR * intensity, cold.deviation, "cuda", 0)
+        _native_solve(
+            medium, WARM_FACTOR * intensity, cold.deviation, "cuda", 0, tolerance
+        )
     n_velocity, n_ground, pixels = cold.deviation.shape
     vector = n_ground * pixels * REAL
     cold_form = (n_velocity + KRYLOV_DIMENSION + 1 + CUDA_EXTRA_VECTORS) * vector
@@ -574,12 +586,12 @@ def _native_main(args: argparse.Namespace) -> None:
     on_gpu = args.method == "cuda"
     before = _gpu_used() if on_gpu else 0
     nonlocal_chi._slab(medium, args.method)
-    gpu_mib = _gpu_memory(medium, intensity, before) if on_gpu else None
+    gpu_mib = _gpu_memory(medium, intensity, before, args.tolerance) if on_gpu else None
     after_setup = _peak_bytes()
     cold, cold_s = _native_timed(medium, intensity, None, args)
     after_solve = _peak_bytes()
     warm, warm_s = _native_timed(medium, WARM_FACTOR * intensity, cold.deviation, args)
-    assert max(cold.residual, warm.residual) <= RESIDUAL_SLACK * SOLVE_TOLERANCE, (
+    assert max(cold.residual, warm.residual) <= RESIDUAL_SLACK * args.tolerance, (
         cold,
         warm,
     )
@@ -594,8 +606,8 @@ def _native_main(args: argparse.Namespace) -> None:
         "method": args.method, "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
         "threads": None if on_gpu else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(window_shape), "box": list(box_shape), "pixel_m": args.pixel, "pixels": shape[2],
-        "n_velocity": shape[0], "n_ground": shape[1], "restart": KRYLOV_DIMENSION, "power_w": POWER,
-        "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes,
+        "n_velocity": shape[0], "n_ground": shape[1], "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
+        "power_w": POWER, "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes,
         "ceiling_gb_s": None if on_gpu else args.ceiling,
         "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling, stages),
         "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling, stages),
@@ -621,24 +633,24 @@ def main() -> None:
     )
     n_velocity, n_ground = (int(n) for n in slab[3].shape[:2])
     after_setup = _peak_bytes()
-    cold = _timed_solve(medium, slab, jnp.zeros_like(slab[3]), shapes, args.repeats)
+    cold = _timed_solve(medium, slab, jnp.zeros_like(slab[3]), shapes, args)
     after_solve = _peak_bytes()
-    state, _ = _solve(medium, slab, jnp.zeros_like(slab[3]), medium.convolve, shapes)
-    warm = _timed_solve(
-        medium,
-        _slab(medium, WARM_FACTOR * intensity, shapes),
-        state,
-        shapes,
-        args.repeats,
+    state, _ = _solve(
+        medium, slab, jnp.zeros_like(slab[3]), medium.convolve, shapes, args.tolerance
     )
-    assert (
-        max(cold["residual"], warm["residual"]) <= RESIDUAL_SLACK * SOLVE_TOLERANCE
-    ), (cold, warm)
+    warm = _timed_solve(
+        medium, _slab(medium, WARM_FACTOR * intensity, shapes), state, shapes, args
+    )
+    assert max(cold["residual"], warm["residual"]) <= RESIDUAL_SLACK * args.tolerance, (
+        cold,
+        warm,
+    )
     times = _stage_times(medium, slab, shapes, args.repeats)
     print(json.dumps({
         "machine": platform.machine(), "backend": args.backend, "device": str(jax.local_devices()[0]), "jax": jax.__version__,
         "dtype": str(slab[3].dtype), "window": list(shapes[0]), "box": list(shapes[1]), "pixel_m": None if args.radial else args.pixel,
-        "n_velocity": n_velocity, "n_ground": n_ground, "restart": KRYLOV_DIMENSION, "power_w": POWER, "detuning_hz": DETUNING,
+        "n_velocity": n_velocity, "n_ground": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
+        "power_w": POWER, "detuning_hz": DETUNING,
         "slab_data_ms": _significant(MS * _best(_slab, medium, intensity, shapes, repeats=args.repeats)),
         "cold": _split(cold, times, n_velocity), "warm": _split(warm, times, n_velocity),
         "stages_one_class": _rates(times, _counts(grid, n_ground, KRYLOV_DIMENSION + 1, medium.convolve), REAL_BYTES[args.dtype]),
