@@ -16,13 +16,13 @@ from alkalichi.nonlocal_chi import (
     Transport,
     _chi,
     _fine_deviation,
-    _fine_mask,
     _fine_runs,
     _fine_stencil,
     _fine_tables,
     _slab,
     chi_map,
     default_transport,
+    fine_mask,
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
@@ -123,7 +123,7 @@ def _chi_error(chi, reference, chi_zero):
 def _fine_chi(medium, intensity, factors, deviation, n_threads=native.N_THREADS):
     table = medium.table
     return native.slab_fine_chi(
-        _slab(medium), intensity, factors, _fine_runs(medium, medium.grid, factors),
+        _slab(medium), intensity, factors, _fine_runs(medium, factors),
         table.thermal, table.readout, table.trace, deviation, n_threads,
     )  # fmt: skip
 
@@ -138,10 +138,21 @@ def test_factor_one_is_the_window_readout_bit_for_bit():
     np.testing.assert_array_equal(
         _fine_chi(medium, intensity, (1, 1), state.deviation), np.asarray(chi)
     )
+
+
+def test_fine_mask_is_the_cell_on_the_fine_pixels():
+    """True where radius < R at the fine pixels of a window across the wall; (1, 1): the window's."""
+    x = _edge()
+    medium = _medium(x, x)
+    for factors in FACTORS:
+        fine_x, fine_y = _fine(x, factors[0]), _fine(x, factors[1])
+        expected = np.hypot(fine_x[:, None], fine_y[None, :]) < CELL_RADIUS
+        assert expected.any() and not expected.all()
+        np.testing.assert_array_equal(fine_mask(medium, factors), expected)
     window = nonlocal_chi.crop(
         np.asarray(medium.mask) != 0, medium.grid.window_shape(), medium.grid.offset
     )
-    np.testing.assert_array_equal(_fine_mask(medium.grid, CELL_RADIUS, (1, 1)), window)
+    np.testing.assert_array_equal(fine_mask(medium, (1, 1)), window)
 
 
 @pytest.mark.parametrize("method", FINE_METHODS)
@@ -238,7 +249,7 @@ def test_quintic_deviation_is_interpolated_exactly(factors):
     x = _centred(WINDOW)
     medium = _medium(x, x)
     assert _wrapped_taps_off_mask(medium)
-    inside = _fine_mask(medium.grid, CELL_RADIUS, factors)
+    inside = fine_mask(medium, factors)
     assert inside.all()
     box, fine = _polynomial_deviation(medium, factors, QUINTIC)
     assert _deviation_error(medium, box, fine, factors, inside) <= POLYNOMIAL_RTOL
@@ -288,7 +299,7 @@ def test_n_taps_at_the_wall_reproduce_degree_n_minus_1(degree):
     medium = _medium(x, x)
     assert _wrapped_taps_off_mask(medium)
     taps = _fewest_taps(medium, WALL_FACTORS)
-    inside = _fine_mask(medium.grid, CELL_RADIUS, WALL_FACTORS)
+    inside = fine_mask(medium, WALL_FACTORS)
     select = inside & (taps >= degree + 1)
     assert np.any(inside & (taps == degree + 1))
     box, fine = _polynomial_deviation(medium, WALL_FACTORS, QUINTIC[: degree + 1])
@@ -313,7 +324,7 @@ def test_off_the_fine_mask_reads_the_thermal_populations(method):
     x = _edge()
     medium = _medium(x, x)
     factors = WALL_FACTORS
-    inside = _fine_mask(medium.grid, CELL_RADIUS, factors)
+    inside = fine_mask(medium, factors)
     lit = _fine_intensity(x, x, factors, centre=EDGE_BEAM)
     assert 0 < inside.sum() < inside.size
     readout, trace = _fine_tables(medium.table, jnp.asarray(lit))
@@ -327,7 +338,7 @@ def test_off_the_fine_mask_reads_the_thermal_populations(method):
     chi = np.asarray(chi_map(medium, intensity, method=method)[0])
     np.testing.assert_allclose(chi[~inside], medium.chi_zero, rtol=DARK_CHI_RTOL)
     assert np.all(chi[inside] != medium.chi_zero)
-    runs = _fine_runs(medium, medium.grid, factors)
+    runs = _fine_runs(medium, factors)
     columns = np.arange(inside.shape[1])
     np.testing.assert_array_equal(
         (columns >= runs[:, :1]) & (columns < runs[:, 1:]), inside
@@ -367,7 +378,7 @@ def test_uniform_deviation_is_read_out_up_to_the_wall(factors):
         * (np.asarray(COMPONENTS) * np.asarray(table.thermal))[None, :, None, None]
     )
     box = np.broadcast_to(level, (table.n_velocity, level.shape[1], *grid.box_shape))
-    inside = _fine_mask(grid, CELL_RADIUS, factors)
+    inside = fine_mask(medium, factors)
     expected = np.broadcast_to(level, (*box.shape[:2], *inside.shape)) * inside
     np.testing.assert_allclose(
         np.asarray(_fine_deviation(medium, grid, jnp.asarray(box), factors)),
@@ -455,6 +466,8 @@ def test_rejects_other_shapes_radial_grids_cuda_and_metal():
     )
     with pytest.raises(ValueError, match="needs a plane grid"):
         chi_map(radial, np.zeros(512))
+    with pytest.raises(ValueError, match="needs a plane grid"):
+        fine_mask(radial, (2, 2))
     # With the method's library the fine shape is refused; without it, the method is, first.
     for method in ("cuda", "metal"):
         if nonlocal_chi.SLAB_LIBRARIES[method].available():
@@ -472,7 +485,7 @@ def test_fine_readout_rejects_bad_arrays():
     intensity = np.zeros((2 * WINDOW, 2 * WINDOW))
     _, state = chi_map(medium, intensity[::2, ::2], method="native")
     table = medium.table
-    runs = _fine_runs(medium, medium.grid, (2, 2))
+    runs = _fine_runs(medium, (2, 2))
     arguments = (table.thermal, table.readout, table.trace, state.deviation)
     with pytest.raises(ValueError, match="factors must be >= 1"):
         native.slab_fine_chi(_slab(medium), intensity, (0, 2), runs, *arguments)

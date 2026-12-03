@@ -263,7 +263,8 @@ from the box beyond it. The populations are solved from the intensity at every `
 then `y`, through the stencil pixels inside the cell only (quintic, down to constant next to the
 wall); $\chi$ is then read out at the fine intensity. Fine pixels outside the cell take the
 thermal populations at their own intensity, as on the same grid, so their $\chi$ is $\chi(0)$
-only where they are dark. The state is the
+only where they are dark; `fine_mask(medium, (f_x, f_y))` gives the fine pixels inside the
+cell, a boolean array of the fine window's shape. The state is the
 window's, and starts the next call (fine or not) as `initial=`. `method="native"` does the
 interpolation and the readout in one pass that never stores the fine populations;
 `method="jax"` is its plain reference; `method="cuda"`, `method="metal"` and a radial grid

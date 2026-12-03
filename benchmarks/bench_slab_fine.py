@@ -111,7 +111,7 @@ def _nominal(
 
 
 def _readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
-    table, runs = medium.table, _fine_runs(medium, medium.grid, (factor, factor))
+    table, runs = medium.table, _fine_runs(medium, (factor, factor))
     flops, nbytes = _nominal(medium, factor, runs, intensity.size)
     arguments = (
         _slab(medium),

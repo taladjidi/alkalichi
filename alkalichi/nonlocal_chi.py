@@ -1071,29 +1071,45 @@ def _fine_axis(
     return box_axis[offset + fine // factor] + (fine % factor) * step
 
 
-def _fine_mask(
-    grid: PlaneGrid, cell_radius: float, factors: tuple[int, ...]
-) -> np.ndarray:
-    """Cell mask on the fine window, bool [f_x W_x, f_y W_y]: radius < R as the medium's mask."""
-    fine_x, fine_y = (
-        _fine_axis(axis, box, offset, factor)
-        for axis, box, offset, factor in zip(
-            (grid.x, grid.y), grid.box_axes(), grid.offset, factors, strict=True
+def fine_mask(medium: NonlocalMedium, factors: tuple[int, ...]) -> np.ndarray:
+    """The cell on the window f_x x f_y times finer, as chi_map reads chi out on it.
+
+    Fine pixel u of an axis lies u // f window pixels plus (u % f) / f of the spacing from the
+    window's first, so every f-th is a window pixel and the last f - 1 lie past the window's
+    last pixel.
+
+    Args:
+        medium: A medium on a plane grid.
+        factors: (f_x, f_y), fine pixels per window pixel along x and y.
+
+    Returns:
+        bool [f_x W_x, f_y W_y], indexed [ix, iy]: True inside the cell (radius <
+        medium.transport.cell_radius at the fine pixel); factors (1, 1) give the window's mask.
+
+    Raises:
+        ValueError: On a radial grid.
+    """
+    grid = medium.grid
+    if not isinstance(grid, PlaneGrid):
+        raise ValueError(f"the fine mask (factors {factors}) needs a plane grid")
+    else:
+        fine_x, fine_y = (
+            _fine_axis(axis, box, offset, factor)
+            for axis, box, offset, factor in zip(
+                (grid.x, grid.y), grid.box_axes(), grid.offset, factors, strict=True
+            )
         )
-    )
-    return np.hypot(fine_x[:, None], fine_y[None, :]) < cell_radius
+        return np.hypot(fine_x[:, None], fine_y[None, :]) < medium.transport.cell_radius
 
 
-def _fine_runs(
-    medium: NonlocalMedium, grid: PlaneGrid, factors: tuple[int, ...]
-) -> np.ndarray:
+def _fine_runs(medium: NonlocalMedium, factors: tuple[int, ...]) -> np.ndarray:
     """The fine mask as runs [f_x W_x, 2] int32, columns [start, end) of each fine row; cached.
 
     A disk cut by the window holds one run per row. Kept in medium.slabs by ("runs", f_x, f_y).
     """
     key = ("runs", *factors)
     if key not in medium.slabs:
-        inside = _fine_mask(grid, medium.transport.cell_radius, factors)
+        inside = fine_mask(medium, factors)
         lit = inside.any(axis=1)
         start = np.where(lit, np.argmax(inside, axis=1), 0)
         end = np.where(lit, inside.shape[1] - np.argmax(inside[:, ::-1], axis=1), 0)
@@ -1155,7 +1171,7 @@ def _fine_deviation(
     had_tap = on_mask.any(axis=-1)[:, columns]
     along_y = _lagrange_weights(jnp.asarray(t_y)[None, :], jnp.asarray(had_tap))
     deviation = jnp.einsum("uwk,vguwk->vguw", along_y, tiled[:, :, :, columns])
-    return deviation * _fine_mask(grid, medium.transport.cell_radius, factors)
+    return deviation * fine_mask(medium, factors)
 
 
 def _fine_tables(table: PumpingTable, intensity: Array) -> tuple[Array, Array]:
@@ -1172,7 +1188,6 @@ def _fine_tables(table: PumpingTable, intensity: Array) -> tuple[Array, Array]:
 
 def _native_fine_chi_map(
     medium: NonlocalMedium,
-    grid: PlaneGrid,
     intensity: np.ndarray,
     factors: tuple[int, ...],
     initial: SlabState | None,
@@ -1193,7 +1208,7 @@ def _native_fine_chi_map(
         _slab(medium),
         intensity,
         (fx, fy),
-        _fine_runs(medium, grid, factors),
+        _fine_runs(medium, factors),
         table.thermal,
         table.readout,
         table.trace,
@@ -1252,7 +1267,7 @@ def _fine_chi_map(
             case "native":
                 concrete = np.asarray(intensity, dtype=float)
                 return _native_fine_chi_map(
-                    medium, grid, concrete, factors, initial, tolerance
+                    medium, concrete, factors, initial, tolerance
                 )
             case _:
                 traced = jnp.asarray(intensity, dtype=float)
