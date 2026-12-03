@@ -8,14 +8,14 @@ The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel 
 each slab started from the state of the one before. Every slab whose state holds
 EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
 the start chi_map builds out of the state with its history cut to 0, 1 and 2 entries
-("previous", "linear", "quadratic"): operator calls and wall s of each solve, and the s to form
-the start (one pass of the library's combine: on the CPU library's threads with "native", on the
-GPU with "cuda"; the new array's page faults included). One timed solve each: on a loaded
-machine the calls are the
-robust number. With "cuda" each row also gives the device MiB in use at the peak of the
-chi_map call that solves the slab above the use before the march (the march's own step: 3 held
-deviations, the start the solution overwrites, the Krylov basis and the slab), polled with
-cudaMemGetInfo.
+("previous", "linear", "quadratic"): operator calls, wall s, the library's stage ms
+(STAGE_NAMES), the classes that ended on a formed residual and the sweep GB of each solve, and
+the s to form the start (one pass of the library's combine: on the CPU library's threads with
+"native", on the GPU with "cuda"; the new array's page faults included). One timed solve each:
+on a loaded machine the calls are the robust number. With "cuda" each row also gives the device
+MiB in use at the peak of the chi_map call that solves the slab above the use before the march
+(the march's own step: 3 held deviations, the start the solution overwrites, the Krylov basis and
+the slab), polled with cudaMemGetInfo.
 """
 
 import argparse
@@ -42,6 +42,7 @@ from bench_slab_stages import (
     MIB,
     PIXEL,
     POWER,
+    STAGE_NAMES,
     T_OWNER,
     WAIST,
     WINDOW,
@@ -95,12 +96,16 @@ def _intensity(grid, power: float, waist: float) -> np.ndarray:
 def _timed(
     medium, intensity, initial, method: str, threads: int, tolerance: float
 ) -> dict:
-    """Operator calls and wall s of one library solve from initial (None: cold)."""
+    """Operator calls, wall s and the library's stage ms of one solve from initial (None: cold)."""
     start = time.perf_counter()
     solution = _native_solve(medium, intensity, initial, method, threads, tolerance)
     seconds = time.perf_counter() - start
     assert solution.residual <= RESIDUAL_SLACK * tolerance, solution.residual
-    return {"operator_calls": solution.operator_calls, "s": _significant(seconds)}
+    stages = (_significant(x) for x in solution.stage_ms)
+    return {
+        "operator_calls": solution.operator_calls, "formed_classes": solution.formed_classes, "s": _significant(seconds),
+        "stage_ms": dict(zip(STAGE_NAMES[method], stages, strict=True)), "sweep_gb": _significant(solution.sweep_bytes / 1e9),
+    }  # fmt: skip
 
 
 def _guesses(
