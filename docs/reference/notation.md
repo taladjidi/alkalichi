@@ -45,6 +45,7 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $\Delta$ | core detuning $\omega_L - \omega_0$ | rad/s | {func}`~alkalichi.susceptibility.core_detuning` |
 | $\omega_\mathrm{hfs}$ | hyperfine splitting of the ground state | rad/s | {doc}`../derivations/lambda-kerr` |
 | $\mu_F$, $b_F$, $p_F$ | double Λ, ground level $F$: dipole element in units of $d$, branching ratio of its excited level to the other ground level, thermal population | — | {doc}`../derivations/lambda-kerr` |
+| $b_{F'F}$ | branching ratio, fraction of the decays of $F'$ that end in the ground level $F$ | — | {doc}`../explanation/saturated-absorption` |
 | $H$, $\beta$, $\tau$ | pole method: reduced matrix, source and readout, $\rho_{eg}/\Omega = \tau(1 - \Omega^2H)^{-1}\beta$ | s², —, s | `h`, `q`, `t` of `build_reduced` in `native/cpu/poles.cpp`; {doc}`../derivations/poles` |
 | $\mu_j$, $\gamma_j$ | pole method: eigenvalues of $H$ and residues, $\rho_{eg}/\Omega = \sum_j\gamma_j/(1 - \Omega^2\mu_j)$ | s², s | {doc}`../explanation/poles` |
 | $\chi$ | electric susceptibility (dimensionless) | — | `ChiTable.chi`, `ChiTable.chi_zero` |
@@ -86,11 +87,13 @@ letters are used again, with the meaning below, on the pages named:
 | $s$ | saturation parameter $\Omega^2/2\gamma_\perp\Gamma_1$ of a unit-strength transition | {doc}`../explanation/saturated-absorption`, {doc}`../derivations/saturated-absorption` |
 | $s$ | total $\pi$ strength $\sum_{g,e}\rho^\mathrm{th}_{gg}(D_\pi)_{ge}^2$ | {doc}`../explanation/susceptibility` |
 | $s$ | source of the pumping equation | {doc}`../explanation/nonlocal`, {doc}`../derivations/ballistic-kernel` |
+| $b_F$ | branching ratio of the excited level of ground level $F$ to the *other* ground level | {doc}`../derivations/lambda-kerr` |
+| $b_{F'F}$ | fraction of the decays of $F'$ that end *in* $F$ | {doc}`../explanation/saturated-absorption` |
 | $D_\pi$ | matrix of the $\pi$ dipole elements, in units of $d$ | {doc}`../explanation/obe`, {doc}`../explanation/physical-system` |
 | $D$ | FWHM diameter of the beam, $w\sqrt{2\ln 2}$ | {doc}`../explanation/obe` |
 | $D$ | complex detuning $\Delta + i\gamma_\perp$ | {doc}`../derivations/doppler` |
 | $D$ | diffusion constant $u^2/(2\gamma_c)$ | {doc}`../derivations/ballistic-kernel` |
-| $D_i$ | population difference $\rho_{gg} - \rho_{ii}$ the pump leaves | {doc}`../explanation/saturated-absorption` |
+| $D_i$ | population difference the pump leaves on transition $i$: $\rho_{gg} - \rho_{ii}$ in the closed V atom, $(\rho_{FF} - \rho_{F'F'})/\rho^\mathrm{th}_{FF}$ in the open atom | {doc}`../explanation/saturated-absorption` |
 | $n$ | refractive index, $n - 1 = \tfrac12\operatorname{Re}\chi$ | {doc}`../explanation/physical-system`, {doc}`../derivations/two-level` |
 | $n$ | number of nodes of the Doppler mesh | {doc}`../explanation/doppler`, {doc}`../derivations/doppler` |
 | $n$, $n_e$, $n_o$ | numbers of real coordinates of the density matrix, all, even and odd | {doc}`../explanation/poles`, {doc}`../derivations/poles` |
