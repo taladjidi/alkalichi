@@ -1192,16 +1192,18 @@ def _native_fine_chi_map(
     factors: tuple[int, ...],
     initial: SlabState | None,
     tolerance: float,
+    method: str,
 ) -> tuple[Array, SlabState]:
-    """chi_map of a fine intensity by "native": the solve on its window pixels, the fine readout.
+    """chi_map of a fine intensity by "native" or "metal": the solve on its window pixels, the fine readout.
 
-    The slab is solved on the intensity at every f-th fine pixel (point restriction); its packed
-    deviation is then interpolated to each fine pixel and chi read out there in one pass of the
-    CPU library (native.slab_fine_chi), which never stores the fine deviation.
+    The slab is solved by method on the intensity at every f-th fine pixel (point restriction);
+    its packed deviation (float64 on the host for both) is then interpolated to each fine pixel
+    and chi read out there in one pass of the CPU library (native.slab_fine_chi), which never
+    stores the fine deviation.
     """
     fx, fy = factors
     _, state = _native_chi_map(
-        medium, intensity[::fx, ::fy], initial, tolerance, "native"
+        medium, intensity[::fx, ::fy], initial, tolerance, method
     )
     table = medium.table
     chi = native.slab_fine_chi(
@@ -1247,10 +1249,10 @@ def _fine_chi_map(
     tolerance: float,
     method: str,
 ) -> tuple[Array, SlabState]:
-    """chi_map of an intensity f_x x f_y times finer than the window ("native" or "jax").
+    """chi_map of an intensity f_x x f_y times finer than the window ("native", "metal" or "jax").
 
     Raises:
-        ValueError: On a radial grid, or for method "cuda" or "metal".
+        ValueError: On a radial grid, or for method "cuda".
     """
     grid = medium.grid
     if not isinstance(grid, PlaneGrid):
@@ -1259,15 +1261,15 @@ def _fine_chi_map(
         )
     else:
         match method:
-            case "cuda" | "metal":
+            case "cuda":
                 raise ValueError(
                     f"method {method!r} reads chi out on the window only: pass an intensity of "
-                    f"the window's shape {grid.window_shape()}, or use 'native' or 'jax'"
+                    f"the window's shape {grid.window_shape()}, or use 'native', 'metal' or 'jax'"
                 )
-            case "native":
+            case "native" | "metal":
                 concrete = np.asarray(intensity, dtype=float)
                 return _native_fine_chi_map(
-                    medium, concrete, factors, initial, tolerance
+                    medium, concrete, factors, initial, tolerance, method
                 )
             case _:
                 traced = jnp.asarray(intensity, dtype=float)
@@ -1301,7 +1303,8 @@ def chi_map(
         intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
             Pixels outside the cell use the thermal populations (no vapour there physically).
             On a plane grid it may also be finer than the window, (f_x n_x, f_y n_y) with whole
-            f_x, f_y >= 1 (not both 1), "native" or "jax" only: the medium is then built on the
+            f_x, f_y >= 1 (not both 1), not with "cuda" ("metal" solves on the GPU and reads chi
+            out on the CPU): the medium is then built on the
             coarse axes X[::f_x], Y[::f_y] of the fine axes X, Y, and fine pixel (u, w) lies at
             window coordinates (u / f_x, w / f_y), the last f - 1 fine pixels of each axis past
             the window's last pixel. The populations are solved on the window from the intensity
@@ -1360,7 +1363,7 @@ def chi_map(
 
     Raises:
         ValueError: If the intensity is neither the window's shape nor a whole multiple of
-            it, or finer than the window on a radial grid or with "cuda" or "metal"; if the
+            it, or finer than the window on a radial grid or with "cuda"; if the
             initial state does not fit the medium, or the method is unknown, or "native",
             "cuda" or "metal" without its library (or device) or on a radial grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal": the

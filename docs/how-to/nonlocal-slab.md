@@ -267,8 +267,8 @@ only where they are dark; `fine_mask(medium, (f_x, f_y))` gives the fine pixels 
 cell, a boolean array of the fine window's shape. The state is the
 window's, and starts the next call (fine or not) as `initial=`. `method="native"` does the
 interpolation and the readout in one pass that never stores the fine populations;
-`method="jax"` is its plain reference; `method="cuda"`, `method="metal"` and a radial grid
-raise `ValueError`.
+`method="metal"` solves the window on the GPU and takes the same CPU pass for the readout;
+`method="jax"` is the plain reference; `method="cuda"` and a radial grid raise `ValueError`.
 
 Nothing records the factor: it is implicit in the shape ratio, and the state holds neither the
 factor nor the fine shape. Keep these yourself:
@@ -313,7 +313,7 @@ Do not use the mode:
   edge to the opposite side;
 - with `f = 8` on a field with vortex cores or fringes a few coarse pixels wide: keep it for
   smooth beams;
-- for a radial grid, or with `method="cuda"` or `method="metal"` (not ported yet).
+- for a radial grid, or with `method="cuda"` (not ported yet).
 
 ## Pass the result to the propagation
 

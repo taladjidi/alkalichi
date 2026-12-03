@@ -7,7 +7,7 @@ import re
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi
+from alkalichi import metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -46,7 +46,15 @@ COMPONENTS = (
     -0.75,
     0.5,
 )  # deviation of each kept population, a fraction of p_th: chi is blind to delta proportional to p_th
+NEEDS_METAL = pytest.mark.skipif(
+    not (metal.available() and native.available()),
+    reason="Metal extension, Metal device or native extension missing",
+)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
+FINE_LIBRARIES = [  # methods whose fine readout is the CPU library's
+    pytest.param("native", marks=NEEDS_NATIVE),
+    pytest.param("metal", marks=NEEDS_METAL),
+]
 FACTORS = ((2, 2), (3, 1), (1, 4))  # (f_x, f_y) of the tests
 UNIFORM_RTOL = 1e-12  # chi of a uniform beam against the window's: Lagrange weights sum to 1 to rounding, 1.1e-15 measured
 POLYNOMIAL_RTOL = 1e-12  # max |error| / max |exact| of the fine deviation (jax), and of chi - chi_zero (native), of a polynomial the taps reproduce: rounding only. Estimate Lambda^2 gamma_24 = 1.39^2 x 24 x 1.1e-16 = 5e-15 (Lebesgue constant of the 6 nodes on [0, 1), two passes of 12 roundings; Higham 2002, Lemma 3.1); 4.3e-16 (jax) and 4.3e-15 (native) measured (M3 Max)
@@ -345,14 +353,14 @@ def test_off_the_fine_mask_reads_the_thermal_populations(method):
     )
 
 
-@NEEDS_NATIVE
+@pytest.mark.parametrize("method", FINE_LIBRARIES)
 @pytest.mark.parametrize("window", ["centred", "edge"])
-def test_native_matches_the_jax_reference(window):
+def test_library_matches_the_jax_reference(method, window):
     x, centre = (_centred(WINDOW), 0.0) if window == "centred" else (_edge(), EDGE_BEAM)
     medium = _medium(x, x)
     intensity = _fine_intensity(x, x, (2, 3), centre=centre)
     reference, _ = chi_map(medium, intensity, method="jax")
-    chi, _ = chi_map(medium, intensity, method="native")
+    chi, _ = chi_map(medium, intensity, method=method)
     assert _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
 
 
@@ -429,7 +437,7 @@ def test_state_is_the_windows_and_starts_the_next_slab(method):
     )
 
 
-@pytest.mark.parametrize("method", FINE_METHODS)
+@pytest.mark.parametrize("method", [*FINE_METHODS, FINE_LIBRARIES[1]])
 def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
     # The state lives on the window either way: a same-shape call's state starts a fine call on
     # the same medium, whose state starts a same-shape call again. A medium of another factor has
@@ -449,7 +457,7 @@ def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
         chi_map(other, intensity, initial=coarse_state, method=method)
 
 
-def test_rejects_other_shapes_radial_grids_cuda_and_metal():
+def test_rejects_other_shapes_radial_grids_and_cuda():
     x = _centred(WINDOW)
     medium = _medium(x, x)
     for shape in (
@@ -468,14 +476,13 @@ def test_rejects_other_shapes_radial_grids_cuda_and_metal():
         chi_map(radial, np.zeros(512))
     with pytest.raises(ValueError, match="needs a plane grid"):
         fine_mask(radial, (2, 2))
-    # With the method's library the fine shape is refused; without it, the method is, first.
-    for method in ("cuda", "metal"):
-        if nonlocal_chi.SLAB_LIBRARIES[method].available():
-            expected = f"'{method}' reads chi out on the window only"
-        else:
-            expected = f"method '{method}' needs the"
-        with pytest.raises(ValueError, match=expected):
-            chi_map(medium, np.zeros((2 * WINDOW, 2 * WINDOW)), method=method)
+    # With the CUDA library the fine shape is refused; without it, the method is, first.
+    if nonlocal_chi.SLAB_LIBRARIES["cuda"].available():
+        expected = "'cuda' reads chi out on the window only"
+    else:
+        expected = "method 'cuda' needs the"
+    with pytest.raises(ValueError, match=expected):
+        chi_map(medium, np.zeros((2 * WINDOW, 2 * WINDOW)), method="cuda")
 
 
 @NEEDS_NATIVE
