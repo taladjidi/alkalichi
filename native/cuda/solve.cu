@@ -53,7 +53,8 @@ struct Krylov {
     std::vector<double> scale; // [restart + 1] V_i = scale_i U_i
     double* stage_ms;          // report->stage_ms
     int64_t calls = 0;
-    int64_t moved = 0; // vectors of n doubles read or written by the sweeps
+    int64_t moved = 0;   // vectors of n doubles read or written by the sweeps
+    bool formed = false; // the class ended on its formed residual
 };
 
 double* column(const Krylov& kr, int64_t i) { return kr.basis + i * kr.n; }
@@ -200,6 +201,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* the
         if (formed.has_value() && *formed <= atol) {
             apply_preconditioner(kr.s, kr.stream, kr.v, kr.y, kr.delta); // no operator call
             kr.moved += 2;
+            kr.formed = true;
             r_norm = *formed;
         } else {
             r_norm = residual(kr); // the true residual, the next cycle's r0
@@ -265,6 +267,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
                         report.tau);
         report.residual = worst(report.residual, residual);
         report.operator_calls += kr.calls;
+        report.formed_classes += kr.formed ? 1 : 0;
         report.sweep_bytes += kr.moved * n * static_cast<int64_t>(sizeof(double));
     }
     clock.mark(STAGE_READOUT);

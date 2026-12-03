@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 9 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 10 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -90,6 +90,9 @@ ak_status ak_slab_destroy(ak_slab slab);
 /* Per slab: dwell time tau (s) and the window's interpolation from the intensity, as pumping.py interpolation_weights:
    pixel w = [Wx][Wy] takes (1 - t) X[i] + t X[i + 1], with c = intensity[w] clamped to [0, I_(n_nodes-1)] (NaN stays
    NaN), i the number of I_1 .. I_(n_nodes-2) at most c, t = c / I_1 for i = 0, else log(c / I_i) / log(I_(i+1) / I_i).
+   Special I as interpolation_weights: +inf takes the last node (i = n_nodes-2, t = 1), -inf and -0.0 take I = 0;
+   NaN takes i = n_nodes-2 and t = NaN: that pixel's M and S are NaN, the convolution spreads it, and ak_slab_solve
+   reports residual NaN (no status: chi_map raises "did not converge").
    Computes the interpolation (on ak_slab_apply's threads) and the node inverses (1 - tau S_k)^-1 of every class once;
    ak_slab_apply reuses them until the next prepare. */
 ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[Wx][Wy] W/m^2*/);
@@ -124,6 +127,7 @@ typedef struct {
   double residual;        /* largest |b - A M y| / |b| over the classes (formed or by the operator); NaN if any is NaN */
   double tau;             /* dwell time, s */
   int64_t operator_calls; /* A M y over all classes */
+  int64_t formed_classes; /* classes that ended on their formed residual, without a closing operator call */
   int64_t sweep_bytes;    /* compulsory bytes of the vector sweeps (Gram-Schmidt, residuals, updates) */
   double stage_ms[AK_SLAB_SOLVE_STAGES];
 } ak_slab_report;

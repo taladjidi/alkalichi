@@ -22,16 +22,19 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table, interpolation_weights
-from conftest import RESIDUAL_ATOL, SHORT_RESTART, operator_residuals
-from jax import tree_util
-from test_slab_native import (
+from conftest import (
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
-    SMALL_GROUND,
-    _classes,
-    _reference,
-    _small_case,
+    LOOKUP_NODE_COUNTS,
+    RESIDUAL_ATOL,
+    SHORT_RESTART,
+    SYNTHETIC_GROUND,
+    class_reference,
+    operator_residuals,
+    probe_classes,
+    synthetic_case,
 )
+from jax import tree_util
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
@@ -49,6 +52,20 @@ OPERATOR_RTOL = (
     1e-12  # relative L2 of A M y = A y at tau = 0, as tests/test_slab_native.py RTOL
 )
 SEED = 20261202  # random y
+DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_solve_native.py)
+COMBINE_SHAPE = (
+    3,
+    5,
+    7,
+)  # arrays of the combine test: odd sizes, no vector width divides them
+COMBINE_COEFFICIENTS = (
+    3.0,
+    -3.0,
+    1.0,
+    0.5,
+)  # native.COMBINE_MAX_TERMS terms; the quadratic start's first 3
+COPY_SHAPE = (3,)  # device arrays of the copy and out-of-memory tests
+ROUND_TRIP_SHAPE = (3, 5)  # device array of the round-trip test
 TAU_RTOL = 1e-12  # dwell time, cuda against native (rounding of the sums, tests/test_slab_solve_native.py)
 SOLVE_CHI_RTOL = (
     1e-10  # max |chi_cuda - chi_native| / max |chi_native| at one operator-call count
@@ -100,11 +117,11 @@ def _medium(window, *, use_reflection=True):
 
 
 def _even_case() -> dict:
-    """The synthetic slab of tests/test_slab_native.py (g = SMALL_GROUND) with an even multiplier.
+    """The synthetic slab of tests/conftest.py (g = SYNTHETIC_GROUND) with an even multiplier.
 
     m(kx, ky) is replaced by (m(kx, ky) + m(-kx, ky)) / 2, even to the bit, as the CUDA slab needs.
     """
-    case = _small_case()
+    case = synthetic_case()
     multiplier = np.asarray(case["multiplier"])
     even = np.mean([multiplier, np.roll(multiplier[::-1], 1, axis=0)], axis=0)
     convolve = tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(even))
@@ -143,7 +160,7 @@ def test_cuda_matches_native_cold_and_warm(window):
 def test_dark_slab_is_chi_zero():
     medium, _ = _medium(SMALL_WINDOW)
     chi, state = chi_map(medium, np.zeros((SMALL_WINDOW, SMALL_WINDOW)), method="cuda")
-    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
+    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
     np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
     assert state.residual == 0.0
 
@@ -226,25 +243,29 @@ def test_slab_apply_matches_native(prepared):
 def test_node_lookup_matches_interpolation_weights():
     """The device lookup of ak_slab_prepare is pumping.interpolation_weights, as the CPU one."""
     case = _even_case()
-    nodes = np.asarray(case["intensities"])
-    slab_id = cuda.slab_create(
-        np.asarray(case["mask"]), case["multiplier"], case["rate"], nodes, np.asarray(case["nodes"]),
-        np.asarray(case["outside"]), case["window_shape"], case["offset"],
-    )  # fmt: skip
-    try:
-        with pytest.raises(RuntimeError, match="AK_E_PLAN"):
-            cuda.slab_interpolation(slab_id)
-        window = np.array(LOOKUP_INTENSITIES).reshape(case["window_shape"])
-        for intensity in (window, case["intensity"]):
-            cuda.slab_prepare(slab_id, float(case["tau"]), intensity)
-            index, weight = cuda.slab_interpolation(slab_id)
-            expected_index, expected_weight = interpolation_weights(nodes, intensity)
-            np.testing.assert_array_equal(index, expected_index)
-            np.testing.assert_allclose(
-                weight, expected_weight, rtol=0, atol=LOOKUP_ATOL
-            )
-    finally:
-        cuda.slab_destroy(slab_id)
+    window = np.array(LOOKUP_INTENSITIES).reshape(case["window_shape"])
+    for count in LOOKUP_NODE_COUNTS:
+        nodes = np.asarray(case["intensities"])[:count]
+        slab_id = cuda.slab_create(
+            np.asarray(case["mask"]), case["multiplier"], case["rate"], nodes,
+            np.asarray(case["nodes"])[:count], np.asarray(case["outside"]), case["window_shape"],
+            case["offset"],
+        )  # fmt: skip
+        try:
+            with pytest.raises(RuntimeError, match="AK_E_PLAN"):
+                cuda.slab_interpolation(slab_id)
+            for intensity in (window, case["intensity"]):
+                cuda.slab_prepare(slab_id, float(case["tau"]), intensity)
+                index, weight = cuda.slab_interpolation(slab_id)
+                expected_index, expected_weight = interpolation_weights(
+                    nodes, intensity
+                )
+                np.testing.assert_array_equal(index, expected_index)
+                np.testing.assert_allclose(
+                    weight, expected_weight, rtol=0, atol=LOOKUP_ATOL
+                )
+        finally:
+            cuda.slab_destroy(slab_id)
 
 
 @needs_device
@@ -271,10 +292,11 @@ def test_restart_outside_its_bound_raises(restart):
 @needs_device
 def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     rng = np.random.default_rng(SEED)
-    hosts = [rng.standard_normal((3, 5, 7)) for _ in range(native.COMBINE_MAX_TERMS)]
-    coefficients = (3.0, -3.0, 1.0, 0.5)
-    combined = cuda.combine(coefficients, tuple(map(cuda.DeviceArray.from_host, hosts)))
-    expected = sum(c * h for c, h in zip(coefficients, hosts, strict=True))
+    hosts = [rng.standard_normal(COMBINE_SHAPE) for _ in COMBINE_COEFFICIENTS]
+    combined = cuda.combine(
+        COMBINE_COEFFICIENTS, tuple(map(cuda.DeviceArray.from_host, hosts))
+    )
+    expected = sum(c * h for c, h in zip(COMBINE_COEFFICIENTS, hosts, strict=True))
     np.testing.assert_allclose(
         np.asarray(combined),
         expected,
@@ -302,7 +324,7 @@ def test_out_of_memory_names_the_remedies_and_leaves_no_pending_error():
         RuntimeError, match=r"out of GPU memory.*history=.*smaller window"
     ):
         cuda.DeviceArray((TOO_MANY,))
-    host = np.arange(3.0)
+    host = np.arange(COPY_SHAPE[0], dtype=np.float64)
     survivor = cuda.combine((1.0,), (cuda.DeviceArray.from_host(host),))
     np.testing.assert_array_equal(np.asarray(survivor), host)
 
@@ -314,7 +336,7 @@ def test_out_of_memory_names_the_remedies_and_leaves_no_pending_error():
     ids=["copy", "deepcopy", "pickle"],
 )
 def test_device_array_refuses_copies(duplicate):
-    device = cuda.DeviceArray.from_host(np.ones(3))
+    device = cuda.DeviceArray.from_host(np.ones(COPY_SHAPE))
     with pytest.raises(TypeError, match="cannot be copied or pickled"):
         duplicate(device)
 
@@ -342,7 +364,7 @@ def test_states_hand_over_between_methods():
 
 @needs_device
 def test_device_array_round_trip():
-    host = np.random.default_rng(SEED).standard_normal((3, 5))
+    host = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
     device = cuda.DeviceArray.from_host(host)
     np.testing.assert_array_equal(np.asarray(device), host)
     assert np.asarray(device, dtype=np.float32).dtype == np.float32
@@ -409,20 +431,20 @@ def test_slab_calls_name_the_remedies_when_out_of_memory(monkeypatch):
 
 @needs_device
 def test_generic_ground_count_matches_jax():
-    """A M y at g = SMALL_GROUND, the kernels' generic path (G = 0), against the JAX operator."""
+    """A M y at g = SYNTHETIC_GROUND, the kernels' generic path (G = 0), against the JAX operator."""
     case = _even_case()
     mask = np.asarray(case["mask"])
-    assert SMALL_GROUND not in SPECIALISED_GROUND
+    assert SYNTHETIC_GROUND not in SPECIALISED_GROUND
     slab_id = cuda.slab_create(
         mask, case["multiplier"], case["rate"], case["intensities"], np.asarray(case["nodes"]),
         np.asarray(case["outside"]), case["window_shape"], case["offset"],
     )  # fmt: skip
     try:
         cuda.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
-        for velocity in _classes(case):
+        for velocity in probe_classes(case):
             y = np.asarray(case["rhs"][velocity])
             out, _ = cuda.slab_apply(slab_id, velocity, native.pack(mask, y))
-            reference = _reference(y, case, velocity)
+            reference = class_reference(y, case, velocity)
             error = np.linalg.norm(native.unpack(mask, out) - reference)
             assert error <= OPERATOR_RTOL * np.linalg.norm(reference)
     finally:

@@ -95,7 +95,14 @@ ALIGN_OFFSET = (
 )
 TOO_MANY_TERMS = native.COMBINE_MAX_TERMS + 1  # arrays of a combine ak_combine refuses
 START_CHI_RTOL = 1e-12  # max |chi - chi from the NumPy start| / max |chi - chi_zero|: the starts differ by rounding (FMA on arm64); measured 9.7e-16 on an M3 Max, 0 on x86-64
-FLOOR_TOLERANCE = 1e-15  # relative residual under the rounding floor of the 32^2 problem (5.6e-15 reached, M3 Max): the Givens estimates of 11 of its 23 classes meet it, their formed residuals miss it
+FLOOR_TOLERANCE = 1e-15  # relative residual under the rounding floor of the 32^2 problem (5.9e-15 reached, M3 Max): every class's Givens estimate meets it, the formed residuals of 13 of its 23 classes miss it
+UNREACHABLE_TOLERANCE = (
+    1e-30  # relative residual far under the rounding floor: no class converges
+)
+DARK_CHI_RTOL = (
+    1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly, 0 measured (M3 Max)
+)
+RESOLVE_CHI_RTOL = 1e-12  # chi of a re-solve from the cold deviation against the cold chi: rounding of y0 = M^-1 delta0, 4.3e-16 measured (M3 Max)
 LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE: 751 calls in all, at most 61 steps a class (M3 Max)
 UNIT_SLAB_PIXELS = (
     1  # pixels per side of the box, window and mask of the one-pixel slab
@@ -216,20 +223,27 @@ def test_dark_slab_is_chi_zero():
     chi, state = chi_map(
         medium, np.zeros((SMALL_WINDOW, SMALL_WINDOW)), method="native"
     )
-    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
+    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
     np.testing.assert_array_equal(state.deviation, 0.0)
     assert state.residual == 0.0
 
 
 def test_own_state_costs_one_call_per_class():
-    """The warm start y0 = M^-1 delta0 reproduces delta0: re-solving the same slab only checks it."""
+    """The warm start y0 = M^-1 delta0 reproduces delta0: re-solving the same slab only checks it.
+
+    Cold, far above the rounding floor, every class ends on its formed residual; the re-solve's
+    first operator call meets the tolerance, so no class runs a cycle.
+    """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
+    n_velocity = medium.table.n_velocity
     cold = _solve(medium, intensity)
     again = _solve(medium, intensity, cold.deviation)
-    assert again.operator_calls <= medium.table.n_velocity < cold.operator_calls
+    assert again.operator_calls <= n_velocity < cold.operator_calls
+    assert cold.formed_classes == n_velocity
+    assert again.formed_classes == 0
     assert again.residual <= SOLVE_TOLERANCE
-    np.testing.assert_allclose(again.chi, cold.chi, rtol=1e-12)
+    np.testing.assert_allclose(again.chi, cold.chi, rtol=RESOLVE_CHI_RTOL)
 
 
 def test_states_hand_over_between_methods():
@@ -367,7 +381,7 @@ def test_rejects_bad_methods_states_and_arrays():
         with pytest.raises(ValueError, match="initial state shape"):
             chi_map(medium, intensity, initial=short, method=method)
     with pytest.raises(RuntimeError, match="did not converge"):
-        chi_map(medium, intensity, tolerance=1e-30, method="native")
+        chi_map(medium, intensity, tolerance=UNREACHABLE_TOLERANCE, method="native")
     with pytest.raises(ValueError, match="need intensity"):
         _solve(medium, intensity[:-1])
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
@@ -501,9 +515,10 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
     Under the rounding floor the estimate keeps falling while the residual does not. With one
     restart and a basis no class exhausts (one that did would cost LONG_RESTART + 1 calls
     alone), every cycle ends on a met estimate, so a solver that trusted it would report at
-    most the tolerance. The test does not tell the operator call that follows a missed formed
-    residual from ending on that formed residual: same solution and residual, one call apart,
-    and the report counts the calls of all classes together.
+    most the tolerance. The classes whose formed residual meets the tolerance end on it
+    (formed_classes > 0); the others, the estimate met and the formed residual above the
+    tolerance, end on an operator call (formed_classes < V; a solver that ended them on their
+    formed residual reports V, mutation-checked).
     """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
@@ -515,6 +530,7 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
         max_restarts=1,
     )
     assert solved.operator_calls <= LONG_RESTART
+    assert 0 < solved.formed_classes < medium.table.n_velocity
     assert FLOOR_TOLERANCE < solved.residual < SOLVE_TOLERANCE
 
 
@@ -553,6 +569,7 @@ def test_breakdown_ends_its_cycle_on_an_operator_call():
     solved = _unit_slab_solve((UNIT_SLAB_GENERATOR,), (UNIT_SLAB_OUTSIDE,))
     assert solved.tau == UNIT_SLAB_TAU
     assert solved.operator_calls == BREAKDOWN_CALLS
+    assert solved.formed_classes == 0
     assert solved.residual <= SOLVE_TOLERANCE
     np.testing.assert_allclose(
         solved.deviation, UNIT_SLAB_DEVIATION, rtol=UNIT_SLAB_RTOL
@@ -572,6 +589,7 @@ def test_nan_in_a_cycle_ends_its_class_and_is_reported():
     singular, regular = solved.deviation
     assert np.isnan(solved.residual)
     assert solved.operator_calls == len(solved.deviation) * BREAKDOWN_CALLS
+    assert solved.formed_classes == 0
     assert np.isnan(singular).all()
     np.testing.assert_allclose(regular, UNIT_SLAB_DEVIATION, rtol=UNIT_SLAB_RTOL)
 

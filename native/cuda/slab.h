@@ -72,7 +72,7 @@ void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* inten
 Geometry geometry(const CudaSlab& s);
 // node_index and node_weight of every window pixel from the intensity [Wx][Wy] (device), as
 // native/cpu/slab_pixel.h node_lookup.
-void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
+void lookup_nodes(const CudaSlab& s, cudaStream_t stream, const double* intensity);
 // Class v's tables on the device.
 ClassTables device_class(const CudaSlab& s, int64_t v);
 // out = A M (scale y); stores x = M (scale y) in `stored` (not null). Marks the three passes on

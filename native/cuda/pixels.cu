@@ -264,7 +264,7 @@ Geometry geometry(const CudaSlab& s) {
     return geo;
 }
 
-void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity) {
+void lookup_nodes(const CudaSlab& s, cudaStream_t stream, const double* intensity) {
     const int64_t count = s.window_x * s.window_y;
     lookup_kernel<<<blocks(count), THREADS, 0, stream>>>(count, s.device.nodes.get(), s.n_nodes,
                                                          intensity, s.device.node_index.get(),

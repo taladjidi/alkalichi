@@ -58,7 +58,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 9  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 10  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -91,6 +91,10 @@ SLAB_SOLVE_STAGES = (
 COMBINE_MAX_TERMS = (
     4  # AK_COMBINE_MAX_TERMS in backend.h: arrays of one combine (native or cuda)
 )
+HOST_LAYOUT = (
+    "C",
+    "A",
+)  # np.require flags of every host array the library reads or writes: C-contiguous and aligned (AK_E_ALIGN off 8 bytes, backend.h)
 UNIT_INTENSITY = 1.0  # W/m^2; intensity_slope = chi_prefactor * Omega(UNIT_INTENSITY)^2 * cubic, Omega^2 linear in I
 
 PoleSums = tuple[jax.Array, jax.Array, jax.Array]  # complex chi sums [N], slope, cubic
@@ -192,6 +196,7 @@ class _SlabReport(ctypes.Structure):
         ("residual", ctypes.c_double),
         ("tau", ctypes.c_double),
         ("operator_calls", ctypes.c_int64),
+        ("formed_classes", ctypes.c_int64),
         ("sweep_bytes", ctypes.c_int64),
         ("stage_ms", ctypes.c_double * SLAB_SOLVE_STAGES),
     ]
@@ -207,6 +212,8 @@ class SlabSolution(NamedTuple):
             last cycle's basis (the same to rounding) when that met the tolerance.
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.
+        formed_classes: Classes that ended on their formed residual, without a closing
+            operator call.
         sweep_bytes: Compulsory bytes of the vector sweeps, each vector read or written once.
         stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h).
     """
@@ -216,6 +223,7 @@ class SlabSolution(NamedTuple):
     residual: float
     tau: float
     operator_calls: int
+    formed_classes: int
     sweep_bytes: int
     stage_ms: np.ndarray
 
@@ -470,6 +478,15 @@ def _register_ffi(lib: ctypes.CDLL) -> bool:
 def available() -> bool:
     """True iff the CPU library is installed, loads, matches ABI_VERSION and has its LAPACK routines bound."""
     return _load() is not None
+
+
+def _library() -> ctypes.CDLL:
+    """The loaded CPU library; RuntimeError if it is not available."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("native extension not built")
+    else:
+        return lib
 
 
 def _status_error(function: str, code: int) -> RuntimeError:
@@ -793,20 +810,24 @@ def _pack(
     p_o, q_o = interpolative(rabi[np.ix_(odd, even)])
     return {
         "terms": terms,
-        "rhs": np.ascontiguousarray(rhs, dtype=np.float64),
-        "readout": np.ascontiguousarray(
-            np.stack([readout.real, readout.imag], axis=1), dtype=np.float64
+        "rhs": np.require(rhs, dtype=np.float64, requirements=HOST_LAYOUT),
+        "readout": np.require(
+            np.stack([readout.real, readout.imag], axis=1),
+            dtype=np.float64,
+            requirements=HOST_LAYOUT,
         ),
         "row": row.astype(np.int32),
         "col": col.astype(np.int32),
-        "values": np.ascontiguousarray(terms[:, row, col], dtype=np.float64),
+        "values": np.require(
+            terms[:, row, col], dtype=np.float64, requirements=HOST_LAYOUT
+        ),
         "order": order.astype(np.int32),
         "even": even.astype(np.int32),
         "odd": odd.astype(np.int32),
-        "p_e": np.ascontiguousarray(p_e, dtype=np.float64),
-        "q_e": np.ascontiguousarray(q_e, dtype=np.float64),
-        "p_o": np.ascontiguousarray(p_o, dtype=np.float64),
-        "q_o": np.ascontiguousarray(q_o, dtype=np.float64),
+        "p_e": np.require(p_e, dtype=np.float64, requirements=HOST_LAYOUT),
+        "q_e": np.require(q_e, dtype=np.float64, requirements=HOST_LAYOUT),
+        "p_o": np.require(p_o, dtype=np.float64, requirements=HOST_LAYOUT),
+        "q_o": np.require(q_o, dtype=np.float64, requirements=HOST_LAYOUT),
     }
 
 
@@ -846,9 +867,7 @@ def _system_struct(arrays: dict[str, np.ndarray]) -> _System:
 
 def _create_plan(arrays: dict[str, np.ndarray]) -> tuple[int, int]:
     """Call ak_plan_create; returns (status, plan id)."""
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
+    lib = _library()
     system = _system_struct(arrays)
     out = ctypes.c_int64(0)
     status = lib.ak_plan_create(ctypes.pointer(system), ctypes.pointer(out))
@@ -894,15 +913,15 @@ def direct(
     Returns complex128 readout [B] and dreadout [n_dir, B] (None without dtheta). A zero or
     non-finite pivot propagates NaN into the readout; no per-system status (ABI v3).
     """
-    theta = np.ascontiguousarray(theta, dtype=np.float64)
+    theta = np.require(theta, dtype=np.float64, requirements=HOST_LAYOUT)
     tangents = (
-        None if dtheta is None else np.ascontiguousarray(dtheta, dtype=np.float64)
+        None
+        if dtheta is None
+        else np.require(dtheta, dtype=np.float64, requirements=HOST_LAYOUT)
     )
     _check_direct_shapes(theta, tangents)
     code = _precision_code(precision)
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
+    lib = _library()
     batch = theta.shape[0]
     n_dir = 0 if tangents is None else tangents.shape[0]
     readout = np.empty((batch, COMPLEX_PARTS), dtype=np.float64)
@@ -940,11 +959,7 @@ def min_rank() -> int:
     Raises:
         RuntimeError: If the native extension is not built.
     """
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
-    else:
-        return int(lib.ak_cpu_min_rank())
+    return int(_library().ak_cpu_min_rank())
 
 
 def avx2_selected() -> bool:
@@ -957,11 +972,7 @@ def avx2_selected() -> bool:
     Raises:
         RuntimeError: If the native extension is not built.
     """
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
-    else:
-        return bool(lib.ak_cpu_avx2_selected())
+    return bool(_library().ak_cpu_avx2_selected())
 
 
 def plan_rank(plan_id: int) -> int:
@@ -976,11 +987,7 @@ def plan_rank(plan_id: int) -> int:
     Raises:
         RuntimeError: If the native extension is not built or the plan id is unknown.
     """
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
-    else:
-        rank = int(lib.ak_cpu_plan_rank_oe(plan_id))
+    rank = int(_library().ak_cpu_plan_rank_oe(plan_id))
     if rank < 0:
         raise RuntimeError(f"unknown plan id {plan_id}")
     else:
@@ -1055,7 +1062,7 @@ def poles(
     and cubic; the other classes are unaffected. ValueError if the plan's rank r is below
     `min_rank()` (see `check_pole_rank`); RuntimeError for an unknown plan id.
     """
-    theta = np.ascontiguousarray(theta, dtype=np.float64)
+    theta = np.require(theta, dtype=np.float64, requirements=HOST_LAYOUT)
     _check_direct_shapes(theta, None)
     if theta.shape[0] == 0:
         raise ValueError("theta needs at least one velocity class")
@@ -1063,9 +1070,7 @@ def poles(
         raise ValueError(f"cond_max must be >= 0 (0 = ABI default), got {cond_max}")
     else:
         pass  # shapes and cond_max valid
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
+    lib = _library()
     rank = check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
     mu = np.empty((n_velocity, rank), dtype=np.complex128)
@@ -1123,11 +1128,13 @@ def table(
     ValueError if the plan's rank r is below `min_rank()` (see `check_pole_rank`);
     RuntimeError for an unknown plan id.
     """
-    theta = np.ascontiguousarray(theta, dtype=np.float64)
-    weight = np.ascontiguousarray(weight, dtype=np.float64)
-    rabi = np.ascontiguousarray(rabi, dtype=np.float64)
+    theta = np.require(theta, dtype=np.float64, requirements=HOST_LAYOUT)
+    weight = np.require(weight, dtype=np.float64, requirements=HOST_LAYOUT)
+    rabi = np.require(rabi, dtype=np.float64, requirements=HOST_LAYOUT)
     tangents = (
-        None if dtheta is None else np.ascontiguousarray(dtheta, dtype=np.float64)
+        None
+        if dtheta is None
+        else np.require(dtheta, dtype=np.float64, requirements=HOST_LAYOUT)
     )
     _check_direct_shapes(theta, tangents)
     if theta.shape[0] == 0:
@@ -1143,9 +1150,7 @@ def table(
     else:
         pass  # shapes and cond_max valid
     precision_code = _precision_code(precision)
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
+    lib = _library()
     check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
     n_rabi = rabi.shape[0]
@@ -1203,10 +1208,7 @@ def pole_sums(
     ValueError for an unknown precision or a plan rank r below `min_rank()` (checked at trace
     time, see `check_pole_rank`); RuntimeError for an unknown plan id.
     """
-    if _load() is None:
-        raise RuntimeError("native extension not built")
-    else:
-        pass  # library loaded, FFI target registered
+    _library()  # loaded, FFI target registered
     code = _precision_code(precision)
     check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
@@ -1240,10 +1242,7 @@ def pole_sums_jvp(
     Returns chi, slope, cubic, status as `pole_sums`, then dchi [D, N, 2], dslope and
     dcubic [D, 2] as (re, im) pairs (N5). Same asynchrony caveat and errors as `pole_sums`.
     """
-    if _load() is None:
-        raise RuntimeError("native extension not built")
-    else:
-        pass  # library loaded, FFI targets registered
+    _library()  # loaded, FFI targets registered
     code = _precision_code(precision)
     check_pole_rank(plan_id)
     n_dir = dtheta.shape[0]
@@ -1393,22 +1392,11 @@ def pole_susceptibility(
 
 def destroy(plan_id: int) -> int:
     """Destroy a plan and drop its cache entry; returns the ak_status of ak_plan_destroy."""
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
+    lib = _library()
     status = int(lib.ak_plan_destroy(plan_id))
     for key in [k for k, entry in _PLANS.items() if entry[2] == plan_id]:
         del _PLANS[key]
     return status
-
-
-def _library() -> ctypes.CDLL:
-    """The loaded CPU library; RuntimeError if it is not available."""
-    lib = _load()
-    if lib is None:
-        raise RuntimeError("native extension not built")
-    else:
-        return lib
 
 
 def pack(mask: np.ndarray, field: np.ndarray) -> np.ndarray:
@@ -1419,10 +1407,12 @@ def pack(mask: np.ndarray, field: np.ndarray) -> np.ndarray:
         field: Values on the box.
 
     Returns:
-        The packed float64 values, C-contiguous.
+        The packed float64 values, C-contiguous and aligned.
     """
-    return np.ascontiguousarray(
-        np.asarray(field)[..., np.asarray(mask) != 0], dtype=np.float64
+    return np.require(
+        np.asarray(field)[..., np.asarray(mask) != 0],
+        dtype=np.float64,
+        requirements=HOST_LAYOUT,
     )
 
 
@@ -1481,19 +1471,24 @@ def _check_slab_arrays(
 def _create_slab(
     lib: ctypes.CDLL,
     slabs: dict[int, _SlabShape],
-    mask,
-    multiplier,
-    rate: float,
-    nodes,
-    generator,
-    outside,
-    window_shape: tuple[int, int],
-    offset: tuple[int, int],
+    arguments: tuple,
     check: Callable[[str, int], None] = _check_status,
 ) -> int:
-    """`slab_create` on library lib (CPU or CUDA), its shapes recorded in slabs; check raises on a bad status."""
+    """`slab_create` on library lib (CPU or CUDA), its shapes recorded in slabs.
+
+    Args:
+        lib: The library.
+        slabs: The library's registry of live slabs, by id.
+        arguments: `slab_create`'s arguments (mask, multiplier, rate, nodes, generator, outside,
+            window_shape, offset).
+        check: Raises on a bad status of the library.
+
+    Returns:
+        The slab id.
+    """
+    mask, multiplier, rate, nodes, generator, outside, window_shape, offset = arguments
     arrays = [
-        np.ascontiguousarray(a, dtype=np.float64)
+        np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
         for a in (mask, multiplier, nodes, generator, outside)
     ]
     _check_slab_arrays(*arrays)
@@ -1550,14 +1545,7 @@ def slab_create(
     return _create_slab(
         _library(),
         _SLABS,
-        mask,
-        multiplier,
-        rate,
-        nodes,
-        generator,
-        outside,
-        window_shape,
-        offset,
+        (mask, multiplier, rate, nodes, generator, outside, window_shape, offset),
     )
 
 
@@ -1585,26 +1573,29 @@ def slab_shape(slab_id: int) -> _SlabShape:
     return _registered_shape(_SLABS, slab_id)
 
 
+class _SlabCall(NamedTuple):
+    """One call on a slab (prepare or solve): library, context, slab, and the library's status check."""
+
+    lib: ctypes.CDLL
+    context: _Context
+    slab_id: int
+    check: Callable[[str, int], None] = _check_status
+
+
 def _prepare_slab(
-    lib: ctypes.CDLL,
-    window_shape: tuple[int, int],
-    context: _Context,
-    slab_id: int,
-    tau: float,
-    intensity,
-    check: Callable[[str, int], None] = _check_status,
+    call: _SlabCall, window_shape: tuple[int, int], tau: float, intensity
 ) -> None:
-    """`slab_prepare` on library lib (CPU or CUDA) in context, for a slab of window window_shape; check raises on a bad status."""
-    window = np.ascontiguousarray(intensity, dtype=np.float64)
+    """`slab_prepare` of call (CPU or CUDA library) for a slab of window window_shape."""
+    window = np.require(intensity, dtype=np.float64, requirements=HOST_LAYOUT)
     if window.shape != window_shape:
         raise ValueError(f"intensity must be {window_shape}, got {window.shape}")
     else:
         status = int(
-            lib.ak_slab_prepare(
-                slab_id, ctypes.pointer(context), tau, window.ctypes.data
+            call.lib.ak_slab_prepare(
+                call.slab_id, ctypes.pointer(call.context), tau, window.ctypes.data
             )
         )
-    check("ak_slab_prepare", status)
+    call.check("ak_slab_prepare", status)
 
 
 def slab_prepare(slab_id: int, tau: float, intensity) -> None:
@@ -1622,10 +1613,8 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
     """
     context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
     _prepare_slab(
-        _library(),
+        _SlabCall(_library(), context, slab_id),
         slab_shape(slab_id).window_shape,
-        context,
-        slab_id,
         tau,
         intensity,
     )
@@ -1707,7 +1696,7 @@ def slab_apply(
         RuntimeError: If ak_slab_apply fails (status named).
     """
     shape = slab_shape(slab_id)
-    y = np.ascontiguousarray(packed, dtype=np.float64)
+    y = np.require(packed, dtype=np.float64, requirements=HOST_LAYOUT)
     _check_packed((shape.n_ground, shape.pixels), y.shape)
     out = np.empty_like(y)
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
@@ -1774,12 +1763,12 @@ def _slab_problem(
     """
     intensity, thermal, readout, trace = problem_arrays
     arrays = [
-        np.ascontiguousarray(intensity, dtype=np.float64),
-        np.ascontiguousarray(thermal, dtype=np.float64),
+        np.require(intensity, dtype=np.float64, requirements=HOST_LAYOUT),
+        np.require(thermal, dtype=np.float64, requirements=HOST_LAYOUT),
     ]
     _check_solve_arrays(shape, initial_shape, arrays)
-    readout = np.ascontiguousarray(readout, dtype=np.complex128)
-    trace = np.ascontiguousarray(trace, dtype=np.float64)
+    readout = np.require(readout, dtype=np.complex128, requirements=HOST_LAYOUT)
+    trace = np.require(trace, dtype=np.float64, requirements=HOST_LAYOUT)
     _check_readout(shape, readout, trace)
     tolerance, restart, max_restarts = numbers
     arrays = (*arrays, readout, trace)
@@ -1792,17 +1781,8 @@ def _slab_problem(
     return _Problem(struct, arrays)
 
 
-class _SolveCall(NamedTuple):
-    """One ak_slab_solve call: library, context, slab, and the status check of the library."""
-
-    lib: ctypes.CDLL
-    context: _Context
-    slab_id: int
-    check: Callable[[str, int], None] = _check_status
-
-
 def _solve_slab(
-    call: _SolveCall,
+    call: _SlabCall,
     problem: _SlabProblem,
     window_shape: tuple[int, int],
     initial: int | None,
@@ -1848,6 +1828,7 @@ def _slab_solution(chi: np.ndarray, deviation, report: _SlabReport) -> SlabSolut
         float(report.residual),
         float(report.tau),
         int(report.operator_calls),
+        int(report.formed_classes),
         int(report.sweep_bytes),
         np.array(report.stage_ms),
     )
@@ -1860,7 +1841,7 @@ def _solution_buffer(
 
     Args:
         shape: The slab's shapes.
-        start: The C-contiguous float64 initial deviation, or None.
+        start: The C-contiguous aligned float64 initial deviation, or None.
         overwrite: Write over start (ak_slab_solve's deviation may alias its initial).
 
     Returns:
@@ -1906,12 +1887,12 @@ def slab_solve(
         initial: Previous deviation packed [V, g, P], or None to start from 0.
         n_threads: Threads; clamped to [1, the pool's].
         overwrite: Write the deviation over initial's memory (one deviation less at the peak):
-            initial itself if it is C-contiguous float64, else the converted copy. Ignored
+            initial itself if it is C-contiguous aligned float64, else the converted copy. Ignored
             without initial.
 
     Returns:
         The SlabSolution; with overwrite its deviation is initial itself when initial is
-        C-contiguous float64.
+        C-contiguous aligned float64.
 
     Raises:
         ValueError: If the slab is unknown, an array does not fit the slab (readout and trace need the generator's node count), or
@@ -1920,7 +1901,11 @@ def slab_solve(
             AK_SLAB_MAX_RESTART. A NaN residual is returned, not raised.
     """
     shape = slab_shape(slab_id)
-    start = None if initial is None else np.ascontiguousarray(initial, dtype=np.float64)
+    start = (
+        None
+        if initial is None
+        else np.require(initial, dtype=np.float64, requirements=HOST_LAYOUT)
+    )
     problem = _slab_problem(
         shape,
         None if start is None else start.shape,
@@ -1930,7 +1915,7 @@ def slab_solve(
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
     deviation = _solution_buffer(shape, start, overwrite)
     chi, report = _solve_slab(
-        _SolveCall(_library(), context, slab_id),
+        _SlabCall(_library(), context, slab_id),
         problem.struct,
         shape.window_shape,
         None if start is None else start.ctypes.data,
@@ -1990,7 +1975,7 @@ def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
             differ.
         RuntimeError: If the library is not built, or ak_combine fails (status named).
     """
-    hosts = [np.require(a, dtype=np.float64, requirements=("C", "A")) for a in arrays]
+    hosts = [np.require(a, dtype=np.float64, requirements=HOST_LAYOUT) for a in arrays]
     _check_combine(len(coefficients), [h.shape for h in hosts])
     out = np.empty(hosts[0].shape)
     pointers, weights = _combine_terms(coefficients, [h.ctypes.data for h in hosts])

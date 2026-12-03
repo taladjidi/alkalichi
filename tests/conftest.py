@@ -1,20 +1,32 @@
-"""Bases shared by the superoperator tests, and the slab tests' operator residual.
+"""Bases shared by the superoperator tests, and the slab tests' operator residual and medium.
 
 Hand-built two-level, open-Lambda and two-pair bases; operator_residuals, the residual the slab
-tests check the libraries' reported residual against.
+tests check the libraries' reported residual against; synthetic_case, the synthetic slab medium of
+the CPU and CUDA slab tests, with class_reference, their A M y of one class.
 """
 
 import dataclasses
+import functools
 import os
 import shutil
 from math import pi
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import native
+from alkalichi.ballistic import _rfft_convolve
 from alkalichi.basis import Basis, Level
-from alkalichi.nonlocal_chi import _operator, _slab_data
+from alkalichi.nonlocal_chi import (
+    _move_grid_last,
+    _operator,
+    _pixel_inverse,
+    _preconditioned,
+    _slab_data,
+)
+from alkalichi.pumping import interpolate_rows, interpolation_weights
+from jax import tree_util
 
 TEST_CPU_DEVICES = (
     4  # CPU devices, so build_chi_table splits its intensities in the tests
@@ -34,6 +46,40 @@ RESIDUAL_ATOL = 1e-14  # |reported - max_v |b - A delta| / |b| by method "jax"|:
 TWO_LEVEL_RANK = 1
 TWO_PAIRS_RANK = 2
 OPEN_LAMBDA_RANK = 3
+# Synthetic slab medium (synthetic_case)
+SYNTHETIC_SEED = 20261202  # random S, multiplier, I and rhs
+SYNTHETIC_BOX = (9, 12)  # box: non-square, even and odd sides
+SYNTHETIC_WINDOW = ((4, 5), (2, 6))  # window shape and offset in the box, off-centre
+SYNTHETIC_RUNS = (
+    (0, 0), (3, 8), (1, 11), (0, 12), (0, 12), (2, 10), (4, 9), (5, 6), (0, 0),
+)  # fmt: skip
+# mask run [start, end) of each box row: empty and full rows, the window partly off the mask
+SYNTHETIC_INTENSITIES = (0.0, 1.0, 10.0, 100.0)  # W/m^2; table nodes
+# g = 3 runs the pixel kernels' generic path (G = 0 of with_ground, native/cpu/slab_pixel.h)
+SYNTHETIC_CLASSES, SYNTHETIC_GROUND = 2, 3
+SYNTHETIC_NODES = len(SYNTHETIC_INTENSITIES)
+SYNTHETIC_RATE_SCALE = (
+    2.0  # s^-1; entries of S at the nodes and of S0 uniform in [-2, 0]
+)
+SYNTHETIC_MULTIPLIER = (0.1, 1.0)  # range of the uniform convolution multiplier
+SYNTHETIC_MAX_INTENSITY = (
+    120.0  # W/m^2; window I uniform in [0, 120], past the last node
+)
+SYNTHETIC_TAU = 0.3  # s; dwell time
+SYNTHETIC_RATE = 0.7  # s^-1; transport rate
+LOOKUP_INTENSITIES = (
+    0.0, 0.25, float("nan"), 1.0, float("inf"), 5.0, 10.0, 31.6, float("-inf"), 99.999, 100.0,
+    100.001, -0.0, 1e300, -1.0, -1e-300, 1e-300, 0.999999, 1.000001, 9.99999,
+)  # fmt: skip
+# W/m^2: 20 = the 4 x 5 synthetic window; on its nodes 0, 1, 10, 100: I = 0 and -0.0, the first
+# interval, every node, the log intervals, past the last node, negative I and -inf (read as 0),
+# +inf (the last node) and NaN (index n - 2, weight NaN: backend.h ak_slab_prepare)
+LOOKUP_NODE_COUNTS = (
+    2,
+    3,
+    SYNTHETIC_NODES,
+)  # table sizes of the lookup tests: one linear interval, one log interval, all
+LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
 
 
 def _basis(labels, ground, excited, pi_dipole, jumps, thermal) -> Basis:
@@ -75,6 +121,73 @@ def operator_residuals(medium, intensity, deviation) -> np.ndarray:
     return np.linalg.norm(error, axis=1) / np.linalg.norm(
         np.asarray(rhs).reshape(classes, -1), axis=1
     )
+
+
+def class_reference(y, case, velocity):
+    """A M y of one class, M interpolated from the node inverses; y (g, *box) -> (g, *box)."""
+    v = slice(velocity, velocity + 1)
+    outside = case["outside"][v]
+    return np.asarray(
+        _preconditioned(
+            jnp.asarray(y)[None], case["preconditioner"][v], _pixel_inverse(outside, case["tau"]),
+            case["window_shape"], case["offset"], convolve=case["convolve"], mask=case["mask"],
+            generator=case["generator"][v], outside=outside, rate=case["rate"],
+        )[0]
+    )  # fmt: skip
+
+
+def node_preconditioner(nodes, generator, intensity, tau):
+    """(1 - tau S_k)^-1 at every node, interpolated per window pixel: (V, g, g, *window)."""
+    index, weight = interpolation_weights(nodes, intensity)
+    node_inverse = jax.vmap(_pixel_inverse, in_axes=(0, None))(generator, tau)
+    return (
+        _move_grid_last(interpolate_rows(node_inverse, index, weight), 2),
+        index,
+        weight,
+    )
+
+
+def probe_classes(case) -> list[int]:
+    """The first and last class, and those with the largest and least pumping at the top node."""
+    pumping = np.linalg.norm(
+        np.asarray(case["nodes"])[-1] - np.asarray(case["outside"]), axis=(1, 2)
+    )
+    return sorted(
+        {0, len(pumping) - 1, int(np.argmax(pumping)), int(np.argmin(pumping))}
+    )
+
+
+@functools.cache
+def synthetic_case() -> dict:
+    """Synthetic medium: non-square box, empty and full rows, window partly off the mask, random S0."""
+    rng = np.random.default_rng(SYNTHETIC_SEED)
+    box_x, box_y = SYNTHETIC_BOX
+    (window_shape, offset) = SYNTHETIC_WINDOW
+    mask = np.zeros(SYNTHETIC_BOX)
+    for x, (start, end) in enumerate(SYNTHETIC_RUNS):
+        mask[x, start:end] = 1.0
+    shape = (SYNTHETIC_CLASSES, SYNTHETIC_GROUND, SYNTHETIC_GROUND)
+    nodes_s = -rng.uniform(0.0, SYNTHETIC_RATE_SCALE, (SYNTHETIC_NODES, *shape))
+    outside = -rng.uniform(0.0, SYNTHETIC_RATE_SCALE, shape)
+    multiplier = rng.uniform(*SYNTHETIC_MULTIPLIER, (box_x, box_y // 2 + 1))
+    nodes = np.array(SYNTHETIC_INTENSITIES)
+    intensity = jnp.asarray(rng.uniform(0.0, SYNTHETIC_MAX_INTENSITY, window_shape))
+    index, weight = interpolation_weights(nodes, intensity)
+    generator = _move_grid_last(
+        interpolate_rows(jnp.asarray(nodes_s), index, weight), 2
+    )
+    preconditioner, _, _ = node_preconditioner(
+        nodes, jnp.asarray(nodes_s), intensity, SYNTHETIC_TAU
+    )
+    rhs = rng.standard_normal((SYNTHETIC_CLASSES, SYNTHETIC_GROUND, *SYNTHETIC_BOX))
+    return {
+        "window_shape": window_shape, "offset": offset, "mask": jnp.asarray(mask),
+        "convolve": tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(multiplier)),
+        "multiplier": multiplier, "rate": SYNTHETIC_RATE, "nodes": nodes_s, "outside": jnp.asarray(outside),
+        "generator": generator, "preconditioner": preconditioner, "tau": SYNTHETIC_TAU,
+        "intensities": nodes, "intensity": np.asarray(intensity), "index": index, "weight": weight,
+        "rhs": jnp.asarray(rhs * mask),
+    }  # fmt: skip
 
 
 @pytest.fixture

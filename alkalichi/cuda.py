@@ -174,7 +174,7 @@ class DeviceArray:
         Raises:
             RuntimeError: If the CUDA library is not available or the copy fails.
         """
-        host = np.ascontiguousarray(values, dtype=np.float64)
+        host = np.require(values, dtype=np.float64, requirements=native.HOST_LAYOUT)
         array = cls(host.shape)
         _check(
             "ak_cuda_copy",
@@ -297,14 +297,7 @@ def slab_create(
     return native._create_slab(
         _library(),
         _SLABS,
-        mask,
-        even,
-        rate,
-        nodes,
-        generator,
-        outside,
-        window_shape,
-        offset,
+        (mask, even, rate, nodes, generator, outside, window_shape, offset),
         _check,
     )
 
@@ -339,13 +332,10 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
             remedies).
     """
     native._prepare_slab(
-        _library(),
+        native._SlabCall(_library(), _context(), slab_id, _check),
         slab_shape(slab_id).window_shape,
-        _context(),
-        slab_id,
         tau,
         intensity,
-        _check,
     )
 
 
@@ -450,7 +440,7 @@ def slab_solve(
         else DeviceArray((shape.n_velocity, shape.n_ground, shape.pixels))
     )
     chi, report = native._solve_slab(
-        native._SolveCall(_library(), _context(), slab_id, _check),
+        native._SlabCall(_library(), _context(), slab_id, _check),
         problem.struct,
         shape.window_shape,
         None if start is None else start.address,

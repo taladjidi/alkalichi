@@ -78,45 +78,53 @@ class Mapping {
     double* data_ = nullptr;
 };
 
-// One class's GMRES: the slab, its tables, vectors of n = g P doubles, and the counters.
-struct Krylov {
-    const Slab& s;
-    ClassTables k;
-    int32_t threads;
+// What the sweep chunks read and write: vectors of n = g P doubles and the per-chunk sums.
+struct Vectors {
     int64_t n;
     int32_t restart;
     double* basis; // [restart + 1][n]
     double* b;
     double* y;
-    double* delta;
     std::vector<double>& partial; // [chunks][restart + 2] per-chunk sums
-    double* stage_ms;
-    int64_t calls = 0;
-    int64_t moved = 0; // vectors of n doubles read or written by the sweeps
 };
 
-double* column(const Krylov& kr, int64_t i) { return kr.basis + i * kr.n; }
+// One class's GMRES: the slab, its tables, the vectors, delta and the counters.
+struct Krylov {
+    const Slab& s;
+    ClassTables k;
+    int32_t threads;
+    Vectors vec;
+    double* delta;
+    double* stage_ms;
+    int64_t calls = 0;
+    int64_t moved = 0;   // vectors of n doubles read or written by the sweeps
+    bool formed = false; // the class ended on its formed residual
+};
 
-int64_t chunk_count(const Krylov& kr) { return (kr.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK; }
+double* column(const Vectors& vec, int64_t i) { return vec.basis + i * vec.n; }
+
+int64_t chunk_count(const Vectors& vec) { return (vec.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK; }
 
 // [begin, end) of chunk c.
-void chunk_range(const Krylov& kr, int64_t c, int64_t& begin, int64_t& end) {
+void chunk_range(const Vectors& vec, int64_t c, int64_t& begin, int64_t& end) {
     begin = c * SWEEP_CHUNK;
-    end = std::min(kr.n, begin + SWEEP_CHUNK);
+    end = std::min(vec.n, begin + SWEEP_CHUNK);
 }
 
 // Sums partial[c][0..count) over the chunks in chunk order (the same at any thread count).
-void reduce_chunks(const Krylov& kr, int64_t count, double* sums) {
-    const int64_t stride = kr.restart + 2;
+void reduce_chunks(const Vectors& vec, int64_t count, double* sums) {
+    const int64_t stride = vec.restart + 2;
     std::fill(sums, sums + count, 0.0);
-    for (int64_t c = 0; c < chunk_count(kr); ++c) {
+    for (int64_t c = 0; c < chunk_count(vec); ++c) {
         for (int64_t i = 0; i < count; ++i) {
-            sums[i] += kr.partial[static_cast<std::size_t>(c * stride + i)];
+            sums[i] += vec.partial[static_cast<std::size_t>(c * stride + i)];
         }
     }
 }
 
-double* chunk_partial(Krylov& kr, int64_t c) { return kr.partial.data() + c * (kr.restart + 2); }
+double* chunk_partial(const Vectors& vec, int64_t c) {
+    return vec.partial.data() + c * (vec.restart + 2);
+}
 
 // sum a[e] b[e] over [begin, end) in LANES partial sums, added in a fixed order.
 double dot(const double* a, const double* b, int64_t begin, int64_t end) {
@@ -138,66 +146,66 @@ double dot(const double* a, const double* b, int64_t begin, int64_t end) {
 }
 
 // Chunk c of the Gram-Schmidt dots: <V_i, w> for i < count, then <w, w>.
-void dots_chunk(Krylov& kr, int64_t count, const double* w, int64_t c) {
+void dots_chunk(const Vectors& vec, int64_t count, const double* w, int64_t c) {
     int64_t begin = 0, end = 0;
-    chunk_range(kr, c, begin, end);
-    double* out = chunk_partial(kr, c);
+    chunk_range(vec, c, begin, end);
+    double* out = chunk_partial(vec, c);
     for (int64_t i = 0; i < count; ++i) {
-        out[i] = dot(column(kr, i), w, begin, end);
+        out[i] = dot(column(vec, i), w, begin, end);
     }
     out[count] = dot(w, w, begin, end);
 }
 
 // Chunk c of w -= sum_i h_i V_i (i < count), then <w, w> into partial slot 0.
-void update_chunk(Krylov& kr, int64_t count, const double* h, double* w, int64_t c) {
+void update_chunk(const Vectors& vec, int64_t count, const double* h, double* w, int64_t c) {
     int64_t begin = 0, end = 0;
-    chunk_range(kr, c, begin, end);
+    chunk_range(vec, c, begin, end);
     for (int64_t i = 0; i < count; ++i) {
-        const double* v = column(kr, i);
+        const double* v = column(vec, i);
         const double hi = h[i];
         for (int64_t e = begin; e < end; ++e) {
             w[e] -= hi * v[e];
         }
     }
-    chunk_partial(kr, c)[0] = dot(w, w, begin, end);
+    chunk_partial(vec, c)[0] = dot(w, w, begin, end);
 }
 
 // Chunk c of r = b - r, then <r, r> into partial slot 0.
-void residual_chunk(Krylov& kr, double* r, int64_t c) {
+void residual_chunk(const Vectors& vec, double* r, int64_t c) {
     int64_t begin = 0, end = 0;
-    chunk_range(kr, c, begin, end);
+    chunk_range(vec, c, begin, end);
     for (int64_t e = begin; e < end; ++e) {
-        r[e] = kr.b[e] - r[e];
+        r[e] = vec.b[e] - r[e];
     }
-    chunk_partial(kr, c)[0] = dot(r, r, begin, end);
+    chunk_partial(vec, c)[0] = dot(r, r, begin, end);
 }
 
 // Chunk c of y += sum_i z_i V_i (i < count).
-void correct_chunk(Krylov& kr, int64_t count, const double* z, int64_t c) {
+void correct_chunk(const Vectors& vec, int64_t count, const double* z, int64_t c) {
     int64_t begin = 0, end = 0;
-    chunk_range(kr, c, begin, end);
+    chunk_range(vec, c, begin, end);
     for (int64_t i = 0; i < count; ++i) {
-        const double* v = column(kr, i);
+        const double* v = column(vec, i);
         for (int64_t e = begin; e < end; ++e) {
-            kr.y[e] += z[i] * v[e];
+            vec.y[e] += z[i] * v[e];
         }
     }
 }
 
 // The elements [first, last) of y += sum_i z_i V_i (i < count) and r = sum_i a_i V_i (i <= count);
 // returns <r, r>. Each V_i is read once for both.
-double correct_form_block(Krylov& kr, int64_t count, const double* z, const double* a,
+double correct_form_block(const Vectors& vec, int64_t count, const double* z, const double* a,
                           int64_t first, int64_t last) {
     double r[FORM_BLOCK] = {};
-    double* y = kr.y;
+    double* y = vec.y;
     for (int64_t i = 0; i < count; ++i) {
-        const double* v = column(kr, i);
+        const double* v = column(vec, i);
         for (int64_t e = first; e < last; ++e) {
             y[e] += z[i] * v[e];
             r[e - first] += a[i] * v[e];
         }
     }
-    const double* v = column(kr, count);
+    const double* v = column(vec, count);
     for (int64_t e = first; e < last; ++e) {
         r[e - first] += a[count] * v[e];
     }
@@ -205,19 +213,20 @@ double correct_form_block(Krylov& kr, int64_t count, const double* z, const doub
 }
 
 // Chunk c of correct_form_block, block by block; <r, r> into partial slot 0.
-void correct_form_chunk(Krylov& kr, int64_t count, const double* z, const double* a, int64_t c) {
+void correct_form_chunk(const Vectors& vec, int64_t count, const double* z, const double* a,
+                        int64_t c) {
     int64_t begin = 0, end = 0;
-    chunk_range(kr, c, begin, end);
+    chunk_range(vec, c, begin, end);
     double sum = 0.0;
     for (int64_t first = begin; first < end; first += FORM_BLOCK) {
-        sum += correct_form_block(kr, count, z, a, first, std::min(end, first + FORM_BLOCK));
+        sum += correct_form_block(vec, count, z, a, first, std::min(end, first + FORM_BLOCK));
     }
-    chunk_partial(kr, c)[0] = sum;
+    chunk_partial(vec, c)[0] = sum;
 }
 
-void scale_chunk(Krylov& kr, double factor, double* w, int64_t c) {
+void scale_chunk(const Vectors& vec, double factor, double* w, int64_t c) {
     int64_t begin = 0, end = 0;
-    chunk_range(kr, c, begin, end);
+    chunk_range(vec, c, begin, end);
     for (int64_t e = begin; e < end; ++e) {
         w[e] *= factor;
     }
@@ -226,9 +235,9 @@ void scale_chunk(Krylov& kr, double factor, double* w, int64_t c) {
 // h[0..count) = <V_i, w>; returns |w|.
 double gram_dots(Krylov& kr, int64_t count, const double* w, double* h) {
     const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr), kr.threads, 1,
-                 [&](int64_t c, int32_t) { dots_chunk(kr, count, w, c); });
-    reduce_chunks(kr, count + 1, h);
+    parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                 [&](int64_t c, int32_t) { dots_chunk(kr.vec, count, w, c); });
+    reduce_chunks(kr.vec, count + 1, h);
     const double norm = std::sqrt(h[count]);
     kr.moved += count + 1;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
@@ -238,10 +247,10 @@ double gram_dots(Krylov& kr, int64_t count, const double* w, double* h) {
 // w -= sum_i h_i V_i; returns |w|.
 double gram_update(Krylov& kr, int64_t count, const double* h, double* w) {
     const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr), kr.threads, 1,
-                 [&](int64_t c, int32_t) { update_chunk(kr, count, h, w, c); });
+    parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                 [&](int64_t c, int32_t) { update_chunk(kr.vec, count, h, w, c); });
     double sum = 0.0;
-    reduce_chunks(kr, 1, &sum);
+    reduce_chunks(kr.vec, 1, &sum);
     kr.moved += count + 2;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
     return std::sqrt(sum);
@@ -250,10 +259,10 @@ double gram_update(Krylov& kr, int64_t count, const double* h, double* w) {
 // r = b - r; returns |r|.
 double residual_sweep(Krylov& kr, double* r) {
     const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr), kr.threads, 1,
-                 [&](int64_t c, int32_t) { residual_chunk(kr, r, c); });
+    parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                 [&](int64_t c, int32_t) { residual_chunk(kr.vec, r, c); });
     double sum = 0.0;
-    reduce_chunks(kr, 1, &sum);
+    reduce_chunks(kr.vec, 1, &sum);
     kr.moved += 3;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
     return std::sqrt(sum);
@@ -261,8 +270,8 @@ double residual_sweep(Krylov& kr, double* r) {
 
 void correct_sweep(Krylov& kr, int64_t count, const double* z) {
     const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr), kr.threads, 1,
-                 [&](int64_t c, int32_t) { correct_chunk(kr, count, z, c); });
+    parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                 [&](int64_t c, int32_t) { correct_chunk(kr.vec, count, z, c); });
     kr.moved += count + 2;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
@@ -270,10 +279,10 @@ void correct_sweep(Krylov& kr, int64_t count, const double* z) {
 // y += sum_i z_i V_i (i < count); returns |sum_i a_i V_i| (i <= count), r never stored.
 double correct_form_sweep(Krylov& kr, int64_t count, const double* z, const double* a) {
     const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr), kr.threads, 1,
-                 [&](int64_t c, int32_t) { correct_form_chunk(kr, count, z, a, c); });
+    parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                 [&](int64_t c, int32_t) { correct_form_chunk(kr.vec, count, z, a, c); });
     double sum = 0.0;
-    reduce_chunks(kr, 1, &sum);
+    reduce_chunks(kr.vec, 1, &sum);
     kr.moved += count + 3;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
     return std::sqrt(sum);
@@ -281,8 +290,8 @@ double correct_form_sweep(Krylov& kr, int64_t count, const double* z, const doub
 
 void scale_sweep(Krylov& kr, double factor, double* w) {
     const Clock::time_point start = Clock::now();
-    parallel_for(chunk_count(kr), kr.threads, 1,
-                 [&](int64_t c, int32_t) { scale_chunk(kr, factor, w, c); });
+    parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                 [&](int64_t c, int32_t) { scale_chunk(kr.vec, factor, w, c); });
     kr.moved += 2;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
@@ -297,15 +306,15 @@ void apply_operator(Krylov& kr, const double* y, double* out, double* stored) {
 // One Arnoldi cycle from V_0 = r / |r| (V_0 holds r on entry): the basis and the small problem.
 // Returns how it ended; update_solution then moves y.
 Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
-    const int64_t ld = kr.restart + 1;
+    const int64_t ld = kr.vec.restart + 1;
     std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
     hs.beta[0] = r_norm;
-    scale_sweep(kr, 1.0 / r_norm, column(kr, 0));
+    scale_sweep(kr, 1.0 / r_norm, column(kr.vec, 0));
     std::vector<double> h(static_cast<std::size_t>(ld) + 1);
     Cycle cycle{0, false};
-    for (int64_t k = 0; k < kr.restart; ++k) {
-        double* w = column(kr, k + 1);
-        apply_operator(kr, column(kr, k), w, nullptr);
+    for (int64_t k = 0; k < kr.vec.restart; ++k) {
+        double* w = column(kr.vec, k + 1);
+        apply_operator(kr, column(kr.vec, k), w, nullptr);
         const double before = gram_dots(kr, k + 1, w, h.data());
         const double after = gram_update(kr, k + 1, h.data(), w);
         const bool breakdown = !(after > BREAKDOWN * before);
@@ -332,7 +341,7 @@ Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
 std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cycle& cycle,
                                       double atol) {
     std::vector<double> z(static_cast<std::size_t>(cycle.used));
-    back_substitute(hs, cycle.used, kr.restart, z.data());
+    back_substitute(hs, cycle.used, kr.vec.restart, z.data());
     if (!estimate_met(hs, cycle, atol)) {
         correct_sweep(kr, cycle.used, z.data());
         return std::nullopt;
@@ -345,7 +354,7 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
 // delta = M y, the solution, without the operator's convolution.
 void store_solution(Krylov& kr) {
     const Clock::time_point start = Clock::now();
-    apply_preconditioner(kr.s, kr.k, kr.y, kr.delta, kr.threads);
+    apply_preconditioner(kr.s, kr.k, kr.vec.y, kr.delta, kr.threads);
     kr.moved += 2;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
@@ -355,10 +364,10 @@ double norm(Krylov& kr, const double* v) {
     return gram_dots(kr, 0, v, &sum);
 }
 
-// Right-hand side b of the class into kr.b; its pass times go to the setup stage.
+// Right-hand side b of the class into b; its pass times go to the setup stage.
 void build_rhs(Krylov& kr, const double* thermal) {
     double ms[AK_SLAB_STAGES] = {};
-    convolve_box(kr.s, DriveRows(kr.s, kr.k, thermal, kr.b), kr.s.n_ground, kr.threads, ms);
+    convolve_box(kr.s, DriveRows(kr.s, kr.k, thermal, kr.vec.b), kr.s.n_ground, kr.threads, ms);
     kr.stage_ms[STAGE_SETUP] += std::accumulate(ms, ms + AK_SLAB_STAGES, 0.0);
 }
 
@@ -366,25 +375,25 @@ void build_rhs(Krylov& kr, const double* thermal) {
 // or formed from the last cycle's basis when that met the tolerance.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
     build_rhs(kr, problem.thermal);
-    const double b_norm = norm(kr, kr.b);
+    const double b_norm = norm(kr, kr.vec.b);
     if (b_norm == 0.0) {
-        std::fill(kr.delta, kr.delta + kr.n, 0.0);
+        std::fill(kr.delta, kr.delta + kr.vec.n, 0.0);
         return 0.0;
     }
     const double atol = problem.tolerance * b_norm;
-    double* r = column(kr, 0);
+    double* r = column(kr.vec, 0);
     if (initial != nullptr) {
         const Clock::time_point start = Clock::now();
-        warm_start(kr.s, kr.k, tau, initial, kr.y, kr.threads);
+        warm_start(kr.s, kr.k, tau, initial, kr.vec.y, kr.threads);
         kr.stage_ms[STAGE_SETUP] += elapsed_ms(start);
-        apply_operator(kr, kr.y, r, kr.delta);
+        apply_operator(kr, kr.vec.y, r, kr.delta);
     } else {
-        std::fill(kr.y, kr.y + kr.n, 0.0);
-        std::fill(kr.delta, kr.delta + kr.n, 0.0);
-        std::fill(r, r + kr.n, 0.0); // A M 0 = 0: no operator call
+        std::fill(kr.vec.y, kr.vec.y + kr.vec.n, 0.0);
+        std::fill(kr.delta, kr.delta + kr.vec.n, 0.0);
+        std::fill(r, r + kr.vec.n, 0.0); // A M 0 = 0: no operator call
     }
     double r_norm = residual_sweep(kr, r);
-    Hessenberg hs(kr.restart);
+    Hessenberg hs(kr.vec.restart);
     // NaN > atol is false: a NaN residual (NaN intensity or initial) ends the class, checked per
     // restart
     for (int32_t outer = 0; outer < problem.max_restarts && r_norm > atol; ++outer) {
@@ -392,9 +401,10 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
         const std::optional<double> formed = update_solution(kr, hs, cycle, atol);
         if (formed.has_value() && *formed <= atol) {
             store_solution(kr); // the class ends without an operator call
+            kr.formed = true;
             r_norm = *formed;
         } else {
-            apply_operator(kr, kr.y, r, kr.delta); // the true residual, the next cycle's r0
+            apply_operator(kr, kr.vec.y, r, kr.delta); // the true residual, the next cycle's r0
             r_norm = residual_sweep(kr, r);
         }
     }
@@ -419,21 +429,18 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2)));
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* basis = vectors.data();
-        Krylov kr{s,
-                  class_tables(s, v),
-                  threads,
-                  n,
-                  p.restart,
-                  basis,
-                  basis + (restart + 1) * n,
-                  basis + (restart + 2) * n,
-                  deviation + v * n,
-                  partial,
-                  report.stage_ms};
+        Krylov kr{
+            s,
+            class_tables(s, v),
+            threads,
+            {n, p.restart, basis, basis + (restart + 1) * n, basis + (restart + 2) * n, partial},
+            deviation + v * n,
+            report.stage_ms};
         const double residual =
             solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau);
         report.residual = worst(report.residual, residual);
         report.operator_calls += kr.calls;
+        report.formed_classes += kr.formed ? 1 : 0;
         report.sweep_bytes += kr.moved * n * static_cast<int64_t>(sizeof(double));
     }
     start = Clock::now();

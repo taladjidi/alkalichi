@@ -29,7 +29,8 @@ fftw_plan band_plan(int n, int width, fftw_complex* band, int sign, unsigned fla
                               sign, flags);
 }
 
-bool aligned(const void* p) {
+// On FFTW's SIMD alignment (fftw_alignment_of 0), stricter than the ABI's (checks.h aligned).
+bool simd_aligned(const void* p) {
     return fftw_alignment_of(static_cast<double*>(const_cast<void*>(p))) == 0;
 }
 
@@ -90,12 +91,12 @@ bool BoxTransforms::ok() const {
 }
 
 void BoxTransforms::row_forward(double* row, fftw_complex* spectrum_row) const {
-    fftw_execute_dft_r2c(aligned(spectrum_row) ? row_forward_ : row_forward_unaligned_, row,
+    fftw_execute_dft_r2c(simd_aligned(spectrum_row) ? row_forward_ : row_forward_unaligned_, row,
                          spectrum_row);
 }
 
 void BoxTransforms::row_inverse(fftw_complex* spectrum_row, double* row) const {
-    fftw_execute_dft_c2r(aligned(spectrum_row) ? row_inverse_ : row_inverse_unaligned_,
+    fftw_execute_dft_c2r(simd_aligned(spectrum_row) ? row_inverse_ : row_inverse_unaligned_,
                          spectrum_row, row);
 }
 
