@@ -95,6 +95,19 @@ EMISSION_GRID = (
 )  # Hz, Hz, points: 1 MHz steps over both hyperfine groups
 EMISSION_ATOL = 5e-9  # of the normalised weights (peaks ~1e-4); measured 2.3e-9, from kHz-level differences between the package energies and Steck's splittings; a 1 MHz shift gives ~5e-7
 SOURCE_WIDTH = 0.2  # of R; Gaussian source exp(-2 r^2 / w^2) of the solve checks
+UNIFORM_SCALES = (
+    0.1,
+    2.0,
+)  # uniform absorption scales b of the k -> b k check: bleached, and above 1 (S table beyond the diameter)
+UNIFORM_SCALE_ATOL = 1e-11  # scale b vs absorption b k, P and escape (two S tables); measured 7.2e-13 (b = 0.1), 5.5e-14 (b = 2)
+BLEACHED_DEPTH = 0.9  # bleached core of the non-uniform checks, b(r) = 1 - BLEACHED_DEPTH exp(-BLEACHED_EXPONENT r^2 / SOURCE_WIDTH^2)
+BLEACHED_EXPONENT = (
+    2.0  # dimensionless; SOURCE_WIDTH is a 1/e^2 radius, as for the Gaussian source
+)
+THIN_SCALE_ATOL = THIN_RTOL  # of max P; scaled thin operator vs b_b P[a, b] of the unit one, O(k R); measured 5.6e-6 (a wrong weighted chord gives 2.9e5)
+SHELL_NODES = 40  # nodes inside the wall of the smaller cylinder, of RADIAL_NODES
+TRANSPARENT_SCALE = 1e-12  # scale of the outer shell; optical depth across it <= 2 THICK_DEPTH TRANSPARENT_SCALE = 2e-9
+SHELL_ATOL = 1e-11  # P and escape vs the smaller cylinder (two S tables); measured 1.5e-13, shell absorption 9e-12 included in the escape
 
 
 @pytest.fixture(scope="module")
@@ -427,4 +440,116 @@ def test_cylinder_operator_rejects_nodes_outside_the_wall():
     with pytest.raises(ValueError, match="increasing node radii"):
         trapping.cylinder_operator(
             np.array([0.5, 1.5]), 1.0, *_gaussian_line(THICK_DEPTH)
+        )
+
+
+def _bleached_scale(radius):
+    """Non-uniform absorption scale b(r) = 1 - BLEACHED_DEPTH exp(-BLEACHED_EXPONENT r^2 / SOURCE_WIDTH^2), R = 1."""
+    return 1 - BLEACHED_DEPTH * np.exp(-BLEACHED_EXPONENT * radius**2 / SOURCE_WIDTH**2)
+
+
+def test_default_scale_is_unit_scale():
+    """scale=None means UNIT_SCALE on every annulus, bit for bit.
+
+    The unit scale is also the operator of before the scale argument, bit for bit: the
+    summation by parts of the weighted chords returns the chords themselves for b = 1.
+    """
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    default = trapping.cylinder_operator(radius, 1.0, absorption, emission)
+    ones = trapping.cylinder_operator(
+        radius, 1.0, absorption, emission, np.ones(radius.size)
+    )
+    for got, want in zip(ones, default, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("scale", UNIFORM_SCALES)
+def test_uniform_scale_is_scaled_absorption(scale):
+    """A uniform scale b is the vapour of absorption b k: S_bk(s) = S_k(b s) / b."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    got = trapping.cylinder_operator(
+        radius, 1.0, absorption, emission, np.full(radius.size, scale)
+    )
+    want = trapping.cylinder_operator(radius, 1.0, scale * absorption, emission)
+    np.testing.assert_array_equal(got.area, want.area)
+    np.testing.assert_allclose(
+        got.transfer, want.transfer, rtol=0, atol=UNIFORM_SCALE_ATOL
+    )
+    np.testing.assert_allclose(got.escape, want.escape, rtol=0, atol=UNIFORM_SCALE_ATOL)
+
+
+def test_scaled_photon_conservation():
+    """Non-uniform scale: every photon emitted is absorbed in some annulus or escapes."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    operator = trapping.cylinder_operator(
+        radius, 1.0, absorption, emission, _bleached_scale(radius)
+    )
+    np.testing.assert_allclose(
+        operator.transfer.sum(axis=1) + operator.escape,
+        1,
+        rtol=0,
+        atol=CONSERVATION_ATOL,
+    )
+
+
+def test_scaled_reciprocity():
+    """area[a] b_a P[a, b] = area[b] b_b P[b, a]: the optical path between two points is symmetric."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    scale = _bleached_scale(radius)
+    operator = trapping.cylinder_operator(radius, 1.0, absorption, emission, scale)
+    flux = (operator.area * scale)[:, None] * operator.transfer
+    np.testing.assert_allclose(flux, flux.T, rtol=0, atol=RECIPROCITY_RTOL * flux.max())
+
+
+def test_thin_scaled_operator_weights_the_absorber():
+    """Thin cylinder, non-uniform scale: P[a, b] = b_b P[a, b] of the unscaled vapour, to O(k R).
+
+    Without attenuation a photon is absorbed in annulus b in proportion to its b-weighted
+    path there, which checks every weighted chord against the geometric ones.
+    """
+    absorption, emission = _gaussian_line(THIN_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    scale = _bleached_scale(radius)
+    got = trapping.cylinder_operator(radius, 1.0, absorption, emission, scale)
+    unit = trapping.cylinder_operator(radius, 1.0, absorption, emission)
+    want = unit.transfer * scale[None, :]
+    np.testing.assert_allclose(
+        got.transfer, want, rtol=0, atol=THIN_SCALE_ATOL * want.max()
+    )
+
+
+def test_transparent_shell_is_a_smaller_cylinder():
+    """A transparent outer shell leaves the inner annuli as a cylinder whose wall is the shell's inner bound.
+
+    The inner disc is convex, so a photon that leaves it never comes back through the shell.
+    """
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    wall = _bounds(radius, 1.0)[SHELL_NODES]
+    scale = np.where(radius < wall, 1.0, TRANSPARENT_SCALE)
+    shell = trapping.cylinder_operator(radius, 1.0, absorption, emission, scale)
+    inner = trapping.cylinder_operator(radius[:SHELL_NODES], wall, absorption, emission)
+    inside = slice(None, SHELL_NODES)
+    np.testing.assert_array_equal(shell.area[inside], inner.area)
+    np.testing.assert_allclose(
+        shell.transfer[inside, inside], inner.transfer, rtol=0, atol=SHELL_ATOL
+    )
+    escaped = shell.escape[inside] + shell.transfer[inside, SHELL_NODES:].sum(axis=1)
+    np.testing.assert_allclose(escaped, inner.escape, rtol=0, atol=SHELL_ATOL)
+
+
+@pytest.mark.parametrize(
+    "scale",
+    [np.ones(RADIAL_NODES - 1), np.zeros(RADIAL_NODES), -np.ones(RADIAL_NODES)]
+    + [np.full(RADIAL_NODES, bad) for bad in (np.nan, np.inf)],
+)
+def test_cylinder_operator_rejects_bad_scale(scale):
+    """Wrong shape, zero, negative, NaN and infinite scales raise."""
+    with pytest.raises(ValueError, match="absorption scale"):
+        trapping.cylinder_operator(
+            radial_grid(RADIAL_NODES, 1.0).r, 1.0, *_gaussian_line(THICK_DEPTH), scale
         )

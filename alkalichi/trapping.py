@@ -16,7 +16,9 @@ Ki_n(x) = int_0^{pi/2} cos^(n-1) theta exp(-x / cos theta) d theta
 (docs/explanation/radiation-trapping.md derives it). cylinder_operator discretises the
 2D problem by collision probabilities: annuli centred on the nodes of a radial grid, straight
 lines through them, and the exact flight integrals S(s) = int_0^s T_perp along each line,
-with walls that absorb every photon reaching them.
+with walls that absorb every photon reaching them. An optional radial scale b(r) of the
+absorption, k(r, nu) = b(r) k(nu) (a bleached vapour), enters the same flight integrals
+through the b-weighted lengths of the lines.
 """
 
 import functools
@@ -60,6 +62,7 @@ CHORD_POINTS = (
 )
 CHORD_CHUNK = 200  # s points per flight_integral call while tabulating S (memory: CHORD_CHUNK x spectrum size)
 CHORD_NODES = 4  # Gauss-Legendre lines per annulus, in u with y = b_out - (b_out - b_in) u^2, which removes the sqrt(b_out - y) of the chord length
+UNIT_SCALE = 1.0  # dimensionless; absorption scale b of the unbleached vapour (k itself), the default of cylinder_operator
 
 
 class Spectrum(NamedTuple):
@@ -309,7 +312,7 @@ def _log_table(table: interpolate.CubicSpline, x) -> np.ndarray:
 
 
 def cylinder_operator(
-    radius: np.ndarray, cell_radius: float, absorption, emission
+    radius: np.ndarray, cell_radius: float, absorption, emission, scale=None
 ) -> CylinderOperator:
     """Collision probabilities between the annuli centred on the radial nodes, absorbing wall.
 
@@ -320,20 +323,28 @@ def cylinder_operator(
     (S(b0 - a0) - S(b0 - a1) - S(b1 - a0) + S(b1 - a1)) / (a1 - a0), on its own segment
     with 1 - S(a1 - a0) / (a1 - a0), and escapes past the last boundary otherwise. Rotation
     symmetry makes the line integral over y with a fixed direction the full 2D average.
-    Per line the probabilities sum to 1 exactly, and the line quadrature also defines the
-    areas, so photons are conserved to rounding and area[a] P[a, b] = area[b] P[b, a].
+
+    With a scale b_i per annulus (absorption b_i k_j there), the optical depth along a line
+    is k_j times the b-weighted length, so the segment ends above become b-weighted
+    positions; a photon is still born uniformly in geometric length, which divides the
+    probabilities of an emitter segment by its b. Per line the probabilities sum to 1
+    exactly, and the line quadrature also defines the areas, so photons are conserved to
+    rounding and area[a] b_a P[a, b] = area[b] b_b P[b, a].
 
     Args:
         radius: Node radii, m, increasing in (0, cell_radius), (n,); e.g. RadialGrid.r.
         cell_radius: Wall radius R, m.
         absorption: Absorption coefficients k_j > 0, 1/m, (m,).
         emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+        scale: Absorption scale b_i > 0 of each annulus, (n,), or None for UNIT_SCALE
+            everywhere (absorption k itself).
 
     Returns:
         The CylinderOperator.
 
     Raises:
-        ValueError: If the nodes are not increasing inside (0, cell_radius).
+        ValueError: If the nodes are not increasing inside (0, cell_radius), or the scale
+            is not finite and positive on every node.
     """
     radius = np.asarray(radius, dtype=float)
     if not (radius[0] > 0 and radius[-1] < cell_radius and np.all(np.diff(radius) > 0)):
@@ -342,7 +353,9 @@ def cylinder_operator(
         )
     else:
         bounds = np.concatenate([[0.0], (radius[1:] + radius[:-1]) / 2, [cell_radius]])
-    table = _chord_table(2 * cell_radius, absorption, emission)
+    scale = _absorption_scale(scale, radius.size)
+    longest = 2 * cell_radius * np.max(scale, initial=UNIT_SCALE)
+    table = _chord_table(longest, absorption, emission)
     n = radius.size
     nodes, weights = np.polynomial.legendre.leggauss(CHORD_NODES)
     flux = np.zeros((n, n + 1))  # emitter annulus x (absorber annulus, then the wall)
@@ -352,11 +365,39 @@ def cylinder_operator(
         for node, weight in zip((nodes + 1) / 2, weights / 2, strict=True):
             y = bounds[inner + 1] - width * node**2
             dy = 4 * width * node * weight  # |dy/du| du, doubled for the lines at -y
-            line_flux, line_length = _line_probabilities(table, bounds[inner:], y)
+            line_flux, line_length = _line_probabilities(
+                table, bounds[inner:], y, scale[inner:]
+            )
             flux[inner:, inner:n] += dy * line_flux[:, :-1]
             flux[inner:, n] += dy * line_flux[:, -1]
             length[inner:] += dy * line_length
     return CylinderOperator(flux[:, :n] / length[:, None], flux[:, n] / length, length)
+
+
+def _absorption_scale(scale, count: int) -> np.ndarray:
+    """Absorption scale per annulus: UNIT_SCALE for None, else the checked array.
+
+    Args:
+        scale: Scale b_i per annulus, (count,), or None.
+        count: Number of annuli.
+
+    Returns:
+        The scale, float, (count,).
+
+    Raises:
+        ValueError: If the scale has another shape or is not finite and positive.
+    """
+    if scale is None:
+        return np.full(count, UNIT_SCALE)
+    else:
+        scale = np.asarray(scale, dtype=float)
+    if scale.shape != (count,) or not np.all(np.isfinite(scale) & (scale > 0)):
+        raise ValueError(
+            f"need a finite positive absorption scale of shape ({count},); got shape "
+            f"{scale.shape}, range {np.min(scale, initial=np.inf)} ... {np.max(scale, initial=-np.inf)}"
+        )
+    else:
+        return scale
 
 
 def _chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline:
@@ -372,7 +413,7 @@ def _chord_table(longest: float, absorption, emission) -> interpolate.CubicSplin
 
 
 def _line_probabilities(
-    table: interpolate.CubicSpline, bounds: np.ndarray, y: float
+    table: interpolate.CubicSpline, bounds: np.ndarray, y: float, scale: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Flux between the annuli crossed by the line of impact parameter y, and their lengths.
 
@@ -381,28 +422,50 @@ def _line_probabilities(
         bounds: Annulus boundaries from the innermost annulus the line crosses to the wall,
             (count + 1,), with bounds[0] <= y < bounds[1].
         y: Impact parameter, m.
+        scale: Absorption scale of the same annuli, (count,).
 
     Returns:
         Length-weighted probabilities (count, count + 1): [a, b] for absorption in annulus b, last
         column for escape; and the chord length in each annulus, (count,).
     """
     half = np.sqrt(bounds[1:] ** 2 - y**2)
+    depth = _scaled_half_chords(half, scale)
     points = np.concatenate([-half[::-1], half])
+    optical = np.concatenate([-depth[::-1], depth])  # b-weighted positions, m
     count = half.size
     annulus = np.abs(
         np.arange(2 * count - 1) - (count - 1)
     )  # segment -> annulus, relative
-    reach = np.maximum(points[None, :] - points[:, None], 0.0)
+    reach = np.maximum(optical[None, :] - optical[:, None], 0.0)
     flight = _log_table(table, reach)
     second = flight[:-1, :-1] - flight[1:, :-1] - flight[:-1, 1:] + flight[1:, 1:]
     segment = np.diff(points)
-    pair = second + np.diag(segment)
-    escape = flight[:-1, -1] - flight[1:, -1]
+    # a photon is born uniformly in length: the b-weighted flights are divided by its b
+    emitter = scale[annulus]
+    pair = second / emitter[:, None] + np.diag(segment)
+    escape = (flight[:-1, -1] - flight[1:, -1]) / emitter
     onehot = np.equal.outer(annulus, np.arange(count)).astype(float)
     flux = np.concatenate(
         [onehot.T @ pair @ onehot, (onehot.T @ escape)[:, None]], axis=1
     )
     return flux, onehot.T @ segment
+
+
+def _scaled_half_chords(half: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    """b-weighted lengths from the chord middle to each outer crossing, m.
+
+    int_0^{h_k} b = b_k h_k - sum_{j < k} (b_(j+1) - b_j) h_j (summation by parts of
+    sum_j b_j (h_j - h_(j-1))), which returns h itself, bit for bit, when b is uniform 1.
+
+    Args:
+        half: Half chords h_k to the outer bound of each crossed annulus, m, (count,).
+        scale: Absorption scale b_k of the same annuli, (count,).
+
+    Returns:
+        Weighted half chords, (count,).
+    """
+    steps = np.cumsum(np.diff(scale) * half[:-1])
+    return scale * half - np.concatenate([[0.0], steps])
 
 
 def holstein_solve(operator: CylinderOperator, source: np.ndarray) -> np.ndarray:

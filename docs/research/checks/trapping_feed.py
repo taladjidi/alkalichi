@@ -3,10 +3,18 @@
 One-off calculation record (not part of alkalichi). Question: what does the trapped light do
 to chi(r) near the entrance window at the working point (150 C, 5 W, w = 2.23 mm, -2.5 GHz)?
 
-Photon side: trapping_profile.py's uniform-bleaching Holstein solve (k -> b k, infinite
-cylinder, two CFR emission bounds). Its source scale (laser absorption relative to the linear
-alpha) was a free parameter there (SOURCE_SCALES); here it is closed with tier 1 at every
-radius, by fixed-point iteration: s(r) = f p R_L(r) / Gamma x Im chi(I(r), R_trap(r)) / Im chi(0, 0).
+Photon side: Holstein solve in an infinite cylinder, two CFR emission bounds, with two
+bleaching models side by side. Uniform: trapping_profile.py's k -> b k with one b, the on-axis
+one (bleached_axis). Local: k(r, nu) = b(r) k(nu) (cylinder_operator's scale), with
+b_i = 1 - (1 + g_g / g_e) n_i on every node, the Holstein n of the operator built from b; the
+vector fixed point is solved by Newton-Krylov in ln b (scipy newton_krylov with restarted
+GMRES): the map b -> 1 - 1.5 n(b) has slope ~ -7 on axis, so Picard diverges; Anderson mixing
+took 4 times the operator builds of Newton (118 vs 31, Voigt); newton_krylov's default LGMRES,
+which carries Krylov vectors across Newton steps, stalled at |b - 1 + 1.5 n| = 0.47 on the
+Doppler case, where GMRES converges (51 builds).
+The source scale (laser absorption relative to the linear alpha) was a free parameter in
+trapping_profile.py (SOURCE_SCALES); here it is closed with tier 1 at every radius, by
+fixed-point iteration: s(r) = f p R_L(r) / Gamma x Im chi(I(r), R_trap(r)) / Im chi(0, 0).
 f brackets the Rayleigh light re-absorbed in the cell: 1 (none) to p_eff / p (all of it put
 back on the beam profile, at the linear alpha; trapping_profile.py's upper variant).
 Atom side: tier 1 on the production basis at (I(r), R_trap(r)), against the same atom at
@@ -14,19 +22,23 @@ Atom side: tier 1 on the production basis at (I(r), R_trap(r)), against the same
 emission of the local excited fraction. (R_net / b at every radius, trapping_profile.py's
 conversion, is not used off axis: atoms fed with it absorb 3.6 times the photon side's net.)
 
-shortcut: one bleaching factor b (the on-axis one) for the photon transport at every radius,
-no z dependence; upgrade to an (r, z) operator with local k(r) when the numbers are to be more
-than a bracket. Expected bias, not tested: the real periphery absorbs more than b k
-(k(r) >= b k), so the model overstates the escape and R_trap(0) is probably a low estimate.
+shortcuts: no z dependence (an (r, z) operator when the numbers are to be more than a
+bracket); the local model bleaches every hyperfine line of k(nu) by the same b(r) (separable),
+while the pumped ground populations bleach the F = 1 and F = 2 lines differently. The uniform
+model overstates the escape (its periphery absorbs b k < b(r) k); the local model gives the
+size of that bias. At a fixed source that bias lowers R_trap(0); with the source closed by
+tier 1, the brighter periphery of the local model also lowers the laser absorption in the beam
+wings, so R_trap(0) can move either way (summary table at the end).
 
 Checks printed. (1) Photon balance: the trapped light the tier-1 atoms absorb net,
 sum_a A_a R (1 - (1 + g_g / g_e) n_e), over the photon side's net absorption; 1 if the atom
 side takes what the transport delivers. (2) Tier 1's n_e against the Holstein n(r): given
 R_trap this is tier 1's rate-equation limit R / (Gamma + (1 + g_g / g_e) R) under the trapped
 light, up to the direct laser excitation that the Holstein n leaves out; it does not test the
-transport. (3) The residual of the fixed point.
+transport. (3) The residual of the source fixed point. (4) The residual |b - 1 + 1.5 n| of the
+bleaching: on axis for the uniform model, the largest over the nodes for the local one.
 
-Usage (repo venv, through the job queue; a few minutes on an M3 Max):
+Usage (repo venv, through the job queue; about 7 minutes on an M3 Max, 95-115 s per case):
     uv run --no-sync python docs/research/checks/trapping_feed.py
 """
 
@@ -37,6 +49,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from scipy import optimize
 
 import trapping_profile as tp
 from alkalichi import trapping
@@ -62,6 +75,13 @@ GAUSSIAN_EXPONENT = 2.0  # I(r) = I0 exp(-2 r^2 / w^2) with I0 = 2 P / (pi w^2):
 PHASE_PER_CHI = 0.5  # d phi / dz = (k / 2) Re chi, paraxial propagation (docs/explanation/tiers.md)
 MILLIMETRE = 1e-3  # m
 BICKLEY_ORDER = 2  # Ki_2(alpha R): share of the Rayleigh light from the axis that reaches the wall (trapping_profile.py)
+BETA = 1 + tp.DEGENERACY_RATIO  # 1 + g_g / g_e: net absorption is b = 1 - BETA n_e of the unbleached k
+BLEACH_TOLERANCE = 1e-6  # max over nodes of |b - 1 + BETA n| of the local fixed point; Newton went 6e-5 -> 2e-9 in one step (128 nodes, Voigt)
+BLEACH_ITERATIONS = 20  # cap of Newton steps; the Voigt test above took 3 (31 operator builds), Doppler x 1.2958 51 builds
+KRYLOV_STEP = 1e-6  # relative finite-difference step in ln b of the Jacobian-vector products (newton_krylov rdiff)
+KRYLOV_METHOD = "gmres"  # inner solver of newton_krylov; its default lgmres stalled on the Doppler case (module docstring)
+KRYLOV_VECTORS = 40  # GMRES Krylov vectors per Newton step (newton_krylov inner_maxiter); 128 gave the same 51 builds, Doppler x 1.2958
+SUMMARY_RADII = (0.0, 2e-3, 6e-3)  # m; radii of the side-by-side summary
 
 
 class Photon(NamedTuple):
@@ -80,13 +100,23 @@ class Photon(NamedTuple):
 
 
 class Solved(NamedTuple):
-    """One Holstein solve: bleaching factor, excited fraction, net and gross rates, annulus areas."""
+    """One Holstein solve: bleaching profile, excited fraction, net and gross rates, annulus areas."""
 
-    bleach: float
+    bleach: np.ndarray  # b(r) of the transport; uniform for the on-axis model
     excited: np.ndarray  # Holstein n(r), without the direct laser excitation
     net: np.ndarray  # s^-1 per atom
     rate: np.ndarray  # gross R_trap(r), s^-1 per ground-state atom
     area: np.ndarray  # m^2
+    residual: float  # |b - 1 + BETA n|: on axis (uniform), largest over the nodes (local)
+
+
+class Closed(NamedTuple):
+    """Source fixed point: laser absorption over linear per node, the Holstein solve, residual and steps."""
+
+    saturation: np.ndarray
+    solved: Solved
+    residual: float
+    steps: int
 
 
 def photon_side() -> Photon:
@@ -144,25 +174,50 @@ def evaluate(atom, intensity, rate):
     return np.asarray(chi), np.asarray(excited)
 
 
-def holstein(source, photon, emission) -> Solved:
-    """Uniform-bleaching Holstein solve for the source, and the gross rate of the local excited fraction."""
+def holstein_uniform(source, photon, emission, guess) -> Solved:
+    """Uniform-bleaching Holstein solve for the source, and the gross rate of the local excited fraction.
+
+    guess is not used (the bisection brackets b itself); it keeps close_source's solver signature.
+    """
     b, n, absorbed, _ = tp.bleached_axis(photon.spectrum, emission, photon.radius, source, False)
     operator, _ = tp.bleached_solve(photon.spectrum, emission, photon.radius, source, False, b)
     net = photon.gamma * absorbed
-    return Solved(b, n, net, net / (1 - (1 + tp.DEGENERACY_RATIO) * n), operator.area)
+    return Solved(np.full_like(n, b), n, net, net / (1 - BETA * n), operator.area, abs(b - 1 + BETA * n[0]))
 
 
-def close_source(photon, emission, atom, absorption, factor):
-    """Fixed point of the laser source with tier 1's local absorption: saturation(r), solve, residual, steps."""
+def local_solve(bleach, photon, emission, source):
+    """Operator with absorption b(r) k(nu) and its Holstein excited fraction."""
+    operator = trapping.cylinder_operator(photon.radius, CELL_RADIUS, photon.spectrum.absorption, emission, bleach)
+    return operator, trapping.holstein_solve(operator, source)
+
+
+def bleach_residual(log_bleach, photon, emission, source):
+    """b - 1 + BETA n(b) per node, b = exp(log_bleach): zero at the local fixed point."""
+    bleach = np.exp(log_bleach)
+    return bleach - 1 + BETA * local_solve(bleach, photon, emission, source)[1]
+
+
+def holstein_local(source, photon, emission, guess) -> Solved:
+    """Local-bleaching Holstein solve, b(r) = 1 - BETA n(r), by Newton-Krylov in ln b from the guess b(r)."""
+    residual = functools.partial(bleach_residual, photon=photon, emission=emission, source=source)
+    log_bleach = optimize.newton_krylov(residual, np.log(guess), f_tol=BLEACH_TOLERANCE, rdiff=KRYLOV_STEP,
+                                        method=KRYLOV_METHOD, inner_maxiter=KRYLOV_VECTORS, maxiter=BLEACH_ITERATIONS)
+    bleach = np.exp(log_bleach)
+    operator, n = local_solve(bleach, photon, emission, source)
+    net = photon.gamma * trapping.reabsorbed(operator, n)
+    return Solved(bleach, n, net, net / (1 - BETA * n), operator.area, float(np.max(np.abs(bleach - 1 + BETA * n))))
+
+
+def close_source(photon, emission, atom, absorption, factor, solve, saturation, guess) -> Closed:
+    """Fixed point of the laser source with tier 1's local absorption, from saturation(r) and the bleaching guess b(r)."""
     intensity = np.maximum(photon.intensity0 * photon.beam, INTENSITY_FLOOR)
-    saturation = np.ones_like(photon.radius)
     for step in range(1, SOURCE_ITERATIONS + 1):
-        solved = holstein(factor * saturation * photon.source, photon, emission)
+        solved = solve(factor * saturation * photon.source, photon, emission, guess)
         update = evaluate(atom, intensity, solved.rate)[0].imag / absorption
         residual = float(np.max(np.abs(update - saturation) * photon.beam))
         if residual < SOURCE_TOLERANCE:
-            return saturation, solved, residual, step
-        saturation = update
+            return Closed(saturation, solved, residual, step)
+        saturation, guess = update, solved.bleach
     raise RuntimeError(f"source fixed point not converged: residual {residual:.2e} after {SOURCE_ITERATIONS} steps")
 
 
@@ -197,15 +252,44 @@ def print_table(radius, columns):
         print(f"{r/MILLIMETRE:6.2f}  {values}", flush=True)
 
 
-def report(name, factor, photon, atom, linear):
-    saturation, solved, residual, steps = close_source(photon, photon.emissions[name], atom, linear.imag, factor)
-    columns = profile(photon, atom, linear, solved.rate) | {"Holstein n": solved.excited}
+def report(name, factor, model, closed, photon, atom, linear):
+    """Print one closed case with its profile table; return its summary row."""
+    solved = closed.solved
+    columns = profile(photon, atom, linear, solved.rate) | {"Holstein n": solved.excited, "b": solved.bleach}
     weight = solved.area * photon.beam
-    print(f"=== emission {name}, source factor {factor:.4f}: b = {solved.bleach:.4f}, "
+    balance = photon_balance(columns, solved)
+    print(f"=== {model} b, emission {name}, source factor {factor:.4f}: b(0) = {solved.bleach[0]:.4f}, "
           f"R_trap(0) = {solved.rate[0]:.3e} s^-1 = {solved.rate[0]/photon.transit:.0f} transit rates; "
-          f"laser absorption / linear {saturation[0]:.4f} on axis, {weight @ saturation / weight.sum():.4f} beam average; "
-          f"fixed point residual {residual:.1e} after {steps} steps; photon balance {photon_balance(columns, solved):.4f}")
+          f"laser absorption / linear {closed.saturation[0]:.4f} on axis, {weight @ closed.saturation / weight.sum():.4f} beam average; "
+          f"fixed point residual {closed.residual:.1e} after {closed.steps} steps; photon balance {balance:.4f}; "
+          f"b residual {solved.residual:.1e}")
     print_table(photon.radius, columns)
+    at = functools.partial(np.interp, xp=photon.radius)
+    return [f"{name:8s}", f"{factor:6.4f}", f"{model:7s}", *(f"{at(r, fp=solved.bleach):.4f}" for r in SUMMARY_RADII),
+            f"{solved.rate[0]:.3e}", f"{solved.rate[0]/photon.transit:5.0f}",
+            *(f"{at(r, fp=columns['rad/mm (R)']):+.3f}" for r in SUMMARY_RADII),
+            f"{balance:.4f}", f"{closed.residual:.1e}/{closed.steps}", f"{solved.residual:.1e}"]
+
+
+def compare(name, factor, photon, atom, linear):
+    """Uniform then local bleaching for one emission and source factor; the local run starts from the uniform one."""
+    emission, ones = photon.emissions[name], np.ones_like(photon.radius)
+    uniform = close_source(photon, emission, atom, linear.imag, factor, holstein_uniform, ones, ones)
+    guess = np.maximum(1 - BETA * uniform.solved.excited, tp.BLEACH_FLOOR)
+    local = close_source(photon, emission, atom, linear.imag, factor, holstein_local, uniform.saturation, guess)
+    return [report(name, factor, model, closed, photon, atom, linear)
+            for model, closed in (("uniform", uniform), ("local", local))]
+
+
+def print_summary(rows):
+    """Side-by-side table of the summary rows of report."""
+    radii = [f"{r/MILLIMETRE:g}mm" for r in SUMMARY_RADII]
+    header = ["emission", "source", "b model", *(f"b({r})" for r in radii), "R_trap(0)", "/transit",
+              *(f"rad/mm({r})" for r in radii), "balance", "src res/steps", "b res"]
+    print("\n=== uniform vs local bleaching (rad/mm: (k/2) Re(chi - chi(0, 0)) under R_trap; b res: axis for uniform, max over nodes for local)")
+    print("  ".join(f"{h:>13}" for h in header))
+    for row in rows:
+        print("  ".join(f"{v:>13}" for v in row))
 
 
 def main():
@@ -215,9 +299,11 @@ def main():
     print(f"I0 = {photon.intensity0:.4e} W/m^2, transit = {photon.transit:.4e} s^-1, chi(0, 0) = {linear:.6e}; "
           f"(k/2) Re chi(0, 0) = {PHASE_PER_CHI*photon.wavenumber*linear.real*MILLIMETRE:.3f} rad/mm; "
           f"Rayleigh source factor p_eff / p = {photon.rayleigh:.4f}")
+    rows = []
     for name in photon.emissions:
         for factor in (1.0, photon.rayleigh):
-            report(name, factor, photon, atom, linear)
+            rows += compare(name, factor, photon, atom, linear)
+    print_summary(rows)
 
 
 if __name__ == "__main__":
