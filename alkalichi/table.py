@@ -14,7 +14,7 @@ from alkalichi import native
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import SuperOperators, build_superoperators
+from alkalichi.liouvillian import SuperOperators, _superoperators
 from alkalichi.precision import get_precision
 from alkalichi.steady import SOLVER_PRECISION, solver_precision
 from alkalichi.susceptibility import (
@@ -304,17 +304,6 @@ def _check_converged(converged: np.ndarray) -> None:
         )
     else:
         pass
-
-
-_SUPEROPERATORS: dict[int, tuple[Basis, SuperOperators]] = {}
-
-
-def _superoperators(basis: Basis) -> SuperOperators:
-    """Superoperators of basis, built once per basis object and kept alive with it (as native.plan)."""
-    key = id(basis)
-    if key not in _SUPEROPERATORS:
-        _SUPEROPERATORS[key] = (basis, build_superoperators(basis))
-    return _SUPEROPERATORS[key][1]
 
 
 def _closure_chi(intensity, *, factor: float, rates: Rates, **kwargs):

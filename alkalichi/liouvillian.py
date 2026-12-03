@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 import numpy as np
+from jax import tree_util
 from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
 
@@ -62,6 +63,24 @@ class SuperOperators:
     thermal: np.ndarray
     trace_row: np.ndarray
     readout: dict[str, np.ndarray]
+
+
+tree_util.register_dataclass(
+    SuperOperators,
+    data_fields=[
+        "constant",
+        "detuning",
+        "rabi",
+        "self_broadening",
+        "transit",
+        "ground_relaxation",
+        "trapping",
+        "thermal",
+        "trace_row",
+        "readout",
+    ],
+    meta_fields=[],
+)  # a pytree, so that jitted functions take it as an argument (pumping._node_map, pumping._zero_nodes)
 
 
 def _fill_pair(
@@ -432,3 +451,14 @@ def build_superoperators(
         return restrict(sup, delta_m_sector(basis))
     else:
         return sup
+
+
+_SUPEROPERATORS: dict[int, tuple[Basis, SuperOperators]] = {}
+
+
+def _superoperators(basis: Basis) -> SuperOperators:
+    """build_superoperators(basis), built once per basis object and kept alive with it (as native.plan)."""
+    key = id(basis)
+    if key not in _SUPEROPERATORS:
+        _SUPEROPERATORS[key] = (basis, build_superoperators(basis))
+    return _SUPEROPERATORS[key][1]

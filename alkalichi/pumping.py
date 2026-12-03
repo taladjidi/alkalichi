@@ -12,6 +12,7 @@ production basis), build_pumping_table keeps one population per mirror pair (5 o
 PumpingTable.orbit maps them back to every sublevel.
 """
 
+import concurrent.futures
 import functools
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -25,7 +26,7 @@ from alkalichi import native
 from alkalichi.basis import Basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import SuperOperators, build_superoperators
+from alkalichi.liouvillian import SuperOperators, _superoperators
 from alkalichi.rates import most_probable_speed
 from alkalichi.steady import assemble_liouvillian
 from alkalichi.susceptibility import (
@@ -48,6 +49,8 @@ from alkalichi.table import (
 
 PUMPING_POINTS_PER_DECADE = 64  # log-I nodes per decade; the interpolation error scales as h^2 and was measured at 1e-4 relative chi with 64 per decade (150 C, -2 GHz, w 2.23 mm chi(I) map)
 WAIST_FOR_RATES = 1.0  # m; collision_rates needs a waist for Gamma_t, which tier 2 replaces by local_rate
+PUMPING_CHUNKS = 8  # node chunks solved on concurrent threads; 70 ms against 321 ms in one call, bit-identical (385 nodes, 23 classes, M3 Max; benchmarks/profiles/2026-12-03-setup-cost.md)
+PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
 
 
 class LocalPumping(NamedTuple):
@@ -234,6 +237,69 @@ def _zero_node_pumping(*, detunings, **kwargs) -> LocalPumping:
     return jax.vmap(lambda det: zero_field_pumping(detuning=det, **kwargs))(detunings)
 
 
+@functools.partial(jax.jit, static_argnames=("line", "slow", "fast"))
+def _node_map(
+    rabi, *, detunings, sup: SuperOperators, rates: Rates, line: str, slow, fast
+) -> LocalPumping:
+    """_node_pumping at each Rabi frequency, compiled once per shape and indices.
+
+    Args:
+        rabi: Rabi frequencies of the nodes, rad/s, (n_nodes,).
+        detunings: Class detunings, rad/s, (n_velocity,).
+        sup: Superoperators of the basis.
+        rates: Collision rates; transit = Gamma_loc.
+        line: Driven line.
+        slow: Indices of the ground populations in x, a tuple (static).
+        fast: Indices of the other coordinates in x, a tuple (static).
+
+    Returns:
+        The pumping per node and class.
+    """
+    kwargs = {"sup": sup, "line": line, "rates": rates, "detunings": detunings}
+    node = functools.partial(
+        _node_pumping, slow=np.asarray(slow), fast=np.asarray(fast), **kwargs
+    )
+    return jax.lax.map(node, rabi)
+
+
+@functools.partial(jax.jit, static_argnames=("line", "slow", "fast"))
+def _zero_nodes(
+    *, detunings, sup: SuperOperators, rates: Rates, line: str, slow, fast
+) -> LocalPumping:
+    """_zero_node_pumping compiled (eager, its jvp costs 0.85 s on the first call); see _node_map."""
+    kwargs = {"sup": sup, "line": line, "rates": rates, "detunings": detunings}
+    return _zero_node_pumping(slow=np.asarray(slow), fast=np.asarray(fast), **kwargs)
+
+
+def _node_chunk(rabi, **kwargs) -> LocalPumping:
+    """_node_map on one chunk, waited for: XLA runs a device's calls one at a time."""
+    return jax.block_until_ready(_node_map(rabi, **kwargs))
+
+
+def _concurrent_nodes(rabi, **kwargs) -> LocalPumping:
+    """_node_map in PUMPING_CHUNKS equal chunks on as many threads, the last padded with its edge node.
+
+    The worker threads do not inherit thread-local JAX contexts (jax.default_device,
+    jax.default_matmul_precision) of the caller: they run on the process defaults.
+
+    Args:
+        rabi: Rabi frequencies of the nodes, rad/s, (n_nodes,).
+        **kwargs: The other arguments of _node_map.
+
+    Returns:
+        The pumping per node and class, as _node_map(rabi, **kwargs).
+    """
+    n_nodes = rabi.shape[0]
+    size = -(-n_nodes // PUMPING_CHUNKS)
+    padded = jnp.pad(rabi, (0, size * PUMPING_CHUNKS - n_nodes), mode="edge")
+    with concurrent.futures.ThreadPoolExecutor(PUMPING_CHUNKS) as pool:
+        chunks = pool.map(
+            functools.partial(_node_chunk, **kwargs),
+            padded.reshape(PUMPING_CHUNKS, size),
+        )
+        return jax.tree.map(lambda *c: jnp.concatenate(c)[:n_nodes], *chunks)
+
+
 def _stack_nodes(
     zero: LocalPumping, nodes: LocalPumping, scale: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -352,6 +418,9 @@ def build_pumping_table(
     kept populations back to every sublevel. Otherwise every population is kept, silently:
     table.orbit.shape (n_sublevels, n_g) tells whether the table was reduced.
 
+    Without basis and rates, the table is memoised on the arguments (the PUMPING_CACHE_SIZE
+    latest): an equal call returns the same table, whose arrays are read-only.
+
     Args:
         temperature: Cell temperature, K.
         detuning: Lab detuning from detuning_reference, Hz.
@@ -380,11 +449,71 @@ def build_pumping_table(
             arguments or a thermal source off the ground populations.
     """
     check_cell(temperature, detuning)
-    n_points = table_points(intensity_min, intensity_max, points_per_decade)
-    if basis is None:
-        basis = production_basis()
+    settings = (
+        detuning_reference,
+        float(local_rate),
+        float(intensity_min),
+        float(intensity_max),
+        points_per_decade,
+        n_velocity,
+        use_reflection,
+    )
+    if basis is None and rates is None:
+        return _production_table(float(temperature), float(detuning), *settings)
     else:
-        pass
+        default = production_basis() if basis is None else basis
+        return _pumping_table(temperature, detuning, default, rates, *settings)
+
+
+@functools.lru_cache(maxsize=PUMPING_CACHE_SIZE)
+def _production_table(
+    temperature: float,
+    detuning: float,
+    detuning_reference: str,
+    local_rate: float,
+    intensity_min: float,
+    intensity_max: float,
+    points_per_decade: int,
+    n_velocity: int | None,
+    use_reflection: bool,
+) -> PumpingTable:
+    """_pumping_table on the production basis with collision_rates, memoised; its arrays are read-only."""
+    table = _pumping_table(
+        temperature,
+        detuning,
+        production_basis(),
+        None,
+        detuning_reference,
+        local_rate,
+        intensity_min,
+        intensity_max,
+        points_per_decade,
+        n_velocity,
+        use_reflection,
+    )
+    for value in vars(table).values():
+        if isinstance(value, np.ndarray):
+            value.flags.writeable = False
+        else:
+            pass  # scalars and names are immutable
+    return table
+
+
+def _pumping_table(
+    temperature: float,
+    detuning: float,
+    basis: Basis,
+    rates: Rates | None,
+    detuning_reference: str,
+    local_rate: float,
+    intensity_min: float,
+    intensity_max: float,
+    points_per_decade: int,
+    n_velocity: int | None,
+    use_reflection: bool,
+) -> PumpingTable:
+    """build_pumping_table on a given basis, after check_cell (see there)."""
+    n_points = table_points(intensity_min, intensity_max, points_per_decade)
     line = DETUNING_REFERENCES[detuning_reference].line
     delta = core_detuning(basis, detuning, detuning_reference)
     if rates is None:
@@ -398,21 +527,21 @@ def build_pumping_table(
         )
     else:
         pass
-    sup = build_superoperators(basis)
+    sup = _superoperators(basis)
     slow, fast = slow_fast_indices(basis, sup)
     velocities, weights = doppler_mesh(n_velocity)
+    positive = table_intensities(intensity_min, intensity_max, n_points)
     kwargs = {
         "sup": sup,
         "line": line,
         "rates": rates,
-        "slow": slow,
-        "fast": fast,
+        "slow": tuple(slow.tolist()),
+        "fast": tuple(fast.tolist()),
         "detunings": _class_detunings(delta, rates, velocities),
     }
-    positive = table_intensities(intensity_min, intensity_max, n_points)
     rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
-    nodes = jax.lax.map(functools.partial(_node_pumping, **kwargs), rabi)
-    zero = _zero_node_pumping(**kwargs)
+    nodes = _concurrent_nodes(rabi, **kwargs)
+    zero = _zero_nodes(**kwargs)
     scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
     generator, readout, trace = _stack_nodes(zero, nodes, scale)
     thermal = np.asarray(sup.thermal[slow])

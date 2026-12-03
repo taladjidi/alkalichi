@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import jax.numpy as jnp
 import numpy as np
 from jax import Array, tree_util
-from scipy import fft, integrate, special
+from scipy import fft, special
 
 from alkalichi import hierarchical
 
@@ -43,6 +43,9 @@ def kernel(radius: float, speed: float, rate: float) -> float:
     Returns:
         G(r), s m^-2.
     """
+    # imported here, not at the top: 60-85 ms of the package import, for tests and docs
+    from scipy import integrate
+
     integrand = functools.partial(_kernel_integrand, radius * rate / speed)
     value, _ = integrate.quad(
         integrand, 0.0, np.inf, epsabs=0.0, epsrel=KERNEL_QUAD_RTOL

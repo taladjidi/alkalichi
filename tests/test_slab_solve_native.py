@@ -366,7 +366,7 @@ def test_default_method_and_fallback(monkeypatch):
         chi_map(medium, intensity, method="native")
 
 
-def test_rejects_bad_methods_states_and_arrays():
+def test_rejects_bad_methods_states_and_arrays(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     table = medium.table
@@ -380,6 +380,8 @@ def test_rejects_bad_methods_states_and_arrays():
     for method in ("native", "jax"):
         with pytest.raises(ValueError, match="initial state shape"):
             chi_map(medium, intensity, initial=short, method=method)
+    # one restart: the cap, not the unreachable tolerance, ends the solve (5.8 s at 40)
+    monkeypatch.setattr(nonlocal_chi, "MAX_RESTARTS", 1)
     with pytest.raises(RuntimeError, match="did not converge"):
         chi_map(medium, intensity, tolerance=UNREACHABLE_TOLERANCE, method="native")
     with pytest.raises(ValueError, match="need intensity"):
