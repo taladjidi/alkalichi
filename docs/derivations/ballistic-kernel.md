@@ -14,16 +14,16 @@ diffusion cannot replace it. The last section checks the closed forms against al
 ## The kinetic equation
 
 Take one ground population of one Doppler class, with density
-$f(\mathbf{r}, \mathbf{v}_\perp)$ at the point $\mathbf{r} = (x, y)$ of the transverse
+$\varphi(\mathbf{r}, \mathbf{v}_\perp)$ at the point $\mathbf{r} = (x, y)$ of the transverse
 plane per unit transverse velocity $\mathbf{v}_\perp = (v_x, v_y)$, and
-$F = \int f\,\mathrm{d}^2v_\perp$.
+$F = \int \varphi\,\mathrm{d}^2v_\perp$.
 Collisions at the rate $\gamma_c$ redraw $\mathbf{v}_\perp$ from the Maxwellian
 $M(\mathbf{v}_\perp) = e^{-v_\perp^2/u^2}/(\pi u^2)$, and the closure of
 {doc}`../explanation/nonlocal` hands the pumping and the source to the same Maxwellian, so
 in steady state, with the local pumping generator $S$ and the source $s$ of that page,
 
 $$
-\mathbf{v}_\perp\cdot\nabla f + \gamma_c f = M(\mathbf{v}_\perp)\,Q(\mathbf{r}), \qquad
+\mathbf{v}_\perp\cdot\nabla \varphi + \gamma_c \varphi = M(\mathbf{v}_\perp)\,Q(\mathbf{r}), \qquad
 Q = (\gamma_c + S)\,F + s .
 $$
 
@@ -32,7 +32,7 @@ $\mathbf{r} - \mathbf{v}_\perp t$ a time $t$ earlier and has escaped collisions 
 probability $e^{-\gamma_c t}$. Summing the source over its past path,
 
 $$
-f(\mathbf{r}, \mathbf{v}_\perp) = M(\mathbf{v}_\perp)\int_0^\infty e^{-\gamma_c t}\,
+\varphi(\mathbf{r}, \mathbf{v}_\perp) = M(\mathbf{v}_\perp)\int_0^\infty e^{-\gamma_c t}\,
 Q(\mathbf{r} - \mathbf{v}_\perp t)\,\mathrm{d}t .
 $$
 
@@ -62,7 +62,7 @@ assert along_path.subs(t, 0) == source(x, y)
 
 ## The real-space kernel
 
-Integrate $f$ over $\mathbf{v}_\perp$ and change variables to the starting point
+Integrate $\varphi$ over $\mathbf{v}_\perp$ and change variables to the starting point
 $\mathbf{r}' = \mathbf{r} - \mathbf{v}_\perp t$, with Jacobian $t^2$. Then
 $F = G \circledast Q$, the equation of {doc}`../explanation/nonlocal`, with
 
@@ -212,7 +212,7 @@ axis_numbers = [sp.lambdify(waist_ratio, e, "mpmath") for e in (ballistic_axis, 
 shares = {}
 print("w/ell   flight   diffusion   diffusion/flight")
 for ratio in WAIST_RATIOS:
-    flight, diffusion = (float(f(mpmath.mpf(ratio))) for f in axis_numbers)
+    flight, diffusion = (float(number(mpmath.mpf(ratio))) for number in axis_numbers)
     shares[ratio] = diffusion / flight
     print(f"{ratio:5.1f}   {flight:6.4f}   {diffusion:9.4f}   {shares[ratio]:16.3f}")
 assert all(share < 1 for share in shares.values())
@@ -227,8 +227,11 @@ a third of the response: the transport has to keep the full $\tilde G(q)$.
 
 Compare {func}`~alkalichi.ballistic.kernel` with the closed form that sympy gives for the
 $\xi$ integral (a Meijer G function) and {func}`~alkalichi.ballistic.kernel_multiplier`
-with the erfc form (exact $1/\gamma_c$ at $q = 0$), both in [mpmath](https://mpmath.org).
-Then convolve Gaussian beams with $G$ on a {func}`~alkalichi.ballistic.radial_grid`, as
+with the erfc form (exact $1/\gamma_c$ at $q = 0$), both in [mpmath](https://mpmath.org),
+down to $r\gamma_c/u = 10^{-10}$ (below, the quadrature of `kernel` loses digits:
+$10^{-10}$ relative at $10^{-11}$, far inside the first node of any grid). Their Hankel
+transform $2\pi\int_0^\infty G(r)J_0(qr)\,r\,\mathrm{d}r$ ties `kernel` to
+`kernel_multiplier`. Then convolve Gaussian beams with $G$ on a {func}`~alkalichi.ballistic.radial_grid`, as
 tier 2 does, against the exact profile
 $\gamma_c\int_0^\infty e^{-\gamma_c t}\,(\text{spread beam})\,\mathrm{d}t$, integrated by
 scipy in $\tau = \gamma_c t$. The Meijer G form of $G$ is
@@ -240,12 +243,12 @@ kernel_closed
 
 ```{code-cell} python
 import numpy as np
-from scipy import integrate
+from scipy import integrate, special
 
 from alkalichi.ballistic import kernel, kernel_multiplier, radial_grid
 
 REFERENCE_DIGITS = 40  # decimal digits of the mpmath closed forms; float64 has 16
-RADII = np.logspace(-9, -2, 8)  # m; r << ell to r >> ell for the speeds and rates below
+RADII = np.logspace(-10, -2, 9)  # m; r gamma / u from 1e-10 for the speeds and rates below to r >> ell
 SPEEDS = (1e2, 3e2, 1e3)  # m/s; around the most probable speed u of an alkali vapour
 RATES = (1e3, 1e5, 1e7)  # s^-1; around the default gamma_c = R_SE of tier 2
 WAVENUMBERS = np.logspace(0, 7, 8)  # rad/m; q << 1/ell to q >> 1/ell
@@ -257,6 +260,9 @@ QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for the exact profile
 KERNEL_TOLERANCE = 1e-13  # relative; measured 4.8e-15
 MULTIPLIER_TOLERANCE = 1e-13  # relative; measured 8.6e-16
 GRID_TOLERANCE = 1e-7  # relative; measured 5.1e-9
+HANKEL_SCALED_WAVENUMBERS = (0.0, 0.3, 1.0, 3.0)  # q ell, at GRID_SPEED and GRID_RATE
+HANKEL_TOLERANCE = 1e-12  # relative; measured 1.8e-14
+HANKEL_SUBINTERVALS = 500  # scipy quad limit; above its default 50 for the J_0 oscillations
 
 mpmath.mp.dps = REFERENCE_DIGITS
 tau = sp.Symbol("tau", positive=True)
@@ -279,6 +285,19 @@ multiplier_error = max(
 assert all(float(kernel_multiplier(0.0, float(speed), float(rate))) == 1 / float(rate) for speed, rate in cases)
 
 mean_free_path = GRID_SPEED / GRID_RATE
+
+
+def hankel_integrand(scaled_radius, scaled_wavenumber):
+    """2 pi G(r) J_0(q r) r in units of ell^2, at r = scaled_radius ell and q = scaled_wavenumber / ell."""
+    radius = scaled_radius * mean_free_path
+    return 2 * np.pi * kernel(radius, GRID_SPEED, GRID_RATE) * special.j0(scaled_wavenumber * scaled_radius) * radius * mean_free_path
+
+
+hankel_error = 0.0
+for scaled in HANKEL_SCALED_WAVENUMBERS:
+    transform = integrate.quad(hankel_integrand, 0, np.inf, args=(scaled,), limit=HANKEL_SUBINTERVALS, epsabs=0, epsrel=QUAD_RTOL)[0]
+    hankel_error = max(hankel_error, abs(transform / float(kernel_multiplier(scaled / mean_free_path, GRID_SPEED, GRID_RATE)) - 1))
+
 grid = radial_grid(GRID_POINTS, GRID_REACH * mean_free_path)
 convolve = grid.convolver(kernel_multiplier(grid.wavenumber(), GRID_SPEED, GRID_RATE))
 grid_error = 0.0
@@ -291,6 +310,7 @@ for ratio in GRID_WAIST_RATIOS:
 
 assert kernel_error < KERNEL_TOLERANCE
 assert multiplier_error < MULTIPLIER_TOLERANCE
+assert hankel_error < HANKEL_TOLERANCE
 assert grid_error < GRID_TOLERANCE
-print(f"largest relative difference: kernel {float(kernel_error):.1e}, multiplier {float(multiplier_error):.1e}, radial grid {grid_error:.1e}")
+print(f"largest relative difference: kernel {float(kernel_error):.1e}, multiplier {float(multiplier_error):.1e}, Hankel {hankel_error:.1e}, radial grid {grid_error:.1e}")
 ```

@@ -150,7 +150,7 @@ x_j = j h, \quad h = \frac{12}{n-1}, \quad w_j = h\,\frac{e^{-x_j^2}}{\sqrt\pi},
 $$
 
 with the two end weights halved; the Gaussian weight at the edges is
-$e^{-36} = 2.3\times10^{-16}$. The mesh has an odd number $n$ of nodes so that $x = 0$ is
+$e^{-36} = 2.3\times10^{-16}$ (asserted on a library mesh in {doc}`../derivations/doppler`). The mesh has an odd number $n$ of nodes so that $x = 0$ is
 one of them. The figure shows the imaginary part of the integrand
 $\chi_{ux}\,e^{-x^2}/\sqrt\pi$ at weak field, at −2 GHz and on the F = 2 → F′ = 3
 resonance, with the nodes {func}`~alkalichi.susceptibility.default_velocity_points`
@@ -211,7 +211,11 @@ phase error over a cell of length $L$ is $kL|\delta\chi|/2$; the budget is π/50
 20 cm, a hundredth of π/50, the accuracy the lab quotes for its interferometric phase
 measurement (a figure of the lab, not of a publication). The Doppler average gets one
 tenth of that budget, with a safety factor 1.15 on the estimate (`PHASE_TARGET`,
-`DOPPLER_SHARE` and `DOPPLER_SAFETY` in {mod}`alkalichi.table`).
+`DOPPLER_SHARE` and `DOPPLER_SAFETY` in {mod}`alkalichi.table`). 1.15 covers the largest
+ratio of actual to estimated error, 1.14, measured where the estimate exceeds 10⁻¹² of a
+unit-amplitude line; below, the ratio reaches 2.2, and 13 between 10⁻¹⁴ and 10⁻¹³ (the
+floor of the scan), on errors of at most 1.05 × 10⁻¹², 6.1 × 10⁻¹³ of the line's peak
+([`doppler_safety_floor.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/doppler_safety_floor.py)).
 
 The figure compares the actual error of the weak-field $\chi(0)$ at −2 GHz with that tolerance.
 

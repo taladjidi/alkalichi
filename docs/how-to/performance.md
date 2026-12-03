@@ -43,7 +43,9 @@ table = build_chi_table(423.15, 2.23e-3, -2.0e9, method="direct")
 The two give the same production table to 2.7 × 10⁻¹⁴ relative at −2 GHz
 ({doc}`../explanation/poles`). The pole method ignores `devices` (it still checks
 them) and `batch_size`. The sections below on devices and mixed precision apply to
-`method="direct"` only.
+`method="direct"` only. On an x86-64 CPU with AVX2 and FMA the extension runs AVX2
+kernels; the environment variable `ALKALICHI_CPU_BASELINE=1` (exactly `1`, read at every
+call) forces its baseline kernels, to compare the two on one machine.
 
 ## Fewer intensities
 

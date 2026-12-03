@@ -49,12 +49,12 @@ as long as that of a 300² box; the errors and run times of each grid are in
 {doc}`../reference/tier2-accuracy`.
 
 ```{code-cell} python
-table = build_pumping_table(273.15 + 150.0, -2.0e9)
-transport = default_transport(table)
+pumping = build_pumping_table(273.15 + 150.0, -2.0e9)
+transport = default_transport(pumping)
 n_pixels, width = 64, 12e-3  # pixels per side, window width in m
 x = (np.arange(n_pixels) - (n_pixels - 1) / 2) * (width / n_pixels)
-medium = nonlocal_medium(plane_grid(x, x, transport.cell_radius), table, transport)
-print(f"{table.n_velocity} velocity classes, speed {transport.speed:.1f} m/s, "
+medium = nonlocal_medium(plane_grid(x, x, transport.cell_radius), pumping, transport)
+print(f"{pumping.n_velocity} velocity classes, speed {transport.speed:.1f} m/s, "
       f"collision rate {transport.rate:.3e} s^-1, cell radius {transport.cell_radius * 1e3:.1f} mm")
 ```
 
@@ -160,7 +160,7 @@ the table keeps: one per $m \to -m$ pair, 5 of the 8 sublevels
 1. If it is packed (`method="native"` or `"cuda"`, three axes), put it on the box with
    {func}`~alkalichi.native.unpack` and the medium's mask (`np.asarray` first for a
    `"cuda"` state).
-2. Map it to every sublevel with `table.orbit`; row $s$ is the sublevel
+2. Map it to every sublevel with `pumping.orbit`; row $s$ is the sublevel
    `basis.ground[s]` of the table's basis.
 3. Label each row with `basis.labels`: its `.f` and `.m`.
 
@@ -172,7 +172,7 @@ basis = production_basis()  # the default basis of build_pumping_table
 deviation = state.deviation
 if np.ndim(deviation) == 3:  # packed on the cell's pixels
     deviation = native.unpack(np.asarray(medium.mask), deviation)
-sublevels = np.einsum("sg,vg...->vs...", table.orbit, deviation)
+sublevels = np.einsum("sg,vg...->vs...", pumping.orbit, deviation)
 for s, level in enumerate(basis.ground):
     label = basis.labels[level]
     print(f"F = {label.f}, m = {label.m:+d}: delta summed over classes and pixels "

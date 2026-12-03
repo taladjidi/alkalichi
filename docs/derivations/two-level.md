@@ -74,7 +74,8 @@ Without transit the four equations are linearly dependent, so, as
 {func}`alkalichi.steady.steady_state` does, replace one of them by
 $\operatorname{Tr}\rho = 1$ and solve the rest. The solution depends on the rates only
 through the half width of the optical coherence $\gamma_\perp$ and the population decay
-rate $\Gamma_1$, so it is shown with $\Gamma$ and $\Gamma_\mathrm{self}$ eliminated:
+rate $\Gamma_1$, so it is shown with $\Gamma$ and $\Gamma_\mathrm{self}$ eliminated (the raw
+solution in $\Gamma$ and $\Gamma_\mathrm{self}$ is not shown; the asserts check the two agree):
 
 $$
 \gamma_\perp = \frac{\Gamma}{2} + \frac{\Gamma_\mathrm{self}}{2} + \Gamma_t, \qquad
@@ -189,10 +190,9 @@ the coherence in $\Omega$, $\rho_{eg} = a_1\Omega + a_3\Omega^3 + \dots$
 ({func}`alkalichi.susceptibility.coherence_cubic`). For the two-level atom
 
 ```{code-cell} python
-TAYLOR_CUBIC = 6  # 3!, the Taylor factor of the third derivative
-
-linear = sp.diff(coherence_closed, Omega).subs(Omega, 0)
-cubic = sp.simplify(sp.diff(coherence_closed, Omega, 3).subs(Omega, 0) / TAYLOR_CUBIC)
+taylor = sp.series(coherence_closed, Omega, 0, 4).removeO()
+linear = sp.factor(taylor.coeff(Omega, 1))
+cubic = sp.simplify(taylor.coeff(Omega, 3))
 rabi_squared_per_intensity = 2 * dipole**2 / (c * epsilon_0 * hbar**2)
 prefactor = 2 * density * dipole**2 / (epsilon_0 * hbar)
 

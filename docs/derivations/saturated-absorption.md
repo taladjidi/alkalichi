@@ -147,12 +147,13 @@ $s = I/2I_\mathrm{sat}$ with the resonant $I_\mathrm{sat}$ of {doc}`two-level`.
 ```{code-cell} python
 dipole, epsilon_0, hbar, c, intensity = sp.symbols("d varepsilon_0 hbar c I", positive=True)
 N_GROUND = 1  # n_g: the two transitions share g
+N_EXCITED = 1  # n_e for j = i: the probe and the pump share e
 
 
 def pumped_difference(level):
     """rho_gg - rho_ii = 1 - s sum_j c_ij L(Delta_j) for the probe on transition i = level."""
     pumps = ((1, S_1, Delta_1), (2, S_2, Delta_2))
-    return 1 - s * sum(S * (N_GROUND + (j == level)) * lorentzian(d, gamma) for j, S, d in pumps)
+    return 1 - s * sum(S * (N_GROUND + N_EXCITED * (j == level)) * lorentzian(d, gamma) for j, S, d in pumps)
 
 
 probe_closed = sp.sqrt(S_1) * Omega_p / 2 * (rho_gg - rho_11) * (sp.I * gamma - Delta_p) / (gamma**2 + Delta_p**2)
@@ -240,13 +241,13 @@ def hole(probe_strength, pump_strength, coupling, probe_centre, pump_centre):
 
 
 midpoint = (nu_i + nu_j) / 2
-dip_i = s * hole(S_i, S_i, 2, nu_i, nu_i).subs(nu, nu_i)
+dip_i = s * hole(S_i, S_i, N_GROUND + N_EXCITED, nu_i, nu_i).subs(nu, nu_i)
 crossover = s * (hole(S_i, S_j, N_GROUND, nu_i, nu_j) + hole(S_j, S_i, N_GROUND, nu_j, nu_i)).subs(nu, midpoint)
 gaussian_ratio = sp.exp(-(((nu_j - nu_i) / (2 * u_over_lambda)) ** 2))
 
 assert sp.simplify(background - sp.pi * nu_h) == 0
 assert sp.simplify(overlap - sp.pi * nu_h / 2 * lorentzian(nu - midpoint, nu_h)) == 0
-assert sp.simplify(sp.diff(probe_line * pump_line, shift).subs({nu: midpoint, shift: (nu_j - nu_i) / 2})) == 0
+assert sp.simplify((probe_line * pump_line).subs(nu, midpoint) - lorentzian(shift - (nu_j - nu_i) / 2, nu_h) ** 2) == 0  # peak 1 there
 assert sp.simplify(dip_i / (p * S_i * sp.pi * nu_h * velocity_weight(0)) - s * S_i) == 0
 assert sp.simplify(1 - pumped_difference(1).subs({Delta_1: 0, S_2: 0}) - 2 * s * S_1) == 0
 assert sp.simplify(crossover - s * p * sp.pi * nu_h * S_i * S_j * velocity_weight((nu_j - nu_i) / 2)) == 0
@@ -322,7 +323,10 @@ assert readout_error < READOUT_TOLERANCE
 Over the velocities, the quadrature of the explanation page's first-order check
 ({func}`~alkalichi.doppler.doppler_mesh` on 4001 nodes at its 25 °C), for the same two
 transitions, differs from the Doppler-limit closed forms by a fraction of order
-$\nu_h\lambda/u$ within $2\nu_h$ of the Lamb dips and the crossover.
+$\nu_h\lambda/u$ within $2\nu_h$ of the Lamb dips and the crossover. Both read the probe
+from the populations the pump leaves; with the pump–probe terms at the beat of the two
+beams the feature depths are 0.88 to 1.04 times these at $s = 0.5$
+({doc}`../explanation/saturated-absorption`).
 
 ```{code-cell} python
 from alkalichi.constants import transition_frequency
@@ -342,7 +346,7 @@ nodes, weights = doppler_mesh(MESH_POINTS)
 shifts = nodes * doppler_shift
 line_number = sp.lambdify((nu, nu_i), lorentzian(nu - nu_i, half_width))
 doppler_values = {nu_h: half_width, u_over_lambda: doppler_shift, p: 1, s: 1}
-pairs = [(i, j, N_GROUND + (i == j)) for i in range(2) for j in range(2)]
+pairs = [(i, j, N_GROUND + N_EXCITED * (i == j)) for i in range(2) for j in range(2)]
 hole_closed_sum = sp.lambdify(nu, sum(hole(strengths[i], strengths[j], n, centres[i], centres[j]) for i, j, n in pairs).subs(doppler_values))
 background_closed = sp.lambdify(nu, sum(S * sp.pi * nu_h * velocity_weight(nu - centre) for S, centre in zip(strengths, centres, strict=True)).subs(doppler_values))
 

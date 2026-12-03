@@ -66,6 +66,12 @@ for dz in (1e-3, 1e-4):
           f"nonlinear phase {np.angle(after[centre] / field[centre]):+.3f} rad")
 ```
 
+```{code-cell} python
+:tags: [remove-cell]
+coarse = medium_step(field, table, 1e-3)[centre] / field[centre]  # the dz = 1 mm step the text quotes
+assert (f"{np.angle(coarse):.1f}", f"{1 - abs(coarse) ** 2:.0%}") == ("-2.6", "6%")
+```
+
 Choose `dz` from the nonlinear phase per step,
 $\varphi_\mathrm{NL} = \tfrac{k}{2}\,|\operatorname{Re}[\chi(I_\mathrm{peak}) - \chi(0)]|\,\mathrm{d}z$,
 and the fraction of intensity absorbed per step, $k\operatorname{Im}\chi\,\mathrm{d}z$:

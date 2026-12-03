@@ -7,8 +7,12 @@ with the pumped atoms carried across the beam (tier 2). {doc}`../explanation/tie
 tells which one a question needs.
 
 The code of this page is not run when the documentation is built, because alkalichi
-does not depend on NLSE. It was run with alkalichi 4ff3c73 and NLSE 93d69b7 on an
-M3 Max (Metal backend), and the numbers in the comments are that run's.
+does not depend on NLSE. The numbers in the comments come from a run with alkalichi
+4ff3c73 and NLSE 93d69b7 on an M3 Max (Metal backend). The code has been edited since
+(it now takes `field_intensity` from {mod}`alkalichi.propagation`, and the slab solve
+stops at a relative residual of 10⁻⁵ by default) and has not been re-run in this form:
+expect the last digit to move. To re-run it, install both as below and run the two
+blocks in order in one Python session.
 
 ## Install both
 
@@ -32,23 +36,24 @@ pip install git+https://github.com/taladjidi/alkalichi   # anywhere else
 
 ```python
 import numpy as np
-from scipy.constants import c, epsilon_0
 
+from alkalichi.propagation import field_intensity
 from alkalichi.table import build_chi_table, table_intensities
 from NLSE import NLSE, ChiTable
 
-TEMPERATURE = 423.15  # K (150 °C)
-WAIST = 2.23e-3  # m, 1/e² intensity radius of the beam
-DETUNING = -2.0e9  # Hz from F = 2 → F′ = 3 of the ⁸⁷Rb D2 line
-LENGTH = 5e-3  # m of vapour
-WINDOW = 12.8e-3  # m, side of the computation window
+TEMPERATURE = 423.15  # K (150 °C), the reference regime of explanation/physical-system
+WAIST = 2.23e-3  # m, 1/e² intensity radius of the beam; reference regime
+DETUNING = -2.0e9  # Hz from F = 2 → F′ = 3 of the ⁸⁷Rb D2 line; reference regime
+LENGTH = 5e-3  # m of vapour; a slice of the 20 cm reference cell, for a short run
+WINDOW = 12.8e-3  # m, side of the computation window: 2.9 waists from the axis
 POWER = 1.0  # W
+TABLE_PIXELS = 256  # per side, 50 µm: 45 per waist
 
 
 def beam_power(simu, field):
-    """Power in W of a field whose intensity is c ε0 |E|² / 2."""
+    """Power in W of a field E in V/m, of intensity c ε0 |E|² / 2."""
     pixel = (simu.X[1] - simu.X[0]) * (simu.Y[1] - simu.Y[0])
-    return 0.5 * c * epsilon_0 * np.sum(np.abs(np.asarray(field)) ** 2) * pixel
+    return float(np.sum(field_intensity(np.asarray(field)))) * pixel
 
 
 vapour = build_chi_table(TEMPERATURE, WAIST, DETUNING)
@@ -58,7 +63,7 @@ table = ChiTable.from_arrays(
 )
 
 simu = NLSE(alpha=0, power=POWER, window=WINDOW, n2=0, V=None, L=LENGTH,
-            NX=256, NY=256, wvl=vapour.wavelength)
+            NX=TABLE_PIXELS, NY=TABLE_PIXELS, wvl=vapour.wavelength)
 simu.chi = table
 E_in = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
 E_out = simu.out_field(E_in, LENGTH, verbose=False)
@@ -88,10 +93,11 @@ from alkalichi.pumping import build_pumping_table
 from NLSE import NonlocalChi
 
 SLAB_LENGTH = 1e-3  # m: χ(x, y) is recomputed every millimetre
+SLAB_PIXELS = 128  # per side, 100 µm: each slab solves the pumping on every pixel
 
 pumping = build_pumping_table(TEMPERATURE, DETUNING)
 simu = NLSE(alpha=0, power=POWER, window=WINDOW, n2=0, V=None, L=LENGTH,
-            NX=128, NY=128, wvl=pumping.wavelength)
+            NX=SLAB_PIXELS, NY=SLAB_PIXELS, wvl=pumping.wavelength)
 E_in = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
 
 grid = plane_grid(simu.X, simu.Y, CELL_RADIUS)

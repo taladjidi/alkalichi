@@ -103,6 +103,17 @@ print(f"alpha at the peak: {k * chi_peak.imag:.1f} m^-1")
 You should see a peak intensity of $1.28\times10^5$ W/m², where
 $\Delta n \approx -3.66\times10^{-4}$ and $\alpha \approx 59.5$ m⁻¹, below $\alpha_0$.
 
+```{code-cell} python
+:tags: [remove-cell]
+# The numbers the text quotes, to the digits it gives.
+assert (table.n_points, table.intensity_min, table.intensity_max, table.n_velocity) == (3073, 1.0, 1e6, 23)
+assert table.method in ("poles", "direct")
+assert (f"{table.chi_zero.real:.2e}", f"{table.chi_zero.imag:.2e}") == ("2.80e-03", "1.16e-05")
+assert (f"{delta_n[0] / intensity[0]:.2e}", f"{delta_n[-1]:.1e}") == ("-5.99e-09", "-7.1e-04")
+assert (f"{alpha_zero:.1f}", f"{alpha[-1]:.0f}") == ("93.2", "30")
+assert (f"{peak:.2e}", f"{0.5 * (chi_peak.real - table.chi_zero.real):.2e}", f"{k * chi_peak.imag:.1f}") == ("1.28e+05", "-3.66e-04", "59.5")
+```
+
 ## What you learned
 
 - {func}`~alkalichi.table.build_chi_table` gives $\chi$ on a log-spaced intensity grid

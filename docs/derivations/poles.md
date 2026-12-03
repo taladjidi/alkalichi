@@ -164,7 +164,7 @@ $$A_e x_e + \Omega R_{eo} x_o = b_e, \qquad A_o x_o + \Omega R_{oe} x_e = 0 .$$
 
 Factor the coupling from the even to the odd block through its rank $r$,
 $R_{oe} = P_oQ_o$, with $P_o$ the $r$ independent columns of $R_{oe}$ and $Q_o$ an
-$r \times n_e$ matrix ([`interpolative`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/alkalichi/native.py#L473-L485)
+$r \times n_e$ matrix ([`interpolative`](https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/alkalichi/native.py#L661-L673)
 picks them by pivoted QR). The odd block gives $x_o = -\Omega A_o^{-1}P_o\,y$ with
 $y = Q_ox_e$, and $Q_oA_e^{-1}$ times the even block closes on $y$:
 
@@ -175,7 +175,7 @@ The coherence is a row $r_o$ of the odd coordinates, $\rho_{eg} = r_ox_o$, so
 $$\frac{\rho_{eg}}{\Omega} = \tau\,(1 - \Omega^2 H)^{-1}\beta, \qquad \tau = -r_oA_o^{-1}P_o,$$
 
 a function of $\Omega^2$ only. $H$, $\beta$ and $\tau$ are the `h`, `q` and `t` of
-[`build_reduced`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/poles.cpp#L152-L159).
+[`build_reduced`](https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/native/cpu/poles.cpp#L152-L159).
 Check against the direct solve on generic blocks, $n_e = n_o = 2$ and $r = 1$, every
 entry a symbol, in sympy's exact field of rational functions
 ([`DomainMatrix`](https://docs.sympy.org/latest/modules/polys/domainmatrix.html)):
@@ -221,7 +221,7 @@ coefficients in $\Omega^2$ are $\sum_j\gamma_j = \tau\beta$ and
 $\sum_j\gamma_j\mu_j = \tau H\beta$: the linear and cubic coefficients $a_1$ and $a_3$ of
 $\rho_{eg} = a_1\Omega + a_3\Omega^3 + \dots$, which the code writes as `slope` and
 `cubic` without eigenvectors
-([`write_closed_forms`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/native/cpu/poles.cpp#L181-L187)).
+([`write_closed_forms`](https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/native/cpu/poles.cpp#L181-L187)).
 Generic $r = 2$:
 
 ```{code-cell} python
@@ -345,10 +345,10 @@ fractions_lambda
 ## Check against alkalichi
 
 alkalichi finds the blocks by 2-colouring the coupling graph of $M$ from the source
-([`parity_split`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/alkalichi/native.py#L458-L470))
+([`parity_split`](https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/alkalichi/native.py#L646-L658))
 and $r$ as the numerical rank of $R_{oe}$. Build the two atoms as alkalichi bases, like
 the `two_level` and `open_lambda` fixtures of
-[`tests/conftest.py`](https://github.com/taladjidi/alkalichi/blob/0f4a20fe1b10eeb505d0118b455c71a3e815e159/tests/conftest.py#L21-L60)
+[`tests/conftest.py`](https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/tests/conftest.py#L80-L99)
 with the ⁸⁷Rb D2 data of {func}`~alkalichi.basis.build_basis`, at the rates of the
 reference regime of {doc}`../explanation/poles` (150 °C, $w$ = 2.23 mm, spin exchange
 included) and on three Gauss–Hermite Doppler classes. Their blocks and ranks must be

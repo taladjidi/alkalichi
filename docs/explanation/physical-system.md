@@ -361,6 +361,7 @@ CHI_WINDOWS = {2: (-2.8e9, 1.1e9), 1: (5.95e9, 7.0e9)}  # Hz from F2_F3p, per gr
 CHI_POINTS = {2: 196, 1: 106}  # frequency nodes per window, 20 MHz and 10 MHz apart; the Voigt width is 0.5 GHz
 CHI_REST_POINTS = {2: 7801, 1: 2101}  # nodes of the v = 0 curve, 0.5 MHz apart, well inside gamma_perp/2pi = 8 MHz
 REST_COLOUR = "C1"  # atoms at rest; C0 is the F2_F3p reference
+LASER_COLOUR = "C3"  # dark grey, apart from the orange rest curve
 LASER_DETUNING = -2.0e9  # Hz from F2_F3p; reference regime
 
 hyperfine = build_basis("Rb87", ("D2",), "hyperfine")
@@ -408,7 +409,7 @@ for col, f in enumerate(CHI_WINDOWS):
     mark_transitions(ax_a, positions, labels, [TRANSITION_STYLE] * len(positions))
     ax_n.set_xlabel("detuning from F2_F3p (GHz)")
 for ax in axes[:, 0]:
-    ax.axvline(LASER_DETUNING / GHZ, color="C5", ls="-.", lw=1.2,
+    ax.axvline(LASER_DETUNING / GHZ, color=LASER_COLOUR, ls="-.", lw=1.2,
                label=f"laser, reference regime: α = {k * chi_laser.imag:.2f} m⁻¹, n − 1 = {0.5 * chi_laser.real:.2e}")
 axes[0, 0].set_ylabel(r"$\alpha = k\,\mathrm{Im}\,\chi$ (m$^{-1}$)")
 axes[1, 0].set_ylabel(r"$n - 1 = \mathrm{Re}\,\chi/2$")

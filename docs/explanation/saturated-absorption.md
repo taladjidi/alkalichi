@@ -95,17 +95,19 @@ the first order gives $2sS_i = 0.70$.
 The model leaves out the decay of F′ into the other ground level, the optical pumping
 that changes the relative depths of dips and crossovers in a real cell
 ([Smith & Hughes 2004](https://doi.org/10.1119/1.1652039)). On a transition that is not
-cycling, this pumping sets the saturation in a real cell, whereas the closed V atom has
-the hole $2sS_i/(1 + 2sS_i)$ of a two-level atom. Of the figure, only the positions of the
+cycling, this pumping sets the saturation in a real cell, whereas the closed V atom has,
+at $v = 0$ on resonance, the hole $2sS_i/(1 + 2sS_i)$ of a two-level atom (within $1.3\times10^{-3}$ on every
+transition, from the pump on the other F′ of the group). Of the figure, only the positions of the
 features carry over to a measured spectrum, and the depths of the cycling dips only within
 the limits below. The closed V atom also leaves out the Λ pairs, two
 transitions from different ground levels that share F′, where the probe on one would see
 the F′ population the pump makes on the other and its decay into the probed level: their
-crossover needs $v/\lambda$ of half the ground splitting, where $G$ is below $10^{-10}$
-of its peak. The pump solve keeps the coherence $\rho_{21}$ that the pump drives between
+crossover, like any of two transitions from different ground levels, needs $v/\lambda$ of
+half their separation, where $G$ is below $10^{-9}$ of its peak. The pump solve keeps the coherence $\rho_{21}$ that the pump drives between
 two excited levels of a V atom, but reading the probe from the populations drops its
 coupling through $\rho_{21}$ and the pump–probe terms at the beat frequency of the two
-beams. A probe solved with these terms (a Floquet calculation, not on this page) gives
+beams. A probe solved with these terms (a first-order Floquet calculation,
+[`sas_floquet_probe.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/sas_floquet_probe.py)) gives
 feature depths between 0.88 and 1.04 times those of the figure at its $s$, 0.88 and
 0.89 for the two cycling dips. The model also has one level per F (no Zeeman sublevels), a probe too
 weak to saturate, and neither collisions nor transit.
@@ -203,7 +205,8 @@ def pump_differences(rows, saturation, pump):
         indices = [i for i, row in enumerate(rows) if row[:2] == (name, f)]
         sup = build_superoperators(closed_v_atom(name, [rows[i] for i in indices]))
         gamma = ISOTOPES[name].lines[SAS_LINE].decay_rate
-        rabi = math.sqrt(2 * saturation * (gamma / 2) * gamma)  # s = Omega^2 / 2 gamma_perp Gamma_1, gamma_perp = Gamma/2, Gamma_1 = Gamma
+        gamma_perp = gamma / 2  # no collisions nor transit; Gamma_1 = Gamma
+        rabi = math.sqrt(2 * saturation * gamma_perp * gamma)  # s = Omega^2 / (2 gamma_perp Gamma_1)
         liouvillian = assemble_liouvillian(sup, SAS_LINE, 2 * math.pi * pump, rabi, 0.0, 0.0, 0.0)
         populations = np.asarray(steady_state(liouvillian, np.zeros_like(sup.thermal), sup.trace_row))[:, : len(indices) + 1]
         differences[:, indices] = populations[:, [0]] - populations[:, 1:]
@@ -349,17 +352,18 @@ CROSSOVER_RATIO_TOL = 0.05  # relative; the text says "about"
 SAS_LIMIT_SATURATION = 1e-4  # s of the first-order limit check
 SAS_LIMIT_TOL = 2.0  # relative difference of A_0 - A at every feature, in units of SAS_LIMIT_SATURATION; measured 1.05 at s = 1e-5, 1e-4 and 1e-3
 QUOTED_HOLE, QUOTED_FIRST_ORDER = "0.41", "0.70"  # hole 1 - D_i of ⁸⁷Rb F = 2 -> F' = 3 at v = 0, as quoted in the text
-HOLE_TOL = 1e-4  # absolute, hole against the two-level 2sS / (1 + 2sS); measured 6.9e-6, from the pump on F' = 2, 267 MHz away
-LAMBDA_WEIGHT_MAX = 1e-10  # G at half the ground splitting relative to its peak, as quoted in the text; measured 3.7e-11 (⁸⁵Rb)
+HOLE_TOL = 2e-3  # absolute, hole at v = 0 against the two-level 2sS / (1 + 2sS), every row; measured 1.25e-3 (⁸⁵Rb F = 2 -> F' = 1, the pump on F' = 2 29 MHz away), 6.9e-6 on ⁸⁷Rb F = 2 -> F' = 3
+LAMBDA_WEIGHT_MAX = 1e-9  # G at half the separation of two transitions from different ground levels, relative to its peak, as quoted in the text; measured 9.7e-10 (⁸⁵Rb)
+N_GROUND, N_EXCITED = 1, 1  # n_g, and n_e for j = i, of c_ij = S_j (n_g + n_e delta_ij): the pump empties g, and fills the probed e
 
 
 def first_order_change(frequency, rows, temperature):
-    """A_0 - A per unit s to first order, on the doppler_mesh nodes: c_ij = S_j (1 + delta_ij) over j sharing the ground level of i."""
+    """A_0 - A per unit s to first order, on the doppler_mesh nodes: c_ij = S_j (n_g + n_e delta_ij) over j sharing the ground level of i."""
     change = np.zeros_like(frequency)
     for probe in rows:
         shift, weight = doppler_shifts(probe[0], temperature)
         nu = frequency[:, None]
-        hole = sum(pump[5] * (1 + (pump == probe)) * lorentzian(nu - pump[3] + shift) for pump in rows if pump[:2] == probe[:2])
+        hole = sum(pump[5] * (N_GROUND + N_EXCITED * (pump == probe)) * lorentzian(nu - pump[3] + shift) for pump in rows if pump[:2] == probe[:2])
         change += probe[4] * probe[5] * (lorentzian(nu - probe[3] - shift) * hole) @ weight
     return change
 
@@ -395,13 +399,14 @@ for key, cycling in ((("Rb87", 2), "F′=3"), (("Rb85", 3), "F′=4")):
     assert max(depth[key], key=depth[key].get) == cycling, depth[key]
 assert abs(depth[("Rb85", 3)]["co 3′,4′"] / depth[("Rb85", 3)]["F′=3"] / CROSSOVER_DEPTH_RATIO - 1) < CROSSOVER_RATIO_TOL
 
+first_order_hole = (N_GROUND + N_EXCITED) * SAS_SATURATION * np.array([row[5] for row in sas_rows])  # 2 s S_i
+holes = 1.0 - np.diag(pump_differences(sas_rows, SAS_SATURATION, np.array([row[3] for row in sas_rows])))  # class v = 0, each on its resonance
+assert np.max(np.abs(holes - first_order_hole / (1 + first_order_hole))) < HOLE_TOL
 cycling_87 = next(i for i, row in enumerate(sas_rows) if row[:3] == ("Rb87", 2, 3))
-hole_87 = 1.0 - pump_differences(sas_rows, SAS_SATURATION, np.zeros(1))[0, cycling_87]  # class v = 0 on resonance
-strength_87 = sas_rows[cycling_87][5]
-assert abs(hole_87 - 2 * SAS_SATURATION * strength_87 / (1 + 2 * SAS_SATURATION * strength_87)) < HOLE_TOL
-assert f"{hole_87:.2f}" == QUOTED_HOLE and f"{2 * SAS_SATURATION * strength_87:.2f}" == QUOTED_FIRST_ORDER
-for name, isotope in ISOTOPES.items():
-    half_splitting = HZ_PER_MHZ * (max(isotope.ground_shift.values()) - min(isotope.ground_shift.values())) / 2
-    assert math.exp(-((half_splitting / doppler_width(name, SAS_TEMPERATURE)) ** 2)) < LAMBDA_WEIGHT_MAX
+assert f"{holes[cycling_87]:.2f}" == QUOTED_HOLE and f"{first_order_hole[cycling_87]:.2f}" == QUOTED_FIRST_ORDER
+for name in ISOTOPES:
+    rows = [row for row in sas_rows if row[0] == name]
+    separation = min(abs(probe[3] - pump[3]) for probe in rows for pump in rows if probe[1] != pump[1])
+    assert math.exp(-((separation / 2 / doppler_width(name, SAS_TEMPERATURE)) ** 2)) < LAMBDA_WEIGHT_MAX
 ```
 

@@ -25,8 +25,8 @@ named transition: the laser frequency is $f_L = f_\mathrm{ref} + \delta$
 
 `Rb85_co`
 : the ⁸⁵Rb F = 3 → F′ = 2/3 saturated-absorption crossover
-  ([Steck, Rb85 D line data](https://steck.us/alkalidata/rubidium85numbers.pdf),
-  Table 3 and Fig. 2), the
+  ([Steck, Rb85 D line data](https://steck.us/alkalidata/rubidium85numbers.pdf#page=17),
+  Table 3, and [Fig. 2](https://steck.us/alkalidata/rubidium85numbers.pdf#page=25)), the
   reference of thesis [§3.3.3](https://theses.hal.science/tel-04391272/document#page=81)
   ("−2.2 GHz from the crossover").
 

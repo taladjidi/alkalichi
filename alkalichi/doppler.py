@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-VELOCITY_CUTOFF = 6.0  # |v|/u; Gaussian weight exp(-36) = 2.3e-16
+VELOCITY_CUTOFF = 6.0  # |v|/u; Gaussian weight exp(-36) = 2.3e-16 (derivations/doppler)
 MIN_POINTS = 3  # nodes; smallest odd mesh that is a trapezoid rule with a centre node
 MAX_POINTS = 40001  # nodes; search cap, 24x the 1689 of the Rb87 D2 resonance at 423 K
 

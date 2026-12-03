@@ -51,6 +51,13 @@ def master_equation(rho, hamiltonian, jumps, ground, rho_thermal):
         - Gamma_t * (rho - rho_thermal)
         + R_SE * ((ground * rho).trace() * rho_thermal - ground * rho * ground)
     ).applyfunc(sp.expand)
+
+
+def wing_limit(expression):
+    """Limit of expression at Delta -> +oo, asserted equal at Delta -> -oo."""
+    limit = sp.limit(expression, Delta, sp.oo)
+    assert sp.simplify(sp.limit(expression, Delta, -sp.oo) - limit) == 0
+    return limit
 ```
 
 ## The open Λ
@@ -59,7 +66,9 @@ Levels $(1, 2, e)$: the light drives $2 \leftrightarrow e$ with $(D_\pi)_{2e} = 
 decays to F = 1 with branching ratio $b$ and to F = 2 with $1 - b$; transit brings
 thermal atoms, $p_1 = 1 - p_2$ in F = 1 and $p_2$ in F = 2. The light does not touch level
 1, so $\rho_{12}$ and $\rho_{1e}$ stay zero. Transit makes the equations regular, so they
-are solved as they stand, and shown in $\gamma_\perp$ and $\Gamma_1$:
+are solved as they stand. The raw solution, in $\Gamma$ and $\Gamma_\mathrm{self}$, is not
+shown: it is shown in $\gamma_\perp$ and $\Gamma_1$, where $\Gamma$ is left only in the
+rate $b\Gamma$ of the decay to F = 1, and asserted equal to the raw one:
 
 ```{code-cell} python
 b = sp.Symbol("b", positive=True)
@@ -76,10 +85,20 @@ open_scheme = {
     "rho_thermal": sp.diag(1 - p_2, p_2, 0),
 }
 open_rho_dot = master_equation(open_rho, **open_scheme)
+assert open_rho_dot[0, 1:] == sp.zeros(1, 2) and open_rho_dot[1:, 0] == sp.zeros(2, 1)  # rho_12, rho_1e stay zero
 equations = [open_rho_dot[0, 0], open_rho_dot[1, 1], open_rho_dot[2, 2], sp.re(open_rho_dot[2, 1]), sp.im(open_rho_dot[2, 1])]
 steady = sp.solve(equations, [rho_11, rho_22, rho_ee, coherence_real, coherence_imag], dict=True)[0]
 open_coherence = sp.factor(rho_e2.subs(steady))
-open_shown = sp.collect(sp.factor(open_coherence.subs(in_gamma)), Omega, sp.factor).subs(Gamma + Gamma_t, Gamma_1)
+
+
+def named_widths(expression):
+    """expression, in gamma_perp, with Gamma + Gamma_t named Gamma_1; Gamma must be left only in b Gamma."""
+    shown = expression.subs(Gamma + Gamma_t, Gamma_1)
+    assert sp.simplify(b * sp.diff(shown, b) - Gamma * sp.diff(shown, Gamma)) == 0  # a function of b Gamma
+    return shown
+
+
+open_shown = named_widths(sp.collect(sp.factor(open_coherence.subs(in_gamma)), Omega, sp.factor))
 assert sp.simplify(open_shown.subs(widths) - open_coherence) == 0
 sp.Eq(coherence_symbol, open_shown)
 ```
@@ -111,17 +130,18 @@ proportional to $\operatorname{Re}a_3$. Here, with the two-level $a_3$ of {doc}`
 ```{code-cell} python
 epsilon = sp.Symbol("epsilon", positive=True)
 slow_refill = {Gamma_t: epsilon * Gamma_t, R_SE: epsilon * R_SE}
-open_linear = sp.factor(sp.diff(open_coherence, Omega).subs(Omega, 0).subs(in_gamma))
-open_cubic = sp.factor(sp.diff(open_coherence, Omega, 3).subs(Omega, 0).subs(in_gamma) / sp.factorial(3))
+open_taylor = sp.series(open_coherence, Omega, 0, 4).removeO()
+open_linear = sp.factor(open_taylor.coeff(Omega, 1).subs(in_gamma))
+open_cubic = sp.factor(open_taylor.coeff(Omega, 3).subs(in_gamma))
 two_level_cubic = -(sp.I * gamma - Delta) * gamma / (2 * Gamma_1 * (gamma**2 + Delta**2) ** 2)
 kerr_ratio = sp.simplify(open_cubic / (p_2 * two_level_cubic.subs(population_decay)))
 
 assert sp.simplify(open_cubic + open_linear * gamma**2 / (omega_s_squared * (gamma**2 + Delta**2)).subs(population_decay)) == 0
 assert sp.simplify(kerr_ratio - (b * Gamma + 2 * Gamma_t + (1 + p_2) * R_SE) / (2 * (Gamma_t + R_SE))) == 0
 assert sp.simplify(sp.limit(kerr_ratio.subs(slow_refill) * epsilon, epsilon, 0) - b * Gamma / (2 * (Gamma_t + R_SE))) == 0
-open_far_wing = sp.limit(sp.re(open_cubic) * Delta**3, Delta, sp.oo)
+open_far_wing = wing_limit(sp.re(open_cubic) * Delta**3)
 assert sp.simplify(sp.limit(open_far_wing.subs(slow_refill) * epsilon, epsilon, 0) - b * p_2 * gamma / (4 * (Gamma_t + R_SE))) == 0
-sp.Eq(sp.Symbol("a_3"), open_cubic)
+sp.Eq(sp.Symbol("a_3"), named_widths(open_cubic))
 ```
 
 that is $a_3 = -a_1\gamma_\perp^2/[\Omega_s^2(\gamma_\perp^2 + \Delta^2)]$. Its ratio to
@@ -169,6 +189,7 @@ double_scheme = {
     "rho_thermal": sp.diag(p_1, p_2, 0, 0),
 }
 double_rho_dot = master_equation(double_rho, **double_scheme)
+assert all(rate == 0 for value, rate in zip(double_rho, double_rho_dot, strict=True) if value == 0)  # zero entries stay zero
 
 double_in_populations = {}
 for f in (0, 1):
@@ -210,6 +231,7 @@ $\delta\rho_{11}$ is the same with 1 and 2 swapped, and $\rho_{e_Fe_F} = p_Fr_F/
 The terms in $\Gamma b_F$ are the net pumping between the ground levels, held back only by
 the refill rate $\Gamma_t + R_\mathrm{SE}$. Inserted in the coherence
 $\sum_F \mu_F\rho_{e_FF}$, they give the part of $a_3$ in $1/(\Gamma_t + R_\mathrm{SE})$,
+the leading one for $\Gamma_t, R_\mathrm{SE} \ll \Gamma$ (the limit $\epsilon \to 0$ below),
 
 $$
 a_3^\text{pump} = \frac{(\mu_2^2L_2 - \mu_1^2L_1)(b_2p_2r_2 - b_1p_1r_1)}{2\Omega^2(\Gamma_t + R_\mathrm{SE})}:
@@ -260,12 +282,12 @@ mu = sp.Symbol("mu", positive=True)
 equal_dipoles, balanced = {mu_1: mu, mu_2: mu}, {b_1: b_2 * p_2 / p_1}
 real_lorentzians = {L: d / (d**2 + gamma**2) for L, d in zip(lorentzian_symbols, detunings, strict=True)}
 assert all(sp.diff(cubic_times_rabi_squared, L).is_real for L in lorentzian_symbols)  # so Re a_3 takes Re L_F
-assert sp.limit((1 / (Delta + sp.I * gamma) - 1 / (Delta - omega_hfs + sp.I * gamma)) * Delta**2, Delta, sp.oo) == -omega_hfs
+assert wing_limit((1 / (Delta + sp.I * gamma) - 1 / (Delta - omega_hfs + sp.I * gamma)) * Delta**2) == -omega_hfs
 pump_wing = pump.subs(rates_per_rabi_squared).subs(real_lorentzians).subs(equal_dipoles)
-whole_wing = sp.limit(cubic_times_rabi_squared.subs(rates_per_rabi_squared).subs(real_lorentzians).subs(equal_dipoles) * Delta**3, Delta, sp.oo)
-balanced_pump_wing = sp.limit(pump_wing.subs(balanced) * Delta**5, Delta, sp.oo)
+whole_wing = wing_limit(cubic_times_rabi_squared.subs(rates_per_rabi_squared).subs(real_lorentzians).subs(equal_dipoles) * Delta**3)
+balanced_pump_wing = wing_limit(pump_wing.subs(balanced) * Delta**5)
 wing_laws = [  # (limit of the solved Re a_3, its closed form in the text)
-    (sp.limit(pump_wing * Delta**4, Delta, sp.oo), mu**4 * gamma * omega_hfs * (b_1 * p_1 - b_2 * p_2) / (4 * (Gamma_t + R_SE))),
+    (wing_limit(pump_wing * Delta**4), mu**4 * gamma * omega_hfs * (b_1 * p_1 - b_2 * p_2) / (4 * (Gamma_t + R_SE))),
     (balanced_pump_wing, mu**4 * gamma * omega_hfs**2 * b_2 * p_2 / (2 * (Gamma_t + R_SE))),
     (whole_wing, mu**4 * gamma / (2 * Gamma_1)),
     (balanced_pump_wing / (whole_wing * Delta**2), b_2 * p_2 * Gamma_1 * omega_hfs**2 / ((Gamma_t + R_SE) * Delta**2)),
@@ -281,7 +303,7 @@ of alkalichi:
 ```{code-cell} python
 from alkalichi.basis import build_basis
 
-BALANCE_TOLERANCE = 1e-15  # absolute; measured 0.0 (strengths) and 2.8e-17 (pumping)
+RATIONAL_TOLERANCE = 1e-15  # absolute, a float of the basis against its rational; measured 5.6e-17
 
 rubidium = build_basis("Rb87", ("D2",), "hyperfine")
 ground_dipoles_squared = rubidium.pi_dipole["D2"][rubidium.ground] ** 2  # [F, level]
@@ -289,9 +311,13 @@ decay_to_ground = sum(jump**2 for jump in rubidium.decay["D2"])[rubidium.ground]
 strengths = ground_dipoles_squared.sum(axis=1)
 to_other_ground = (ground_dipoles_squared * decay_to_ground[::-1]).sum(axis=1) / strengths  # row F=1 pairs with F=2
 thermal_ground = rubidium.rho_thermal[rubidium.ground]
-print(f"mu_F^2 = {strengths}, b_F = {to_other_ground}, p_F = {thermal_ground}")
-assert abs(strengths[0] - strengths[1]) < BALANCE_TOLERANCE
-assert abs(to_other_ground[0] * thermal_ground[0] - to_other_ground[1] * thermal_ground[1]) < BALANCE_TOLERANCE
+floats = (strengths, to_other_ground, thermal_ground)
+(mu_1_squared, mu_2_squared), (b_1_value, b_2_value), (p_1_value, p_2_value) = rationals = [
+    [sp.nsimplify(value, rational=True, tolerance=RATIONAL_TOLERANCE) for value in row] for row in floats
+]
+assert all(abs(value - exact) < RATIONAL_TOLERANCE for row, exact_row in zip(floats, rationals, strict=True) for value, exact in zip(row, exact_row, strict=True))
+assert mu_1_squared == mu_2_squared and b_1_value * p_1_value == b_2_value * p_2_value
+print(f"mu_F^2 = {mu_1_squared}, {mu_2_squared}; b_F = {b_1_value}, {b_2_value}; p_F = {p_1_value}, {p_2_value}; b_F p_F = {b_1_value * p_1_value}")
 ```
 
 ## Check against alkalichi
