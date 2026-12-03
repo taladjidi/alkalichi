@@ -1,0 +1,130 @@
+#ifndef ALKALICHI_CPU_GMRES_CONTROL_H
+#define ALKALICHI_CPU_GMRES_CONTROL_H
+
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "hessenberg.h"
+
+// The host control of one velocity class's right-preconditioned restarted GMRES on a device that
+// holds the vectors (native/metal/solve.cpp; native/cuda/solve.cu's solve_class has the same
+// steps): the restarts, the Arnoldi cycle and its Givens rotations (hessenberg.h), the stopping
+// rule and the coefficients of every sweep, in float64. The basis is kept unnormalised, V_i =
+// scale_i U_i, so no sweep rescales a vector: the operator takes scale_k, the sweeps take scale_i
+// in their coefficients. native/cpu/slab_solve.cpp keeps its own control: its basis is orthonormal
+// (a scale sweep per Arnoldi step) and its reference comes from its first residual pass, so it
+// would round differently through this one. The device side is the template argument Ops, with
+// these members:
+//   double start(bool warm): b, then the cold start (y = 0, delta = M y = 0, U_0 = b) or the warm
+//     one (y from the caller's delta0, U_0 = A M y - b, delta = M y); returns r_norm = |U_0|.
+//   void zero_delta(): delta = 0 (a class without drive).
+//   GmresStep step(int64_t k, double* scale, double* h): w = A M (scale_k U_k) into U_(k+1),
+//     h_i = scale_i (U_i . w) for i <= k, then U_(k+1) -= sum_i h_i scale_i U_i; returns |w| before
+//     and after. It may round scale[0..k] to the device's precision (in place) before it uses them.
+//   std::optional<double> finish(int64_t count, const double* correct, const double* formed):
+//     y -= sum_(i < count) correct_i U_i; if `formed` is not null, also r = -sum_(i <= count)
+//     formed_i U_i into the device's formed residual and delta = M y, returning |r|; else nullopt.
+//   double residual(): U_0 = A M y - b, delta = M y; returns |U_0|.
+// Counters (operator calls, round trips) are the device side's.
+
+// What GmresOps::step reports: |w| before and after its Gram-Schmidt update.
+struct GmresStep {
+    double before, after;
+};
+
+// How a class ended: |b - A M y| / reference (0 for reference 0) by the operator or formed from
+// the last cycle's basis, and whether it was formed.
+struct GmresResult {
+    double residual;
+    bool formed;
+};
+
+// One Arnoldi cycle from V_0 = sign U_0 / r_norm (as solve.cu arnoldi_cycle).
+template <class Ops>
+Cycle gmres_cycle(Ops& ops, Hessenberg& hs, std::vector<double>& scale, int32_t restart,
+                  double r_norm, double sign, double atol) {
+    const int64_t ld = restart + 1;
+    std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
+    hs.beta[0] = r_norm;
+    scale[0] = sign / r_norm;
+    std::vector<double> h(static_cast<std::size_t>(ld) + 1);
+    Cycle cycle{0, false};
+    for (int64_t k = 0; k < restart; ++k) {
+        const GmresStep norms = ops.step(k, scale.data(), h.data());
+        const bool breakdown = !(norms.after > BREAKDOWN * norms.before);
+        if (!breakdown) {
+            scale[static_cast<std::size_t>(k + 1)] = 1.0 / norms.after;
+            h[static_cast<std::size_t>(k + 1)] = norms.after;
+        } else {
+            h[static_cast<std::size_t>(k + 1)] = 0.0; // jax _safe_normalize: no new direction
+        }
+        triangularise(hs, k, h.data());
+        std::copy(h.begin(), h.begin() + k + 1, hs.r.begin() + k * ld);
+        cycle = {k + 1, breakdown};
+        if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
+            break;
+        } else {
+            // keep extending the basis
+        }
+    }
+    return cycle;
+}
+
+// y += V z (z = R^-1 g); when the cycle's estimate meets atol, also the formed residual
+// r = sum_i a_i V_i (residual_coefficients) and its norm (as solve.cu update_solution).
+template <class Ops>
+std::optional<double> gmres_update(Ops& ops, const Hessenberg& hs, const std::vector<double>& scale,
+                                   const Cycle& cycle, int32_t restart, double atol) {
+    const auto count = static_cast<std::size_t>(cycle.used);
+    std::vector<double> z(count), correct(count), formed(count + 1);
+    back_substitute(hs, cycle.used, restart, z.data());
+    for (std::size_t i = 0; i < count; ++i) { // y -= c_i U_i: c_i = -z_i scale_i
+        correct[i] = -z[i] * scale[i];
+    }
+    if (!estimate_met(hs, cycle, atol)) {
+        return ops.finish(cycle.used, correct.data(), nullptr);
+    } else {
+        residual_coefficients(hs, cycle.used, formed.data());
+    }
+    for (std::size_t i = 0; i <= count; ++i) { // r = -sum c_i U_i: c_i = -a_i scale_i
+        formed[i] *= -scale[i];
+    }
+    return ops.finish(cycle.used, correct.data(), formed.data());
+}
+
+// GMRES for one class to |b - A M y| <= tolerance reference, at most max_restarts cycles of
+// `restart` steps (as solve.cu solve_class): a cycle whose formed residual meets the tolerance ends
+// the class with no operator call, else the operator recomputes the true residual. The reference
+// is the caller's: tau |m (S - S0) p_th| for a class (native/cpu/slab_solve.cpp), |b| for a
+// correction solve; 0 (no drive) gives delta = 0.
+template <class Ops>
+GmresResult gmres_class(Ops& ops, double tolerance, double reference, int32_t restart,
+                        int32_t max_restarts, bool warm) {
+    if (reference == 0.0) {
+        ops.zero_delta();
+        return {0.0, false};
+    } else {
+        // solve below
+    }
+    const double atol = tolerance * reference;
+    double r_norm = ops.start(warm), sign = warm ? -1.0 : 1.0;
+    bool formed = false;
+    Hessenberg hs(restart);
+    std::vector<double> scale(static_cast<std::size_t>(restart) + 1);
+    for (int32_t outer = 0; outer < max_restarts && r_norm > atol; ++outer) {
+        const Cycle cycle = gmres_cycle(ops, hs, scale, restart, r_norm, sign, atol);
+        const std::optional<double> norm = gmres_update(ops, hs, scale, cycle, restart, atol);
+        if (norm.has_value() && *norm <= atol) {
+            formed = true;
+            r_norm = *norm;
+        } else {
+            r_norm = ops.residual(); // the true residual, the next cycle's r0
+            sign = -1.0;
+        }
+    }
+    return {r_norm / reference, formed};
+}
+
+#endif // ALKALICHI_CPU_GMRES_CONTROL_H

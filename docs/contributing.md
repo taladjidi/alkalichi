@@ -13,7 +13,15 @@ compiles FFTW 3.3.11 (`native/cpu/fftw.cmake`), which needs a C compiler, `make`
 network access to fftw.org or `ALKALICHI_FFTW_URL` set to a local copy of the tarball; without
 both the configure step stops with an error. The built FFTW is kept per platform in
 `~/Library/Caches/alkalichi/fftw` (macOS) or `$XDG_CACHE_HOME/alkalichi/fftw` (else
-`~/.cache/alkalichi/fftw`), or `ALKALICHI_FFTW_PREFIX`. uv rebuilds the library when a
+`~/.cache/alkalichi/fftw`), or `ALKALICHI_FFTW_PREFIX`. On Apple the build also makes the
+Metal library (`native/metal`, on by default): it fetches the VkFFT 1.3.4 tag tarball from
+GitHub (`native/metal/vkfft.cmake`, SHA-256 pinned; VkFFT is MIT, and the metal-cpp headers
+the tarball bundles are Apache-2.0; both licences are installed beside the library). The
+tarball is kept in `~/Library/Caches/alkalichi/vkfft`, or `ALKALICHI_VKFFT_DOWNLOAD_DIR`.
+Without network, set `ALKALICHI_VKFFT_URL` to a local copy of the tarball, put
+`vkfft-1.3.4.tar.gz` in `ALKALICHI_VKFFT_DOWNLOAD_DIR`, or build without Metal:
+`ALKALICHI_METAL=0 uv sync`; a failed download stops the configure step with a message naming
+the three. uv rebuilds the library when a
 file under `native/`, `CMakeLists.txt` or `pyproject.toml` changes (`[tool.uv]
 cache-keys`). Check the build with
 `uv run python -c "import alkalichi.native as n; print(n.available())"`: `False` means the

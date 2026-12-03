@@ -1,0 +1,365 @@
+"""Metal backend of the tier-2 plane slab solve: the library _alkalichi_metal, float32 certified in float64.
+
+The library (native/metal) is built on Apple by default (``ALKALICHI_METAL=0 uv sync`` leaves it
+out). Each class is solved by restarted GMRES in float32 on the GPU, then its residual
+b - A delta is formed in float64 on the CPU through the native library's slab (overlapped with
+the GPU's next class); a class above the tolerance gets up to REFINEMENTS correction solves. The
+reported residual is that float64 one: the solve is certified as the native one is, and
+`slab_solve` raises if any class stays above the tolerance (no RESIDUAL_SLACK).
+`available()` is False without the library, without the native library (it supplies the float64
+check), without a Metal device, or for another ABI version; nothing selects it automatically
+(nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's, with their
+own slab ids; every array is a host float64 array, as native's.
+"""
+
+import ctypes
+import functools
+import pathlib
+import warnings
+
+import numpy as np
+
+from alkalichi import native
+
+LIBRARY = "_alkalichi_metal"  # CMake target of native/metal, PREFIX ""
+REFINEMENTS = 3  # AK_METAL_REFINEMENTS in native/include/alkalichi/metal.h: correction solves per class
+LANES = 2  # AK_METAL_LANES in native/include/alkalichi/metal.h: classes solved at once at most
+CPU_ENTRIES = (
+    "ak_slab_create",
+    "ak_slab_destroy",
+    "ak_slab_prepare",
+    "ak_slab_apply",
+)  # the CPU library's functions ak_metal_set_cpu takes, in ak_metal_cpu's order
+
+_SLABS: dict[int, native._SlabShape] = {}  # shapes of the live Metal slabs, by id
+
+
+class _Cpu(ctypes.Structure):
+    """Mirror of ak_metal_cpu in native/include/alkalichi/metal.h: the CPU library's slab functions."""
+
+    _fields_ = [
+        (name.removeprefix("ak_slab_"), ctypes.c_void_p) for name in CPU_ENTRIES
+    ]
+
+
+class Options(ctypes.Structure):
+    """Mirror of ak_metal_options (metal.h): process-wide settings of the Metal solve.
+
+    Attributes:
+        overlap: 1 checks class v on the CPU while the GPU solves v + 1; 0 checks after each class.
+        check_threads: Threads of the float64 check; 0 uses the call's n_threads.
+        inner_scale: The float32 stopping tolerance over the tolerance, >= 1 (> 1 forces
+            refinements).
+        lanes: Classes solved at once, each by its own host thread, 1 to LANES (overlap 0 uses 1).
+    """
+
+    _fields_ = [
+        ("overlap", ctypes.c_int32),
+        ("check_threads", ctypes.c_int32),
+        ("inner_scale", ctypes.c_double),
+        ("lanes", ctypes.c_int32),
+    ]
+
+
+class Stats(ctypes.Structure):
+    """Mirror of ak_metal_stats (metal.h): costs of a slab's last solve."""
+
+    _fields_ = [
+        ("round_trips", ctypes.c_int64),
+        ("checks", ctypes.c_int64),
+        ("refinements", ctypes.c_int64),
+        ("gpu_ms", ctypes.c_double),
+        ("check_ms", ctypes.c_double),
+        ("exposed_ms", ctypes.c_double),
+        ("convert_ms", ctypes.c_double),
+        ("wall_ms", ctypes.c_double),
+        ("device_mb", ctypes.c_double),
+        ("worst_class", ctypes.c_int64),
+    ]
+
+
+def _declare(lib: ctypes.CDLL) -> None:
+    """Set the ctypes signatures of the library's functions (alkalichi/metal.h)."""
+    native._declare_slab(lib)
+    lib.ak_metal_device_count.argtypes = ()
+    lib.ak_metal_device_count.restype = ctypes.c_int32
+    lib.ak_metal_set_cpu.argtypes = (ctypes.POINTER(_Cpu),)
+    lib.ak_metal_set_cpu.restype = ctypes.c_int
+    lib.ak_metal_configure.argtypes = (ctypes.POINTER(Options),)
+    lib.ak_metal_configure.restype = ctypes.c_int
+    lib.ak_metal_slab_stats.argtypes = (ctypes.c_int64, ctypes.POINTER(Stats))
+    lib.ak_metal_slab_stats.restype = ctypes.c_int
+
+
+def _bind_cpu(lib: ctypes.CDLL) -> bool:
+    """Pass the CPU library's slab functions to lib; False without the CPU library."""
+    if not native.available():
+        return False
+    else:
+        cpu = native._library()
+        addresses = [
+            ctypes.cast(getattr(cpu, name), ctypes.c_void_p).value
+            for name in CPU_ENTRIES
+        ]
+        return lib.ak_metal_set_cpu(ctypes.pointer(_Cpu(*addresses))) == native.AK_OK
+
+
+def _warn_abi(path: pathlib.Path, found: int | None) -> None:
+    """Warn that the library at path is not used: it reports ABI version found, not ABI_VERSION."""
+    reported = "no ABI version" if found is None else f"ABI version {found}"
+    warnings.warn(
+        f"Metal library {path} reports {reported}, alkalichi expects {native.ABI_VERSION}: "
+        "it is not used, so method 'metal' is unavailable; rebuild it "
+        "(uv sync --reinstall-package alkalichi)",
+        UserWarning,
+    )
+
+
+@functools.cache
+def _load() -> ctypes.CDLL | None:
+    """The Metal library with the CPU check bound, or None if it is not built, fails to load, has another ABI, lacks the CPU library or a device."""
+    path = native._library_path(LIBRARY)
+    if path is None:
+        return None
+    try:
+        lib = ctypes.CDLL(str(path))
+    except OSError as error:
+        warnings.warn(
+            f"Metal library {path} does not load ({error}): method 'metal' is unavailable",
+            UserWarning,
+        )
+        return None
+    found = native._abi_version(lib, "ak_metal_abi_version")
+    if found != native.ABI_VERSION:
+        _warn_abi(path, found)
+        return None  # stale build: its structs and symbols may not match alkalichi.native's
+    else:
+        _declare(lib)
+    if lib.ak_metal_device_count() > 0 and _bind_cpu(lib):
+        return lib
+    else:
+        return None
+
+
+def available() -> bool:
+    """True iff the Metal library is built, loads, matches ABI_VERSION, sees a device and has the CPU library."""
+    return _load() is not None
+
+
+def _library() -> ctypes.CDLL:
+    """The loaded Metal library; RuntimeError if it is not available."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("Metal extension not built or no Metal device")
+    else:
+        return lib
+
+
+def _context(n_threads: int = native.N_THREADS) -> native._Context:
+    """ak_context of the Metal calls: host memory, float64 (the device copies are the library's)."""
+    return native._Context(
+        None, native.AK_HOST, n_threads, native.PRECISIONS["float64"], 0.0
+    )
+
+
+def configure(
+    overlap: bool = True,
+    check_threads: int = 0,
+    inner_scale: float = 1.0,
+    lanes: int = LANES,
+) -> None:
+    """Set the process-wide options of the Metal solve (ak_metal_configure).
+
+    Args:
+        overlap: Check class v on the CPU while the GPU solves v + 1; False checks after each class.
+        check_threads: Threads of the float64 check; 0 uses each call's n_threads.
+        inner_scale: The float32 stopping tolerance over the tolerance, >= 1; above 1 the float32
+            solve stops early and the float64 check sends classes to refinement (tests).
+        lanes: Classes solved at once, each by its own host thread so that one's round trip hides
+            behind the other's GPU work, 1 to LANES; overlap=False uses 1.
+
+    Raises:
+        RuntimeError: If the library is not available or rejects the options (AK_E_SHAPE for
+            inner_scale < 1, check_threads < 0 or lanes outside 1 to LANES).
+    """
+    options = Options(int(overlap), check_threads, inner_scale, lanes)
+    native._check_status(
+        "ak_metal_configure", _library().ak_metal_configure(ctypes.pointer(options))
+    )
+
+
+def slab_stats(slab_id: int) -> Stats:
+    """Costs of a Metal slab's last solve (ak_metal_slab_stats): round trips, checks, refinements, ms, MB.
+
+    Raises:
+        RuntimeError: If the library is not available or the slab is unknown (AK_E_PLAN).
+    """
+    stats = Stats()
+    native._check_status(
+        "ak_metal_slab_stats",
+        _library().ak_metal_slab_stats(slab_id, ctypes.pointer(stats)),
+    )
+    return stats
+
+
+def _check_even(multiplier: np.ndarray) -> None:
+    """Raise ValueError unless the rfft2 multiplier [Bx, By // 2 + 1] is even, m(-k) = m(k)."""
+    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
+    if not np.array_equal(multiplier, multiplier[mirror]):
+        raise ValueError(
+            "the Metal slab needs an even multiplier, m(-kx, ky) = m(kx, ky), as kernel_multiplier's"
+        )
+    else:
+        pass
+
+
+def slab_create(
+    mask,
+    multiplier,
+    rate: float,
+    nodes,
+    generator,
+    outside,
+    window_shape: tuple[int, int],
+    offset: tuple[int, int],
+) -> int:
+    """Create the operator A M y of one plane slab medium on the GPU (ak_slab_create).
+
+    Args are those of native.slab_create; the multiplier must be even, m(-k) = m(k), as
+    kernel_multiplier's.
+
+    Returns:
+        The slab id of the Metal library; free it with `slab_destroy`.
+
+    Raises:
+        ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
+        RuntimeError: If the library is not available, or ak_slab_create fails (status named).
+    """
+    even = np.asarray(multiplier, dtype=np.float64)
+    _check_even(even)
+    return native._create_slab(
+        _library(),
+        _SLABS,
+        (mask, even, rate, nodes, generator, outside, window_shape, offset),
+    )
+
+
+def slab_shape(slab_id: int) -> native._SlabShape:
+    """Shapes of a live Metal slab; ValueError for an unknown id."""
+    return native._registered_shape(_SLABS, slab_id)
+
+
+def slab_prepare(slab_id: int, tau: float, intensity) -> None:
+    """Set the dwell time and the node interpolation of a Metal slab (ak_slab_prepare), as native.slab_prepare."""
+    native._prepare_slab(
+        native._SlabCall(_library(), _context(), slab_id),
+        slab_shape(slab_id).window_shape,
+        tau,
+        intensity,
+    )
+
+
+def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
+    """The window's interpolation of a Metal slab's last prepare or solve, as native.slab_interpolation."""
+    return native._slab_interpolation(
+        _library(), slab_shape(slab_id).window_shape, slab_id, native._check_status
+    )
+
+
+def slab_apply(
+    slab_id: int, velocity: int, packed, n_threads: int = native.N_THREADS
+) -> tuple[np.ndarray, np.ndarray]:
+    """A M y of one velocity class in float32 on the GPU, y and the result float64 on the host.
+
+    Args:
+        slab_id: From `slab_create`, after `slab_prepare`.
+        velocity: Class index v.
+        packed: y packed on the mask [g, P] (native.pack).
+        n_threads: Host threads of the float32 conversions.
+
+    Returns:
+        A M y packed [g, P] (float32 rounding, about 4e-7 of its maximum), and the stage ms:
+        [0] the GPU ms of the whole operator, [1] and [2] 0.
+
+    Raises:
+        ValueError: If the slab is unknown or packed is not [g, P].
+        RuntimeError: If ak_slab_apply fails (status named).
+    """
+    shape = slab_shape(slab_id)
+    y = np.require(packed, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    native._check_packed((shape.n_ground, shape.pixels), y.shape)
+    out = np.empty_like(y)
+    stage_ms = native._apply_slab(
+        _library(),
+        _context(n_threads),
+        slab_id,
+        velocity,
+        y.ctypes.data,
+        out.ctypes.data,
+    )
+    return out, stage_ms
+
+
+def slab_solve(
+    slab_id: int,
+    intensity,
+    thermal,
+    readout,
+    trace,
+    tolerance: float,
+    restart: int,
+    max_restarts: int,
+    initial=None,
+    n_threads: int = native.N_THREADS,
+    *,
+    overwrite: bool = False,
+) -> native.SlabSolution:
+    """Solve every velocity class of a plane slab on the GPU, certified in float64, and read chi out.
+
+    Args are those of native.slab_solve (ak_slab_solve of the Metal library); the arrays stay
+    on the host. n_threads drives the host passes and the float64 checks.
+
+    Returns:
+        The SlabSolution: its residual is the largest float64 |b - A delta| over classes divided
+        by the reference tau |m (S - S0) p_th| (as native's), at most the tolerance;
+        operator_calls the float32 GPU applications (the float64 ones are `slab_stats`.checks),
+        stage_ms as in native/include/alkalichi/metal.h.
+
+    Raises:
+        ValueError, RuntimeError: As native.slab_solve.
+        RuntimeError: If a class's float64 residual still exceeds the tolerance after REFINEMENTS
+            correction solves; the message names the class and its residual.
+    """
+    shape = slab_shape(slab_id)
+    start = (
+        None
+        if initial is None
+        else np.require(initial, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    )
+    problem = native._slab_problem(
+        shape,
+        None if start is None else start.shape,
+        (intensity, thermal, readout, trace),
+        (tolerance, restart, max_restarts),
+    )
+    deviation = native._solution_buffer(shape, start, overwrite)
+    chi, report = native._solve_slab(
+        native._SlabCall(_library(), _context(n_threads), slab_id),
+        problem.struct,
+        shape.window_shape,
+        None if start is None else start.ctypes.data,
+        deviation.ctypes.data,
+    )
+    if not report.residual <= tolerance:
+        stats = slab_stats(slab_id)
+        raise RuntimeError(
+            f"Metal slab solve not certified: class {stats.worst_class} keeps a float64 residual "
+            f"{report.residual:.3e} > tolerance {tolerance:.1e} after {REFINEMENTS} refinements"
+        )
+    else:
+        return native._slab_solution(chi, deviation, report)
+
+
+def slab_destroy(slab_id: int) -> int:
+    """Destroy a Metal slab (and its CPU check slabs) and drop its shapes; returns the ak_status."""
+    return native._destroy_slab(_library(), _SLABS, slab_id)

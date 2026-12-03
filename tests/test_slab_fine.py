@@ -438,7 +438,7 @@ def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
         chi_map(other, intensity, initial=coarse_state, method=method)
 
 
-def test_rejects_other_shapes_radial_grids_and_cuda():
+def test_rejects_other_shapes_radial_grids_cuda_and_metal():
     x = _centred(WINDOW)
     medium = _medium(x, x)
     for shape in (
@@ -455,13 +455,14 @@ def test_rejects_other_shapes_radial_grids_and_cuda():
     )
     with pytest.raises(ValueError, match="needs a plane grid"):
         chi_map(radial, np.zeros(512))
-    # With the CUDA extension the fine shape is refused; without it, the method is, first.
-    if nonlocal_chi.SLAB_LIBRARIES["cuda"].available():
-        expected = "'cuda' reads chi out on the window only"
-    else:
-        expected = "method 'cuda' needs the CUDA extension"
-    with pytest.raises(ValueError, match=expected):
-        chi_map(medium, np.zeros((2 * WINDOW, 2 * WINDOW)), method="cuda")
+    # With the method's library the fine shape is refused; without it, the method is, first.
+    for method in ("cuda", "metal"):
+        if nonlocal_chi.SLAB_LIBRARIES[method].available():
+            expected = f"'{method}' reads chi out on the window only"
+        else:
+            expected = f"method '{method}' needs the"
+        with pytest.raises(ValueError, match=expected):
+            chi_map(medium, np.zeros((2 * WINDOW, 2 * WINDOW)), method=method)
 
 
 @NEEDS_NATIVE

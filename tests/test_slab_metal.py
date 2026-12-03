@@ -1,0 +1,427 @@
+"""Metal tier-2 plane slab solve (alkalichi.metal, chi_map method "metal") against the CPU library.
+
+The GPU solves in float32 and the CPU certifies each class in float64: residuals are checked
+against the float64 operator (conftest.operator_residuals), chi against the float64 native solve.
+"""
+
+import functools
+import math
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from alkalichi import metal, native
+from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
+from alkalichi.nonlocal_chi import (
+    CELL_RADIUS,
+    EXTRAPOLATION_HISTORY,
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    SOLVE_TOLERANCE,
+    Transport,
+    _default_method,
+    _slab,
+    chi_map,
+    default_transport,
+    nonlocal_medium,
+)
+from alkalichi.pumping import build_pumping_table
+from conftest import (
+    RESIDUAL_ATOL,
+    SYNTHETIC_GROUND,
+    class_reference,
+    operator_residuals,
+    probe_classes,
+    synthetic_case,
+)
+from jax import tree_util
+from test_nonlocal_chi import TRANSIT_TABLE, _tier1
+
+TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
+DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
+WAIST = 2.23e-3  # m; owner beam
+POWER = 5.0  # W; owner working point
+WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_slab_cuda.py
+SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
+FLOOR_WINDOW = 128  # pixels per side of the float32 floor test (mixed-precision study)
+WARM_FACTOR = (
+    0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_cuda.py)
+)
+POWER_DRIFT = 0.99  # power ratio of consecutive march slabs (tests/test_slab_cuda.py)
+WAIST_DRIFT = 1.01  # waist ratio of consecutive march slabs (tests/test_slab_cuda.py)
+MARCH_SLABS = 4  # slabs of the march test; the last starts from a full history
+SEED = 20261202  # random y
+APPLY_RTOL = 1e-6  # max |A M y metal - native| / max |native|: float32 operator, 4.0e-7 at 512^2 (benchmarks/profiles/2026-12-03-metal-kernels.md)
+CHI_RTOL = 2e-6  # max |chi_metal - chi_native| / max |chi_native - chi_zero| at the same tolerance: 7.3e-7 at most on 7-slab marches (benchmarks/profiles/2026-12-03-mixed-precision.md)
+FLOOR_TOLERANCE = 1e-6  # tolerance of the floor test: float32 reaches it, TF32 or one long float32 dot sum does not (mixed-precision study)
+FLOOR_SLACK = (
+    1.1  # true residual over FLOOR_TOLERANCE allowed: 1.02 measured in the study
+)
+FLOOR_CALLS = (
+    1.3  # float32 calls over the float64 solve's: 215 / 181 = 1.19 in the study
+)
+REPORT_RTOL = 2e-5  # reported residual over the float64 one, at most 1 + this: the 1e-5 margin on the reference tau |m (S - S0) p_th| (native/metal/solve.cpp TAU_MARGIN) plus the float32 tau's 1e-7 error
+TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TAU_MARGIN (native/metal/solve.cpp)
+TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
+TIER1_RTOL = 1e-6  # chi of the uniform beam against tier 1 at TIER1_TOLERANCE
+TIGHT_TOLERANCE = 1e-9  # below the float32 floor: met by the float64 refinements alone
+FORCING_SCALE = (
+    1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
+)
+HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start (tests/test_slab_cuda.py CHI_SLACK)
+DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_cuda.py)
+WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
+BROKEN_ENTRY = (
+    1,
+    0,
+)  # (kx, ky) multiplier index moved by one ulp (tests/test_slab_cuda.py)
+
+needs_device = pytest.mark.skipif(
+    not (metal.available() and native.available()),
+    reason="Metal extension, Metal device or native extension missing (built by default on Apple)",
+)
+
+
+def _gaussian(radius, power, waist):
+    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
+
+
+def _assert_bound(reported, true):
+    """The reported residual bounds the float64 one from above, within the margin on its reference."""
+    assert true - RESIDUAL_ATOL <= reported <= true * (1 + REPORT_RTOL) + RESIDUAL_ATOL
+
+
+@functools.cache
+def _table():
+    return build_pumping_table(TEMPERATURE, DETUNING)
+
+
+def _medium(window):
+    """Plane medium of a window of WINDOW_WIDTH, and the window's radius."""
+    table = _table()
+    x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
+    medium = nonlocal_medium(
+        plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
+    )
+    return medium, np.hypot(x[:, None], x[None, :])
+
+
+def _chi_error(chi, reference, chi_zero):
+    reference = np.asarray(reference)
+    return (
+        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
+    )
+
+
+def _library_solve(library, medium, intensity, initial=None, tolerance=SOLVE_TOLERANCE):
+    """library.slab_solve of chi_map's problem on the medium's slab of that library."""
+    table = medium.table
+    method = "metal" if library is metal else "native"
+    return library.slab_solve(
+        _slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance,
+        KRYLOV_DIMENSION, MAX_RESTARTS, initial,
+    )  # fmt: skip
+
+
+@pytest.fixture
+def forced_refinements():
+    """Metal solves stop their float32 GMRES at FORCING_SCALE x tolerance until the test ends."""
+    metal.configure(inner_scale=FORCING_SCALE)
+    yield
+    metal.configure()
+
+
+@needs_device
+@pytest.mark.parametrize("prepared", ["tau", "tau=0"])
+def test_slab_apply_matches_native(prepared):
+    """The float32 A M y within APPLY_RTOL of the float64 one, M = 1 at tau = 0."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    tau = _library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
+    metal.slab_prepare(_slab(medium, "metal"), tau, intensity)
+    native.slab_prepare(_slab(medium, "native"), tau, intensity)
+    n_velocity, n_ground = medium.table.generator.shape[1:3]
+    y = np.random.default_rng(SEED).standard_normal(
+        (n_ground, int(np.count_nonzero(medium.mask)))
+    )
+    for velocity in (0, n_velocity // 2, n_velocity - 1):
+        gpu, stage_ms = metal.slab_apply(_slab(medium, "metal"), velocity, y)
+        cpu, _ = native.slab_apply(_slab(medium, "native"), velocity, y)
+        np.testing.assert_allclose(
+            gpu, cpu, rtol=0, atol=APPLY_RTOL * np.abs(cpu).max()
+        )
+        assert stage_ms.shape == (native.SLAB_STAGES,) and stage_ms[0] > 0
+    index, weight = metal.slab_interpolation(_slab(medium, "metal"))
+    expected = native.slab_interpolation(_slab(medium, "native"))
+    np.testing.assert_array_equal(index, expected[0])
+    np.testing.assert_array_equal(weight, expected[1])
+
+
+@needs_device
+def test_generic_ground_count_matches_jax():
+    """A M y at g = SYNTHETIC_GROUND (the kernels' generic path) against the JAX operator, even multiplier."""
+    case = synthetic_case()
+    multiplier = np.asarray(case["multiplier"])
+    even = np.mean([multiplier, np.roll(multiplier[::-1], 1, axis=0)], axis=0)
+    convolve = tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(even))
+    case = {**case, "multiplier": even, "convolve": convolve}
+    mask = np.asarray(case["mask"])
+    slab_id = metal.slab_create(
+        mask, even, case["rate"], case["intensities"], np.asarray(case["nodes"]),
+        np.asarray(case["outside"]), case["window_shape"], case["offset"],
+    )  # fmt: skip
+    try:
+        metal.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
+        assert np.asarray(case["nodes"]).shape[2] == SYNTHETIC_GROUND
+        for velocity in probe_classes(case):
+            y = np.asarray(case["rhs"][velocity])
+            out, _ = metal.slab_apply(slab_id, velocity, native.pack(mask, y))
+            reference = class_reference(y, case, velocity)
+            error = np.abs(native.unpack(mask, out) - reference).max()
+            assert error <= APPLY_RTOL * np.abs(reference).max()
+    finally:
+        metal.slab_destroy(slab_id)
+
+
+@needs_device
+def test_cold_and_warm_are_certified_and_match_native():
+    """Every class's float64 residual meets the tolerance, the reported one is their maximum, chi is native's."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    cpu, cpu_state = chi_map(medium, intensity, method="native")
+    cpu_warm, _ = chi_map(medium, WARM_FACTOR * intensity, cpu_state, method="native")
+    cold, state = chi_map(medium, intensity, method="metal")
+    warm, warm_state = chi_map(medium, WARM_FACTOR * intensity, state, method="metal")
+    for chi, reference, solved, drive in (
+        (cold, cpu, state, intensity),
+        (warm, cpu_warm, warm_state, WARM_FACTOR * intensity),
+    ):
+        residuals = operator_residuals(medium, drive, solved.deviation)
+        assert residuals.max() <= SOLVE_TOLERANCE
+        _assert_bound(solved.residual, residuals.max())
+        assert (
+            isinstance(solved.deviation, np.ndarray)
+            and solved.deviation.dtype == np.float64
+        )
+        assert _chi_error(chi, reference, medium.chi_zero) <= CHI_RTOL
+
+
+@needs_device
+def test_dwell_time_matches_native():
+    """The device's float32 tau, which scales the residual's reference, is the CPU's within TAU_RTOL."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    gpu = _library_solve(metal, medium, intensity)
+    cpu = _library_solve(native, medium, intensity)
+    assert gpu.tau == pytest.approx(cpu.tau, rel=TAU_RTOL)
+
+
+@needs_device
+def test_march_matches_native():
+    """A MARCH_SLABS march from the extrapolated starts: chi within CHI_RTOL of native's at every slab."""
+    medium, radius = _medium(SMALL_WINDOW)
+    states = {"native": None, "metal": None}
+    for k in range(MARCH_SLABS):
+        intensity = _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        chis = {}
+        for method in states:
+            chis[method], states[method] = chi_map(
+                medium, intensity, states[method], method=method
+            )
+        assert states["metal"].residual <= SOLVE_TOLERANCE
+        assert _chi_error(chis["metal"], chis["native"], medium.chi_zero) <= CHI_RTOL
+    assert len(states["metal"].history) == EXTRAPOLATION_HISTORY
+
+
+@needs_device
+def test_float32_floor_at_tolerance_1e6():
+    """A cold 128^2 solve at 1e-6: true residual <= 1.1e-6 within 1.3x the float64 calls (catches TF32, long float32 sums)."""
+    medium, radius = _medium(FLOOR_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    cpu = _library_solve(native, medium, intensity, tolerance=FLOOR_TOLERANCE)
+    gpu = _library_solve(metal, medium, intensity, tolerance=FLOOR_TOLERANCE)
+    true = operator_residuals(medium, intensity, gpu.deviation).max()
+    assert true <= FLOOR_SLACK * FLOOR_TOLERANCE
+    assert gpu.operator_calls <= FLOOR_CALLS * cpu.operator_calls
+
+
+@needs_device
+def test_uniform_beam_with_transport_is_tier1():
+    """Closed-form limit: a uniform beam on an infinite cell is tier 1 at every pixel."""
+    x = np.linspace(-1e-3, 1e-3, 8)
+    transport = Transport(
+        TRANSIT_TABLE.speed, TRANSIT_TABLE.spin_exchange_rate, math.inf
+    )
+    medium = nonlocal_medium(plane_grid(x, x, math.inf), TRANSIT_TABLE, transport)
+    intensity = float(TRANSIT_TABLE.intensities[2])
+    for tolerance in (TIER1_TOLERANCE, TIGHT_TOLERANCE):
+        chi, state = chi_map(
+            medium, np.full((8, 8), intensity), tolerance=tolerance, method="metal"
+        )
+        assert state.residual <= tolerance
+        np.testing.assert_allclose(np.asarray(chi), _tier1(intensity), rtol=TIER1_RTOL)
+
+
+@needs_device
+def test_dark_slab_is_chi_zero():
+    medium, _ = _medium(SMALL_WINDOW)
+    chi, state = chi_map(medium, np.zeros((SMALL_WINDOW, SMALL_WINDOW)), method="metal")
+    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
+    np.testing.assert_array_equal(state.deviation, 0.0)
+    assert state.residual == 0.0
+
+
+@needs_device
+def test_states_hand_over_between_methods():
+    """A native or jax state starts a metal slab and back; a converged state costs one float32 call per class."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    _, cpu_state = chi_map(medium, intensity, method="native")
+    _, gpu_state = chi_map(medium, intensity, method="metal")
+    _, jax_state = chi_map(medium, intensity, method="jax")
+    reference, _ = chi_map(medium, WARM_FACTOR * intensity, method="native")
+    from_cpu, _ = chi_map(medium, WARM_FACTOR * intensity, cpu_state, method="metal")
+    from_gpu, _ = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="native")
+    from_jax, _ = chi_map(medium, WARM_FACTOR * intensity, jax_state, method="metal")
+    via_jax, _ = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="jax")
+    for chi in (
+        from_cpu,
+        from_gpu,
+        from_jax,
+        via_jax,
+    ):  # other starts: chi agree to the tolerance, not to float32
+        assert (
+            _chi_error(chi, reference, medium.chi_zero)
+            <= HANDOVER_SLACK * SOLVE_TOLERANCE
+        )
+    again = _library_solve(metal, medium, intensity, gpu_state.deviation)
+    n_velocity = gpu_state.deviation.shape[0]
+    assert (
+        again.operator_calls == n_velocity
+    )  # the float32 start's residual meets the tolerance
+    assert again.residual <= SOLVE_TOLERANCE
+
+
+@needs_device
+@pytest.mark.usefixtures("forced_refinements")
+def test_refinement_certifies_a_failing_check():
+    """With the float32 solve stopped at 1e-2, each class fails its check and is refined to the tolerance."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    solved = _library_solve(metal, medium, intensity)
+    stats = metal.slab_stats(_slab(medium, "metal"))
+    n_velocity = solved.deviation.shape[0]
+    assert stats.refinements >= n_velocity
+    assert (
+        stats.checks == n_velocity + stats.refinements
+    )  # one application per class and per pass
+    residuals = operator_residuals(medium, intensity, solved.deviation)
+    assert residuals.max() <= SOLVE_TOLERANCE
+    _assert_bound(solved.residual, residuals.max())
+
+
+@needs_device
+def test_exhausted_refinements_raise():
+    """With no GMRES cycle (max_restarts 0) no class moves from its start through REFINEMENTS passes and the solve raises."""
+    medium, radius = _medium(SMALL_WINDOW)
+    table = medium.table
+    slab_id = _slab(medium, "metal")
+    with pytest.raises(
+        RuntimeError, match=r"class \d+ keeps a float64 residual .* after 3 refinements"
+    ):
+        metal.slab_solve(
+            slab_id, _gaussian(radius, POWER, WAIST), table.thermal, table.readout,
+            table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION, 0,
+        )  # fmt: skip
+    n_velocity = metal.slab_shape(slab_id).n_velocity
+    assert metal.slab_stats(slab_id).refinements == metal.REFINEMENTS * n_velocity
+
+
+@needs_device
+def test_exhausted_refinements_name_the_worst_class():
+    """Of a certified solution with one class zeroed, started with no GMRES cycle, the error names that class."""
+    medium, radius = _medium(SMALL_WINDOW)
+    table = medium.table
+    intensity = _gaussian(radius, POWER, WAIST)
+    start = np.array(_library_solve(metal, medium, intensity).deviation)
+    start[WORST_CLASS] = 0.0
+    with pytest.raises(
+        RuntimeError, match=rf"class {WORST_CLASS} keeps a float64 residual"
+    ):
+        metal.slab_solve(
+            _slab(medium, "metal"), intensity, table.thermal, table.readout, table.trace,
+            SOLVE_TOLERANCE, KRYLOV_DIMENSION, 0, start,
+        )  # fmt: skip
+
+
+def test_default_method_never_picks_metal(monkeypatch):
+    """method=None takes native, or jax without it, whether or not Metal is available."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    monkeypatch.setattr(metal, "available", lambda: True)
+    for native_available, expected in ((True, "native"), (False, "jax")):
+        monkeypatch.setattr(native, "available", lambda: native_available)
+        assert _default_method(medium, intensity) == expected
+
+
+@needs_device
+@pytest.mark.parametrize(
+    "options",
+    [{"check_threads": 1}, {"overlap": False, "check_threads": 1}, {"lanes": 1}],
+)
+def test_schedule_does_not_change_the_result(options):
+    """Lanes, overlap and the check's threads change timings only: bitwise the same deviation and chi."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    reference = _library_solve(metal, medium, intensity)
+    try:
+        metal.configure(**options)
+        solved = _library_solve(metal, medium, intensity)
+    finally:
+        metal.configure()
+    np.testing.assert_array_equal(solved.deviation, reference.deviation)
+    np.testing.assert_array_equal(solved.chi, reference.chi)
+
+
+def test_configure_rejects_bad_options():
+    if not metal.available():
+        pytest.skip("Metal extension or device missing")
+    for options in (
+        {"inner_scale": 0.5},
+        {"check_threads": -1},
+        {"lanes": 0},
+        {"lanes": metal.LANES + 1},
+    ):
+        with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+            metal.configure(**options)
+
+
+def test_metal_without_library_raises(monkeypatch):
+    medium, radius = _medium(SMALL_WINDOW)
+    monkeypatch.setattr(metal, "_load", lambda: None)
+    with pytest.raises(ValueError, match="needs the Metal extension"):
+        chi_map(medium, _gaussian(radius, POWER, WAIST), method="metal")
+    with pytest.raises(RuntimeError, match="Metal extension not built"):
+        metal.slab_stats(0)
+
+
+@needs_device
+def test_radial_grid_raises():
+    table = _table()
+    radial = nonlocal_medium(radial_grid(64, 25e-3), table, default_transport(table))
+    with pytest.raises(ValueError, match="'metal' needs a plane grid"):
+        chi_map(radial, np.zeros(64), method="metal")
+
+
+def test_check_even_rejects_one_odd_entry():
+    # Pure NumPy, and slab_create checks before it loads the library: runs without Metal.
+    medium, _ = _medium(SMALL_WINDOW)
+    multiplier = np.asarray(medium.convolve.keywords["multiplier"])
+    metal._check_even(multiplier)
+    odd = multiplier.copy()
+    odd[BROKEN_ENTRY] = np.nextafter(odd[BROKEN_ENTRY], np.inf)
+    with pytest.raises(ValueError, match="needs an even multiplier"):
+        metal.slab_create(
+            medium.mask, odd, medium.transport.rate, medium.table.intensities,
+            medium.table.generator, medium.outside, medium.grid.window_shape(), tuple(medium.grid.offset),
+        )  # fmt: skip

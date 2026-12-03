@@ -43,7 +43,7 @@ import time
 import jax
 import jax.numpy as jnp
 import numpy as np
-from alkalichi import cuda, native, nonlocal_chi
+from alkalichi import cuda, metal, native, nonlocal_chi
 from alkalichi.ballistic import RadialGrid, plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     KRYLOV_DIMENSION,
@@ -120,9 +120,18 @@ CUDA_STAGES = (
     "setup",
     "readout",
 )  # AK_SLAB_SOLVE_STAGES of the CUDA library: STAGE_PUMP, _CONVOLVE, _DRAIN (native/cuda/slab.h)
+METAL_STAGES = (
+    "gpu",
+    "host",
+    "checks",
+    "exposed",
+    "setup",
+    "readout",
+)  # AK_SLAB_SOLVE_STAGES of the Metal library (native/include/alkalichi/metal.h)
 STAGE_NAMES = {
     "native": NATIVE_STAGES,
     "cuda": CUDA_STAGES,
+    "metal": METAL_STAGES,
 }  # stage_ms labels per library
 CUDA_EXTRA_VECTORS = 3  # g P vectors of a CUDA solve beside the restart + 1 basis ones: EXTRA_VECTORS, native/cuda/solve.cu
 CUDART = (
@@ -159,7 +168,12 @@ def _arguments() -> argparse.Namespace:
     )
     parser.add_argument("--repeats", type=int, default=REPEATS)
     parser.add_argument(
-        "--method", default="jax", choices=METHODS, help="chi_map solver"
+        "--method",
+        default="jax",
+        choices=[
+            m for m in METHODS if m != "metal"
+        ],  # metal: bench_slab_march.py (its stage_ms are not these passes)
+        help="chi_map solver",
     )
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
     parser.add_argument(
@@ -399,8 +413,8 @@ def _native_solve(
         medium: A plane medium.
         intensity: I on its window, W/m^2.
         initial: Packed start (host or device array), or None for cold.
-        method: "native" or "cuda".
-        threads: Pool size of "native"; unused by "cuda".
+        method: "native", "cuda" or "metal".
+        threads: Pool size of "native" and "metal" (host passes, float64 checks); unused by "cuda".
         tolerance: Relative residual of the solve.
 
     Returns:
@@ -411,10 +425,13 @@ def _native_solve(
         nonlocal_chi._slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, KRYLOV_DIMENSION,
         MAX_RESTARTS, initial,
     )  # fmt: skip
-    if method == "cuda":
-        return cuda.slab_solve(*arguments)
-    else:
-        return native.slab_solve(*arguments, threads)
+    match method:
+        case "cuda":
+            return cuda.slab_solve(*arguments)
+        case "metal":
+            return metal.slab_solve(*arguments, threads)
+        case _:
+            return native.slab_solve(*arguments, threads)
 
 
 def _native_timed(

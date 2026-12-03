@@ -74,3 +74,46 @@ if(ALKALICHI_CUDA)
     $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
   install(TARGETS _alkalichi_cuda LIBRARY DESTINATION alkalichi)
 endif()
+
+# _alkalichi_metal: the tier-2 slab solve on the Apple GPU (native/metal, alkalichi/metal.py), float32
+# certified in float64 by the CPU library. On by default on Apple, as NLSE builds its Metal library
+# there; ALKALICHI_METAL=0 uv sync builds without it. VkFFT is downloaded by the build (vkfft.cmake).
+if(APPLE)
+  set(ALKALICHI_METAL_DEFAULT ON)
+else()
+  set(ALKALICHI_METAL_DEFAULT OFF)
+endif()
+if(DEFINED ENV{ALKALICHI_METAL})
+  set(ALKALICHI_METAL_DEFAULT "$ENV{ALKALICHI_METAL}")
+endif()
+option(ALKALICHI_METAL "Build the Metal tier-2 slab library (Apple only)" ${ALKALICHI_METAL_DEFAULT})
+if(ALKALICHI_METAL)
+  include(native/metal/vkfft.cmake)
+  # slab.metal, embedded as a string and compiled at run time: no Metal toolchain at build time.
+  file(READ native/metal/slab.metal ALKALICHI_METAL_KERNELS_SOURCE)
+  configure_file(native/metal/kernels_source.h.in ${CMAKE_CURRENT_BINARY_DIR}/kernels_source.h @ONLY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/slab.metal)
+  # The host tables and the thread pool of the CPU library, compiled in (no link to it).
+  add_library(_alkalichi_metal SHARED native/metal/slab.cpp native/metal/solve.cpp
+              native/cpu/slab_tables.cpp native/cpu/pool.cpp)
+  add_dependencies(_alkalichi_metal alkalichi_vkfft_source)
+  set_target_properties(_alkalichi_metal PROPERTIES
+    PREFIX ""
+    CXX_VISIBILITY_PRESET hidden
+    CXX_STANDARD 20)
+  target_include_directories(_alkalichi_metal PRIVATE native/include native/cpu ${CMAKE_CURRENT_BINARY_DIR})
+  target_include_directories(_alkalichi_metal SYSTEM PRIVATE
+    ${ALKALICHI_VKFFT_SOURCE}/vkFFT ${ALKALICHI_VKFFT_SOURCE}/metal-cpp)
+  target_compile_definitions(_alkalichi_metal PRIVATE VKFFT_BACKEND=5)
+  target_compile_options(_alkalichi_metal PRIVATE -O3 -Wno-deprecated-declarations)
+  target_link_libraries(_alkalichi_metal PRIVATE Threads::Threads "-framework Foundation"
+    "-framework Metal" "-framework QuartzCore")
+  # metal-cpp marks its symbols for export; only the C ABI leaves the library.
+  target_link_options(_alkalichi_metal PRIVATE
+    "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/native/metal/exports.txt")
+  install(TARGETS _alkalichi_metal LIBRARY DESTINATION alkalichi)
+  install(FILES ${ALKALICHI_VKFFT_SOURCE}/LICENSE DESTINATION alkalichi RENAME LICENSE.VkFFT)
+  install(FILES ${ALKALICHI_VKFFT_SOURCE}/metal-cpp/LICENSE.txt DESTINATION alkalichi
+          RENAME LICENSE.metal-cpp)
+endif()

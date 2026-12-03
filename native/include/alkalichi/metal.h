@@ -1,0 +1,81 @@
+#ifndef ALKALICHI_METAL_H
+#define ALKALICHI_METAL_H
+
+#include <stdint.h>
+
+#include "alkalichi/backend.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// clang-format off
+/* The Metal library _alkalichi_metal (native/metal, built on Apple when CMake's ALKALICHI_METAL is ON, the default there)
+   exports ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply and ak_slab_solve
+   with the semantics of backend.h, run on the system's default Metal device in float32 and certified in float64 on the
+   CPU, and the functions below. Its slab ids are its own: a CPU library id is unknown to it and vice versa.
+   Differences from the CPU library:
+   - ctx->memory must be AK_HOST (else AK_E_DEVICE), ctx->precision AK_F64: every array is host float64 memory; the
+     device works on float32 copies in shared-storage buffers. ctx->n_threads: host threads of the node inverses, the
+     conversions, chi and (unless ak_metal_options.check_threads) the float64 check. ctx->stream is ignored.
+   - ak_metal_set_cpu must have been called (else AK_E_PLAN from ak_slab_create): each slab keeps one float64 CPU slab
+     (the transport slab of the check), made by ak_slab_create from those entry points and destroyed with it.
+   - ak_slab_solve: per class, float32 restarted GMRES on the device (the host control of native/cpu/gmres_control.h,
+     Givens and the combination of the dots' float32 chunk sums in float64) to the float32 residual tolerance
+     reference x max(tolerance x inner_scale, 1e-6) (the float32 floor), with the CPU's reference
+     tau |m (S - S0) p_th| (backend.h ak_slab_solve) formed in float64 on the host; then the CPU computes
+     r = b - A delta in float64 (one application of a CPU transport slab, delta the widened float32 solution that the
+     call returns) while the device solves the next class. tau is computed in float32 (sums in float64): about 1e-7
+     relative from the CPU's; it sets the preconditioner and the reference, which takes a 1e-5 relative margin off, so
+     |r| / reference bounds the float64 residual from above. A class whose |r| / reference exceeds the tolerance gets
+     up to AK_METAL_REFINEMENTS correction solves A M e = r / |r| (cold, float32, to the tolerance
+     max(tolerance reference / |r|, 1e-6)), delta += |r| M e, each checked again. report->residual is the largest
+     float64 |r| / reference: the solve is certified when it is at most the tolerance. A class still above it after
+     AK_METAL_REFINEMENTS is returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller
+     raises (alkalichi.metal.slab_solve does, at any residual above the tolerance, with no slack).
+   - report->operator_calls counts the float32 device applications; the float64 ones are ak_metal_stats.checks.
+     report->stage_ms: [0] GPU time of the class solves, [1] host time of the class solves beyond the GPU (round trips,
+     Givens), [2] the float64 checks (CPU, on their thread), [3] the checks' time not hidden behind the device (the
+     main thread waiting for them, refinements included), [4] setup (dwell time, prepare, state conversion to float32),
+     [5] chi readout (float64, CPU). ak_slab_apply: stage_ms[0] GPU ms of the whole operator, [1] and [2] 0.
+   - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel (the box transform is real).
+   Errors as backend.h, and AK_E_DEVICE for no Metal device or a failed command buffer, AK_E_PLAN for a VkFFT or Metal
+   compiler failure, AK_E_MEMORY when a buffer cannot be had; a CPU slab call's status is returned as is. */
+#define AK_METAL_REFINEMENTS 3 /* correction solves per class at most */
+#define AK_METAL_LANES 2       /* classes in flight on the device at most (ak_metal_options.lanes) */
+typedef struct {
+  ak_status (*create)(const ak_slab_medium *, ak_slab *);
+  ak_status (*destroy)(ak_slab);
+  ak_status (*prepare)(ak_slab, const ak_context *, double, const double *);
+  ak_status (*apply)(ak_slab, const ak_context *, int32_t, const double *, double *, double *);
+} ak_metal_cpu; /* the CPU library's ak_slab_create, _destroy, _prepare and _apply */
+typedef struct {
+  int32_t overlap;       /* 1 (default): check class v while the device solves v + 1; 0: check after each class */
+  int32_t check_threads; /* threads of the float64 check; 0 (default): ctx->n_threads */
+  double inner_scale;    /* float32 stopping tolerance / tolerance; 1 by default; > 1 forces refinements (tests) */
+  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES (default); overlap 0 uses 1 */
+} ak_metal_options;
+typedef struct {
+  int64_t round_trips;  /* command buffers committed and waited for */
+  int64_t checks;       /* float64 CPU operator applications: one per class and per refinement */
+  int64_t refinements;  /* correction solves */
+  double gpu_ms;        /* GPU time, all command buffers */
+  double check_ms;      /* CPU time of the checks, on their thread */
+  double exposed_ms;    /* main thread waiting for the checks */
+  double convert_ms;    /* float64 <-> float32 state conversions */
+  double wall_ms;       /* the whole ak_slab_solve */
+  double device_mb;     /* shared-storage buffers of the slab and the solve, MB (1e6 bytes) */
+  int64_t worst_class;  /* velocity class of report->residual (the first of the largest; a NaN ranks above all) */
+} ak_metal_stats;
+int32_t ak_metal_abi_version(void);  /* AK_ABI_VERSION of the loaded library */
+int32_t ak_metal_device_count(void); /* 1 with a Metal device, else 0 */
+ak_status ak_metal_set_cpu(const ak_metal_cpu *cpu); /* process-wide; AK_E_ARG for a null table or entry */
+ak_status ak_metal_configure(const ak_metal_options *options); /* process-wide; AK_E_ARG null, AK_E_SHAPE inner_scale < 1, check_threads < 0 or lanes outside 1 to AK_METAL_LANES */
+ak_status ak_metal_slab_stats(ak_slab slab, ak_metal_stats *out); /* of the slab's last solve; AK_E_PLAN unknown slab */
+// clang-format on
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ALKALICHI_METAL_H */

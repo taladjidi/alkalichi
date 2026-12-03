@@ -135,15 +135,17 @@ which gives the commit, the load and the command of each.
 |---|---|---|
 | `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it) |
 | `"cuda"` | the same solve on an NVIDIA GPU, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
+| `"metal"` | GMRES in float32 on the Mac GPU, each class certified in float64 on the CPU, state on the host | on request, on a Mac (built by default there, {doc}`nonlocal-slab`) |
 | `"jax"` | JAX on the CPU | fallback; the only one on a radial grid or under `jax.jit` |
 
 One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax"` at
 128², and 5.0 s against 47 s at 512² (8 populations, tolerance 10⁻⁶). At 512² × 25 µm a march slab
 (default table and tolerance) takes 0.94–1.04 s with `"cuda"` on an RTX 3050 against
-2.51–2.74 s with `"native"` on the 8 threads of the same machine's Ryzen 3 4100. The three agree to the tolerance and a
-state of one starts another.
+2.51–2.74 s with `"native"` on the 8 threads of the same machine's Ryzen 3 4100; on an
+M3 Max (16 threads, tolerance 10⁻⁵) it takes 195 ms with `"metal"` against 269 ms with
+`"native"`. The four agree to the tolerance and a state of one starts another.
 
-Both compiled solvers end a velocity class without a last operator application when the
+The CPU and CUDA solvers end a velocity class without a last operator application when the
 residual formed from its Krylov basis meets the tolerance: 19 calls fewer per solve, one
 per class, at any start.
 

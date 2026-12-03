@@ -1,10 +1,10 @@
 """Operator calls and seconds of tier-2 march slabs against their initial guess, as one JSON line.
 
 Usage: uv run python benchmarks/bench_slab_march.py --window 256 [--slabs 6] [--threads 16]
-       [--full-table] [--method cuda]
+       [--full-table] [--method cuda|metal]
 The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel = WINDOW * PIXEL
 / window). A Gaussian beam whose power is multiplied by --power-drift and whose waist by
---waist-drift from one slab to the next is marched with chi_map (--method, "native" or "cuda"),
+--waist-drift from one slab to the next is marched with chi_map (--method, "native", "cuda" or "metal"),
 each slab started from the state of the one before. Every slab whose state holds
 EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
 the start chi_map builds out of the state with its history cut to 0, 1 and 2 entries
@@ -15,7 +15,9 @@ the s to form the start (one pass of the library's combine: on the CPU library's
 on a loaded machine the calls are the robust number. With "cuda" each row also gives the device
 MiB in use at the peak of the chi_map call that solves the slab above the use before the march
 (the march's own step: 3 held deviations, the start the solution overwrites, the Krylov basis and
-the slab), polled with cudaMemGetInfo.
+the slab), polled with cudaMemGetInfo. With "metal" each solve also gives the library's costs
+(metal.slab_stats): command buffers waited for, float64 checks, refinement passes, GPU ms,
+check ms and their exposed part.
 """
 
 import argparse
@@ -26,7 +28,7 @@ import platform
 import time
 
 import numpy as np
-from alkalichi import native
+from alkalichi import metal, native
 from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
@@ -35,6 +37,7 @@ from alkalichi.nonlocal_chi import (
     SlabState,
     _device_initial,
     _native_initial,
+    _slab,
     chi_map,
 )
 from bench_slab_stages import (
@@ -64,6 +67,7 @@ GUESSES = (
 STARTS = {
     "native": _native_initial,
     "cuda": _device_initial,
+    "metal": _native_initial,
 }  # per method, how chi_map forms the start from a state
 
 
@@ -102,10 +106,19 @@ def _timed(
     seconds = time.perf_counter() - start
     assert solution.residual <= RESIDUAL_SLACK * tolerance, solution.residual
     stages = (_significant(x) for x in solution.stage_ms)
-    return {
+    row = {
         "operator_calls": solution.operator_calls, "formed_classes": solution.formed_classes, "s": _significant(seconds),
         "stage_ms": dict(zip(STAGE_NAMES[method], stages, strict=True)), "sweep_gb": _significant(solution.sweep_bytes / 1e9),
+        "residual": solution.residual,
     }  # fmt: skip
+    if method == "metal":
+        stats = metal.slab_stats(_slab(medium, "metal"))
+        row["metal"] = {
+            name: _significant(getattr(stats, name)) for name, _ in metal.Stats._fields_
+        }
+    else:
+        pass  # the CPU and CUDA libraries report no more
+    return row
 
 
 def _guesses(

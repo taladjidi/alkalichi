@@ -27,7 +27,7 @@ from jax import Array, tree_util
 from jax.core import Tracer
 from jax.scipy.sparse.linalg import gmres
 
-from alkalichi import cuda, native
+from alkalichi import cuda, metal, native
 from alkalichi.ballistic import (
     PlaneGrid,
     RadialGrid,
@@ -48,16 +48,20 @@ PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel gene
 METHODS = (
     "native",
     "cuda",
+    "metal",
     "jax",
-)  # chi_map solvers: ak_slab_solve of the CPU or the CUDA library (plane grids), or the jitted JAX GMRES
+)  # chi_map solvers: ak_slab_solve of the CPU, CUDA or Metal library (plane grids), or the jitted JAX GMRES
 SLAB_LIBRARIES = {
     "native": native,
     "cuda": cuda,
+    "metal": metal,
 }  # the slab_* wrappers of each library method
 LIBRARY_NEEDS = {
     "native": "the native extension",
     "cuda": "the CUDA extension and a CUDA device: build it with ALKALICHI_CUDA=1 uv sync (CUDACXX, "
     "CUDAHOSTCXX exported) and keep them exported for every uv run, or use uv run --no-sync",
+    "metal": "the Metal extension (built by default on Apple, ALKALICHI_METAL=0 leaves it out), "
+    "the native extension and a Metal device",
 }  # what a library method needs, for its ValueError
 FINE_STENCIL = (
     -2,
@@ -123,7 +127,7 @@ class NonlocalMedium:
         outside: S at I = 0 per class, (n_velocity, n_g, n_g), applied off the window.
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
-        slabs: Internal: the slab ids of the library methods ("native", "cuda"), {method: slab
+        slabs: Internal: the slab ids of the library methods ("native", "cuda", "metal"), {method: slab
             id}, each created on first use and destroyed with the medium, and the fine masks of
             chi_map's fine readouts, {("runs", f_x, f_y): runs}. Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
@@ -495,13 +499,13 @@ def _check_method(grid: PlaneGrid | RadialGrid, method: str) -> None:
     match method:
         case "jax":
             pass
-        case "native" | "cuda" if not SLAB_LIBRARIES[method].available():
+        case "native" | "cuda" | "metal" if not SLAB_LIBRARIES[method].available():
             raise ValueError(
                 f"method {method!r} needs {LIBRARY_NEEDS[method]}; use 'jax'"
             )
-        case "native" | "cuda" if not isinstance(grid, PlaneGrid):
+        case "native" | "cuda" | "metal" if not isinstance(grid, PlaneGrid):
             raise ValueError(f"method {method!r} needs a plane grid; use 'jax'")
-        case "native" | "cuda":
+        case "native" | "cuda" | "metal":
             pass
         case _:
             raise ValueError(f"unknown method {method!r}; known: {METHODS}")
@@ -783,7 +787,7 @@ def _native_chi_map(
     """chi_map by ak_slab_solve of library method: the whole solve and the readout in one call.
 
     The library interpolates the intensity on the table nodes itself (as interpolation_weights).
-    The start is extrapolated by the library ("native" on the host, "cuda" on the GPU); when it
+    The start is extrapolated by the library ("native" and "metal" on the host, "cuda" on the GPU); when it
     is a new array, not the state's own deviation, the solution is written over it. The state's
     deviation and history are never written: the caller may keep them.
     """
@@ -1097,7 +1101,7 @@ def _fine_chi_map(
     """chi_map of an intensity f_x x f_y times finer than the window ("native" or "jax").
 
     Raises:
-        ValueError: On a radial grid, or for method "cuda".
+        ValueError: On a radial grid, or for method "cuda" or "metal".
     """
     grid = medium.grid
     if not isinstance(grid, PlaneGrid):
@@ -1106,9 +1110,9 @@ def _fine_chi_map(
         )
     else:
         match method:
-            case "cuda":
+            case "cuda" | "metal":
                 raise ValueError(
-                    "method 'cuda' reads chi out on the window only: pass an intensity of "
+                    f"method {method!r} reads chi out on the window only: pass an intensity of "
                     f"the window's shape {grid.window_shape()}, or use 'native' or 'jax'"
                 )
             case "native":
@@ -1134,7 +1138,10 @@ def chi_map(
 
     Method "native" runs the whole solve and the readout in one call of the CPU library
     (alkalichi.native.slab_solve, float64), "cuda" in one call of the CUDA library
-    (alkalichi.cuda.slab_solve, float64, never picked by default); "jax" is the jitted JAX
+    (alkalichi.cuda.slab_solve, float64, never picked by default), "metal" in one call of the
+    Metal library (alkalichi.metal.slab_solve, never picked by default): float32 GMRES on the
+    Mac GPU, each class's residual then formed in float64 on the CPU and refined until it meets
+    the tolerance, so its state and residual are float64 as "native"'s; "jax" is the jitted JAX
     GMRES. All solve the same system to the same tolerance: their chi agree to within
     10 x tolerance of the light-induced change.
 
@@ -1171,7 +1178,7 @@ def chi_map(
             accuracy: the solve converges to tolerance from any guess. A state of any method is
             accepted, its history may mix methods.
         tolerance: Relative residual of the linear solve.
-        method: "native", "cuda" or "jax"; None picks "native" on a plane grid when the
+        method: "native", "cuda", "metal" or "jax"; None picks "native" on a plane grid when the
             extension is built (and the intensity is not a JAX tracer), else "jax".
 
     Returns:
@@ -1185,18 +1192,24 @@ def chi_map(
         and the guess coexist, 4 deviations at peak, beside the Krylov basis of one class at a
         time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native", kept with the medium (a state
         of another method is converted for the call). With "jax" the guess and the new
-        deviation are separate: about 5 deviations at peak. Method "cuda" keeps its states on
-        the GPU (cuda.DeviceArray): its device peak is 4 deviations, the Krylov basis
-        (KRYLOV_DIMENSION + 4) n_g P float64 and the slab; at 512^2 x 25 um (n_velocity 19)
-        about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8 (docs/how-to/nonlocal-slab.md).
+        deviation are separate: about 5 deviations at peak. Method "metal" keeps its states on
+        the host as "native" and adds, in shared GPU memory, per lane (metal.LANES = 2 classes
+        solved at once) the Krylov basis and the start of one class, (KRYLOV_DIMENSION + 7) n_g
+        P float32, and a float32 transform box, beside its slab: 80, 317 and 1265 MB at 128^2,
+        256^2 and 512^2 (19 x 5, boxes 288^2, 576^2, 1152^2); its float64 check holds one CPU
+        slab. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its device peak is
+        4 deviations, the Krylov basis (KRYLOV_DIMENSION + 4) n_g P float64 and the slab; at
+        512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8
+        (docs/how-to/nonlocal-slab.md).
 
     Raises:
         ValueError: If the intensity is neither the window's shape nor a whole multiple of
-            it, or finer than the window on a radial grid or with "cuda"; if the initial state
-            does not fit the medium, or the method is unknown, or "native" or "cuda" without its
-            library (or device) or on a radial grid.
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance, or "cuda" runs out
-            of device memory (the message names the remedies).
+            it, or finer than the window on a radial grid or with "cuda" or "metal"; if the
+            initial state does not fit the medium, or the method is unknown, or "native",
+            "cuda" or "metal" without its library (or device) or on a radial grid.
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal": the
+            tolerance itself, after its refinements), or "cuda" runs out of device memory (the
+            message names the remedies).
 
     Notes:
         For a finer intensity the factors are implicit in the shape ratio: nothing records them,

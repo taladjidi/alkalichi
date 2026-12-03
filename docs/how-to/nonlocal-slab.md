@@ -104,12 +104,12 @@ extrapolated start may be further off than the last slab's solution; to start fr
 solution alone, drop the history: `state._replace(history=())`.
 
 The state holds the solutions of the last three slabs instead of one. Each is velocity
-classes × ground states × pixels of the cell on the box with `method="native"` or
-`method="cuda"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
+classes × ground states × pixels of the cell on the box with `method="native"`, `"cuda"` or
+`"metal"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
 default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`), and ×
 pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more). With
-`method="native"` or `method="cuda"` the extrapolated start is a new array, formed in one
-pass of the library, and the new solution is written over it, never over your state: four
+`method="native"`, `"cuda"` or `"metal"` the extrapolated start is a new array, formed in one
+pass of the library (on the host for `"metal"`), and the new solution is written over it, never over your state: four
 such arrays at the peak during a call, beside the Krylov basis of one velocity class (32
 vectors of ground states × cell pixels with `"native"`, kept with the medium between calls:
 about 1 GiB at 512² × 25 µm). With `method="jax"` the start and the new solution are
@@ -150,6 +150,27 @@ and the slab: at 512² × 25 µm about 3.5 GiB on the default table and 5.5 GiB 
 remedies: start without the history (`state._replace(history=())`, 1.1 GiB less on the
 default table), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
+
+On a Mac, `method="metal"` runs GMRES in float32 on the GPU and certifies it in float64:
+each velocity class's residual is formed again on the CPU from the float32 solution widened
+to float64 (overlapped with the GPU's next class), and a class that misses `tolerance` is
+refined, so `state.residual` is a float64 residual, the largest over the classes, and the
+state is float64 on the host as with `"native"`. Its $\chi$ differs from `"native"`'s by
+at most 4.2 × 10⁻⁷ of the light-induced change. In a march (`chi_map`'s default quadratic
+start) a slab takes 16.4, 47.8 and 195 ms at 128², 256² and 512² against 16.9, 65.0 and
+269 ms with `"native"`; a cold slab 43, 88 and 346 ms against 70, 362 and 1412 ms. These
+are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the
+default reduced table (19 classes × 5 populations), with this solver on commit f143dff
+(`benchmarks/profiles/2026-12-03-metal-solve.md`). It is never picked by default; the Metal library is built by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves
+it out, and `method="metal"` then raises `ValueError`, as on a radial grid).
+
+The GPU holds the slab and, per class being solved (two at once), its Krylov basis and
+start in float32 and one transform box: about 80 MB at 128², 317 MB at 256² and 1.27 GB at
+512² (`alkalichi.metal.slab_stats`), in memory it shares with the CPU; at 1024² × 12.5 µm the
+same per-pixel count gives about 5 GB (a closed form, not measured).
+`alkalichi.metal.configure` sets process-wide options: `lanes=1` solves one class at a
+time (about half the GPU memory when set before the first solve, up to 2.4 times slower),
+`overlap=False` checks each class after its solve, `check_threads` sizes the float64 check.
 
 ```{code-cell} python
 fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")
@@ -222,7 +243,8 @@ thermal populations at their own intensity, as on the same grid, so their $\chi$
 only where they are dark. The state is the
 window's, and starts the next call (fine or not) as `initial=`. `method="native"` does the
 interpolation and the readout in one pass that never stores the fine populations;
-`method="jax"` is its plain reference; `method="cuda"` and a radial grid raise `ValueError`.
+`method="jax"` is its plain reference; `method="cuda"`, `method="metal"` and a radial grid
+raise `ValueError`.
 
 Nothing records the factor: it is implicit in the shape ratio, and the state holds neither the
 factor nor the fine shape. Keep these yourself:
@@ -267,7 +289,7 @@ Do not use the mode:
   edge to the opposite side;
 - with `f = 8` on a field with vortex cores or fringes a few coarse pixels wide: keep it for
   smooth beams;
-- for a radial grid, or with `method="cuda"` (not ported yet).
+- for a radial grid, or with `method="cuda"` or `method="metal"` (not ported yet).
 
 ## Pass the result to the propagation
 

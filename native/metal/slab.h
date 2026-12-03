@@ -1,0 +1,148 @@
+#ifndef ALKALICHI_METAL_SLAB_H
+#define ALKALICHI_METAL_SLAB_H
+
+#include <Metal/Metal.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "alkalichi/metal.h"
+#include "slab_tables.h"
+
+// State of one tier-2 plane slab on the Apple GPU (ak_slab_* of alkalichi/metal.h): the shared
+// host tables (native/cpu/slab_tables.h), their float32 copies in shared-storage buffers, the real
+// box [g][Bx][2 (By / 2 + 1)] that VkFFT transforms in place, and the float64 CPU slab that
+// certifies a solve (native/metal/solve.cpp): `transport`, rate -lambda (lambda = transport_scale,
+// the power of 2 nearest the medium's rate, 1 for rate 0), S = S0 = 0, prepared with tau = 0, so
+// that its operator is u -> u + m G * (lambda u): one application gives b - A delta.
+// slab.cpp is the only translation unit that includes vkFFT.h (it holds metal-cpp's
+// implementation); the others see the transform through encode_transform.
+
+constexpr uint32_t PIXEL_GROUP_X = 32, PIXEL_GROUP_Y = 8; // threads of a pixel kernel group
+constexpr uint32_t SWEEP_THREADS = 256;                   // slab.metal SWEEP_THREADS
+constexpr uint32_t SWEEP_CHUNK = 8192; // entries of one float32 partial sum: slab.metal SWEEP_CHUNK
+constexpr int32_t DOT_BLOCK = 8;       // vectors per dots dispatch: slab.metal DOT_BLOCK
+
+// A failed Metal or VkFFT call, or a failed CPU slab call: its status.
+struct Failure {
+    ak_status status;
+};
+
+// Retains a metal-cpp object (newBuffer, newLibrary, ...) and releases it with its owner.
+template <class T> struct Owned {
+    T* p = nullptr;
+    Owned() = default;
+    explicit Owned(T* q) : p(q) {}
+    Owned(const Owned&) = delete;
+    Owned& operator=(const Owned&) = delete;
+    Owned(Owned&& o) noexcept : p(o.p) { o.p = nullptr; }
+    Owned& operator=(Owned&& o) noexcept {
+        std::swap(p, o.p);
+        return *this;
+    }
+    ~Owned() {
+        if (p != nullptr) {
+            p->release();
+        } else {
+            // nothing held
+        }
+    }
+    T* get() const { return p; }
+};
+using Buffer = Owned<MTL::Buffer>;
+
+// Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
+struct Kernels {
+    Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
+        dwell, coefficients, update, fill, copy;
+    Owned<MTL::ComputePipelineState> dots[DOT_BLOCK]; // dots_1 .. dots_8
+};
+
+// The kernels' geometry argument (slab.metal Geo), by value through setBytes.
+struct Geo {
+    uint32_t box_x, box_y, row, half_y;
+    uint32_t window_x, window_y, offset_x, offset_y;
+    uint32_t pixels, n_nodes, velocity;
+    float rate;
+};
+
+struct Transform; // a VkFFT application on the box (slab.cpp)
+
+struct MetalSlab : SlabTables {
+    MTL::Device* device = nullptr;      // the process's (gpu() in slab.cpp)
+    MTL::CommandQueue* queue = nullptr; // the process's
+    std::shared_ptr<const Kernels> kernels;
+    Buffer packed_of;              // [Bx][By] int packed index of a box pixel, -1 off the mask
+    Buffer weight;                 // [Bx][half] float multiplier times 1 / (Bx By)
+    Buffer generator32, outside32; // float copies of the SlabTables arrays
+    Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
+    Buffer node_index;                   // [Wx][Wy] int, set by prepare
+    Buffer node_weight;                  // [Wx][Wy] float, set by prepare
+    Buffer box[AK_METAL_LANES];          // per lane: [g][Bx][row] float, row = 2 half
+    std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box
+    std::vector<int32_t> host_index; // [Wx][Wy] the float64 interpolation of the last prepare
+    std::vector<double> host_weight;
+    ak_slab transport = -1;                        // CPU slab (ak_metal_set_cpu)
+    double transport_scale = 1.0;                  // its lambda, s^-1
+    ak_metal_stats stats{};                        // of the last solve
+    std::shared_ptr<void> vectors[AK_METAL_LANES]; // solve.cpp's Vectors per lane, kept
+    std::mutex busy; // serialises prepare, apply and solve on this slab
+    MetalSlab() = default;
+    MetalSlab(const MetalSlab&) = delete;
+    MetalSlab& operator=(const MetalSlab&) = delete;
+    ~MetalSlab();
+};
+
+// One command buffer with one serial compute encoder, in its own autorelease pool.
+class Batch {
+  public:
+    explicit Batch(const MetalSlab& s);
+    Batch(const Batch&) = delete;
+    Batch& operator=(const Batch&) = delete;
+    ~Batch();
+    MTL::ComputeCommandEncoder* encoder() const { return encoder_; }
+    MTL::CommandBuffer* buffer() const { return buffer_; }
+    // Ends the encoding, commits and waits; returns the GPU ms. Throws Failure(AK_E_DEVICE) if the
+    // command buffer failed.
+    double run();
+
+  private:
+    NS::AutoreleasePool* pool_;
+    MTL::CommandBuffer* buffer_;
+    MTL::ComputeCommandEncoder* encoder_;
+    bool ended_ = false;
+};
+
+// Shared by slab.cpp and solve.cpp; defined in slab.cpp.
+std::shared_ptr<MetalSlab> find_slab(ak_slab id);
+// ctx non-null (else AK_E_ARG), precision AK_F64 (else AK_E_SHAPE), memory AK_HOST (else
+// AK_E_DEVICE).
+ak_status check_host_context(const ak_context* ctx);
+// The CPU library's slab entry points (ak_metal_set_cpu); throws Failure(AK_E_PLAN) if unset.
+const ak_metal_cpu& cpu();
+// A shared-storage buffer of `bytes` (at least 16), zeroed; throws Failure(AK_E_MEMORY).
+Buffer shared_buffer(MTL::Device* device, std::size_t bytes);
+template <class T> T* host(const Buffer& b) { return static_cast<T*>(b.get()->contents()); }
+Geo geometry(const MetalSlab& s, int64_t v);
+// The window's interpolation (float64 on the host, float on the device), the node inverses
+// (invert_tables, on n_threads) and their float copies.
+void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);
+// The lane's box: forward real-to-complex transform, the multiplier, the inverse, on the encoder.
+void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane);
+// Grid (By, Bx) of a pixel kernel; dispatches `pipe` with the threads per group above.
+void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe);
+// out = A M (scale y) of class v on the lane's box; x = M (scale y) into `stored`. Offsets are in
+// bytes.
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
+                     float scale, MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
+                     std::size_t out_at, int32_t lane);
+// delta = M y of class v.
+void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
+                         MTL::Buffer* delta, std::size_t delta_at);
+// tau = <I, G * I> / <I, I> on the window and the mask (float32 sums per chunk, float64 over the
+// chunks), 0 for I = 0; one round trip on lane 0.
+double dwell_time(const MetalSlab& s, const double* intensity);
+
+#endif // ALKALICHI_METAL_SLAB_H
