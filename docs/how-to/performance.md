@@ -173,7 +173,12 @@ the GPU with `"cuda"`). Operator calls per slab on a drifting Gaussian beam at 2
 | linear (third slab) | 57 | 0.14–0.16 s |
 | quadratic (fourth slab on) | 37–38 | 0.10–0.11 s |
 
-The extrapolation assumes evenly spaced slabs.
+The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained
+decay it is scaled by them, which cuts the growth absorption causes along $z$: on NLSE's
+200-slab march (`examples/alkalichi_vapour.py`, 20 cm, 128² and 256², native, M3 Max) the
+calls per slab at slabs 150–200 go from 112 to 64–65 at 1 W, −2 GHz and from 76–80 to
+56–59 at 5 W, −2.5 GHz, for 11 774–11 893 calls in all against 19 250–19 392 at 1 W and
+9 770–10 038 against 12 261–12 478 at 5 W (`benchmarks/profiles/2026-12-03-march-growth.md`).
 
 ### Loosen or tighten the tolerance
 
@@ -190,11 +195,18 @@ the last column is a 200-slab march of a vortex pair over 20 cm at 512² on the 
 | 1e-5 (default) | 2.7e-6 to 3.9e-6 | 37–38 | 0.10–0.11 | 228 s |
 | 1e-6 | 6.2e-7 to 1.2e-6 | 48–57 | 0.12–0.14 | 293 s |
 
-Between 10⁻⁶ and 10⁻⁵ the exit vortices of that march moved by 2.5 nm (25 µm pixels) and
-the transmission by 8 × 10⁻⁷ relative, for 22 % less time. Pass `tolerance=1e-6` to
-reproduce results computed before the change. 10⁻⁴ saved another 12 % of that march for
-about ten times the error; on the Gaussian beam above the default already sits on the
-floor of two calls per class.
+These errors are of one cold solve. Along a warm march each slab stops just under the
+tolerance from a start already close to it: on NLSE's 200-slab march the largest error on
+$\delta\chi$ is 1.3e-5 to 1.5e-5 of the contrast at 1 W and 1.4e-5 to 2.1e-5 at 5 W
+(`benchmarks/profiles/2026-12-03-march-growth.md`). Before the start was scaled by the
+intensity sums it was 2.4e-6 at 128² and 4.4e-6 at 256² at 1 W, against 1.5e-5 and 1.3e-5
+after: a closer start stops GMRES nearer the tolerance, in fewer calls.
+
+Between 10⁻⁶ and 10⁻⁵ the exit vortices of that march (plain starts, before that scaling)
+moved by 2.5 nm (25 µm pixels) and the transmission by 8 × 10⁻⁷ relative, for 22 % less
+time. Pass `tolerance=1e-6` to reproduce results computed before the change. 10⁻⁴ saved
+another 12 % of that march for about ten times the error; on the Gaussian beam above the
+default already sits on the floor of two calls per class.
 
 ### Use thicker slabs
 

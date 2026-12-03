@@ -67,6 +67,11 @@ solve), "plane" a 128² window of 100 µm pixels (native solve).
 | 1e-6 | 1.2e-6 | 1.1e-6 | 8.2e-7 | 6.2e-7 |
 | 1e-8 | 6.2e-9 | 5.3e-9 | 3.4e-9 | 9.5e-9 |
 
+These are cold solves. A warm march stops each slab just under the tolerance from a close
+start: on NLSE's 200-slab march at 1e-5 the largest error over the slabs is 1.3e-5 to 1.5e-5
+of the contrast at 1 W, −2 GHz and 1.4e-5 to 2.1e-5 at 5 W, −2.5 GHz (128² and 256²,
+`benchmarks/profiles/2026-12-03-march-growth.md`).
+
 The default was 1e-6 until 2026-12-03; the time it costs is in
 {doc}`../how-to/performance`.
 

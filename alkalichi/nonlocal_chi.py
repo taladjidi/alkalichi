@@ -40,7 +40,7 @@ from alkalichi.constants import CELL_RADIUS
 from alkalichi.pumping import PumpingTable, interpolate_rows, interpolation_weights
 
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l: 6.8e-6 at w = 2.23 mm, 1.3e-4 at w = 8 mm, 5 W (docs/reference/tier2-accuracy.md)
-SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6 (docs/reference/tier2-accuracy.md)
+SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6, cold (docs/reference/tier2-accuracy.md); warm, on a 200-slab NLSE march, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 9-20 operator calls to reach SOLVE_TOLERANCE on the owner regime, inside one restart cycle (docs/reference/tier2-accuracy.md)
 MAX_RESTARTS = 40  # GMRES outer iterations
 RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" and "cuda" form it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recompute the true one after a miss
@@ -72,6 +72,11 @@ FINE_STENCIL = (
     3,
 )  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
 EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 36-40 operator calls per slab against 57 linear, 99 from the last deviation and 147-148 cold at 128^2 and 256^2 at SOLVE_TOLERANCE, about 2 per velocity class (the first residual and one Arnoldi step) (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
+SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
+SUMS_HELD = (
+    EXTRAPOLATION_HISTORY + 2
+)  # intensity sums (W/m^2 each) a SlabState keeps: its slab's and the 3 before it, one more than the deviations, for the plain quadratic's miss on this slab and on the last (_start_coefficients)
+START_SCALE_RANGE = 3.0  # a scaled start takes S / S_k in [1/3, 3]: the largest S_k / S of those marches, 1.45 four slabs back at 1 W, times 2; outside it (a jump to another beam, a subnormal sum) the start is the plain polynomial
 
 
 @dataclass(frozen=True)
@@ -170,12 +175,33 @@ class SlabState(NamedTuple):
             same to rounding.
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
             in either form; chi_map starts the next slab from the polynomial through them and
-            deviation (see _extrapolation_coefficients).
+            deviation (see _start_coefficients).
+        intensity_sums: Sum of the intensity over the window, W/m^2, of the slab of deviation
+            and of the slabs before it, newest first, up to SUMS_HELD (one more than the
+            deviations held, whether or not the history is cut); () in a state built without
+            them, whose start is then the plain polynomial (_start_coefficients).
     """
 
     deviation: Array | np.ndarray | cuda.DeviceArray
     residual: float
     history: tuple[Array | np.ndarray | cuda.DeviceArray, ...] = ()
+    intensity_sums: tuple[float, ...] = ()
+
+    def restart(self) -> "SlabState":
+        """This state as the first slab of a new evenly spaced sequence.
+
+        Call it on the state of the first slab of the new spacing (in NLSE's march, z = 0 then
+        the slab middles s/2, 3s/2, ..., the s/2 slab's state, before the 3s/2 slab takes it), so
+        that no extrapolation spans the change. An empty history is a supported
+        initial: chi_map starts the next slab from the deviation itself, then extrapolates
+        again as the new sequence's deviations accrue; the scaled start returns once SUMS_HELD
+        sums of the new sequence are held (_start_coefficients).
+
+        Returns:
+            The state with no history and only its own slab's intensity sum (the older sums
+            belong to the old spacing).
+        """
+        return self._replace(history=(), intensity_sums=self.intensity_sums[:1])
 
 
 def nonlocal_medium(
@@ -600,7 +626,92 @@ def _extrapolation_coefficients(count: int) -> tuple[float, ...]:
     return tuple(float((-1) ** k * math.comb(count, k + 1)) for k in range(count))
 
 
-def _extrapolate(deviations: tuple[Array, ...]) -> Array:
+def _plain_miss(coefficients: tuple[float, ...], sums: tuple[float, ...]) -> float:
+    """|S - sum_k c_k S_k| / S: the plain polynomial's relative miss on a slab's intensity sum.
+
+    Args:
+        coefficients: Plain c_k (_extrapolation_coefficients).
+        sums: S of the slab, then S_k of the slabs before it, newest first, at least one more
+            than the coefficients; positive.
+
+    Returns:
+        The miss relative to S.
+    """
+    guess = sum(c * x for c, x in zip(coefficients, sums[1:], strict=False))
+    return abs(sums[0] - guess) / sums[0]
+
+
+def _scalable(count: int, sums: tuple[float, ...]) -> bool:
+    """Whether the start of count deviations is scaled by the intensity sums (_start_coefficients).
+
+    Args:
+        count: Deviations combined.
+        sums: S of the slab to start, then the held S_k, newest first, at most SUMS_HELD of them.
+
+    Returns:
+        True with more than one deviation, SUMS_HELD sums held, S finite and positive, each S_k
+        within START_SCALE_RANGE of S (which also rejects a non-finite, negative, zero or
+        subnormal S_k, and bounds each coefficient by START_SCALE_RANGE times the plain one),
+        and the plain quadratic's miss on the sums above SCALED_START_MISS both on this slab
+        and on the last.
+    """
+    intensity_sum = sums[0]
+    quadratic = _extrapolation_coefficients(SUMS_HELD - 1)
+    return (
+        count > 1
+        and len(sums) == SUMS_HELD + 1
+        and math.isfinite(intensity_sum)
+        and intensity_sum > 0
+        and all(
+            x <= START_SCALE_RANGE * intensity_sum <= START_SCALE_RANGE**2 * x
+            for x in sums[1:]
+        )
+        and min(_plain_miss(quadratic, sums), _plain_miss(quadratic, sums[1:]))
+        > SCALED_START_MISS
+    )
+
+
+def _start_coefficients(
+    count: int, intensity_sums: tuple[float, ...], intensity_sum: float
+) -> tuple[float, ...]:
+    """Plain c_k, or c_k S / S_k (the polynomial through deviations[k] / S_k, times S).
+
+    In the weak-pumping limit the deviation is linear in the intensity: on a beam of fixed shape
+    deviations[k] / S_k is one map, so the scaled start is exact for any power drift, where the
+    plain one misses by about (1 - q)^count of the deviation, q the power ratio of consecutive
+    slabs. On a saturated beam the deviation no longer follows the power and the scaled start
+    misses by that much on the other side. It is taken only where the plain quadratic missed
+    the sums themselves by more than SCALED_START_MISS on this slab and on the last one: a
+    sustained decay, not a saturated beam losing little power (the 5 W march's slabs 4-19), nor
+    one uneven gap (NLSE's first slab middle, s / 2 after z = 0). One held deviation is never
+    scaled: the start is then that deviation itself, with no pass over it, and a march holds
+    one only on its first slab, where too few sums are held for the rule anyway. On a radial
+    grid the sum is unweighted by r, so it is a proxy for the power, not the power: it follows
+    the power exactly on a beam of fixed shape, which is the case the scaling is exact for.
+
+    Args:
+        count: Deviations combined, the newest first (_extrapolation_coefficients).
+        intensity_sums: S_k of the slab of the newest deviation and of the slabs before it,
+            newest first (SlabState.intensity_sums).
+        intensity_sum: S of the slab to start.
+
+    Returns:
+        The coefficients of the newest, second newest, ... deviation: scaled where _scalable,
+        else plain.
+    """
+    plain = _extrapolation_coefficients(count)
+    sums = (intensity_sum, *intensity_sums[:SUMS_HELD])
+    if _scalable(count, sums):
+        return tuple(
+            c * intensity_sum / x for c, x in zip(plain, sums[1:], strict=False)
+        )
+    else:  # one deviation, too few sums, a dark, non-finite or far slab, or no sustained decay
+        return plain
+
+
+def _extrapolate(
+    deviations: tuple[Array, ...], coefficients: tuple[float, ...]
+) -> Array:
     """Next slab's guess on the box for _solve: sum_k c_k deviations[k], newest first.
 
     The library methods form theirs with their library's combine (_library_start).
@@ -608,13 +719,14 @@ def _extrapolate(deviations: tuple[Array, ...]) -> Array:
     Args:
         deviations: Deviations of the latest slabs on the box, newest first, JAX arrays of one
             shape.
+        coefficients: c_k, one per deviation (_start_coefficients).
 
     Returns:
-        The guess: the single deviation itself, or a new array (_extrapolation_coefficients).
+        The guess: the single deviation itself, or a new array.
     """
     newest, *older = deviations
     if older:
-        first, *rest = _extrapolation_coefficients(len(deviations))
+        first, *rest = coefficients
         guess = first * newest
         for coefficient, deviation in zip(rest, older, strict=True):
             guess += coefficient * deviation
@@ -641,6 +753,7 @@ def _next_state(
     initial: SlabState | None,
     deviation: Array | np.ndarray | cuda.DeviceArray,
     residual: float,
+    intensity_sum: float,
 ) -> SlabState:
     """The state of a solved slab.
 
@@ -648,13 +761,19 @@ def _next_state(
         initial: The state the slab was started from, or None.
         deviation: The slab's solution, box or packed.
         residual: Its relative residual.
+        intensity_sum: Sum of the slab's intensity over the window, W/m^2.
 
     Returns:
         The SlabState, whose history is the initial state's deviations, newest first, up to
-        EXTRAPOLATION_HISTORY (references to them, no copy).
+        EXTRAPOLATION_HISTORY (references to them, no copy), with the intensity sums of this
+        slab and of the slabs before it, newest first, up to SUMS_HELD.
     """
-    history = () if initial is None else _deviations(initial)[:EXTRAPOLATION_HISTORY]
-    return SlabState(deviation, residual, history)
+    if initial is None:
+        return SlabState(deviation, residual, (), (intensity_sum,))
+    else:
+        history = _deviations(initial)[:EXTRAPOLATION_HISTORY]
+        held = initial.intensity_sums[: SUMS_HELD - 1]
+        return SlabState(deviation, residual, history, (intensity_sum, *held))
 
 
 def _packed(
@@ -687,32 +806,33 @@ def _packed(
             return native.pack(np.asarray(medium.mask), np.asarray(deviation))
 
 
-def _library_start(library, deviations: tuple):
+def _library_start(library, deviations: tuple, coefficients: tuple[float, ...]):
     """A library method's start from packed deviations, newest first (native or cuda arrays).
 
     Args:
         library: alkalichi.native or alkalichi.cuda, whose combine takes the deviations.
         deviations: Packed deviations of the latest slabs, newest first, of the library's kind.
+        coefficients: c_k, one per deviation (_start_coefficients).
 
     Returns:
-        The single deviation itself; else a new array, sum_k c_k deviations[k]
-        (_extrapolation_coefficients) formed by library.combine in one pass.
+        The single deviation itself; else a new array, sum_k c_k deviations[k] formed by
+        library.combine in one pass.
     """
     if len(deviations) == 1:
         return deviations[0]
     else:
-        coefficients = _extrapolation_coefficients(len(deviations))
         return library.combine(coefficients, deviations)
 
 
 def _native_initial(
-    medium: NonlocalMedium, initial: SlabState | None
+    medium: NonlocalMedium, initial: SlabState | None, intensity_sum: float
 ) -> np.ndarray | None:
     """The initial deviation packed on the host, extrapolated there from the state's deviations.
 
     Args:
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
+        intensity_sum: Sum of the slab's intensity over the window, W/m^2 (_start_coefficients).
 
     Returns:
         None without a state; the state's deviation packed (itself if it is a host packed
@@ -722,8 +842,11 @@ def _native_initial(
     if initial is None:
         return None
     else:
+        deviations = _deviations(initial)
         return _library_start(
-            native, tuple(_packed(medium, d, "native") for d in _deviations(initial))
+            native,
+            tuple(_packed(medium, d, "native") for d in deviations),
+            _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
         )
 
 
@@ -751,13 +874,14 @@ def _on_device(
 
 
 def _device_initial(
-    medium: NonlocalMedium, initial: SlabState | None
+    medium: NonlocalMedium, initial: SlabState | None, intensity_sum: float
 ) -> cuda.DeviceArray | None:
     """The initial deviation on the GPU, extrapolated there from the state's deviations.
 
     Args:
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
+        intensity_sum: Sum of the slab's intensity over the window, W/m^2 (_start_coefficients).
 
     Returns:
         None without a state; the state's deviation itself without a history (uploaded if on
@@ -767,8 +891,11 @@ def _device_initial(
     if initial is None:
         return None
     else:
+        deviations = _deviations(initial)
         return _library_start(
-            cuda, tuple(_on_device(medium, d) for d in _deviations(initial))
+            cuda,
+            tuple(_on_device(medium, d) for d in deviations),
+            _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
         )
 
 
@@ -801,16 +928,17 @@ def _native_chi_map(
         KRYLOV_DIMENSION,
         MAX_RESTARTS,
     )
+    intensity_sum = float(np.sum(intensity))
     match method:
         case "cuda":
-            start = _device_initial(medium, initial)
+            start = _device_initial(medium, initial, intensity_sum)
         case _:
-            start = _native_initial(medium, initial)
+            start = _native_initial(medium, initial, intensity_sum)
     fresh = initial is not None and start is not initial.deviation
     solution = SLAB_LIBRARIES[method].slab_solve(
         _slab(medium, method), *problem, start, overwrite=fresh
     )
-    state = _next_state(initial, solution.deviation, solution.residual)
+    state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
     return jnp.asarray(solution.chi), _converged(state, tolerance)
 
 
@@ -839,13 +967,17 @@ def _boxed(
 
 
 def _jax_initial(
-    medium: NonlocalMedium, initial: SlabState | None, box: tuple
+    medium: NonlocalMedium, initial: SlabState | None, box: tuple, intensity_sum: float
 ) -> Array:
     """The initial deviation on the box for _solve, extrapolated from the state's deviations."""
     if initial is None:
         return jnp.zeros(box)
     else:
-        return _extrapolate(tuple(_boxed(medium, d, box) for d in _deviations(initial)))
+        deviations = _deviations(initial)
+        return _extrapolate(
+            tuple(_boxed(medium, d, box) for d in deviations),
+            _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
+        )
 
 
 def _jax_chi_map(
@@ -874,9 +1006,11 @@ def _jax_chi_map(
         box_shape,
         offset,
     )
-    guess = _jax_initial(medium, initial, rhs.shape)
+    # NumPy's pairwise sum, as the library methods (np.sum would call the JAX array's own sum)
+    intensity_sum = float(np.sum(np.asarray(intensity)))
+    guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     if float(jnp.linalg.norm(rhs)) == 0.0:
-        state = _next_state(initial, jnp.zeros_like(rhs), 0.0)
+        state = _next_state(initial, jnp.zeros_like(rhs), 0.0, intensity_sum)
     else:
         drive = _drive_norms(
             generator, medium.outside, thermal, medium.mask, window_shape, offset
@@ -897,7 +1031,7 @@ def _jax_chi_map(
             KRYLOV_DIMENSION,
             MAX_RESTARTS,
         )
-        state = _next_state(initial, solution, float(residual))
+        state = _next_state(initial, solution, float(residual), intensity_sum)
     state = _converged(state, tolerance)
     return _chi(
         crop(state.deviation, window_shape, offset), thermal, readout, trace
@@ -1174,11 +1308,16 @@ def chi_map(
             on the fine grid: docs/how-to/nonlocal-slab.md, "Read chi out on a finer grid".
         initial: Previous slab's state; None starts from delta = 0. GMRES starts from the
             polynomial extrapolation through the state's deviation and its history (up to
-            EXTRAPOLATION_HISTORY earlier slabs): constant, linear or quadratic in the slab
-            index. It saves iterations when successive intensities are a smooth sequence of
-            evenly spaced slabs, as in a z march; otherwise it only costs iterations, never
-            accuracy: the solve converges to tolerance from any guess. A state of any method is
-            accepted, its history may mix methods.
+            EXTRAPOLATION_HISTORY earlier slabs): constant, linear or quadratic in the slab index,
+            each deviation divided by its slab's intensity sum and the start multiplied by this
+            slab's where the sums show a sustained decay, as on an absorbed beam
+            (_start_coefficients). It saves iterations when successive intensities are a smooth
+            sequence of evenly spaced slabs, as in a z march; otherwise it costs iterations
+            (SlabState.restart starts a new sequence). From any start the solve stops with its
+            residual under tolerance; the chi error that leaves depends on the start: 1.3e-5 to
+            2.1e-5 of the contrast along a warm NLSE march at tolerance 1e-5
+            (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
+            its history may mix methods.
         tolerance: Relative residual of the linear solve.
         method: "native", "cuda", "metal" or "jax"; None picks "native" on a plane grid when the
             extension is built (and the intensity is not a JAX tracer), else "jax".

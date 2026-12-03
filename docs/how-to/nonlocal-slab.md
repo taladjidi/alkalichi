@@ -95,13 +95,29 @@ tighter one costs and buys is in {doc}`performance`).
 `ValueError`.
 
 The extrapolation is polynomial in the slab index, so it assumes evenly spaced slabs of
-one march, as in a $z$ march with a fixed step. On a drifting Gaussian beam at 128² and
-256² it cuts the native solve from 99 to about 38 operator calls per slab
-(`benchmarks/README.md`, section "Tier-2 march, initial guess"). It changes the number of
-iterations, never the result: the solve converges to `tolerance` from any start. Uneven
-spacing, a change of step or a jump to an unrelated beam only costs iterations, as the
-extrapolated start may be further off than the last slab's solution; to start from that
-solution alone, drop the history: `state._replace(history=())`.
+one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
+summed over the window (`state.intensity_sums`). Where those sums show a sustained decay, as
+when an absorbing cell takes the beam's power, each deviation is divided by its slab's sum
+and the start multiplied by the new slab's: at weak pumping, where the deviation is linear
+in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing
+little power the plain polynomial is kept, as on the first slabs of a march (too few sums).
+On a drifting Gaussian beam at 128² and 256² the start cuts the native solve from 99 to
+about 38 operator calls per slab (`benchmarks/README.md`, section "Tier-2 march, initial
+guess"). On NLSE's 200-slab march at 1 W, −2 GHz, losing 7–9 % of the power per slab, it
+takes 50–65 calls per slab from slab 20 on, where the plain polynomial climbs to 112; slabs
+1–3 take 126 and 4–19 take 65. At 5 W, −2.5 GHz it takes 41–59 from slab 4 on against 41–80
+(`benchmarks/profiles/2026-12-03-march-growth.md`). Whatever the start, the solve stops
+with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
+10⁻⁵ of the contrast along those marches at the default tolerance ({doc}`performance`).
+Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
+extrapolated start may be further off than the last slab's solution. A state from a much
+dimmer beam is scaled up to the new one only if its sums lie within `START_SCALE_RANGE` of
+the new slab's and decay steadily; else the plain polynomial is taken. Where the spacing
+changes, restart the state of the first slab of the new spacing before passing it on (in
+NLSE's march, $z = 0$ then the slab middles $s/2, 3s/2, \dots$, that is the $s/2$ slab's
+state: `state.restart()`). It keeps that slab's solution and drops the history and the older
+sums, so the next slab starts from that solution alone and extrapolates again as the new
+sequence's slabs accrue.
 
 The state holds the solutions of the last three slabs instead of one. Each is velocity
 classes × ground states × pixels of the cell on the box with `method="native"`, `"cuda"` or
@@ -118,8 +134,8 @@ separate: about five.
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
 only method on a radial grid or for a traced intensity under `jax.jit`); both agree to the
-tolerance, and a state from one method starts the other. Treat the state as opaque except
-for `history`, which you may drop as above: with `method="native"` its `deviation` is a
+tolerance, and a state from one method starts the other. Treat the state as opaque (cut
+its history with `state.restart()` as above): with `method="native"` its `deviation` is a
 NumPy array packed on the cell's pixels, not a box.
 
 On an NVIDIA GPU, `method="cuda"` runs the same float64 solve on the device: on an RTX 3050

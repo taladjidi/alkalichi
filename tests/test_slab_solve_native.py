@@ -22,9 +22,12 @@ from alkalichi.nonlocal_chi import (
     MAX_RESTARTS,
     RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
+    SUMS_HELD,
+    SlabState,
     _default_method,
     _slab,
     _slab_data,
+    _start_coefficients,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -61,11 +64,6 @@ MARCHES = {
     "to-cuda": ("cuda", "jax", "native", "jax", "cuda"),
     "from-cuda": ("native", "cuda", "jax", "cuda", "native"),
 }  # method of each slab of the march test; the crossings hand mixed box, packed and device histories over
-GUESS_COEFFICIENTS = (
-    (1.0,),
-    (2.0, -1.0),
-    (3.0, -3.0, 1.0),
-)  # of s_n, s_(n-1), s_(n-2) in the start from 0, 1, 2 earlier deviations: constant, linear, quadratic extrapolation in the slab index (Lagrange through equally spaced points)
 SOLVERS = {
     "native": (native, "slab_solve"),
     "jax": (nonlocal_chi, "_solve"),
@@ -75,7 +73,23 @@ NEEDS_DEVICE = pytest.mark.skipif(
     not cuda.available(), reason="CUDA extension or CUDA device missing"
 )  # marks a march that runs method "cuda"
 PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
-START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
+WEAK_SCALE = 1e-8  # power of the weak march over POWER: peak 4e-4 W/m^2 on its last slab, linear pumping
+ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the plain quadratic misses by ((1 - q) / q)^3 = 1/64; q^-4 = 2.4 within START_SCALE_RANGE
+WEAK_TOLERANCE = 1e-10  # relative residual of the weak march's solves: far below the start errors compared
+WEAK_PLAIN_RTOL = 0.01  # plain start's error against the closed form, relative: 0.2 % measured (M3 Max), the pumping's nonlinearity
+FINE_FACTOR = (
+    2  # fine pixels per window pixel along each axis of the weak march's fine cases
+)
+RADIAL_POINTS = 64  # nodes of the weak march's radial grid (as the radial test below)
+RADIAL_EXTENT = 25e-3  # m; its radius
+WEAK_CASES = {
+    "native": ("native", "plane", 1),
+    "jax-radial": ("jax", "radial", 1),
+    "native-fine": ("native", "plane", FINE_FACTOR),
+    "jax-fine": ("jax", "plane", FINE_FACTOR),
+}  # method, grid and fine factor of the weak march's last slab
+WEAK_START_ERROR = 1e-3  # max |scaled start - deviation| / max |deviation|: 7.7e-5 measured at WEAK_SCALE, 7.7e-6 at 1e-9 (M3 Max)
+START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured with the plain c_k, 7e-16 with the scaled ones (M3 Max)
 TAU_RTOL = (
     1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
 )
@@ -280,12 +294,24 @@ def _in_layout(medium, deviation, method):
             return native.unpack(mask, deviation)
 
 
-def _expected_start(medium, state, held, method):
-    """sum_k c_k s_(n-k) over the state's deviation and its first `held` earlier ones."""
+def _expected_start(medium, state, held, method, intensity_sum):
+    """sum_k c_k s_(n-k) over the state's deviation and its first `held` earlier ones.
+
+    Args:
+        medium: The plane medium of the march.
+        state: The state started from.
+        held: Earlier deviations of the state combined.
+        method: Layout of the result (_in_layout).
+        intensity_sum: Sum of the started slab's intensity, W/m^2: c_k from _start_coefficients.
+
+    Returns:
+        The start formed in NumPy.
+    """
     deviations = (state.deviation, *state.history[:held])
+    coefficients = _start_coefficients(held + 1, state.intensity_sums, intensity_sum)
     return sum(
         c * _in_layout(medium, d, method)
-        for c, d in zip(GUESS_COEFFICIENTS[held], deviations, strict=True)
+        for c, d in zip(coefficients, deviations, strict=True)
     )
 
 
@@ -321,10 +347,9 @@ def _chi_map_start(medium, intensity, state, method):
 def test_march_extrapolates_the_initial_guess(methods):
     """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
 
-    Operator calls of the 5th slab at 32^2 from the start chi_map hands its solver with 0, 1, 2
-    earlier deviations, measured at SOLVE_TOLERANCE = 1e-5 (cold 187, M3 Max): 120, 69-70, 50-59
-    on the CPU marches of MARCHES; the quadratic start's chi within 0.53-1.32 x SOLVE_TOLERANCE of
-    the cold chi.
+    The 5th slab is started from the state cut to 0, 1, 2 earlier deviations: each start is the
+    NumPy sum (_expected_start), each more earlier deviation saves operator calls, and the cut
+    state keeps every intensity sum. At a 1 % loss a slab the start is the plain polynomial.
     """
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
@@ -335,13 +360,16 @@ def test_march_extrapolates_the_initial_guess(methods):
     for intensity, method in zip(earlier, methods, strict=False):
         _, state = chi_map(medium, intensity, state, method=method)
     assert len(state.history) == EXTRAPOLATION_HISTORY
+    assert len(state.intensity_sums) == SUMS_HELD
     method = methods[-1]
+    intensity_sum = float(np.sum(np.asarray(last)))
     calls = []
     for held in range(EXTRAPOLATION_HISTORY + 1):
         cut = state._replace(history=state.history[:held])
         chi, solved, start = _chi_map_start(medium, last, cut, method)
-        expected = _expected_start(medium, state, held, method)
+        expected = _expected_start(medium, state, held, method, intensity_sum)
         assert np.abs(start - expected).max() <= START_RTOL * np.abs(expected).max()
+        assert solved.intensity_sums == (intensity_sum, *state.intensity_sums[:-1])
         packed = _in_layout(medium, start, "native")
         calls.append(_solve(medium, last, packed).operator_calls)
     previous, linear, quadratic = calls
@@ -351,6 +379,83 @@ def test_march_extrapolates_the_initial_guess(methods):
     assert solved.residual <= SOLVE_TOLERANCE
     assert solved.history[0] is state.deviation
     assert solved.history[1] is state.history[0]
+
+
+def _max_error(start, deviation) -> float:
+    """Max |start - deviation| / max |deviation|.
+
+    Args:
+        start: A start, packed.
+        deviation: The solution it guesses, packed.
+
+    Returns:
+        The error relative to the solution's largest entry.
+    """
+    return float(np.abs(start - deviation).max() / np.abs(deviation).max())
+
+
+def _weak_medium(grid):
+    """Medium of the weak march on SMALL_WINDOW ("plane") or the radial grid, and its radius.
+
+    Args:
+        grid: "plane" or "radial".
+
+    Returns:
+        The medium, and the radius of its window pixels (or nodes), m.
+    """
+    match grid:
+        case "plane":
+            return _medium(SMALL_WINDOW)
+        case _:
+            table = _table()
+            radial = radial_grid(RADIAL_POINTS, RADIAL_EXTENT)
+            return nonlocal_medium(radial, table, default_transport(table)), radial.r
+
+
+def _fine_radius(factor):
+    """Radius of the pixels of the SMALL_WINDOW plane window `factor` times finer, m.
+
+    Fine pixel u sits u / factor window pixels from the first, so every factor-th is a window
+    pixel (nonlocal_chi._fine_axis).
+    """
+    step = WINDOW_WIDTH / SMALL_WINDOW
+    x = (np.arange(SMALL_WINDOW * factor) / factor - (SMALL_WINDOW - 1) / 2) * step
+    return np.hypot(x[:, None], x[None, :])
+
+
+@pytest.mark.parametrize("case", WEAK_CASES.values(), ids=WEAK_CASES.keys())
+def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
+    """Weak pumping: the start scaled by the intensity sums is exact on an absorbed beam.
+
+    The deviation is linear in I, so on a beam of fixed shape losing a factor q of its power per
+    slab the scaled start is exact, and the plain quadratic in the slab index misses by
+    ((1 - q) / q)^3 of the deviation (closed form, 1/64 at q = 0.8): the start of the same
+    state without its intensity sums, a three-field SlabState, end to end. The slabs before
+    the last are solved on the window; the last is also passed f times finer, whose start must
+    take the sum of the window's pixels (at f = 2 the fine sum, about 4 times more, would put
+    S / S_0 = 3.2 out of START_SCALE_RANGE and give the plain start).
+    """
+    method, grid, factor = case
+    medium, radius = _weak_medium(grid)
+    *earlier, last = (
+        _gaussian(radius, POWER * WEAK_SCALE * ABSORBED_DRIFT**k, WAIST)
+        for k in range(MARCH_SLABS)
+    )
+    fine_radius = radius if factor == 1 else _fine_radius(factor)
+    passed = _gaussian(
+        fine_radius, POWER * WEAK_SCALE * ABSORBED_DRIFT ** (MARCH_SLABS - 1), WAIST
+    )
+    state = None
+    for intensity in earlier:
+        _, state = chi_map(medium, intensity, state, WEAK_TOLERANCE, method)
+    _, _, start = _chi_map_start(medium, passed, state, method)
+    _, exact = chi_map(medium, last, None, WEAK_TOLERANCE, method)
+    three_fields = SlabState(state.deviation, state.residual, state.history)
+    _, _, plain = _chi_map_start(medium, passed, three_fields, method)
+    closed = ((1 - ABSORBED_DRIFT) / ABSORBED_DRIFT) ** 3
+    plain_error = _max_error(plain, np.asarray(exact.deviation))
+    assert abs(plain_error - closed) <= WEAK_PLAIN_RTOL * closed
+    assert _max_error(start, np.asarray(exact.deviation)) <= WEAK_START_ERROR
 
 
 def test_default_method_and_fallback(monkeypatch):
@@ -729,7 +834,7 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     """chi_map writes each slab's solution over the start it formed, never over a state.
 
     The start from ak_combine costs the operator calls, and gives the chi, of the NumPy start
-    3 s0 - 3 s1 + s2 that chi_map formed before (_expected_start), up to its rounding.
+    sum_k c_k s_k (_expected_start), up to its rounding.
     """
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
@@ -753,7 +858,10 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     assert from_own.deviation is not own
     for start, solution in extrapolated:  # linear, then quadratic: new arrays
         assert solution.deviation is start
-    numpy_start = _expected_start(medium, state, EXTRAPOLATION_HISTORY, "native")
+    intensity_sum = float(np.sum(last))
+    numpy_start = _expected_start(
+        medium, state, EXTRAPOLATION_HISTORY, "native", intensity_sum
+    )
     reference = _solve(medium, last, numpy_start)
     assert calls[-1][1].operator_calls == reference.operator_calls
     assert _chi_error(chi, reference.chi, medium.chi_zero) <= START_CHI_RTOL

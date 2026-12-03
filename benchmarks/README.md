@@ -325,9 +325,13 @@ Fourier transforms, and FFTLog (it changes the grid and is no faster at this siz
 
 `chi_map` starts each slab from the polynomial through the deviations its state holds: the
 last slab's alone, linear with one earlier deviation, quadratic with two
-(`EXTRAPOLATION_HISTORY`). `bench_slab_march.py` marches a Gaussian beam whose power is
-multiplied by 0.99 and whose waist by 1.01 per slab, and solves every slab whose state holds
-two earlier deviations cold and from the start `chi_map` builds with 0, 1 and 2 of them.
+(`EXTRAPOLATION_HISTORY`). Since 2026-12-03, where the slabs' intensity sums show a sustained
+decay, each deviation is divided by its slab's sum and the start multiplied by the new
+slab's (`benchmarks/profiles/2026-12-03-march-growth.md`); this bench's 1 % loss a slab is
+under that threshold, so its starts are the plain polynomial. `bench_slab_march.py` marches
+a Gaussian beam whose power is multiplied by 0.99 and whose waist by 1.01 per slab, and
+solves every slab whose state holds two earlier deviations cold and from the start
+`chi_map` builds with 0, 1 and 2 of them.
 
 ```bash
 uv run python benchmarks/bench_slab_march.py --window 256 --tolerance 1e-6

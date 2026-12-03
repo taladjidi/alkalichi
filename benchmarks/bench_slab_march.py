@@ -132,7 +132,8 @@ def _guesses(
     row = {"cold": _timed(medium, intensity, None, method, threads, tolerance)}
     for held, name in enumerate(GUESSES):
         begin = time.perf_counter()
-        initial = STARTS[method](medium, state._replace(history=state.history[:held]))
+        cut = state._replace(history=state.history[:held])
+        initial = STARTS[method](medium, cut, float(np.sum(intensity)))
         start_s = time.perf_counter() - begin
         row[name] = {
             **_timed(medium, intensity, initial, method, threads, tolerance),

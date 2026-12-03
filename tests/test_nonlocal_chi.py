@@ -21,14 +21,21 @@ from alkalichi.nonlocal_chi import (
     MAX_RESTARTS,
     RADIAL_WALL_MARGIN,
     RESIDUAL_SLACK,
+    SCALED_START_MISS,
     SOLVE_TOLERANCE,
+    START_SCALE_RANGE,
+    SUMS_HELD,
     SlabState,
     Transport,
+    _deviations,
     _drive_norms,
     _extrapolate,
+    _extrapolation_coefficients,
     _library_start,
+    _next_state,
     _slab_data,
     _solve,
+    _start_coefficients,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -103,19 +110,25 @@ MARCH_SLABS = (
 WARM_RTOL = (
     1e-9  # chi from any start against the cold chi, at _convolutions' tolerance 1e-10
 )
-GUESS_COEFFICIENTS = (
-    (1.0,),
-    (2.0, -1.0),
-    (3.0, -3.0, 1.0),
-)  # of s_n, s_(n-1), s_(n-2) in the start from 0, 1, 2 earlier deviations: constant, linear, quadratic extrapolation in the slab index (Lagrange through equally spaced points)
 WRONG_STATE_WINDOW = (
     8  # pixels per side of the plane window of the wrong-shape state test
 )
 WRONG_STATE_HALF_WIDTH = (
     1e-3  # m; half width of that window, as test_uniform_beam_with_transport_is_tier1
 )
+BEAM_SUM = (
+    5.0 / 100e-6**2
+)  # W/m^2, intensity summed over the window: 5 W on 100 um pixels, as NLSE's march
+ABSORBED_RATIO = 0.93  # power ratio of consecutive slabs of the 1 W, -2 GHz NLSE march at slab 5 (benchmarks/profiles/2026-12-03-march-growth.md)
+SATURATED_RATIO = 0.99  # that of a beam losing 1 % a slab: the plain polynomial misses its sums by 1e-6, under SCALED_START_MISS
+SUM_RTOL = (
+    1e-14  # coefficients against their closed form: rounding of a few products of q
+)
+SUM_ATOL = (
+    1e-15  # 1 - sum c_k of the plain start: rounding of 3 - 3 + 1, exact in binary
+)
 CUT_PIXELS = 1  # pixels cut off the last box axis of the wrong-shape state
-START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
+START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured with the plain c_k, 7e-16 with the scaled ones (M3 Max)
 EXTRAPOLATORS = [
     pytest.param((jnp, _extrapolate), id="jax"),
     pytest.param(
@@ -268,10 +281,125 @@ def test_extrapolation_is_exact_on_polynomials(extrapolator):
             np.arange(count + 1), POLYNOMIAL[:count]
         )
         newest_first = tuple(module.full(2, values[k]) for k in reversed(range(count)))
-        guess = extrapolate(newest_first)
+        guess = extrapolate(newest_first, _extrapolation_coefficients(count))
         np.testing.assert_array_equal(np.asarray(guess), values[count])
     single = module.ones(2)
-    assert extrapolate((single,)) is single
+    assert extrapolate((single,), (1.0,)) is single
+
+
+def _absorbed_sums(ratio: float, count: int) -> tuple[float, ...]:
+    """Intensity sums of `count` slabs before one of BEAM_SUM, each `ratio` of the one before.
+
+    Args:
+        ratio: Power ratio q of consecutive slabs.
+        count: Slabs before, newest first.
+
+    Returns:
+        BEAM_SUM / q^k for k = 1 .. count, W/m^2.
+    """
+    return tuple(BEAM_SUM / ratio**k for k in range(1, count + 1))
+
+
+def test_start_coefficients_scale_by_the_intensity_sums_or_fall_back():
+    """c_k q^(k+1) on a sustained decay with every sum held, finite, positive and in range.
+
+    Else, and for a single deviation (the start is then the deviation itself), the plain c_k.
+    """
+    count = EXTRAPOLATION_HISTORY + 1
+    plain = _extrapolation_coefficients(count)
+    held = _absorbed_sums(ABSORBED_RATIO, SUMS_HELD)
+    scaled = _start_coefficients(count, held, BEAM_SUM)
+    expected = [c * ABSORBED_RATIO ** (k + 1) for k, c in enumerate(plain)]
+    np.testing.assert_allclose(scaled, expected, rtol=SUM_RTOL)
+    linear = (2 * ABSORBED_RATIO, -(ABSORBED_RATIO**2))  # (2 S / S_0, -S / S_1)
+    np.testing.assert_allclose(
+        _start_coefficients(2, held, BEAM_SUM), linear, rtol=SUM_RTOL
+    )
+    assert _start_coefficients(1, held, BEAM_SUM) == _extrapolation_coefficients(1)
+    dark, far = 0.0, BEAM_SUM * START_SCALE_RANGE**2
+    fallbacks = {
+        "no sums": ((), BEAM_SUM),
+        "a sum short": (held[: SUMS_HELD - 1], BEAM_SUM),
+        "saturated": (_absorbed_sums(SATURATED_RATIO, SUMS_HELD), BEAM_SUM),
+        "dark slab": ((held[0], dark, *held[2:]), BEAM_SUM),
+        "negative": ((held[0], -held[1], *held[2:]), BEAM_SUM),
+        "inf": ((held[0], math.inf, *held[2:]), BEAM_SUM),
+        "nan": ((held[0], math.nan, *held[2:]), BEAM_SUM),
+        "subnormal": ((held[0], math.ulp(dark), *held[2:]), BEAM_SUM),
+        "out of range": ((held[0], far, *held[2:]), BEAM_SUM),
+        "dark next": (held, dark),
+    }
+    for name, (sums, next_sum) in fallbacks.items():
+        assert _start_coefficients(count, sums, next_sum) == plain, name
+
+
+def test_start_is_scaled_only_on_a_decay_of_this_slab_and_the_last():
+    """A large miss of the plain quadratic on one of the two slabs and none on the other: plain.
+
+    Held sums constant at BEAM_SUM: the quadratic misses the last slab by 0 and a slab of
+    q BEAM_SUM by 1 - q. Held sums constant but the newest, q BEAM_SUM: it misses the last slab
+    by (1 - q) / q and hits 3 q - 2 of BEAM_SUM exactly. Both misses exceed SCALED_START_MISS.
+    """
+    count = EXTRAPOLATION_HISTORY + 1
+    plain = _extrapolation_coefficients(count)
+    steady = (BEAM_SUM,) * SUMS_HELD
+    dropped = (ABSORBED_RATIO * BEAM_SUM, *steady[1:])
+    for sums, next_sum in (
+        (steady, ABSORBED_RATIO * BEAM_SUM),
+        (dropped, (3 * ABSORBED_RATIO - 2) * BEAM_SUM),
+    ):
+        assert _start_coefficients(count, sums, next_sum) == plain
+    assert 1 - ABSORBED_RATIO > SCALED_START_MISS
+
+
+def test_restart_drops_the_history_and_waits_for_a_new_sequence_of_sums():
+    """A restarted state starts from its deviation alone, with only its own slab's sum.
+
+    Marching on from it at a sustained decay q, the start is scaled once SUMS_HELD sums of the
+    new sequence are held (the fourth slab after the restart), not before.
+    """
+    deviation = np.ones(2)
+    state = SlabState(
+        deviation,
+        0.0,
+        (deviation,) * EXTRAPOLATION_HISTORY,
+        _absorbed_sums(ABSORBED_RATIO, SUMS_HELD),
+    )
+    restarted = state.restart()
+    assert _deviations(restarted) == (deviation,)
+    assert restarted.intensity_sums == state.intensity_sums[:1]
+    scaled = []
+    for slab in range(SUMS_HELD):
+        intensity_sum = BEAM_SUM * ABSORBED_RATIO**slab
+        count = len(_deviations(restarted))
+        coefficients = _start_coefficients(
+            count, restarted.intensity_sums, intensity_sum
+        )
+        scaled.append(coefficients != _extrapolation_coefficients(count))
+        restarted = _next_state(restarted, deviation, 0.0, intensity_sum)
+    assert scaled == [False] * (SUMS_HELD - 1) + [True]
+
+
+def test_scaled_start_misses_a_saturated_deviation_by_the_closed_form():
+    """Saturation, a constant deviation: the plain start is exact, the scaled one misses by (1 - q)^3.
+
+    sum_k c_k q^(k+1) = 3 q - 3 q^2 + q^3 = 1 - (1 - q)^3 of the constant. On the 1 W march's
+    decay the sums pass SCALED_START_MISS and the start is scaled, so it misses; on a beam losing
+    1 % a slab they do not, and the start is plain, so it is exact.
+    """
+    count = EXTRAPOLATION_HISTORY + 1
+    for ratio, miss in (
+        (ABSORBED_RATIO, (1 - ABSORBED_RATIO) ** count),
+        (SATURATED_RATIO, 0.0),
+    ):
+        sums = _absorbed_sums(ratio, SUMS_HELD)
+        coefficients = _start_coefficients(count, sums, BEAM_SUM)
+        assert 1 - sum(coefficients) == pytest.approx(miss, rel=SUM_RTOL, abs=SUM_ATOL)
+    absorbed = _absorbed_sums(ABSORBED_RATIO, SUMS_HELD)
+    assert (
+        1 - ABSORBED_RATIO
+    ) ** count > SCALED_START_MISS  # the sums' own plain miss, scaled
+    assert absorbed[-1] < START_SCALE_RANGE * BEAM_SUM
 
 
 def _counted_start(medium, intensity, initial):
@@ -282,12 +410,22 @@ def _counted_start(medium, intensity, initial):
     return chi, state, convolutions, np.asarray(call.arguments["initial"])
 
 
-def _start_error(start, state, held):
-    """Relative error of start against sum_k c_k s_(n-k) over `held` earlier deviations (max norms)."""
+def _start_error(start, state, held, intensity_sum) -> float:
+    """Relative error of start against sum_k c_k s_(n-k) over `held` earlier deviations (max norms).
+
+    Args:
+        start: The start chi_map handed its solver.
+        state: The state it started from.
+        held: Earlier deviations of the state combined.
+        intensity_sum: Sum of the started slab's intensity, W/m^2: c_k from _start_coefficients.
+
+    Returns:
+        max |start - expected| / max |expected|.
+    """
     deviations = (state.deviation, *state.history[:held])
+    coefficients = _start_coefficients(held + 1, state.intensity_sums, intensity_sum)
     expected = sum(
-        c * np.asarray(d)
-        for c, d in zip(GUESS_COEFFICIENTS[held], deviations, strict=True)
+        c * np.asarray(d) for c, d in zip(coefficients, deviations, strict=True)
     )
     return np.abs(start - expected).max() / np.abs(expected).max()
 
@@ -309,6 +447,7 @@ def test_radial_march_extrapolates_the_initial_guess():
     *earlier, last = (
         _gaussian(RADIAL.r, MARCH_DRIFT**k, WAIST) for k in range(MARCH_SLABS)
     )
+    intensity_sum = float(np.sum(np.asarray(last)))
     state = None
     for intensity in earlier:
         _, state, _ = _convolutions(counting, intensity, state)
@@ -317,7 +456,7 @@ def test_radial_march_extrapolates_the_initial_guess():
     for held in range(EXTRAPOLATION_HISTORY + 1):
         cut = state._replace(history=state.history[:held])
         chi, _, convolutions, start = _counted_start(counting, last, cut)
-        assert _start_error(start, state, held) <= START_RTOL
+        assert _start_error(start, state, held, intensity_sum) <= START_RTOL
         np.testing.assert_allclose(
             np.asarray(chi), np.asarray(reference), rtol=WARM_RTOL
         )
@@ -326,7 +465,9 @@ def test_radial_march_extrapolates_the_initial_guess():
     assert quadratic < linear < previous < cold
     longer = state._replace(history=(*state.history, state.deviation))
     *_, start = _counted_start(counting, last, longer)
-    assert _start_error(start, state, EXTRAPOLATION_HISTORY) <= START_RTOL
+    assert (
+        _start_error(start, state, EXTRAPOLATION_HISTORY, intensity_sum) <= START_RTOL
+    )
 
 
 WEAK_DRIVE = (
