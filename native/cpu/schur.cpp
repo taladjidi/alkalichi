@@ -5,8 +5,6 @@
 
 namespace {
 
-constexpr double SAFE_MIN = 2.2250738585072014e-308; // dlamch('S'): smallest normal f64
-constexpr double ULP = 2.220446049250313e-16;        // dlamch('P'): f64 epsilon x base 2
 // dlarfg SAFMIN = dlamch('S') / dlamch('E') = 2^-1022 / 2^-53: a smaller |beta| is rescaled.
 constexpr double REFLECTOR_SAFE_MIN = 0x1p-969;
 constexpr int RESCALE_MAX = 20; // dlarfg KNT, dlanv2 COUNT: at most 20 rescalings
@@ -17,10 +15,12 @@ constexpr double NORM_BIG = 0x1p+486;
 constexpr double SHIFT_DIAGONAL = 0.75;       // dlahqr DAT1: exceptional shift, diagonal factor
 constexpr double SHIFT_OFFDIAGONAL = -0.4375; // dlahqr DAT2: exceptional shift, off-diagonal
 constexpr int EXCEPTIONAL_PERIOD = 10;        // dlahqr KEXSH: exceptional shifts every 10 sweeps
-constexpr int ITERATIONS_PER_ROW = 30;        // dlahqr ITMAX = 30 max(10, n)
-constexpr int ITERATIONS_MIN_ROWS = 10;       // dlahqr ITMAX = 30 max(10, n)
-constexpr int BULGE_ROWS = 3;                 // dlahqr: reflectors of 3 rows (2 at the bottom)
-constexpr double SPLIT_MARGIN = 4.0;          // dlanv2 MULTPL: real eigenvalues once z >= 4 eps
+// dlahqr MOD(KDEFL, 2 KEXSH): every second exceptional shift is taken at the bottom of the block.
+constexpr int BOTTOM_SHIFT_PERIOD = 2 * EXCEPTIONAL_PERIOD;
+constexpr int ITERATIONS_PER_ROW = 30;  // dlahqr ITMAX = 30 max(10, n)
+constexpr int ITERATIONS_MIN_ROWS = 10; // dlahqr ITMAX = 30 max(10, n)
+constexpr int BULGE_ROWS = 3;           // dlahqr: reflectors of 3 rows (2 at the bottom)
+constexpr double SPLIT_MARGIN = 4.0;    // dlanv2 MULTPL: real eigenvalues once z >= 4 eps
 // dlanv2 SAFMN2 = 2^int(log2(dlamch('S') / dlamch('P')) / 2) = 2^int(-970 / 2), and 1 / SAFMN2.
 constexpr double PAIR_SAFE_MIN = 0x1p-485;
 constexpr double PAIR_SAFE_MAX = 0x1p+485;
@@ -172,7 +172,7 @@ Shifts block_shifts(double h11, double h12, double h21, double h22) {
 // Shifts of sweep kdefl on the active block l..i (i >= l + 2): exceptional every
 // EXCEPTIONAL_PERIOD sweeps without deflation, else the trailing 2 x 2 block (dlahqr).
 Shifts sweep_shifts(int n, const double* h, int l, int i, int kdefl) {
-    if (kdefl % (2 * EXCEPTIONAL_PERIOD) == 0) {
+    if (kdefl % BOTTOM_SHIFT_PERIOD == 0) {
         const double s = std::abs(at(h, n, i, i - 1)) + std::abs(at(h, n, i - 1, i - 2));
         const double h11 = SHIFT_DIAGONAL * s + at(h, n, i, i);
         return block_shifts(h11, SHIFT_OFFDIAGONAL * s, s, h11);
@@ -282,7 +282,7 @@ void reflect3(int n, double* h, int nz, double* r, int k, int i, double v2, doub
     double* __restrict c0 = h + k * n;
     double* __restrict c1 = h + (k + 1) * n;
     double* __restrict c2 = h + (k + 2) * n;
-    const int last = std::min(k + 3, i);
+    const int last = std::min(k + BULGE_ROWS, i);
     for (int j = 0; j <= last; ++j) {
         const double sum = c0[j] + v2 * c1[j] + v3 * c2[j];
         c0[j] -= sum * t1;
@@ -496,8 +496,13 @@ Rotation standardize(double& a, double& b, double& c, double& d, double* wr, dou
     }
     wr[0] = a;
     wr[1] = d;
-    wi[0] = c == 0.0 ? 0.0 : std::sqrt(std::abs(b)) * std::sqrt(std::abs(c));
-    wi[1] = -wi[0];
+    if (c == 0.0) { // two real eigenvalues: both wi are +0, as dlanv2 stores RT1I and RT2I
+        wi[0] = 0.0;
+        wi[1] = 0.0;
+    } else {
+        wi[0] = std::sqrt(std::abs(b)) * std::sqrt(std::abs(c));
+        wi[1] = -wi[0];
+    }
     return g;
 }
 
@@ -516,14 +521,15 @@ void store_eigenvalues(int n, double* h, int nz, double* r, int l, int i, double
     rotate(nz, r + (i - 1) * nz, 1, r + i * nz, 1, g.cs, g.sn);
 }
 
-// dlahqr zeroes the entries below the first subdiagonal that the bulge chasing reads.
+// dlahqr zeroes the entries below the first subdiagonal that the bulge chasing reads: the two
+// under the subdiagonal that a 3-row bulge fills (dlahqr loop 10 and the H(IHI, IHI - 2) after it).
 void clear_below_bulge(int n, double* h) {
-    for (int j = 0; j + 3 < n; ++j) {
-        at(h, n, j + 2, j) = 0.0;
-        at(h, n, j + 3, j) = 0.0;
+    for (int j = 0; j + BULGE_ROWS < n; ++j) {
+        at(h, n, j + BULGE_ROWS - 1, j) = 0.0;
+        at(h, n, j + BULGE_ROWS, j) = 0.0;
     }
     if (n >= BULGE_ROWS) {
-        at(h, n, n - 1, n - 3) = 0.0;
+        at(h, n, n - 1, n - BULGE_ROWS) = 0.0;
     } else {
         // no entry two rows below the diagonal
     }

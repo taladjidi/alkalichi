@@ -7,6 +7,12 @@
 // instead of a full Z. In the library, so that no reflector of these 17 x 17 problems goes through
 // a call to the BLAS and LAPACK of SciPy (Accelerate or OpenBLAS). Matrices are column-major.
 
+#include <limits>
+
+// LAPACK dlamch of IEEE f64, shared by the Schur step and the residues of poles.cpp.
+constexpr double SAFE_MIN = std::numeric_limits<double>::min(); // dlamch('S'): 2^-1022
+constexpr double ULP = std::numeric_limits<double>::epsilon();  // dlamch('P') = eps base: 2^-52
+
 // Upper Hessenberg form Q^T a Q of the n x n a (leading dimension n), in place, zero below the
 // subdiagonal (dgehd2 followed by dormhr). The nz x n block r (leading dimension nz) becomes r Q.
 // scratch holds 2 n entries.

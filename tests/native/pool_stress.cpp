@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <sys/resource.h>
 #include <sys/wait.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -33,6 +35,7 @@ constexpr int CHILD_THREADS = 8; // the child's first job: early workers start b
 constexpr int CHILD_ITEMS = 64;  // items of that job
 constexpr int SLEEPY_ITEMS = 8;  // items of a job whose idle workers fall asleep
 constexpr auto SLEEPY_ITEM_TIME = std::chrono::microseconds(300); // > SPIN_TIME (pool.cpp), 20 us
+constexpr int SKIP_EXIT = 77; // exit status: the case cannot run here (test_pool.py skips it)
 
 // Runs one job; returns the number of violations (item not run exactly once, thread index out of
 // range, two items on one thread index at once, inner job miscounted).
@@ -104,6 +107,41 @@ int busy_case() {
         }
     });
     return bad;
+}
+
+// No thread may start: RLIMIT_NPROC = 0 makes pthread_create fail with EAGAIN on Linux, where the
+// limit counts threads, except under real user ID 0 or CAP_SYS_RESOURCE
+// (https://man7.org/linux/man-pages/man2/setrlimit.2.html). True when a probe thread still starts
+// (root, or macOS, which counts processes only).
+bool threads_still_start() {
+    const rlimit none{0, 0};
+    setrlimit(RLIMIT_NPROC, &none);
+    try {
+        std::thread probe([] {});
+        probe.join();
+        return true;
+    } catch (const std::system_error&) {
+        return false;
+    }
+}
+
+// A busy pool whose fallback threads cannot start: the caller runs every item itself. Returns
+// SKIP_EXIT when threads still start under RLIMIT_NPROC = 0.
+int busy_spawn_failure_case() {
+    std::atomic<int> bad{0};
+    std::atomic<bool> skip{false};
+    parallel_for(2, 2, 1, [&](int64_t item, int32_t) {
+        if (item == 0) {
+            if (threads_still_start()) {
+                skip = true;
+            } else {
+                bad += one_job(4, 32, false);
+            }
+        } else {
+            // the other item keeps a worker in the job
+        }
+    });
+    return skip ? SKIP_EXIT : bad.load();
 }
 
 int oversubscribed_case() {
@@ -323,6 +361,13 @@ int main(int argc, char** argv) {
         bad = exception_case(true);
     } else if (std::strcmp(name, "busy_exception") == 0) {
         bad = busy_exception_case();
+    } else if (std::strcmp(name, "busy_spawn_failure") == 0) {
+        bad = busy_spawn_failure_case();
+        if (bad == SKIP_EXIT) {
+            return SKIP_EXIT;
+        } else {
+            // the case ran
+        }
     } else if (std::strcmp(name, "fork") == 0) {
         bad = fork_case();
     } else if (std::strcmp(name, "fork_worker_body") == 0) {

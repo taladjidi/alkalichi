@@ -6,6 +6,7 @@ import ctypes.util
 import dataclasses
 import functools
 import pathlib
+import platform
 import subprocess
 
 import jax
@@ -116,10 +117,15 @@ F32_TANGENT_BAND = (1e-6, 1e-4)
 BASELINE_ENV = "ALKALICHI_CPU_BASELINE"  # BASELINE_ON: baseline kernels on an AVX2 CPU (native/cpu/isa.h)
 BASELINE_ON = "1"  # BASELINE_ON in native/cpu/isa.h; any other value keeps AVX2
 BASELINE_OFF_VALUES = ("0", "")  # values that must not force the baseline
-ISA_RTOL = {
-    "float64": (TABLE_RTOL["zeeman"], TABLE_TANGENT_RTOL),
-    "float32": (FLOAT32_BAND[1], F32_TANGENT_BAND[1]),
-}  # (chi, dchi) relative to max |chi|, max |dchi| between AVX2 and baseline kernels; existing tolerances
+# (chi, dchi) relative to max |chi|, max |dchi| between the AVX2 and baseline kernels: 10-15x the
+# agreement measured on the box (Ryzen 3 4100, Zen 2): float64 4.81e-16, 3.21e-16; float32
+# 1.72e-7, 1.72e-7 (Zeeman, 41 classes).
+ISA_RTOL = {"float64": (5e-15, 5e-15), "float32": (2e-6, 2e-6)}
+CPUINFO = pathlib.Path(
+    "/proc/cpuinfo"
+)  # Linux: the "flags" line lists the CPU's extensions
+AVX2_FLAGS = {"avx2", "fma"}  # what avx2_selected needs (native/cpu/isa.h)
+X86_MACHINES = ("x86_64", "AMD64")  # CMakeLists.txt defines AK_HAVE_AVX2 on these
 
 skip_without_library = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -755,7 +761,9 @@ def test_table_float32_fallback():
 def test_table_baseline_kernels_match(precision, monkeypatch):
     """The AVX2 and baseline Omega evaluations agree; skipped where AVX2 cannot run."""
     monkeypatch.delenv(BASELINE_ENV, raising=False)
-    if not native.avx2_selected():
+    if (
+        not native.avx2_selected()
+    ):  # a build without AK_HAVE_AVX2 fails test_avx2_runs_where_it_can
         pytest.skip("CPU or build without AVX2 and FMA: one path only")
     basis, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -780,6 +788,38 @@ def test_baseline_needs_its_value(value, monkeypatch):
     selected = native.avx2_selected()
     monkeypatch.setenv(BASELINE_ENV, value)
     assert native.avx2_selected() == selected
+
+
+def _cpu_flags() -> set[str]:
+    """Extensions of the first CPU in /proc/cpuinfo (empty without the file)."""
+    if not CPUINFO.exists():
+        return set()
+    else:
+        pass  # Linux
+    for line in CPUINFO.read_text().splitlines():
+        if line.startswith("flags"):
+            return set(line.partition(":")[2].split())
+        else:
+            pass  # another field
+    return set()
+
+
+@skip_without_library
+@pytest.mark.skipif(
+    platform.machine() not in X86_MACHINES, reason="AVX2 is x86_64 only"
+)
+def test_avx2_runs_where_it_can(monkeypatch):
+    """On an x86_64 CPU with AVX2 and FMA the AVX2 kernels run: a build without them fails here.
+
+    test_table_baseline_kernels_match skips when avx2_selected is False; this test tells a CPU
+    without the extensions (skip) from a build without AK_HAVE_AVX2 (failure).
+    """
+    monkeypatch.delenv(BASELINE_ENV, raising=False)
+    if not AVX2_FLAGS <= _cpu_flags():
+        pytest.skip("no AVX2 and FMA in /proc/cpuinfo (CPU without them, or not Linux)")
+    else:
+        pass  # the CPU has both
+    assert native.avx2_selected()
 
 
 def _temperature_thetas(basis, delta, nodes, temperature):

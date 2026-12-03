@@ -19,16 +19,17 @@
 
 namespace {
 
-constexpr double EPS = 2.220446049250313e-16;    // f64 unit roundoff x 2 (LAPACK dlamch('P'))
-constexpr double TINY = 2.2250738585072014e-308; // smallest normal f64 (LAPACK dlamch('S'))
-constexpr double COND_MAX_DEFAULT = 1e8;         // ak_context.cond_max == 0 means this (backend.h)
-constexpr int LAPACK_WORK_PER_RANK = 64;         // lwork = 64 k: dgeev (>= 4 k); >= 2 k for schur.h
-constexpr int ZGECON_WORK_PER_RANK = 2; // zgecon WORK: 2 k complex, RWORK: 2 k real (LAPACK)
-constexpr int FORTRAN_ONE = 1;          // 1-based index of the first row
-constexpr int SCHUR_ROWS = 3;           // rows [q, Re t, Im t] carried through schur.h
-constexpr double CLUSTER_RTOL = 1e-8;   // relative to max|mu|: closer poles share f (N5 spec)
-constexpr int N_POLE_OUTPUTS = 5;       // mu, gamma, slope, cubic, status (ak_poles)
-constexpr int N_POLE_TANGENTS = 4;      // e, f, dslope, dcubic (ak_poles, n_dir > 0)
+constexpr double COND_MAX_DEFAULT = 1e8; // ak_context.cond_max == 0 means this (backend.h)
+constexpr int LAPACK_WORK_PER_RANK = 64; // lwork = 64 k: dgeev (>= 4 k); >= 2 k for schur.h
+constexpr int ZGECON_WORK_PER_RANK = 2;  // zgecon WORK: 2 k complex, RWORK: 2 k real (LAPACK)
+constexpr int FORTRAN_ONE = 1;           // 1-based index of the first row
+constexpr int SCHUR_ROWS = 3;            // rows [q, Re t, Im t] carried through schur.h
+constexpr double CLUSTER_RTOL = 1e-8;    // relative to max|mu|: closer poles share f (N5 spec)
+constexpr int N_POLE_OUTPUTS = 5;        // mu, gamma, slope, cubic, status (ak_poles)
+constexpr int N_POLE_TANGENTS = 4;       // e, f, dslope, dcubic (ak_poles, n_dir > 0)
+// Index of the imaginary part in the AK_COMPLEX_PARTS doubles of a std::complex<double>, the real
+// part at 0 (https://eel.is/c++draft/complex.numbers.general#4).
+constexpr int IMAG_PART = 1;
 
 } // namespace
 
@@ -229,8 +230,13 @@ void load_residue_inputs(Work& w) {
     }
 }
 
-// 1 / d for d = lam - T_ii clamped to smin in modulus as dtrevc does, by the scaled conjugate
-// (no overflow or underflow of |d|^2). Real arithmetic: std::complex division calls __divdc3.
+// 1 / d for d = lam - T_ii, by the scaled conjugate (no overflow or underflow of |d|^2); d becomes
+// smin when |d| < smin. ztrevc3 perturbs T_ii - lam the same way (LAPACK 3.12.1, SRC/ztrevc3.f
+// lines 426-430 and 541-545, https://github.com/Reference-LAPACK/lapack/blob/
+// 6ec7f2bc4ecf4c4a93496aa2fa519575bc0e39ca/SRC/ztrevc3.f#L426-L430), but with cabs1 = |Re| + |Im|
+// instead of the modulus, SMLNUM = SAFE_MIN n / ULP instead of SAFE_MIN (eigen_residue), and the
+// opposite sign (T_ii - lam = +SMIN there, lam - T_ii = +smin here). Real arithmetic:
+// std::complex division calls __divdc3.
 cd inverse_clamped(cd d, double smin) {
     const double m = std::max(std::abs(d.real()), std::abs(d.imag()));
     if (m < smin && std::abs(d) < smin) { // m >= smin implies |d| >= smin: hypot only near smin
@@ -256,10 +262,12 @@ void complex_axpy(int n, cd a, const cd* col, cd* y) {
     const double* c = reinterpret_cast<const double*>(col);
     double* out = reinterpret_cast<double*>(y);
     for (int l = 0; l < n; ++l) {
-        const double cr = c[2 * l];
-        const double ci = c[2 * l + 1];
-        out[2 * l] += cr * a.real() - ci * a.imag();
-        out[2 * l + 1] += cr * a.imag() + ci * a.real();
+        const int re = AK_COMPLEX_PARTS * l;
+        const int im = re + IMAG_PART;
+        const double cr = c[re];
+        const double ci = c[im];
+        out[re] += cr * a.real() - ci * a.imag();
+        out[im] += cr * a.imag() + ci * a.real();
     }
 }
 
@@ -267,13 +275,15 @@ void complex_axpy(int n, cd a, const cd* col, cd* y) {
 cd complex_dot(int n, const cd* a, const cd* b) {
     const double* x = reinterpret_cast<const double*>(a);
     const double* y = reinterpret_cast<const double*>(b);
-    double re = 0.0;
-    double im = 0.0;
+    double sum_re = 0.0;
+    double sum_im = 0.0;
     for (int l = 0; l < n; ++l) {
-        re += x[2 * l] * y[2 * l] - x[2 * l + 1] * y[2 * l + 1];
-        im += x[2 * l] * y[2 * l + 1] + x[2 * l + 1] * y[2 * l];
+        const int re = AK_COMPLEX_PARTS * l;
+        const int im = re + IMAG_PART;
+        sum_re += x[re] * y[re] - x[im] * y[im];
+        sum_im += x[re] * y[im] + x[im] * y[re];
     }
-    return {re, im};
+    return {sum_re, sum_im};
 }
 
 // x y for complex x and y, in real arithmetic.
@@ -281,8 +291,10 @@ cd times(cd x, cd y) {
     return {x.real() * y.real() - x.imag() * y.imag(), x.real() * y.imag() + x.imag() * y.real()};
 }
 
-// Right eigenvector y of the triangular Tc for pivot j (y_j = 1, column-oriented back
-// substitution as dtrevc); returns ||y||^2.
+// Right eigenvector y of the triangular Tc for pivot j (y_j = 1); returns ||y||^2. Column-oriented
+// back substitution, as the real dtrevc3 updates its right-hand side by columns (DAXPY, LAPACK
+// 3.12.1 SRC/dtrevc3.f line 516); ztrevc3 calls ZLATRS instead, which also rescales against
+// overflow: here an overflow gives inf or NaN, and the class falls back through its cond.
 double right_vector(Work& w, int j) {
     const int k = w.k;
     std::copy(w.tc.begin() + j * k, w.tc.begin() + j * k + j, w.y.begin()); // T_ij y_j
@@ -316,7 +328,7 @@ double eigen_residue(Work& w, int j) {
     const int k = w.k;
     const cd lam = w.tc[j + j * k];
     w.mu[j] = lam;
-    load_inverses(w, j, lam, std::max(EPS * std::abs(lam), TINY));
+    load_inverses(w, j, lam, std::max(ULP * std::abs(lam), SAFE_MIN));
     const double ny = right_vector(w, j);
     const double nx = left_vector(w, j);
     const cd ty = complex_dot(j + 1, w.t.data(), w.y.data());
@@ -732,8 +744,13 @@ namespace {
 // caller at every call made ak_poles 205 us instead of 157 us (best of 3000, hyperfine, V = 41,
 // 16 threads, M3 Max). Every entry a class reads is written by that class first. It is freed when
 // its thread exits: the pool's workers exit with the process, so each holds one Work (95 kB for
-// the Rb87 Zeeman D2 plan) until then. A failed allocation throws; parallel_for rethrows it on the
-// caller and ak_poles and ak_table return AK_E_MEMORY.
+// the Rb87 Zeeman D2 plan) until then. A child forked after the pool started keeps the copies of
+// the parent's workers, whose threads do not exist there: kept, since freeing them would need a
+// registry walked in the child, where POSIX allows a multithreaded parent's child only
+// async-signal-safe operations until exec (free is not one;
+// https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html). A failed allocation
+// throws; parallel_for rethrows it on the caller and ak_poles and ak_table return AK_E_MEMORY
+// (tests/test_schur.py, memory mode of pole_check).
 Work& thread_work(const Plan& p) {
     thread_local std::optional<Work> work;
     if (!work || !work->fits(p)) {

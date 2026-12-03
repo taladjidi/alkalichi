@@ -23,6 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "tests" / "native" / "pool_stress.cpp"
 SOURCES = (ROOT / "native" / "cpu" / "pool.cpp",)
 COMPILE_FLAGS = ("-std=c++20", "-O1", "-pthread")
+SKIP_EXIT = 77  # exit status of a case that cannot run here (pool_stress.cpp)
 CASE_TIMEOUT = 60.0  # s; every case finishes in under 2 s on the M3 Max and the x86 box
 FORK_TEMPERATURE = 423.15  # K; owner table (Note 5)
 FORK_WAIST = 2.23e-3  # m; owner table (Note 5)
@@ -39,6 +40,7 @@ CASES = (
     "exception",
     "worker_exception",
     "busy_exception",
+    "busy_spawn_failure",
     "fork",
     "fork_worker_body",
     "fork_caller_body",
@@ -74,6 +76,12 @@ def test_pool_case(driver, case):
     result = subprocess.run(
         [str(driver), case], capture_output=True, text=True, timeout=CASE_TIMEOUT
     )
+    if result.returncode == SKIP_EXIT:
+        pytest.skip(
+            f"{case}: threads still start under RLIMIT_NPROC = 0 (Linux, not root)"
+        )
+    else:
+        pass  # the case ran
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -132,6 +140,8 @@ def _child_table(args, chi) -> None:
 )  # the fork is the test; the child runs no JAX
 def test_fork_after_pool_started():
     # The child gets a fresh pool (the parent's workers do not exist there); the parent keeps its own.
+    # A library without the pthread_atfork handler of pool.cpp fails this test: the child waits for
+    # the parent's workers until CASE_TIMEOUT (measured, M3 Max).
     table = _fork_table()
     child = multiprocessing.get_context("fork").Process(
         target=_child_table, args=(table["args"], table["chi"])

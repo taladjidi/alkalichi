@@ -1,5 +1,6 @@
 // AVX2 and FMA Omega evaluation, built on x86_64 only (CMakeLists.txt defines AK_HAVE_AVX2). Same
-// lanes as the baseline: 8 f64 and 16 f32 measured fastest on Zen 2 (benchmarks/README.md).
+// lanes as the baseline: LANES_F64 = 8 and LANES_F32 = 16 (eval_kernels.h); the timings that chose
+// them are not in the repository.
 #if defined(AK_HAVE_AVX2)
 #define EVAL_TARGET __attribute__((target("avx2,fma")))
 #endif

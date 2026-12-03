@@ -31,10 +31,11 @@ class Pool {
 
 // Runs f(item, thread_index) for item in [0, n_items). Threads take chunks of `chunk` items from an
 // atomic counter. Uses min(n_threads, ceil(n_items / chunk)) threads: the pool's workers, or
-// threads spawned and joined for this call if the pool is busy; n_threads <= 1 runs inline. The
-// first exception thrown by f on any thread is rethrown on the caller once every thread is done
-// (the other threads finish their items); none escapes a thread, which would terminate. In a child
-// forked inside f on the pool, the call throws std::runtime_error (Pool::try_run).
+// threads spawned and joined for this call if the pool is busy (run_spawned: fewer if some cannot
+// start); n_threads <= 1 runs inline. The first exception thrown by f on any thread is rethrown on
+// the caller once every thread is done (the other threads finish their items); none escapes a
+// thread, which would terminate. In a child forked inside f on the pool, the call throws
+// std::runtime_error (Pool::try_run).
 template <class F>
 void run_chunks(std::atomic<int64_t>& next, int64_t n_items, int64_t chunk, F& f, int32_t thread) {
     for (int64_t c = next++; c * chunk < n_items; c = next++) {
@@ -66,6 +67,24 @@ template <class F> struct ChunkJob {
     }
 };
 
+// Runs job on n_spawn threads started for this call (the pool is busy). If a thread cannot start
+// (std::system_error, or std::bad_alloc), the caller runs the job as that thread: the threads
+// already started and the caller take every item between them.
+template <class F> void run_spawned(ChunkJob<F>& job, int32_t n_spawn) {
+    std::vector<std::thread> threads;
+    try {
+        threads.reserve(n_spawn);
+        for (int32_t t = 0; t < n_spawn; ++t) {
+            threads.emplace_back(&ChunkJob<F>::run, &job, t);
+        }
+    } catch (...) {
+        ChunkJob<F>::run(&job, static_cast<int32_t>(threads.size()));
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+}
+
 template <class F> void parallel_for(int64_t n_items, int32_t n_threads, int64_t chunk, F&& f) {
     chunk = chunk > 0 ? chunk : 1; // chunk <= 0 means 1
     const int64_t n_chunks = (n_items + chunk - 1) / chunk;
@@ -79,14 +98,7 @@ template <class F> void parallel_for(int64_t n_items, int32_t n_threads, int64_t
     std::atomic<int64_t> next{0};
     ChunkJob<F> job{next, n_items, chunk, f};
     if (!Pool::try_run(n_spawn, &ChunkJob<F>::run, &job)) {
-        std::vector<std::thread> threads; // pool busy: this call's own threads
-        threads.reserve(n_spawn);
-        for (int32_t t = 0; t < n_spawn; ++t) {
-            threads.emplace_back(&ChunkJob<F>::run, &job, t);
-        }
-        for (auto& thread : threads) {
-            thread.join();
-        }
+        run_spawned(job, n_spawn); // pool busy: this call's own threads
     } else {
         // run on the pool
     }
