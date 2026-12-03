@@ -106,6 +106,6 @@ for v in range(x.size):
 
 The two agree to rounding (status 0 means every class used the poles). On the production
 Zeeman tables (512 points per decade, default mesh) the pole and direct methods agree to
-2.5 × 10⁻¹⁴ relative on every node at −2 GHz and 4 × 10⁻¹² on resonance, where the
-largest difference, 2.2 × 10⁻¹⁵ in χ, is 3 × 10⁴ times below the Doppler tolerance
+2.7 × 10⁻¹⁴ relative on every node at −2 GHz and 3 × 10⁻¹² on resonance, where the
+largest difference, 3.0 × 10⁻¹⁵ in χ, is 2 × 10⁴ times below the Doppler tolerance
 (`doppler_tolerance`, 6.8 × 10⁻¹¹).

@@ -99,15 +99,34 @@ at the same thread count (Mac 1 thread 58.9, 16 threads 557–773; box 1 thread 
 All rows are to be re-run: both machines were loaded (Mac load average 6–7, box 8 from
 another user's job). Mac rows: `--repeats 10`, best of three alternated runs per row. Box rows:
 the same two calls from a scratch timer, best of 10 (0 GHz) or 50 (−2 GHz) calls, min over three
-alternated rounds; re-run with `bench_stages.py --threads 1|8`. The setup reaches 6–14 % of peak;
-its stages per class (Mac, 1 thread): dlahqr 34 %, sector solves 31 % (before), residues 12 %,
-reduction 11 %, Hessenberg 10 %.
+alternated rounds; re-run with `bench_stages.py --threads 1|8`. The setup reaches 6–14 % of peak.
 
 Mac re-run of 2026-12-03 (working tree of f48f021, `bench_stages.py --detuning=0|-2.5e9
 --threads 1|16`, `--repeats 20`, one run per row, alone in the machine's job queue; the load
 average was not recorded), setup / table: 0 GHz 67.2 / 116.4 ms at 1 thread (6.1 GFLOP/s) and
 5.35 / 9.48 ms at 16 (77 GFLOP/s); −2.5 GHz (19 classes) 0.75 / 1.31 ms at 1 thread and
 0.13 / 0.21 ms at 16. The 0 GHz figures are within 3 % of the "after" rows.
+
+Schur step without LAPACK (2026-12-03, Mac, alone in the job queue, load average 2–3). The
+stages of e3db3b7 per class at 0 GHz, 1 thread, from an instrumented copy (38.5 µs per class):
+assemble 1.2 µs, sector solves 8.8, reduction 4.8, dgehrd + dormhr 4.2, dlahqr 13.2, residues
+6.3; LAPACK was 45 % of the setup. `native/cpu/schur.h` ports dgehd2 and dlahqr and carries the
+three rows [q, Re t, Im t] instead of a k x k Z: 10.6 µs per class against 17.1 for the LAPACK
+calls on the same 1701 matrices (Hessenberg 2.4 against 4.1). The residues then use real
+arithmetic and one reciprocal per pair instead of two `__divdc3` divisions. `bench_stages.py
+--detuning=0`, `--repeats 20`, best of two alternated runs; setup_flops is 231214 per class
+after (PAIR_FLOP 20), 241822 before:
+
+| Configuration | Threads | Setup (ms) | Table (ms) | Setup GFLOP/s (of peak) |
+|---|---|---|---|---|
+| e3db3b7 | 1 | 65.8 | 114.4 | 6.2 (10.6 %) |
+| schur.h and residues | 1 | 48.4 | 97.9 | 8.1 (13.8 %) |
+| e3db3b7 | 16 | 5.35 | 9.43 | 77 (10–14 %) |
+| schur.h and residues | 16 | 3.90 | 7.97 | 101 (13–18 %) |
+
+At −2.5 GHz (19 classes, best of 200 calls) the setup went from 0.745 to 0.519 ms at 1
+thread and from 0.095 to 0.075 ms at 16. The schur.h step alone (without the residue
+change) gave 53.7 / 103.1 ms at 1 thread and 4.39 / 8.47 ms at 16.
 
 ## Tier-2 slab, `bench_slab.py`
 

@@ -38,8 +38,9 @@ WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
 GIGA = 1e9  # flop per GFLOP
 MS = 1e3  # ms per s
-QR_FLOP = 10  # dlahqr flop per k^2 (k + 4): ~2 double-shift sweeps per eigenvalue, 3-row reflectors
-PAIR_FLOP = 59  # complex division + hypot per residue pair (libgcc __divdc3); perf-counted on Zen 2
+QR_FLOP = 10  # schur_reduce (dlahqr) flop per k^2 (k + 4): ~2 double-shift sweeps per eigenvalue
+# Residue pair (poles.cpp eigen_residue): lam - T_ii 2, reciprocal 9, product 6, norm 3 flop.
+PAIR_FLOP = 20  # flop per residue pair; counted from the code, not perf-counted
 
 
 def _arguments() -> argparse.Namespace:
@@ -59,7 +60,7 @@ def _getrf_flops(n: int) -> int:
 
 
 def _hessenberg_flops(k: int) -> int:
-    """Flop of dgehrd + dormhr on the reduced k x k matrix (schur_form, native/cpu/poles.cpp)."""
+    """Flop of hessenberg_reduce (dgehd2, reflectors applied to 3 rows) on the k x k matrix."""
     reflectors = sum(4 * k * m + k + 4 * m * m + 4 * m for m in range(2, k))
     return reflectors + 6 * k * (k - 1)
 
@@ -70,6 +71,7 @@ def setup_flops(ne: int, no: int, ke: int, k: int) -> int:
     ne, no: even and odd sector sizes; ke, k: rank_eo and rank_oe. The terms below matched a
     perf count (fp_ret_sse_avx_ops.all, Zen 2, Rb87 D2 Zeeman, 0 GHz) to within 0.1 % except the
     iterative LAPACK stages (dgehrd 7 %, dlahqr 4 % above their model); total 245680 counted.
+    That count predates native/cpu/schur.h and the real-arithmetic residues (PAIR_FLOP).
     """
     assemble = 10 * (ne * ne + no * no) + 10 * ne  # poles.cpp assemble, combine_terms
     solves = (  # poles.cpp solve_sectors: small_getrf, small_getrs

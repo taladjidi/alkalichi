@@ -19,6 +19,7 @@ struct Work {
     std::vector<double> z; // SCHUR_ROWS x k rows [q; Re t; Im t] carried through schur.h
     std::vector<int> pe, po;
     std::vector<cd> t, mu, gam, tc, qc, y, x;
+    std::vector<cd> inv; // 1 / clamped(mu_j - Tc_ii) of the pivot j (eigen_residue)
 
     std::vector<double> vr, rwork;        // dgeev right vectors; zgecon real workspace
     std::vector<int> py;                  // zgetrf pivots of Y

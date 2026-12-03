@@ -40,7 +40,7 @@ one a table used with `table.method`, and force the JAX path with
 table = build_chi_table(423.15, 2.23e-3, -2.0e9, method="direct")
 ```
 
-The two give the same production table to 2.5 × 10⁻¹⁴ relative at −2 GHz
+The two give the same production table to 2.7 × 10⁻¹⁴ relative at −2 GHz
 ({doc}`../explanation/poles`). The pole method ignores `devices` (it still checks
 them) and `batch_size`. The sections below on devices and mixed precision apply to
 `method="direct"` only.

@@ -57,6 +57,7 @@ Work::Work(const Plan& p)
     qc.resize(k);
     y.resize(k);
     x.resize(k);
+    inv.resize(k);
     vr.resize(k * k);
     rwork.resize(ZGECON_WORK_PER_RANK * k);
     py.resize(k);
@@ -228,38 +229,83 @@ void load_residue_inputs(Work& w) {
     }
 }
 
-// Denominator lam - T_ii, clamped to smin in modulus as dtrevc does.
-cd clamped(cd den, double smin) { return std::abs(den) < smin ? cd(smin) : den; }
+// 1 / d for d = lam - T_ii clamped to smin in modulus as dtrevc does, by the scaled conjugate
+// (no overflow or underflow of |d|^2). Real arithmetic: std::complex division calls __divdc3.
+cd inverse_clamped(cd d, double smin) {
+    const double m = std::max(std::abs(d.real()), std::abs(d.imag()));
+    if (m < smin && std::abs(d) < smin) { // m >= smin implies |d| >= smin: hypot only near smin
+        return {1.0 / smin, 0.0};
+    } else {
+        const double s = 1.0 / m;
+        const double re = d.real() * s;
+        const double im = d.imag() * s;
+        const double r = s / (re * re + im * im);
+        return {re * r, -im * r};
+    }
+}
 
-// Right eigenvector y of the triangular Tc for pivot j (y_j = 1, back substitution); returns
-// ||y||^2.
-double right_vector(Work& w, int j, cd lam, double smin) {
+// inv_i = 1 / clamped(lam - Tc_ii) for every i != j.
+void load_inverses(Work& w, int j, cd lam, double smin) {
+    for (int i = 0; i < w.k; ++i) {
+        w.inv[i] = i == j ? cd(1.0) : inverse_clamped(lam - w.tc[i + i * w.k], smin);
+    }
+}
+
+// y += a col over n entries, complex, in real arithmetic (std::complex products check for NaN).
+void complex_axpy(int n, cd a, const cd* col, cd* y) {
+    const double* c = reinterpret_cast<const double*>(col);
+    double* out = reinterpret_cast<double*>(y);
+    for (int l = 0; l < n; ++l) {
+        const double cr = c[2 * l];
+        const double ci = c[2 * l + 1];
+        out[2 * l] += cr * a.real() - ci * a.imag();
+        out[2 * l + 1] += cr * a.imag() + ci * a.real();
+    }
+}
+
+// sum_l a_l b_l over n complex entries, in real arithmetic.
+cd complex_dot(int n, const cd* a, const cd* b) {
+    const double* x = reinterpret_cast<const double*>(a);
+    const double* y = reinterpret_cast<const double*>(b);
+    double re = 0.0;
+    double im = 0.0;
+    for (int l = 0; l < n; ++l) {
+        re += x[2 * l] * y[2 * l] - x[2 * l + 1] * y[2 * l + 1];
+        im += x[2 * l] * y[2 * l + 1] + x[2 * l + 1] * y[2 * l];
+    }
+    return {re, im};
+}
+
+// x y for complex x and y, in real arithmetic.
+cd times(cd x, cd y) {
+    return {x.real() * y.real() - x.imag() * y.imag(), x.real() * y.imag() + x.imag() * y.real()};
+}
+
+// Right eigenvector y of the triangular Tc for pivot j (y_j = 1, column-oriented back
+// substitution as dtrevc); returns ||y||^2.
+double right_vector(Work& w, int j) {
     const int k = w.k;
+    std::copy(w.tc.begin() + j * k, w.tc.begin() + j * k + j, w.y.begin()); // T_ij y_j
     w.y[j] = 1.0;
     double ny = 1.0;
     for (int i = j - 1; i >= 0; --i) {
-        cd s = 0.0;
-        for (int l = i + 1; l <= j; ++l) {
-            s += w.tc[i + l * k] * w.y[l];
-        }
-        w.y[i] = s / clamped(lam - w.tc[i + i * k], smin);
-        ny += std::norm(w.y[i]);
+        const cd yi = times(w.y[i], w.inv[i]);
+        w.y[i] = yi;
+        ny += std::norm(yi);
+        complex_axpy(i, yi, w.tc.data() + i * k, w.y.data());
     }
     return ny;
 }
 
 // Left eigenvector x of the triangular Tc for pivot j (x_j = 1, forward substitution); returns
 // ||x||^2.
-double left_vector(Work& w, int j, cd lam, double smin) {
+double left_vector(Work& w, int j) {
     const int k = w.k;
     w.x[j] = 1.0;
     double nx = 1.0;
     for (int i = j + 1; i < k; ++i) {
-        cd s = 0.0;
-        for (int l = j; l < i; ++l) {
-            s += w.x[l] * w.tc[l + i * k];
-        }
-        w.x[i] = s / clamped(lam - w.tc[i + i * k], smin);
+        const cd s = complex_dot(i - j, w.x.data() + j, w.tc.data() + j + i * k);
+        w.x[i] = times(s, w.inv[i]);
         nx += std::norm(w.x[i]);
     }
     return nx;
@@ -269,19 +315,13 @@ double left_vector(Work& w, int j, cd lam, double smin) {
 double eigen_residue(Work& w, int j) {
     const int k = w.k;
     const cd lam = w.tc[j + j * k];
-    const double smin = std::max(EPS * std::abs(lam), TINY);
     w.mu[j] = lam;
-    const double ny = right_vector(w, j, lam, smin);
-    const double nx = left_vector(w, j, lam, smin);
-    cd ty = 0.0;
-    cd xq = 0.0;
-    for (int i = 0; i <= j; ++i) {
-        ty += w.t[i] * w.y[i];
-    }
-    for (int i = j; i < k; ++i) {
-        xq += w.x[i] * w.qc[i];
-    }
-    w.gam[j] = ty * xq;
+    load_inverses(w, j, lam, std::max(EPS * std::abs(lam), TINY));
+    const double ny = right_vector(w, j);
+    const double nx = left_vector(w, j);
+    const cd ty = complex_dot(j + 1, w.t.data(), w.y.data());
+    const cd xq = complex_dot(k - j, w.x.data() + j, w.qc.data() + j);
+    w.gam[j] = times(ty, xq);
     return std::sqrt(nx * ny);
 }
 
