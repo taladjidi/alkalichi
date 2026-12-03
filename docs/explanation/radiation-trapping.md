@@ -383,6 +383,11 @@ state is $n = s + M n$ with $M_{ba} = A_a P_{ab}/A_b$
 ({func}`~alkalichi.trapping.holstein_solve`), and $R_\mathrm{trap} = \Gamma M n$
 ({func}`~alkalichi.trapping.reabsorbed`).
 
+The operator also takes a scale $b_a$ of the absorption per annulus, $k(r, \nu) = b(r)\,k(\nu)$
+(argument `scale`). The optical depth along a line is then $k$ times the $b$-weighted
+length, so the same $S$ applies to the weighted positions; photons are still conserved, and
+reciprocity becomes $A_a b_a P_{ab} = A_b b_b P_{ba}$.
+
 ```{code-cell} python
 ---
 tags: [remove-input]
@@ -640,8 +645,8 @@ Two effects follow:
   $n$ stops growing. The linear solution above ignores this; the record script estimates
   it with a uniform factor $k \to b\,k$, $b = 1 - \tfrac32 n(0)$, solved for
   self-consistency on the axis (previous section). This overstates the bleaching off axis,
-  where $n$ is lower, which lets too much light escape; how much it moves the rates is not
-  computed.
+  where $n$ is lower, which lets too much light escape. The section "Fed back into tier 1"
+  replaces it by a local factor $b(r) = 1 - \tfrac32 n(r)$.
 - **Hyperfine optical pumping.** The laser at −2.5 GHz pumps atoms out of F = 2 into F = 1
   ({doc}`nonlocal`). This lowers $k$ on the F = 2 lines and raises it on the F = 1 lines,
   so the trapped light shifts towards the F = 2 lines, which then trap less, and its
@@ -676,46 +681,67 @@ Two more facts matter for its use:
 ## Fed back into tier 1
 
 The record script
-[`trapping_feed.py`](https://github.com/taladjidi/alkalichi/blob/88995044dd2cb70c55b27fc6e8ee140a1e498f47/docs/research/checks/trapping_feed.py)
-does that first iteration at the working point (5 W, −2.5 GHz, entrance window). It takes
-the bleached Holstein solve above, replaces its free source scale by the absorption that
-tier 1 gives at each radius, $s(r) \propto I(r)\,\mathrm{Im}\,\chi(I(r), R_\mathrm{trap}(r))$,
+[`trapping_feed.py`](https://github.com/taladjidi/alkalichi/blob/21769e889913056220702172792316b73401798b/docs/research/checks/trapping_feed.py)
+does that first iteration at the working point (5 W, −2.5 GHz, entrance window). It solves
+the Holstein equation with a local bleaching, $k(r, \nu) = b(r)\,k(\nu)$ and
+$b(r) = 1 - \tfrac32 n(r)$ on every node (the `scale` of the cylinder operator, a Newton
+solve for the profile), replaces the free source scale of the previous sections by the
+absorption that tier 1 gives at each radius,
+$s(r) \propto I(r)\,\mathrm{Im}\,\chi(I(r), R_\mathrm{trap}(r))$,
 iterates the two to a fixed point, and evaluates tier 1 at $(I(r), R_\mathrm{trap}(r))$.
 The gross rate is $R_\mathrm{trap}(r) = R_\mathrm{net}(r) / (1 - \tfrac32 n(r))$ with the
-local excited fraction. The ranges below span the Rayleigh light re-absorbed in the cell,
+local excited fraction, which is now $R_\mathrm{net}/b$ at every radius. The ranges below span the Rayleigh light re-absorbed in the cell,
 from none to all of it (source × 1.296). The index is given as the phase rate
 $(k/2)\,[\mathrm{Re}\,\chi - \mathrm{Re}\,\chi(I \to 0)]$; the linear index of the vapour is
 9.05 rad/mm.
 
 | quantity | no trapping | Voigt | Doppler core |
 |---|---|---|---|
-| bleaching factor $b$ | 1 | 0.127 to 0.098 | 0.074 to 0.062 |
-| $R_\mathrm{trap}$ on the axis (s⁻¹) | 0 | 1.7 × 10⁸ to 2.3 × 10⁸ | 3.1 × 10⁸ to 3.8 × 10⁸ |
-| the same in transit rates | 0 | 1410 to 1870 | 2560 to 3110 |
-| laser absorption / linear, on the axis | 0.503 | 0.419 to 0.403 | 0.389 to 0.382 |
-| phase rate on the axis (rad/mm) | −3.22 | −7.94 to −8.18 | −8.40 to −8.51 |
-| at $r$ = 2 mm | −1.52 | −4.20 to −4.45 | −5.46 to −5.52 |
-| at $r$ = 6 mm | 0.00 | −0.48 to −0.56 | −1.57 |
-| axis minus 2 mm | −1.71 | −3.74 | −2.94 to −2.98 |
+| bleaching factor $b$ on the axis | 1 | 0.137 to 0.107 | 0.065 to 0.054 |
+| at $r$ = 2 mm | 1 | 0.286 to 0.226 | 0.093 to 0.078 |
+| at $r$ = 6 mm | 1 | 0.873 to 0.842 | 0.202 to 0.173 |
+| $R_\mathrm{trap}$ on the axis (s⁻¹) | 0 | 1.6 × 10⁸ to 2.1 × 10⁸ | 3.6 × 10⁸ to 4.3 × 10⁸ |
+| the same in transit rates | 0 | 1290 to 1700 | 2930 to 3550 |
+| $R_\mathrm{trap}$ at 6 mm in transit rates | 0 | 30 to 39 | 820 to 990 |
+| laser absorption / linear, on the axis | 0.503 | 0.426 to 0.408 | 0.385 to 0.378 |
+| phase rate on the axis (rad/mm) | −3.22 | −7.86 to −8.11 | −8.47 to −8.57 |
+| at $r$ = 2 mm | −1.52 | −6.48 to −7.01 | −8.21 to −8.35 |
+| at $r$ = 6 mm | 0.00 | −1.14 to −1.43 | −7.22 to −7.48 |
+| axis minus 2 mm | −1.71 | −1.38 to −1.10 | −0.26 to −0.22 |
 
 Three readings:
 
-- on the axis the trapped light removes 88 to 94 % of the vapour's index, against 36 % for
+- on the axis the trapped light removes 87 to 95 % of the vapour's index, against 36 % for
   the laser alone: there the trapped pumping, not the laser, sets $\chi$;
-- the index difference across the beam, which is what focuses or defocuses it, grows by 1.7
-  to 2.2;
-- the response extends beyond the beam: at 6 mm, where the laser does nothing, 5 to 17 %
-  of the index is removed.
+- the index difference across the beam, which is what focuses or defocuses it, shrinks: it
+  is 0.64 to 0.81 of the laser-only one with the Voigt emission and 0.13 to 0.15 with the
+  Doppler core. The trapped light saturates the index over the whole beam instead of
+  sharpening its profile;
+- the response extends beyond the beam: at 6 mm, where the laser does nothing, 13 to 16 %
+  of the index is removed with the Voigt emission, and 80 to 83 % with the Doppler core,
+  which fills the cell with trapped light.
 
-With the source scale closed, the rate on the axis is bracketed within a factor 2.2,
-against 50 across the bleached variants of the previous sections. The atom side
+**Against one bleaching factor.** The same script also runs the uniform model of the
+previous sections, with the on-axis $b$ at every radius. On the axis the two agree: the
+phase rate moves by less than 0.1 rad/mm, and $R_\mathrm{trap}(0)$ is 8 to 9 % lower (Voigt)
+and 14 % higher (Doppler core) with the local $b$. The periphery that bleaches less does
+hold more light (the rate at 2 mm is 3.0 to 3.6 times the uniform one, Voigt), but that light
+also lowers the laser absorption in the beam wings (beam average 0.58 to 0.50 of the
+linear one, Voigt), and on the axis the two nearly cancel. Off the axis the uniform model
+was wrong: it gave −4.20 to −5.52 rad/mm at 2 mm and −0.48 to −1.57 at 6 mm, and an index
+difference across the beam that grew by 1.7 to 2.2.
+
+With the source scale closed, the rate on the axis is bracketed within a factor 2.7,
+against 50 across the bleached variants of the previous sections; off the axis the two
+emission bounds now differ by far more than they did with one $b$ (−1.1 against −7.5 rad/mm
+at 6 mm). The atom side
 absorbs what the photon side delivers: the net trapped absorption of the tier-1 atoms,
-summed over the cell section, is 0.999 to 1.0005 of the Holstein one.
+summed over the cell section, is 1.0001 to 1.0023 of the Holstein one.
 
-These numbers are a bracket, not a prediction. The photon transport still uses the
-on-axis bleaching at every radius, which lets too much light escape, so the rates are
-probably low; this is not tested, because the cylinder operator takes one $k$ for the whole
-cell. Tier 1 has no atomic transport, `Rates.trapping` takes the trapped light as
+These numbers are a bracket, not a prediction. The local $b$ bleaches every hyperfine line
+by the same factor, while the pumped ground populations bleach the F = 1 and F = 2 lines
+differently; the cylinder is infinite, so nothing depends on $z$. Tier 1 has no atomic
+transport, `Rates.trapping` takes the trapped light as
 spectrally flat, and nothing here holds beyond the entrance, where the laser has decayed.
 
 ## What is left out
@@ -729,18 +755,21 @@ The model leaves out, by choice or because the needed data are missing:
   scattered coherently unless a self-broadening collision interrupts it. The two emission
   spectra above bracket this. A photon Monte Carlo with the PFR functions (velocity
   memory, the share of coherent wing scattering, the actual angle-dependent Doppler shift),
-  run once in the same cylinder at the bleaching factors of the table above
+  run once in the same cylinder at the uniform bleaching factors of the two bounds (0.127
+  to 0.062, the model before the local $b$)
   ([`photon_mc.py`](https://github.com/taladjidi/alkalichi/blob/1c19888ac60f86dc39e59c1b69dde02af3d12622/docs/research/checks/photon_mc.py)),
   puts the trapped excitation near the Voigt bound: at 2 and 6 mm it lies 13 to 31 % of the
   way to the Doppler-core value on a logarithmic scale, for five variants of what the
   collision does to the atom and of the angular distribution of the scattering. Carried to
-  the phase rates of the table, linearly in $\ln R_\mathrm{trap}$, this gives −4.34 to −4.56
+  the phase rates of the uniform model, linearly in $\ln R_\mathrm{trap}$, this gives −4.34 to −4.56
   rad/mm at 2 mm and −0.62 to −0.70 at 6 mm without the re-absorbed Rayleigh light (−4.63 to
   −4.80 and −0.69 to −0.80 with all of it), which removes 83 to 93 % of the bracket there. On
   the axis the bracket is narrow and the statistical window of the run covers half or more of
   it (23 to 49 % removed). The windows are statistical only: the run keeps the uniform
-  bleaching of each bound and does not iterate it. So the model keeps CFR with the Voigt
-  emission as the closer bound, and does not need a photon Monte Carlo.
+  bleaching of each bound and does not iterate it, and it has not been repeated with the
+  local $b(r)$, under which the two bounds differ much more off the axis (table above). So
+  the model keeps CFR with the Voigt emission as the closer bound; whether the phase windows
+  carry over to the local bleaching is open.
 - **Polarisation of the trapped light.** The kernel treats photons as unpolarised and
   isotropic. The first generation carries some of the laser's alignment; after many
   scatterings it is lost.
