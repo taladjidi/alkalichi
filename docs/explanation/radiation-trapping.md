@@ -728,9 +728,19 @@ The model leaves out, by choice or because the needed data are missing:
   near the same Doppler shift, and a photon absorbed in a Lorentzian wing is mostly
   scattered coherently unless a self-broadening collision interrupts it. The two emission
   spectra above bracket this. A photon Monte Carlo with the PFR functions (velocity
-  memory, the share of coherent wing scattering, the actual angle-dependent Doppler shift)
-  would remove the bracket, give the escape factor to a few percent, and show how much of
-  the wing light that the Voigt case emits is really there. It is out of scope here.
+  memory, the share of coherent wing scattering, the actual angle-dependent Doppler shift),
+  run once in the same cylinder at the bleaching factors of the table above
+  ([`photon_mc.py`](https://github.com/taladjidi/alkalichi/blob/1c19888ac60f86dc39e59c1b69dde02af3d12622/docs/research/checks/photon_mc.py)),
+  puts the trapped excitation near the Voigt bound: at 2 and 6 mm it lies 13 to 31 % of the
+  way to the Doppler-core value on a logarithmic scale, for five variants of what the
+  collision does to the atom and of the angular distribution of the scattering. Carried to
+  the phase rates of the table, linearly in $\ln R_\mathrm{trap}$, this gives −4.34 to −4.56
+  rad/mm at 2 mm and −0.62 to −0.70 at 6 mm without the re-absorbed Rayleigh light (−4.63 to
+  −4.80 and −0.69 to −0.80 with all of it), which removes 83 to 93 % of the bracket there. On
+  the axis the bracket is narrow and the statistical window of the run covers half or more of
+  it (23 to 49 % removed). The windows are statistical only: the run keeps the uniform
+  bleaching of each bound and does not iterate it. So the model keeps CFR with the Voigt
+  emission as the closer bound, and does not need a photon Monte Carlo.
 - **Polarisation of the trapped light.** The kernel treats photons as unpolarised and
   isotropic. The first generation carries some of the laser's alignment; after many
   scatterings it is lost.
