@@ -80,6 +80,9 @@ fields:
 | 512² | 1 | 0.117 | 0.209 | 0.060 | 0.201 | 0.084 | 0.788 |
 | 512² | 19 | 4.25 | 5.46 | 2.81 | 5.49 | 3.10 | 21.10 |
 
+At 128² with one class the single stages are dispatch-bound: a stage timed alone can exceed the
+whole operator, so the stages of that row do not sum to its operator time.
+
 Roofline shares at 512² with 19 classes:
 
 - Pump: moves 1.10 GB (y in, x and the box out) at 258 GB/s (66 %). It does 2.04 GFLOP (200
@@ -188,7 +191,9 @@ The slab takes 35 operator calls: 19 initial residuals and 16 Arnoldi steps.
 
 With the DRAM-bound per-class costs instead, B takes 101–107 ms. Against the Mac CPU's
 433–465 ms, B is 4.0–5.8× faster. B cannot certify 1e-5 by itself, because a float32 residual
-has stalled at 1.4e-5.
+has stalled at 1.4e-5. (Corrected the same night: that stall was TF32 on the RTX 3050 in JAX,
+not float32; a float32 solve with one float64 check per class certifies 1e-5, see
+[2026-12-03-mixed-precision.md](2026-12-03-mixed-precision.md).)
 
 **A, B plus one float64 true residual per class on the CPU.** The CPU applies the native
 operator to the float32 solution: 19 × 5.7–6.1 ms = 108–116 ms. The float32 right-hand side,

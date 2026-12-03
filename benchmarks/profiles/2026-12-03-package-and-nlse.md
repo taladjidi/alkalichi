@@ -50,8 +50,10 @@ bare process. Sum of the 6 `chi_map` calls, warm runs of one process:
   | 256 | 49.75 s | 45.97 s (92.4 %) | 1.16 s (2.3 %; slab create 0.12 s) | 1.37 s (2.8 %) | 1.20 s (2.4 %) | 1.33 GiB |
   | 512 | 199.07 s | 191.37 s (96.1 %) | 3.91 s (2.0 %) | 1.26 s (0.63 %) | 2.48 s (1.2 %) | 3.98 GiB |
 
-  The mlx backend at 256 gives 48.40 s, 44.78 s of solves. A steady slab at 256 takes 150–160 ms of
-  solve and 58–63 operator calls.
+  The mlx backend at 256 gives 48.40 s, 44.78 s of solves. The slab cost is not steady along the march:
+  slabs 4–19 take 149–169 ms of solve and 58–67 operator calls, slabs 50–99 take 204–242 ms and
+  88–96 calls, and slabs 150–200 take 244–304 ms and 105–130 calls (mean over the 201 solves:
+  229 ms). The operator calls per slab double along 0.2 m; the cause was not looked for.
 - `NonlocalChi` solves at z = 0 and then at the middles 0.5, 1.5, 2.5 mm, so the history behind the
   quadratic start (`EXTRAPOLATION_HISTORY`, alkalichi/nonlocal_chi.py:62) is unevenly spaced on
   calls 2–3. Forgetting the z = 0 state after call 1 gives 167/124/132/89/64/65 operator calls
@@ -93,10 +95,10 @@ Measured at 256², 6 slabs, one fresh process each, warm `.pyc`:
 Fixed cost (imports + first calls + one `build_pumping_table`) against the solves, first run of
 a process, cpu backend:
 
-| N | steady slab | 6 slabs: fixed share | 200 slabs: fixed share |
+| N | slab | 6 slabs: fixed share | 200 slabs: fixed share |
 |---|---|---|---|
 | 128 | 40–55 ms | 1.5 / (1.5 + 0.43) s = 78 % | ~14 % (200 slabs at 128 not run; 45 ms a slab assumed) |
-| 256 | 150–160 ms | 1.55 / (1.55 + 1.7) s = 48 % | 1.55 / (1.55 + 47) s = 3.2 % |
+| 256 | 150–160 ms (slabs 4–19; 229 ms mean over 200 slabs) | 1.55 / (1.55 + 1.7) s = 48 % | 1.55 / (1.55 + 47) s = 3.2 % |
 | 512 | ~950 ms | 1.5 / (1.5 + 7.0) s = 18 % | 1.5 / (1.5 + 195) s = 0.8 % |
 
 For the planned 128²–512² windows on short runs, the fixed cost is the largest item outside the
