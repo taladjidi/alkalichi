@@ -301,18 +301,19 @@ void precondition_row(const Slab& s, const ClassTables& k, const double* y, doub
     }
 }
 
+template <int G>
 void warm_row(const Slab& s, const ClassTables& k, double tau, const double* delta, double* y,
               int64_t x) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const Run run = window_run(s, x);
-    const int64_t g = s.n_ground;
+    const int64_t g = width<G>(s.n_ground);
     double values[MAX_GROUND];
     for (int64_t j = span.start; j < span.end; ++j) {
         const int64_t packed = span.packed + j - span.start;
-        gather<0>(s, delta, packed, values);
+        gather<G>(s, delta, packed, values);
         if (j >= run.start && j < run.end) {
             const int64_t w = window_index(s, x, j);
-            unprecondition<0>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
+            unprecondition<G>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
         } else {
             unprecondition_outside(g, k.outside, tau, values);
         }
@@ -396,8 +397,10 @@ void apply_preconditioner(const Slab& s, ClassTables k, const double* y, double*
 
 void warm_start(const Slab& s, ClassTables k, double tau, const double* delta, double* y,
                 int32_t threads) {
-    parallel_for(s.box_x, threads, ROW_CHUNK,
-                 [&](int64_t x, int32_t) { warm_row(s, k, tau, delta, y, x); });
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        parallel_for(s.box_x, threads, ROW_CHUNK,
+                     [&](int64_t x, int32_t) { warm_row<G>(s, k, tau, delta, y, x); });
+    });
 }
 
 void chi_readout(const Slab& s, const ChiTables& tables, const double* deviation, double* chi,
