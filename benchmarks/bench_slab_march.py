@@ -80,6 +80,9 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--full-table", action="store_true", help="keep the 8 ground populations"
     )
+    parser.add_argument(
+        "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
+    )
     return parser.parse_args()
 
 
@@ -89,24 +92,28 @@ def _intensity(grid, power: float, waist: float) -> np.ndarray:
     return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius_squared / waist**2)
 
 
-def _timed(medium, intensity, initial, method: str, threads: int) -> dict:
+def _timed(
+    medium, intensity, initial, method: str, threads: int, tolerance: float
+) -> dict:
     """Operator calls and wall s of one library solve from initial (None: cold)."""
     start = time.perf_counter()
-    solution = _native_solve(medium, intensity, initial, method, threads)
+    solution = _native_solve(medium, intensity, initial, method, threads, tolerance)
     seconds = time.perf_counter() - start
-    assert solution.residual <= RESIDUAL_SLACK * SOLVE_TOLERANCE, solution.residual
+    assert solution.residual <= RESIDUAL_SLACK * tolerance, solution.residual
     return {"operator_calls": solution.operator_calls, "s": _significant(seconds)}
 
 
-def _guesses(medium, intensity, state: SlabState, method: str, threads: int) -> dict:
+def _guesses(
+    medium, intensity, state: SlabState, method: str, threads: int, tolerance: float
+) -> dict:
     """Cold, and from chi_map's start with the state's history cut to 0, 1, 2 entries."""
-    row = {"cold": _timed(medium, intensity, None, method, threads)}
+    row = {"cold": _timed(medium, intensity, None, method, threads, tolerance)}
     for held, name in enumerate(GUESSES):
         begin = time.perf_counter()
         initial = STARTS[method](medium, state._replace(history=state.history[:held]))
         start_s = time.perf_counter() - begin
         row[name] = {
-            **_timed(medium, intensity, initial, method, threads),
+            **_timed(medium, intensity, initial, method, threads, tolerance),
             "start_s": _significant(start_s),
         }
         del initial  # free the start before the next one is formed
@@ -114,15 +121,15 @@ def _guesses(medium, intensity, state: SlabState, method: str, threads: int) -> 
 
 
 def _step(
-    medium, intensity, state, method: str, base: int
+    medium, intensity, state, method: str, base: int, tolerance: float
 ) -> tuple[SlabState, float | None]:
     """chi_map's next state, and with "cuda" its device peak in MiB above base bytes (else None)."""
     if method == "cuda":
         with GpuPeak() as peak:
-            _, state = chi_map(medium, intensity, state, method=method)
+            _, state = chi_map(medium, intensity, state, tolerance, method)
         return state, _significant((peak.peak - base) / MIB)
     else:
-        _, state = chi_map(medium, intensity, state, method=method)
+        _, state = chi_map(medium, intensity, state, tolerance, method)
         return state, None
 
 
@@ -150,11 +157,13 @@ def main() -> None:
         intensity = _intensity(grid, power, waist)
         if state is not None and len(state.history) == EXTRAPOLATION_HISTORY:
             rows.append({
-                "slab": slab, **_guesses(medium, intensity, state, args.method, args.threads),
+                "slab": slab, **_guesses(medium, intensity, state, args.method, args.threads, args.tolerance),
             })  # fmt: skip
         else:
             pass  # the history is still filling
-        state, peak_mib = _step(medium, intensity, state, args.method, base)
+        state, peak_mib = _step(
+            medium, intensity, state, args.method, base, args.tolerance
+        )
         if rows and rows[-1]["slab"] == slab:
             rows[-1]["chi_map_gpu_peak_mib"] = peak_mib
         else:
@@ -164,7 +173,7 @@ def main() -> None:
         "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
         "method": args.method, "threads": None if args.method == "cuda" else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(grid.window_shape()), "box": list(grid.box_shape), "pixel_m": pixel, "pixels": pixels,
-        "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": SOLVE_TOLERANCE,
+        "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
         "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": POWER, "waist_m": WAIST,
         "power_drift": args.power_drift, "waist_drift": args.waist_drift, "slabs": rows,
     }))  # fmt: skip

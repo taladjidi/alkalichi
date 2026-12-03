@@ -46,7 +46,7 @@ SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (benchmarks/bench_slab_stages.py)
 CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over tolerance
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
-SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 331 calls cold at 32^2, 5 cycles a class
+SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
 POWER_DRIFT = (
     0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption
 )
@@ -279,8 +279,9 @@ def test_march_extrapolates_the_initial_guess(methods):
     """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
 
     Operator calls of the 5th slab at 32^2 from the start chi_map hands its solver with 0, 1, 2
-    earlier deviations, measured on this commit (cold 223, M3 Max): 161, 97, 86 on each CPU
-    march of MARCHES; the quadratic start's chi within 0.78-1.12 x SOLVE_TOLERANCE of the cold chi.
+    earlier deviations, measured at SOLVE_TOLERANCE = 1e-5 (cold 187, M3 Max): 120, 69-70, 50-59
+    on the CPU marches of MARCHES; the quadratic start's chi within 0.53-1.32 x SOLVE_TOLERANCE of
+    the cold chi.
     """
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (

@@ -312,6 +312,7 @@ WEAK_DRIVE = (
     1e-18  # scale of one class's right-hand side; below the 2.2e-16 GMRES threshold
 )
 LOOSE_TOLERANCE = 1e-2  # relative residual; the classes stop at different residuals
+WEAK_SLACK = 10.0  # weak class's max error over tolerance x its scale: 2.4 measured at 1e-6, 1.8 at 1e-5 (M3 Max)
 
 
 def _solve_scaled(medium, intensity, drive, tolerance, initial):
@@ -368,7 +369,7 @@ def test_weak_and_dark_classes_are_solved_per_class():
     np.testing.assert_allclose(
         solution[1],
         WEAK_DRIVE * reference[1],
-        atol=1e-5 * WEAK_DRIVE * np.abs(reference[1]).max(),
+        atol=WEAK_SLACK * SOLVE_TOLERANCE * WEAK_DRIVE * np.abs(reference[1]).max(),
     )
     np.testing.assert_array_equal(solution[2], 0.0)
 

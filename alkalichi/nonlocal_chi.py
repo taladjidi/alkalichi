@@ -40,10 +40,10 @@ from alkalichi.constants import CELL_RADIUS
 from alkalichi.pumping import PumpingTable, interpolate_rows, interpolation_weights
 
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l: 6.8e-6 at w = 2.23 mm, 1.3e-4 at w = 8 mm, 5 W (docs/reference/tier2-accuracy.md)
-SOLVE_TOLERANCE = 1e-6  # relative residual; delta chi error 3.7e-6 of max |delta chi| at 5 W, 2.23 mm (docs/reference/tier2-accuracy.md)
+SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6 (docs/reference/tier2-accuracy.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; 26-41 matvecs reach 1e-6 on the owner regime (docs/reference/tier2-accuracy.md)
 MAX_RESTARTS = 40  # GMRES outer iterations
-RESIDUAL_SLACK = 10.0  # true residual may exceed the Arnoldi estimate by rounding; accept up to 10 x tolerance
+RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance (a solve stopped on its Arnoldi estimate may sit just above the tolerance)
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
 METHODS = (
     "native",
@@ -59,7 +59,7 @@ LIBRARY_NEEDS = {
     "cuda": "the CUDA extension and a CUDA device: build it with ALKALICHI_CUDA=1 uv sync (CUDACXX, "
     "CUDAHOSTCXX exported) and keep them exported for every uv run, or use uv run --no-sync",
 }  # what a library method needs, for its ValueError
-EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 60-76 operator calls per slab against 95-96 linear and 149-150 from the last deviation at 128^2 and 256^2, about 4 per class (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
+EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 36-40 operator calls per slab against 57 linear and 99 from the last deviation at 128^2 and 256^2 at SOLVE_TOLERANCE, 2 per class (the first residual and one Arnoldi step) (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
 
 
 @dataclass(frozen=True)

@@ -85,13 +85,14 @@ for power in (1.0, 0.99):  # W; the second slab has lost 1 % of the power
 `state.residual` is the relative residual $|b - AMy|/|b|$ of the linear solve, the
 largest over the velocity classes (the native libraries may form it from the last Krylov
 basis instead of applying the operator once more; the two agree to rounding); `chi_map` raises `RuntimeError` if it exceeds ten times
-`tolerance` (`SOLVE_TOLERANCE` = 10⁻⁶ by default, in {mod}`alkalichi.nonlocal_chi`).
+`tolerance` (`SOLVE_TOLERANCE` = 10⁻⁵ by default, in {mod}`alkalichi.nonlocal_chi`; what a
+tighter one costs and buys is in {doc}`performance`).
 `initial=` must come from a slab on the same medium: a state of another shape raises
 `ValueError`.
 
 The extrapolation is polynomial in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. On a drifting Gaussian beam at 128² and
-256² it cuts the native solve from about 150 to about 70 operator calls per slab
+256² it cuts the native solve from 99 to about 38 operator calls per slab
 (`benchmarks/README.md`, section "Tier-2 march, initial guess"). It changes the number of
 iterations, never the result: the solve converges to `tolerance` from any start. Uneven
 spacing, a change of step or a jump to an unrelated beam only costs iterations, as the

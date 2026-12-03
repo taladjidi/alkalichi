@@ -377,7 +377,12 @@ def stage_bytes(
 
 
 def _native_solve(
-    medium, intensity, initial, method: str, threads: int
+    medium,
+    intensity,
+    initial,
+    method: str,
+    threads: int,
+    tolerance: float = SOLVE_TOLERANCE,
 ) -> native.SlabSolution:
     """chi_map's solve of library method, with the counts and stage times chi_map drops.
 
@@ -387,6 +392,7 @@ def _native_solve(
         initial: Packed start (host or device array), or None for cold.
         method: "native" or "cuda".
         threads: Pool size of "native"; unused by "cuda".
+        tolerance: Relative residual of the solve.
 
     Returns:
         The library's SlabSolution.
@@ -395,7 +401,7 @@ def _native_solve(
     index, weight = interpolation_weights(table.intensities, intensity)
     arguments = (
         nonlocal_chi._slab(medium, method), intensity, np.asarray(index), np.asarray(weight),
-        table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION,
+        table.thermal, table.readout, table.trace, tolerance, KRYLOV_DIMENSION,
         MAX_RESTARTS, initial,
     )  # fmt: skip
     if method == "cuda":

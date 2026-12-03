@@ -47,13 +47,19 @@ setting.
 
 ## Solver tolerance
 
-Error on $\delta\chi$ at 5 W with $w$ = 2.23 mm.
+Error on $\delta\chi$ of one cold solve at 5 W with $w$ = 2.23 mm, against the solve at
+tolerance 1e-10 (2026-12-03, default pumping table). "Radial" is 512 nodes to 25 mm (JAX
+solve), "plane" a 128² window of 100 µm pixels (native solve).
 
-| GMRES tolerance | Error on $\delta\chi$ |
-|---|---|
-| 1e-4 | 3.1e-5 |
-| 1e-6 (default) | 3.7e-6 |
-| 1e-8 | 8e-11 |
+| GMRES tolerance | −2 GHz, radial | −2 GHz, plane | −2.5 GHz, radial | −2.5 GHz, plane |
+|---|---|---|---|---|
+| 1e-4 | 3.7e-5 | 5.4e-5 | 1.7e-5 | 3.7e-5 |
+| 1e-5 (default) | 3.9e-6 | 3.7e-6 | 2.7e-6 | 2.9e-6 |
+| 1e-6 | 1.2e-6 | 1.1e-6 | 8.2e-7 | 6.2e-7 |
+| 1e-8 | 6.2e-9 | 5.3e-9 | 3.4e-9 | 9.5e-9 |
+
+The default was 1e-6 until 2026-12-03; the time it costs is in
+{doc}`../how-to/performance`.
 
 ## Box size
 
