@@ -5,6 +5,7 @@
 #include "slab_operator.h"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "pool.h"
@@ -15,6 +16,57 @@ namespace {
 constexpr int64_t DWELL_SUMS = 2; // per box row: spread <I, G * I>, then norm <I, I>
 // Rows per pool task in apply_preconditioner, warm_start and chi_readout.
 constexpr int64_t ROW_CHUNK = 1;
+constexpr int64_t G5 = 5; // ground states of the vector kernels below (g of the Rb D lines)
+
+// Two doubles in one 128-bit register (GNU vector extension, clang and gcc: NEON on arm64, SSE2 on
+// x86_64): a g = 5 column is lo (rows 0-1), mid (rows 2-3) and hi (row 4), so the column-major
+// products below take 2 vector and 1 scalar multiply-adds per column where the scalar loops of
+// slab_pixel.h are not vectorised by the compiler (measured 1.31x on the pixel work, notes L5).
+typedef double Pair __attribute__((vector_size(16)));
+
+struct Column5 {
+    Pair lo, mid;
+    double hi;
+};
+
+Pair load_pair(const double* p) {
+    Pair v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+
+Column5 column5(const double* a, int64_t j) {
+    return {load_pair(a + G5 * j), load_pair(a + G5 * j + 2), a[G5 * j + 4]};
+}
+
+void store5(const Column5& v, double* out) {
+    std::memcpy(out, &v.lo, sizeof v.lo);
+    std::memcpy(out + 2, &v.mid, sizeof v.mid);
+    out[4] = v.hi;
+}
+
+// out = A y, A a column-major 5 x 5 block (matvec<5> of slab_pixel.h).
+void matvec5(const double* a, const double* y, double* out) {
+    Column5 o = column5(a, 0);
+    o = {o.lo * y[0], o.mid * y[0], o.hi * y[0]};
+    for (int64_t j = 1; j < G5; ++j) {
+        const Column5 c = column5(a, j);
+        o = {o.lo + c.lo * y[j], o.mid + c.mid * y[j], o.hi + c.hi * y[j]};
+    }
+    store5(o, out);
+}
+
+// out = ((1 - t) A0 + t A1) y, A0 and A1 consecutive 5 x 5 blocks (matvec_between<5>).
+void matvec_between5(const double* a0, double t, const double* y, double* out) {
+    Column5 o = {Pair{0.0, 0.0}, Pair{0.0, 0.0}, 0.0};
+    for (int64_t j = 0; j < G5; ++j) {
+        const double y0 = (1.0 - t) * y[j], y1 = t * y[j];
+        const Column5 c0 = column5(a0, j), c1 = column5(a0 + G5 * G5, j);
+        o = {o.lo + c0.lo * y0 + c1.lo * y1, o.mid + c0.mid * y0 + c1.mid * y1,
+             o.hi + c0.hi * y0 + c1.hi * y1};
+    }
+    store5(o, out);
+}
 
 // Box columns [start, end) of row x that are on the window and the mask segment.
 struct Run {
@@ -45,8 +97,14 @@ template <int G> void gather(const Slab& s, const double* y, int64_t p, double* 
 // x = M y at window pixel w (interpolated M) or off the window (w < 0, M0).
 template <int G>
 void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* y, double* x) {
-    if (w >= 0) {
-        const int64_t gg = s.n_ground * s.n_ground;
+    const int64_t gg = s.n_ground * s.n_ground;
+    if constexpr (G == G5) {
+        if (w >= 0) {
+            matvec_between5(k.inverse + s.node_index[w] * gg, s.node_weight[w], y, x);
+        } else {
+            matvec5(k.inverse_outside, y, x);
+        }
+    } else if (w >= 0) {
         matvec_between<G>(s.n_ground, k.inverse + s.node_index[w] * gg, s.node_weight[w], y, x);
     } else {
         matvec<G>(s.n_ground, k.inverse_outside, y, x);
@@ -56,8 +114,14 @@ void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* 
 // p = (gamma_c + S) x at window pixel w (interpolated S) or off the window (w < 0, S0).
 template <int G>
 void pump(const Slab& s, const ClassTables& k, int64_t w, const double* x, double* p) {
-    if (w >= 0) {
-        const int64_t gg = s.n_ground * s.n_ground;
+    const int64_t gg = s.n_ground * s.n_ground;
+    if constexpr (G == G5) {
+        if (w >= 0) {
+            matvec_between5(k.generator + s.node_index[w] * gg, s.node_weight[w], x, p);
+        } else {
+            matvec5(k.outside, x, p);
+        }
+    } else if (w >= 0) {
         matvec_between<G>(s.n_ground, k.generator + s.node_index[w] * gg, s.node_weight[w], x, p);
     } else {
         matvec<G>(s.n_ground, k.outside, x, p);
