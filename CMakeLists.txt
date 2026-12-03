@@ -43,3 +43,33 @@ endif()
 include(native/cpu/fftw.cmake)
 
 install(TARGETS _alkalichi_cpu LIBRARY DESTINATION alkalichi)
+
+# _alkalichi_cuda: the tier-2 slab solve on the GPU (native/cuda, alkalichi/cuda.py), float64.
+# Off unless ALKALICHI_CUDA is set: ALKALICHI_CUDA=1 uv sync (CUDACXX, CUDAHOSTCXX and CUDAARCHS
+# pick nvcc, its host compiler and the architectures; CUDAARCHS defaults to the build machine's).
+# Keep ALKALICHI_CUDA, CUDACXX and CUDAHOSTCXX exported for every later uv run, or use
+# uv run --no-sync: uv run rebuilds when ALKALICHI_CUDA changes and drops this library without it.
+option(ALKALICHI_CUDA "Build the CUDA tier-2 slab library (needs the CUDA toolkit)" "$ENV{ALKALICHI_CUDA}")
+if(ALKALICHI_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+    set(CMAKE_CUDA_ARCHITECTURES native)
+  endif()
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  file(GLOB CUDA_SOURCES CONFIGURE_DEPENDS native/cuda/*.cu)
+  # The host tables and the thread pool of the CPU library, compiled in (no link to it).
+  add_library(_alkalichi_cuda SHARED ${CUDA_SOURCES} native/cpu/slab_tables.cpp native/cpu/pool.cpp)
+  set_target_properties(_alkalichi_cuda PROPERTIES
+    PREFIX ""
+    CXX_VISIBILITY_PRESET hidden
+    CUDA_VISIBILITY_PRESET hidden
+    CXX_STANDARD 20
+    CUDA_STANDARD 20
+    INSTALL_RPATH "${CUDAToolkit_LIBRARY_DIR}")
+  target_include_directories(_alkalichi_cuda PRIVATE native/include native/cpu)
+  target_link_libraries(_alkalichi_cuda PRIVATE CUDA::cufft Threads::Threads)
+  # --expt-relaxed-constexpr: std::swap and std::abs of native/cpu/small.h in device code.
+  target_compile_options(_alkalichi_cuda PRIVATE -O3
+    $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+  install(TARGETS _alkalichi_cuda LIBRARY DESTINATION alkalichi)
+endif()

@@ -13,8 +13,8 @@
 
 constexpr std::uintptr_t ALIGNMENT = 8; // bytes; I/O alignment of the ABI (backend.h)
 
-// p is a multiple of ALIGNMENT (nullptr is).
-bool aligned(const void* p);
+// p is a multiple of ALIGNMENT (nullptr is). Inline: _alkalichi_cuda calls it without checks.cpp.
+inline bool aligned(const void* p) { return reinterpret_cast<std::uintptr_t>(p) % ALIGNMENT == 0; }
 // ctx non-NULL and precision AK_F64 or AK_F32 (else AK_E_SHAPE), host memory (else AK_E_DEVICE).
 ak_status check_context(const ak_context* ctx);
 // cond_max >= 0, 0 meaning the ABI default (else AK_E_SHAPE; a NaN fails too). ak_poles, ak_table.

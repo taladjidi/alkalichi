@@ -23,7 +23,7 @@ jobs:
             - run: uv run --locked --only-group dev ruff format --check alkalichi/ tests/ docs/ benchmarks/
             - run: uv sync --locked --no-install-project
             - run: uv run --locked --no-sync ty check
-            - run: uv run --locked --only-group dev clang-format --dry-run --Werror $(git ls-files 'native/*.cpp' 'native/*.h' 'tests/native/*.cpp' 'benchmarks/*.c' 'benchmarks/*.cu')
+            - run: uv run --locked --only-group dev clang-format --dry-run --Werror $(git ls-files 'native/*.cpp' 'native/*.h' 'native/*.cu' 'tests/native/*.cpp' 'benchmarks/*.c' 'benchmarks/*.cu')
 
     test:
         runs-on: ubuntu-latest

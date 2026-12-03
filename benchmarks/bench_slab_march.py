@@ -1,15 +1,19 @@
 """Operator calls and seconds of tier-2 march slabs against their initial guess, as one JSON line.
 
 Usage: uv run python benchmarks/bench_slab_march.py --window 256 [--slabs 6] [--threads 16]
-       [--full-table]
+       [--full-table] [--method cuda]
 The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel = WINDOW * PIXEL
 / window). A Gaussian beam whose power is multiplied by --power-drift and whose waist by
---waist-drift from one slab to the next is marched with chi_map (method "native"), each slab
-started from the state of the one before. Every slab whose state holds EXTRAPOLATION_HISTORY
-earlier deviations is also solved by native.slab_solve cold and from the start chi_map builds
-out of the state with its history cut to 0, 1 and 2 entries ("previous", "linear",
-"quadratic"): operator calls and wall s of each solve, and the s to form the start. One timed
-solve each: on a loaded machine the calls are the robust number.
+--waist-drift from one slab to the next is marched with chi_map (--method, "native" or "cuda"),
+each slab started from the state of the one before. Every slab whose state holds
+EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
+the start chi_map builds out of the state with its history cut to 0, 1 and 2 entries
+("previous", "linear", "quadratic"): operator calls and wall s of each solve, and the s to form
+the start (on the GPU with "cuda"). One timed solve each: on a loaded machine the calls are the
+robust number. With "cuda" each row also gives the device MiB in use at the peak of the
+chi_map call that solves the slab above the use before the march (the march's own step: 3 held
+deviations, the start the solution overwrites, the Krylov basis and the slab), polled with
+cudaMemGetInfo.
 """
 
 import argparse
@@ -27,16 +31,20 @@ from alkalichi.nonlocal_chi import (
     RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
     SlabState,
+    _device_initial,
     _native_initial,
     chi_map,
 )
 from bench_slab_stages import (
     DETUNING,
+    MIB,
     PIXEL,
     POWER,
     T_OWNER,
     WAIST,
     WINDOW,
+    GpuPeak,
+    _gpu_used,
     _medium,
     _native_solve,
     _significant,
@@ -50,6 +58,10 @@ GUESSES = (
     "linear",
     "quadratic",
 )  # start from 0, 1, 2 earlier deviations held
+STARTS = {
+    "native": _native_initial,
+    "cuda": _device_initial,
+}  # per method, how chi_map forms the start from a state
 
 
 def _arguments() -> argparse.Namespace:
@@ -60,6 +72,9 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--power-drift", type=float, default=POWER_DRIFT)
     parser.add_argument("--waist-drift", type=float, default=WAIST_DRIFT)
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
+    parser.add_argument(
+        "--method", default="native", choices=sorted(STARTS), help="chi_map solver"
+    )
     parser.add_argument(
         "--full-table", action="store_true", help="keep the 8 ground populations"
     )
@@ -72,28 +87,41 @@ def _intensity(grid, power: float, waist: float) -> np.ndarray:
     return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius_squared / waist**2)
 
 
-def _timed(medium, intensity, initial, threads: int) -> dict:
-    """Operator calls and wall s of one native solve from initial (None: cold)."""
+def _timed(medium, intensity, initial, method: str, threads: int) -> dict:
+    """Operator calls and wall s of one library solve from initial (None: cold)."""
     start = time.perf_counter()
-    solution = _native_solve(medium, intensity, initial, threads)
+    solution = _native_solve(medium, intensity, initial, method, threads)
     seconds = time.perf_counter() - start
     assert solution.residual <= RESIDUAL_SLACK * SOLVE_TOLERANCE, solution.residual
     return {"operator_calls": solution.operator_calls, "s": _significant(seconds)}
 
 
-def _guesses(medium, intensity, state: SlabState, threads: int) -> dict:
+def _guesses(medium, intensity, state: SlabState, method: str, threads: int) -> dict:
     """Cold, and from chi_map's start with the state's history cut to 0, 1, 2 entries."""
-    row = {"cold": _timed(medium, intensity, None, threads)}
+    row = {"cold": _timed(medium, intensity, None, method, threads)}
     for held, name in enumerate(GUESSES):
         begin = time.perf_counter()
-        initial = _native_initial(medium, state._replace(history=state.history[:held]))
+        initial = STARTS[method](medium, state._replace(history=state.history[:held]))
         start_s = time.perf_counter() - begin
         row[name] = {
-            **_timed(medium, intensity, initial, threads),
+            **_timed(medium, intensity, initial, method, threads),
             "start_s": _significant(start_s),
         }
         del initial  # free the start before the next one is formed
     return row
+
+
+def _step(
+    medium, intensity, state, method: str, base: int
+) -> tuple[SlabState, float | None]:
+    """chi_map's next state, and with "cuda" its device peak in MiB above base bytes (else None)."""
+    if method == "cuda":
+        with GpuPeak() as peak:
+            _, state = chi_map(medium, intensity, state, method=method)
+        return state, _significant((peak.peak - base) / MIB)
+    else:
+        _, state = chi_map(medium, intensity, state, method=method)
+        return state, None
 
 
 def main() -> None:
@@ -111,21 +139,28 @@ def main() -> None:
     )
     grid = medium.grid
     state, rows = None, []
+    base = (
+        _gpu_used() if args.method == "cuda" else 0
+    )  # before the slab: the peaks include it
     for slab in range(args.slabs):
         power = POWER * args.power_drift**slab
         waist = WAIST * args.waist_drift**slab
         intensity = _intensity(grid, power, waist)
         if state is not None and len(state.history) == EXTRAPOLATION_HISTORY:
-            rows.append(
-                {"slab": slab, **_guesses(medium, intensity, state, args.threads)}
-            )
+            rows.append({
+                "slab": slab, **_guesses(medium, intensity, state, args.method, args.threads),
+            })  # fmt: skip
         else:
             pass  # the history is still filling
-        _, state = chi_map(medium, intensity, state, method="native")
+        state, peak_mib = _step(medium, intensity, state, args.method, base)
+        if rows and rows[-1]["slab"] == slab:
+            rows[-1]["chi_map_gpu_peak_mib"] = peak_mib
+        else:
+            pass  # a slab only marched, not measured
     n_velocity, n_ground, pixels = state.deviation.shape
     print(json.dumps({
         "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
-        "threads": args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
+        "method": args.method, "threads": None if args.method == "cuda" else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(grid.window_shape()), "box": list(grid.box_shape), "pixel_m": pixel, "pixels": pixels,
         "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": SOLVE_TOLERANCE,
         "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": POWER, "waist_m": WAIST,

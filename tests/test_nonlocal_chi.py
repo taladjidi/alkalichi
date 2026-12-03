@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi
+from alkalichi import cuda, native, nonlocal_chi
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
@@ -45,6 +45,12 @@ PLANE_METHODS = [
         "native",
         marks=pytest.mark.skipif(
             not native.available(), reason="native extension not built"
+        ),
+    ),
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not cuda.available(), reason="CUDA extension or CUDA device missing"
         ),
     ),
     "jax",

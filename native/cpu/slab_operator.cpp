@@ -6,11 +6,10 @@
 
 #include <algorithm>
 #include <cstring>
-#include <type_traits>
 #include <vector>
 
 #include "pool.h"
-#include "small.h"
+#include "slab_pixel.h"
 
 namespace {
 
@@ -35,48 +34,6 @@ Run window_run(const Slab& s, int64_t x) {
 // Window index of box pixel (x, j) inside window_run(x).
 int64_t window_index(const Slab& s, int64_t x, int64_t j) {
     return (x - s.offset_x) * s.window_y + j - s.offset_y;
-}
-
-// Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
-template <class Body> void with_ground(int64_t g, Body&& body) {
-    if (g == 8) {
-        body(std::integral_constant<int, 8>{});
-    } else if (g == 5) {
-        body(std::integral_constant<int, 5>{});
-    } else {
-        body(std::integral_constant<int, 0>{});
-    }
-}
-
-template <int G> int64_t width(int64_t g) { return G > 0 ? G : g; }
-
-// out = A y, A a column-major g x g block.
-template <int G> void matvec(int64_t g_, const double* a, const double* y, double* out) {
-    const int64_t g = width<G>(g_);
-    for (int64_t i = 0; i < g; ++i) {
-        out[i] = a[i] * y[0];
-    }
-    for (int64_t j = 1; j < g; ++j) {
-        for (int64_t i = 0; i < g; ++i) {
-            out[i] += a[j * g + i] * y[j];
-        }
-    }
-}
-
-// out = ((1 - t) A0 + t A1) y, A0 and A1 consecutive column-major blocks.
-template <int G>
-void matvec_between(int64_t g_, const double* a0, double t, const double* y, double* out) {
-    const int64_t g = width<G>(g_);
-    const double* a1 = a0 + g * g;
-    for (int64_t i = 0; i < g; ++i) {
-        out[i] = 0.0;
-    }
-    for (int64_t j = 0; j < g; ++j) {
-        const double y0 = (1.0 - t) * y[j], y1 = t * y[j];
-        for (int64_t i = 0; i < g; ++i) {
-            out[i] += a0[j * g + i] * y0 + a1[j * g + i] * y1;
-        }
-    }
 }
 
 template <int G> void gather(const Slab& s, const double* y, int64_t p, double* values) {
@@ -169,21 +126,6 @@ void update_row(const Slab& s, const ClassTables& k, const double* y, const doub
     }
 }
 
-// d = ((1 - t) S_i + t S_(i+1) - S0) p_th at window pixel w: exactly 0 where S = S0.
-void drive(const Slab& s, const ClassTables& k, int64_t w, const double* thermal, double* d) {
-    const int64_t g = s.n_ground, gg = g * g;
-    const double t = s.node_weight[w];
-    const double* a0 = k.generator + s.node_index[w] * gg;
-    const double* a1 = a0 + gg;
-    std::fill(d, d + g, 0.0);
-    for (int64_t h = 0; h < g; ++h) {
-        for (int64_t c = 0; c < g; ++c) {
-            const int64_t e = h * g + c;
-            d[c] += ((1.0 - t) * a0[e] + t * a1[e] - k.outside[e]) * thermal[h];
-        }
-    }
-}
-
 // The dwell time's row work: rows = I on the window and the mask; partial[x] = (sum I G * I,
 // sum I^2) over the row.
 class DwellRows : public RowWork {
@@ -217,39 +159,20 @@ class DwellRows : public RowWork {
     double* partial_;
 };
 
-// y = M^-1 delta at window pixel w: LU of the interpolated M.
-void unprecondition(const Slab& s, const ClassTables& k, int64_t w, double* values) {
-    const int64_t g = s.n_ground, gg = g * g;
-    const double t = s.node_weight[w];
-    const double* a0 = k.inverse + s.node_index[w] * gg;
-    double a[MAX_GROUND * MAX_GROUND];
-    int pivots[MAX_GROUND];
-    for (int64_t e = 0; e < gg; ++e) {
-        a[e] = (1.0 - t) * a0[e] + t * a0[gg + e];
-    }
-    if (small_getrf(static_cast<int>(g), a, pivots) != 0) {
-        std::fill(values, values + g, 0.0); // singular M: start this pixel from y = 0
-    } else {
-        small_getrs(static_cast<int>(g), 1, a, pivots, values);
-    }
-}
-
 void warm_row(const Slab& s, const ClassTables& k, double tau, const double* delta, double* y,
               int64_t x) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const Run run = window_run(s, x);
     const int64_t g = s.n_ground;
-    double values[MAX_GROUND], pumped[MAX_GROUND];
+    double values[MAX_GROUND];
     for (int64_t j = span.start; j < span.end; ++j) {
         const int64_t packed = span.packed + j - span.start;
         gather<0>(s, delta, packed, values);
         if (j >= run.start && j < run.end) {
-            unprecondition(s, k, window_index(s, x, j), values);
+            const int64_t w = window_index(s, x, j);
+            unprecondition<0>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
         } else {
-            matvec<0>(g, k.outside, values, pumped);
-            for (int64_t c = 0; c < g; ++c) {
-                values[c] -= tau * pumped[c];
-            }
+            unprecondition_outside(g, k.outside, tau, values);
         }
         for (int64_t c = 0; c < g; ++c) {
             y[c * s.pixels + packed] = values[c];
@@ -265,38 +188,18 @@ void chi_row(const Slab& s, const ChiTables& tables, const double* deviation, do
     for (int64_t wy = 0; wy < s.window_y; ++wy) {
         const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
         const bool on_mask = j >= span.start && j < span.end;
-        const int64_t packed = span.packed + j - span.start;
-        const double t = s.node_weight[w];
-        const int64_t node = s.node_index[w] * n_v * g, next = node + n_v * g;
-        double re = 0.0, im = 0.0;
-        for (int64_t v = 0; v < n_v; ++v) {
-            double num_re = 0.0, num_im = 0.0, den = 0.0;
-            for (int64_t c = 0; c < g; ++c) {
-                const int64_t e = v * g + c;
-                const double f = tables.thermal[c] +
-                                 (on_mask ? deviation[(v * g + c) * s.pixels + packed] : 0.0);
-                num_re += ((1.0 - t) * tables.readout[2 * (node + e)] +
-                           t * tables.readout[2 * (next + e)]) *
-                          f;
-                num_im += ((1.0 - t) * tables.readout[2 * (node + e) + 1] +
-                           t * tables.readout[2 * (next + e) + 1]) *
-                          f;
-                den += ((1.0 - t) * tables.trace[node + e] + t * tables.trace[next + e]) * f;
-            }
-            re += num_re / den;
-            im += num_im / den;
-        }
-        chi[2 * w] = re;
-        chi[2 * w + 1] = im;
+        const int64_t node = s.node_index[w] * n_v * g;
+        chi_pixel(g, n_v, s.pixels, tables.thermal, tables.readout + 2 * node, tables.trace + node,
+                  s.node_weight[w], on_mask ? deviation + span.packed + j - span.start : nullptr,
+                  chi + 2 * w);
     }
 }
 
 } // namespace
 
 ClassTables class_tables(const Slab& s, int64_t v) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    return {s.generator.data() + v * s.n_nodes * gg, s.inverse.data() + v * s.n_nodes * gg,
-            s.outside.data() + v * gg, s.inverse_outside.data() + v * gg};
+    return class_at(
+        s, v, {s.generator.data(), s.inverse.data(), s.outside.data(), s.inverse_outside.data()});
 }
 
 void OperatorRows::fill(int64_t x, double* rows) const {
@@ -320,7 +223,9 @@ void DriveRows::fill(int64_t x, double* rows) const {
         std::fill(rows + c * stride, rows + c * stride + s_.box_y, 0.0);
     }
     for (int64_t j = run.start; j < run.end; ++j) {
-        drive(s_, k_, window_index(s_, x, j), thermal_, d);
+        const int64_t w = window_index(s_, x, j);
+        drive(s_.n_ground, k_.generator + s_.node_index[w] * s_.n_ground * s_.n_ground,
+              s_.node_weight[w], k_.outside, thermal_, d);
         for (int64_t c = 0; c < s_.n_ground; ++c) {
             rows[c * stride + j] = d[c];
         }

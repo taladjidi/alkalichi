@@ -6,8 +6,9 @@ NumPy and handed to ak_plan_create.
 `pole_susceptibility` is the JAX entry point: traceable, forward-mode differentiable through theta.
 The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK in native/cpu/checks.cpp);
 `poles`, `table`, `pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
-`slab_create`, `slab_prepare`, `slab_apply` and `slab_destroy` wrap the tier-2 plane slab operator
-(ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`.
+`slab_create`, `slab_prepare`, `slab_apply`, `slab_solve` and `slab_destroy` wrap the tier-2 plane
+slab operator (ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`;
+alkalichi.cuda wraps the CUDA library's through the same private helpers.
 """
 
 import ctypes
@@ -17,7 +18,8 @@ import importlib.metadata
 import os
 import pathlib
 import warnings
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import TYPE_CHECKING, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -33,6 +35,9 @@ from alkalichi.liouvillian import (
 )
 from alkalichi.steady import solver_precision
 from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
+
+if TYPE_CHECKING:
+    from alkalichi.cuda import DeviceArray
 
 # threads; one per CPU this process may run on (affinity; os.cpu_count before Python 3.13)
 N_THREADS = getattr(os, "process_cpu_count", os.cpu_count)() or 1
@@ -197,7 +202,7 @@ class SlabSolution(NamedTuple):
 
     Attributes:
         chi: Susceptibility on the window [Wx, Wy], complex.
-        deviation: delta = F - p_th packed on the mask [V, g, P].
+        deviation: delta = F - p_th packed on the mask [V, g, P]; on the GPU from alkalichi.cuda.
         residual: Largest true relative residual over the classes.
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.
@@ -206,7 +211,7 @@ class SlabSolution(NamedTuple):
     """
 
     chi: np.ndarray
-    deviation: np.ndarray
+    deviation: "np.ndarray | DeviceArray"
     residual: float
     tau: float
     operator_calls: int
@@ -333,6 +338,11 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_table.restype = ctypes.c_int
+    _declare_slab(lib)
+
+
+def _declare_slab(lib: ctypes.CDLL) -> None:
+    """Set the ctypes signatures of the ak_slab_* functions (backend.h; the CUDA library's too)."""
     lib.ak_slab_create.argtypes = (
         ctypes.POINTER(_SlabMedium),
         ctypes.POINTER(ctypes.c_int64),
@@ -384,10 +394,10 @@ def _bind_lapack(lib: ctypes.CDLL) -> bool:
     return lib.ak_cpu_set_lapack(ctypes.pointer(routines)) == AK_OK
 
 
-def _abi_version(lib: ctypes.CDLL) -> int | None:
-    """ABI version the library reports; None for a build that predates ak_cpu_abi_version."""
+def _abi_version(lib: ctypes.CDLL, symbol: str = "ak_cpu_abi_version") -> int | None:
+    """ABI version library lib reports by function symbol; None for a build that predates it."""
     try:
-        version = lib.ak_cpu_abi_version
+        version = getattr(lib, symbol)
     except AttributeError:
         return None
     else:
@@ -1438,6 +1448,42 @@ def _check_slab_arrays(
         pass
 
 
+def _create_slab(
+    lib: ctypes.CDLL,
+    slabs: dict[int, _SlabShape],
+    mask,
+    multiplier,
+    rate: float,
+    generator,
+    outside,
+    window_shape: tuple[int, int],
+    offset: tuple[int, int],
+) -> int:
+    """`slab_create` on library lib (CPU or CUDA), its shapes recorded in slabs."""
+    arrays = [
+        np.ascontiguousarray(a, dtype=np.float64)
+        for a in (mask, multiplier, generator, outside)
+    ]
+    _check_slab_arrays(*arrays)
+    medium = _SlabMedium(
+        *arrays[0].shape, *window_shape, *offset, *arrays[2].shape[1:3], arrays[2].shape[0], rate,
+        *(a.ctypes.data for a in arrays),
+    )  # fmt: skip
+    out = ctypes.c_int64(0)
+    status = int(lib.ak_slab_create(ctypes.pointer(medium), ctypes.pointer(out)))
+    if status != AK_OK:
+        raise _status_error("ak_slab_create", status)
+    else:
+        slabs[int(out.value)] = _SlabShape(
+            tuple(window_shape),
+            arrays[3].shape[0],
+            arrays[3].shape[1],
+            int(np.count_nonzero(arrays[0])),
+            arrays[2].shape[0],
+        )
+        return int(out.value)
+
+
 def slab_create(
     mask,
     multiplier,
@@ -1465,36 +1511,41 @@ def slab_create(
         ValueError: If the arrays' shapes do not fit together.
         RuntimeError: If the library is not built, or ak_slab_create fails (status named).
     """
-    arrays = [
-        np.ascontiguousarray(a, dtype=np.float64)
-        for a in (mask, multiplier, generator, outside)
-    ]
-    _check_slab_arrays(*arrays)
-    medium = _SlabMedium(
-        *arrays[0].shape, *window_shape, *offset, *arrays[2].shape[1:3], arrays[2].shape[0], rate,
-        *(a.ctypes.data for a in arrays),
-    )  # fmt: skip
-    out = ctypes.c_int64(0)
-    status = int(_library().ak_slab_create(ctypes.pointer(medium), ctypes.pointer(out)))
-    if status != AK_OK:
-        raise _status_error("ak_slab_create", status)
+    return _create_slab(
+        _library(),
+        _SLABS,
+        mask,
+        multiplier,
+        rate,
+        generator,
+        outside,
+        window_shape,
+        offset,
+    )
+
+
+def _registered_shape(slabs: dict[int, _SlabShape], slab_id: int) -> _SlabShape:
+    """Shapes of a live slab of a library's registry (`slab_shape` of native or cuda).
+
+    Args:
+        slabs: The library's registry of live slabs, by id.
+        slab_id: From that library's `slab_create`.
+
+    Returns:
+        The slab's shapes.
+
+    Raises:
+        ValueError: For an id `slab_create` did not return or that was destroyed.
+    """
+    if slab_id not in slabs:
+        raise ValueError(f"unknown slab id {slab_id}")
     else:
-        _SLABS[int(out.value)] = _SlabShape(
-            tuple(window_shape),
-            arrays[3].shape[0],
-            arrays[3].shape[1],
-            int(np.count_nonzero(arrays[0])),
-            arrays[2].shape[0],
-        )
-        return int(out.value)
+        return slabs[slab_id]
 
 
 def slab_shape(slab_id: int) -> _SlabShape:
     """Shapes of a live slab; ValueError for an id `slab_create` did not return or that was destroyed."""
-    if slab_id not in _SLABS:
-        raise ValueError(f"unknown slab id {slab_id}")
-    else:
-        return _SLABS[slab_id]
+    return _registered_shape(_SLABS, slab_id)
 
 
 def _node_index(node_index) -> np.ndarray:
@@ -1505,6 +1556,38 @@ def _node_index(node_index) -> np.ndarray:
         )
     else:
         return np.ascontiguousarray(node_index, dtype=np.int32)
+
+
+def _prepare_slab(
+    lib: ctypes.CDLL,
+    window_shape: tuple[int, int],
+    context: _Context,
+    slab_id: int,
+    tau: float,
+    node_index,
+    node_weight,
+) -> None:
+    """`slab_prepare` on library lib (CPU or CUDA) in context, for a slab of window window_shape."""
+    index = _node_index(node_index)
+    weight = np.ascontiguousarray(node_weight, dtype=np.float64)
+    if index.shape != window_shape or weight.shape != window_shape:
+        raise ValueError(
+            f"node_index and node_weight must be {window_shape}, got {index.shape}, {weight.shape}"
+        )
+    else:
+        status = int(
+            lib.ak_slab_prepare(
+                slab_id,
+                ctypes.pointer(context),
+                tau,
+                index.ctypes.data,
+                weight.ctypes.data,
+            )
+        )
+    if status != AK_OK:
+        raise _status_error("ak_slab_prepare", status)
+    else:
+        pass
 
 
 def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
@@ -1521,28 +1604,40 @@ def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
             are not [Wx, Wy].
         RuntimeError: If ak_slab_prepare fails (status named).
     """
-    shape = slab_shape(slab_id)
-    index = _node_index(node_index)
-    weight = np.ascontiguousarray(node_weight, dtype=np.float64)
-    if index.shape != shape.window_shape or weight.shape != shape.window_shape:
-        raise ValueError(
-            f"node_index and node_weight must be {shape.window_shape}, got {index.shape}, {weight.shape}"
-        )
-    else:
-        context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
-        status = int(
-            _library().ak_slab_prepare(
-                slab_id,
-                ctypes.pointer(context),
-                tau,
-                index.ctypes.data,
-                weight.ctypes.data,
-            )
-        )
-    if status != AK_OK:
-        raise _status_error("ak_slab_prepare", status)
+    context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
+    _prepare_slab(
+        _library(),
+        slab_shape(slab_id).window_shape,
+        context,
+        slab_id,
+        tau,
+        node_index,
+        node_weight,
+    )
+
+
+def _check_packed(expected: tuple[int, int], packed_shape: tuple[int, ...]) -> None:
+    """Raise ValueError unless packed_shape is one class's [g, P], expected."""
+    if packed_shape != expected:
+        raise ValueError(f"packed must be {expected}, got {packed_shape}")
     else:
         pass
+
+
+def _apply_slab(
+    lib: ctypes.CDLL, context: _Context, slab_id: int, velocity: int, y: int, out: int
+) -> np.ndarray:
+    """ak_slab_apply of pointers y and out in context; returns the SLAB_STAGES ms."""
+    stage_ms = np.zeros(SLAB_STAGES)
+    status = int(
+        lib.ak_slab_apply(
+            slab_id, ctypes.pointer(context), velocity, y, out, stage_ms.ctypes.data
+        )
+    )
+    if status != AK_OK:
+        raise _status_error("ak_slab_apply", status)
+    else:
+        return stage_ms
 
 
 def slab_apply(
@@ -1565,32 +1660,17 @@ def slab_apply(
     """
     shape = slab_shape(slab_id)
     y = np.ascontiguousarray(packed, dtype=np.float64)
-    if y.shape != (shape.n_ground, shape.pixels):
-        raise ValueError(
-            f"packed must be {(shape.n_ground, shape.pixels)}, got {y.shape}"
-        )
-    else:
-        out = np.empty_like(y)
-        stage_ms = np.zeros(SLAB_STAGES)
+    _check_packed((shape.n_ground, shape.pixels), y.shape)
+    out = np.empty_like(y)
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
-    status = int(
-        _library().ak_slab_apply(
-            slab_id,
-            ctypes.pointer(context),
-            velocity,
-            y.ctypes.data,
-            out.ctypes.data,
-            stage_ms.ctypes.data,
-        )
+    stage_ms = _apply_slab(
+        _library(), context, slab_id, velocity, y.ctypes.data, out.ctypes.data
     )
-    if status != AK_OK:
-        raise _status_error("ak_slab_apply", status)
-    else:
-        return out, stage_ms
+    return out, stage_ms
 
 
 def _check_solve_arrays(
-    shape: _SlabShape, initial: np.ndarray | None, arrays: list[np.ndarray]
+    shape: _SlabShape, initial_shape: tuple[int, ...] | None, arrays: list[np.ndarray]
 ) -> None:
     """Raise ValueError unless intensity, node index and weight are the window, thermal [g] and initial [V, g, P]."""
     window = [a.shape for a in arrays[:3]]
@@ -1600,8 +1680,8 @@ def _check_solve_arrays(
             f"need intensity, node_index, node_weight {shape.window_shape} and thermal "
             f"({shape.n_ground},), got {window}, {arrays[3].shape}"
         )
-    elif initial is not None and initial.shape != packed:
-        raise ValueError(f"initial must be {packed}, got {initial.shape}")
+    elif initial_shape is not None and initial_shape != packed:
+        raise ValueError(f"initial must be {packed}, got {initial_shape}")
     else:
         pass
 
@@ -1616,6 +1696,124 @@ def _check_readout(shape: _SlabShape, readout: np.ndarray, trace: np.ndarray) ->
         )
     else:
         pass
+
+
+class _Problem(NamedTuple):
+    """A checked ak_slab_problem and the arrays its pointers address (kept alive with it)."""
+
+    struct: _SlabProblem
+    arrays: tuple[np.ndarray, ...]
+
+
+def _slab_problem(
+    shape: _SlabShape,
+    initial_shape: tuple[int, ...] | None,
+    problem_arrays: tuple,
+    numbers: tuple,
+) -> _Problem:
+    """The ak_slab_problem of `slab_solve`'s arguments, checked against the slab's shapes.
+
+    Args:
+        shape: The slab's shapes.
+        initial_shape: Shape of the initial deviation, None to start from 0.
+        problem_arrays: (intensity, node_index, node_weight, thermal, readout, trace) as `slab_solve`.
+        numbers: (tolerance, restart, max_restarts).
+
+    Returns:
+        The problem and its arrays.
+
+    Raises:
+        ValueError: If node_index is not of an integer dtype or an array does not fit the slab.
+    """
+    intensity, node_index, node_weight, thermal, readout, trace = problem_arrays
+    arrays = [
+        np.ascontiguousarray(intensity, dtype=np.float64),
+        _node_index(node_index),
+        np.ascontiguousarray(node_weight, dtype=np.float64),
+        np.ascontiguousarray(thermal, dtype=np.float64),
+    ]
+    _check_solve_arrays(shape, initial_shape, arrays)
+    readout = np.ascontiguousarray(readout, dtype=np.complex128)
+    trace = np.ascontiguousarray(trace, dtype=np.float64)
+    _check_readout(shape, readout, trace)
+    tolerance, restart, max_restarts = numbers
+    arrays = (*arrays, readout, trace)
+    struct = _SlabProblem(
+        *(a.ctypes.data for a in arrays),
+        float(tolerance),
+        int(restart),
+        int(max_restarts),
+    )
+    return _Problem(struct, arrays)
+
+
+def _check_status(function: str, status: int) -> None:
+    """Raise _status_error(function, status) unless status is AK_OK."""
+    if status != AK_OK:
+        raise _status_error(function, status)
+    else:
+        pass
+
+
+class _SolveCall(NamedTuple):
+    """One ak_slab_solve call: library, context, slab, and the status check of the library."""
+
+    lib: ctypes.CDLL
+    context: _Context
+    slab_id: int
+    check: Callable[[str, int], None] = _check_status
+
+
+def _solve_slab(
+    call: _SolveCall,
+    problem: _SlabProblem,
+    window_shape: tuple[int, int],
+    initial: int | None,
+    deviation: int,
+) -> tuple[np.ndarray, _SlabReport]:
+    """ak_slab_solve of call with the deviation pointers initial and deviation.
+
+    Args:
+        call: Library, context and slab.
+        problem: The ak_slab_problem struct of `_slab_problem`; its arrays must outlive the call.
+        window_shape: (Wx, Wy) of chi.
+        initial: Address of the initial deviation, None to start from 0.
+        deviation: Address of the deviation's output.
+
+    Returns:
+        chi [Wx, Wy] and the report.
+
+    Raises:
+        RuntimeError: From call.check if ak_slab_solve fails.
+    """
+    chi = np.empty(window_shape, dtype=np.complex128)
+    report = _SlabReport()
+    status = int(
+        call.lib.ak_slab_solve(
+            call.slab_id,
+            ctypes.pointer(call.context),
+            ctypes.pointer(problem),
+            initial,
+            deviation,
+            chi.ctypes.data,
+            ctypes.pointer(report),
+        )
+    )
+    call.check("ak_slab_solve", status)
+    return chi, report
+
+
+def _slab_solution(chi: np.ndarray, deviation, report: _SlabReport) -> SlabSolution:
+    """The SlabSolution of an ak_slab_solve call."""
+    return SlabSolution(
+        chi,
+        deviation,
+        float(report.residual),
+        float(report.tau),
+        int(report.operator_calls),
+        int(report.sweep_bytes),
+        np.array(report.stage_ms),
+    )
 
 
 def slab_solve(
@@ -1658,54 +1856,32 @@ def slab_solve(
             AK_SLAB_MAX_RESTART. A NaN residual is returned, not raised.
     """
     shape = slab_shape(slab_id)
-    arrays = [
-        np.ascontiguousarray(intensity, dtype=np.float64),
-        _node_index(node_index),
-        np.ascontiguousarray(node_weight, dtype=np.float64),
-        np.ascontiguousarray(thermal, dtype=np.float64),
-    ]
     start = None if initial is None else np.ascontiguousarray(initial, dtype=np.float64)
-    _check_solve_arrays(shape, start, arrays)
-    readout = np.ascontiguousarray(readout, dtype=np.complex128)
-    trace = np.ascontiguousarray(trace, dtype=np.float64)
-    _check_readout(shape, readout, trace)
-    problem = _SlabProblem(
-        *(a.ctypes.data for a in (*arrays, readout, trace)),
-        float(tolerance),
-        int(restart),
-        int(max_restarts),
+    problem = _slab_problem(
+        shape,
+        None if start is None else start.shape,
+        (intensity, node_index, node_weight, thermal, readout, trace),
+        (tolerance, restart, max_restarts),
     )
-    deviation = np.empty((shape.n_velocity, shape.n_ground, shape.pixels))
-    chi = np.empty(shape.window_shape, dtype=np.complex128)
-    report = _SlabReport()
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
-    status = int(
-        _library().ak_slab_solve(
-            slab_id,
-            ctypes.pointer(context),
-            ctypes.pointer(problem),
-            None if start is None else start.ctypes.data,
-            deviation.ctypes.data,
-            chi.ctypes.data,
-            ctypes.pointer(report),
-        )
+    deviation = np.empty((shape.n_velocity, shape.n_ground, shape.pixels))
+    chi, report = _solve_slab(
+        _SolveCall(_library(), context, slab_id),
+        problem.struct,
+        shape.window_shape,
+        None if start is None else start.ctypes.data,
+        deviation.ctypes.data,
     )
-    if status != AK_OK:
-        raise _status_error("ak_slab_solve", status)
-    else:
-        return SlabSolution(
-            chi,
-            deviation,
-            float(report.residual),
-            float(report.tau),
-            int(report.operator_calls),
-            int(report.sweep_bytes),
-            np.array(report.stage_ms),
-        )
+    return _slab_solution(chi, deviation, report)
+
+
+def _destroy_slab(lib: ctypes.CDLL, slabs: dict[int, _SlabShape], slab_id: int) -> int:
+    """`slab_destroy` on library lib (CPU or CUDA), its shapes dropped from slabs."""
+    status = int(lib.ak_slab_destroy(slab_id))
+    slabs.pop(slab_id, None)
+    return status
 
 
 def slab_destroy(slab_id: int) -> int:
     """Destroy a slab and drop its shapes; returns the ak_status of ak_slab_destroy."""
-    status = int(_library().ak_slab_destroy(slab_id))
-    _SLABS.pop(slab_id, None)
-    return status
+    return _destroy_slab(_library(), _SLABS, slab_id)

@@ -308,3 +308,70 @@ cold, 160–162 from the last deviation, 114–116 linear and 75–84 quadratic,
 the quadratic start against about 3 s for the solve. 75 calls is about 4 per velocity class
 (initial residual, 2 Arnoldi steps, true residual), so a higher order would mostly amplify the
 solves' residual noise.
+
+## CUDA slab solve
+
+`chi_map(..., method="cuda")` runs the native slab solve (`ak_slab_solve`: the same operator,
+GMRES restart 30, classical Gram-Schmidt, float64) on the GPU (`native/cuda`,
+`alkalichi.cuda`). Built with `ALKALICHI_CUDA=1` (`docs/how-to/nonlocal-slab.md`). Same
+operator calls as the CPU solve on every row below.
+
+2026-12-03, commit f811ef6 plus the CUDA patch, box GPU (RTX 3050 8 GB, driver 620.70.10,
+CUDA 13.3, host compiler g++ 15.3) against the box CPU at 8 threads on the same commit, every
+run under the timing lock, load average 2–8 (each CPU run's own 8 threads included). Working
+point as "Tier-2 slab stages": −2.5 GHz, 5 W, 150 °C, 19 velocity classes, tolerance 1e-6,
+window side 12.8 mm. g is the ground populations kept: 5 on the default reduced table, 8 with
+`--full-table`. Cold and warm (0.99 of the power, from the cold state) are best of 3
+(`bench_slab_stages.py`); the march is the quadratic start of slabs 4–6 of a drifting
+Gaussian, one solve each (`bench_slab_march.py`, as "Tier-2 march, initial guess").
+
+```bash
+uv run --no-sync python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method cuda [--full-table]
+uv run --no-sync python benchmarks/bench_slab_stages.py --window 512 --pixel 25e-6 --method native --threads 8 [--full-table]
+uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method cuda [--full-table]
+uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method native --threads 8 [--full-table]
+```
+
+| Window (box), g | CUDA cold / warm / march | CPU 8 threads cold / warm / march | Speed-up cold / warm / march |
+|---|---|---|---|
+| 128² × 100 µm (288²), 5 | 0.230 / 0.148 / 0.087–0.093 s | 0.502 / 0.340 / 0.171–0.181 s | 2.2 / 2.3 / 1.9–2.0 |
+| 256² × 50 µm (576²), 5 | 0.908 / 0.592 / 0.331–0.369 s | 2.30 / 1.44 / 0.782–0.859 s | 2.5 / 2.4 / 2.3–2.4 |
+| 512² × 25 µm (1125²), 5 | 3.90 / 2.55 / 1.34–1.46 s | 9.88 / 6.27 / 3.29–3.55 s | 2.5 / 2.5 / 2.4–2.5 |
+| 128² × 100 µm (288²), 8 | 0.318 / 0.212 / 0.127–0.134 s | 0.905 / 0.574 / 0.308–0.321 s | 2.8 / 2.7 / 2.4 |
+| 256² × 50 µm (576²), 8 | 1.28 / 0.859 / 0.452–0.538 s | 3.47 / 2.24 / 1.17–1.39 s | 2.7 / 2.6 / 2.6 |
+| 512² × 25 µm (1125²), 8 | 5.53 / 3.74 / 1.97–2.14 s | 15.9 / 10.3 / 5.24–5.68 s | 2.9 / 2.8 / 2.7 |
+
+Operator calls: 196–200 cold, 131 warm, 60–76 march. Forming the quadratic start takes
+0.05 s (g = 5) and 0.10–0.14 s (g = 8) on the GPU at 512², against 0.51–0.98 s and
+0.72–3.2 s on the CPU.
+
+Stages of the 512² cold solve (GPU ms, `stage_ms` of `--method cuda`), against the box GPU
+peaks (130 GFLOP/s f64, 206 GB/s triad, "Machines"):
+
+| Stage | g = 5 | g = 8 | Per call at g = 8 | Roofline share |
+|---|---|---|---|---|
+| pump (M y, (γ + S) x, into the box) | 268 ms | 597 ms | 3.0 ms | g × g products per pixel, flops not counted |
+| convolve (Z2Z forward, multiplier, inverse; ⌈g/2⌉ complex fields) | 2720 ms | 3603 ms | 18.2 ms | 56 GFLOP/s nominal (2.5 N log₂ N per real field and direction), 43 % |
+| drain (x − conv on the cell) | 108 ms | 160 ms | 0.81 ms | 3 g P float64 moved: 180 / 193 GB/s, 87 / 94 % |
+| sweeps (Gram-Schmidt, updates) | 473 ms | 722 ms | | 192 / 198 GB/s, 93 / 96 % |
+| setup (dwell time, prepare, right-hand side, start) | 299 ms | 412 ms | | |
+| readout | 6 ms | 8 ms | | |
+
+The FFT is 70 % of the solve at g = 5 and 65 % at g = 8; at g = 5 the third complex field
+carries one population, so the convolution costs 3/4 of g = 8 for 5/8 of the work.
+
+Device memory at 512² × 25 µm (MiB, polled with cudaMemGetInfo above the use before the slab;
+closed forms from `bench_slab_stages.py` and the `chi_map` docstring, P = 810 693, a vector of
+g P float64 is 30.9 MiB at g = 5 and 49.5 MiB at g = 8):
+
+| | g = 5 | g = 8 | Closed form |
+|---|---|---|---|
+| slab (tables, box, cuFFT plan) | 142 | 186 | |
+| cold solve | 1652 | 2640 | (V + 34) g P: 1639 / 2622 |
+| warm solve, input held | 2242 | 3582 | (2 V + 34) g P: 2227 / 3563 |
+| `chi_map` march step (3 held deviations, start overwritten by the solution) | 3550–3560 | 5652–5682 | (4 V + 34) g P + slab: 3544 / 5629 |
+
+On the 8 GB card (7.2 to 7.3 GiB free when idle) the full table at 512² leaves about 1.7 GiB:
+one more deviation kept beside the march (0.92 GiB) fits, a second one or a larger window runs
+out of memory, which raises
+`RuntimeError` naming the remedies.

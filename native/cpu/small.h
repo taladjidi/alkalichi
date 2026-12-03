@@ -4,13 +4,16 @@
 #include <cmath>
 #include <utility>
 
+#include "host_device.h"
+
 // Own column-major kernels for the small dense blocks of the pole setup (N3). Accelerate's
 // dgetrf, dgetrs and dgemm do not scale over threads at n <= 29 (rev4 notes), so each thread runs
-// these. Sizes are int, as in LAPACK.
+// these. Sizes are int, as in LAPACK. small_getrf and small_getrs also run on the GPU (the
+// warm start of native/cuda/solve.cu).
 
 // LU factorisation with partial pivoting, as LAPACK dgetrf: piv[k] is the row swapped with row k.
 // Returns 0, or k + 1 when the pivot of column k is exactly zero (the factorisation stops there).
-inline int small_getrf(int n, double* a, int* piv) {
+AK_HOST_DEVICE inline int small_getrf(int n, double* a, int* piv) {
     for (int k = 0; k < n; ++k) {
         int p = k;
         for (int i = k + 1; i < n; ++i) {
@@ -44,7 +47,8 @@ inline int small_getrf(int n, double* a, int* piv) {
 // Solves A X = B with the factors of small_getrf; B is n x nrhs, overwritten by X. The columns
 // are interleaved inside each elimination step (independent chains); each column sees the same
 // operations in the same order as a column-at-a-time solve.
-inline void small_getrs(int n, int nrhs, const double* a, const int* piv, double* b) {
+AK_HOST_DEVICE inline void small_getrs(int n, int nrhs, const double* a, const int* piv,
+                                       double* b) {
     for (int k = 0; k < n; ++k) {
         if (piv[k] != k) {
             for (int c = 0; c < nrhs; ++c) {

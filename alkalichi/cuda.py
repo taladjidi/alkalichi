@@ -1,0 +1,453 @@
+"""CUDA backend of the tier-2 plane slab solve: the optional library _alkalichi_cuda, float64.
+
+The library (native/cuda) is built only on request: ``ALKALICHI_CUDA=1 uv sync`` with the CUDA
+toolkit (CUDACXX and CUDAHOSTCXX pick nvcc and its host compiler; CUDAARCHS defaults to the
+build machine's GPU). Keep ALKALICHI_CUDA=1 (and CUDACXX, CUDAHOSTCXX) exported for every later
+``uv run``, or use ``uv run --no-sync``: uv keys the build on ALKALICHI_CUDA and rebuilds without
+the library when it is unset. `available()` is False without the library, without a CUDA device,
+or for another ABI version; nothing selects it automatically (nonlocal_chi.chi_map method
+"cuda"). The slab functions mirror alkalichi.native's, with their own slab ids. The solve's
+deviation stays on the device as a `DeviceArray`: `np.asarray` copies it to the host,
+`DeviceArray.from_host` uploads a host array.
+"""
+
+import ctypes
+import functools
+import pathlib
+import warnings
+import weakref
+
+import numpy as np
+
+from alkalichi import native
+
+LIBRARY = "_alkalichi_cuda"  # CMake target of native/cuda, PREFIX ""
+AK_DEVICE = 3  # ak_memory AK_DEVICE in native/include/alkalichi/backend.h
+TO_DEVICE = (
+    1  # ak_cuda_copy direction in native/include/alkalichi/cuda.h: host to device
+)
+TO_HOST = 0  # ak_cuda_copy direction: device to host
+MAX_TERMS = (
+    4  # AK_CUDA_MAX_TERMS in native/include/alkalichi/cuda.h: arrays of one combine
+)
+AK_E_MEMORY = native.AK_STATUS_NAMES.index("AK_E_MEMORY")  # ak_status in backend.h
+OUT_OF_MEMORY = (
+    "out of GPU memory: start chi_map without the extrapolation history "
+    "(state._replace(history=())), keep the default reflection-reduced pumping table "
+    "(build_pumping_table(..., use_reflection=True)), or use a smaller window"
+)  # the remedies of AK_E_MEMORY, largest saving first (docs/how-to/nonlocal-slab.md)
+
+_SLABS: dict[int, native._SlabShape] = {}  # shapes of the live CUDA slabs, by id
+
+
+def _declare(lib: ctypes.CDLL) -> None:
+    """Set the ctypes signatures of the library's functions (alkalichi/cuda.h)."""
+    native._declare_slab(lib)
+    lib.ak_cuda_device_count.argtypes = ()
+    lib.ak_cuda_device_count.restype = ctypes.c_int32
+    lib.ak_cuda_alloc.argtypes = (ctypes.c_int64, ctypes.POINTER(ctypes.c_void_p))
+    lib.ak_cuda_alloc.restype = ctypes.c_int
+    lib.ak_cuda_free.argtypes = (ctypes.c_void_p,)
+    lib.ak_cuda_free.restype = ctypes.c_int
+    lib.ak_cuda_copy.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_int32,
+    )
+    lib.ak_cuda_copy.restype = ctypes.c_int
+    lib.ak_cuda_combine.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.c_int64,
+    )
+    lib.ak_cuda_combine.restype = ctypes.c_int
+
+
+def _warn_abi(path: pathlib.Path, found: int | None) -> None:
+    """Warn that the library at path is not used: it reports ABI version found, not ABI_VERSION."""
+    reported = "no ABI version" if found is None else f"ABI version {found}"
+    warnings.warn(
+        f"CUDA library {path} reports {reported}, alkalichi expects {native.ABI_VERSION}: "
+        "it is not used, so method 'cuda' is unavailable; rebuild it "
+        "(ALKALICHI_CUDA=1 uv sync --reinstall-package alkalichi)",
+        UserWarning,
+    )
+
+
+@functools.cache
+def _load() -> ctypes.CDLL | None:
+    """The CUDA library, or None if it is not built, fails to load, has another ABI or sees no device."""
+    path = native._library_path(LIBRARY)
+    if path is None:
+        return None
+    try:
+        lib = ctypes.CDLL(str(path))
+    except OSError:  # no CUDA runtime or driver on this machine
+        return None
+    found = native._abi_version(lib, "ak_cuda_abi_version")
+    if found != native.ABI_VERSION:
+        _warn_abi(path, found)
+        return None  # stale build: its structs and symbols may not match alkalichi.native's
+    else:
+        _declare(lib)
+    return lib if lib.ak_cuda_device_count() > 0 else None
+
+
+def available() -> bool:
+    """True iff the CUDA library is built, loads, matches ABI_VERSION and sees a CUDA device."""
+    return _load() is not None
+
+
+def _library() -> ctypes.CDLL:
+    """The loaded CUDA library; RuntimeError if it is not available."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError("CUDA extension not built or no CUDA device")
+    else:
+        return lib
+
+
+def _check(function: str, status: int) -> None:
+    """Raise RuntimeError naming function unless status is AK_OK; out of memory names the remedies."""
+    match status:
+        case native.AK_OK:
+            pass
+        case _ if status == AK_E_MEMORY:
+            raise RuntimeError(f"{function}: {OUT_OF_MEMORY}")
+        case _:
+            raise native._status_error(function, status)
+
+
+def _free(address: int) -> None:
+    """Free device memory of ak_cuda_alloc (a finalizer: errors are ignored)."""
+    _library().ak_cuda_free(address)
+
+
+class DeviceArray:
+    """A C-contiguous float64 array in device memory, freed once unreachable.
+
+    Not copyable or picklable (copy, deepcopy and pickle raise TypeError): a copy would share the
+    device memory without owning it. Copy it to the host with np.asarray first.
+
+    Attributes:
+        shape: The array's shape.
+        dtype: float64.
+        address: Device address of the first element.
+    """
+
+    dtype = np.dtype(np.float64)
+
+    def __init__(self, shape: tuple[int, ...]) -> None:
+        """Allocate an uninitialised array of shape.
+
+        Args:
+            shape: The array's shape.
+
+        Raises:
+            RuntimeError: If the CUDA library is not available or ak_cuda_alloc fails (out of
+                memory names the remedies).
+        """
+        self.shape = tuple(int(n) for n in shape)
+        out = ctypes.c_void_p()
+        _check(
+            "ak_cuda_alloc",
+            int(_library().ak_cuda_alloc(self.nbytes, ctypes.byref(out))),
+        )
+        self.address = int(out.value or 0)
+        weakref.finalize(self, _free, self.address)
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes of the array."""
+        return int(np.prod(self.shape, dtype=np.int64)) * self.dtype.itemsize
+
+    @classmethod
+    def from_host(cls, values) -> "DeviceArray":
+        """A device copy of the host array values, as float64.
+
+        Args:
+            values: Any array-like.
+
+        Returns:
+            The new DeviceArray.
+
+        Raises:
+            RuntimeError: If the CUDA library is not available or the copy fails.
+        """
+        host = np.ascontiguousarray(values, dtype=np.float64)
+        array = cls(host.shape)
+        _check(
+            "ak_cuda_copy",
+            int(
+                _library().ak_cuda_copy(
+                    array.address, host.ctypes.data, array.nbytes, TO_DEVICE
+                )
+            ),
+        )
+        return array
+
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        """A host copy (np.asarray); ValueError for copy=False, as no host view exists."""
+        if copy is False:
+            raise ValueError("a DeviceArray has no host view; copy it with np.asarray")
+        else:
+            host = np.empty(self.shape)
+        _check(
+            "ak_cuda_copy",
+            int(
+                _library().ak_cuda_copy(
+                    host.ctypes.data, self.address, self.nbytes, TO_HOST
+                )
+            ),
+        )
+        return host if dtype is None else host.astype(dtype, copy=False)
+
+    def __reduce_ex__(self, protocol):
+        """Refuse copy, deepcopy and pickle: a copy would share the device memory it frees."""
+        raise TypeError(
+            "a DeviceArray cannot be copied or pickled; copy it to the host with np.asarray first"
+        )
+
+
+def combine(
+    coefficients: tuple[float, ...], arrays: tuple[DeviceArray, ...]
+) -> DeviceArray:
+    """sum_k coefficients[k] arrays[k] on the device, in one new array (ak_cuda_combine).
+
+    Args:
+        coefficients: One per array, at most MAX_TERMS.
+        arrays: DeviceArrays of one shape.
+
+    Returns:
+        The combination, a new DeviceArray.
+
+    Raises:
+        ValueError: If the counts differ or are outside [1, MAX_TERMS], or the shapes differ.
+        RuntimeError: If ak_cuda_combine fails (out of memory names the remedies).
+    """
+    shapes = {a.shape for a in arrays}
+    if len(coefficients) != len(arrays) or not 1 <= len(arrays) <= MAX_TERMS:
+        raise ValueError(
+            f"need 1 to {MAX_TERMS} arrays, one coefficient each; got {len(arrays)}, "
+            f"{len(coefficients)}"
+        )
+    elif len(shapes) != 1:
+        raise ValueError(f"arrays of one shape needed, got {shapes}")
+    else:
+        out = DeviceArray(arrays[0].shape)
+    addresses = (ctypes.c_void_p * len(arrays))(*(a.address for a in arrays))
+    weights = (ctypes.c_double * len(arrays))(*coefficients)
+    elements = out.nbytes // out.dtype.itemsize
+    _check(
+        "ak_cuda_combine",
+        int(
+            _library().ak_cuda_combine(
+                out.address, addresses, weights, len(arrays), elements
+            )
+        ),
+    )
+    return out
+
+
+def _context() -> native._Context:
+    """ak_context of the CUDA calls: device memory, the legacy default stream, float64."""
+    return native._Context(
+        None, AK_DEVICE, native.N_THREADS, native.PRECISIONS["float64"], 0.0
+    )
+
+
+def _check_even(multiplier: np.ndarray) -> None:
+    """Raise ValueError unless the rfft2 multiplier [Bx, By // 2 + 1] is even, m(-k) = m(k)."""
+    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
+    if not np.array_equal(multiplier, multiplier[mirror]):
+        raise ValueError(
+            "the CUDA slab needs an even multiplier, m(-kx, ky) = m(kx, ky), as kernel_multiplier's"
+        )
+    else:
+        pass
+
+
+def slab_create(
+    mask,
+    multiplier,
+    rate: float,
+    generator,
+    outside,
+    window_shape: tuple[int, int],
+    offset: tuple[int, int],
+) -> int:
+    """Create the operator A M y of one plane slab medium on the GPU (ak_slab_create).
+
+    Args:
+        mask: Cell mask [Bx, By], 0 or 1, one run of 1s per row.
+        multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised; even,
+            m(-k) = m(k), as kernel_multiplier's.
+        rate: Velocity-randomising rate gamma_c, s^-1.
+        generator: S at the table nodes [n_nodes, V, g, g].
+        outside: S0 per class [V, g, g], applied off the window.
+        window_shape: (Wx, Wy).
+        offset: Box index of the window's first pixel.
+
+    Returns:
+        The slab id of the CUDA library; free it with `slab_destroy`.
+
+    Raises:
+        ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
+        RuntimeError: If the library is not available, or ak_slab_create fails (status named).
+    """
+    even = np.asarray(multiplier, dtype=np.float64)
+    _check_even(even)
+    return native._create_slab(
+        _library(),
+        _SLABS,
+        mask,
+        even,
+        rate,
+        generator,
+        outside,
+        window_shape,
+        offset,
+    )
+
+
+def slab_shape(slab_id: int) -> native._SlabShape:
+    """Shapes of a live CUDA slab.
+
+    Args:
+        slab_id: From `slab_create`.
+
+    Returns:
+        Its window, velocity classes, ground states, mask pixels and table nodes.
+
+    Raises:
+        ValueError: For an id `slab_create` did not return or that was destroyed.
+    """
+    return native._registered_shape(_SLABS, slab_id)
+
+
+def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
+    """Set the dwell time and the node interpolation of a CUDA slab (ak_slab_prepare).
+
+    Args:
+        slab_id: From `slab_create`.
+        tau: Dwell time, s (nonlocal_chi._dwell_time).
+        node_index: Lower table node of each window pixel [Wx, Wy] (pumping.interpolation_weights).
+        node_weight: Weight t of the upper node [Wx, Wy].
+
+    Raises:
+        ValueError: If the slab is unknown, node_index is not of an integer dtype or the arrays
+            are not [Wx, Wy].
+        RuntimeError: If ak_slab_prepare fails (status named).
+    """
+    native._prepare_slab(
+        _library(),
+        slab_shape(slab_id).window_shape,
+        _context(),
+        slab_id,
+        tau,
+        node_index,
+        node_weight,
+    )
+
+
+def slab_apply(slab_id: int, velocity: int, packed) -> tuple[np.ndarray, np.ndarray]:
+    """A M y of one velocity class on the GPU, y and the result on the host.
+
+    Args:
+        slab_id: From `slab_create`, after `slab_prepare`.
+        velocity: Class index v.
+        packed: y packed on the mask [g, P] (native.pack).
+
+    Returns:
+        A M y packed [g, P], and the GPU ms of the SLAB_STAGES passes.
+
+    Raises:
+        ValueError: If the slab is unknown or packed is not [g, P].
+        RuntimeError: If ak_slab_apply fails (status named).
+    """
+    shape = slab_shape(slab_id)
+    native._check_packed((shape.n_ground, shape.pixels), np.shape(packed))
+    y = DeviceArray.from_host(packed)
+    out = DeviceArray(y.shape)
+    stage_ms = native._apply_slab(
+        _library(), _context(), slab_id, velocity, y.address, out.address
+    )
+    return np.asarray(out), stage_ms
+
+
+def slab_solve(
+    slab_id: int,
+    intensity,
+    node_index,
+    node_weight,
+    thermal,
+    readout,
+    trace,
+    tolerance: float,
+    restart: int,
+    max_restarts: int,
+    initial=None,
+    *,
+    overwrite: bool = False,
+) -> native.SlabSolution:
+    """Solve every velocity class of a plane slab on the GPU and read chi out (ak_slab_solve).
+
+    Args:
+        slab_id: From `slab_create`; this call prepares it (tau from the intensity).
+        intensity: I on the window [Wx, Wy], W/m^2.
+        node_index: Lower table node of each window pixel [Wx, Wy].
+        node_weight: Weight t of the upper node [Wx, Wy].
+        thermal: p_th [g].
+        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
+        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        tolerance: Relative residual of each class.
+        restart: Krylov dimension, at most native.SLAB_MAX_RESTART.
+        max_restarts: Restarts at most.
+        initial: Previous deviation packed [V, g, P], a DeviceArray (used in place) or a host
+            array (uploaded), or None to start from 0.
+        overwrite: Write the deviation over initial's device memory (one deviation less at the
+            device peak); initial then holds the solution. Ignored without initial.
+
+    Returns:
+        The SlabSolution; its deviation is a DeviceArray (initial itself with overwrite), chi a
+        host array.
+
+    Raises:
+        ValueError: If the slab is unknown, node_index is not of an integer dtype or an array
+            does not fit the slab (checked before any device allocation).
+        RuntimeError: If ak_slab_solve fails (status named; out of memory names the remedies).
+            A NaN residual is returned, not raised.
+    """
+    shape = slab_shape(slab_id)
+    problem = native._slab_problem(
+        shape,
+        None if initial is None else tuple(np.shape(initial)),
+        (intensity, node_index, node_weight, thermal, readout, trace),
+        (tolerance, restart, max_restarts),
+    )
+    start = (
+        initial
+        if initial is None or isinstance(initial, DeviceArray)
+        else DeviceArray.from_host(initial)
+    )
+    deviation = (
+        start
+        if overwrite and start is not None
+        else DeviceArray((shape.n_velocity, shape.n_ground, shape.pixels))
+    )
+    chi, report = native._solve_slab(
+        native._SolveCall(_library(), _context(), slab_id, _check),
+        problem.struct,
+        shape.window_shape,
+        None if start is None else start.address,
+        deviation.address,
+    )
+    return native._slab_solution(chi, deviation, report)
+
+
+def slab_destroy(slab_id: int) -> int:
+    """Destroy a CUDA slab and drop its shapes; returns the ak_status of ak_slab_destroy."""
+    return native._destroy_slab(_library(), _SLABS, slab_id)

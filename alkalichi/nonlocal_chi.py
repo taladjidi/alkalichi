@@ -27,7 +27,7 @@ from jax import Array, tree_util
 from jax.core import Tracer
 from jax.scipy.sparse.linalg import gmres
 
-from alkalichi import native
+from alkalichi import cuda, native
 from alkalichi.ballistic import (
     PlaneGrid,
     RadialGrid,
@@ -47,8 +47,18 @@ RESIDUAL_SLACK = 10.0  # true residual may exceed the Arnoldi estimate by roundi
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
 METHODS = (
     "native",
+    "cuda",
     "jax",
-)  # chi_map solvers: ak_slab_solve (plane grids), or the jitted JAX GMRES
+)  # chi_map solvers: ak_slab_solve of the CPU or the CUDA library (plane grids), or the jitted JAX GMRES
+SLAB_LIBRARIES = {
+    "native": native,
+    "cuda": cuda,
+}  # the slab_* wrappers of each library method
+LIBRARY_NEEDS = {
+    "native": "the native extension",
+    "cuda": "the CUDA extension and a CUDA device: build it with ALKALICHI_CUDA=1 uv sync (CUDACXX, "
+    "CUDAHOSTCXX exported) and keep them exported for every uv run, or use uv run --no-sync",
+}  # what a library method needs, for its ValueError
 EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 60-76 operator calls per slab against 95-96 linear and 149-150 from the last deviation at 128^2 and 256^2, about 4 per class (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
 
 # A SlabState deviation: on the box (JAX array) or packed on the cell's pixels (NumPy array)
@@ -108,9 +118,9 @@ class NonlocalMedium:
         outside: S at I = 0 per class, (n_velocity, n_g, n_g), applied off the window.
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
-        native_slab: The native slab of method "native", {"id": slab id} once created; it is
-            destroyed with the medium. Not carried by dataclasses.replace, copy, deepcopy or
-            pickle: each copy creates its own.
+        slabs: Internal: the slab ids of the library methods ("native", "cuda"), {method: slab
+            id}, each created on first use and destroyed with the medium. Not carried by
+            dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -121,9 +131,7 @@ class NonlocalMedium:
     outside: Array
     weight: Array
     chi_zero: complex
-    native_slab: dict = field(
-        init=False, default_factory=dict, repr=False, compare=False
-    )
+    slabs: dict = field(init=False, default_factory=dict, repr=False, compare=False)
 
     @property
     def wavelength(self) -> float:
@@ -132,7 +140,7 @@ class NonlocalMedium:
 
     def __getstate__(self) -> dict:
         """State for copy, deepcopy and pickle, without the slab: the original's finalizer frees it."""
-        return {**self.__dict__, "native_slab": {}}
+        return {**self.__dict__, "slabs": {}}
 
 
 class SlabState(NamedTuple):
@@ -141,7 +149,8 @@ class SlabState(NamedTuple):
     Attributes:
         deviation: delta = F - p_th: on the box, ``(n_velocity, n_g, *box_shape)``, from method
             "jax"; packed on the cell's pixels in row-major box order, ``(n_velocity, n_g, P)``
-            (alkalichi.native.pack), from method "native". Either method takes either form.
+            (alkalichi.native.pack), from method "native"; the same on the GPU
+            (alkalichi.cuda.DeviceArray) from method "cuda". Every method takes every form.
             n_g counts the table's kept populations: on a reflection-reduced table each is one
             representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
             every sublevel on the box (PumpingTable).
@@ -151,9 +160,9 @@ class SlabState(NamedTuple):
             deviation (see _extrapolate).
     """
 
-    deviation: Array | np.ndarray
+    deviation: Array | np.ndarray | cuda.DeviceArray
     residual: float
-    history: tuple[Array | np.ndarray, ...] = ()
+    history: tuple[Array | np.ndarray | cuda.DeviceArray, ...] = ()
 
 
 def nonlocal_medium(
@@ -448,16 +457,21 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
     )
 
 
-def _check_method(medium: NonlocalMedium, method: str) -> None:
-    """Raise ValueError unless method is in METHODS and, for "native", is built and has a plane grid."""
-    if method not in METHODS:
-        raise ValueError(f"unknown method {method!r}; known: {METHODS}")
-    elif method == "native" and not native.available():
-        raise ValueError("method 'native' needs the native extension; use 'jax'")
-    elif method == "native" and not isinstance(medium.grid, PlaneGrid):
-        raise ValueError("method 'native' needs a plane grid; use 'jax'")
-    else:
-        pass
+def _check_method(grid: PlaneGrid | RadialGrid, method: str) -> None:
+    """Raise ValueError unless method is in METHODS and, for a library method, is available on a plane grid."""
+    match method:
+        case "jax":
+            pass
+        case "native" | "cuda" if not SLAB_LIBRARIES[method].available():
+            raise ValueError(
+                f"method {method!r} needs {LIBRARY_NEEDS[method]}; use 'jax'"
+            )
+        case "native" | "cuda" if not isinstance(grid, PlaneGrid):
+            raise ValueError(f"method {method!r} needs a plane grid; use 'jax'")
+        case "native" | "cuda":
+            pass
+        case _:
+            raise ValueError(f"unknown method {method!r}; known: {METHODS}")
 
 
 def _default_method(medium: NonlocalMedium, intensity) -> str:
@@ -479,25 +493,34 @@ def _converged(state: SlabState, tolerance: float) -> SlabState:
         return state
 
 
-def _packed_shape(medium: NonlocalMedium) -> tuple[int, int, int]:
-    """(n_velocity, n_g, P) of a packed deviation, from the medium's native slab."""
-    shape = native.slab_shape(_slab(medium))
+def _packed_shape(medium: NonlocalMedium, method: str) -> tuple[int, int, int]:
+    """(n_velocity, n_g, P) of a packed deviation, from the medium's slab of library method."""
+    shape = SLAB_LIBRARIES[method].slab_shape(_slab(medium, method))
     return (shape.n_velocity, shape.n_ground, shape.pixels)
 
 
-def _state_layout(medium: NonlocalMedium, deviation, box: tuple) -> str:
+def _packing_method(deviation) -> str:
+    """The library method whose slab gives a packed deviation's shape: "cuda" for a DeviceArray."""
+    return "cuda" if isinstance(deviation, cuda.DeviceArray) else "native"
+
+
+def _state_layout(medium: NonlocalMedium, deviation, box: tuple, method: str) -> str:
     """The form of a state's deviation, "box" or "packed"; ValueError if it fits neither.
 
     Args:
         medium: The medium the state is used on.
         deviation: SlabState.deviation.
         box: (n_velocity, n_g, *box_shape) of a box state.
+        method: Library method whose slab gives the packed shape; it creates no other slab.
+
+    Returns:
+        "box" or "packed".
     """
-    packs = isinstance(medium.grid, PlaneGrid) and native.available()
+    packs = isinstance(medium.grid, PlaneGrid) and SLAB_LIBRARIES[method].available()
     match tuple(deviation.shape):
         case shape if shape == box:
             return "box"
-        case shape if packs and shape == _packed_shape(medium):
+        case shape if packs and shape == _packed_shape(medium, method):
             return "packed"
         case shape:
             raise ValueError(
@@ -505,12 +528,13 @@ def _state_layout(medium: NonlocalMedium, deviation, box: tuple) -> str:
             )
 
 
-def _slab(medium: NonlocalMedium) -> int:
-    """The native slab of a plane medium: created on first use, destroyed with the medium."""
-    if "id" not in medium.native_slab:
+def _slab(medium: NonlocalMedium, method: str = "native") -> int:
+    """The slab of library method of a plane medium: created on first use, destroyed with the medium."""
+    library = SLAB_LIBRARIES[method]
+    if method not in medium.slabs:
         window_x, window_y = medium.grid.window_shape()
         offset_x, offset_y = medium.grid.offset
-        slab_id = native.slab_create(
+        slab_id = library.slab_create(
             medium.mask,
             medium.convolve.keywords["multiplier"],
             medium.transport.rate,
@@ -519,11 +543,11 @@ def _slab(medium: NonlocalMedium) -> int:
             (window_x, window_y),
             (offset_x, offset_y),
         )
-        medium.native_slab["id"] = slab_id
-        weakref.finalize(medium, native.slab_destroy, slab_id)
+        medium.slabs[method] = slab_id
+        weakref.finalize(medium, library.slab_destroy, slab_id)
     else:
         pass
-    return medium.native_slab["id"]
+    return medium.slabs[method]
 
 
 def _extrapolation_coefficients(count: int) -> tuple[int, ...]:
@@ -560,7 +584,9 @@ def _extrapolate(deviations: tuple[Deviation, ...]) -> Deviation:
         return newest
 
 
-def _deviations(initial: SlabState) -> tuple[Array | np.ndarray, ...]:
+def _deviations(
+    initial: SlabState,
+) -> tuple[Array | np.ndarray | cuda.DeviceArray, ...]:
     """The deviations a state extrapolates from.
 
     Args:
@@ -573,7 +599,9 @@ def _deviations(initial: SlabState) -> tuple[Array | np.ndarray, ...]:
 
 
 def _next_state(
-    initial: SlabState | None, deviation: Array | np.ndarray, residual: float
+    initial: SlabState | None,
+    deviation: Array | np.ndarray | cuda.DeviceArray,
+    residual: float,
 ) -> SlabState:
     """The state of a solved slab.
 
@@ -590,20 +618,26 @@ def _next_state(
     return SlabState(deviation, residual, history)
 
 
-def _packed(medium: NonlocalMedium, deviation: Array | np.ndarray) -> np.ndarray:
-    """A state's deviation packed for ak_slab_solve.
+def _packed(
+    medium: NonlocalMedium,
+    deviation: Array | np.ndarray | cuda.DeviceArray,
+    method: str,
+) -> np.ndarray:
+    """A state's deviation packed on the host for ak_slab_solve.
 
     Args:
         medium: The plane medium the state is used on.
-        deviation: A deviation of the state, box (method "jax") or packed (method "native").
+        deviation: A deviation of the state, box (method "jax") or packed (a library method).
+        method: The library method of the solve, whose slab gives the packed shape.
 
     Returns:
-        It packed on the cell's pixels: the array itself if packed, packed from the box if not.
+        It packed on the cell's pixels: the array itself if packed (a host copy of a
+        DeviceArray), packed from the box if not.
 
     Raises:
         ValueError: If it fits neither form (_state_layout).
     """
-    if _state_layout(medium, deviation, _box_state_shape(medium)) == "packed":
+    if _state_layout(medium, deviation, _box_state_shape(medium), method) == "packed":
         return np.asarray(deviation)
     else:
         return native.pack(np.asarray(medium.mask), np.asarray(deviation))
@@ -616,7 +650,44 @@ def _native_initial(
     if initial is None:
         return None
     else:
-        return _extrapolate(tuple(_packed(medium, d) for d in _deviations(initial)))
+        return _extrapolate(
+            tuple(_packed(medium, d, "native") for d in _deviations(initial))
+        )
+
+
+def _on_device(
+    medium: NonlocalMedium, deviation: Array | np.ndarray | cuda.DeviceArray
+) -> cuda.DeviceArray:
+    """A state's deviation packed on the GPU: a DeviceArray itself, else packed and uploaded."""
+    if isinstance(deviation, cuda.DeviceArray):
+        return deviation
+    else:
+        return cuda.DeviceArray.from_host(_packed(medium, deviation, "cuda"))
+
+
+def _device_initial(
+    medium: NonlocalMedium, initial: SlabState | None
+) -> cuda.DeviceArray | None:
+    """The initial deviation on the GPU, extrapolated there from the state's deviations.
+
+    Args:
+        medium: The plane medium the state is used on.
+        initial: The previous slab's state, or None.
+
+    Returns:
+        None without a state; the state's deviation itself without a history; else a new
+        DeviceArray, sum_k c_k deviations[k] (_extrapolation_coefficients) in one device pass.
+        Host deviations are uploaded for the pass and freed after it.
+    """
+    if initial is None:
+        return None
+    else:
+        deviations = tuple(_on_device(medium, d) for d in _deviations(initial))
+    if len(deviations) == 1:
+        return deviations[0]
+    else:
+        coefficients = _extrapolation_coefficients(len(deviations))
+        return cuda.combine(tuple(float(c) for c in coefficients), deviations)
 
 
 def _box_state_shape(medium: NonlocalMedium) -> tuple:
@@ -629,13 +700,16 @@ def _native_chi_map(
     intensity: np.ndarray,
     initial: SlabState | None,
     tolerance: float,
+    method: str,
 ) -> tuple[Array, SlabState]:
-    """chi_map by ak_slab_solve: the whole solve and the readout in one native call."""
+    """chi_map by ak_slab_solve of library method: the whole solve and the readout in one call.
+
+    Method "cuda" extrapolates the start on the GPU and, when the start is a new array (not the
+    state's own deviation), writes the solution over it.
+    """
     table = medium.table
-    start = _native_initial(medium, initial)
     index, weight = interpolation_weights(table.intensities, intensity)
-    solution = native.slab_solve(
-        _slab(medium),
+    problem = (
         intensity,
         np.asarray(index),
         np.asarray(weight),
@@ -645,18 +719,29 @@ def _native_chi_map(
         tolerance,
         KRYLOV_DIMENSION,
         MAX_RESTARTS,
-        start,
     )
+    match method:
+        case "cuda":
+            start = _device_initial(medium, initial)
+            fresh = initial is not None and start is not initial.deviation
+            solution = cuda.slab_solve(
+                _slab(medium, method), *problem, start, overwrite=fresh
+            )
+        case _:
+            start = _native_initial(medium, initial)
+            solution = native.slab_solve(_slab(medium), *problem, start)
     state = _next_state(initial, solution.deviation, solution.residual)
     return jnp.asarray(solution.chi), _converged(state, tolerance)
 
 
-def _boxed(medium: NonlocalMedium, deviation: Array | np.ndarray, box: tuple) -> Array:
+def _boxed(
+    medium: NonlocalMedium, deviation: Array | np.ndarray | cuda.DeviceArray, box: tuple
+) -> Array:
     """A state's deviation on the box for _solve.
 
     Args:
         medium: The medium the state is used on.
-        deviation: A deviation of the state, box (method "jax") or packed (method "native").
+        deviation: A deviation of the state, box (method "jax") or packed (a library method).
         box: (n_velocity, n_g, *box_shape) of a box deviation.
 
     Returns:
@@ -665,7 +750,7 @@ def _boxed(medium: NonlocalMedium, deviation: Array | np.ndarray, box: tuple) ->
     Raises:
         ValueError: If it fits neither form (_state_layout).
     """
-    if _state_layout(medium, deviation, box) == "box":
+    if _state_layout(medium, deviation, box, _packing_method(deviation)) == "box":
         return jnp.asarray(deviation)
     else:
         return jnp.asarray(
@@ -745,9 +830,10 @@ def chi_map(
     """Nonlocal susceptibility of one slab for a frozen intensity map.
 
     Method "native" runs the whole solve and the readout in one call of the CPU library
-    (alkalichi.native.slab_solve, float64); "jax" is the jitted JAX GMRES. Both solve the same
-    system to the same tolerance: their chi agree to within 10 x tolerance of the light-induced
-    change.
+    (alkalichi.native.slab_solve, float64), "cuda" in one call of the CUDA library
+    (alkalichi.cuda.slab_solve, float64, never picked by default); "jax" is the jitted JAX
+    GMRES. All solve the same system to the same tolerance: their chi agree to within
+    10 x tolerance of the light-induced change.
 
     Args:
         medium: Precomputed medium.
@@ -758,37 +844,42 @@ def chi_map(
             EXTRAPOLATION_HISTORY earlier slabs): constant, linear or quadratic in the slab
             index. It saves iterations when successive intensities are a smooth sequence of
             evenly spaced slabs, as in a z march; otherwise it only costs iterations, never
-            accuracy: the solve converges to tolerance from any guess. A state of either method
-            is accepted.
+            accuracy: the solve converges to tolerance from any guess. A state of any method is
+            accepted, its history may mix methods.
         tolerance: Relative residual of the linear solve.
-        method: "native" or "jax"; None picks "native" on a plane grid when the extension is
-            built (and the intensity is not a JAX tracer), else "jax".
+        method: "native", "cuda" or "jax"; None picks "native" on a plane grid when the
+            extension is built (and the intensity is not a JAX tracer), else "jax".
 
     Returns:
         chi on the window, complex, the intensity's shape; and the SlabState, which holds this
         slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
-        n_velocity x n_g x P float64 with method "native" (P the cell's pixels in the window)
-        and n_velocity x n_g x box with "jax". During a call the caller's state (3), the
-        extrapolated guess and the new deviation coexist: about 5 deviations at peak.
+        n_velocity x n_g x P float64 with a library method (P the cell's pixels on the box,
+        810 693 at 512^2 x 25 um) and n_velocity x n_g x box with "jax". During a call the
+        caller's state (3), the extrapolated guess and the new deviation coexist: about 5
+        deviations at peak. Method "cuda" keeps its states on the GPU (cuda.DeviceArray) and
+        writes the solution over the guess: its device peak is 4 deviations, the Krylov basis
+        (KRYLOV_DIMENSION + 4) n_g P float64 and the slab; at 512^2 x 25 um (n_velocity 19)
+        about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8 (docs/how-to/nonlocal-slab.md).
 
     Raises:
         ValueError: If the intensity does not have the window's shape, the initial state does
-            not fit the medium, or the method is unknown or "native" without the extension or
-            on a radial grid.
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+            not fit the medium, or the method is unknown, or "native" or "cuda" without its
+            library (or device) or on a radial grid.
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance, or "cuda" runs out
+            of device memory (the message names the remedies).
     """
     window_shape = medium.grid.window_shape()
     if method is None:
         method = _default_method(medium, intensity)
     else:
-        _check_method(medium, method)
+        _check_method(medium.grid, method)
     if np.shape(intensity) != window_shape:
         raise ValueError(
             f"intensity shape {np.shape(intensity)} differs from the window {window_shape}"
         )
-    elif method == "native":
+    elif method in SLAB_LIBRARIES:
         concrete = np.asarray(intensity, dtype=float)
-        return _native_chi_map(medium, concrete, initial, tolerance)
+        return _native_chi_map(medium, concrete, initial, tolerance, method)
     else:
         return _jax_chi_map(
             medium, jnp.asarray(intensity, dtype=float), initial, tolerance

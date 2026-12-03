@@ -6,20 +6,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <limits>
 
 #include "checks.h"
 #include "export.h"
 #include "pool.h"
 #include "slab_operator.h"
-#include "small.h"
 
 namespace {
 
-constexpr int64_t ROW_ALIGN = 4;   // doubles; scratch rows start on 32 B, FFTW's SIMD alignment
-constexpr int64_t ROW_CHUNK = 1;   // rows per pool task: the work per row varies with the mask
-constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in ak_slab_prepare
-constexpr double MS = 1e3;         // ms per s
+constexpr int64_t ROW_ALIGN = 4; // doubles; scratch rows start on 32 B, FFTW's SIMD alignment
+constexpr int64_t ROW_CHUNK = 1; // rows per pool task: the work per row varies with the mask
+constexpr double MS = 1e3;       // ms per s
 
 using Clock = std::chrono::steady_clock;
 
@@ -44,92 +41,6 @@ fftw_complex* spectrum_row(const Slab& s, int64_t component, int64_t x) {
 
 // ---- ak_slab_create
 
-ak_status check_medium(const ak_slab_medium& m) {
-    if (m.mask == nullptr || m.multiplier == nullptr || m.generator == nullptr ||
-        m.outside == nullptr) {
-        return AK_E_ARG;
-    }
-    if (!aligned(m.mask) || !aligned(m.multiplier) || !aligned(m.generator) ||
-        !aligned(m.outside)) {
-        return AK_E_ALIGN;
-    }
-    const bool box = m.box_x >= 1 && m.box_y >= 1;
-    const bool window = m.window_x >= 1 && m.window_y >= 1 && m.offset_x >= 0 && m.offset_y >= 0 &&
-                        int64_t{m.offset_x} + m.window_x <= m.box_x &&
-                        int64_t{m.offset_y} + m.window_y <= m.box_y;
-    const bool tables =
-        m.n_velocity >= 1 && m.n_ground >= 1 && m.n_ground <= MAX_GROUND && m.n_nodes >= 2;
-    return box && window && tables ? AK_OK : AK_E_SHAPE;
-}
-
-// Mask segment of one row of n values: false if a value is not 0 or 1 or the 1s are not
-// contiguous. An empty row has start == end == 0.
-bool row_span(const double* row, int64_t n, RowSpan& span) {
-    span.start = span.end = 0;
-    bool seen = false;
-    for (int64_t j = 0; j < n; ++j) {
-        if (row[j] != 0.0 && row[j] != 1.0) {
-            return false;
-        }
-        if (row[j] == 0.0) {
-            continue;
-        }
-        if (seen && span.end != j) {
-            return false; // a second segment
-        }
-        span.start = seen ? span.start : j;
-        span.end = j + 1;
-        seen = true;
-    }
-    return true;
-}
-
-ak_status mask_spans(const double* mask, Slab& s) {
-    s.rows.resize(static_cast<std::size_t>(s.box_x));
-    int64_t packed = 0;
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        if (!row_span(mask + x * s.box_y, s.box_y, span)) {
-            return AK_E_SHAPE;
-        }
-        span.packed = packed;
-        packed += span.end - span.start;
-    }
-    s.pixels = packed;
-    return AK_OK;
-}
-
-// Column-major copy dst of the row-major g x g block src.
-void transpose_block(int64_t g, const double* src, double* dst) {
-    for (int64_t i = 0; i < g; ++i) {
-        for (int64_t j = 0; j < g; ++j) {
-            dst[j * g + i] = src[i * g + j];
-        }
-    }
-}
-
-// S nodes [n_nodes][V][g][g] row-major -> [V][n_nodes][g][g] column-major; S0 likewise.
-void copy_tables(const ak_slab_medium& m, Slab& s) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    s.generator.resize(static_cast<std::size_t>(s.n_velocity * s.n_nodes * gg));
-    s.outside.resize(static_cast<std::size_t>(s.n_velocity * gg));
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        for (int64_t k = 0; k < s.n_nodes; ++k) {
-            transpose_block(s.n_ground, m.generator + (k * s.n_velocity + v) * gg,
-                            s.generator.data() + (v * s.n_nodes + k) * gg);
-        }
-        transpose_block(s.n_ground, m.outside + v * gg, s.outside.data() + v * gg);
-    }
-}
-
-void copy_multiplier(const double* multiplier, Slab& s) {
-    const double scale = 1.0 / (static_cast<double>(s.box_x) * static_cast<double>(s.box_y));
-    s.multiplier.resize(static_cast<std::size_t>(s.box_x * s.half));
-    for (std::size_t i = 0; i < s.multiplier.size(); ++i) {
-        s.multiplier[i] = scale * multiplier[i];
-    }
-}
-
 // The spectrum and one scratch slot per pool thread: false if memory cannot be had.
 bool allocate_buffers(Slab& s) {
     s.spectrum = complex_buffer(static_cast<std::size_t>(s.n_ground * s.box_x * s.half));
@@ -143,32 +54,11 @@ bool allocate_buffers(Slab& s) {
     return ok;
 }
 
-void set_sizes(const ak_slab_medium& m, Slab& s) {
-    s.box_x = m.box_x;
-    s.box_y = m.box_y;
-    s.half = m.box_y / 2 + 1;
-    s.window_x = m.window_x;
-    s.window_y = m.window_y;
-    s.offset_x = m.offset_x;
-    s.offset_y = m.offset_y;
-    s.n_velocity = m.n_velocity;
-    s.n_ground = m.n_ground;
-    s.n_nodes = m.n_nodes;
-    s.rate = m.rate;
-}
-
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
-    const ak_status checked = check_medium(m);
-    if (checked != AK_OK) {
-        return checked;
+    const ak_status built = build_tables(m, s);
+    if (built != AK_OK) {
+        return built;
     }
-    set_sizes(m, s);
-    const ak_status spans = mask_spans(m.mask, s);
-    if (spans != AK_OK) {
-        return spans;
-    }
-    copy_multiplier(m.multiplier, s);
-    copy_tables(m, s);
     if (!allocate_buffers(s)) {
         return AK_E_MEMORY;
     }
@@ -176,53 +66,6 @@ ak_status build_slab(const ak_slab_medium& m, Slab& s) {
         static_cast<int>(s.box_x), static_cast<int>(s.box_y), s.scratch[0].rows.get(),
         s.spectrum.get(), s.scratch[0].band.get());
     return s.transforms->ok() ? AK_OK : AK_E_PLAN;
-}
-
-// ---- ak_slab_prepare
-
-bool indices_in_range(const Slab& s, const int32_t* node_index) {
-    const int64_t count = s.window_x * s.window_y;
-    for (int64_t w = 0; w < count; ++w) {
-        if (node_index[w] < 0 || node_index[w] > s.n_nodes - 2) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// dst = (1 - tau S)^-1 of the column-major block src (LU with partial pivoting); NaN if 1 - tau S
-// is exactly singular.
-void invert_block(int64_t g, double tau, const double* src, double* dst) {
-    double a[MAX_GROUND * MAX_GROUND];
-    int pivots[MAX_GROUND];
-    const int n = static_cast<int>(g);
-    for (int64_t i = 0; i < g * g; ++i) {
-        a[i] = -tau * src[i];
-        dst[i] = 0.0;
-    }
-    for (int64_t i = 0; i < g; ++i) {
-        a[i * g + i] += 1.0;
-        dst[i * g + i] = 1.0;
-    }
-    if (small_getrf(n, a, pivots) != 0) {
-        std::fill(dst, dst + g * g, std::numeric_limits<double>::quiet_NaN());
-    } else {
-        small_getrs(n, n, a, pivots, dst);
-    }
-}
-
-void invert_tables(Slab& s, double tau, int32_t threads) {
-    const int64_t g = s.n_ground, gg = g * g;
-    s.inverse.resize(s.generator.size());
-    s.inverse_outside.resize(s.outside.size());
-    const double* generator = s.generator.data();
-    double* inverse = s.inverse.data();
-    parallel_for(s.n_velocity * s.n_nodes, threads, BLOCK_CHUNK, [=](int64_t b, int32_t) {
-        invert_block(g, tau, generator + b * gg, inverse + b * gg);
-    });
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
-    }
 }
 
 } // namespace
@@ -246,16 +89,7 @@ int32_t apply_threads(const Slab& s, const ak_context& ctx) {
 
 ak_status prepare(Slab& s, const ak_context& ctx, double tau, const int32_t* node_index,
                   const double* node_weight) {
-    if (!indices_in_range(s, node_index)) {
-        return AK_E_SHAPE;
-    }
-    const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
-    s.prepared = false; // until the tables below are complete
-    s.node_index.assign(node_index, node_index + count);
-    s.node_weight.assign(node_weight, node_weight + count);
-    invert_tables(s, tau, apply_threads(s, ctx));
-    s.prepared = true;
-    return AK_OK;
+    return prepare_tables(s, tau, node_index, node_weight, apply_threads(s, ctx));
 }
 
 namespace {

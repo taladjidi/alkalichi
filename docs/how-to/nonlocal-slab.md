@@ -98,10 +98,12 @@ extrapolated start may be further off than the last slab's solution; to start fr
 solution alone, drop the history: `state._replace(history=())`.
 
 The state holds the solutions of the last three slabs instead of one. Each is velocity
-classes × ground states × pixels in the cell with `method="native"` (19 × 8 × 795 000
-float64, about 0.9 GiB, at 512² × 25 µm), and × pixels of the padded box with
-`method="jax"` (1125² there, about 1.6 times more). During a call your state, the
-extrapolated start and the new solution coexist: about five such arrays at the peak.
+classes × ground states × pixels of the cell on the box with `method="native"` or
+`method="cuda"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
+default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`), and ×
+pixels of the padded box with `method="jax"` (1125² there, about 1.6 times more). During a
+call your state, the extrapolated start and the new solution coexist: about five such
+arrays at the peak.
 
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
@@ -109,6 +111,32 @@ only method on a radial grid or for a traced intensity under `jax.jit`); both ag
 tolerance, and a state from one method starts the other. Treat the state as opaque except
 for `history`, which you may drop as above: with `method="native"` its `deviation` is a
 NumPy array packed on the cell's pixels, not a box.
+
+On an NVIDIA GPU, `method="cuda"` runs the same float64 solve on the device: on an RTX 3050
+at 512² × 25 µm, 2.5 times faster than `"native"` on 8 CPU threads with the default table and
+2.7 to 2.9 times with its 8 ground states (`benchmarks/README.md`, section "CUDA slab solve"). It is never picked by default and needs the CUDA library, built on request with
+the CUDA toolkit:
+
+```bash
+export ALKALICHI_CUDA=1 CUDACXX=/usr/local/cuda/bin/nvcc CUDAHOSTCXX=g++
+uv sync
+```
+
+`CUDAARCHS` defaults to the GPU of the machine that builds. Keep these variables exported
+for every later `uv run`, or run `uv run --no-sync`: `uv run` rebuilds the package when
+`ALKALICHI_CUDA` changes, and without it the rebuild drops the CUDA library, so
+`method="cuda"` raises `ValueError`.
+
+The state of `method="cuda"` stays on the GPU: its `deviation` and `history` are
+`alkalichi.cuda.DeviceArray`s, which `np.asarray` copies to the host (they cannot be
+copied or pickled as they are). The extrapolated start is formed on the GPU and the
+solution written over it, so the device holds your state's three solutions, one more for
+the start and the solution, the Krylov basis (34 vectors of ground states × cell pixels)
+and the slab: at 512² × 25 µm about 3.5 GiB on the default table and 5.5 GiB with its
+8 ground states. A solve that runs out of device memory raises `RuntimeError` naming the
+remedies: start without the history (`state._replace(history=())`, 1.1 GiB less on the
+default table), keep the default reduced table, or use a smaller window. A state of
+another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
 
 ```{code-cell} python
 fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")
@@ -124,8 +152,9 @@ plt.show()
 the table keeps: one per $m \to -m$ pair, 5 of the 8 sublevels
 ({doc}`../explanation/nonlocal`).
 
-1. If it is packed (`method="native"`, three axes), put it on the box with
-   {func}`~alkalichi.native.unpack` and the medium's mask.
+1. If it is packed (`method="native"` or `"cuda"`, three axes), put it on the box with
+   {func}`~alkalichi.native.unpack` and the medium's mask (`np.asarray` first for a
+   `"cuda"` state).
 2. Map it to every sublevel with `table.orbit`; row $s$ is the sublevel
    `basis.ground[s]` of the table's basis.
 3. Label each row with `basis.labels`: its `.f` and `.m`.

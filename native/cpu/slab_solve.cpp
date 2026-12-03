@@ -8,12 +8,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <limits>
 #include <numeric>
 #include <vector>
 
 #include "checks.h"
 #include "export.h"
+#include "hessenberg.h"
 #include "pool.h"
 #include "slab.h"
 #include "slab_operator.h"
@@ -23,9 +23,8 @@ namespace {
 constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep (64 KiB, in L1/L2)
 constexpr int64_t EXTRA_VECTORS = 2;  // b and y next to the restart + 1 basis vectors
 constexpr int64_t LANES =
-    8; // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
-constexpr double EPS = std::numeric_limits<double>::epsilon(); // jax gmres breakdown threshold
-constexpr double MS = 1e3;                                     // ms per s
+    8;                     // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
+constexpr double MS = 1e3; // ms per s
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
@@ -234,62 +233,6 @@ void apply_operator(Krylov& kr, const double* y, double* out, double* stored) {
     ++kr.calls;
 }
 
-// jax gmres _givens_rotation (real): the rotation that zeroes b against a.
-void givens(double a, double b, double& cs, double& sn) {
-    if (b == 0.0) {
-        cs = 1.0;
-        sn = 0.0;
-    } else if (std::abs(a) < std::abs(b)) {
-        const double t = -a / b, r = 1.0 / std::sqrt(1.0 + t * t);
-        cs = r * t;
-        sn = r;
-    } else {
-        const double t = -b / a, r = 1.0 / std::sqrt(1.0 + t * t);
-        cs = r;
-        sn = r * t;
-    }
-}
-
-void rotate(double* h, int64_t i, double cs, double sn) {
-    const double x = h[i], y = h[i + 1];
-    h[i] = cs * x - sn * y;
-    h[i + 1] = sn * x + cs * y;
-}
-
-// The small problem of one Arnoldi cycle: R column-major [restart][restart + 1], beta, rotations.
-struct Hessenberg {
-    std::vector<double> r, beta, cs, sn;
-    explicit Hessenberg(int32_t restart)
-        : r(static_cast<std::size_t>(restart) * (static_cast<std::size_t>(restart) + 1)),
-          beta(static_cast<std::size_t>(restart) + 1), cs(static_cast<std::size_t>(restart)),
-          sn(static_cast<std::size_t>(restart)) {}
-};
-
-// Rotates column h (k + 2 entries) by the previous rotations and a new one; updates beta.
-void triangularise(Hessenberg& hs, int64_t k, double* h) {
-    for (int64_t i = 0; i < k; ++i) {
-        rotate(h, i, hs.cs[static_cast<std::size_t>(i)], hs.sn[static_cast<std::size_t>(i)]);
-    }
-    double cs = 0.0, sn = 0.0;
-    givens(h[k], h[k + 1], cs, sn);
-    hs.cs[static_cast<std::size_t>(k)] = cs;
-    hs.sn[static_cast<std::size_t>(k)] = sn;
-    rotate(h, k, cs, sn);
-    rotate(hs.beta.data(), k, cs, sn);
-}
-
-// z = R^-1 beta over the first `count` rows (back substitution).
-void back_substitute(const Hessenberg& hs, int64_t count, int32_t restart, double* z) {
-    const int64_t ld = restart + 1;
-    for (int64_t i = count - 1; i >= 0; --i) {
-        double sum = hs.beta[static_cast<std::size_t>(i)];
-        for (int64_t j = i + 1; j < count; ++j) {
-            sum -= hs.r[static_cast<std::size_t>(j * ld + i)] * z[j];
-        }
-        z[i] = sum / hs.r[static_cast<std::size_t>(i * ld + i)];
-    }
-}
-
 // One Arnoldi cycle from V_0 = r / |r| (V_0 holds r on entry); y += V z. Returns nothing: the
 // caller recomputes the true residual.
 void arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
@@ -304,7 +247,7 @@ void arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
         apply_operator(kr, column(kr, k), w, nullptr);
         const double before = gram_dots(kr, k + 1, w, h.data());
         const double after = gram_update(kr, k + 1, h.data(), w);
-        const bool breakdown = !(after > EPS * before);
+        const bool breakdown = !(after > BREAKDOWN * before);
         if (!breakdown) {
             scale_sweep(kr, 1.0 / after, w);
             h[static_cast<std::size_t>(k + 1)] = after;
@@ -369,29 +312,6 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     return r_norm / b_norm;
 }
 
-ak_status check_problem(const Slab& s, const ak_slab_problem* p, const double* initial,
-                        const double* deviation, const double* chi, const ak_slab_report* report) {
-    if (p == nullptr || deviation == nullptr || chi == nullptr || report == nullptr ||
-        p->intensity == nullptr || p->node_index == nullptr || p->node_weight == nullptr ||
-        p->thermal == nullptr || p->readout == nullptr || p->trace == nullptr) {
-        return AK_E_ARG;
-    }
-    if (p->restart < 1 || p->restart > AK_SLAB_MAX_RESTART || p->max_restarts < 0) {
-        return AK_E_ARG;
-    }
-    const bool all_aligned = aligned(p->intensity) && aligned(p->node_index) &&
-                             aligned(p->node_weight) && aligned(p->thermal) &&
-                             aligned(p->readout) && aligned(p->trace) && aligned(initial) &&
-                             aligned(deviation) && aligned(chi) && aligned(report);
-    if (!all_aligned) {
-        return AK_E_ALIGN;
-    }
-    return s.n_ground <= MAX_GROUND ? AK_OK : AK_E_SHAPE;
-}
-
-// The larger residual, NaN if either is (std::max(0.0, NaN) is 0.0).
-double worst(double a, double b) { return std::isnan(a) || a > b ? a : b; }
-
 // Every class, then chi; the slab's lock is held.
 ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
                 double* deviation, double* chi, ak_slab_report& report) {
@@ -452,7 +372,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (context != AK_OK) {
             return context;
         }
-        const ak_status checked = check_problem(*found, problem, initial, deviation, chi, report);
+        const ak_status checked = check_problem(problem, initial, deviation, chi, report);
         if (checked != AK_OK) {
             return checked;
         }

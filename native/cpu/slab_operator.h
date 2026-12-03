@@ -8,22 +8,7 @@
 // The pixel work of the tier-2 plane slab on packed vectors [g][P] of one velocity class: the
 // operator A M y, the right-hand side, the dwell time, the warm start and the chi readout.
 
-// One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
-struct ClassTables {
-    const double* generator; // [n_nodes][g][g]
-    const double* inverse;   // [n_nodes][g][g]
-    const double* outside;
-    const double* inverse_outside;
-};
-
 ClassTables class_tables(const Slab& s, int64_t v);
-
-// The readout of chi on the window: per node and class, sum_c readout_c F_c / sum_c trace_c F_c.
-struct ChiTables {
-    const double* thermal; // [g] p_th
-    const double* readout; // [n_nodes][V][g] complex, interleaved (re, im)
-    const double* trace;   // [n_nodes][V][g]
-};
 
 // out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); stores
 // x = M y in `stored` unless it is null (then pass 3 recomputes M y).

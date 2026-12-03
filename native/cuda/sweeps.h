@@ -1,0 +1,73 @@
+#ifndef ALKALICHI_CUDA_SWEEPS_H
+#define ALKALICHI_CUDA_SWEEPS_H
+
+#include <cstdint>
+
+#include "device.h"
+
+// Vector sweeps of the GMRES (solve.cu) on vectors of n doubles: dot products and updates over up
+// to SWEEP_MAX basis vectors in one pass, reduced in a fixed order (the same sums on every run):
+// per thread over a grid-stride loop, per block (block_sums), then over the blocks (reduce).
+
+// Blocks of a sweep: 32 per SM of the RTX 3050 (20 SMs). 160, 640 and 2560 blocks all ran the
+// sweeps at 210 GB/s, the card's DRAM bandwidth (prototype kernels timed on the box, 2026-12-02).
+constexpr int SWEEP_BLOCKS = 640;
+// Basis vectors per sweep kernel, a template parameter (0..SWEEP_MAX instances): the vectors'
+// sums stay in registers. >= KRYLOV_DIMENSION (alkalichi/nonlocal_chi.py), so the default restart
+// takes one pass.
+constexpr int SWEEP_MAX = 32;
+constexpr int WARP = 32;                    // threads per warp
+constexpr unsigned FULL_MASK = 0xffffffffU; // every lane of a warp
+
+// Sums each of the SUMS values over the block's threads (warp shuffles, then the warps in order):
+// thread 0 holds the block sums on return. Every thread of the block must call it.
+template <int SUMS> __device__ void block_sums(double (&values)[SUMS]) {
+    __shared__ double warps[THREADS / WARP][SUMS];
+    const unsigned lane = threadIdx.x % WARP, warp = threadIdx.x / WARP;
+    for (int i = 0; i < SUMS; ++i) {
+        double v = values[i];
+        for (int offset = WARP / 2; offset > 0; offset /= 2) {
+            v += __shfl_down_sync(FULL_MASK, v, offset);
+        }
+        if (lane == 0) {
+            warps[warp][i] = v;
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        for (int i = 0; i < SUMS; ++i) {
+            double sum = 0.0;
+            for (int k = 0; k < THREADS / WARP; ++k) {
+                sum += warps[k][i];
+            }
+            values[i] = sum;
+        }
+    }
+}
+
+// The reductions' scratch for one solve of Krylov dimension `restart`: block partials
+// [SWEEP_BLOCKS][slots], their sums, and a pinned copy for the host. slots = restart + 2: the dots
+// of up to restart + 1 vectors and w . w.
+struct Sweeps {
+    int64_t slots;
+    Device<double> partial, sums;
+    Pinned<double> host;
+    explicit Sweeps(int64_t restart)
+        : slots(restart + 2), partial(device<double>(SWEEP_BLOCKS * slots)),
+          sums(device<double>(slots)), host(pinned<double>(slots)) {}
+};
+
+// h[i] = U_i . w for i < count, h[count] = w . w, U_i = vectors + i n; waits for them.
+void dots(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count, int64_t n,
+          const double* w, double* h);
+// w -= sum_i c_i U_i for i < count; returns |w| (waits for it).
+double update(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count, int64_t n,
+              const double* c, double* w);
+// Vectors of n doubles a `dots` sweep reads: count basis vectors and w.
+inline int64_t dots_moved(int64_t count) { return count + 1; }
+// Vectors of n doubles an `update` sweep moves: count basis vectors read, w read and written.
+inline int64_t update_moved(int64_t count) { return count + 2; }
+// Sums sw.partial[block][0..count) over `rows` blocks into sw.host (waits for them).
+void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count);
+
+#endif // ALKALICHI_CUDA_SWEEPS_H

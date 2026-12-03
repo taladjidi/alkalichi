@@ -9,8 +9,6 @@ constexpr int MIN_RANK = 3;
 
 } // namespace
 
-bool aligned(const void* p) { return reinterpret_cast<std::uintptr_t>(p) % ALIGNMENT == 0; }
-
 ak_status check_context(const ak_context* ctx) {
     if (ctx == nullptr) {
         return AK_E_SHAPE;

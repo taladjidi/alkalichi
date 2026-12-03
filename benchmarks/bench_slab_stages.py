@@ -18,26 +18,35 @@ The memory peaks are high-water marks of the process: the slab solve is the diff
 --method native times chi_map's native solve (alkalichi.native.slab_solve) instead, without
 building any JAX array of the box: wall s cold and warm (best of --repeats), operator calls, the
 solver's stage ms, and the bandwidth of the operator (stage bytes of bench_slab_native.py, per
-call) and of the vector sweeps (bytes the library counts) against --ceiling.
+call) and of the vector sweeps (bytes the library counts) against --ceiling. --method cuda
+does the same with the CUDA library (alkalichi.cuda.slab_solve): stage ms are GPU ms, the
+device memory is polled with cudaMemGetInfo (CUDART) in untimed solves, the slab's and the
+peaks of a cold solve and of a warm one with its input held, against their closed forms, and
+the CPU-only fields (threads, call bytes, operator and solve bandwidths, ceiling, host memory
+closed form) are null.
 """
 
 import argparse
+import ctypes
 import functools
 import json
 import math
 import os
+import pathlib
 import platform
 import resource
+import threading
 import time
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from alkalichi import native
+from alkalichi import cuda, native, nonlocal_chi
 from alkalichi.ballistic import RadialGrid, plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
+    METHODS,
     RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
     _apply_pixels,
@@ -100,6 +109,26 @@ NATIVE_STAGES = (
     "setup",
     "readout",
 )  # AK_SLAB_SOLVE_STAGES, backend.h
+CUDA_STAGES = (
+    "pump",
+    "convolve",
+    "drain",
+    "sweeps",
+    "setup",
+    "readout",
+)  # AK_SLAB_SOLVE_STAGES of the CUDA library: STAGE_PUMP, _CONVOLVE, _DRAIN (native/cuda/slab.h)
+STAGE_NAMES = {
+    "native": NATIVE_STAGES,
+    "cuda": CUDA_STAGES,
+}  # stage_ms labels per library
+CUDA_EXTRA_VECTORS = 3  # g P vectors of a CUDA solve beside the restart + 1 basis ones: EXTRA_VECTORS, native/cuda/solve.cu
+CUDART = (
+    pathlib.Path(os.environ.get("CUDA_HOME", "/usr/local/cuda"))
+    / "lib64"
+    / "libcudart.so"
+)  # CUDA runtime for cudaMemGetInfo; CUDA_HOME, else the toolkit's default prefix
+POLL_S = 5e-4  # s between two cudaMemGetInfo of a device peak; a solve's arrays live for seconds
+MIB = 2**20  # bytes per MiB, for the device memory
 _CALLS = [0]  # convolutions run by the counting solve
 
 
@@ -127,7 +156,7 @@ def _arguments() -> argparse.Namespace:
     )
     parser.add_argument("--repeats", type=int, default=REPEATS)
     parser.add_argument(
-        "--method", default="jax", choices=("jax", "native"), help="chi_map solver"
+        "--method", default="jax", choices=METHODS, help="chi_map solver"
     )
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
     parser.add_argument(
@@ -347,15 +376,32 @@ def stage_bytes(
     ]
 
 
-def _native_solve(medium, intensity, initial, threads: int) -> native.SlabSolution:
-    """chi_map's native solve, with the counts and stage times chi_map drops."""
+def _native_solve(
+    medium, intensity, initial, method: str, threads: int
+) -> native.SlabSolution:
+    """chi_map's solve of library method, with the counts and stage times chi_map drops.
+
+    Args:
+        medium: A plane medium.
+        intensity: I on its window, W/m^2.
+        initial: Packed start (host or device array), or None for cold.
+        method: "native" or "cuda".
+        threads: Pool size of "native"; unused by "cuda".
+
+    Returns:
+        The library's SlabSolution.
+    """
     table = medium.table
     index, weight = interpolation_weights(table.intensities, intensity)
-    return native.slab_solve(
-        _native_slab(medium), intensity, np.asarray(index), np.asarray(weight), table.thermal,
-        table.readout, table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION, MAX_RESTARTS, initial,
-        threads,
+    arguments = (
+        nonlocal_chi._slab(medium, method), intensity, np.asarray(index), np.asarray(weight),
+        table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION,
+        MAX_RESTARTS, initial,
     )  # fmt: skip
+    if method == "cuda":
+        return cuda.slab_solve(*arguments)
+    else:
+        return native.slab_solve(*arguments, threads)
 
 
 def _native_timed(
@@ -365,7 +411,7 @@ def _native_timed(
     best, best_s = None, math.inf
     for _ in range(args.repeats):
         start = time.perf_counter()
-        solution = _native_solve(medium, intensity, initial, args.threads)
+        solution = _native_solve(medium, intensity, initial, args.method, args.threads)
         seconds = time.perf_counter() - start
         if seconds < best_s:
             best, best_s = solution, seconds
@@ -378,22 +424,52 @@ def _native_timed(
 
 
 def _native_summary(
-    solution: native.SlabSolution, seconds: float, call_bytes: int, ceiling: float
+    solution: native.SlabSolution,
+    seconds: float,
+    call_bytes: int | None,
+    ceiling: float,
+    stages: tuple[str, ...],
 ) -> dict:
-    """Wall s, calls, residual, stage ms and bandwidths of one native solve."""
-    operator_s = solution.stage_ms[:3].sum() / MS
-    sweeps_s = solution.stage_ms[3] / MS
-    operator_rate = solution.operator_calls * call_bytes / operator_s / GIGA
-    sweeps_rate = solution.sweep_bytes / sweeps_s / GIGA
-    total_rate = (
-        (solution.operator_calls * call_bytes + solution.sweep_bytes) / seconds / GIGA
-    )
-    return {
+    """Wall s, calls, residual, stage ms and bandwidths of one library solve.
+
+    Args:
+        solution: The solve's SlabSolution.
+        seconds: Its wall time.
+        call_bytes: Nominal bytes of one CPU operator call, or None (CUDA): the operator, solve
+            and ceiling figures are then null.
+        ceiling: Memory bandwidth, GB/s.
+        stages: Labels of solution.stage_ms (STAGE_NAMES).
+
+    Returns:
+        The JSON fields of the solve.
+    """
+    sweeps_rate = solution.sweep_bytes / (solution.stage_ms[3] / MS) / GIGA
+    summary = {
         "s": _significant(seconds), "operator_calls": solution.operator_calls, "residual": solution.residual,
-        "stage_ms": dict(zip(NATIVE_STAGES, (_significant(x) for x in solution.stage_ms), strict=True)),
-        "operator_gb_s": _significant(operator_rate), "sweeps_gb_s": _significant(sweeps_rate),
-        "solve_gb_s": _significant(total_rate), "ceiling_share": _significant(total_rate / ceiling),
+        "stage_ms": dict(zip(stages, (_significant(x) for x in solution.stage_ms), strict=True)),
+        "sweeps_gb_s": _significant(sweeps_rate),
     }  # fmt: skip
+    if call_bytes is None:
+        return {
+            **summary,
+            "operator_gb_s": None,
+            "solve_gb_s": None,
+            "ceiling_share": None,
+        }
+    else:
+        operator_s = solution.stage_ms[:3].sum() / MS
+        operator_rate = solution.operator_calls * call_bytes / operator_s / GIGA
+        total_rate = (
+            (solution.operator_calls * call_bytes + solution.sweep_bytes)
+            / seconds
+            / GIGA
+        )
+    return {
+        **summary,
+        "operator_gb_s": _significant(operator_rate),
+        "solve_gb_s": _significant(total_rate),
+        "ceiling_share": _significant(total_rate / ceiling),
+    }
 
 
 def _native_memory_gib(
@@ -413,11 +489,77 @@ def _native_memory_gib(
     return _significant((vectors + spectrum + scratch) / GIB)
 
 
-def _native_slab(medium) -> int:
-    """The medium's native slab (nonlocal_chi._slab), imported here to keep the JAX path apart."""
-    from alkalichi.nonlocal_chi import _slab as slab
+@functools.cache
+def _cudart() -> ctypes.CDLL:
+    """The CUDA runtime at CUDART, loaded once."""
+    return ctypes.CDLL(str(CUDART))
 
-    return slab(medium)
+
+def _gpu_used() -> int:
+    """Device bytes in use (total - free of cudaMemGetInfo), all processes."""
+    free, total = ctypes.c_size_t(), ctypes.c_size_t()
+    status = _cudart().cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total))
+    if status != 0:
+        raise RuntimeError(f"cudaMemGetInfo failed with cudaError {status}")
+    else:
+        return total.value - free.value
+
+
+class GpuPeak:
+    """Context manager: the largest _gpu_used() while it is open, polled every POLL_S.
+
+    Attributes:
+        peak: Largest bytes in use seen.
+    """
+
+    def __enter__(self) -> "GpuPeak":
+        """Start polling."""
+        self.peak = _gpu_used()
+        self._open = True
+        self._thread = threading.Thread(target=self._poll)
+        self._thread.start()
+        return self
+
+    def _poll(self) -> None:
+        """Record the bytes in use until __exit__."""
+        while self._open:
+            self.peak = max(self.peak, _gpu_used())
+            time.sleep(POLL_S)
+
+    def __exit__(self, *exception) -> None:
+        """Stop polling."""
+        self._open = False
+        self._thread.join()
+
+
+def _gpu_memory(medium, intensity, before: int) -> dict[str, float]:
+    """Device MiB of the CUDA slab and of an untimed cold and warm solve, with closed forms.
+
+    Args:
+        medium: A plane medium whose CUDA slab exists.
+        intensity: The cold slab's intensity; the warm one is WARM_FACTOR of it.
+        before: _gpu_used() before the slab was created.
+
+    Returns:
+        "slab" (after creation - before), "cold_peak" and "warm_peak_with_input" (above the
+        slab), and their closed forms: the deviation V g P and the restart + 1 +
+        CUDA_EXTRA_VECTORS vectors of g P float64, plus one more deviation held warm.
+    """
+    after_slab = _gpu_used()
+    with GpuPeak() as cold_peak:
+        cold = _native_solve(medium, intensity, None, "cuda", 0)
+    with GpuPeak() as warm_peak:
+        _native_solve(medium, WARM_FACTOR * intensity, cold.deviation, "cuda", 0)
+    n_velocity, n_ground, pixels = cold.deviation.shape
+    vector = n_ground * pixels * REAL
+    cold_form = (n_velocity + KRYLOV_DIMENSION + 1 + CUDA_EXTRA_VECTORS) * vector
+    return {
+        "slab": _significant((after_slab - before) / MIB),
+        "cold_peak": _significant((cold_peak.peak - after_slab) / MIB),
+        "warm_peak_with_input": _significant((warm_peak.peak - after_slab) / MIB),
+        "cold_closed_form": _significant(cold_form / MIB),
+        "warm_closed_form": _significant((cold_form + n_velocity * vector) / MIB),
+    }
 
 
 def _native_main(args: argparse.Namespace) -> None:
@@ -425,7 +567,10 @@ def _native_main(args: argparse.Namespace) -> None:
     medium, intensity = _medium(args)
     grid = medium.grid
     window_shape, box_shape = grid.window_shape(), tuple(grid.box_shape)
-    _native_slab(medium)
+    on_gpu = args.method == "cuda"
+    before = _gpu_used() if on_gpu else 0
+    nonlocal_chi._slab(medium, args.method)
+    gpu_mib = _gpu_memory(medium, intensity, before) if on_gpu else None
     after_setup = _peak_bytes()
     cold, cold_s = _native_timed(medium, intensity, None, args)
     after_solve = _peak_bytes()
@@ -435,19 +580,24 @@ def _native_main(args: argparse.Namespace) -> None:
         warm,
     )
     shape = cold.deviation.shape
-    call_bytes = sum(
-        stage_bytes(shape[1], box_shape, shape[2], math.prod(window_shape))
+    call_bytes = (
+        None
+        if on_gpu
+        else sum(stage_bytes(shape[1], box_shape, shape[2], math.prod(window_shape)))
     )
+    stages = STAGE_NAMES[args.method]
     print(json.dumps({
-        "method": "native", "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
-        "threads": args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
+        "method": args.method, "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
+        "threads": None if on_gpu else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(window_shape), "box": list(box_shape), "pixel_m": args.pixel, "pixels": shape[2],
         "n_velocity": shape[0], "n_ground": shape[1], "restart": KRYLOV_DIMENSION, "power_w": POWER,
-        "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes, "ceiling_gb_s": args.ceiling,
-        "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling),
-        "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling),
+        "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes,
+        "ceiling_gb_s": None if on_gpu else args.ceiling,
+        "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling, stages),
+        "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling, stages),
         "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
-        "memory_closed_form_gib": _native_memory_gib(medium, shape, args.threads),
+        "memory_closed_form_gib": None if on_gpu else _native_memory_gib(medium, shape, args.threads),
+        "gpu_mib": gpu_mib,
     }))  # fmt: skip
 
 
@@ -455,7 +605,7 @@ def main() -> None:
     """Time the slab solve and its stages and print them with the configuration."""
     args = _arguments()
     jax.config.update("jax_platforms", PLATFORMS[args.backend])
-    if args.method == "native":
+    if args.method != "jax":
         _native_main(args)
         return
     medium, intensity = _medium(args)

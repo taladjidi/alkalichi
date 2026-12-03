@@ -45,7 +45,7 @@ metadata.version.provider = "scikit_build_core.metadata.regex"
 metadata.version.input = "alkalichi/__init__.py"
 
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { file = "CMakeLists.txt" }, { file = "native/**/*" }, { file = "alkalichi/__init__.py" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "CMakeLists.txt" }, { file = "native/**/*" }, { file = "alkalichi/__init__.py" }, { env = "ALKALICHI_CUDA" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

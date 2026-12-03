@@ -12,7 +12,7 @@ from unittest import mock
 import jax
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi
+from alkalichi import cuda, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -56,7 +56,10 @@ MARCHES = {
     "jax": ("jax",) * MARCH_SLABS,
     "to-native": ("native", "jax", "native", "jax", "native"),
     "to-jax": ("jax", "native", "jax", "native", "jax"),
-}  # method of each slab of the march test; the crossings hand mixed box and packed histories over
+    "cuda": ("cuda",) * MARCH_SLABS,
+    "to-cuda": ("cuda", "jax", "native", "jax", "cuda"),
+    "from-cuda": ("native", "cuda", "jax", "cuda", "native"),
+}  # method of each slab of the march test; the crossings hand mixed box, packed and device histories over
 GUESS_COEFFICIENTS = (
     (1.0,),
     (2.0, -1.0),
@@ -65,7 +68,11 @@ GUESS_COEFFICIENTS = (
 SOLVERS = {
     "native": (native, "slab_solve"),
     "jax": (nonlocal_chi, "_solve"),
+    "cuda": (cuda, "slab_solve"),
 }  # per method, the function chi_map hands its start to, as its argument `initial`
+NEEDS_DEVICE = pytest.mark.skipif(
+    not cuda.available(), reason="CUDA extension or CUDA device missing"
+)  # marks a march that runs method "cuda"
 PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
 START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured
 TAU_RTOL = (
@@ -197,9 +204,9 @@ def _in_layout(medium, deviation, method):
     deviation = np.asarray(deviation)
     mask = np.asarray(medium.mask)
     match (method, deviation.ndim == PACKED_NDIM):
-        case ("native", True) | ("jax", False):
+        case ("native" | "cuda", True) | ("jax", False):
             return deviation
-        case ("native", False):
+        case ("native" | "cuda", False):
             return native.pack(mask, deviation)
         case _:
             return native.unpack(mask, deviation)
@@ -214,17 +221,35 @@ def _expected_start(medium, state, held, method):
     )
 
 
+def _recorded(solver, starts, *args, **kwargs):
+    """solver(*args, **kwargs), its `initial` copied to the host into starts before the call.
+
+    Method "cuda" writes the solution over a fresh device start, so it is read before the solve.
+    """
+    call = inspect.signature(solver).bind(*args, **kwargs)
+    starts.append(np.array(call.arguments["initial"]))
+    return solver(*args, **kwargs)
+
+
 def _chi_map_start(medium, intensity, state, method):
     """chi_map's chi and state, and the start it handed to its solver."""
     module, name = SOLVERS[method]
-    solver = getattr(module, name)
-    with mock.patch.object(module, name, wraps=solver) as spy:
+    starts = []
+    recorder = functools.partial(_recorded, getattr(module, name), starts)
+    with mock.patch.object(module, name, recorder):
         chi, solved = chi_map(medium, intensity, state, method=method)
-    call = inspect.signature(solver).bind(*spy.call_args.args, **spy.call_args.kwargs)
-    return chi, solved, np.asarray(call.arguments["initial"])
+    (start,) = starts
+    return chi, solved, start
 
 
-@pytest.mark.parametrize("methods", MARCHES.values(), ids=MARCHES.keys())
+@pytest.mark.parametrize(
+    "methods",
+    [
+        pytest.param(methods, marks=[NEEDS_DEVICE] if "cuda" in methods else [])
+        for methods in MARCHES.values()
+    ],
+    ids=MARCHES.keys(),
+)
 def test_march_extrapolates_the_initial_guess(methods):
     """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
 
@@ -299,10 +324,10 @@ def test_slab_lives_and_dies_with_its_medium():
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     chi_map(medium, intensity, method="native")
-    slab_id = medium.native_slab["id"]
+    slab_id = medium.slabs["native"]
     chi_map(medium, intensity, method="native")
-    assert medium.native_slab["id"] == slab_id
-    assert dataclasses.replace(medium).native_slab == {}
+    assert medium.slabs["native"] == slab_id
+    assert dataclasses.replace(medium).slabs == {}
     del medium
     gc.collect()
     with pytest.raises(ValueError, match="unknown slab"):
@@ -354,14 +379,14 @@ def test_copies_create_their_own_slab(duplicate):
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     chi, _ = chi_map(medium, intensity, method="native")
-    original = medium.native_slab["id"]
+    original = medium.slabs["native"]
     twin = duplicate(medium)
-    assert twin.native_slab == {}
+    assert twin.slabs == {}
     del medium
     gc.collect()
     twin_chi, _ = chi_map(twin, intensity, method="native")
     np.testing.assert_array_equal(np.asarray(twin_chi), np.asarray(chi))
-    assert twin.native_slab["id"] != original
+    assert twin.slabs["native"] != original
 
 
 def test_chi_and_state_are_bitwise_at_any_thread_count():
