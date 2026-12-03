@@ -35,15 +35,11 @@ TO_HOST = 0  # ak_cuda_copy direction: device to host
 AK_E_MEMORY = native.AK_STATUS_NAMES.index("AK_E_MEMORY")  # ak_status in backend.h
 AK_E_CONVERGE = native.AK_STATUS_NAMES.index("AK_E_CONVERGE")  # ak_status in backend.h
 SOLVER_PRECISIONS = {
-    "float64": 0,
-    "float32": 1,
+    **native.PRECISIONS,
     "mixed": 2,
-}  # slab_solve's solvers (steady.SOLVER_PRECISION names): ak_precision AK_F64, AK_F32, AK_MIXED in backend.h
+}  # slab_solve's solvers (steady.SOLVER_PRECISION names): ak_precision, AK_MIXED in backend.h
 CUDA_ARRAY_INTERFACE = 3  # __cuda_array_interface__ version (numba.readthedocs.io)
 DEVICE_INTENSITY = np.dtype(np.float64)  # what slab_solve reads from a device intensity
-MAX_CORRECTIONS = (
-    3  # float32 corrections of a "mixed" class (native/cuda/solve.cu MAX_CORRECTIONS)
-)
 OUT_OF_MEMORY = (
     "out of GPU memory: start chi_map without the extrapolation history "
     "(state._replace(history=())), keep the default reflection-reduced pumping table "
@@ -133,8 +129,8 @@ def _check(function: str, status: int) -> None:
         case _ if status == AK_E_CONVERGE:
             raise RuntimeError(
                 f"{function} did not converge: a velocity class stays above the tolerance after "
-                f"{MAX_CORRECTIONS} float32 corrections of its float64 residual (solver 'float64' "
-                "solves in float64)"
+                "the float32 corrections of its float64 residual; loosen the tolerance or use "
+                "method 'native' (cuda.slab_solve(solver='float64') solves in float64)"
             )
         case _:
             raise native._status_error(function, status)
@@ -147,6 +143,9 @@ def _free(address: int) -> None:
 
 class DeviceArray:
     """A C-contiguous float64 (or complex128) array in device memory, freed once unreachable.
+
+    It owns its memory (one device allocation, freed when the array is collected or at
+    interpreter exit): destroying the slab that filled it leaves it valid.
 
     Not copyable or picklable (copy, deepcopy and pickle raise TypeError): a copy would share the
     device memory without owning it. Copy it to the host with np.asarray first, or view it on the
@@ -495,7 +494,9 @@ def slab_solve(
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
             intensity, as `slab_prepare`).
         intensity: I on the window [Wx, Wy], W/m^2: a host array, or a float64 C-contiguous
-            device array (__cuda_array_interface__; the solve runs on its stream).
+            device array (__cuda_array_interface__). The solve runs on the stream that
+            interface reports and has finished on return (chi reports no stream): work that
+            fills the intensity on another stream must have finished before the call.
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
         trace: Trace vectors at the table nodes [n_nodes, V, g].

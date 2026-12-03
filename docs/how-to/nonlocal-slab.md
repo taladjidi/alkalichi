@@ -138,8 +138,11 @@ tolerance, and a state from one method starts the other. Treat the state as opaq
 its history with `state.restart()` as above): with `method="native"` its `deviation` is a
 NumPy array packed on the cell's pixels, not a box.
 
-On an NVIDIA GPU, `method="cuda"` runs the same float64 solve on the device: on an RTX 3050
-at 512² × 25 µm, 2.5 times faster than `"native"` on 8 CPU threads with the default table and
+On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, each
+velocity class checked by one float64 residual and corrected in float32 until it meets the
+tolerance (`RuntimeError` after three corrections), or in float32 alone under
+`set_precision("float32")`. With the earlier float64 solver, on an RTX 3050
+at 512² × 25 µm, it ran 2.5 times faster than `"native"` on 8 CPU threads with the default table and
 2.7 to 2.9 times with its 8 ground states (`benchmarks/README.md`, section "CUDA slab solve"). It is never picked by default and needs the CUDA library, built on request with
 the CUDA toolkit:
 

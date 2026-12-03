@@ -88,6 +88,8 @@ WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs of the march test (tests/
 MARCH_SLABS = (
     5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
 )
+TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
+FAINT = 1e-9  # intensity / first table node whose interpolation weight is lost in float32 (below 2^-25 = 3e-8)
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
@@ -172,13 +174,15 @@ def _library_solve(
 ):
     """library.slab_solve of chi_map's problem on the medium's slab of that library.
 
-    options: keywords of cuda.slab_solve (solver); max_restarts, else MAX_RESTARTS.
+    options: keywords of cuda.slab_solve (solver); max_restarts, else MAX_RESTARTS; tolerance,
+    else SOLVE_TOLERANCE.
     """
     table = medium.table
     method = "cuda" if library is cuda else "native"
     max_restarts = options.pop("max_restarts", MAX_RESTARTS)
+    tolerance = options.pop("tolerance", SOLVE_TOLERANCE)
     return library.slab_solve(
-        _slab(medium, method), intensity, table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, restart,
+        _slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, restart,
         max_restarts, initial, **options,
     )  # fmt: skip
 
@@ -270,13 +274,60 @@ def test_mixed_raises_where_float64_reports_a_miss(solver):
     intensity = _gaussian(radius, POWER, WAIST)
     if solver == "mixed":
         with pytest.raises(
-            RuntimeError, match=r"did not converge.*3 float32 corrections"
+            RuntimeError, match=r"did not converge.*float32 corrections"
         ):
             _library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
     else:
         solved = _library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
         assert solved.residual > SOLVE_TOLERANCE
         assert solved.operator_calls == 0
+
+
+@needs_device
+def test_mixed_corrections_reach_a_tolerance_below_float32():
+    """At TIGHT_TOLERANCE the float32 GMRES alone stops short; "mixed" gets there by corrections."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    alone = _library_solve(
+        cuda, medium, intensity, solver="float32", tolerance=TIGHT_TOLERANCE
+    )
+    assert (
+        operator_residuals(medium, intensity, alone.deviation).max() > TIGHT_TOLERANCE
+    )
+    mixed = _library_solve(
+        cuda, medium, intensity, solver="mixed", tolerance=TIGHT_TOLERANCE
+    )
+    true_residual = operator_residuals(medium, intensity, mixed.deviation).max()
+    assert true_residual <= TIGHT_TOLERANCE
+    assert mixed.residual == pytest.approx(true_residual, abs=RESIDUAL_ATOL)
+    exact = _library_solve(
+        cuda, medium, intensity, solver="float64", tolerance=TIGHT_TOLERANCE
+    )
+    assert (
+        _chi_error(mixed.chi, exact.chi, medium.chi_zero) <= CHI_SLACK * TIGHT_TOLERANCE
+    )
+
+
+@needs_device
+def test_mixed_solves_a_drive_that_rounds_to_zero_in_float32():
+    """A uniform beam of FAINT x the first table node: its float32 drive is 0, its float64 one not."""
+    medium, _ = _medium(SMALL_WINDOW)
+    intensity = np.full(
+        medium.grid.window_shape(), FAINT * float(medium.table.intensities[1])
+    )
+    exact = _library_solve(cuda, medium, intensity, solver="float64")
+    mixed = _library_solve(cuda, medium, intensity, solver="mixed")
+    assert np.abs(np.asarray(exact.deviation)).max() > 0.0
+    assert mixed.residual <= SOLVE_TOLERANCE
+    assert (
+        operator_residuals(medium, intensity, mixed.deviation).max() <= SOLVE_TOLERANCE
+    )
+    np.testing.assert_allclose(
+        np.asarray(mixed.deviation),
+        np.asarray(exact.deviation),
+        rtol=0,
+        atol=CHI_SLACK * SOLVE_TOLERANCE * np.abs(np.asarray(exact.deviation)).max(),
+    )
 
 
 def test_unknown_solver_raises():
@@ -482,7 +533,7 @@ def test_device_array_round_trip():
     host = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
     device = cuda.DeviceArray.from_host(host)
     np.testing.assert_array_equal(np.asarray(device), host)
-    # JAX reads its __cuda_array_interface__ first: a CPU JAX must still get the values.
+    # jnp.asarray reads __jax_array__ (a host copy): a CPU JAX must still get the values.
     np.testing.assert_array_equal(np.asarray(jnp.asarray(device)), host)
     assert np.asarray(device, dtype=np.float32).dtype == np.float32
     with pytest.raises(ValueError, match="no host view"):

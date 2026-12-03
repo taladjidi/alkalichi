@@ -43,7 +43,7 @@ RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6, cold (docs/reference/tier2-accuracy.md); warm, on a 200-slab NLSE march, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 9-20 operator calls to reach SOLVE_TOLERANCE on the owner regime, inside one restart cycle (docs/reference/tier2-accuracy.md)
 MAX_RESTARTS = 40  # GMRES outer iterations
-RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" and "cuda" form it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recompute the true one after a miss
+RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
 METHODS = (
     "native",
@@ -1310,7 +1310,8 @@ def chi_map(
         intensity: I on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a radial grid.
             Pixels outside the cell use the thermal populations (no vapour there physically).
             With "cuda" it may also be a float64 C-contiguous device array of the window's shape
-            (__cuda_array_interface__, e.g. a CuPy array; the solve runs on its stream).
+            (__cuda_array_interface__, e.g. a CuPy array): the solve runs on the stream the
+            interface reports, so work that fills the array on another stream must have finished.
             On a plane grid it may also be finer than the window, (f_x n_x, f_y n_y) with whole
             f_x, f_y >= 1 (not both 1), not with "cuda" ("metal" solves on the GPU and reads chi
             out on the CPU): the medium is then built on the
@@ -1367,18 +1368,22 @@ def chi_map(
         P float32, and a float32 transform box, beside its slab: 80, 317 and 1265 MB at 128^2,
         256^2 and 512^2 (19 x 5, boxes 288^2, 576^2, 1152^2); its float64 check holds one CPU
         slab. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its device peak is
-        4 deviations, the Krylov basis (KRYLOV_DIMENSION + 4) n_g P float64 and the slab; at
-        512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8
-        (docs/how-to/nonlocal-slab.md).
+        4 deviations, the Krylov basis and the slab. With the float64 solver
+        (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 4) n_g P float64:
+        at 512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8
+        (docs/how-to/nonlocal-slab.md); the default's basis is float32, one vector more, its
+        peak not measured.
 
     Raises:
         ValueError: If the intensity is neither the window's shape nor a whole multiple of
-            it, or finer than the window on a radial grid or with "cuda"; if the
+            it, or finer than the window on a radial grid or with "cuda"; if a device
+            intensity is not float64, C-contiguous and of the window's shape; if the
             initial state does not fit the medium, or the method is unknown, or "native",
             "cuda" or "metal" without its library (or device) or on a radial grid.
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal": the
-            tolerance itself, after its refinements), or "cuda" runs out of device memory (the
-            message names the remedies).
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal" and "cuda":
+            the tolerance itself, after their float32 corrections; "cuda" under
+            set_precision("float32"): RESIDUAL_SLACK x tolerance on its float32 residual), or
+            "cuda" runs out of device memory (the message names the remedies).
 
     Notes:
         For a finer intensity the factors are implicit in the shape ratio: nothing records them,

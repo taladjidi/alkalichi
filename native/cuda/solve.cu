@@ -35,6 +35,10 @@ template <class T> constexpr int64_t EXTRA_VECTORS = std::is_same_v<T, float> ? 
 // the float32 GMRES stops within about its rounding of the tolerance, so one correction is the
 // rule and three leave room for a slow one.
 constexpr int MAX_CORRECTIONS = 3;
+// Least relative residual a float32 GMRES is asked for (none in float64): below it the float32
+// operator stagnates on its rounding (native/metal/solve.cpp INNER_FLOOR); AK_MIXED reaches a
+// smaller tolerance through its corrections.
+template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 static_assert(STAGE_SETUP == STAGE_SWEEPS + 1, "stage_ms layout of ak_slab_report");
@@ -217,7 +221,8 @@ struct ClassResult {
 
 // GMRES for one class, as the CPU's: b - A M y from the operator, or formed from the last cycle's
 // basis when that met the tolerance. For float, delta = M y in float64, then with `wide_thermal`
-// (AK_MIXED) the float64 residual and its corrections.
+// (AK_MIXED) the float64 residual and its corrections; a drive that rounds to 0 in float32 is
+// then judged, and solved, from its float64 residual.
 template <class T>
 ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const double* initial,
                         double tau, const double* wide_thermal, T* rhs) {
@@ -234,14 +239,22 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
     const std::size_t wide_bytes = static_cast<std::size_t>(kr.n) * sizeof(double);
     if (reference == 0.0) {
         check(cudaMemsetAsync(kr.delta, 0, wide_bytes, kr.stream));
-        return {0.0, true};
+        if (wide_thermal == nullptr) {
+            return {0.0, true};
+        } else {
+            // AK_MIXED: delta = 0 goes to the float64 residual below
+        }
     }
-    const double atol = problem.tolerance * reference;
-    const double r_norm = gmres(kr, problem, first.norm, atol);
+    const double atol = std::max(problem.tolerance, STOP_FLOOR<T>) * reference;
+    const double r_norm = reference == 0.0 ? 0.0 : gmres(kr, problem, first.norm, atol);
     if constexpr (std::is_same_v<T, double>) {
         return {r_norm / reference, true};
     } else {
-        apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
+        if (reference != 0.0) {
+            apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
+        } else {
+            // delta = 0 already
+        }
         if (wide_thermal == nullptr) { // AK_F32: the float32 GMRES's own residual
             return {r_norm / reference, true};
         } else {
@@ -250,6 +263,11 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
         const Residual verdict = certify(kr, wide_thermal, rhs);
         double wide_norm = verdict.norm;
         const double wide_reference = tau * verdict.drive;
+        if (wide_reference == 0.0) { // no drive in float64 either: delta = 0 is the solution
+            return {0.0, true};
+        } else {
+            // judged against the float64 reference below
+        }
         const double wide_atol = problem.tolerance * wide_reference;
         for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
             Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, r0 = r
@@ -259,7 +277,7 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
             check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
             check(
                 cudaMemcpyAsync(column(fix, 0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
-            gmres(fix, problem, wide_norm, wide_atol);
+            gmres(fix, problem, wide_norm, std::max(wide_atol, STOP_FLOOR<float> * wide_norm));
             apply_preconditioner<float>(fix.s, fix.stream, fix.v, fix.y, fix.delta, true);
             kr.calls = fix.calls;
             kr.moved = fix.moved;

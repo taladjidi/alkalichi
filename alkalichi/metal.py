@@ -360,12 +360,13 @@ def slab_solve(
         (tolerance, restart, max_restarts),
     )
     deviation = native._solution_buffer(shape, start, overwrite)
-    chi, report = native._solve_slab(
+    chi = np.empty(shape.window_shape, dtype=np.complex128)
+    report = native._solve_slab(
         native._SlabCall(_library(), _context(n_threads), slab_id),
         problem.struct,
-        shape.window_shape,
         None if start is None else start.ctypes.data,
         deviation.ctypes.data,
+        chi.ctypes.data,
     )
     if not report.residual <= tolerance:
         stats = slab_stats(slab_id)
