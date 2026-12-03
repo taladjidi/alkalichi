@@ -1,0 +1,57 @@
+# Approximations of each tier
+
+The approximations made by each tier of {doc}`../explanation/tiers`, where they are made in
+the code, and their size at the working point (−2.5 GHz from F = 2 → F′ = 3, 5 W,
+$w$ = 2.23 mm, 150 °C, 20 cm cell) where it has been measured or estimated. "Estimate"
+marks a size that was reasoned, not measured. Ratios are of
+$\operatorname{Re}\chi - \operatorname{Re}\chi(0)$ in radial bins of 0.558 mm, with 1σ
+errors on the last digit; they were measured once and are not recomputed when the docs are
+built.
+
+## Shared by all tiers
+
+| Approximation | In the code | Size |
+|---|---|---|
+| No magnetic field, $\pi$ light: only the $\Delta m = 0$ sector of the density matrix is kept | {func}`~alkalichi.liouvillian.delta_m_sector`, {func}`~alkalichi.liouvillian.build_superoperators`, {func}`~alkalichi.table.production_basis` | Exact at $B = 0$. In an unshielded cell the ⁸⁷Rb F = 2 Larmor period in 50 µT ($g_F = 1/2$) is 2.9 µs, shorter than the transit time $w/u$ = 7.8 µs, so the field can wash out the Zeeman alignment (not modelled) |
+| Spin exchange linear: Happer's form with the vapour's mean electron spin $\langle\mathbf S\rangle = 0$ | {func}`~alkalichi.liouvillian.spin_exchange_complex`, {func}`~alkalichi.rates.spin_exchange_rate` | Exact within Happer's mean-field form for $\pi$ light at $B = 0$, where $\langle\mathbf S\rangle$ stays 0 |
+| D1 excited levels dropped: with one D2 beam they are reached only through fine-structure-mixing collisions | {func}`~alkalichi.table.production_basis` | Not measured and not estimated: we found no checked Rb–Rb cross-section for the 5P₃/₂ → 5P₁/₂ mixing that would populate them |
+| Self-broadening as a dephasing rate (impact limit) | {func}`~alkalichi.rates.self_broadening_rate` | 63 % of the weak-field absorption at −2.5 GHz, which is inside the impact regime by a factor of about 1.4 only ({doc}`../explanation/dense-vapour`) |
+| No radiation trapping: fluorescence leaves the vapour | not modelled | Not measured; the density is about 200 times its onset in a 2 mm beam ({doc}`../explanation/dense-vapour`) |
+| No local field (Lorentz–Lorenz), no cooperative or collisional shift | not modelled | $\chi/3 = 7.5\times10^{-4}$ relative; shifts of a few MHz ({doc}`../explanation/dense-vapour`) |
+| Scalar paraxial propagation, Strang split step with $\chi$ frozen over each slab (tier 3's z-march; tiers 1 and 2 hand $\chi$ to NLSE) | {func}`~alkalichi.propagation.propagate_slab` | Global error $O(\Delta z^2)$; see the z-march row of tier 3 |
+
+## Tier 3
+
+Tier 3 is `alkalichi.reference` with the test-atom kinematics of `alkalichi.transport`.
+
+| Approximation | In the code | Size |
+|---|---|---|
+| Velocity-changing cross-section $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (no thermal measurement) | {func}`~alkalichi.transport.default_kinetics` | Not known. On tier 2, halving or doubling $\gamma_c$ changes the axis by −2 % and +3 % and the wing at $3w$ by +10 % and −24 % ([`tier2_variants.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/tier2_variants.py)) |
+| Hard-sphere collisions, isotropic in the centre of mass | {class}`~alkalichi.transport.CollisionModel`, {func}`~alkalichi.transport.collide` | Tier-2-like collisions ($v_\perp$ redrawn, $v_z$ kept) against hard spheres: 1.008(3) on axis, 1.023(5) at $w$, 1.06 at $1.5w$; a fresh thermal velocity agrees with them within 1σ; no collisions at all: 0.982–0.990 inside the waist |
+| Wall resets the atom to the thermal state (no wall memory), cosine-law re-emission | {func}`~alkalichi.trajectory.reset`, {func}`~alkalichi.transport.wall_emission` | Exact for a wall that depolarises fully, as tier 2 assumes ({doc}`../explanation/nonlocal`, Wall) |
+| Periodic in $z$ over the slab: no window collisions | {func}`~alkalichi.transport.fly` | Not measured; atoms within about one mean free path (3 mm) of a window are about 3 % of a 20 cm cell (estimate) |
+| Field held constant on each straight segment between events (at most one transport step, $h$ = 1 µs), at the intensity of the segment's midpoint (exponential midpoint rule) | {func}`~alkalichi.trajectory.advance`, {func}`~alkalichi.reference.replay_step` | Halving $h$ moves 11 of 12 bins by less than 1σ, the second bin by 1.4 % (4.5σ, one seed) |
+| Finite burn-in from a thermal start, 40 µs | {class}`~alkalichi.reference.Sampling` | 120 µs against 40 µs: 1.003(4), 0.998(4), 0.999(5), 1.011(9) in the first four bins. The slowest dark mode relaxes at 3.5e4 s⁻¹, so 40 µs is marginal in the far wing |
+| Intensity interpolated bilinearly between the window's pixels (`INTERPOLATION_ORDER`) | {func}`~alkalichi.reference.replay_step` | Not measured; 100 µm pixels against $w$ = 2.23 mm |
+| Zero intensity outside the window (`DARK`) | {func}`~alkalichi.reference.replay_step` | At the edge of the 128 × 100 µm window the Gaussian beam has 7e-8 of its peak intensity |
+| Event record of 4 slots per atom and step (`EVENT_CAPACITY`) | {func}`~alkalichi.transport.advance` | None: a step with more events is replayed with a wider record, so no event is lost; 1.1e-5 of atom-steps have 4 or more events at 150 °C, 1 µs steps |
+| Collision partners drawn from an unpumped thermal background; a collision changes the test atom's velocity only | {func}`~alkalichi.transport.collision_partners`, {func}`~alkalichi.transport.collide` | Not measured. The partner's internal state enters only through spin exchange (shared row above) |
+| Monte Carlo noise | {func}`~alkalichi.reference.relax_slab` | On-axis error 2.0e-6 on $\chi$ with 2e6 sampled atom-steps, 8e-3 rad of phase per 1 mm slab |
+| z-march: the field at the slab middle is predicted with the previous slab's $\chi$ (lagged midpoint, one relaxation per slab) | {func}`~alkalichi.reference.march` | On the tier-1 plane wave, phase error after 20 cm with 1 mm slabs: −1.2e-2 rad of −148 rad |
+
+## Tier 2
+
+| Approximation | In the code | Size |
+|---|---|---|
+| BGK closure: pumping acts on the $v_\perp$-averaged populations | {func}`~alkalichi.nonlocal_chi.nonlocal_medium`, {func}`~alkalichi.ballistic.kernel_multiplier` | Against tier 2.5 (same collisions, no closure): 7 % weak on axis, 15 % strong at $2w$ ({doc}`tier2-accuracy`, closure error) |
+| $\gamma_c = R_\mathrm{SE}$, collisions redraw $v_\perp$ and keep $v_z$ | {func}`~alkalichi.nonlocal_chi.default_transport` | As $\sigma_\mathrm{vc}$ in tier 3 above |
+| Fast variables (optical coherences, excited populations) slaved to the ground populations (Schur complement) | {func}`~alkalichi.pumping.build_pumping_table` | Tier 2.5, which keeps the reduced state, agrees with tier 3 with the same collisions within 1.6σ out to $2w$ ({doc}`tier2-accuracy`, closure error) |
+| Pumping tabulated in $I$, Doppler mesh, grid, GMRES tolerance | {func}`~alkalichi.pumping.build_pumping_table`, {func}`~alkalichi.nonlocal_chi.chi_map` | Twice the classes, 128 nodes per decade, tolerance 1e-8, all 8 populations: below 1e-4; 50 µm pixels: 0.24 % ({doc}`tier2-accuracy`) |
+| Field frozen over a slab | {func}`~alkalichi.nonlocal_chi.chi_map` | Set by the propagation step ({doc}`../explanation/tiers`) |
+
+## Tier 1
+
+| Approximation | In the code | Size |
+|---|---|---|
+| Local response: transport replaced by the transit rate $\Gamma_t$ of the waist | {func}`~alkalichi.rates.transit_rate` | Tier 2 is 4.5–6 % stronger on axis at −2 GHz, 0.5–5 W ({doc}`../explanation/nonlocal`) |
+| Doppler mesh | {func}`~alkalichi.table.build_chi_table` | 201 classes against the default mesh: 7e-4 to 8e-3 on $\Delta n$ for $w_0$ = 0.1–4 mm ({doc}`../explanation/nonlocal`) |

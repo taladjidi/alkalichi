@@ -73,6 +73,7 @@ explanation/susceptibility
 explanation/poles
 explanation/tiers
 explanation/nonlocal
+explanation/dense-vapour
 ```
 
 ```{toctree}
@@ -88,6 +89,7 @@ derivations/index
 
 reference/notation
 reference/tier2-accuracy
+reference/approximations
 api/index
 ```
 

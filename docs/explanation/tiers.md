@@ -66,5 +66,26 @@ and the motion of atoms across the beam enters only as the transit rate $\Gamma_
 state to where it next goes, so the response at one point depends on the intensity
 around it. In a hot vapour this transport is ballistic, which makes the nonlinearity
 nonlocal and changes how beams self-focus
-([Skupin, Saffman & Królikowski 2007](https://arxiv.org/abs/physics/0612200)). Tiers 2
+([Skupin, Saffman & Królikowski 2007](https://arxiv.org/pdf/physics/0612200v1#page=1)). Tiers 2
 and 3 describe this transport.
+
+## What separates the tiers
+
+{doc}`../reference/approximations` lists the approximations of each tier, where the code
+makes them, and their size at the working point. Two differences between tiers matter most
+there:
+
+- **Tier 1 → tier 2: transport.** Transport makes the response on axis about 5 % stronger
+  at −2 GHz and gives the beam a wing that tier 1 does not have ({doc}`nonlocal`).
+- **Tier 2 → tier 3: the closure.** Tier 2 uses a BGK closure (after
+  [Bhatnagar, Gross & Krook, Phys. Rev. 94, 511 (1954)](https://doi.org/10.1103/PhysRev.94.511)):
+  a collision redraws an atom's transverse velocity from the Maxwellian, and the
+  pumping acts on the populations averaged over that velocity, so an atom keeps no memory
+  of how fast it crosses the beam. At −2.5 GHz and 5 W tier 2 is 6 % weaker than tier 3 on
+  axis and 19 % stronger at twice the waist. Test atoms that carry tier 2's pumping and
+  collisions and differ from it only by the closure ("tier 2.5") reproduce tier 3 within
+  its statistical error; against them tier 2 is 7 % weaker on axis and 15 % stronger at
+  twice the waist. The closure is the whole difference ({doc}`nonlocal`, closure error).
+
+All tiers share the single-atom picture of the vapour, which is at its limit at 150 °C:
+{doc}`dense-vapour` sizes what it leaves out.

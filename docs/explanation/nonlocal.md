@@ -142,7 +142,7 @@ norm within $\sqrt 2$ of the one over all 8. A basis or drive that breaks the sy
 keeps all populations, and `use_reflection=False` keeps them on request.
 
 **Transport.** Transport is ballistic, with the steady-state kernel of
-[Skupin et al., PRL 98, 263902 (2007), eq. 10](https://arxiv.org/abs/physics/0612200); its
+[Skupin et al., PRL 98, 263902 (2007), eq. 10](https://arxiv.org/pdf/physics/0612200v1#page=3); its
 Fourier transform is given in the text after eq. 10:
 
 $$G(r)=\frac{1}{\pi u r}\int_0^\infty e^{-\gamma_c r/(u\xi)-\xi^2}\,d\xi,\qquad
@@ -171,7 +171,11 @@ $$
 with $S_j(\mathbf{r}') = S(I(\mathbf{r}'), v_{z,j})$. For a uniform beam,
 $\tilde G(0) = 1/\gamma_c$ turns this into the tier-1 steady state $S_j F_j + s = 0$.
 This is exact for uniform beams and at first order in the pumping. Beyond that, it loses
-the $v_\perp$ memory of an atom across pumping events.
+the $v_\perp$ memory of an atom across pumping events: the pumping acts on the
+$v_\perp$-averaged $F_j$. The neglected term is $S_j$ times the departure of the
+populations from their $v_\perp$ average. At the working point, against test atoms that
+differ from tier 2 only by this closure, it makes tier 2 7 % too weak on axis and 15 % too
+strong at $2w$ ([Closure error](#closure-error-at-the-working-point) below).
 
 **Wall.** The cell wall depolarises fully
 ([Walker & Happer, RMP 69, 629 (1997)](https://pages.physics.wisc.edu/~tgwalker/038.rmp.pdf)).
@@ -254,8 +258,11 @@ The local exponents drift with $w_0$: tier 2 gives 0.66 and −0.79 for $w_0$ �
 power law is only an approximation over 0.1–4 mm.
 
 We repeated the scan at the detuning of that experiment: −2.2 GHz from the ⁸⁵Rb F = 3 → F′ = 2/3
-crossover (`Rb85_co`), 201 Doppler classes. With 201 classes, tier-1 $\Delta n$ is within $10^{-3}$ of the
-1099-class default.
+crossover (`Rb85_co`), 201 Doppler classes. With 201 classes, tier-1 $\Delta n$ differs from
+that with the default mesh (1043 classes at $w_0$ = 0.1 mm to 1097 at 4 mm) by at most
+$7\times10^{-4}$ at 0.1 mm to $8\times10^{-3}$ at 4 mm, far below the fit errors (measured
+once: {func}`~alkalichi.table.build_chi_table` with `n_velocity=201` against the default,
+64 nodes per decade, on the 9 waists and 14 powers of the scan).
 
 | Baker-Rasooli detuning | $n_2$ exponent | $I_s$ exponent |
 |---|---|---|
@@ -267,3 +274,34 @@ At the experiment's detuning, both tiers agree with the measured exponents withi
 So the exponents depend on the detuning, and ballistic transport changes them only by about 0.04.
 Tier 2 gives a larger $|n_2|$ and a lower $I_s$ than tier 1 at small waists: at
 $w_0$ = 0.1 mm, $|n_2|$ is 1.12× larger and $I_s$ 0.89×.
+
+## Closure error at the working point
+
+Tier 3 (`alkalichi.reference`, {doc}`tiers`) follows test atoms with the full Bloch
+equations, so it has no closure. At the working point (−2.5 GHz from F = 2 → F′ = 3, 5 W,
+$w$ = 2.23 mm, 150 °C, one slab from a thermal start) tier 2 is 6 % below tier 3 in
+$\operatorname{Re}\chi - \operatorname{Re}\chi(0)$ on axis and 8–40 % above it beyond
+$1.25w$ (19 % at $2w$). To find which approximation causes this, a check script carries tier 2's own
+pumping (the Schur generator $S$, readout, trace and $p_\mathrm{th}$ of each class) on
+Monte Carlo test atoms that move with tier 2's collision model: $v_\perp$ redrawn at
+$\gamma_c = R_\mathrm{SE}$, $v_z$ kept, thermal re-emission at the wall
+([`tier25.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/tier25.py)). This "tier 2.5" differs from tier 2 only by the closure,
+and from tier 3 only by the reduced state. Measured once
+({doc}`../reference/tier2-accuracy`, closure error, has the ratios bin by bin), tier 2.5
+reproduces tier 3 with the same collision model within 1.6σ out to $2w$, and tier 2 is 7 %
+below tier 2.5 on axis and 15 % above it at $2w$: the whole gap is the closure. Against tier 3
+with its default hard-sphere collisions the ratio is 1.005–1.06 instead: the collision
+model is a separate 1–2 % effect near the axis ({doc}`../reference/approximations`). Tier 2's
+numerics are ruled out below 0.25 % (twice the Doppler classes, 128 nodes per decade,
+50 µm pixels, GMRES tolerance 1e-8, all 8 populations;
+[`tier2_variants.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/tier2_variants.py)). A scalar toy, one pumped fraction per atom
+under a Gaussian pump, gives the same profile, 4–9 % weak on axis and too strong in the
+wing, for pump rates of 1 to 10 times $\gamma_c$ ([`toy_closure.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/toy_closure.py)).
+As for the mechanism, a
+slow atom stays longer in the beam and is pumped more than a fast one, and BGK gives every
+atom leaving a collision the same average pumped state. Our interpretation is that this
+accounts for both signs of the error: the slow, strongly pumped atoms stay near the axis,
+and the wing is fed mostly by fast atoms, which are less pumped than the average that BGK
+gives them. Only the radial profile was tested, not this velocity correlation.
+The closure error is a property of the BGK model, not of how tier 2 solves it, and
+{doc}`../reference/tier2-accuracy` lists it with the other errors.
