@@ -61,7 +61,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 7  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 8  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -168,6 +168,7 @@ class _SlabMedium(ctypes.Structure):
         ("rate", ctypes.c_double),
         ("mask", ctypes.c_void_p),
         ("multiplier", ctypes.c_void_p),
+        ("nodes", ctypes.c_void_p),
         ("generator", ctypes.c_void_p),
         ("outside", ctypes.c_void_p),
     ]
@@ -178,8 +179,6 @@ class _SlabProblem(ctypes.Structure):
 
     _fields_ = [
         ("intensity", ctypes.c_void_p),
-        ("node_index", ctypes.c_void_p),
-        ("node_weight", ctypes.c_void_p),
         ("thermal", ctypes.c_void_p),
         ("readout", ctypes.c_void_p),
         ("trace", ctypes.c_void_p),
@@ -368,9 +367,14 @@ def _declare_slab(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(_Context),
         ctypes.c_double,
         ctypes.c_void_p,
-        ctypes.c_void_p,
     )
     lib.ak_slab_prepare.restype = ctypes.c_int
+    lib.ak_slab_interpolation.argtypes = (
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_slab_interpolation.restype = ctypes.c_int
     lib.ak_slab_apply.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -1447,7 +1451,11 @@ def _rfft_length(n: int) -> int:
 
 
 def _check_slab_arrays(
-    mask: np.ndarray, multiplier: np.ndarray, generator: np.ndarray, outside: np.ndarray
+    mask: np.ndarray,
+    multiplier: np.ndarray,
+    nodes: np.ndarray,
+    generator: np.ndarray,
+    outside: np.ndarray,
 ) -> None:
     """Raise ValueError unless the arrays have the shapes ak_slab_medium reads."""
     if mask.ndim != MATRIX_NDIM or multiplier.shape != (
@@ -1465,6 +1473,10 @@ def _check_slab_arrays(
         raise ValueError(
             f"need generator [n_nodes, V, g, g] and outside [V, g, g], got {generator.shape}, {outside.shape}"
         )
+    elif nodes.shape != generator.shape[:1]:
+        raise ValueError(
+            f"need nodes [n_nodes] of the generator {generator.shape}, got {nodes.shape}"
+        )
     else:
         pass
 
@@ -1475,6 +1487,7 @@ def _create_slab(
     mask,
     multiplier,
     rate: float,
+    nodes,
     generator,
     outside,
     window_shape: tuple[int, int],
@@ -1484,11 +1497,11 @@ def _create_slab(
     """`slab_create` on library lib (CPU or CUDA), its shapes recorded in slabs; check raises on a bad status."""
     arrays = [
         np.ascontiguousarray(a, dtype=np.float64)
-        for a in (mask, multiplier, generator, outside)
+        for a in (mask, multiplier, nodes, generator, outside)
     ]
     _check_slab_arrays(*arrays)
     medium = _SlabMedium(
-        *arrays[0].shape, *window_shape, *offset, *arrays[2].shape[1:3], arrays[2].shape[0], rate,
+        *arrays[0].shape, *window_shape, *offset, *arrays[3].shape[1:3], arrays[3].shape[0], rate,
         *(a.ctypes.data for a in arrays),
     )  # fmt: skip
     out = ctypes.c_int64(0)
@@ -1498,10 +1511,10 @@ def _create_slab(
     )
     slabs[int(out.value)] = _SlabShape(
         tuple(window_shape),
-        arrays[3].shape[0],
-        arrays[3].shape[1],
+        arrays[4].shape[0],
+        arrays[4].shape[1],
         int(np.count_nonzero(arrays[0])),
-        arrays[2].shape[0],
+        arrays[3].shape[0],
     )
     return int(out.value)
 
@@ -1510,6 +1523,7 @@ def slab_create(
     mask,
     multiplier,
     rate: float,
+    nodes,
     generator,
     outside,
     window_shape: tuple[int, int],
@@ -1521,6 +1535,8 @@ def slab_create(
         mask: Cell mask [Bx, By], 0 or 1, one run of 1s per row.
         multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised.
         rate: Velocity-randomising rate gamma_c, s^-1.
+        nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
+            (PumpingTable.intensities).
         generator: S at the table nodes [n_nodes, V, g, g].
         outside: S0 per class [V, g, g], applied off the window.
         window_shape: (Wx, Wy).
@@ -1531,7 +1547,8 @@ def slab_create(
 
     Raises:
         ValueError: If the arrays' shapes do not fit together.
-        RuntimeError: If the library is not built, or ak_slab_create fails (status named).
+        RuntimeError: If the library is not built, or ak_slab_create fails (status named;
+            AK_E_SHAPE for nodes that do not start at 0 or are not increasing and finite).
     """
     return _create_slab(
         _library(),
@@ -1539,6 +1556,7 @@ def slab_create(
         mask,
         multiplier,
         rate,
+        nodes,
         generator,
         outside,
         window_shape,
@@ -1570,58 +1588,39 @@ def slab_shape(slab_id: int) -> _SlabShape:
     return _registered_shape(_SLABS, slab_id)
 
 
-def _node_index(node_index) -> np.ndarray:
-    """node_index as contiguous int32; ValueError unless it is of an integer dtype."""
-    if not np.issubdtype(np.asarray(node_index).dtype, np.integer):
-        raise ValueError(
-            f"node_index must be integers, got {np.asarray(node_index).dtype}"
-        )
-    else:
-        return np.ascontiguousarray(node_index, dtype=np.int32)
-
-
 def _prepare_slab(
     lib: ctypes.CDLL,
     window_shape: tuple[int, int],
     context: _Context,
     slab_id: int,
     tau: float,
-    node_index,
-    node_weight,
+    intensity,
     check: Callable[[str, int], None] = _check_status,
 ) -> None:
     """`slab_prepare` on library lib (CPU or CUDA) in context, for a slab of window window_shape; check raises on a bad status."""
-    index = _node_index(node_index)
-    weight = np.ascontiguousarray(node_weight, dtype=np.float64)
-    if index.shape != window_shape or weight.shape != window_shape:
-        raise ValueError(
-            f"node_index and node_weight must be {window_shape}, got {index.shape}, {weight.shape}"
-        )
+    window = np.ascontiguousarray(intensity, dtype=np.float64)
+    if window.shape != window_shape:
+        raise ValueError(f"intensity must be {window_shape}, got {window.shape}")
     else:
         status = int(
             lib.ak_slab_prepare(
-                slab_id,
-                ctypes.pointer(context),
-                tau,
-                index.ctypes.data,
-                weight.ctypes.data,
+                slab_id, ctypes.pointer(context), tau, window.ctypes.data
             )
         )
     check("ak_slab_prepare", status)
 
 
-def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
+def slab_prepare(slab_id: int, tau: float, intensity) -> None:
     """Set the dwell time and the window's node interpolation of a slab (ak_slab_prepare).
 
     Args:
         slab_id: From `slab_create`.
         tau: Dwell time, s (nonlocal_chi._dwell_time).
-        node_index: Lower table node of each window pixel [Wx, Wy] (pumping.interpolation_weights).
-        node_weight: Weight t of the upper node [Wx, Wy].
+        intensity: I on the window [Wx, Wy], W/m^2; the library interpolates it on the
+            slab's nodes as pumping.interpolation_weights.
 
     Raises:
-        ValueError: If the slab is unknown, node_index is not of an integer dtype or the arrays
-            are not [Wx, Wy].
+        ValueError: If the slab is unknown or intensity is not [Wx, Wy].
         RuntimeError: If ak_slab_prepare fails (status named).
     """
     context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
@@ -1631,9 +1630,41 @@ def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
         context,
         slab_id,
         tau,
-        node_index,
-        node_weight,
+        intensity,
     )
+
+
+def _slab_interpolation(
+    lib: ctypes.CDLL,
+    window_shape: tuple[int, int],
+    slab_id: int,
+    check: Callable[[str, int], None] = _check_status,
+) -> tuple[np.ndarray, np.ndarray]:
+    """`slab_interpolation` on library lib (CPU or CUDA) for a slab of window window_shape; check raises on a bad status."""
+    index = np.empty(window_shape, dtype=np.int32)
+    weight = np.empty(window_shape)
+    status = int(
+        lib.ak_slab_interpolation(slab_id, index.ctypes.data, weight.ctypes.data)
+    )
+    check("ak_slab_interpolation", status)
+    return index, weight
+
+
+def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
+    """The window's interpolation of a slab's last prepare or solve (ak_slab_interpolation).
+
+    Args:
+        slab_id: From `slab_create`, after `slab_prepare` or `slab_solve`.
+
+    Returns:
+        The lower table node of each window pixel [Wx, Wy] (int32) and the weight t of the
+        upper one [Wx, Wy], as pumping.interpolation_weights.
+
+    Raises:
+        ValueError: If the slab is unknown.
+        RuntimeError: If ak_slab_interpolation fails (status named): AK_E_PLAN before a prepare.
+    """
+    return _slab_interpolation(_library(), slab_shape(slab_id).window_shape, slab_id)
 
 
 def _check_packed(expected: tuple[int, int], packed_shape: tuple[int, ...]) -> None:
@@ -1692,13 +1723,12 @@ def slab_apply(
 def _check_solve_arrays(
     shape: _SlabShape, initial_shape: tuple[int, ...] | None, arrays: list[np.ndarray]
 ) -> None:
-    """Raise ValueError unless intensity, node index and weight are the window, thermal [g] and initial [V, g, P]."""
-    window = [a.shape for a in arrays[:3]]
+    """Raise ValueError unless intensity is the window, thermal [g] and initial [V, g, P]."""
     packed = (shape.n_velocity, shape.n_ground, shape.pixels)
-    if window != [shape.window_shape] * 3 or arrays[3].shape != (shape.n_ground,):
+    if arrays[0].shape != shape.window_shape or arrays[1].shape != (shape.n_ground,):
         raise ValueError(
-            f"need intensity, node_index, node_weight {shape.window_shape} and thermal "
-            f"({shape.n_ground},), got {window}, {arrays[3].shape}"
+            f"need intensity {shape.window_shape} and thermal ({shape.n_ground},), "
+            f"got {arrays[0].shape}, {arrays[1].shape}"
         )
     elif initial_shape is not None and initial_shape != packed:
         raise ValueError(f"initial must be {packed}, got {initial_shape}")
@@ -1736,20 +1766,18 @@ def _slab_problem(
     Args:
         shape: The slab's shapes.
         initial_shape: Shape of the initial deviation, None to start from 0.
-        problem_arrays: (intensity, node_index, node_weight, thermal, readout, trace) as `slab_solve`.
+        problem_arrays: (intensity, thermal, readout, trace) as `slab_solve`.
         numbers: (tolerance, restart, max_restarts).
 
     Returns:
         The problem and its arrays.
 
     Raises:
-        ValueError: If node_index is not of an integer dtype or an array does not fit the slab.
+        ValueError: If an array does not fit the slab.
     """
-    intensity, node_index, node_weight, thermal, readout, trace = problem_arrays
+    intensity, thermal, readout, trace = problem_arrays
     arrays = [
         np.ascontiguousarray(intensity, dtype=np.float64),
-        _node_index(node_index),
-        np.ascontiguousarray(node_weight, dtype=np.float64),
         np.ascontiguousarray(thermal, dtype=np.float64),
     ]
     _check_solve_arrays(shape, initial_shape, arrays)
@@ -1855,8 +1883,6 @@ def _solution_buffer(
 def slab_solve(
     slab_id: int,
     intensity,
-    node_index,
-    node_weight,
     thermal,
     readout,
     trace,
@@ -1871,10 +1897,9 @@ def slab_solve(
     """Solve every velocity class of a plane slab and read chi out (ak_slab_solve).
 
     Args:
-        slab_id: From `slab_create`; this call prepares it (tau from the intensity).
+        slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
+            intensity, as `slab_prepare`).
         intensity: I on the window [Wx, Wy], W/m^2.
-        node_index: Lower table node of each window pixel [Wx, Wy] (pumping.interpolation_weights).
-        node_weight: Weight t of the upper node [Wx, Wy].
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
         trace: Trace vectors at the table nodes [n_nodes, V, g].
@@ -1892,8 +1917,7 @@ def slab_solve(
         C-contiguous float64.
 
     Raises:
-        ValueError: If the slab is unknown, node_index is not of an integer dtype, an array
-            does not fit the slab (readout and trace need the generator's node count), or
+        ValueError: If the slab is unknown, an array does not fit the slab (readout and trace need the generator's node count), or
             overwrite is asked of a read-only initial.
         RuntimeError: If ak_slab_solve fails (status named), e.g. restart above
             AK_SLAB_MAX_RESTART. A NaN residual is returned, not raised.
@@ -1903,7 +1927,7 @@ def slab_solve(
     problem = _slab_problem(
         shape,
         None if start is None else start.shape,
-        (intensity, node_index, node_weight, thermal, readout, trace),
+        (intensity, thermal, readout, trace),
         (tolerance, restart, max_restarts),
     )
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)

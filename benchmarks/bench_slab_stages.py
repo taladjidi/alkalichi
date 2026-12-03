@@ -57,7 +57,7 @@ from alkalichi.nonlocal_chi import (
     default_transport,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table, interpolation_weights
+from alkalichi.pumping import build_pumping_table
 from jax import tree_util
 
 T_OWNER = 423.15  # K; owner 2026-12-01 (absorption-line fit)
@@ -398,10 +398,8 @@ def _native_solve(
         The library's SlabSolution.
     """
     table = medium.table
-    index, weight = interpolation_weights(table.intensities, intensity)
     arguments = (
-        nonlocal_chi._slab(medium, method), intensity, np.asarray(index), np.asarray(weight),
-        table.thermal, table.readout, table.trace, tolerance, KRYLOV_DIMENSION,
+        nonlocal_chi._slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, KRYLOV_DIMENSION,
         MAX_RESTARTS, initial,
     )  # fmt: skip
     if method == "cuda":

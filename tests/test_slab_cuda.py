@@ -24,7 +24,14 @@ from alkalichi.nonlocal_chi import (
 from alkalichi.pumping import build_pumping_table, interpolation_weights
 from conftest import RESIDUAL_ATOL, SHORT_RESTART, operator_residuals
 from jax import tree_util
-from test_slab_native import SMALL_GROUND, _classes, _reference, _small_case
+from test_slab_native import (
+    LOOKUP_ATOL,
+    LOOKUP_INTENSITIES,
+    SMALL_GROUND,
+    _classes,
+    _reference,
+    _small_case,
+)
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
@@ -144,11 +151,9 @@ def test_dark_slab_is_chi_zero():
 def _library_solve(library, medium, intensity, initial=None, restart=KRYLOV_DIMENSION):
     """library.slab_solve of chi_map's problem on the medium's slab of that library."""
     table = medium.table
-    index, weight = interpolation_weights(table.intensities, intensity)
     method = "cuda" if library is cuda else "native"
     return library.slab_solve(
-        _slab(medium, method), intensity, np.asarray(index), np.asarray(weight), table.thermal,
-        table.readout, table.trace, SOLVE_TOLERANCE, restart,
+        _slab(medium, method), intensity, table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, restart,
         MAX_RESTARTS, initial,
     )  # fmt: skip
 
@@ -199,13 +204,11 @@ def test_slab_apply_matches_native(prepared):
     intensity = _gaussian(radius, POWER, WAIST)
     tau = _library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
     table = medium.table
-    index, weight = interpolation_weights(table.intensities, intensity)
+    _, weight = interpolation_weights(table.intensities, intensity)
     assert 0 < np.min(weight) < np.max(weight) < 1
     _library_solve(cuda, medium, intensity)  # creates the GPU slab
-    cuda.slab_prepare(_slab(medium, "cuda"), tau, np.asarray(index), np.asarray(weight))
-    native.slab_prepare(
-        _slab(medium, "native"), tau, np.asarray(index), np.asarray(weight)
-    )
+    cuda.slab_prepare(_slab(medium, "cuda"), tau, intensity)
+    native.slab_prepare(_slab(medium, "native"), tau, intensity)
     n_velocity, n_ground = table.generator.shape[1:3]
     y = np.random.default_rng(SEED).standard_normal(
         (n_ground, int(np.count_nonzero(medium.mask)))
@@ -217,6 +220,31 @@ def test_slab_apply_matches_native(prepared):
             gpu, cpu, rtol=0, atol=OPERATOR_RTOL * np.abs(cpu).max()
         )
         assert stage_ms.shape == (native.SLAB_STAGES,) and np.all(stage_ms >= 0)
+
+
+@needs_device
+def test_node_lookup_matches_interpolation_weights():
+    """The device lookup of ak_slab_prepare is pumping.interpolation_weights, as the CPU one."""
+    case = _even_case()
+    nodes = np.asarray(case["intensities"])
+    slab_id = cuda.slab_create(
+        np.asarray(case["mask"]), case["multiplier"], case["rate"], nodes, np.asarray(case["nodes"]),
+        np.asarray(case["outside"]), case["window_shape"], case["offset"],
+    )  # fmt: skip
+    try:
+        with pytest.raises(RuntimeError, match="AK_E_PLAN"):
+            cuda.slab_interpolation(slab_id)
+        window = np.array(LOOKUP_INTENSITIES).reshape(case["window_shape"])
+        for intensity in (window, case["intensity"]):
+            cuda.slab_prepare(slab_id, float(case["tau"]), intensity)
+            index, weight = cuda.slab_interpolation(slab_id)
+            expected_index, expected_weight = interpolation_weights(nodes, intensity)
+            np.testing.assert_array_equal(index, expected_index)
+            np.testing.assert_allclose(
+                weight, expected_weight, rtol=0, atol=LOOKUP_ATOL
+            )
+    finally:
+        cuda.slab_destroy(slab_id)
 
 
 @needs_device
@@ -260,10 +288,8 @@ def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     _, state = chi_map(medium, intensity, method="cuda")
     start = cuda.combine((1.0,), (state.deviation,))
     table = medium.table
-    index, weight = interpolation_weights(table.intensities, WARM_FACTOR * intensity)
     solved = cuda.slab_solve(
-        _slab(medium, "cuda"), WARM_FACTOR * intensity, np.asarray(index), np.asarray(weight),
-        table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION,
+        _slab(medium, "cuda"), WARM_FACTOR * intensity, table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION,
         MAX_RESTARTS, start, overwrite=True,
     )  # fmt: skip
     assert solved.deviation is start
@@ -343,8 +369,8 @@ def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
         cuda._check_even(odd)
     with pytest.raises(ValueError, match="needs an even multiplier"):
         cuda.slab_create(
-            medium.mask, odd, medium.transport.rate, medium.table.generator,
-            medium.outside, medium.grid.window_shape(), tuple(medium.grid.offset),
+            medium.mask, odd, medium.transport.rate, medium.table.intensities,
+            medium.table.generator, medium.outside, medium.grid.window_shape(), tuple(medium.grid.offset),
         )  # fmt: skip
 
 
@@ -358,7 +384,7 @@ class _OutOfMemory:
 
     @staticmethod
     def ak_slab_prepare(*_arguments) -> int:
-        """Status of node arrays the device cannot hold."""
+        """Status of an intensity the device cannot hold."""
         return cuda.AK_E_MEMORY
 
 
@@ -372,13 +398,13 @@ def test_slab_calls_name_the_remedies_when_out_of_memory(monkeypatch):
         RuntimeError, match=r"^ak_slab_create: out of GPU memory.*smaller window$"
     ):
         cuda.slab_create(
-            case["mask"], case["multiplier"], case["rate"], case["nodes"],
+            case["mask"], case["multiplier"], case["rate"], case["intensities"], case["nodes"],
             case["outside"], case["window_shape"], case["offset"],
         )  # fmt: skip
     with pytest.raises(
         RuntimeError, match=r"^ak_slab_prepare: out of GPU memory.*smaller window$"
     ):
-        cuda.slab_prepare(FAKE_SLAB, case["tau"], case["index"], case["weight"])
+        cuda.slab_prepare(FAKE_SLAB, case["tau"], case["intensity"])
 
 
 @needs_device
@@ -388,11 +414,11 @@ def test_generic_ground_count_matches_jax():
     mask = np.asarray(case["mask"])
     assert SMALL_GROUND not in SPECIALISED_GROUND
     slab_id = cuda.slab_create(
-        mask, case["multiplier"], case["rate"], np.asarray(case["nodes"]),
+        mask, case["multiplier"], case["rate"], case["intensities"], np.asarray(case["nodes"]),
         np.asarray(case["outside"]), case["window_shape"], case["offset"],
     )  # fmt: skip
     try:
-        cuda.slab_prepare(slab_id, float(case["tau"]), case["index"], case["weight"])
+        cuda.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
         for velocity in _classes(case):
             y = np.asarray(case["rhs"][velocity])
             out, _ = cuda.slab_apply(slab_id, velocity, native.pack(mask, y))

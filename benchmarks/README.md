@@ -418,6 +418,27 @@ the first row of each block:
 | 1e-5, 2 mm | 133.5 s | 83 nm | 1.8e-4 |
 | 1e-5, 4 mm | 82.1 s | 1.3 µm | 8.5e-4 |
 
+### Node lookup in the library
+
+Until 2026-12-03 every slab computed the table node and weight of each pixel in Python
+(`interpolation_weights`, eager JAX, then two `np.asarray`). The library now does it in
+`ak_slab_prepare` and `ak_slab_solve` from the nodes given at `ak_slab_create` (ABI 8),
+threaded on the CPU and as a kernel on the GPU. Python time per slab outside the compiled
+solve, and the whole `slab_prepare` call (lookup and the 62 table inverses), M3 Max,
+16 threads, best of 20, a 62-node table (0 and 61 nodes over 1 to 10⁶ W/m²), uniform
+random intensity in [0, 10⁶] W/m², alone in the job queue, one-off script (not in the
+repository), patch on e3db3b7:
+
+| Window | Python before | Python after | `slab_prepare` |
+|---|---|---|---|
+| 256² | 1.03 ms | 0.004 ms | 0.08 ms |
+| 512² | 3.13 ms | 0.004 ms | 0.32 ms |
+
+The Python time before was about 1 % of a quadratic-start slab (0.10 s at 256², table above). The node index
+is the same on every pixel; the weight differs by at most 2.2 × 10⁻¹⁶ (the library's `log`
+is not XLA's), and $\chi$ of the 5 W test media by 9 × 10⁻¹⁶ of $\max|\delta\chi|$ at
+128². The GPU lookup is not timed.
+
 ## CUDA slab solve
 
 `chi_map(..., method="cuda")` runs the native slab solve (`ak_slab_solve`: the same operator,

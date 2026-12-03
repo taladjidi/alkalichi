@@ -31,11 +31,11 @@ struct Geometry {
     const double* node_weight = nullptr; // [Wx][Wy]
 };
 
-// Device copies of the SlabTables arrays of the same names.
+// Device copies of the SlabTables arrays of the same names, and the window's interpolation.
 struct DeviceTables {
-    Device<double> generator, outside, inverse, inverse_outside;
-    Device<int32_t> node_index;
-    Device<double> node_weight;
+    Device<double> generator, outside, nodes, inverse, inverse_outside;
+    Device<int32_t> node_index; // [Wx][Wy] set by prepare (lookup_nodes)
+    Device<double> node_weight; // [Wx][Wy]
 };
 
 // A cuFFT plan, destroyed with its owner.
@@ -63,12 +63,16 @@ std::shared_ptr<CudaSlab> find_slab(ak_slab id);
 // ctx non-null (else AK_E_ARG), precision AK_F64 (else AK_E_SHAPE), memory AK_DEVICE (else
 // AK_E_DEVICE).
 ak_status check_device_context(const ak_context* ctx);
-// prepare_tables on min(ctx.n_threads, the pool's) threads, then the device copies.
-ak_status prepare(CudaSlab& s, const ak_context& ctx, double tau, const int32_t* node_index,
-                  const double* node_weight);
+// The window's interpolation from the intensity [Wx][Wy] (device) on the GPU, the node inverses
+// (invert_tables) on min(ctx.n_threads, the pool's) host threads meanwhile, then their device
+// copies; prepared is false until all are complete.
+void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity);
 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous.
 Geometry geometry(const CudaSlab& s);
+// node_index and node_weight of every window pixel from the intensity [Wx][Wy] (device), as
+// native/cpu/slab_pixel.h node_lookup.
+void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
 // Class v's tables on the device.
 ClassTables device_class(const CudaSlab& s, int64_t v);
 // out = A M (scale y); stores x = M (scale y) in `stored` (not null). Marks the three passes on

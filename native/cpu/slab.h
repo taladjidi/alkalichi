@@ -20,7 +20,9 @@ struct ThreadScratch {
 };
 
 struct Slab : SlabTables {
-    ComplexBuffer spectrum; // [g][Bx][half] of the class being applied
+    std::vector<int32_t> node_index; // [Wx][Wy] set by ak_slab_prepare (node_lookup)
+    std::vector<double> node_weight; // [Wx][Wy]
+    ComplexBuffer spectrum;          // [g][Bx][half] of the class being applied
     std::vector<ThreadScratch> scratch;
     std::unique_ptr<BoxTransforms> transforms;
     std::mutex busy; // serialises prepare, apply and solve on this slab
@@ -43,9 +45,9 @@ ak_status check_context_f64(const ak_context* ctx);
 int32_t apply_threads(const Slab& s, const ak_context& ctx);
 // Doubles between the components of a scratch row (box_y rounded up to FFTW's alignment).
 int64_t row_stride(const Slab& s);
-// ak_slab_prepare once the arguments are checked: AK_E_SHAPE for a node index out of range.
-ak_status prepare(Slab& s, const ak_context& ctx, double tau, const int32_t* node_index,
-                  const double* node_weight);
+// ak_slab_prepare once the arguments are checked: the window's interpolation from the intensity
+// [Wx][Wy] and the node inverses; prepared is false until both are complete.
+void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
 // G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
 // (multiplier), rows (c2r, drain). Adds the wall ms of each pass to stage_ms[0..2] unless null.
 void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,

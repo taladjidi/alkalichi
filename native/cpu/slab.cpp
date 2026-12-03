@@ -11,17 +11,36 @@
 #include "export.h"
 #include "pool.h"
 #include "slab_operator.h"
+#include "slab_pixel.h"
 
 namespace {
 
 constexpr int64_t ROW_ALIGN = 4; // doubles; scratch rows start on 32 B, FFTW's SIMD alignment
 constexpr int64_t ROW_CHUNK = 1; // rows per pool task: the work per row varies with the mask
-constexpr double MS = 1e3;       // ms per s
+constexpr int64_t LOOKUP_ROWS =
+    4;                     // window rows per pool task of the node lookup: 2048 pixels at Wy = 512
+constexpr double MS = 1e3; // ms per s
 
 using Clock = std::chrono::steady_clock;
 
 std::mutex g_registry;
 std::vector<std::shared_ptr<Slab>> g_slabs;
+
+// node_index and node_weight of every window pixel from the intensity [Wx][Wy] (node_lookup).
+void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
+    const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
+    s.node_index.resize(count);
+    s.node_weight.resize(count);
+    const double* nodes = s.nodes.data();
+    const int64_t n_nodes = s.n_nodes, wy = s.window_y;
+    int32_t* index = s.node_index.data();
+    double* weight = s.node_weight.data();
+    parallel_for(s.window_x, threads, LOOKUP_ROWS, [=](int64_t x, int32_t) {
+        for (int64_t w = x * wy; w < (x + 1) * wy; ++w) {
+            node_lookup(nodes, n_nodes, intensity[w], index[w], weight[w]);
+        }
+    });
+}
 
 } // namespace
 
@@ -87,9 +106,12 @@ int32_t apply_threads(const Slab& s, const ak_context& ctx) {
     return std::clamp<int32_t>(ctx.n_threads, 1, static_cast<int32_t>(s.scratch.size()));
 }
 
-ak_status prepare(Slab& s, const ak_context& ctx, double tau, const int32_t* node_index,
-                  const double* node_weight) {
-    return prepare_tables(s, tau, node_index, node_weight, apply_threads(s, ctx));
+void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity) {
+    const int32_t threads = apply_threads(s, ctx);
+    s.prepared = false; // until the interpolation and the inverses are complete
+    lookup_nodes(s, intensity, threads);
+    invert_tables(s, tau, threads);
+    s.prepared = true;
 }
 
 namespace {
@@ -251,8 +273,7 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
 }
 
 extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* ctx, double tau,
-                                               const int32_t* node_index,
-                                               const double* node_weight) {
+                                               const double* intensity) {
     try {
         const std::shared_ptr<Slab> found = find_slab(slab);
         if (found == nullptr) {
@@ -262,6 +283,27 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
         if (context != AK_OK) {
             return context;
         }
+        if (intensity == nullptr) {
+            return AK_E_ARG;
+        }
+        if (!aligned(intensity)) {
+            return AK_E_ALIGN;
+        }
+        std::lock_guard<std::mutex> hold(found->busy);
+        prepare(*found, *ctx, tau, intensity);
+        return AK_OK;
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
+
+extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node_index,
+                                                     double* node_weight) {
+    try {
+        const std::shared_ptr<Slab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
         if (node_index == nullptr || node_weight == nullptr) {
             return AK_E_ARG;
         }
@@ -269,8 +311,13 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
             return AK_E_ALIGN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        return prepare(*found, *ctx, tau, node_index, node_weight);
-    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        if (!found->prepared) {
+            return AK_E_PLAN;
+        }
+        std::copy(found->node_index.begin(), found->node_index.end(), node_index);
+        std::copy(found->node_weight.begin(), found->node_weight.end(), node_weight);
+        return AK_OK;
+    } catch (...) { // std::system_error from the lock
         return AK_E_MEMORY;
     }
 }

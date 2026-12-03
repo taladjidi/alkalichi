@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 7 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 8 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -66,7 +66,7 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
    create are the pool's (Pool::max_threads, one per CPU of the process's affinity mask on Linux, as
    os.process_cpu_count; one per hardware thread on macOS), one scratch slot each. Calls on one slab
    are serialised by its lock (two threads may call them; one runs at a time); distinct slabs run concurrently.
-   Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, node index or class out of range, precision not
+   Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, nodes or class out of range, precision not
    AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
    before prepare, or an FFTW plan failed; AK_E_MEMORY allocation failed. An exactly singular 1 - tau S_k gives NaN
    in that node's inverse (no status). */
@@ -81,16 +81,21 @@ typedef struct {
   double rate;                     /* gamma_c, s^-1 */
   const double *mask;              /* [Bx][By] 0 or 1, the 1s of each row contiguous: the cell */
   const double *multiplier;        /* [Bx][By/2+1] G~ on the rfft2 grid, unnormalised: the slab applies 1/(Bx By) */
+  const double *nodes;             /* [n_nodes] table intensities I_k, W/m^2: 0 = I_0 < I_1 < ... < I_(n_nodes-1), finite */
   const double *generator;         /* [n_nodes][V][g][g] S at the table nodes, row-major g x g */
   const double *outside;           /* [V][g][g] S0, off the window */
 } ak_slab_medium;
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE) */
 ak_status ak_slab_destroy(ak_slab slab);
-/* Per slab: dwell time tau (s) and the window's interpolation (pumping.py interpolation_weights): pixel w = [Wx][Wy]
-   takes (1 - t) X[i] + t X[i + 1], i = node_index[w] in [0, n_nodes - 2], t = node_weight[w]. Computes the node
-   inverses (1 - tau S_k)^-1 of every class once; ak_slab_apply reuses them until the next prepare. */
-ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const int32_t *node_index /*[Wx][Wy]*/,
-                          const double *node_weight /*[Wx][Wy]*/);
+/* Per slab: dwell time tau (s) and the window's interpolation from the intensity, as pumping.py interpolation_weights:
+   pixel w = [Wx][Wy] takes (1 - t) X[i] + t X[i + 1], with c = intensity[w] clamped to [0, I_(n_nodes-1)] (NaN stays
+   NaN), i the number of I_1 .. I_(n_nodes-2) at most c, t = c / I_1 for i = 0, else log(c / I_i) / log(I_(i+1) / I_i).
+   Computes the interpolation (on ak_slab_apply's threads) and the node inverses (1 - tau S_k)^-1 of every class once;
+   ak_slab_apply reuses them until the next prepare. */
+ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[Wx][Wy] W/m^2*/);
+/* The interpolation of the last prepare or solve (node index i and weight t per window pixel), for tests. AK_E_PLAN
+   unknown slab or none prepared, AK_E_ARG null pointer, AK_E_ALIGN pointer off the ABI alignment. */
+ak_status ak_slab_interpolation(ak_slab slab, int32_t *node_index /*[Wx][Wy]*/, double *node_weight /*[Wx][Wy]*/);
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
@@ -107,9 +112,7 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
 #define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
 #define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout */
 typedef struct {
-  const double *intensity;   /* [Wx][Wy] I on the window, W/m^2 */
-  const int32_t *node_index; /* [Wx][Wy] as ak_slab_prepare */
-  const double *node_weight; /* [Wx][Wy] */
+  const double *intensity;   /* [Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare */
   const double *thermal;     /* [g] p_th */
   const double *readout;     /* [n_nodes][V][g] complex, interleaved (re, im) */
   const double *trace;       /* [n_nodes][V][g] */

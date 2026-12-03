@@ -2,6 +2,7 @@
 #include "slab_tables.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include "checks.h"
@@ -10,14 +11,23 @@
 
 namespace {
 
-constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in prepare_tables
+constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_tables
+
+// 0 = I_0 < I_1 < ... < I_(n-1) finite, as pumping.py interpolation_weights assumes; NaN fails.
+bool nodes_valid(const double* nodes, int64_t n_nodes) {
+    bool valid = nodes[0] == 0.0 && std::isfinite(nodes[n_nodes - 1]);
+    for (int64_t k = 1; k < n_nodes; ++k) {
+        valid = valid && nodes[k] > nodes[k - 1];
+    }
+    return valid;
+}
 
 ak_status check_medium(const ak_slab_medium& m) {
-    if (m.mask == nullptr || m.multiplier == nullptr || m.generator == nullptr ||
-        m.outside == nullptr) {
+    if (m.mask == nullptr || m.multiplier == nullptr || m.nodes == nullptr ||
+        m.generator == nullptr || m.outside == nullptr) {
         return AK_E_ARG;
     }
-    if (!aligned(m.mask) || !aligned(m.multiplier) || !aligned(m.generator) ||
+    if (!aligned(m.mask) || !aligned(m.multiplier) || !aligned(m.nodes) || !aligned(m.generator) ||
         !aligned(m.outside)) {
         return AK_E_ALIGN;
     }
@@ -27,7 +37,7 @@ ak_status check_medium(const ak_slab_medium& m) {
                         int64_t{m.offset_y} + m.window_y <= m.box_y;
     const bool tables =
         m.n_velocity >= 1 && m.n_ground >= 1 && m.n_ground <= MAX_GROUND && m.n_nodes >= 2;
-    return box && window && tables ? AK_OK : AK_E_SHAPE;
+    return box && window && tables && nodes_valid(m.nodes, m.n_nodes) ? AK_OK : AK_E_SHAPE;
 }
 
 // Mask segment of one row of n values: false if a value is not 0 or 1 or the 1s are not
@@ -112,16 +122,6 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
     s.rate = m.rate;
 }
 
-bool indices_in_range(const SlabTables& s, const int32_t* node_index) {
-    const int64_t count = s.window_x * s.window_y;
-    for (int64_t w = 0; w < count; ++w) {
-        if (node_index[w] < 0 || node_index[w] > s.n_nodes - 2) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // dst = (1 - tau S)^-1 of the column-major block src (LU with partial pivoting); NaN if 1 - tau S
 // is exactly singular.
 void invert_block(int64_t g, double tau, const double* src, double* dst) {
@@ -143,6 +143,8 @@ void invert_block(int64_t g, double tau, const double* src, double* dst) {
     }
 }
 
+} // namespace
+
 void invert_tables(SlabTables& s, double tau, int32_t threads) {
     const int64_t g = s.n_ground, gg = g * g;
     s.inverse.resize(s.generator.size());
@@ -157,8 +159,6 @@ void invert_tables(SlabTables& s, double tau, int32_t threads) {
     }
 }
 
-} // namespace
-
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s) {
     const ak_status checked = check_medium(m);
     if (checked != AK_OK) {
@@ -171,36 +171,22 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s) {
     }
     copy_multiplier(m.multiplier, s);
     copy_tables(m, s);
-    return AK_OK;
-}
-
-ak_status prepare_tables(SlabTables& s, double tau, const int32_t* node_index,
-                         const double* node_weight, int32_t threads) {
-    if (!indices_in_range(s, node_index)) {
-        return AK_E_SHAPE;
-    }
-    const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
-    s.prepared = false; // until the tables below are complete
-    s.node_index.assign(node_index, node_index + count);
-    s.node_weight.assign(node_weight, node_weight + count);
-    invert_tables(s, tau, threads);
-    s.prepared = true;
+    s.nodes.assign(m.nodes, m.nodes + s.n_nodes);
     return AK_OK;
 }
 
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
                         const double* chi, const ak_slab_report* report) {
     if (p == nullptr || deviation == nullptr || chi == nullptr || report == nullptr ||
-        p->intensity == nullptr || p->node_index == nullptr || p->node_weight == nullptr ||
-        p->thermal == nullptr || p->readout == nullptr || p->trace == nullptr) {
+        p->intensity == nullptr || p->thermal == nullptr || p->readout == nullptr ||
+        p->trace == nullptr) {
         return AK_E_ARG;
     }
     if (p->restart < 1 || p->restart > AK_SLAB_MAX_RESTART || p->max_restarts < 0) {
         return AK_E_ARG;
     }
-    const bool all_aligned = aligned(p->intensity) && aligned(p->node_index) &&
-                             aligned(p->node_weight) && aligned(p->thermal) &&
-                             aligned(p->readout) && aligned(p->trace) && aligned(initial) &&
-                             aligned(deviation) && aligned(chi) && aligned(report);
+    const bool all_aligned = aligned(p->intensity) && aligned(p->thermal) && aligned(p->readout) &&
+                             aligned(p->trace) && aligned(initial) && aligned(deviation) &&
+                             aligned(chi) && aligned(report);
     return all_aligned ? AK_OK : AK_E_ALIGN;
 }

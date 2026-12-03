@@ -1,6 +1,7 @@
 #ifndef ALKALICHI_CPU_SLAB_PIXEL_H
 #define ALKALICHI_CPU_SLAB_PIXEL_H
 
+#include <cmath>
 #include <cstdint>
 #include <type_traits>
 
@@ -10,8 +11,8 @@
 
 // The per-pixel arithmetic of the tier-2 plane slab, shared by the CPU passes (slab_operator.cpp)
 // and the CUDA kernels (native/cuda): g x g products with column-major blocks, the drive, the warm
-// start and the chi readout. Templated on the number of ground states G so that the products unroll
-// at G = 8 and G = 5; G = 0 takes g at run time.
+// start, the chi readout and the node lookup. Templated on the number of ground states G so that
+// the products unroll at G = 8 and G = 5; G = 0 takes g at run time.
 
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {
@@ -125,6 +126,28 @@ AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, con
     }
     chi[0] = re;
     chi[1] = im;
+}
+
+// pumping.py interpolation_weights at one intensity (W/m^2) on the nodes 0 = I_0 < ... < I_(n-1):
+// c = intensity clamped to [0, I_(n-1)] (NaN stays NaN), index = the number of I_1 .. I_(n-2) at
+// most c (n - 2 for NaN), weight = c / I_1 on the first interval, else log(c / I_i) / log(I_(i+1) /
+// I_i): equal to the JAX weights to rounding (the logarithms are libm's or CUDA's, not XLA's).
+AK_HOST_DEVICE inline void node_lookup(const double* nodes, int64_t n_nodes, double intensity,
+                                       int32_t& index, double& weight) {
+    const double positive = intensity < 0.0 ? 0.0 : intensity;
+    const double c = positive > nodes[n_nodes - 1] ? nodes[n_nodes - 1] : positive;
+    int64_t low = 1, high = n_nodes - 1; // the first of I_1 .. I_(n-2) above c, else n - 1
+    while (low < high) {
+        const int64_t middle = (low + high) / 2;
+        if (c < nodes[middle]) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    const int64_t i = low - 1;
+    index = static_cast<int32_t>(i);
+    weight = i == 0 ? c / nodes[1] : log(c / nodes[i]) / log(nodes[i + 1] / nodes[i]);
 }
 
 #endif // ALKALICHI_CPU_SLAB_PIXEL_H

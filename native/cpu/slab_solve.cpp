@@ -407,11 +407,8 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int32_t threads = apply_threads(s, ctx);
     Clock::time_point start = Clock::now();
     report.tau = dwell_time(s, p.intensity, threads, nullptr);
-    const ak_status prepared = prepare(s, ctx, report.tau, p.node_index, p.node_weight);
+    prepare(s, ctx, report.tau, p.intensity);
     report.stage_ms[STAGE_SETUP] += elapsed_ms(start);
-    if (prepared != AK_OK) {
-        return prepared;
-    }
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
     const Mapping vectors((restart + 1 + EXTRA_VECTORS) * n);

@@ -28,10 +28,9 @@ struct SlabTables {
     std::vector<double> multiplier; // [Bx][half], times 1 / (Bx By)
     std::vector<double> generator;  // [V][n_nodes][g][g] S, column-major blocks
     std::vector<double> outside;    // [V][g][g] S0, column-major blocks
+    std::vector<double> nodes;      // [n_nodes] table intensities I_k, W/m^2
     // set by ak_slab_prepare
     bool prepared = false;
-    std::vector<int32_t> node_index;     // [Wx][Wy]
-    std::vector<double> node_weight;     // [Wx][Wy]
     std::vector<double> inverse;         // [V][n_nodes][g][g] (1 - tau S_k)^-1, column-major blocks
     std::vector<double> inverse_outside; // [V][g][g] (1 - tau S0)^-1
 };
@@ -61,11 +60,9 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier and the column-major tables.
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s);
-// ak_slab_prepare once its pointers are checked: AK_E_SHAPE for a node index out of range, else
-// the window's interpolation and the node inverses (on `threads` pool threads); prepared is false
-// until they are complete.
-ak_status prepare_tables(SlabTables& s, double tau, const int32_t* node_index,
-                         const double* node_weight, int32_t threads);
+// The node inverses (1 - tau S_k)^-1 and (1 - tau S0)^-1 of every class (on `threads` pool
+// threads); the caller keeps prepared false until its prepare is complete.
+void invert_tables(SlabTables& s, double tau, int32_t threads);
 // ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1 or max_restarts < 0;
 // AK_E_ALIGN pointer off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,

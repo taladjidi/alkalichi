@@ -27,7 +27,6 @@ import numpy as np
 from alkalichi import native
 from alkalichi.ballistic import crop, embed
 from alkalichi.nonlocal_chi import _dwell_time, _pixel_inverse, _preconditioned
-from alkalichi.pumping import interpolation_weights
 from bench_slab_stages import (
     CEILING,
     DETUNING,
@@ -135,15 +134,12 @@ def main() -> None:
     grid, table = medium.grid, medium.table
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
     mask = np.asarray(medium.mask)
-    index, weight = interpolation_weights(
-        jnp.asarray(table.intensities), jnp.asarray(intensity)
-    )
     slab_id = native.slab_create(mask, np.asarray(medium.convolve.keywords["multiplier"]), medium.transport.rate,
-                                 table.generator, medium.outside, shapes[0], shapes[2])  # fmt: skip
+                                 table.intensities, table.generator, medium.outside, shapes[0], shapes[2])  # fmt: skip
     # the dwell time is a JAX convolution: outside the timed prepare
     tau = _dwell(medium, intensity, shapes)
     start = time.perf_counter()
-    native.slab_prepare(slab_id, tau, index, weight)
+    native.slab_prepare(slab_id, tau, intensity)
     prepare_ms = MS * (time.perf_counter() - start)
     n_nodes, n_velocity, n_ground = table.generator.shape[:3]
     field = np.random.default_rng(SEED).standard_normal((n_ground, *shapes[1])) * mask

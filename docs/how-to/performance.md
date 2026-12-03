@@ -131,7 +131,7 @@ which gives the commit, the load and the command of each.
 
 | `method=` | Runs | Use it |
 |---|---|---|
-| `"native"` | C++ on the CPU threads: the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it) |
+| `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it) |
 | `"cuda"` | the same solve on an NVIDIA GPU, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
 | `"jax"` | JAX on the CPU | fallback; the only one on a radial grid or under `jax.jit` |
 

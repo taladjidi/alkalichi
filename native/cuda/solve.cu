@@ -239,10 +239,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     clock.mark(STAGE_SETUP);
     const ProblemTables tables(s, p, stream);
     report.tau = dwell_time(s, stream, tables.intensity.get());
-    const ak_status prepared = prepare(s, ctx, report.tau, p.node_index, p.node_weight);
-    if (prepared != AK_OK) {
-        return prepared;
-    }
+    prepare(s, ctx, report.tau, tables.intensity.get());
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
     Vectors vectors(n, restart);

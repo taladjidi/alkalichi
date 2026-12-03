@@ -28,7 +28,7 @@ from alkalichi.nonlocal_chi import (
     default_transport,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table, interpolation_weights
+from alkalichi.pumping import build_pumping_table
 from conftest import RESIDUAL_ATOL, SHORT_RESTART, operator_residuals
 
 pytestmark = pytest.mark.skipif(
@@ -105,6 +105,10 @@ UNIT_SLAB_OFFSET = (0, 0)  # box index of its window pixel
 UNIT_SLAB_NODES = (
     2  # its table nodes, the fewest ak_slab_create takes; both hold the same S
 )
+UNIT_SLAB_INTENSITIES = (
+    0.0,
+    1.0,
+)  # W/m^2; its node intensities: any weight gives the one S
 UNIT_SLAB_TAU = (
     1.0  # s; its dwell time <I, G * I> / <I, I>: multiplier 1, so G * x = tau x
 )
@@ -162,9 +166,8 @@ def _solve(
 ):
     """native.slab_solve of chi_map's problem (the counts and tau chi_map drops)."""
     table = medium.table
-    index, weight = interpolation_weights(table.intensities, intensity)
     return native.slab_solve(
-        _slab(medium), intensity, np.asarray(index), np.asarray(weight), table.thermal,
+        _slab(medium), intensity, table.thermal,
         table.readout if readout is None else readout, table.trace if trace is None else trace,
         tolerance, restart, max_restarts, initial, n_threads, overwrite=overwrite,
     )  # fmt: skip
@@ -365,7 +368,7 @@ def test_rejects_bad_methods_states_and_arrays():
             chi_map(medium, intensity, initial=short, method=method)
     with pytest.raises(RuntimeError, match="did not converge"):
         chi_map(medium, intensity, tolerance=1e-30, method="native")
-    with pytest.raises(ValueError, match="intensity, node_index"):
+    with pytest.raises(ValueError, match="need intensity"):
         _solve(medium, intensity[:-1])
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
         _solve(medium, intensity, restart=0)
@@ -383,8 +386,8 @@ def test_slab_lives_and_dies_with_its_medium():
     gc.collect()
     with pytest.raises(ValueError, match="unknown slab"):
         native.slab_solve(
-            slab_id, intensity, np.zeros(intensity.shape), intensity, np.zeros(8),
-            np.zeros((2, 1, 8)), np.zeros((2, 1, 8)), SOLVE_TOLERANCE, 1, 1,
+            slab_id, intensity, np.zeros(8), np.zeros((2, 1, 8)), np.zeros((2, 1, 8)),
+            SOLVE_TOLERANCE, 1, 1,
         )  # fmt: skip
 
 
@@ -413,12 +416,6 @@ def test_per_node_arrays_need_the_slab_nodes():
         _solve(medium, intensity, readout=table.readout[:2])
     with pytest.raises(ValueError, match="the generator's nodes"):
         _solve(medium, intensity, trace=table.trace[:2])
-    index, weight = interpolation_weights(table.intensities, intensity)
-    with pytest.raises(ValueError, match="node_index must be integers"):
-        native.slab_solve(
-            _slab(medium), intensity, np.asarray(index, dtype=float), np.asarray(weight),
-            table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, 1, 1,
-        )  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -535,13 +532,12 @@ def _unit_slab_solve(generators, outsides):
         np.reshape(generators, block), (UNIT_SLAB_NODES, *block)
     )
     slab_id = native.slab_create(
-        np.ones(pixel), np.ones(pixel), UNIT_SLAB_RATE, generator,
-        np.reshape(outsides, block), pixel, UNIT_SLAB_OFFSET,
+        np.ones(pixel), np.ones(pixel), UNIT_SLAB_RATE, np.array(UNIT_SLAB_INTENSITIES),
+        generator, np.reshape(outsides, block), pixel, UNIT_SLAB_OFFSET,
     )  # fmt: skip
     try:
         return native.slab_solve(
-            slab_id, np.ones(pixel), np.zeros(pixel, dtype=np.int32), np.zeros(pixel),
-            np.full(UNIT_SLAB_GROUND, UNIT_SLAB_THERMAL), np.ones(nodes, dtype=complex),
+            slab_id, np.ones(pixel), np.full(UNIT_SLAB_GROUND, UNIT_SLAB_THERMAL), np.ones(nodes, dtype=complex),
             np.ones(nodes), SOLVE_TOLERANCE, KRYLOV_DIMENSION, UNIT_SLAB_RESTARTS,
         )  # fmt: skip
     finally:

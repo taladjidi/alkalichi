@@ -223,6 +223,16 @@ __global__ void chi_kernel(Geometry geo, ChiTables tables, const double* deviati
               p >= 0 ? deviation + p : nullptr, chi + PARTS * w);
 }
 
+// node_index and node_weight of window pixel w from the intensity (node_lookup).
+__global__ void lookup_kernel(int64_t count, const double* nodes, int64_t n_nodes,
+                              const double* intensity, int32_t* node_index, double* node_weight) {
+    const int64_t w = thread_index();
+    if (w >= count) {
+        return;
+    }
+    node_lookup(nodes, n_nodes, intensity[w], node_index[w], node_weight[w]);
+}
+
 // box = m G * box: forward transform, multiplier, inverse transform (in place).
 void convolve(const CudaSlab& s, const Geometry& geo, cudaStream_t stream) {
     check(cufftSetStream(s.plan.handle, stream));
@@ -252,6 +262,14 @@ Geometry geometry(const CudaSlab& s) {
     geo.node_index = s.device.node_index.get();
     geo.node_weight = s.device.node_weight.get();
     return geo;
+}
+
+void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity) {
+    const int64_t count = s.window_x * s.window_y;
+    lookup_kernel<<<blocks(count), THREADS, 0, stream>>>(count, s.device.nodes.get(), s.n_nodes,
+                                                         intensity, s.device.node_index.get(),
+                                                         s.device.node_weight.get());
+    check_launch();
 }
 
 ClassTables device_class(const CudaSlab& s, int64_t v) {

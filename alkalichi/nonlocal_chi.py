@@ -537,6 +537,7 @@ def _slab(medium: NonlocalMedium, method: str = "native") -> int:
             medium.mask,
             medium.convolve.keywords["multiplier"],
             medium.transport.rate,
+            medium.table.intensities,
             medium.table.generator,
             medium.outside,
             (window_x, window_y),
@@ -747,16 +748,14 @@ def _native_chi_map(
 ) -> tuple[Array, SlabState]:
     """chi_map by ak_slab_solve of library method: the whole solve and the readout in one call.
 
+    The library interpolates the intensity on the table nodes itself (as interpolation_weights).
     The start is extrapolated by the library ("native" on the host, "cuda" on the GPU); when it
     is a new array, not the state's own deviation, the solution is written over it. The state's
     deviation and history are never written: the caller may keep them.
     """
     table = medium.table
-    index, weight = interpolation_weights(table.intensities, intensity)
     problem = (
         intensity,
-        np.asarray(index),
-        np.asarray(weight),
         table.thermal,
         table.readout,
         table.trace,

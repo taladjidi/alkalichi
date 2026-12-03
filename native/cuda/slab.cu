@@ -63,6 +63,9 @@ void build_device(CudaSlab& s) {
     s.spectrum_weight = device_copy(full.data(), static_cast<int64_t>(full.size()), stream);
     s.device.generator = device_copy(s.generator.data(), std::ssize(s.generator), stream);
     s.device.outside = device_copy(s.outside.data(), std::ssize(s.outside), stream);
+    s.device.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), stream);
+    s.device.node_index = device<int32_t>(s.window_x * s.window_y);
+    s.device.node_weight = device<double>(s.window_x * s.window_y);
     s.box = device<double2>(s.fields * s.box_x * s.box_y);
     make_plan(s);
 }
@@ -125,22 +128,16 @@ ak_status check_device_context(const ak_context* ctx) {
     return ctx->memory == AK_DEVICE ? AK_OK : AK_E_DEVICE;
 }
 
-ak_status prepare(CudaSlab& s, const ak_context& ctx, double tau, const int32_t* node_index,
-                  const double* node_weight) {
+void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity) {
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
-    const ak_status prepared = prepare_tables(s, tau, node_index, node_weight, threads);
-    if (prepared != AK_OK) {
-        return prepared;
-    }
-    s.prepared = false; // until the device copies are complete
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
+    s.prepared = false; // until the interpolation and the inverses are on the device
+    lookup_nodes(s, stream, intensity); // asynchronous: runs beside the host inverses
+    invert_tables(s, tau, threads);
     s.device.inverse = device_copy(s.inverse.data(), std::ssize(s.inverse), stream);
     s.device.inverse_outside =
         device_copy(s.inverse_outside.data(), std::ssize(s.inverse_outside), stream);
-    s.device.node_index = device_copy(s.node_index.data(), std::ssize(s.node_index), stream);
-    s.device.node_weight = device_copy(s.node_weight.data(), std::ssize(s.node_weight), stream);
-    s.prepared = true;
-    return AK_OK;
+    s.prepared = true; // device_copy waited for the stream, the lookup included
 }
 
 extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_slab* out) {
@@ -181,8 +178,7 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
 }
 
 extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* ctx, double tau,
-                                               const int32_t* node_index,
-                                               const double* node_weight) {
+                                               const double* intensity) {
     try {
         const std::shared_ptr<CudaSlab> found = find_slab(slab);
         if (found == nullptr) {
@@ -192,6 +188,31 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
         if (context != AK_OK) {
             return context;
         }
+        if (intensity == nullptr) {
+            return AK_E_ARG;
+        }
+        if (!aligned(intensity)) {
+            return AK_E_ALIGN;
+        }
+        std::lock_guard<std::mutex> hold(found->busy);
+        const Device<double> on_device = device_copy(intensity, found->window_x * found->window_y,
+                                                     static_cast<cudaStream_t>(ctx->stream));
+        prepare(*found, *ctx, tau, on_device.get());
+        return AK_OK;
+    } catch (const Failure& failure) {
+        return failure.status;
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
+
+extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node_index,
+                                                     double* node_weight) {
+    try {
+        const std::shared_ptr<CudaSlab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
         if (node_index == nullptr || node_weight == nullptr) {
             return AK_E_ARG;
         }
@@ -199,10 +220,18 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
             return AK_E_ALIGN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        return prepare(*found, *ctx, tau, node_index, node_weight);
+        if (!found->prepared) {
+            return AK_E_PLAN;
+        }
+        const int64_t count = found->window_x * found->window_y;
+        check(cudaMemcpy(node_index, found->device.node_index.get(), count * sizeof(int32_t),
+                         cudaMemcpyDeviceToHost));
+        check(cudaMemcpy(node_weight, found->device.node_weight.get(), count * sizeof(double),
+                         cudaMemcpyDeviceToHost));
+        return AK_OK;
     } catch (const Failure& failure) {
         return failure.status;
-    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+    } catch (...) { // std::system_error from the lock
         return AK_E_MEMORY;
     }
 }

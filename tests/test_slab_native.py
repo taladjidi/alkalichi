@@ -55,6 +55,13 @@ AK_F32 = 1  # ak_precision AK_F32 in backend.h
 ALIGN_OFFSET = 4  # bytes; a pointer off the ABI's 8-byte alignment
 SMALL_BOX = (9, 12)  # synthetic box: non-square, even and odd sides
 SMALL_WINDOW = ((4, 5), (2, 6))  # window shape and offset in it, off-centre
+LOOKUP_INTENSITIES = (
+    0.0, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 31.6, 50.0, 99.999, 100.0, 100.001, 1e3, 1e300,
+    -1.0, -1e-300, 1e-300, 0.999999, 1.000001, 9.99999,
+)  # fmt: skip
+# W/m^2: 20 = the 4 x 5 small window; on its nodes 0, 1, 10, 100: I = 0, the first interval, every
+# node, the log intervals, past the last node, and negative I (read as 0)
+LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
 # g = 3 runs the pixel kernels' generic path (G = 0 of with_ground, native/cpu/slab_pixel.h)
 SMALL_CLASSES, SMALL_GROUND, SMALL_NODES = 2, 3, 4  # synthetic table
 
@@ -124,7 +131,8 @@ def _plane_case(window: int, width: float, outside_node: int | None = None) -> d
         "window_shape": shapes[0], "offset": shapes[2], "mask": medium.mask, "convolve": medium.convolve,
         "multiplier": medium.convolve.keywords["multiplier"], "rate": transport.rate, "nodes": table.generator,
         "outside": outside, "generator": pixel_generator, "preconditioner": preconditioner, "tau": tau,
-        "index": index, "weight": weight, "rhs": rhs,
+        "intensities": table.intensities, "intensity": np.asarray(intensity), "index": index,
+        "weight": weight, "rhs": rhs,
     }  # fmt: skip
 
 
@@ -155,15 +163,17 @@ def _small_case() -> dict:
         "window_shape": window_shape, "offset": offset, "mask": jnp.asarray(mask),
         "convolve": tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(multiplier)),
         "multiplier": multiplier, "rate": rate, "nodes": nodes_s, "outside": jnp.asarray(outside),
-        "generator": generator, "preconditioner": preconditioner, "tau": tau, "index": index, "weight": weight,
+        "generator": generator, "preconditioner": preconditioner, "tau": tau, "intensities": nodes,
+        "intensity": np.asarray(intensity), "index": index, "weight": weight,
         "rhs": jnp.asarray(rng.standard_normal((SMALL_CLASSES, SMALL_GROUND, *SMALL_BOX)) * mask),
     }  # fmt: skip
 
 
 def _create(case) -> int:
     return native.slab_create(
-        np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"], np.asarray(case["nodes"]),
-        np.asarray(case["outside"]), case["window_shape"], case["offset"],
+        np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
+        np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
+        case["window_shape"], case["offset"],
     )  # fmt: skip
 
 
@@ -172,7 +182,7 @@ def slab(request):
     """A prepared slab of request.param's case, destroyed after the test."""
     case = request.param()
     slab_id = _create(case)
-    native.slab_prepare(slab_id, float(case["tau"]), case["index"], case["weight"])
+    native.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
     yield slab_id, case
     native.slab_destroy(slab_id)
 
@@ -250,17 +260,13 @@ def test_prepare_replaces_tau_and_map():
     mask = np.asarray(case["mask"])
     y = np.asarray(case["rhs"][1])
     try:
-        stale_index = np.zeros(case["window_shape"], dtype=np.int32)
         native.slab_prepare(
-            slab_id,
-            TAU_FACTOR * case["tau"],
-            stale_index,
-            1 - np.asarray(case["weight"]),
+            slab_id, TAU_FACTOR * case["tau"], TAU_FACTOR * case["intensity"]
         )
         native.slab_apply(slab_id, 1, native.pack(mask, y))
-        native.slab_prepare(slab_id, case["tau"], case["index"], case["weight"])
+        native.slab_prepare(slab_id, case["tau"], case["intensity"])
         assert _relative_error(slab_id, case, 1, y) <= RTOL
-        native.slab_prepare(slab_id, 0.0, case["index"], case["weight"])
+        native.slab_prepare(slab_id, 0.0, case["intensity"])
         out, _ = native.slab_apply(slab_id, 1, native.pack(mask, y))
         reference = np.asarray(
             _operator(jnp.asarray(y)[None], case["convolve"], case["mask"], case["generator"][1:2],
@@ -280,9 +286,7 @@ def test_two_slabs_alive():
     slab_ids = [_create(case) for case in cases]
     try:
         for slab_id, case in zip(slab_ids, cases, strict=True):
-            native.slab_prepare(
-                slab_id, float(case["tau"]), case["index"], case["weight"]
-            )
+            native.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
         for velocity in (0, 1):
             for slab_id, case in zip(slab_ids, cases, strict=True):
                 y = np.asarray(case["rhs"][velocity])
@@ -305,13 +309,13 @@ def _medium_struct(case, **changes):
     """ak_slab_medium of the synthetic case with fields replaced; the arrays it points to."""
     arrays = [
         np.ascontiguousarray(case[k], dtype=np.float64)
-        for k in ("mask", "multiplier", "nodes", "outside")
+        for k in ("mask", "multiplier", "intensities", "nodes", "outside")
     ]
     fields = {
         "box_x": SMALL_BOX[0], "box_y": SMALL_BOX[1], "window_x": case["window_shape"][0],
         "window_y": case["window_shape"][1], "offset_x": case["offset"][0], "offset_y": case["offset"][1],
         "n_velocity": SMALL_CLASSES, "n_ground": SMALL_GROUND, "n_nodes": SMALL_NODES, "rate": case["rate"],
-        **{k: a.ctypes.data for k, a in zip(("mask", "multiplier", "generator", "outside"), arrays, strict=True)},
+        **{k: a.ctypes.data for k, a in zip(("mask", "multiplier", "nodes", "generator", "outside"), arrays, strict=True)},
     }  # fmt: skip
     return native._SlabMedium(**{**fields, **changes}), arrays
 
@@ -388,17 +392,6 @@ def test_apply_rejects_arguments(slab):
         native.slab_apply(slab_id, 0, y)
 
 
-def test_prepare_rejects_node_index_past_the_table():
-    case = _small_case()
-    slab_id = _create(case)
-    try:
-        index = np.full(case["window_shape"], SMALL_NODES - 1)  # needs node SMALL_NODES
-        with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-            native.slab_prepare(slab_id, case["tau"], index, case["weight"])
-    finally:
-        native.slab_destroy(slab_id)
-
-
 def test_apply_before_prepare_and_after_destroy():
     case = _small_case()
     slab_id = _create(case)
@@ -419,14 +412,45 @@ def test_create_rejects_mismatched_arrays():
         _create({**case, "nodes": np.ones((3, 2, 4, 2)), "outside": np.ones((2, 4, 2))})
 
 
-def test_prepare_rejects_float_node_index():
+@pytest.mark.parametrize(
+    "intensities",
+    [
+        (1.0, 2.0, 10.0, 100.0),  # first node not 0
+        (0.0, 10.0, 10.0, 100.0),  # repeated node
+        (0.0, 10.0, 1.0, 100.0),  # decreasing
+        (0.0, 1.0, np.nan, 100.0),
+        (0.0, 1.0, 10.0, np.inf),
+    ],
+    ids=["first", "repeated", "decreasing", "nan", "inf"],
+)
+def test_create_rejects_bad_nodes(intensities):
     case = _small_case()
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        _create({**case, "intensities": np.array(intensities)})
+    with pytest.raises(ValueError, match="nodes"):
+        _create({**case, "intensities": np.array(intensities)[:-1]})
+
+
+def test_node_lookup_matches_interpolation_weights():
+    """ak_slab_prepare's lookup is pumping.interpolation_weights: the same index, weight to rounding.
+
+    Covers I = 0, the first (linear) interval, every node, a log interval, the last node, above it
+    and negative I (as 0); the small case's random window covers every interval.
+    """
+    case = _small_case()
+    nodes = np.asarray(case["intensities"])
+    window = np.array(LOOKUP_INTENSITIES).reshape(case["window_shape"])
     slab_id = _create(case)
     try:
-        index = np.asarray(
-            case["index"], dtype=np.float64
-        )  # would be truncated silently
-        with pytest.raises(ValueError, match="integers"):
-            native.slab_prepare(slab_id, case["tau"], index, case["weight"])
+        with pytest.raises(RuntimeError, match="AK_E_PLAN"):
+            native.slab_interpolation(slab_id)
+        for intensity in (window, case["intensity"]):
+            native.slab_prepare(slab_id, float(case["tau"]), intensity)
+            index, weight = native.slab_interpolation(slab_id)
+            expected_index, expected_weight = interpolation_weights(nodes, intensity)
+            np.testing.assert_array_equal(index, expected_index)
+            np.testing.assert_allclose(
+                weight, expected_weight, rtol=0, atol=LOOKUP_ATOL
+            )
     finally:
         native.slab_destroy(slab_id)

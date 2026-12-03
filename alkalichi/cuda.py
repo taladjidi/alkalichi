@@ -263,6 +263,7 @@ def slab_create(
     mask,
     multiplier,
     rate: float,
+    nodes,
     generator,
     outside,
     window_shape: tuple[int, int],
@@ -275,6 +276,8 @@ def slab_create(
         multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised; even,
             m(-k) = m(k), as kernel_multiplier's.
         rate: Velocity-randomising rate gamma_c, s^-1.
+        nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
+            (PumpingTable.intensities).
         generator: S at the table nodes [n_nodes, V, g, g].
         outside: S0 per class [V, g, g], applied off the window.
         window_shape: (Wx, Wy).
@@ -286,7 +289,8 @@ def slab_create(
     Raises:
         ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
         RuntimeError: If the library is not available, or ak_slab_create fails (status named;
-            out of device memory names the remedies).
+            AK_E_SHAPE for nodes that do not start at 0 or are not increasing and finite; out
+            of device memory names the remedies).
     """
     even = np.asarray(multiplier, dtype=np.float64)
     _check_even(even)
@@ -296,6 +300,7 @@ def slab_create(
         mask,
         even,
         rate,
+        nodes,
         generator,
         outside,
         window_shape,
@@ -319,18 +324,17 @@ def slab_shape(slab_id: int) -> native._SlabShape:
     return native._registered_shape(_SLABS, slab_id)
 
 
-def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
+def slab_prepare(slab_id: int, tau: float, intensity) -> None:
     """Set the dwell time and the node interpolation of a CUDA slab (ak_slab_prepare).
 
     Args:
         slab_id: From `slab_create`.
         tau: Dwell time, s (nonlocal_chi._dwell_time).
-        node_index: Lower table node of each window pixel [Wx, Wy] (pumping.interpolation_weights).
-        node_weight: Weight t of the upper node [Wx, Wy].
+        intensity: I on the window [Wx, Wy], W/m^2, on the host; the GPU interpolates it on
+            the slab's nodes as pumping.interpolation_weights.
 
     Raises:
-        ValueError: If the slab is unknown, node_index is not of an integer dtype or the arrays
-            are not [Wx, Wy].
+        ValueError: If the slab is unknown or intensity is not [Wx, Wy].
         RuntimeError: If ak_slab_prepare fails (status named; out of device memory names the
             remedies).
     """
@@ -340,9 +344,27 @@ def slab_prepare(slab_id: int, tau: float, node_index, node_weight) -> None:
         _context(),
         slab_id,
         tau,
-        node_index,
-        node_weight,
+        intensity,
         _check,
+    )
+
+
+def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
+    """The window's interpolation of a CUDA slab's last prepare or solve, on the host.
+
+    Args:
+        slab_id: From `slab_create`, after `slab_prepare` or `slab_solve`.
+
+    Returns:
+        The lower table node of each window pixel [Wx, Wy] (int32) and the weight t of the
+        upper one [Wx, Wy], as native.slab_interpolation.
+
+    Raises:
+        ValueError: If the slab is unknown.
+        RuntimeError: If ak_slab_interpolation fails (status named): AK_E_PLAN before a prepare.
+    """
+    return native._slab_interpolation(
+        _library(), slab_shape(slab_id).window_shape, slab_id, _check
     )
 
 
@@ -374,8 +396,6 @@ def slab_apply(slab_id: int, velocity: int, packed) -> tuple[np.ndarray, np.ndar
 def slab_solve(
     slab_id: int,
     intensity,
-    node_index,
-    node_weight,
     thermal,
     readout,
     trace,
@@ -389,10 +409,9 @@ def slab_solve(
     """Solve every velocity class of a plane slab on the GPU and read chi out (ak_slab_solve).
 
     Args:
-        slab_id: From `slab_create`; this call prepares it (tau from the intensity).
+        slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
+            intensity, as `slab_prepare`).
         intensity: I on the window [Wx, Wy], W/m^2.
-        node_index: Lower table node of each window pixel [Wx, Wy].
-        node_weight: Weight t of the upper node [Wx, Wy].
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
         trace: Trace vectors at the table nodes [n_nodes, V, g].
@@ -409,8 +428,7 @@ def slab_solve(
         host array.
 
     Raises:
-        ValueError: If the slab is unknown, node_index is not of an integer dtype or an array
-            does not fit the slab (checked before any device allocation).
+        ValueError: If the slab is unknown or an array does not fit the slab (checked before any device allocation).
         RuntimeError: If ak_slab_solve fails (status named; out of memory names the remedies).
             A NaN residual is returned, not raised.
     """
@@ -418,7 +436,7 @@ def slab_solve(
     problem = native._slab_problem(
         shape,
         None if initial is None else tuple(np.shape(initial)),
-        (intensity, node_index, node_weight, thermal, readout, trace),
+        (intensity, thermal, readout, trace),
         (tolerance, restart, max_restarts),
     )
     start = (
