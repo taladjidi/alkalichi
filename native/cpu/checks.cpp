@@ -3,8 +3,9 @@
 
 namespace {
 
-// Smallest rank_oe the pole kernels take: schur_form (poles.cpp) carries W = [q, Re t, Im t]
-// (k x 3) in the k x k buffer z and as rows 1..3 of the dlahqr Z (IHIZ = 3 <= N = k).
+// Smallest rank_oe the pole kernels take. It came from LAPACK's Schur step, which carried
+// W = [q, Re t, Im t] as rows 1..3 of a k x k Z (IHIZ = 3 <= N = k); schur.h carries them as a
+// 3 x k block at any k, so the limit stays only until the kernels are tested at k = 1 and 2.
 constexpr int MIN_RANK = 3;
 
 } // namespace

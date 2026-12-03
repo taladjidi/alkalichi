@@ -21,8 +21,7 @@ ak_status check_context(const ak_context* ctx);
 ak_status check_cond_max(const ak_context& ctx);
 ak_status check_shapes(int64_t n_velocity, int32_t n_dir, const double* theta);
 ak_status check_outputs(const void* const* outputs, int count);
-// AK_E_SHAPE if rank_oe < ak_cpu_min_rank(): the Schur system has no rows [q, Re t, Im t] for
-// dormhr and dlahqr. ak_poles, ak_table.
+// AK_E_SHAPE if rank_oe < ak_cpu_min_rank() (MIN_RANK, checks.cpp). ak_poles, ak_table.
 ak_status check_rank(const Plan& p);
 // Smallest rank_oe that ak_poles and ak_table accept (MIN_RANK; alkalichi/native.py reads it).
 extern "C" AK_EXPORT int32_t ak_cpu_min_rank();

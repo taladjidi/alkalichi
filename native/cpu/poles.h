@@ -15,7 +15,8 @@ using cd = std::complex<double>;
 // column-major. The second group serves the geev path and the tangents (n_dir > 0, N5).
 struct Work {
     int ne = 0, no = 0, ke = 0, k = 0; // n_even, n_odd, rank_eo, rank_oe
-    std::vector<double> ae, ao, xe, xo, b, c, h, hw, z, vz, tau, wr, wi, work, q;
+    std::vector<double> ae, ao, xe, xo, b, c, h, hw, wr, wi, work, q;
+    std::vector<double> z; // SCHUR_ROWS x k rows [q; Re t; Im t] carried through schur.h
     std::vector<int> pe, po;
     std::vector<cd> t, mu, gam, tc, qc, y, x;
 

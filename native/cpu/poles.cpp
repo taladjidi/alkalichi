@@ -14,6 +14,7 @@
 #include "plan.h"
 #include "poles.h"
 #include "pool.h"
+#include "schur.h"
 #include "small.h"
 
 namespace {
@@ -21,10 +22,10 @@ namespace {
 constexpr double EPS = 2.220446049250313e-16;    // f64 unit roundoff x 2 (LAPACK dlamch('P'))
 constexpr double TINY = 2.2250738585072014e-308; // smallest normal f64 (LAPACK dlamch('S'))
 constexpr double COND_MAX_DEFAULT = 1e8;         // ak_context.cond_max == 0 means this (backend.h)
-constexpr int LAPACK_WORK_PER_RANK = 64;         // lwork = 64 k: dgehrd/dormhr, and dgeev (>= 4 k)
+constexpr int LAPACK_WORK_PER_RANK = 64;         // lwork = 64 k: dgeev (>= 4 k); >= 2 k for schur.h
 constexpr int ZGECON_WORK_PER_RANK = 2; // zgecon WORK: 2 k complex, RWORK: 2 k real (LAPACK)
 constexpr int FORTRAN_ONE = 1;          // 1-based index of the first row
-constexpr int FORTRAN_THREE = 3;        // rows [q, Re t, Im t] carried through dormhr/dlahqr
+constexpr int SCHUR_ROWS = 3;           // rows [q, Re t, Im t] carried through schur.h
 constexpr double CLUSTER_RTOL = 1e-8;   // relative to max|mu|: closer poles share f (N5 spec)
 constexpr int N_POLE_OUTPUTS = 5;       // mu, gamma, slope, cubic, status (ak_poles)
 constexpr int N_POLE_TANGENTS = 4;      // e, f, dslope, dcubic (ak_poles, n_dir > 0)
@@ -42,9 +43,7 @@ Work::Work(const Plan& p)
     c.resize(k * ke);
     h.resize(k * k);
     hw.resize(k * k);
-    z.resize(k * k);
-    vz.resize(k * k);
-    tau.resize(k);
+    z.resize(SCHUR_ROWS * k);
     wr.resize(k);
     wi.resize(k);
     work.resize(std::max(1, LAPACK_WORK_PER_RANK * k));
@@ -196,75 +195,36 @@ bool all_finite(const double* x, int count) {
     return true;
 }
 
-// H, q and t, the only inputs of the LAPACK routines of a class, are finite. LAPACK rejects NaN
-// and inf with an argument error (xerbla, info < 0), so they must not reach it.
+// H, q and t, the only inputs of the eigen step of a class, are finite. LAPACK (geev path)
+// rejects NaN and inf with an argument error (xerbla, info < 0), so they must not reach it.
 bool reduced_finite(const Work& w) {
     return all_finite(w.h.data(), w.k * w.k) && all_finite(w.q.data(), w.k) &&
            all_finite(reinterpret_cast<const double*>(w.t.data()), AK_COMPLEX_PARTS * w.k);
 }
 
-// Fills z = W = [q, Re t, Im t] (k x 3, column-major).
+// Fills the rows of z (SCHUR_ROWS x k, column-major) with q, Re t and Im t.
 void load_vectors(Work& w) {
-    for (int i = 0; i < w.k; ++i) {
-        w.z[i] = w.q[i];
-        w.z[i + w.k] = w.t[i].real();
-        w.z[i + 2 * w.k] = w.t[i].imag();
-    }
-}
-
-// Zeroes the Householder reflectors left below the subdiagonal of hw by dgehrd.
-void clear_below_subdiagonal(Work& w) {
     for (int j = 0; j < w.k; ++j) {
-        for (int i = j + 2; i < w.k; ++i) {
-            w.hw[i + j * w.k] = 0.0;
-        }
+        w.z[SCHUR_ROWS * j] = w.q[j];
+        w.z[1 + SCHUR_ROWS * j] = w.t[j].real();
+        w.z[2 + SCHUR_ROWS * j] = w.t[j].imag();
     }
 }
 
-// Rows 1..3 of the dlahqr matrix Z (ldz = k) are the rows of W.
-void load_schur_rows(Work& w) {
-    for (int r = 0; r < FORTRAN_THREE; ++r) {
-        for (int j = 0; j < w.k; ++j) {
-            w.vz[r + j * w.k] = w.z[j + r * w.k];
-        }
-    }
-}
-
-// Hessenberg reduction of hw, dormhr on W, dlahqr on hw with Z rows 1..3 (eig_schur, no balance).
-// Sets dlahqr_info; AK_E_LAPACK on an illegal argument (a programming error).
-ak_status schur_form(const ak_lapack& lap, Work& w, int* dlahqr_info) {
-    const int k = w.k;
-    const int lwork = static_cast<int>(w.work.size());
-    const int wantt = 1;
-    const int wantz = 1;
-    int info = 0;
+// Real Schur form Z^T H Z in hw (eig_schur, no balance), the rows of z multiplied by Z. Returns 0,
+// or dlahqr's info > 0 when the QR iteration does not converge (schur.h).
+int schur_form(Work& w) {
     std::copy(w.h.begin(), w.h.end(), w.hw.begin());
     load_vectors(w);
-    lap.dgehrd(&k, &FORTRAN_ONE, &k, w.hw.data(), &k, w.tau.data(), w.work.data(), &lwork, &info);
-    if (info < 0) {
-        return AK_E_LAPACK;
-    }
-    lap.dormhr("L", "T", &k, &FORTRAN_THREE, &FORTRAN_ONE, &k, w.hw.data(), &k, w.tau.data(),
-               w.z.data(), &k, w.work.data(), &lwork, &info);
-    if (info < 0) {
-        return AK_E_LAPACK;
-    }
-    clear_below_subdiagonal(w);
-    load_schur_rows(w);
-    lap.dlahqr(&wantt, &wantz, &k, &FORTRAN_ONE, &k, w.hw.data(), &k, w.wr.data(), w.wi.data(),
-               &FORTRAN_ONE, &FORTRAN_THREE, w.vz.data(), &k, &info);
-    if (info < 0) {
-        return AK_E_LAPACK;
-    }
-    *dlahqr_info = info;
-    return AK_OK;
+    hessenberg_reduce(w.k, w.hw.data(), SCHUR_ROWS, w.z.data(), w.work.data());
+    return schur_reduce(w.k, w.hw.data(), w.wr.data(), w.wi.data(), SCHUR_ROWS, w.z.data());
 }
 
-// Residue inputs of the triangular form: q <- row 1 of Z, t <- rows 2 and 3 (complex).
+// Residue inputs of the triangular form: q <- row 0 of z Z, t <- rows 1 and 2 (complex).
 void load_residue_inputs(Work& w) {
     for (int j = 0; j < w.k; ++j) {
-        w.q[j] = w.vz[j * w.k];
-        w.t[j] = cd(w.vz[1 + j * w.k], w.vz[2 + j * w.k]);
+        w.q[j] = w.z[SCHUR_ROWS * j];
+        w.t[j] = cd(w.z[1 + SCHUR_ROWS * j], w.z[2 + SCHUR_ROWS * j]);
     }
 }
 
@@ -419,25 +379,18 @@ void write_singular(const Work& w, const Directions& dirs, int64_t v, const Pole
 
 // Schur path for one class: residues from the triangular form, status 1 when dlahqr does not
 // converge or cond > cond_max.
-ak_status schur_poles(const ak_lapack& lap, double cond_max, int64_t v, Work& w,
-                      const PoleOut& out) {
-    int dlahqr_info = 0;
-    const ak_status s = schur_form(lap, w, &dlahqr_info);
-    if (s != AK_OK) {
-        return s;
-    }
-    if (dlahqr_info > 0) {
+void schur_poles(double cond_max, int64_t v, Work& w, const PoleOut& out) {
+    if (schur_form(w) != 0) {
         write_fallback(w, v, out);
-        return AK_OK;
+        return;
     }
     load_residue_inputs(w);
     const double cond = triangular_residues(w);
     if (!(cond <= cond_max)) { // a NaN cond fails too
         write_fallback(w, v, out);
-        return AK_OK;
+    } else {
+        write_poles(w, v, out);
     }
-    write_poles(w, v, out);
-    return AK_OK;
 }
 
 // dgeev('N', 'V') on a copy of H (N3 eig_geev): eigenvalues in wr/wi, right vectors in vr. Sets
@@ -726,7 +679,8 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
         return class_tangents(p, lap, dirs, false, v, w, out);
     }
     if (dirs.n_dir == 0) {
-        return schur_poles(lap, cond_max, v, w, out);
+        schur_poles(cond_max, v, w, out);
+        return AK_OK;
     }
     return geev_poles(p, lap, dirs, cond_max, v, w, out);
 }

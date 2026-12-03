@@ -61,10 +61,12 @@ built); {doc}`../how-to/performance` gives the timings.
 ## Rank limit of the native kernels
 
 The native pole kernels need $r \ge 3$ (`MIN_RANK` in `native/cpu/checks.cpp`, returned
-by {func}`alkalichi.native.min_rank`). Their Schur step carries the three vectors
-$\beta$, $\mathrm{Re}\,\tau$ and $\mathrm{Im}\,\tau$ of {doc}`../derivations/poles` as the
-first three rows of an $r \times r$ work matrix, which a smaller system does not have:
-the limit belongs to the kernel, not to the method. Every basis that
+by {func}`alkalichi.native.min_rank`). It came from LAPACK's Schur step, which carried the
+three vectors $\beta$, $\mathrm{Re}\,\tau$ and $\mathrm{Im}\,\tau$ of
+{doc}`../derivations/poles` as the first three rows of an $r \times r$ work matrix, which a
+smaller system does not have. The library's own Schur step (`native/cpu/schur.h`) carries
+them as a $3 \times r$ block at any $r$; the limit stays until the kernels are tested at
+$r = 1$ and 2. It belongs to the kernel, not to the method. Every basis that
 {func}`~alkalichi.basis.build_basis` makes for one Rb line has $r \ge 6$ (⁸⁷Rb D1
 hyperfine), so only hand-built bases reach it; a two-level atom has $r = 1$, the open
 Λ of {doc}`../derivations/poles` $r = 3$. Below the limit,
