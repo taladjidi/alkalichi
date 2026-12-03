@@ -46,11 +46,17 @@ std::vector<double> full_multiplier(const SlabTables& s) {
     return full;
 }
 
-void make_plan(CudaSlab& s) {
+// An in-place plan of `fields` transforms of the box, of cuFFT type `type`.
+void make_plan(const CudaSlab& s, cufftType type, FftPlan& plan) {
     int dims[FFT_RANK] = {static_cast<int>(s.box_x), static_cast<int>(s.box_y)};
-    check(cufftPlanMany(&s.plan.handle, FFT_RANK, dims, nullptr, 1, 0, nullptr, 1, 0, CUFFT_Z2Z,
+    check(cufftPlanMany(&plan.handle, FFT_RANK, dims, nullptr, 1, 0, nullptr, 1, 0, type,
                         static_cast<int>(s.fields)));
-    s.plan.made = true;
+    plan.made = true;
+}
+
+// A float32 copy of double values.
+std::vector<float> narrowed(const std::vector<double>& values) {
+    return std::vector<float>(values.begin(), values.end());
 }
 
 // The device side of a slab whose host tables are built.
@@ -59,15 +65,23 @@ void build_device(CudaSlab& s) {
     s.fields = (s.n_ground + PARTS - 1) / PARTS;
     const std::vector<int32_t> packed = packed_indices(s);
     s.packed_of = device_copy(packed.data(), static_cast<int64_t>(packed.size()), stream);
-    const std::vector<double> full = full_multiplier(s);
-    s.spectrum_weight = device_copy(full.data(), static_cast<int64_t>(full.size()), stream);
-    s.device.generator = device_copy(s.generator.data(), std::ssize(s.generator), stream);
-    s.device.outside = device_copy(s.outside.data(), std::ssize(s.outside), stream);
     s.device.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), stream);
     s.device.node_index = device<int32_t>(s.window_x * s.window_y);
     s.device.node_weight = device<double>(s.window_x * s.window_y);
-    s.box = device<double2>(s.fields * s.box_x * s.box_y);
-    make_plan(s);
+    const std::vector<double> full = full_multiplier(s);
+    const int64_t plane = s.box_x * s.box_y;
+    s.wide.spectrum_weight = device_copy(full.data(), plane, stream);
+    s.wide.blocks.generator = device_copy(s.generator.data(), std::ssize(s.generator), stream);
+    s.wide.blocks.outside = device_copy(s.outside.data(), std::ssize(s.outside), stream);
+    s.wide.box = device<double2>(s.fields * plane);
+    make_plan(s, CUFFT_Z2Z, s.wide.plan);
+    s.narrow.spectrum_weight = device_copy(narrowed(full).data(), plane, stream);
+    s.narrow.blocks.generator =
+        device_copy(narrowed(s.generator).data(), std::ssize(s.generator), stream);
+    s.narrow.blocks.outside =
+        device_copy(narrowed(s.outside).data(), std::ssize(s.outside), stream);
+    s.narrow.box = device<float2>(s.fields * plane);
+    make_plan(s, CUFFT_C2C, s.narrow.plan);
 }
 
 ak_status check_apply(const CudaSlab& s, int32_t velocity, const double* y, const double* out,
@@ -91,7 +105,7 @@ void apply(const CudaSlab& s, const ak_context& ctx, int32_t velocity, const dou
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
     Device<double> stored = device<double>(s.n_ground * s.pixels);
     StageClock clock(stream);
-    apply_operator(s, stream, clock, velocity, y, 1.0, stored.get(), out);
+    apply_operator<double>(s, stream, clock, velocity, y, 1.0, stored.get(), out);
     clock.mark(AK_SLAB_STAGES); // closes the last pass; never accumulated
     double ms[AK_SLAB_STAGES] = {};
     clock.add_to(ms);
@@ -118,11 +132,12 @@ std::shared_ptr<CudaSlab> find_slab(ak_slab id) {
     return known ? g_slabs[static_cast<std::size_t>(id)] : nullptr;
 }
 
-ak_status check_device_context(const ak_context* ctx) {
+ak_status check_device_context(const ak_context* ctx, bool solve) {
     if (ctx == nullptr) {
         return AK_E_ARG;
     }
-    if (ctx->precision != AK_F64) {
+    const bool narrow = ctx->precision == AK_F32 || ctx->precision == AK_MIXED;
+    if (ctx->precision != AK_F64 && !(solve && narrow)) {
         return AK_E_SHAPE;
     }
     return ctx->memory == AK_DEVICE ? AK_OK : AK_E_DEVICE;
@@ -134,9 +149,13 @@ void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* inten
     s.prepared = false; // until the interpolation and the inverses are on the device
     lookup_nodes(s, stream, intensity); // asynchronous: runs beside the host inverses
     invert_tables(s, tau, threads);
-    s.device.inverse = device_copy(s.inverse.data(), std::ssize(s.inverse), stream);
-    s.device.inverse_outside =
+    s.wide.blocks.inverse = device_copy(s.inverse.data(), std::ssize(s.inverse), stream);
+    s.wide.blocks.inverse_outside =
         device_copy(s.inverse_outside.data(), std::ssize(s.inverse_outside), stream);
+    s.narrow.blocks.inverse =
+        device_copy(narrowed(s.inverse).data(), std::ssize(s.inverse), stream);
+    s.narrow.blocks.inverse_outside =
+        device_copy(narrowed(s.inverse_outside).data(), std::ssize(s.inverse_outside), stream);
     s.prepared = true; // device_copy waited for the stream, the lookup included
 }
 
@@ -184,7 +203,7 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
         if (found == nullptr) {
             return AK_E_PLAN;
         }
-        const ak_status context = check_device_context(ctx);
+        const ak_status context = check_device_context(ctx, false);
         if (context != AK_OK) {
             return context;
         }
@@ -243,7 +262,7 @@ extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx
         if (found == nullptr) {
             return AK_E_PLAN;
         }
-        const ak_status context = check_device_context(ctx);
+        const ak_status context = check_device_context(ctx, false);
         if (context != AK_OK) {
             return context;
         }

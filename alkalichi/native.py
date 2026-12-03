@@ -60,7 +60,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 12  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 13  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -70,6 +70,7 @@ AK_STATUS_NAMES = (
     "AK_E_PLAN",
     "AK_E_LAPACK",
     "AK_E_ARG",
+    "AK_E_CONVERGE",
 )  # ak_status in backend.h, indexed by value
 AK_OK = 0  # ak_status AK_OK in backend.h
 AK_HOST = 0  # ak_memory AK_HOST in backend.h

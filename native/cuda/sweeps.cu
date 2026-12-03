@@ -8,24 +8,28 @@
 
 namespace {
 
-// The coefficients of one update kernel, passed by value.
-struct Coefficients {
-    double c[SWEEP_MAX];
+// The coefficients of one update kernel in T, passed by value.
+template <class T> struct Coefficients {
+    T c[SWEEP_MAX];
 };
 
 // partial[block][first + i] = sum over the block of U_i . w for i < COUNT, U_i = vectors + i n;
-// partial[block][norm_slot] = w . w.
-template <int COUNT>
-__global__ void dots_kernel(const double* vectors, int64_t n, const double* w, double* partial,
-                            int64_t slots, int64_t first, int64_t norm_slot) {
-    double sums[COUNT + 1] = {};
+// partial[block][norm_slot] = w . w. Each thread sums in T, the block in float64.
+template <int COUNT, class T>
+__global__ void dots_kernel(const T* vectors, int64_t n, const T* w, double* partial, int64_t slots,
+                            int64_t first, int64_t norm_slot) {
+    T terms[COUNT + 1] = {};
     const int64_t stride = int64_t{gridDim.x} * blockDim.x;
     for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < n; e += stride) {
-        const double we = w[e];
+        const T we = w[e];
         for (int i = 0; i < COUNT; ++i) {
-            sums[i] += vectors[i * n + e] * we;
+            terms[i] += vectors[i * n + e] * we;
         }
-        sums[COUNT] += we * we;
+        terms[COUNT] += we * we;
+    }
+    double sums[COUNT + 1];
+    for (int i = 0; i <= COUNT; ++i) {
+        sums[i] = terms[i];
     }
     block_sums(sums);
     if (threadIdx.x == 0) {
@@ -37,20 +41,22 @@ __global__ void dots_kernel(const double* vectors, int64_t n, const double* w, d
     }
 }
 
-// w -= sum_i c_i U_i for i < COUNT; partial[block][0] = sum over the block of w . w.
-template <int COUNT>
-__global__ void update_kernel(const double* vectors, int64_t n, Coefficients c, double* w,
-                              double* partial, int64_t slots) {
-    double sums[1] = {0.0};
+// w -= sum_i c_i U_i for i < COUNT; partial[block][0] = sum over the block of w . w. Each thread
+// sums in T, the block in float64.
+template <int COUNT, class T>
+__global__ void update_kernel(const T* vectors, int64_t n, Coefficients<T> c, T* w, double* partial,
+                              int64_t slots) {
+    T term = 0;
     const int64_t stride = int64_t{gridDim.x} * blockDim.x;
     for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < n; e += stride) {
-        double we = w[e];
+        T we = w[e];
         for (int i = 0; i < COUNT; ++i) {
             we -= c.c[i] * vectors[i * n + e];
         }
         w[e] = we;
-        sums[0] += we * we;
+        term += we * we;
     }
+    double sums[1] = {term};
     block_sums(sums);
     if (threadIdx.x == 0) {
         partial[int64_t{blockIdx.x} * slots] = sums[0];
@@ -70,8 +76,8 @@ __global__ void reduce_kernel(const double* partial, int64_t rows, int64_t slots
 }
 
 // dots_kernel<count>, count in [COUNT, SWEEP_MAX].
-template <int COUNT>
-void launch_dots(int count, cudaStream_t stream, const double* vectors, int64_t n, const double* w,
+template <int COUNT, class T>
+void launch_dots(int count, cudaStream_t stream, const T* vectors, int64_t n, const T* w,
                  Sweeps& sw, int64_t first, int64_t norm_slot) {
     if constexpr (COUNT < SWEEP_MAX) {
         if (count != COUNT) {
@@ -79,21 +85,21 @@ void launch_dots(int count, cudaStream_t stream, const double* vectors, int64_t 
             return;
         }
     }
-    dots_kernel<COUNT><<<SWEEP_BLOCKS, THREADS, 0, stream>>>(vectors, n, w, sw.partial.get(),
-                                                             sw.slots, first, norm_slot);
+    dots_kernel<COUNT, T><<<SWEEP_BLOCKS, THREADS, 0, stream>>>(vectors, n, w, sw.partial.get(),
+                                                                sw.slots, first, norm_slot);
 }
 
 // update_kernel<count>, count in [COUNT, SWEEP_MAX].
-template <int COUNT>
-void launch_update(int count, cudaStream_t stream, const double* vectors, int64_t n,
-                   const Coefficients& c, double* w, Sweeps& sw) {
+template <int COUNT, class T>
+void launch_update(int count, cudaStream_t stream, const T* vectors, int64_t n,
+                   const Coefficients<T>& c, T* w, Sweeps& sw) {
     if constexpr (COUNT < SWEEP_MAX) {
         if (count != COUNT) {
             launch_update<COUNT + 1>(count, stream, vectors, n, c, w, sw);
             return;
         }
     }
-    update_kernel<COUNT>
+    update_kernel<COUNT, T>
         <<<SWEEP_BLOCKS, THREADS, 0, stream>>>(vectors, n, c, w, sw.partial.get(), sw.slots);
 }
 
@@ -108,12 +114,13 @@ void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count) {
     check(cudaStreamSynchronize(stream));
 }
 
-void dots(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count, int64_t n,
-          const double* w, double* h) {
+template <class T>
+void dots(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n, const T* w,
+          double* h) {
     int64_t first = 0;
     do { // count = 0 still takes one pass, for w . w
         const int chunk = static_cast<int>(std::min<int64_t>(count - first, SWEEP_MAX));
-        launch_dots<0>(chunk, stream, vectors + first * n, n, w, sw, first, count);
+        launch_dots<0, T>(chunk, stream, vectors + first * n, n, w, sw, first, count);
         check_launch();
         first += chunk;
     } while (first < count);
@@ -121,17 +128,28 @@ void dots(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count,
     std::copy(sw.host.get(), sw.host.get() + count + 1, h);
 }
 
-double update(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count, int64_t n,
-              const double* c, double* w) {
+template <class T>
+double update(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n,
+              const double* c, T* w) {
     int64_t first = 0;
     do { // the last chunk leaves |w|^2 in the partials
         const int chunk = static_cast<int>(std::min<int64_t>(count - first, SWEEP_MAX));
-        Coefficients coefficients{};
+        Coefficients<T> coefficients{};
         std::copy(c + first, c + first + chunk, coefficients.c);
-        launch_update<0>(chunk, stream, vectors + first * n, n, coefficients, w, sw);
+        launch_update<0, T>(chunk, stream, vectors + first * n, n, coefficients, w, sw);
         check_launch();
         first += chunk;
     } while (first < count);
     reduce(sw, stream, SWEEP_BLOCKS, 1);
     return std::sqrt(sw.host[0]);
 }
+
+// The instances solve.cu uses.
+template void dots<double>(Sweeps&, cudaStream_t, const double*, int64_t, int64_t, const double*,
+                           double*);
+template void dots<float>(Sweeps&, cudaStream_t, const float*, int64_t, int64_t, const float*,
+                          double*);
+template double update<double>(Sweeps&, cudaStream_t, const double*, int64_t, int64_t,
+                               const double*, double*);
+template double update<float>(Sweeps&, cudaStream_t, const float*, int64_t, int64_t, const double*,
+                              float*);

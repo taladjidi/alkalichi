@@ -1,4 +1,4 @@
-"""CUDA backend of the tier-2 plane slab solve: the optional library _alkalichi_cuda, float64.
+"""CUDA backend of the tier-2 plane slab solve: the optional library _alkalichi_cuda.
 
 The library (native/cuda) is built only on request: ``ALKALICHI_CUDA=1 uv sync`` with the CUDA
 toolkit (CUDACXX and CUDAHOSTCXX pick nvcc and its host compiler; CUDAARCHS defaults to the
@@ -8,7 +8,10 @@ the library when it is unset. `available()` is False without the library, withou
 or for another ABI version; nothing selects it automatically (nonlocal_chi.chi_map method
 "cuda"). The slab functions mirror alkalichi.native's, with their own slab ids. The solve's
 deviation stays on the device as a `DeviceArray`: `np.asarray` copies it to the host,
-`DeviceArray.from_host` uploads a host array.
+`DeviceArray.from_host` uploads a host array. The solve runs in float32 and is certified in
+float64 ("mixed", the default of the global precision float64, as the dense GPU solver's), in
+float32 alone ("float32", the default of the global precision float32), or in float64; every
+other call is float64.
 """
 
 import ctypes
@@ -20,6 +23,7 @@ import weakref
 import numpy as np
 
 from alkalichi import native
+from alkalichi.table import _default_solver
 
 LIBRARY = "_alkalichi_cuda"  # CMake target of native/cuda, PREFIX ""
 AK_DEVICE = 3  # ak_memory AK_DEVICE in native/include/alkalichi/backend.h
@@ -28,6 +32,15 @@ TO_DEVICE = (
 )
 TO_HOST = 0  # ak_cuda_copy direction: device to host
 AK_E_MEMORY = native.AK_STATUS_NAMES.index("AK_E_MEMORY")  # ak_status in backend.h
+AK_E_CONVERGE = native.AK_STATUS_NAMES.index("AK_E_CONVERGE")  # ak_status in backend.h
+SOLVER_PRECISIONS = {
+    "float64": 0,
+    "float32": 1,
+    "mixed": 2,
+}  # slab_solve's solvers (steady.SOLVER_PRECISION names): ak_precision AK_F64, AK_F32, AK_MIXED in backend.h
+MAX_CORRECTIONS = (
+    3  # float32 corrections of a "mixed" class (native/cuda/solve.cu MAX_CORRECTIONS)
+)
 OUT_OF_MEMORY = (
     "out of GPU memory: start chi_map without the extrapolation history "
     "(state._replace(history=())), keep the default reflection-reduced pumping table "
@@ -114,6 +127,12 @@ def _check(function: str, status: int) -> None:
             pass
         case _ if status == AK_E_MEMORY:
             raise RuntimeError(f"{function}: {OUT_OF_MEMORY}")
+        case _ if status == AK_E_CONVERGE:
+            raise RuntimeError(
+                f"{function} did not converge: a velocity class stays above the tolerance after "
+                f"{MAX_CORRECTIONS} float32 corrections of its float64 residual (solver 'float64' "
+                "solves in float64)"
+            )
         case _:
             raise native._status_error(function, status)
 
@@ -241,11 +260,22 @@ def combine(
     return out
 
 
-def _context() -> native._Context:
-    """ak_context of the CUDA calls: device memory, the legacy default stream, float64."""
-    return native._Context(
-        None, AK_DEVICE, native.N_THREADS, native.PRECISIONS["float64"], 0.0
-    )
+def _context(precision: int = native.PRECISIONS["float64"]) -> native._Context:
+    """ak_context of the CUDA calls: device memory, the legacy default stream, an ak_precision."""
+    return native._Context(None, AK_DEVICE, native.N_THREADS, precision, 0.0)
+
+
+def _solver_precision(solver: str | None) -> int:
+    """ak_precision of a slab_solve solver; None follows the global precision ("mixed" or "float32").
+
+    Raises:
+        ValueError: If solver is not None and not in SOLVER_PRECISIONS.
+    """
+    name = _default_solver("gpu") if solver is None else solver
+    if name in SOLVER_PRECISIONS:
+        return SOLVER_PRECISIONS[name]
+    else:
+        raise ValueError(f"unknown solver {name!r}; known: {tuple(SOLVER_PRECISIONS)}")
 
 
 def _check_even(multiplier: np.ndarray) -> None:
@@ -395,6 +425,7 @@ def slab_solve(
     initial=None,
     *,
     overwrite: bool = False,
+    solver: str | None = None,
 ) -> native.SlabSolution:
     """Solve every velocity class of a plane slab on the GPU and read chi out (ak_slab_solve).
 
@@ -412,16 +443,23 @@ def slab_solve(
             array (uploaded), or None to start from 0.
         overwrite: Write the deviation over initial's device memory (one deviation less at the
             device peak); initial then holds the solution. Ignored without initial.
+        solver: "mixed" (float32 GMRES, each class certified by a float64 residual and corrected
+            in float32 until it meets the tolerance), "float32" (float32 GMRES alone, its own
+            residual reported) or "float64"; None follows the global precision: "float32" under
+            set_precision("float32"), else "mixed".
 
     Returns:
         The SlabSolution; its deviation is a DeviceArray (initial itself with overwrite), chi a
         host array.
 
     Raises:
-        ValueError: If the slab is unknown or an array does not fit the slab (checked before any device allocation).
-        RuntimeError: If ak_slab_solve fails (status named; out of memory names the remedies).
-            A NaN residual is returned, not raised.
+        ValueError: If the slab is unknown, an array does not fit the slab (checked before any
+            device allocation) or the solver is unknown.
+        RuntimeError: If ak_slab_solve fails (status named; out of memory names the remedies), or
+            a "mixed" class stays above the tolerance after its corrections. A NaN residual is
+            returned, not raised.
     """
+    precision = _solver_precision(solver)
     shape = slab_shape(slab_id)
     problem = native._slab_problem(
         shape,
@@ -440,7 +478,7 @@ def slab_solve(
         else DeviceArray((shape.n_velocity, shape.n_ground, shape.pixels))
     )
     chi, report = native._solve_slab(
-        native._SlabCall(_library(), _context(), slab_id, _check),
+        native._SlabCall(_library(), _context(precision), slab_id, _check),
         problem.struct,
         shape.window_shape,
         None if start is None else start.address,

@@ -12,7 +12,8 @@
 // The per-pixel arithmetic of the tier-2 plane slab, shared by the CPU passes (slab_operator.cpp)
 // and the CUDA kernels (native/cuda): g x g products with column-major blocks, the drive, the warm
 // start, the chi readout and the node lookup. Templated on the number of ground states G so that
-// the products unroll at G = 8 and G = 5; G = 0 takes g at run time.
+// the products unroll at G = 8 and G = 5; G = 0 takes g at run time. The products and the drive
+// also take the real type T (double on the CPU; float in the CUDA float32 solve).
 
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {
@@ -28,8 +29,8 @@ template <class Body> void with_ground(int64_t g, Body&& body) {
 template <int G> AK_HOST_DEVICE inline int64_t width(int64_t g) { return G > 0 ? G : g; }
 
 // out = A y, A a column-major g x g block.
-template <int G>
-AK_HOST_DEVICE inline void matvec(int64_t g_, const double* a, const double* y, double* out) {
+template <int G, class T>
+AK_HOST_DEVICE inline void matvec(int64_t g_, const T* a, const T* y, T* out) {
     const int64_t g = width<G>(g_);
     for (int64_t i = 0; i < g; ++i) {
         out[i] = a[i] * y[0];
@@ -42,16 +43,15 @@ AK_HOST_DEVICE inline void matvec(int64_t g_, const double* a, const double* y, 
 }
 
 // out = ((1 - t) A0 + t A1) y, A0 and A1 consecutive column-major blocks.
-template <int G>
-AK_HOST_DEVICE inline void matvec_between(int64_t g_, const double* a0, double t, const double* y,
-                                          double* out) {
+template <int G, class T>
+AK_HOST_DEVICE inline void matvec_between(int64_t g_, const T* a0, T t, const T* y, T* out) {
     const int64_t g = width<G>(g_);
-    const double* a1 = a0 + g * g;
+    const T* a1 = a0 + g * g;
     for (int64_t i = 0; i < g; ++i) {
-        out[i] = 0.0;
+        out[i] = T(0);
     }
     for (int64_t j = 0; j < g; ++j) {
-        const double y0 = (1.0 - t) * y[j], y1 = t * y[j];
+        const T y0 = (T(1) - t) * y[j], y1 = t * y[j];
         for (int64_t i = 0; i < g; ++i) {
             out[i] += a0[j * g + i] * y0 + a1[j * g + i] * y1;
         }
@@ -59,17 +59,18 @@ AK_HOST_DEVICE inline void matvec_between(int64_t g_, const double* a0, double t
 }
 
 // d = ((1 - t) S_i + t S_(i+1) - S0) p_th, a0 = S_i: exactly 0 where S = S0.
-AK_HOST_DEVICE inline void drive(int64_t g, const double* a0, double t, const double* outside,
-                                 const double* thermal, double* d) {
+template <class T>
+AK_HOST_DEVICE inline void drive(int64_t g, const T* a0, T t, const T* outside, const T* thermal,
+                                 T* d) {
     const int64_t gg = g * g;
-    const double* a1 = a0 + gg;
+    const T* a1 = a0 + gg;
     for (int64_t c = 0; c < g; ++c) {
-        d[c] = 0.0;
+        d[c] = T(0);
     }
     for (int64_t h = 0; h < g; ++h) {
         for (int64_t c = 0; c < g; ++c) {
             const int64_t e = h * g + c;
-            d[c] += ((1.0 - t) * a0[e] + t * a1[e] - outside[e]) * thermal[h];
+            d[c] += ((T(1) - t) * a0[e] + t * a1[e] - outside[e]) * thermal[h];
         }
     }
 }

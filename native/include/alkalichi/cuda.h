@@ -12,7 +12,7 @@ extern "C" {
 // clang-format off
 /* The CUDA library _alkalichi_cuda (native/cuda, built when CMake's ALKALICHI_CUDA is ON) exports
    ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply and ak_slab_solve with the
-   semantics of backend.h, run on the current CUDA device in float64, and the functions below. Its
+   semantics of backend.h, run on the current CUDA device in float64 (or float32, below), and the functions below. Its
    slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_DEVICE (else AK_E_DEVICE): y, out, initial and deviation are device
@@ -25,6 +25,13 @@ extern "C" {
      Givens rotations between them. sweep_bytes counts the basis kept unnormalised (no scaling
      sweep).
    - The Krylov basis is allocated on the device for the call (cudaMalloc).
+   - ak_slab_solve also takes ctx->precision AK_F32 and AK_MIXED (every other call AK_F64 only): the GMRES runs in
+     float32 (vectors, operator, C2C transforms; dots summed in float32 per thread over at most n / 163840 terms, in
+     float64 beyond; Givens rotations and back substitution in float64 on the host), then delta = M y in float64.
+     AK_F32 reports the float32 GMRES's residual. AK_MIXED certifies each class with one float64 true residual of
+     delta; while it misses the tolerance, a cold float32 GMRES of A M y_c = r to the same absolute tolerance adds
+     M y_c to delta, at most 3 times; a class still above it returns AK_E_CONVERGE (deviation, chi and report filled).
+     The float64 residuals are timed as setup and are not operator calls.
    Errors as backend.h, and AK_E_DEVICE for a CUDA runtime error (no device, a failed launch),
    AK_E_PLAN for a cuFFT failure, AK_E_MEMORY when device memory cannot be had. */
 int32_t ak_cuda_abi_version(void);  /* AK_ABI_VERSION of the loaded library */

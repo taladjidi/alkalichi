@@ -88,6 +88,8 @@ WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs of the march test (tests/
 MARCH_SLABS = (
     5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
 )
+FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
+FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
 needs_device = pytest.mark.skipif(
     not (cuda.available() and native.available()),
@@ -165,13 +167,19 @@ def test_dark_slab_is_chi_zero():
     assert state.residual == 0.0
 
 
-def _library_solve(library, medium, intensity, initial=None, restart=KRYLOV_DIMENSION):
-    """library.slab_solve of chi_map's problem on the medium's slab of that library."""
+def _library_solve(
+    library, medium, intensity, initial=None, restart=KRYLOV_DIMENSION, **options
+):
+    """library.slab_solve of chi_map's problem on the medium's slab of that library.
+
+    options: keywords of cuda.slab_solve (solver); max_restarts, else MAX_RESTARTS.
+    """
     table = medium.table
     method = "cuda" if library is cuda else "native"
+    max_restarts = options.pop("max_restarts", MAX_RESTARTS)
     return library.slab_solve(
         _slab(medium, method), intensity, table.thermal, table.readout, table.trace, SOLVE_TOLERANCE, restart,
-        MAX_RESTARTS, initial,
+        max_restarts, initial, **options,
     )  # fmt: skip
 
 
@@ -184,13 +192,17 @@ def test_slab_solve_matches_native(use_reflection):
     """
     medium, radius = _medium(SMALL_WINDOW, use_reflection=use_reflection)
     intensity = _gaussian(radius, POWER, WAIST)
-    gpu = _library_solve(cuda, medium, intensity)
+    gpu = _library_solve(cuda, medium, intensity, solver="float64")
     cpu = _library_solve(native, medium, intensity)
-    gpu_warm = _library_solve(cuda, medium, WARM_FACTOR * intensity, gpu.deviation)
+    gpu_warm = _library_solve(
+        cuda, medium, WARM_FACTOR * intensity, gpu.deviation, solver="float64"
+    )
     cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
     short = (
-        _library_solve(library, medium, intensity, restart=SHORT_RESTART)
-        for library in (cuda, native)
+        _library_solve(
+            cuda, medium, intensity, restart=SHORT_RESTART, solver="float64"
+        ),
+        _library_solve(native, medium, intensity, restart=SHORT_RESTART),
     )
     for solved, reference, drive in (
         (gpu, cpu, intensity),
@@ -211,6 +223,68 @@ def test_slab_solve_matches_native(use_reflection):
         )
         assert solved.residual <= SOLVE_TOLERANCE
     assert gpu_warm.operator_calls < gpu.operator_calls
+
+
+@needs_device
+@pytest.mark.parametrize("solver", ["mixed", "float32"])
+def test_float32_solves_meet_the_tolerance_in_float64(solver):
+    """The float32 GMRES, cold and warm, meets the tolerance in float64; chi as the float64 one.
+
+    "mixed" meets it in the jax residual and reports that residual; "float32" lands within its
+    rounding of it.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    cpu = _library_solve(native, medium, intensity)
+    cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
+    gpu = _library_solve(cuda, medium, intensity, solver=solver)
+    gpu_warm = _library_solve(
+        cuda, medium, WARM_FACTOR * intensity, gpu.deviation, solver=solver
+    )
+    bound = SOLVE_TOLERANCE * (1.0 if solver == "mixed" else FLOAT32_SLACK)
+    for solved, reference, drive in (
+        (gpu, cpu, intensity),
+        (gpu_warm, cpu_warm, WARM_FACTOR * intensity),
+    ):
+        true_residual = operator_residuals(medium, drive, solved.deviation).max()
+        assert true_residual <= bound
+        if solver == "mixed":
+            assert solved.residual == pytest.approx(true_residual, abs=RESIDUAL_ATOL)
+        else:
+            assert solved.residual <= SOLVE_TOLERANCE
+        assert solved.operator_calls <= FLOAT32_CALLS * reference.operator_calls
+        assert (
+            _chi_error(solved.chi, reference.chi, medium.chi_zero)
+            <= CHI_SLACK * SOLVE_TOLERANCE
+        )
+
+
+@needs_device
+@pytest.mark.parametrize("solver", ["mixed", "float64"])
+def test_mixed_raises_where_float64_reports_a_miss(solver):
+    """No restart: "mixed" stays above the tolerance after its corrections and raises.
+
+    "float64" reports the residual of its start instead, b itself, without an operator call.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    if solver == "mixed":
+        with pytest.raises(
+            RuntimeError, match=r"did not converge.*3 float32 corrections"
+        ):
+            _library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
+    else:
+        solved = _library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
+        assert solved.residual > SOLVE_TOLERANCE
+        assert solved.operator_calls == 0
+
+
+def test_unknown_solver_raises():
+    # Checked before the library loads: runs without CUDA.
+    with pytest.raises(ValueError, match="unknown solver 'float16'"):
+        cuda.slab_solve(
+            FAKE_SLAB, None, None, None, None, SOLVE_TOLERANCE, 1, 1, solver="float16"
+        )
 
 
 @needs_device

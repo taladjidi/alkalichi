@@ -6,9 +6,11 @@
 
 #include "device.h"
 
-// Vector sweeps of the GMRES (solve.cu) on vectors of n doubles: dot products and updates over up
-// to SWEEP_MAX basis vectors in one pass, reduced in a fixed order (the same sums on every run):
-// per thread over a grid-stride loop, per block (block_sums), then over the blocks (reduce).
+// Vector sweeps of the GMRES (solve.cu) on vectors of n reals T (double, or float for the float32
+// solve): dot products and updates over up to SWEEP_MAX basis vectors in one pass, reduced in a
+// fixed order (the same sums on every run): per thread in T over a grid-stride loop (n /
+// (SWEEP_BLOCKS THREADS) terms: 41 for the 512^2 window at g = 5), then in float64 per block
+// (block_sums) and over the blocks (reduce).
 
 // Blocks of a sweep: 32 per SM of the RTX 3050 (20 SMs). 160, 640 and 2560 blocks all ran the
 // sweeps at 210 GB/s, the card's DRAM bandwidth (prototype kernels timed on the box, 2026-12-02).
@@ -61,14 +63,16 @@ struct Sweeps {
 };
 
 // h[i] = U_i . w for i < count, h[count] = w . w, U_i = vectors + i n; waits for them.
-void dots(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count, int64_t n,
-          const double* w, double* h);
-// w -= sum_i c_i U_i for i < count; returns |w| (waits for it).
-double update(Sweeps& sw, cudaStream_t stream, const double* vectors, int64_t count, int64_t n,
-              const double* c, double* w);
-// Vectors of n doubles a `dots` sweep reads: count basis vectors and w.
+template <class T>
+void dots(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n, const T* w,
+          double* h);
+// w -= sum_i c_i U_i for i < count (c_i rounded to T); returns |w| (waits for it).
+template <class T>
+double update(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n,
+              const double* c, T* w);
+// Vectors of n reals a `dots` sweep reads: count basis vectors and w.
 inline int64_t dots_moved(int64_t count) { return count + 1; }
-// Vectors of n doubles an `update` sweep moves: count basis vectors read, w read and written.
+// Vectors of n reals an `update` sweep moves: count basis vectors read, w read and written.
 inline int64_t update_moved(int64_t count) { return count + 2; }
 // Sums sw.partial[block][0..count) over `rows` blocks into sw.host (waits for them).
 void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count);
