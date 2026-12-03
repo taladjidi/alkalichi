@@ -58,7 +58,7 @@ share the same propagation step, so they can be compared on the same beam.
 | 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | {func}`~alkalichi.saturable.fit_saturable` |
 | 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
 | 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {func}`~alkalichi.pumping.build_pumping_table`, {func}`~alkalichi.nonlocal_chi.nonlocal_medium`, {func}`~alkalichi.nonlocal_chi.chi_map` ({doc}`nonlocal`, {doc}`../how-to/nonlocal-slab`) |
-| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | no |
+| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | `alkalichi.reference.relax_slab` for one slab, `alkalichi.reference.march` along $z$; used as a check of tier 2: one slab takes about 25 min on an M3 Max (`benchmarks/bench_reference.py`) |
 
 Tier 1 is local: the response at a point depends only on the intensity at that point,
 and the motion of atoms across the beam enters only as the transit rate $\Gamma_t$

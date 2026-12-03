@@ -15,11 +15,16 @@ import pytest
 from alkalichi.constants import CELL_RADIUS, RB87, SPIN_EXCHANGE_CROSS_SECTION
 from alkalichi.rates import number_density, spin_exchange_rate
 from alkalichi.transport import (
+    AXIAL,
+    COMPONENT_SPREAD,
+    TRANSVERSE,
+    CollisionModel,
     Ensemble,
     EventKind,
     Events,
     Kinetics,
     advance,
+    collide,
     default_kinetics,
     hard_sphere_scatter,
     thermal_ensemble,
@@ -103,10 +108,12 @@ def _run(kinetics: Kinetics, step: float, n_steps: int, seed: int) -> Run:
     return Run(kinetics, step * n_steps, jax.tree.map(np.asarray, ensemble), log)
 
 
-@pytest.fixture(scope="module")
-def collision_run() -> Run:
-    """Walls and collisions at sigma_vc = sigma_SE (tier-2 default)."""
-    kinetics = _kinetics(SPIN_EXCHANGE_CROSS_SECTION)
+@pytest.fixture(scope="module", params=list(CollisionModel))
+def collision_run(request) -> Run:
+    """Walls and collisions at sigma_vc = sigma_SE (tier-2 default), one run per model."""
+    kinetics = dataclasses.replace(
+        _kinetics(SPIN_EXCHANGE_CROSS_SECTION), model=request.param
+    )
     return _run(kinetics, COLLISION_STEP, COLLISION_STEPS, SEEDS["collision"])
 
 
@@ -160,15 +167,18 @@ def test_thermal_ensemble_is_thermal():
     _check_thermal(kinetics, thermal_ensemble(jax.random.key(12), N_ATOMS, kinetics))
 
 
-@pytest.mark.parametrize("run", ["collision_run", "wall_run"])
-def test_stays_maxwellian_and_uniform(run, request):
-    """V1: after the run the ensemble is still Maxwellian and uniform in the cell."""
-    kinetics, _, ensemble, _ = request.getfixturevalue(run)
-    _check_thermal(kinetics, ensemble)
+def test_collisions_keep_maxwellian_and_uniform(collision_run):
+    """V1: after the run of each model the ensemble is still Maxwellian and uniform."""
+    _check_thermal(collision_run.kinetics, collision_run.ensemble)
+
+
+def test_walls_keep_maxwellian_and_uniform(wall_run):
+    """V1: after the walls-only run the ensemble is still Maxwellian and uniform."""
+    _check_thermal(wall_run.kinetics, wall_run.ensemble)
 
 
 def test_collision_rate_is_spin_exchange_rate(collision_run):
-    """Mean hard-sphere rate N sigma <|v - w|> equals tier 2's R_SE at sigma_vc = sigma_SE."""
+    """Every model's mean rate N sigma <|v - w|> equals tier 2's R_SE at sigma_vc = sigma_SE."""
     rate = float(
         spin_exchange_rate(TEMPERATURE, RB87.mass, number_density(TEMPERATURE))
     )
@@ -315,6 +325,39 @@ def test_hard_sphere_conserves_energy():
         np.sum(velocity**2 + partner**2, axis=1),
         rtol=ROUNDING,
     )
+
+
+def _beam(model: CollisionModel) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One collision of a beam along (1, 0, 1) with the model: before, after, accepted."""
+    kinetics = dataclasses.replace(
+        default_kinetics(TEMPERATURE, SLAB_LENGTH), model=model
+    )
+    before = np.tile(UNIT_SPEED * np.array([1.0, 0.0, 1.0]), (N_ATOMS, 1))
+    after, accepted = collide(jax.random.key(13), jax.numpy.asarray(before), kinetics)
+    return before, np.asarray(after), np.asarray(accepted)
+
+
+def _thermal_p(component: np.ndarray, speed: float) -> float:
+    """Kolmogorov-Smirnov p-value of one velocity component against the thermal normal."""
+    return stats.kstest(component / (COMPONENT_SPREAD * speed), "norm").pvalue
+
+
+def test_strong_collision_forgets_the_velocity():
+    """STRONG: every candidate collides and leaves thermal with all three components."""
+    _, after, accepted = _beam(CollisionModel.STRONG)
+    speed = default_kinetics(TEMPERATURE, SLAB_LENGTH).speed
+    assert accepted.all()
+    assert min(_thermal_p(after[:, axis], speed) for axis in range(3)) > P_MIN
+
+
+def test_transverse_collision_keeps_the_axial_velocity():
+    """TRANSVERSE (tier 2's closure): v_x and v_y leave thermal, v_z is untouched."""
+    before, after, accepted = _beam(CollisionModel.TRANSVERSE)
+    speed = default_kinetics(TEMPERATURE, SLAB_LENGTH).speed
+    assert accepted.all()
+    np.testing.assert_array_equal(after[:, AXIAL], before[:, AXIAL])
+    transverse = after[:, TRANSVERSE]
+    assert min(_thermal_p(transverse[:, axis], speed) for axis in range(2)) > P_MIN
 
 
 def test_same_key_same_result():

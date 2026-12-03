@@ -12,6 +12,9 @@ event:
   N sigma_vc (|v| + w_mean), w drawn from (|v| + |w|) f(w), kept with probability
   |v - w| / (|v| + |w|) <= 1. Averaged over f, the rate is N sigma_vc <|v - w|>, which is
   tier 2's gamma_c = R_SE at sigma_vc = sigma_SE (alkalichi.rates.spin_exchange_rate).
+  Kinetics.model replaces this by one of two simpler collisions at that mean rate for
+  every atom, whatever its speed (CollisionModel): a fresh thermal velocity, or tier 2's
+  closure, fresh v_x and v_y with v_z kept. All three keep the vapour thermal.
 - Wall hit: the atom is re-emitted from the hit point with the flux-weighted thermal
   distribution (v.n) f(v) on v.n > 0 (cosine law): the speed along the inward normal n
   has density v_n exp(-v_n^2 / u^2), the two tangential components are thermal. A plain
@@ -24,8 +27,8 @@ z wraps into [0, L). Light, internal states and wall memory are not part of this
 import functools
 import math
 from dataclasses import dataclass
-from enum import IntEnum
-from typing import NamedTuple
+from enum import IntEnum, StrEnum
+from typing import NamedTuple, assert_never
 
 import jax
 import jax.numpy as jnp
@@ -41,6 +44,9 @@ AXIAL = 2  # index of the z component
 WALL_FREE_COMPONENTS = 2  # thermal components of a wall emission: azimuthal and axial
 COMPONENT_SPREAD = math.sqrt(0.5)  # sqrt(k_B T / m) / u: thermal std per component
 MEAN_SPEED = 2.0 / math.sqrt(math.pi)  # Maxwell-Boltzmann mean speed / u
+MEAN_RELATIVE_SPEED = (
+    math.sqrt(2.0) * MEAN_SPEED
+)  # <|v - w|> / u of two thermal atoms: v - w is thermal at sqrt(2) u
 FLUX_SPEED_EXPONENTIALS = 2  # |w| f(w): (|w|/u)^2 ~ Gamma(2), a sum of 2 exponentials
 PAIR_SHARE = 0.5  # equal masses: centre of mass (v + w)/2, half of v - w each
 FULL_TURN = 2.0 * math.pi  # rad
@@ -54,6 +60,20 @@ class EventKind(IntEnum):
     WALL = 2
 
 
+class CollisionModel(StrEnum):
+    """What a velocity-changing collision does to a test atom, from tier 3's to tier 2's.
+
+    HARD_SPHERE: pair rate N sigma_vc |v - w| against a thermal partner w, isotropic in the
+    centre of mass. STRONG: the mean rate N sigma_vc <|v - w|> for every atom, and a fresh
+    thermal velocity. TRANSVERSE: that mean rate, fresh thermal v_x and v_y, v_z kept (the
+    closure of tier 2, docs/explanation/nonlocal.md).
+    """
+
+    HARD_SPHERE = "hard_sphere"
+    STRONG = "strong"
+    TRANSVERSE = "transverse"
+
+
 @dataclass(frozen=True)
 class Kinetics:
     """Parameters of the test-atom kinematics, Python floats (a static jit argument).
@@ -64,6 +84,7 @@ class Kinetics:
         cross_section: Velocity-changing cross section sigma_vc, m^2; 0 switches collisions off.
         radius: Inner cell radius R, m.
         length: Slab length L, the period in z, m.
+        model: What a collision does; the mean rate is the same for every model.
     """
 
     speed: float
@@ -71,6 +92,7 @@ class Kinetics:
     cross_section: float
     radius: float
     length: float
+    model: CollisionModel = CollisionModel.HARD_SPHERE
 
     def __post_init__(self) -> None:
         """Raise ValueError unless speed, radius, length > 0 and density, cross_section >= 0."""
@@ -269,8 +291,10 @@ def hard_sphere_scatter(key: Array, velocity: Array, partner: Array) -> Array:
     )
 
 
-def collide(key: Array, velocity: Array, speed: float) -> tuple[Array, Array]:
-    """Resolve one collision candidate per atom by thinning.
+def hard_sphere_collide(
+    key: Array, velocity: Array, speed: float
+) -> tuple[Array, Array]:
+    """Resolve one hard-sphere collision candidate per atom by thinning.
 
     Returns:
         The velocity after the candidate (unchanged if rejected), and the accepted mask.
@@ -286,12 +310,54 @@ def collide(key: Array, velocity: Array, speed: float) -> tuple[Array, Array]:
     return jnp.where(accepted[:, None], scattered, velocity), accepted
 
 
+def transverse_redraw(key: Array, velocity: Array, speed: float) -> Array:
+    """Velocity with fresh thermal x and y components and its z component kept, m/s."""
+    fresh = thermal_velocities(key, velocity.shape[0], speed)
+    return fresh.at[:, AXIAL].set(velocity[:, AXIAL])
+
+
+def collide(key: Array, velocity: Array, kinetics: Kinetics) -> tuple[Array, Array]:
+    """Resolve one collision candidate per atom with kinetics.model.
+
+    Returns:
+        The velocity after the candidate (unchanged if rejected), and the accepted mask:
+        every candidate of the two constant-rate models is a collision.
+    """
+    n_atoms = velocity.shape[0]
+    match kinetics.model:
+        case CollisionModel.HARD_SPHERE:
+            return hard_sphere_collide(key, velocity, kinetics.speed)
+        case CollisionModel.STRONG:
+            return thermal_velocities(key, n_atoms, kinetics.speed), jnp.ones(
+                n_atoms, dtype=bool
+            )
+        case CollisionModel.TRANSVERSE:
+            return transverse_redraw(key, velocity, kinetics.speed), jnp.ones(
+                n_atoms, dtype=bool
+            )
+        case _:
+            assert_never(kinetics.model)
+
+
+def candidate_speed(velocity: Array, kinetics: Kinetics) -> Array:
+    """Speed whose product with N sigma_vc is each atom's candidate rate, m/s.
+
+    The majorant |v| + w_mean of |v - w| for HARD_SPHERE (thinned in hard_sphere_collide),
+    the thermal mean <|v - w|> for the two constant-rate models.
+    """
+    match kinetics.model:
+        case CollisionModel.HARD_SPHERE:
+            return jnp.linalg.norm(velocity, axis=-1) + MEAN_SPEED * kinetics.speed
+        case CollisionModel.STRONG | CollisionModel.TRANSVERSE:
+            return jnp.full(velocity.shape[0], MEAN_RELATIVE_SPEED * kinetics.speed)
+        case _:
+            assert_never(kinetics.model)
+
+
 def candidate_time(key: Array, velocity: Array, kinetics: Kinetics) -> Array:
-    """Waiting time to the next collision candidate at the majorant rate, s; inf without collisions."""
+    """Waiting time to the next collision candidate, s; inf without collisions."""
     rate = (
-        kinetics.density
-        * kinetics.cross_section
-        * (jnp.linalg.norm(velocity, axis=-1) + MEAN_SPEED * kinetics.speed)
+        kinetics.density * kinetics.cross_section * candidate_speed(velocity, kinetics)
     )
     waiting = jax.random.exponential(key, (velocity.shape[0],))
     return jnp.where(rate > 0, waiting / jnp.where(rate > 0, rate, 1.0), jnp.inf)
@@ -350,7 +416,7 @@ def next_event(flight: _Flight, step: Array, kinetics: Kinetics) -> _Flight:
     position = jnp.where(
         hits_wall[:, None], place_on_wall(moved, kinetics.radius), moved
     )
-    scattered, accepted = collide(collide_key, flight.velocity, kinetics.speed)
+    scattered, accepted = collide(collide_key, flight.velocity, kinetics)
     collided = candidate & accepted
     velocity = jnp.where(
         hits_wall[:, None],

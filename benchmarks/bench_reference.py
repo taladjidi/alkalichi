@@ -1,15 +1,17 @@
 """Wall time and chi(r) of one tier-3 slab (relax_slab) at the owner regime, beside tier 2.
 
 Usage: uv run python benchmarks/bench_reference.py [--atoms 100000] [--burn-in 40] [--samples 20]
-    [--step 1e-6] [--full-table]
+    [--step 1e-6] [--full-table] [--collisions hard_sphere|strong|transverse|none]
 Prints the configuration, then the wall times (tier 3 includes its compilation) and, per radial
 bin, tier-3 chi with its standard error beside the area average of tier 2's chi_map over the
 same bin. The default run is 6e6 atom-steps: 25 min on an Apple M3 Max CPU (3.9e3 atom-steps/s
 on the production basis, measured 2026-12-02 at the defaults with other jobs running);
---atoms 4096 is 2.5e5 atom-steps, about 60 s at that rate.
+--atoms 4096 is 2.5e5 atom-steps, about 60 s at that rate. --collisions degrades tier 3's
+collisions toward tier 2's closure (alkalichi.transport.CollisionModel; none: sigma_vc = 0).
 """
 
 import argparse
+import dataclasses
 import json
 import platform
 import time
@@ -29,6 +31,13 @@ BIN_RANGE = 3.0  # outer edge / waist: I = 1.5e-8 I_0 beyond
 SEED = 0
 MM_PER_M = 1e3
 TIME_DIGITS = 2  # decimals of the printed wall times, s
+NO_COLLISIONS = "none"  # --collisions value for sigma_vc = 0
+COLLISIONS = (
+    "hard_sphere",
+    "strong",
+    "transverse",
+    NO_COLLISIONS,
+)  # the CollisionModel values (alkalichi/transport.py), then no collisions
 
 
 def _arguments() -> argparse.Namespace:
@@ -50,6 +59,13 @@ def _arguments() -> argparse.Namespace:
         "--full-table",
         action="store_true",
         help="tier 2 keeps all 8 ground populations (build_pumping_table use_reflection=False)",
+    )
+    parser.add_argument(
+        "--collisions",
+        default=COLLISIONS[0],
+        choices=COLLISIONS,
+        help="tier 3's velocity-changing collisions: hard spheres, a fresh thermal velocity"
+        " at the mean rate, tier 2's closure (v_x, v_y fresh, v_z kept), or none",
     )
     return parser.parse_args()
 
@@ -77,15 +93,20 @@ def main() -> None:
     )
     from alkalichi.susceptibility import collision_rates, core_detuning
     from alkalichi.table import production_basis
-    from alkalichi.transport import default_kinetics
+    from alkalichi.transport import CollisionModel, default_kinetics
 
+    kinetics = default_kinetics(T_OWNER, LENGTH)
+    if args.collisions == NO_COLLISIONS:
+        kinetics = dataclasses.replace(kinetics, cross_section=0.0)
+    else:
+        kinetics = dataclasses.replace(kinetics, model=CollisionModel(args.collisions))
     basis = production_basis()
     medium = reference_medium(
         basis,
         "D2",
         core_detuning(basis, DETUNING),
         collision_rates(basis, "D2", T_OWNER, WAIST),
-        default_kinetics(T_OWNER, LENGTH),
+        kinetics,
     )
     x = (np.arange(WINDOW) - WINDOW / 2) * PIXEL
     grid = plane_grid(x, x, CELL_RADIUS)
@@ -107,6 +128,7 @@ def main() -> None:
         "sample_steps": args.samples,
         "atom_steps": args.atoms * (args.burn_in + args.samples),
         "full_table": args.full_table,
+        "collisions": args.collisions,
     }
     print(json.dumps(config))
     start = time.perf_counter()
