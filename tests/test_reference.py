@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import reference
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import HBAR, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY
 from alkalichi.doppler import doppler_mesh
@@ -29,6 +30,7 @@ from alkalichi.reference import (
     ERROR_BATCHES,
     Atoms,
     Sampling,
+    SlabResult,
     _estimate,
     _Tally,
     chi_on_grid,
@@ -129,11 +131,31 @@ ORDER_LENGTH = 0.02  # m
 ORDER_SLABS = 4
 ORDER_REFINEMENT = 2  # slab-count factor of the finer march
 ORDER_ATOMS = 256
+ORDER_BURN_IN = 0  # steps: BEAM_STEP alone leaves every atom steady
+ORDER_SAMPLES = 1  # steps per slab
+ORDER_LORENTZIAN = 1 + ORDER_DETUNING**2  # 1 + delta^2: I_s and alpha_0 scale with it
+# dE/dz = -(alpha / 2)(1 + i delta) E: ln(E_out / E_in) per ln(u / u_0)
+ORDER_FIELD_PER_LN_INTENSITY = 0.5 * complex(1.0, ORDER_DETUNING)
+UNIT_DENSITY = 1.0  # m^-3; _coupling at it is the coupling per atom density
 # Error of ln(E_out / E_in), from the scalar recursion of the scheme on d ln u / dz = -alpha_0 / (1 + u):
 # 2.1e-3 at 4 slabs and 6.0e-4 at 8 (ratio 3.52); chi frozen at the entry gives 2.6e-2 and 1.4e-2 (1.91).
 ORDER_ATOL = 3e-3
 ORDER_RATIO_MIN = 3.0
 ORDER_RATIO_MAX = 4.5
+# (g) march mechanics, relax_slab replaced by a deterministic stub: the MARCH beam (diffracting)
+# through a saturable chi lens of its own intensity.
+STUB_CHI = (
+    4e-6 + 6e-7j
+)  # chi at I = 0: (k/2) Re chi L = 2.6 rad, k Im chi L = 0.77 over MARCH_LENGTH
+STUB_POWER = 1.0  # W; peak 1.6e7 W/m^2
+STUB_SATURATION = 1.6e7  # W/m^2; I_s of the stub chi, the entry peak
+STUB_EDGES = np.linspace(0.0, 0.6e-3, 9)  # m; 75 um bins out to 3 waists
+STUB_SLABS = (4, 8, 16)  # slab counts over MARCH_LENGTH
+STUB_RATIO = (
+    3.0,
+    4.5,
+)  # successive-difference ratio; 4 at second order, measured 3.54 (1.88 with chi from the slab entry)
+STUB_STATE_STEP = 1.0  # the stub raises every state by this per call
 # (e) standard error against atom count.
 SMALL_ATOMS = 1024  # WEAK_ATOMS / 4: the error doubles
 ERROR_RATIO = 2.0  # sqrt(WEAK_ATOMS / SMALL_ATOMS)
@@ -276,9 +298,9 @@ def test_steady_atoms_follow_their_doppler_class(two_level):
         start,
         events,
         BEAM_STEP,
-        np.full(grid.window_shape(), WEAK_INTENSITY),
-        grid,
-        medium,
+        intensity=np.full(grid.window_shape(), WEAK_INTENSITY),
+        grid=grid,
+        medium=medium,
     )
     last_event = np.max(np.where(np.isfinite(events.time), events.time, 0.0), axis=1)
     settled = BEAM_STEP - last_event >= TRANSIENT_DECAYS / SLOWEST_DECAY
@@ -431,9 +453,9 @@ def test_replay_matches_hand_replay(open_lambda):
         start,
         events,
         LONG_STEP,
-        intensity,
-        grid,
-        medium,
+        intensity=intensity,
+        grid=grid,
+        medium=medium,
     )
     hands = [_by_hand(medium, start, events, i) for i in range(HAND_ATOMS)]
     hand = np.stack([state for state, _ in hands])
@@ -571,18 +593,20 @@ def test_weak_march_is_beer_lambert(two_level):
 def _saturable_march(two_level, n_slabs):
     """ln(E_out / E_in) of a uniform field marched through the cold saturable medium of (f)."""
     kinetics = _kinetics(SMALL_RADIUS, cross_section=0.0, speed=ORDER_SPEED)
-    lorentzian = 1 + ORDER_DETUNING**2
     density = (
-        ORDER_DEPTH * GAMMA * lorentzian / (WAVENUMBER * ORDER_LENGTH * _coupling(1.0))
+        ORDER_DEPTH
+        * GAMMA
+        * ORDER_LORENTZIAN
+        / (WAVENUMBER * ORDER_LENGTH * _coupling(UNIT_DENSITY))
     )
     rates = Rates(density, SELF_BROADENING, 0.0, 0.0, WAVENUMBER * ORDER_SPEED)
     medium = reference_medium(two_level, "D2", ORDER_DETUNING * GAMMA, rates, kinetics)
     grid = _grid(SMALL_HALF_WINDOW, WINDOW_PIXELS, SMALL_RADIUS)
-    rabi = math.sqrt(ORDER_SATURATION * lorentzian * D2_DECAY_RATE * GAMMA)
+    rabi = math.sqrt(ORDER_SATURATION * ORDER_LORENTZIAN * D2_DECAY_RATE * GAMMA)
     amplitude = HBAR * rabi / D2_REDUCED_DIPOLE
     result = march(
         medium,
-        Sampling(BEAM_STEP, 0, 1, WEAK_EDGES),
+        Sampling(BEAM_STEP, ORDER_BURN_IN, ORDER_SAMPLES, WEAK_EDGES),
         grid,
         jnp.full(grid.window_shape(), amplitude, dtype=complex),
         thermal_atoms(jax.random.key(SEED), ORDER_ATOMS, medium),
@@ -603,11 +627,87 @@ def test_march_is_second_order(two_level):
     """
     entry = ORDER_SATURATION
     leaving = float(np.real(lambertw(entry * math.exp(entry - ORDER_DEPTH))))
-    expected = (1 + 1j * ORDER_DETUNING) * math.log(leaving / entry) / 2
+    expected = ORDER_FIELD_PER_LN_INTENSITY * math.log(leaving / entry)
     coarse = abs(_saturable_march(two_level, ORDER_SLABS) - expected)
     fine = abs(_saturable_march(two_level, ORDER_REFINEMENT * ORDER_SLABS) - expected)
     assert coarse <= ORDER_ATOL
     assert ORDER_RATIO_MIN <= coarse / fine <= ORDER_RATIO_MAX
+
+
+class _RelaxStub:
+    """Relax_slab stand-in for (g): a deterministic chi per bin, and a record of every call.
+
+    chi = STUB_CHI I_s / (I_s + I_bin), I_bin the area mean of the intensity over the pixels
+    of the bin; the returned atoms are the given ones with every state raised by one.
+    """
+
+    def __init__(self, grid):
+        self.radius = np.hypot(grid.x[:, None], grid.y[None, :])
+        self.calls = []
+
+    def __call__(self, medium, sampling, grid, intensity, atoms, key) -> SlabResult:
+        self.calls.append((np.asarray(intensity), atoms, key))
+        n_bins = sampling.edges.size - 1
+        bins = np.searchsorted(sampling.edges, self.radius, "right") - 1
+        inside = bins < n_bins
+        pixels = np.bincount(bins[inside], minlength=n_bins)
+        total = np.bincount(
+            bins[inside], weights=np.asarray(intensity)[inside], minlength=n_bins
+        )
+        chi = STUB_CHI * STUB_SATURATION / (STUB_SATURATION + total / pixels)
+        raised = Atoms(atoms.ensemble, atoms.states + STUB_STATE_STEP)
+        return SlabResult(jnp.asarray(chi), jnp.zeros(n_bins, dtype=complex), raised)
+
+
+def _stub_march(two_level, monkeypatch, n_slabs):
+    """March over MARCH_LENGTH with relax_slab replaced by a _RelaxStub: result and stub."""
+    kinetics = _kinetics(MARCH_RADIUS, cross_section=0.0)
+    grid = _grid(MARCH_HALF_WINDOW, MARCH_PIXELS, MARCH_RADIUS)
+    stub = _RelaxStub(grid)
+    monkeypatch.setattr(reference, "relax_slab", stub)
+    atoms = Atoms(Ensemble(jnp.zeros((1, 3)), jnp.zeros((1, 3))), jnp.zeros((1, 1)))
+    result = march(
+        _two_level_medium(two_level, kinetics),
+        Sampling(STEP, ORDER_BURN_IN, ORDER_SAMPLES, STUB_EDGES),
+        grid,
+        gaussian_field(grid, STUB_POWER, MARCH_WAIST),
+        atoms,
+        jax.random.key(SEED),
+        MARCH_LENGTH / n_slabs,
+        n_slabs,
+    )
+    return result, stub
+
+
+def test_march_calls_and_hand_over(two_level, monkeypatch):
+    # (g) n_slabs + 1 relaxations: the first under the entry field, keys split(key, n + 1) in
+    # order, and each one starting from the atoms the previous one returned.
+    n_slabs = STUB_SLABS[0]
+    result, stub = _stub_march(two_level, monkeypatch, n_slabs)
+    grid = _grid(MARCH_HALF_WINDOW, MARCH_PIXELS, MARCH_RADIUS)
+    entry = field_intensity(gaussian_field(grid, STUB_POWER, MARCH_WAIST))
+    keys = jax.random.split(jax.random.key(SEED), n_slabs + 1)
+    assert len(stub.calls) == n_slabs + 1
+    np.testing.assert_array_equal(stub.calls[0][0], entry)
+    for index, (_, atoms, key) in enumerate(stub.calls):
+        np.testing.assert_array_equal(
+            jax.random.key_data(key), jax.random.key_data(keys[index])
+        )
+        np.testing.assert_array_equal(atoms.states, index * STUB_STATE_STEP)
+    np.testing.assert_array_equal(result.atoms.states, (n_slabs + 1) * STUB_STATE_STEP)
+    assert result.chi.shape == (n_slabs, STUB_EDGES.size - 1)
+
+
+def test_march_with_profile_is_second_order(two_level, monkeypatch):
+    # (g) A diffracting Gaussian beam through a saturable chi lens of its own intensity:
+    # successive differences of the exit field shrink as dz^2.
+    fields = [
+        np.asarray(_stub_march(two_level, monkeypatch, n)[0].field) for n in STUB_SLABS
+    ]
+    ratio = np.linalg.norm(fields[0] - fields[1]) / np.linalg.norm(
+        fields[1] - fields[2]
+    )
+    assert STUB_RATIO[0] <= ratio <= STUB_RATIO[1]
 
 
 def _weak_error(two_level, n_atoms):

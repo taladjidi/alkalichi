@@ -56,7 +56,7 @@ from alkalichi.trajectory import (
 )
 from alkalichi.transport import (
     AXIAL,
-    TRANSVERSE,
+    TRANSVERSE_AXES,
     Ensemble,
     EventKind,
     Events,
@@ -337,7 +337,8 @@ def _advance_rows(
     duration = segments.duration.at[rows, slot].get(mode="fill", fill_value=0.0)
     wall = segments.wall.at[rows, slot].get(mode="fill", fill_value=False)
     midpoint = (
-        position[:, TRANSVERSE] + MIDPOINT * duration[:, None] * velocity[:, TRANSVERSE]
+        position[:, TRANSVERSE_AXES]
+        + MIDPOINT * duration[:, None] * velocity[:, TRANSVERSE_AXES]
     )
     rabi = rabi_frequency(_sample_intensity(window, midpoint), medium.reduced_dipole)
     states = advance_states(
@@ -373,7 +374,7 @@ def _replay(
     n_atoms = start.position.shape[0]
     segments = _segments(start, events, step)
     replayed = Replay(
-        jnp.asarray(states), jnp.zeros(n_atoms), start.position[:, TRANSVERSE]
+        jnp.asarray(states), jnp.zeros(n_atoms), start.position[:, TRANSVERSE_AXES]
     )
     replayed = _advance_rows(replayed, jnp.arange(n_atoms), 0, segments, window, medium)
     counts = np.asarray(events.count)
@@ -388,6 +389,7 @@ def replay_step(
     start: Ensemble,
     events: Events,
     step: float,
+    *,
     intensity,
     grid: PlaneGrid,
     medium: ReferenceMedium,
@@ -468,7 +470,7 @@ def _estimate(tally: _Tally) -> tuple[Array, Array]:
     deviation = batch_chi - chi
     error = jnp.sqrt(scale * jnp.sum(share**2 * deviation.real**2, axis=0))
     error_imag = jnp.sqrt(scale * jnp.sum(share**2 * deviation.imag**2, axis=0))
-    return chi, error + 1j * error_imag
+    return chi, jax.lax.complex(error, error_imag)
 
 
 def _check_atoms(atoms: Atoms) -> None:
@@ -554,7 +556,7 @@ def chi_on_grid(chi, sampling: Sampling, grid: PlaneGrid) -> Array:
     mean_squares = sampling.mean_squares[known]
     real = np.interp(square, mean_squares, values.real[known])
     imag = np.interp(square, mean_squares, values.imag[known])
-    return jnp.asarray(real + 1j * imag)
+    return jax.lax.complex(jnp.asarray(real), jnp.asarray(imag))
 
 
 def march(
@@ -573,7 +575,16 @@ def march(
     slab middle with the chi of the previous slab (for the first slab, of a relaxation under
     the entry field); relax_slab under that intensity gives the slab's chi, and
     alkalichi.propagation.propagate_slab carries the entry field over slab_length with it.
-    The atoms are carried over.
+    The atoms are carried over. Calls: one relax_slab under the entry field with the first
+    of jax.random.split(key, n_slabs + 1), then one per slab with the next key, each
+    starting from the atoms the previous one returned.
+
+    Stability of the lag (linearised for a uniform field, scalar recursion of the scheme): the
+    lag adds a second mode per slab, the smaller root of lambda^2 - (1 - 3e/2) lambda - e/2,
+    e = k dz d(Im chi)/d(ln I). A saturating absorption (e < 0) keeps it in (0, 1/3) at any
+    dz; an absorption that grows with the intensity (e > 0) makes it negative, and unstable
+    from e = 1, where it reaches -1. The index part of chi does not feed back in a uniform
+    field; its feedback through diffraction is not analysed.
 
     Args:
         medium: The medium.

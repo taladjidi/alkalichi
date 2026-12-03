@@ -28,6 +28,13 @@ TIE_BOX_SIZES = (
 OFFSET_SPACINGS = (1e-5, 3.3e-5, 2e-4)  # m; window pitches of the non-tie scan
 OFFSET_STARTS = (-2e-3, -1.234e-3, 0.0, 0.77e-3)  # m; window x[0] of the non-tie scan
 OFFSET_SIZES = range(64, 400, 7)  # box sizes of the non-tie scan, even and odd
+NON_TIE_BAND = 1e-9  # pixel; offsets this close to x.5 are left to the tie test; above ballistic's tie band 16 eps (first^2 + |position|) <= 1.5e-10 here (|first| <= 200)
+NEAR_TIE_FIRST = (
+    -2000.5 + 1.5e-6
+)  # axis[0] / spacing, pixels: 1.5e-6 off a tie, inside the old band AXIS_RTOL |first| = 2.0e-6, far outside 16 eps first^2 = 1.4e-8
+NEAR_TIE_BOX = (
+    4003  # odd box: offset 0.5 + 1.5e-6, rounded as is to 1, half to even to 0
+)
 BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
 HIERARCHICAL_NODES = 2048  # radial nodes: 4 leaves of 512, two hierarchical levels
 RADIAL_REACH = 26e-3  # m; radial grid radius of the slab benchmark (cell 12.7 mm + 4 mean free paths)
@@ -221,7 +228,7 @@ def test_centred_offset_tie_ignores_axis_rounding(size):
 
 
 def test_centred_offset_rounds_non_ties_as_before():
-    # Every offset not within AXIS_RTOL of x.5 is round(x[0] / dx + (size - 1) / 2), as before
+    # Every offset not within NON_TIE_BAND of x.5 is round(x[0] / dx + (size - 1) / 2), as before
     # the tie rule, so plane boxes off a tie do not move.
     checked = 0
     for n in (59, 60, 64, 101):
@@ -232,7 +239,7 @@ def test_centred_offset_rounds_non_ties_as_before():
                     position = (
                         float(axis[0]) / float(axis[1] - axis[0]) + (size - 1) / 2
                     )
-                    if abs(position % 1 - 0.5) > 1e-6:
+                    if abs(position % 1 - 0.5) > NON_TIE_BAND:
                         assert _centred_offset(axis, size) == round(position)
                         checked += 1
                     else:  # a tie: test_centred_offset_tie_ignores_axis_rounding
@@ -240,7 +247,17 @@ def test_centred_offset_rounds_non_ties_as_before():
     assert checked > 0
 
 
+def test_centred_offset_near_tie_rounds_as_is():
+    # 1.5e-6 pixel above a tie is no tie: the axis rounding is 1e3 x smaller.
+    axis = (NEAR_TIE_FIRST + np.arange(TIE_AXIS_POINTS)) * TIE_SPACING
+    assert _centred_offset(axis, NEAR_TIE_BOX) == round(
+        NEAR_TIE_FIRST + (NEAR_TIE_BOX - 1) / 2
+    )
+    assert round(NEAR_TIE_FIRST + (NEAR_TIE_BOX - 1) / 2) == 1
+
+
 def test_plane_box_is_centred_on_the_cell_axis():
+
     # Off-centre window of the review: x in [-2, 9.8] mm. The box must hold the disk |r| < R with
     # BOX_MARGIN around the axis x = y = 0, and the window must keep its coordinates.
     x = np.arange(60) * 0.2e-3 - 2e-3

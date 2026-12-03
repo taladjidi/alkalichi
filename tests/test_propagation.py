@@ -6,6 +6,7 @@ alpha = k Im chi (docs/explanation/susceptibility.md:50-62); and the thin-medium
 (k/2) Re chi_2 I_0 L_eff (notes/design/reference_model.md section 4, V7b).
 """
 
+import functools
 import math
 
 import jax
@@ -66,6 +67,16 @@ STRANG_ORDER = (1.9, 2.1)  # measured 2.020
 JVP_RTOL = (
     1e-6  # measured 7.0e-8 at JVP_STEP (7.0e-6 at 10 x JVP_STEP: the step^2 truncation)
 )
+LINEAR_RTOL = 1e-14  # of the largest |E|: jvp in the field against the map itself; measured 0 (bit for bit)
+# Elliptical beam on a non-square grid of unequal spacings: the x and y closed forms differ,
+# so a swapped axis or spacing fails.
+ELLIPSE_WAISTS = (0.2e-3, 0.3e-3)  # m; w_x, w_y (z_R 0.161 m, 0.362 m)
+ELLIPSE_PIXELS = (64, 101)  # n_x, n_y
+ELLIPSE_HALF_WINDOWS = (
+    2e-3,
+    3e-3,
+)  # m; dx = 62.5 um, dy = 59.4 um; edge |E| < e^-39 of the peak
+ELLIPSE_RTOL = 1e-10  # of the peak |E|; measured 1.0e-12
 
 
 def _grid(half_window):
@@ -200,6 +211,58 @@ def test_jvp_in_chi_matches_finite_difference():
         - _exit_on_axis(chi - JVP_STEP * direction, entrance, grid)
     ) / (2 * JVP_STEP)
     assert complex(difference) == pytest.approx(complex(tangent), rel=JVP_RTOL)
+
+
+def _elliptical_beam(x, y, z):
+    # Separable Gaussian sqrt(q_x(0) / q_x) exp(i k x^2 / 2 q_x) times the same in y,
+    # q = z - i z_R, z_R = k w^2 / 2; exp(-x^2 / w_x^2 - y^2 / w_y^2) at z = 0.
+    field = np.ones((x.size, y.size), dtype=complex)
+    for axis, (coordinate, waist) in enumerate(
+        zip((x, y), ELLIPSE_WAISTS, strict=True)
+    ):
+        rayleigh = WAVENUMBER * waist**2 / 2
+        q = z - 1j * rayleigh
+        factor = np.sqrt(-1j * rayleigh / q) * np.exp(
+            1j * WAVENUMBER * coordinate**2 / (2 * q)
+        )
+        field = field * np.expand_dims(factor, 1 - axis)
+    return field
+
+
+def test_vacuum_elliptical_beam_on_a_non_square_grid():
+    # chi = 0 on a 64 x 101 grid of unequal spacings: the exit field is the closed-form
+    # elliptical Gaussian beam over the whole window.
+    x, y = (
+        np.linspace(-half, half, n, endpoint=False)
+        for half, n in zip(ELLIPSE_HALF_WINDOWS, ELLIPSE_PIXELS, strict=True)
+    )
+    grid = plane_grid(x, y, math.inf)
+    entrance = _elliptical_beam(grid.x, grid.y, 0.0)
+    chi = np.zeros(grid.window_shape(), dtype=complex)
+    exit_field = np.asarray(_march(entrance, chi, grid, LENGTH, VACUUM_SLABS))
+    expected = _elliptical_beam(grid.x, grid.y, LENGTH)
+    np.testing.assert_allclose(
+        exit_field, expected, rtol=0, atol=ELLIPSE_RTOL * np.abs(expected).max()
+    )
+
+
+def test_jvp_in_field_is_the_map():
+    # propagate_slab is linear in the field: its jvp along a field d is the slab map of d.
+    grid = _grid(SMALL_HALF_WINDOW)
+    entrance = gaussian_field(grid, POWER, SMALL_WAIST)
+    direction = gaussian_field(grid, POWER, WAIST)
+    chi = jnp.asarray(_lens_chi(grid))
+    _, tangent = jax.jvp(
+        functools.partial(
+            propagate_slab, chi=chi, grid=grid, wavelength=D2_WAVELENGTH, length=LENGTH
+        ),
+        (entrance,),
+        (direction,),
+    )
+    expected = np.asarray(propagate_slab(direction, chi, grid, D2_WAVELENGTH, LENGTH))
+    np.testing.assert_allclose(
+        tangent, expected, rtol=0, atol=LINEAR_RTOL * np.abs(expected).max()
+    )
 
 
 def test_shape_mismatch_raises():

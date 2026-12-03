@@ -43,6 +43,7 @@ PADE13_THETA = 5.371920351148152
 # Float64 elements of the generator batch held at once; 2**24 elements = 128 MiB, i.e.
 # 1465 atoms of the 106-unknown production basis or 50 atoms of the full 576 basis.
 CHUNK_ELEMENTS = 2**24
+SQUARING_BASE = 2.0  # each squaring doubles the step: exp(A) = exp(A / 2^s)^(2^s)
 
 
 def thermal_states(sup: SuperOperators, count: int) -> Array:
@@ -134,7 +135,7 @@ def matrix_exponential(matrix) -> Array:
     """
     norm = jnp.max(jnp.sum(jnp.abs(matrix), axis=0))
     squarings = jnp.maximum(0.0, jnp.ceil(jnp.log2(norm / PADE13_THETA)))
-    odd, even = _pade13(matrix / 2.0**squarings)
+    odd, even = _pade13(matrix / SQUARING_BASE**squarings)
     approximant = jnp.linalg.solve(even - odd, even + odd)
     return jax.lax.fori_loop(0, squarings.astype(int), _square, approximant)
 
@@ -204,7 +205,11 @@ def advance(
     holding it constant is the exponential midpoint rule (second-order Magnus) when rabi is
     sampled at the middle of the step: local error O(h^3), global O(h^2) in the step h;
     sampled at the start of the step it is first order. The Doppler shift only changes at
-    collisions, which end a step, so it adds no error.
+    collisions, which end a step, so it adds no error. Atoms run through jax.lax.map in
+    batches of CHUNK_ELEMENTS generator elements. Inputs are not checked: a NaN in rabi,
+    doppler or duration gives NaN states without an error, since advance runs under jit
+    (alkalichi.reference) where it could not raise.
+
 
     Args:
         states: Real density vectors, shape (count, m).

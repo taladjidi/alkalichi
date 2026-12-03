@@ -101,6 +101,19 @@ def test_recovers_saturable_law(n2, alpha, i_sat):
     assert fit.absorption_error <= SYNTHETIC_RTOL
 
 
+def test_no_saturation_gives_infinite_i_sat():
+    """A table without saturation gives I_sat = inf exactly, not a huge finite value."""
+    assert fit_saturable(_saturable_table(*SATURABLE_LAWS[-1])).I_sat == math.inf
+
+
+def test_gain_warns():
+    """A table with gain (Im chi < 0) gives back its negative alpha, with a RuntimeWarning."""
+    n2, alpha, i_sat = SATURABLE_LAWS[0]
+    with pytest.warns(RuntimeWarning, match="gain"):
+        fit = fit_saturable(_saturable_table(n2, -alpha, i_sat))
+    assert fit.alpha == pytest.approx(-alpha, rel=SYNTHETIC_RTOL)
+
+
 def _two_level_saturable(basis, rates, delta) -> tuple[float, float, float, complex]:
     """Closed-form n2, alpha, I_sat(Delta) and chi(0) of the two-level atom at rest.
 

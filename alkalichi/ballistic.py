@@ -26,6 +26,7 @@ from alkalichi import hierarchical
 
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
+TIE_ULPS = 16.0  # tie band of _centred_offset, in eps (first^2 + |position|) pixels: x[0] / dx of an arange or linspace axis rounds by <= 2 eps first^2 (measured, |first| 0.5 to 1e6 pixels), adding (size - 1) / 2 by eps |position| / 2
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
 CONVOLUTION_RTOL = 1e-12  # ||C - C_H||_F / ||C||_F of the hierarchical radial convolution matrix; G * f then differs from the dense QDHT by <= 3.4e-12 of max|G * f| on random fields and 9.4e-13 on the slab solver's fields, n = 1024-4096 (measured); at 1e-14 the rounding of C sets the ranks (529 at n = 2048)
 BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
@@ -198,14 +199,17 @@ def _centred_offset(axis: np.ndarray, size: int) -> int:
     """Window offset that puts the coordinate 0 nearest the centre (size - 1) / 2 of the box.
 
     A tie (the offset is x.5: even axis size, odd box size) rounds half to even, also when the
-    axis rounding moves the offset by up to AXIS_RTOL of axis[0] / spacing off x.5. Any other
-    offset is rounded as is.
+    rounding of an arange or linspace axis moves it off x.5, by up to
+    TIE_ULPS eps (first^2 + |position|) pixels, first = axis[0] / spacing. Any other offset is
+    rounded as is; on an axis uniform only to AXIS_RTOL a near-tie may round either way, which
+    moves the box by one pixel.
     """
     first = float(axis[0]) / _spacing(axis)
     position = first + (size - 1) / 2
     half = math.floor(position) + 0.5
+    band = TIE_ULPS * np.finfo(float).eps * (first * first + abs(position))
     # the side of a tie must not depend on the rounding of the axis
-    if abs(position - half) <= AXIS_RTOL * abs(first):
+    if abs(position - half) <= band:
         return round(half)
     else:
         return round(position)

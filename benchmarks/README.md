@@ -613,4 +613,4 @@ uv run python benchmarks/bench_transport.py --atoms 100000 --step 1e-6 --steps 5
 | Script | Configuration | Rate | Notes |
 |---|---|---|---|
 | `bench_trajectory.py` | 10⁴ atoms, sector basis (106 unknowns), h = 1e-7 s, −2 GHz, 5 W peak, best of 3 | 5.0e3 atom-steps/s (1.99 s per step) | 11 squarings; 4.5e7 flop per atom-step nominal, 226 GFLOP/s; max \|δx\| 6.1e-13 against the eigendecomposition |
-| `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | widest record 5 events (one capacity replay at least) |
+| `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | widest record 5 events (one capacity replay at least); measured before the record width was rounded up to a power of two (8 here), not re-timed since |

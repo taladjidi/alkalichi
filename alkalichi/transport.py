@@ -2,8 +2,8 @@
 
 Test atoms fly freely in a cylindrical cell of radius R, periodic in z over a slab of
 length L, against a thermal background vapour of density N at the cell temperature
-(notes/design/reference_model.md:87-97). Over a time step each atom meets two kinds of
-event:
+(`notes/design/reference_model.md:87-97 <https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/notes/design/reference_model.md?plain=1#L87-L97>`__).
+Over a time step each atom meets two kinds of event:
 
 - Velocity-changing collision: a hard sphere of cross section sigma_vc against a background
   atom of velocity w drawn from the Maxwell-Boltzmann distribution f, at the pair rate
@@ -19,9 +19,12 @@ event:
   distribution (v.n) f(v) on v.n > 0 (cosine law): the speed along the inward normal n
   has density v_n exp(-v_n^2 / u^2), the two tangential components are thermal. A plain
   Maxwellian, or any draw of v_z conditional on the speed, would not keep the vapour
-  thermal (audit finding 4, notes/research/audit-2026-12.md:35).
+  thermal (audit finding 4,
+  `notes/research/audit-2026-12.md:35 <https://github.com/taladjidi/alkalichi/blob/8a60b7d98e44d4a0e1f0835ffd4e9e9093143599/notes/research/audit-2026-12.md?plain=1#L35>`__).
 
 z wraps into [0, L). Light, internal states and wall memory are not part of this module.
+Every array is float64 (alkalichi enables jax x64) whatever alkalichi.precision.set_precision,
+which only sets the chi solvers.
 """
 
 import functools
@@ -39,7 +42,7 @@ from alkalichi.rates import most_probable_speed, number_density
 
 EVENT_CAPACITY = 4  # event slots per atom and step; at 150 C, 1 us steps: 1.1e-5 of atom-steps had 4 or more events, 2 of 3e6 had 5 (1e6 atoms, 3 steps, seed 0)
 SPACE = 3  # x, y, z
-TRANSVERSE = slice(0, 2)  # x, y components of a position or velocity
+TRANSVERSE_AXES = slice(0, 2)  # x, y components of a position or velocity
 AXIAL = 2  # index of the z component
 WALL_FREE_COMPONENTS = 2  # thermal components of a wall emission: azimuthal and axial
 COMPONENT_SPREAD = math.sqrt(0.5)  # sqrt(k_B T / m) / u: thermal std per component
@@ -50,6 +53,12 @@ MEAN_RELATIVE_SPEED = (
 FLUX_SPEED_EXPONENTIALS = 2  # |w| f(w): (|w|/u)^2 ~ Gamma(2), a sum of 2 exponentials
 PAIR_SHARE = 0.5  # equal masses: centre of mass (v + w)/2, half of v - w each
 FULL_TURN = 2.0 * math.pi  # rad
+POSITION_KEYS = 3  # subkeys of uniform_positions: radius, angle, z
+PARTNER_KEYS = 3  # subkeys of collision_partners: mixture choice, plain f(w), |w| f(w)
+COLLISION_KEYS = 3  # subkeys of hard_sphere_collide: partner, acceptance, scattering
+EVENT_KEYS = (
+    4  # subkeys of next_event: the carried key, candidate time, collision, wall
+)
 
 
 class EventKind(IntEnum):
@@ -66,7 +75,7 @@ class CollisionModel(StrEnum):
     HARD_SPHERE: pair rate N sigma_vc |v - w| against a thermal partner w, isotropic in the
     centre of mass. STRONG: the mean rate N sigma_vc <|v - w|> for every atom, and a fresh
     thermal velocity. TRANSVERSE: that mean rate, fresh thermal v_x and v_y, v_z kept (the
-    closure of tier 2, docs/explanation/nonlocal.md).
+    closure of tier 2, https://taladjidi.github.io/alkalichi/explanation/nonlocal.html).
     """
 
     HARD_SPHERE = "hard_sphere"
@@ -76,7 +85,10 @@ class CollisionModel(StrEnum):
 
 @dataclass(frozen=True)
 class Kinetics:
-    """Parameters of the test-atom kinematics, Python floats (a static jit argument).
+    """Parameters of the test-atom kinematics, Python floats.
+
+    Kinetics is a static argument of the jitted step: it is hashed by value, and each new
+    value (a sweep of sigma_vc, say) compiles the step again.
 
     Attributes:
         speed: Most probable speed u = sqrt(2 k_B T / m) of the vapour, m/s.
@@ -95,7 +107,13 @@ class Kinetics:
     model: CollisionModel = CollisionModel.HARD_SPHERE
 
     def __post_init__(self) -> None:
-        """Raise ValueError unless speed, radius, length > 0 and density, cross_section >= 0."""
+        """Raise ValueError unless every field is in range and model is a CollisionModel."""
+        if self.model not in tuple(CollisionModel):
+            raise ValueError(
+                f"unknown collision model {self.model!r}; known: {tuple(CollisionModel)}"
+            )
+        else:
+            pass
         if not (
             self.speed > 0
             and self.radius > 0
@@ -186,7 +204,7 @@ def thermal_velocities(key: Array, n_atoms: int, speed: float) -> Array:
 
 def uniform_positions(key: Array, n_atoms: int, radius: float, length: float) -> Array:
     """Positions uniform in the cylinder r <= R, 0 <= z < L, (n_atoms, 3), m."""
-    radial_key, angle_key, axial_key = jax.random.split(key, 3)
+    radial_key, angle_key, axial_key = jax.random.split(key, POSITION_KEYS)
     r = radius * jnp.sqrt(jax.random.uniform(radial_key, (n_atoms,)))
     angle = FULL_TURN * jax.random.uniform(angle_key, (n_atoms,))
     z = length * jax.random.uniform(axial_key, (n_atoms,))
@@ -217,8 +235,8 @@ def wall_time(position: Array, velocity: Array, radius: float) -> Array:
     Solves a t^2 + 2 b t + c = 0 for its positive root without cancellation; c is clamped
     to <= 0 so that an atom rounded just outside the wall hits it at once.
     """
-    p = position[:, TRANSVERSE]
-    v = velocity[:, TRANSVERSE]
+    p = position[:, TRANSVERSE_AXES]
+    v = velocity[:, TRANSVERSE_AXES]
     a = jnp.sum(v * v, axis=-1)
     b = jnp.sum(p * v, axis=-1)
     c = jnp.minimum(jnp.sum(p * p, axis=-1) - radius**2, 0.0)
@@ -238,8 +256,8 @@ def wall_emission(key: Array, position: Array, speed: float) -> Array:
     """
     normal_key, tangent_key = jax.random.split(key)
     n_atoms = position.shape[0]
-    outward = position[:, TRANSVERSE] / jnp.linalg.norm(
-        position[:, TRANSVERSE], axis=-1, keepdims=True
+    outward = position[:, TRANSVERSE_AXES] / jnp.linalg.norm(
+        position[:, TRANSVERSE_AXES], axis=-1, keepdims=True
     )
     normal_speed = speed * jnp.sqrt(jax.random.exponential(normal_key, (n_atoms,)))
     tangential = (
@@ -268,7 +286,7 @@ def collision_partners(key: Array, velocity: Array, speed: float) -> Array:
 
     A mixture: f(w) with probability |v| / (|v| + w_mean), else |w| f(w) / w_mean.
     """
-    choice_key, plain_key, weighted_key = jax.random.split(key, 3)
+    choice_key, plain_key, weighted_key = jax.random.split(key, PARTNER_KEYS)
     n_atoms = velocity.shape[0]
     atom_speed = jnp.linalg.norm(velocity, axis=-1)
     plain = (
@@ -299,7 +317,7 @@ def hard_sphere_collide(
     Returns:
         The velocity after the candidate (unchanged if rejected), and the accepted mask.
     """
-    partner_key, accept_key, scatter_key = jax.random.split(key, 3)
+    partner_key, accept_key, scatter_key = jax.random.split(key, COLLISION_KEYS)
     partner = collision_partners(partner_key, velocity, speed)
     bound = jnp.linalg.norm(velocity, axis=-1) + jnp.linalg.norm(partner, axis=-1)
     relative_speed = jnp.linalg.norm(velocity - partner, axis=-1)
@@ -364,16 +382,20 @@ def candidate_time(key: Array, velocity: Array, kinetics: Kinetics) -> Array:
 
 
 def fly(position: Array, velocity: Array, duration: Array, length: float) -> Array:
-    """Free flight over each atom's duration, z wrapped into [0, L), m."""
+    """Free flight over each atom's duration, z wrapped into [0, L), m.
+
+    jnp.mod rounds a tiny negative z to exactly L; that is the same point as 0 on the period.
+    """
     moved = position + velocity * duration[:, None]
-    return moved.at[:, AXIAL].set(jnp.mod(moved[:, AXIAL], length))
+    wrapped = jnp.mod(moved[:, AXIAL], length)
+    return moved.at[:, AXIAL].set(jnp.where(wrapped >= length, 0.0, wrapped))
 
 
 def place_on_wall(position: Array, radius: float) -> Array:
     """Project positions radially onto the wall x^2 + y^2 = R^2, m."""
-    transverse = position[:, TRANSVERSE]
+    transverse = position[:, TRANSVERSE_AXES]
     scale = radius / jnp.linalg.norm(transverse, axis=-1, keepdims=True)
-    return position.at[:, TRANSVERSE].set(transverse * scale)
+    return position.at[:, TRANSVERSE_AXES].set(transverse * scale)
 
 
 def record(
@@ -405,7 +427,7 @@ def empty_events(n_atoms: int, capacity: int) -> Events:
 
 def next_event(flight: _Flight, step: Array, kinetics: Kinetics) -> _Flight:
     """Move every atom to its next event or to the end of the step, and apply the event."""
-    key, candidate_key, collide_key, wall_key = jax.random.split(flight.key, 4)
+    key, candidate_key, collide_key, wall_key = jax.random.split(flight.key, EVENT_KEYS)
     remaining = step - flight.time
     to_wall = wall_time(flight.position, flight.velocity, kinetics.radius)
     to_candidate = candidate_time(candidate_key, flight.velocity, kinetics)
@@ -470,8 +492,9 @@ def advance(
     in one jax while loop, which runs until the atom with the most events (including
     rejected collision candidates) is done. The record holds capacity events per atom; if
     an atom had more, the step is replayed with the same key and a record as wide as the
-    largest count (the trajectories do not depend on the record width), so no event is
-    lost and Events may be wider than capacity.
+    largest count rounded up to a power of two (the trajectories do not depend on the
+    record width; the rounding bounds the number of compiled widths), so no event is lost
+    and Events may be wider than capacity.
 
     Args:
         ensemble: State at the start of the step.
@@ -493,7 +516,9 @@ def advance(
     final, events = _advance(ensemble, key, jnp.asarray(step), kinetics, capacity)
     most = int(jnp.max(events.count))
     if most > capacity:
-        final, events = _advance(ensemble, key, jnp.asarray(step), kinetics, most)
+        width = 1 << (most - 1).bit_length()  # next power of two >= most
+        final, events = _advance(ensemble, key, jnp.asarray(step), kinetics, width)
+
     else:
         pass  # every event fits the record
     return final, events

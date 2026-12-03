@@ -1,5 +1,6 @@
 """Tier-3 atom evolution against closed forms in physical variables, identity C4 and tier 1."""
 
+import dataclasses
 import functools
 from math import pi
 
@@ -7,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import trajectory
 from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.liouvillian import (
     build_superoperators,
@@ -66,24 +68,42 @@ EXIT_RTOL = 1e-11  # relative chi, absolute x; measured 1.0e-13, 4.7e-14
 TEMPERATURE = 423.15  # K
 WAIST = 2.23e-3  # m
 LAB_DETUNING = -2e9  # Hz from F=2 -> F'=3
-PRODUCTION_RABI = (
-    3e8,
-    1e9,
-    2.4e9,
-)  # rad/s; 2.4e9 is 64 W/cm^2 (reference_model.md section 2)
+# rad/s; 7.46e9 is the 5 W peak, 64 W/cm^2 (reference_model.md section 2):
+# rabi_frequency(6.4e5 W/m^2, DIPOLE) = 7.4635e9
+PRODUCTION_RABI = (3e8, 1e9, 7.46e9)
 PRODUCTION_VELOCITY = (-300.0, 0.0, 200.0)  # m/s; v_z of each atom
 TRANSIT_DECAYS = (
     40.0  # Gamma_t t of the long step; every mode decays at least at Gamma_t
 )
-TIER1_RTOL = 2e-9  # relative; measured 4.8e-10, round-off of 22 squarings
+TIER1_RTOL = 2e-9  # relative; measured 4.5e-10, round-off of 22 squarings
 # Long run: atoms crossing the Gaussian beam, transit off (tier 3).
 CROSSING_SPEED = (150.0, 300.0, 450.0)  # m/s; transverse speed of each atom
 CROSSING_START = -3.0  # in waists; start of the straight path through the beam centre
 CROSSING_STEP = 1e-7  # s; step h
 CROSSING_STEPS = 300  # 30 us, 4.0 waists at 300 m/s
 RESET_STEP = 150  # step after which the first atom hits a wall
-TRACE_ATOL = 1e-10  # absolute, over the run; measured 2.0e-11
-POSITIVITY_ATOL = 1e-14  # absolute; smallest eigenvalue of rho, measured -1.5e-19
+TRACE_ATOL = 1e-10  # absolute, over the run; measured 1.7e-11
+POSITIVITY_ATOL = 1e-14  # absolute; smallest eigenvalue of rho, measured -6.3e-18
+# jvp of advance: d x / d h = L x + Gamma_t x_th, and a central difference in Omega.
+JVP_RABI = 1.0  # Omega / Gamma
+JVP_DETUNING = 0.5  # Delta / Gamma
+JVP_TRANSIT = 0.1  # Gamma_t / Gamma; nonzero so that the influx Gamma_t x_th enters
+JVP_RABI_STEP = 1e-4  # relative central-difference step in Omega; truncation ~ step^2
+JVP_RTOL = 1e-12  # relative, d/dh; measured 3.1e-16
+JVP_RABI_RTOL = 1e-7  # relative, d/dOmega; measured 9.1e-9
+# lax.map chunking: CHUNK_ELEMENTS set so that 4 two-level atoms run as a batch of 3 and
+# a remainder of 1 (generator (m + 1)^2 = 25 elements, m = 4).
+CHUNK_BATCH = 3  # atoms per batch
+CHUNK_ATOL = 1e-15  # absolute; measured 0 (bit for bit)
+# Exponential midpoint order: resonant two-level atom without decay under a quadratic Rabi
+# ramp Omega(t) = Omega_0 (t / T)^2. Its generators commute, so rho_ee(T) = sin^2(A / 2)
+# with A = int Omega dt = Omega_0 T / 3; holding Omega at the step middle (start) is the
+# midpoint (left) rule on A, error h^2 Omega_0 / (12 T) (h Omega_0 / 2 at leading order).
+RAMP_TIME = 1e-6  # s; T
+RAMP_AREA = pi / 2  # rad; A, where d rho_ee / dA = sin(A) / 2 is largest
+RAMP_STEPS = (8, 16, 32)  # steps over T
+MIDPOINT_ORDER = (1.9, 2.1)  # measured 2.000, 2.000
+START_ORDER = (0.9, 1.1)  # measured 0.955, 0.981
 # matrix_exponential against the damped rotation exp([[-a, -w], [w, -a]] t).
 ROTATION_DAMPING = 1.0  # a t
 ROTATION_ANGLE = (0.0, 0.5, 1e3, 1e6)  # w t; 1e6 needs 18 squarings
@@ -342,6 +362,84 @@ def test_zero_duration_is_identity(two_level):
         rates=NO_RATES,
     )
     np.testing.assert_allclose(y, x, rtol=0, atol=np.finfo(float).eps)
+
+
+def test_jvp_in_duration_and_rabi(two_level):
+    # jvp of advance: in h it is the generator, d x / d h = L x(h) + Gamma_t x_th; in Omega
+    # it matches a central difference.
+    sup = build_superoperators(two_level)
+    rabi, detuning = JVP_RABI * GAMMA, JVP_DETUNING * GAMMA
+    rates = NO_RATES._replace(transit=JVP_TRANSIT * GAMMA)
+    durations = np.array(TORREY_TIMES) / GAMMA
+    x, along_h = jax.jvp(
+        functools.partial(_evolve, sup, rabi, detuning=detuning, rates=rates),
+        (durations,),
+        (np.ones(durations.size),),
+    )
+    liouvillian = assemble_liouvillian(
+        sup, "D2", detuning, rabi, 0.0, rates.transit, 0.0
+    )
+    generator = x @ np.asarray(liouvillian).T + rates.transit * sup.thermal
+    np.testing.assert_allclose(
+        along_h, generator, rtol=0, atol=JVP_RTOL * np.abs(generator).max()
+    )
+    at_rabi = functools.partial(
+        _evolve, sup, durations=durations, detuning=detuning, rates=rates
+    )
+    _, along_rabi = jax.jvp(at_rabi, (rabi,), (rabi,))
+    step = JVP_RABI_STEP * rabi
+    difference = (at_rabi(rabi + step) - at_rabi(rabi - step)) / (2 * JVP_RABI_STEP)
+    np.testing.assert_allclose(
+        along_rabi, difference, rtol=0, atol=JVP_RABI_RTOL * np.abs(difference).max()
+    )
+
+
+def test_chunked_map_matches_one_batch(two_level, monkeypatch):
+    """A lax.map split into a full batch and a remainder gives the single-batch states."""
+    sup = build_superoperators(two_level)
+    durations = np.array(TORREY_TIMES) / GAMMA
+    whole = _evolve(sup, GAMMA, durations, 0.0, NO_RATES)
+    monkeypatch.setattr(
+        trajectory, "CHUNK_ELEMENTS", CHUNK_BATCH * (sup.thermal.size + 1) ** 2
+    )
+    assert trajectory._chunk_atoms(sup.thermal.size) == CHUNK_BATCH < durations.size
+    chunked = _evolve(sup, GAMMA, durations, 0.0, NO_RATES)
+
+    np.testing.assert_allclose(chunked, whole, rtol=0, atol=CHUNK_ATOL)
+
+
+def _ramp_excitation(sup, steps: int, sample: float) -> float:
+    # rho_ee after RAMP_TIME under the quadratic ramp, Omega held at sample (0: start of
+    # the step, 1/2: middle) of each of steps steps.
+    peak = 3 * RAMP_AREA / RAMP_TIME
+    h = RAMP_TIME / steps
+    x = thermal_states(sup, 1)
+    for k in range(steps):
+        omega = peak * ((k + sample) * h / RAMP_TIME) ** 2
+        x = advance(
+            x,
+            jnp.full(1, omega),
+            jnp.zeros(1),
+            h,
+            sup=sup,
+            line="D2",
+            detuning=0.0,
+            rates=NO_RATES,
+        )
+    return float(x[0, 1])
+
+
+@pytest.mark.parametrize(
+    ("sample", "bounds"), [(0.5, MIDPOINT_ORDER), (0.0, START_ORDER)]
+)
+def test_midpoint_rabi_is_second_order(two_level, sample, bounds):
+    """Omega at the step middle: rho_ee error O(h^2) against sin^2(A / 2); at the start, O(h)."""
+    basis = dataclasses.replace(two_level, decay_rate={"D2": 0.0})
+    sup = build_superoperators(basis)
+    exact = np.sin(RAMP_AREA / 2) ** 2
+    errors = [abs(_ramp_excitation(sup, n, sample) - exact) for n in RAMP_STEPS]
+    orders = np.log2(np.array(errors[:-1]) / np.array(errors[1:]))
+    assert np.all((bounds[0] < orders) & (orders < bounds[1]))
 
 
 @pytest.mark.parametrize("angle", ROTATION_ANGLE)

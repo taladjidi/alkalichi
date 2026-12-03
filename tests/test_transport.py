@@ -17,7 +17,7 @@ from alkalichi.rates import number_density, spin_exchange_rate
 from alkalichi.transport import (
     AXIAL,
     COMPONENT_SPREAD,
-    TRANSVERSE,
+    TRANSVERSE_AXES,
     CollisionModel,
     Ensemble,
     EventKind,
@@ -26,6 +26,7 @@ from alkalichi.transport import (
     advance,
     collide,
     default_kinetics,
+    fly,
     hard_sphere_scatter,
     thermal_ensemble,
     wall_emission,
@@ -53,6 +54,7 @@ OFF_AXIS = 0.6  # transverse offset of a hand-built atom, in units of R
 ROUNDING = 1e-12  # relative; float64 rounding of radii and energies
 CAPACITY_SMALL = 1  # event slots, overflowed on purpose
 OVERFLOW_STEP = 2e-5  # s; ~2 events per atom, at most RUN_CAPACITY (asserted)
+TINY_NEGATIVE_Z = -1e-20  # m; below half an ulp of SLAB_LENGTH (1.1e-19 / 2)
 
 
 class Log(NamedTuple):
@@ -157,7 +159,7 @@ def _check_thermal(kinetics: Kinetics, ensemble: Ensemble) -> None:
     assert radius.max() <= kinetics.radius * (1 + ROUNDING)
     assert stats.kstest((radius / kinetics.radius) ** 2, "uniform").pvalue > P_MIN
     z = position[:, 2]
-    assert z.min() >= 0 and z.max() <= kinetics.length
+    assert z.min() >= 0 and z.max() < kinetics.length
     assert stats.kstest(z / kinetics.length, "uniform").pvalue > P_MIN
 
 
@@ -337,6 +339,35 @@ def _beam(model: CollisionModel) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return before, np.asarray(after), np.asarray(accepted)
 
 
+def _beam_relative_speed(beam_speed: float, speed: float) -> float:
+    """<|v - w|> of a beam at speed V against thermal w, m/s.
+
+    u [(x + 1/(2x)) erf(x) + exp(-x^2) / sqrt(pi)], x = V / u (the mean relative speed of a
+    fixed velocity in a Maxwell gas; 2u / sqrt(pi) at x = 0, V at large x).
+    """
+    x = beam_speed / speed
+    return speed * (
+        (x + HALF / x) * math.erf(x) + math.exp(-(x**2)) / math.sqrt(math.pi)
+    )
+
+
+def test_hard_sphere_acceptance_is_the_relative_speed():
+    # HARD_SPHERE thinning keeps a candidate of a beam at speed V with probability
+    # <|v - w|> / (V + w_mean), and leaves the rejected velocities unchanged.
+    before, after, accepted = _beam(CollisionModel.HARD_SPHERE)
+    kinetics = default_kinetics(TEMPERATURE, SLAB_LENGTH)
+    beam_speed = float(np.linalg.norm(before[0]))
+    probability = _beam_relative_speed(beam_speed, kinetics.speed) / (
+        beam_speed + _mean_speed(kinetics)
+    )
+    error = math.sqrt(probability * (1.0 - probability) / N_ATOMS)
+    assert abs(accepted.mean() - probability) <= N_SIGMA * error, (
+        accepted.mean(),
+        probability,
+    )
+    np.testing.assert_array_equal(after[~accepted], before[~accepted])
+
+
 def _thermal_p(component: np.ndarray, speed: float) -> float:
     """Kolmogorov-Smirnov p-value of one velocity component against the thermal normal."""
     return stats.kstest(component / (COMPONENT_SPREAD * speed), "norm").pvalue
@@ -356,7 +387,7 @@ def test_transverse_collision_keeps_the_axial_velocity():
     speed = default_kinetics(TEMPERATURE, SLAB_LENGTH).speed
     assert accepted.all()
     np.testing.assert_array_equal(after[:, AXIAL], before[:, AXIAL])
-    transverse = after[:, TRANSVERSE]
+    transverse = after[:, TRANSVERSE_AXES]
     assert min(_thermal_p(transverse[:, axis], speed) for axis in range(2)) > P_MIN
 
 
@@ -371,7 +402,10 @@ def test_same_key_same_result():
 
 
 def test_overflow_widens_the_record():
-    """An atom with more events than capacity widens the record; the trajectory is unchanged."""
+    """An atom with more events than capacity widens the record; the trajectory is unchanged.
+
+    The width is the next power of two of the largest event count, so few widths compile.
+    """
     kinetics = default_kinetics(TEMPERATURE, SLAB_LENGTH)
     ensemble = thermal_ensemble(jax.random.key(10), N_ATOMS, kinetics)
     key = jax.random.key(11)
@@ -379,7 +413,9 @@ def test_overflow_widens_the_record():
     wide = advance(ensemble, key, OVERFLOW_STEP, kinetics, RUN_CAPACITY)
     events = narrow[1]
     width = events.time.shape[1]
-    assert RUN_CAPACITY >= width == int(events.count.max()) > CAPACITY_SMALL
+    most = int(events.count.max())
+    assert RUN_CAPACITY >= width >= most > CAPACITY_SMALL
+    assert width < 2 * most and width & (width - 1) == 0  # the next power of two
     jax.tree.map(np.testing.assert_array_equal, narrow[0], wide[0])
     np.testing.assert_array_equal(events.time, wide[1].time[:, :width])
 
@@ -400,6 +436,19 @@ def test_kinetics_rejects_bad_values(field, value):
         dataclasses.replace(
             default_kinetics(TEMPERATURE, SLAB_LENGTH), **{field: value}
         )
+
+
+def test_kinetics_rejects_unknown_model():
+    """Kinetics raises ValueError on a model that is not a CollisionModel."""
+    with pytest.raises(ValueError, match="collision model"):
+        dataclasses.replace(default_kinetics(TEMPERATURE, SLAB_LENGTH), model="bogus")
+
+
+def test_fly_wraps_a_tiny_negative_z_to_zero():
+    # z = -1e-20 m wraps to 0, not to L (jnp.mod rounds L - 1e-20 to L).
+    position = jax.numpy.array([[0.0, 0.0, TINY_NEGATIVE_Z]])
+    z = fly(position, np.zeros((1, 3)), np.zeros(1), SLAB_LENGTH)[0, AXIAL]
+    assert float(z) == 0.0
 
 
 def test_advance_rejects_bad_step():

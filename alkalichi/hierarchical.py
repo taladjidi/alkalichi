@@ -57,7 +57,8 @@ def compress(matrix: np.ndarray, rtol: float) -> HierarchicalMatrix:
 
     An off-diagonal block of h rows gets the error rtol ||A||_F h / N: the 2^(l+1) blocks of
     level l add up to rtol^2 ||A||_F^2 / 2^(l+1) in squares, all the levels to less than
-    rtol^2 ||A||_F^2. A matrix of at most LEAF_SIZE rows stays one dense block.
+    rtol^2 ||A||_F^2. A matrix of at most LEAF_SIZE rows stays one dense block, and so does
+    one whose factors would store at least n^2 numbers (full-rank off-diagonal blocks).
 
     Args:
         matrix: Square real matrix A, (n, n).
@@ -89,12 +90,16 @@ def compress(matrix: np.ndarray, rtol: float) -> HierarchicalMatrix:
         _level_factors(padded, size // 2 ** (level + 1), scale, rng)
         for level in range(levels)
     ]
-    return HierarchicalMatrix(
-        diagonal,
-        tuple(left for left, _ in factors),
-        tuple(right for _, right in factors),
-        matrix.shape[0],
-    )
+    stored = diagonal.size + sum(left.size + right.size for left, right in factors)
+    if stored >= matrix.size:
+        return HierarchicalMatrix(matrix[None].copy(), (), (), matrix.shape[0])
+    else:
+        return HierarchicalMatrix(
+            diagonal,
+            tuple(left for left, _ in factors),
+            tuple(right for _, right in factors),
+            matrix.shape[0],
+        )
 
 
 def _layout(n: int) -> tuple[int, int]:
