@@ -93,6 +93,7 @@ TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-
 FAINT = 3e-14  # intensity / first table node: t S_1 is below half a float32 ulp of S_0 (t < 2^-25 / max |S_1 / S_0| = 1.1e-13, the ratio 2.7e5 measured on this table), so the float32 drive is 0
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
 FAINT_POWER = 0.01  # W; the float32 drive's rounding (native/cuda/solve.cu DRIVE_ERROR) leaves the weak classes no device margin under SOLVE_TOLERANCE: up to 2.4e-5 between their float32 and float64 residuals at 0.01 W (benchmarks/README.md "CUDA slab solve")
+DEVICE_MARGIN = 1e-6  # native/cuda/solve.cu DEVICE_MARGIN: a device-accepted class reports its float32 residual + at least this
 AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.h
 AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
@@ -253,8 +254,9 @@ def test_slab_solve_matches_native(use_reflection):
 def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
     """The float32 GMRES, cold and warm, meets the tolerance in float64; chi as the float64 one.
 
-    "mixed" accepts classes on the device: its reported residual bounds the jax one from above,
-    within its margin and the float32 error it covers. Certified, it checks every class in
+    "mixed" accepts every class on the device at POWER (none is certified): its reported residual
+    is a float32 one plus its margin, so it exceeds the jax one by DEVICE_MARGIN less the float32
+    error the margin covers (at least half of it). Certified, it checks every class in
     float64 and reports the jax residual; "float32" lands within its rounding of it.
     """
     medium, radius = _medium(SMALL_WINDOW)
@@ -285,9 +287,11 @@ def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
                 assert solved.checked_classes == n_velocity
             case ("mixed", False):
                 assert (
-                    true_residual - RESIDUAL_ATOL <= solved.residual <= SOLVE_TOLERANCE
+                    true_residual + DEVICE_MARGIN / 2
+                    <= solved.residual
+                    <= SOLVE_TOLERANCE
                 )
-                assert solved.checked_classes < n_velocity
+                assert solved.checked_classes == 0
             case _:
                 assert solved.residual <= SOLVE_TOLERANCE
                 assert solved.checked_classes == 0
