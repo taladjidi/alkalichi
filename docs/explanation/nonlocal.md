@@ -163,15 +163,21 @@ $\Gamma_t$ replaced by a local rate $\Gamma_\mathrm{loc}$) as slow rows and colu
 
 $$
 L = \begin{pmatrix} A & B \\ C & D \end{pmatrix}, \qquad
-\frac{\mathrm{d}p}{\mathrm{d}t} = S(I, v_z)\,p + \Gamma_\mathrm{loc}\,p_\mathrm{th}, \qquad
-S = A - B D^{-1} C,
+Y_0 = -D^{-1} C, \quad S_0 = A + B Y_0, \quad K = 1 + B D^{-2} C, \qquad
+\frac{\mathrm{d}\sigma}{\mathrm{d}t} = S(I, v_z)\,\sigma + \Gamma_\mathrm{loc}\,p_\mathrm{th}, \qquad
+S = S_0 K^{-1},
 $$
 
-where $p$ holds the 8 ground populations of one class (5 stored, **Mirror symmetry**),
-$p_\mathrm{th}$ their thermal value (1/8 each), and $S$, the Schur complement, is the local
-pumping generator at intensity $I$ for the class of axial velocity $v_z$
-({func}`~alkalichi.pumping.local_pumping`). The readout and trace of the full state become
-rows acting on $p$. Hyperfine populations alone are not enough. The Happer spin-exchange term conserves
+where $\sigma$ holds the 8 ground populations of one class (5 stored, **Mirror symmetry**),
+each corrected by the excited share that will relax into it ($\sigma = s - B D^{-1} f$ with the
+fast variables $f \approx Y_0 s$), $p_\mathrm{th}$ is their thermal value (1/8 each), and $S$ is the
+local pumping generator at intensity $I$ for the class of axial velocity $v_z$
+({func}`~alkalichi.pumping.local_pumping`). $S_0$ is the Schur complement; $K = 1$ in the
+dark and the steady states are those of $S_0$, so a uniform beam gives tier 1's $\chi$.
+Why $\sigma$ and not the Schur variable is explained in {doc}`two-beams`. The readout and trace of the full state become
+rows acting on $\sigma$ (the rows of the Schur variable times $K^{-1}$). At $\Gamma_\mathrm{loc} = 0$ the trace row is
+exactly one on every population, so $\sum\sigma$ is the atom number; with a local rate it
+deviates from that by up to 4e-4 at the default transit rate. Hyperfine populations alone are not enough. The Happer spin-exchange term conserves
 the nuclear-spin state, so nuclear alignment is a slow mode, and only the walls relax it.
 
 **Mirror symmetry.** A $\pi$-polarised drive, the thermal state and spin exchange are
@@ -294,7 +300,7 @@ $$
 $$
 
 where the row $a_j$ gives $\tfrac{2Nd^2}{\varepsilon_0\hbar}\,w_j\sum_{g,e}(D_\pi)_{ge}\rho_{eg}/\Omega$
-of the full steady state slaved to $F_j$, with $w_j$ the Doppler weight of class $j$, and
+of the full state slaved to $F_j$ and transported as above (the steady state of the uniform beam), with $w_j$ the Doppler weight of class $j$, and
 the row $t_j$ gives the trace of that state; both are interpolated at the local
 intensity.
 
@@ -379,7 +385,7 @@ $w$ = 2.23 mm, 150 °C, one slab from a thermal start) and with
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ in both tiers, tier 2 is 6 % below tier 3 in
 $\operatorname{Re}\chi - \operatorname{Re}\chi(0)$ on axis and 8–40 % above it beyond
 $1.25w$ (19 % at $2w$). To find which approximation causes this, a check script carries tier 2's own
-pumping (the Schur generator $S$, readout, trace and $p_\mathrm{th}$ of each class) on
+pumping (the generator $S_0 K^{-1}$, readout, trace and $p_\mathrm{th}$ of each class) on
 Monte Carlo test atoms that move with tier 2's collision model: $v_\perp$ redrawn at
 $\gamma_c = R_\mathrm{SE}$, $v_z$ kept, thermal re-emission at the wall
 ([`tier25.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/tier25.py)). This "tier 2.5" differs from tier 2 only by the closure,
@@ -406,56 +412,6 @@ The closure error is a property of the BGK model, not of how tier 2 solves it, a
 ## Two beams
 
 A second beam on the D1 line, the defect, can be added to the D2 fluid
-({func}`~alkalichi.pumping.build_two_beam_table`, {func}`~alkalichi.nonlocal_chi.chi_maps`).
-The two beams share the ground state, so each changes the other's $\chi$ through the
-pumped populations. With crossed linear polarisations, the defect is $\pi$ about the
-quantisation axis and the fluid is polarised along $x$, so the fluid also creates
-$\Delta m = \pm 2$ ground coherences. The slow block therefore holds the 8 populations and
-the 5 same-$F$ coherences of the half-turn sector (18 real coordinates). They are
-transported like the populations, which is exact at $B = 0$. $S$ and the two readouts are
-tabulated on a grid in $(I_f, I_d)$ and interpolated bilinearly in the logarithms of the
-intensities. One slab solve then gives both maps. The solve holds $S$ and its
-preconditioner for every pixel and class, $n_v \times 18^2 \times 8$ B each per pixel:
-2.9 GB each on a 256 × 256 window with 17 classes, 90 MB on a 2048-node radial grid. It
-therefore suits radial grids and small plane windows; a plane window of NLSE's size needs a
-native port.
-
-At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
-($w$ = 80 µm, +2 GHz from D1 F = 2 → F′ = 2) give the following on axis (measured once,
-radial grid, 17 Doppler classes; the first row is the default, the second takes
-`default_transport(table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`):
-
-| $\sigma_\mathrm{vc}$ (m²) | D2 $\Delta n$, fluid alone | D2 $\Delta n$ added by the defect | D1 $\Delta n$, defect alone | D1 $\Delta n$ added by the fluid |
-|---|---|---|---|---|
-| 2.5e-17 (default) | −1.75e-5 | −7.21e-5 | 3.24e-4 | 2.4e-5 |
-| 2.05e-18 ($\sigma_\mathrm{SE}$) | −1.34e-5 | −7.32e-5 | 3.12e-4 | 2.0e-5 |
-
-On axis the defect's effect on the fluid's index is 4.1–5.5 times larger than the fluid's own, because the
-defect pumps the atoms into F = 1, out of the fluid's resonance. The fluid changes the
-defect's index by 6–8 %.
-These numbers carry tier 2's slaving of the fast variables, which the strong defect strains: over one
-crossing of the defect at $v_\perp = u$ the slaved model pumps 13 % more population into F = 1 than the full
-Liouvillian, and 6 % more at $u/4$ ({doc}`../reference/approximations`).
-
-The pumped region outside the defect is the halo. Radii of the defect-induced change of
-the F = 1 population (both beams minus the fluid alone), with the defect intensity
-itself at 48 µm (HWHM):
-
-| $\sigma_\mathrm{vc}$ (m²) | HWHM | 1/e | 1 % | decay length, 0.5–2 mm | $\Delta\chi_{D2}$ HWHM | $\Delta\chi_{D1}$ HWHM |
-|---|---|---|---|---|---|---|
-| 2.5e-17 (default) | 158 µm | 202 µm | 1.63 mm | 0.49 mm | 74 µm | 95 µm |
-| 2.05e-18 ($\sigma_\mathrm{SE}$) | 139 µm | 168 µm | 1.81 mm | 0.70 mm | 71 µm | 88 µm |
-
-The core of the halo is the defect's own width plus one flight through its strong
-pumping; it is 14–20 % wider with the default $\sigma_\mathrm{vc}$ than with $\sigma_\mathrm{SE}$. The tail is the pumped
-F = 1 population carried away from the defect and reset by spin exchange: the defect alone
-in a dark cell gives the same decay lengths (0.50 mm and 0.70 mm), so the fluid hardly
-shortens it. With $\Delta$ that change of the F = 1 population, part of the decay is geometric: a deviation spreading from a thin beam is
-diluted as $1/r$ in free flight and as $1/\sqrt r$ in diffusion. With the default
-$\sigma_\mathrm{vc}$ the motion is diffusive: $\sqrt r\,\Delta$ decays over 0.62 mm (0.64 mm
-for the defect alone), against $\sqrt{\ell_\mathrm{vc}\,\ell_\mathrm{SE}/2}$ = 0.61 mm. With
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the motion is ballistic: $r\Delta$ decays over
-1.7 mm between 0.5 and 2 mm (1.8 mm for the defect alone), shorter than $u/R_\mathrm{SE}$ = 3.0 mm; our reading is that the atoms
-that get that far before a spin exchange are the slow ones. Redrawing $v_z$ in collisions (`axial_redistribution=True`)
-leaves the $\Delta\chi$ radii within 1 % and narrows the population halo's 1/e radius by
-15 % with the default $\sigma_\mathrm{vc}$ and 1 % with $\sigma_\mathrm{SE}$.
+({func}`~alkalichi.pumping.build_two_beam_table`, {func}`~alkalichi.nonlocal_chi.chi_maps`). {doc}`two-beams` explains
+how the two beams are modelled, why the transported ground variable is corrected for the strong defect, and
+gives the reference case: the index changes and the halo of pumped atoms around the defect.

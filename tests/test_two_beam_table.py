@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
-from alkalichi.constants import CELL_RADIUS
+from alkalichi.constants import CELL_RADIUS, RB87
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     Transport,
@@ -46,7 +46,10 @@ ONE_BEAM_RTOL = (
     1e-11  # relative to max |chi|; measured 1.5e-14 (D2), 2.6e-15 (D1) (M3 Max)
 )
 RATE_RABI = [(1e6, 0.0), (0.0, 1e6), (1e6, 1e6)]  # rad/s; (Omega_f, Omega_d), s ~ 1e-6
-RATE_RTOL = 1e-7  # relative to max |S - S0|; O(s) corrections, measured max 8.7e-9
+SLAVING_BOUND_FACTOR = 3  # dimensionless; multiplies (R_SE + Gamma_loc)/Gamma_D1. The leading term -S(0)(K-1)
+# of the slaving correction is O((R_SE + Gamma_loc)/Gamma); the 3 is not derived: it is the measured worst
+# ratio (about 2.1, D2-only case) plus margin
+RATE_RTOL = 1e-7  # relative to max |S - S0|, R_SE = Gamma_loc = 0; O(s) corrections, measured max 1.2e-9 (M3 Max)
 RELAXATION_RTOL = 1e-12  # relative; S at Omega = 0 is the relaxation, rounding only
 LOCAL_RATE = 1e4  # s^-1; Gamma_loc of the rate-equation and uniform-beam tests, any positive value (a uniform beam then has one steady state)
 MIXED_FLUID = (1e3, 1e6)  # W/m^2; 5 fluid nodes
@@ -190,7 +193,7 @@ def _rate_setup():
     return basis, rates, detuning, kwargs
 
 
-def _rate_equations(basis, rates, detuning, rabi):
+def _rate_equations(basis, rates, detuning, rabi, local_rate):
     """Pumping matrix of the F = 1, 2 populations, each line's rates added.
 
     Each path g -> e absorbs at R = (Omega d_ge)^2 gamma / (2 (Delta_ge^2 + gamma^2)),
@@ -201,7 +204,7 @@ def _rate_equations(basis, rates, detuning, rabi):
     pumping = np.zeros((len(ground), len(ground)))
     for k, line in enumerate(TWO_BEAM_LINES):
         decay = basis.decay_rate[line]
-        gamma = 0.5 * (decay + float(rates[line].self_broadening)) + LOCAL_RATE
+        gamma = 0.5 * (decay + float(rates[line].self_broadening)) + local_rate
         branching = sum(jump**2 for jump in basis.decay[line])
         for e in basis.excited[line]:
             for i, g in enumerate(ground):
@@ -211,14 +214,15 @@ def _rate_equations(basis, rates, detuning, rabi):
                 pumping[i, i] -= rate
                 for b, final in enumerate(ground):
                     pumping[b, i] += (
-                        decay / (decay + LOCAL_RATE) * branching[final, e] * rate
+                        decay / (decay + local_rate) * branching[final, e] * rate
                     )
     return pumping
 
 
-@pytest.mark.parametrize("rabi", RATE_RABI)
-def test_weak_hyperfine_pumping_is_the_rate_equations(rabi):
+def _pumping_gap(rabi, **overrides):
+    """Max |S(Omega) - S(0) - rate equations| / max |rate equations| and S(0)."""
     basis, rates, detuning, kwargs = _rate_setup()
+    kwargs = {**kwargs, **overrides}
     rabi = np.array(rabi)
     generator = np.asarray(
         two_beam_pumping(jnp.asarray(rabi), jnp.asarray(detuning), **kwargs).generator
@@ -226,15 +230,28 @@ def test_weak_hyperfine_pumping_is_the_rate_equations(rabi):
     relaxation = np.asarray(
         two_beam_pumping(jnp.zeros(2), jnp.asarray(detuning), **kwargs).generator
     )
-    expected = _rate_equations(basis, rates, detuning, rabi)
-    np.testing.assert_allclose(
-        generator - relaxation,
-        expected,
-        rtol=0,
-        atol=RATE_RTOL * np.abs(expected).max(),
-    )
-    thermal = basis.rho_thermal[basis.ground]
+    expected = _rate_equations(basis, rates, detuning, rabi, kwargs["transit"])
+    gap = np.abs(generator - relaxation - expected).max() / np.abs(expected).max()
+    return gap, relaxation, basis, kwargs
+
+
+@pytest.mark.parametrize("rabi", RATE_RABI)
+def test_weak_hyperfine_pumping_is_the_rate_equations_without_relaxation(rabi):
+    gap, _, _, _ = _pumping_gap(rabi, ground_relaxation=0.0, transit=0.0)
+    assert gap < RATE_RTOL
+
+
+@pytest.mark.parametrize("rabi", RATE_RABI)
+def test_weak_hyperfine_pumping_is_the_rate_equations(rabi):
+    gap, relaxation, basis, kwargs = _pumping_gap(rabi)
     spin_exchange = kwargs["ground_relaxation"]
+    bound = (
+        SLAVING_BOUND_FACTOR
+        * (spin_exchange + LOCAL_RATE)
+        / RB87.lines["D1"].decay_rate
+    )
+    assert gap < bound
+    thermal = basis.rho_thermal[basis.ground]
     closed = spin_exchange * (
         np.outer(thermal, np.ones(2)) - np.eye(2)
     ) - LOCAL_RATE * np.eye(2)
@@ -437,3 +454,14 @@ def test_weak_defect_cross_term_is_linear():
         - read * np.sum(slopes["t"] * populations + rows["t"] * first, 1) / norm**2
     )
     np.testing.assert_allclose(cross / WEAK_DEFECT, expected, rtol=WEAK_RTOL)
+
+
+def test_trace_is_one_on_populations_and_zero_on_coherences_at_zero_local_rate():
+    parts = np.array([c[2] for c in TABLE.coordinates])
+    expected = (parts == "population").astype(float)
+    np.testing.assert_allclose(
+        np.asarray(TABLE.trace),
+        np.broadcast_to(expected, np.shape(TABLE.trace)),
+        rtol=0,
+        atol=1e-12,
+    )

@@ -1,11 +1,12 @@
 """Local optical pumping of the ground populations: exact elimination of the fast OBE variables.
 
-Tier 2 (docs/explanation/nonlocal.md) transports the ground Zeeman populations p and treats the rest of
-the density matrix (excited populations, optical coherences, ground hyperfine coherences) as
+Tier 2 (docs/explanation/nonlocal.md) transports the slow ground variables (the Zeeman populations p;
+for two beams also the Zeeman coherences) and treats the rest of the density matrix (excited populations, optical coherences, ground hyperfine coherences) as
 fast and local. In steady state the fast block f of L x + Gamma_loc x_th = 0 follows p exactly:
-f = Y p with Y = -D^-1 C, so the populations obey dp/dt = S p + Gamma_loc p_th with the Schur
-complement S = A - B D^-1 C of L = [[A, B], [C, D]] (slow rows and columns first). The readout
-sum_ge mu_ge rho_eg and the trace of the full state are rows acting on p.
+f = Y p with Y = -D^-1 C, for L = [[A, B], [C, D]] (slow rows and columns first). The transported
+variable is sigma = s - B D^-1 f = K s with K = 1 + B D^-2 C: it obeys dsigma/dt = S K^-1 sigma
++ Gamma_loc sigma_th with S = A + B Y, and the readout sum_ge mu_ge rho_eg and the trace of the
+full state are rows r K^-1 acting on sigma.
 
 When the basis has magnetic sublevels and the tabulated pumping is symmetric under m -> -m (the
 production basis), build_pumping_table keeps one population per mirror pair (5 of the 8 of Rb87):
@@ -83,9 +84,10 @@ class LocalPumping(NamedTuple):
     """Ground-population dynamics of one velocity class at one intensity, on every ground sublevel.
 
     Attributes:
-        generator: S, real (n_g, n_g); dp/dt = S p + Gamma_loc p_th.
-        readout: Complex (n_g,); sum_ge mu_ge rho_eg of the full steady state per population.
-        trace: Real (n_g,); trace of the full state (ground plus slaved excited) per population.
+        generator: S K^-1, real (n_g, n_g); dsigma/dt = S K^-1 sigma + Gamma_loc sigma_th.
+        readout: Complex (n_g,); sum_ge mu_ge rho_eg of the full steady state per sigma component.
+        trace: Real (n_g,); trace of the full state per sigma component (ones on the populations
+            at Gamma_loc = 0).
     """
 
     generator: Array
@@ -97,7 +99,9 @@ class LocalPumping(NamedTuple):
 class PumpingTable:
     """Local pumping of every Doppler class on intensity nodes [0, I_min, ..., I_max].
 
-    chi of a pixel whose class-j populations are F_j is sum_j (readout_j . F_j) / (trace_j . F_j).
+    chi of a pixel whose class-j transported populations are sigma_j (the slaved populations plus
+    the excited share that relaxes into them, alkalichi.pumping._eliminate) is
+    sum_j (readout_j . sigma_j) / (trace_j . sigma_j).
 
     The n_g kept populations of a class map to its n_sublevels ground sublevels (basis.ground
     order) through orbit: ``orbit @ p`` for one vector such as thermal, and
@@ -116,7 +120,7 @@ class PumpingTable:
 
     Attributes:
         intensities: Nodes, W/m^2: 0 then logspace(I_min, I_max); (n_nodes,).
-        generator: S per node and class, real (n_nodes, n_velocity, n_g, n_g), s^-1.
+        generator: S K^-1 per node and class, real (n_nodes, n_velocity, n_g, n_g), s^-1.
         readout: chi per population, including chi_prefactor, the Doppler weight and 1/Omega;
             at the I = 0 node it is the exact Omega -> 0 limit. Complex (n_nodes, n_velocity, n_g).
         trace: Trace row per node and class, real (n_nodes, n_velocity, n_g).
@@ -221,7 +225,12 @@ def local_pumping(
 def _eliminate(
     liouvillian: Array, rows: tuple, slow: np.ndarray, fast: np.ndarray
 ) -> tuple[Array, tuple]:
-    """Schur complement S = A - B D^-1 C of L on the slow block, and each row acting on the slow block.
+    """Generator and rows of the transported variable sigma = s - B D^-1 f.
+
+    With L = [[A, B], [C, D]], Y = -D^-1 C and K = 1 + B D^-2 C = 1 - B D^-1 Y, the slow block
+    obeys sigma' = (A + B Y) K^-1 sigma and a row r reads (r_s + r_f Y) K^-1 sigma. sigma counts
+    each ground state plus the excited population and coherence that will relax into it; it does
+    not jump when an atom enters the beam, so slaving no longer over-pumps.
 
     Args:
         liouvillian: L, real (n, n).
@@ -230,14 +239,21 @@ def _eliminate(
         fast: Indices of the other coordinates in x.
 
     Returns:
-        S and, per row, r_slow - r_fast D^-1 C (the row on the state slaved to the slow block).
+        The generator (A + B Y) K^-1 and, per row, (r_slow + r_fast Y) K^-1. A trace row of the
+        full state becomes ones on the slow populations and zeros on the slow coherences, and
+        that trace row annihilates the generator, when Gamma_loc = 0.
     """
     a = liouvillian[np.ix_(slow, slow)]
     b = liouvillian[np.ix_(slow, fast)]
     c = liouvillian[np.ix_(fast, slow)]
     d = liouvillian[np.ix_(fast, fast)]
-    slaved = -jnp.linalg.solve(d, c)
-    return a + b @ slaved, tuple(row[slow] + row[fast] @ slaved for row in rows)
+    lu = jax.scipy.linalg.lu_factor(d)
+    slaved = -jax.scipy.linalg.lu_solve(lu, c)
+    k_t = (jnp.eye(len(slow)) - b @ jax.scipy.linalg.lu_solve(lu, slaved)).T
+    generator = jnp.linalg.solve(k_t, (a + b @ slaved).T).T
+    return generator, tuple(
+        jnp.linalg.solve(k_t, row[slow] + row[fast] @ slaved) for row in rows
+    )
 
 
 def _readout_only(rabi, **kwargs) -> Array:
@@ -617,10 +633,11 @@ class TwoBeamPumping(NamedTuple):
     """Slow-block dynamics of one velocity class under both drives, at one (Omega_f, Omega_d).
 
     Attributes:
-        generator: S, real (n_s, n_s); ds/dt = S s + Gamma_loc s_th.
+        generator: S K^-1, real (n_s, n_s); dsigma/dt = S K^-1 sigma + Gamma_loc sigma_th.
         fluid_readout: Complex (n_s,); the fluid line's sum_ge mu_ge rho_eg per slow coordinate.
         defect_readout: Complex (n_s,); the same for the defect line.
-        trace: Real (n_s,); trace of the full state per slow coordinate.
+        trace: Real (n_s,); trace of the full state per sigma coordinate (ones on the populations,
+            zeros on the coherences, at Gamma_loc = 0).
     """
 
     generator: Array
@@ -639,13 +656,14 @@ class TwoBeamTable:
     populations and the Zeeman coherences of the sector (ground_block_indices). At B = 0 these
     coherences (the alignment a beam polarised along the atom's x writes) relax as slowly as the
     populations, so tier 2 transports them too; coherences between F = 1 and F = 2 oscillate
-    at 6.8 GHz and are slaved like the optical ones. chi of line l at a pixel whose class-j
-    slow coordinates are s_j is sum_j (readout[l]_j . s_j) / (trace_j . s_j).
+    at 6.8 GHz and are slaved like the optical ones. The rows act on the transported
+    coordinates sigma = s - B D^-1 f (_eliminate), not on the slaved s: chi of line l at a pixel
+    whose class-j coordinates are sigma_j is sum_j (readout[l]_j . sigma_j) / (trace_j . sigma_j).
 
     Attributes:
         fluid_intensities: Fluid nodes, W/m^2: 0 then logspace; (n_f,).
         defect_intensities: Defect nodes, W/m^2: 0 then logspace; (n_d,).
-        generator: S per node and class, real (n_f, n_d, n_velocity, n_s, n_s), s^-1.
+        generator: S K^-1 per node and class, real (n_f, n_d, n_velocity, n_s, n_s), s^-1.
         readout: Line name mapped to its chi per slow coordinate, including chi_prefactor, the
             Doppler weight and 1/Omega of that line; where that line's intensity is 0 it is
             the exact Omega -> 0 limit. Complex (n_f, n_d, n_velocity, n_s).

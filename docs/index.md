@@ -73,6 +73,7 @@ explanation/doppler
 explanation/susceptibility
 explanation/poles
 explanation/nonlocal
+explanation/two-beams
 explanation/dense-vapour
 explanation/radiation-trapping
 ```

@@ -17,6 +17,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import (
+    _eliminate,
     _ground_reflection,
     _is_table_symmetric,
     _reflection_orbit,
@@ -65,6 +66,20 @@ REDUCTION_CASES = [
     "jax",
     "radial",
 ]  # chi_map methods on the plane window, then the radial grid
+
+GAMMA = 2 * np.pi * 6e6  # rad/s; decay rate of the three-level model (D1 line scale)
+BRANCH = 1e-3  # dimensionless; fraction of the excited decay into the dark ground state
+THREE_LEVEL_RABI = (1.0, 10.0)  # Rabi frequency over GAMMA, resonant
+N_LEVELS = 3  # g1, g2 (dark sink), e
+LEVEL_G1, LEVEL_G2, LEVEL_E = 0, 1, 2  # level indices of the three-level model
+LINDBLAD_ANTICOMMUTATOR = (
+    0.5  # dimensionless; coefficient of {c^dagger c, rho} in the Lindblad dissipator
+)
+SINK_SLOW = [
+    0,
+    4,
+]  # vec(rho) indices of the populations of g1 and g2 (row-major, 3 levels)
+THREE_LEVEL_TRACE = np.eye(N_LEVELS).reshape(-1)  # ones on the three populations
 
 BASIS = production_basis()
 SUP = build_superoperators(BASIS)
@@ -333,3 +348,52 @@ def test_reduced_table_gives_the_full_chi_and_populations(case):
         np.abs(sublevels - full_deviation).max() / np.abs(full_deviation).max()
     )
     assert deviation_error <= DEVIATION_SLACK * TIGHT_TOLERANCE
+
+
+def test_conserving_trace_is_one_per_population_summed_over_mirror_pairs():
+    trace = np.asarray(CONSERVING.trace)
+    assert trace.shape[-1] == N_KEPT
+    np.testing.assert_allclose(
+        trace, np.broadcast_to(MULTIPLICITY, trace.shape), rtol=0, atol=1e-12
+    )
+
+
+def _three_level_lindblad(omega, delta, branch):
+    """Row-major vec(rho) generator of g1 -> e driven, e -> g1 at (1 - b) Gamma and e -> g2 (dark) at b Gamma."""
+    eye = np.eye(N_LEVELS)
+    h = np.zeros((N_LEVELS, N_LEVELS), complex)
+    h[LEVEL_E, LEVEL_E] = -delta
+    h[LEVEL_E, LEVEL_G1] = h[LEVEL_G1, LEVEL_E] = omega / 2
+    ops = [
+        np.sqrt((1 - branch) * GAMMA) * np.outer(eye[LEVEL_G1], eye[LEVEL_E]),
+        np.sqrt(branch * GAMMA) * np.outer(eye[LEVEL_G2], eye[LEVEL_E]),
+    ]
+    liouvillian = -1j * (np.kron(h, eye) - np.kron(eye, h.T))
+    for op in ops:
+        number = op.conj().T @ op
+        liouvillian += (
+            np.kron(op, op.conj())
+            - LINDBLAD_ANTICOMMUTATOR * np.kron(number, eye)
+            - LINDBLAD_ANTICOMMUTATOR * np.kron(eye, number.T)
+        )
+    return liouvillian
+
+
+@pytest.mark.parametrize("rabi_over_gamma", THREE_LEVEL_RABI)
+def test_slaving_of_a_leaky_three_level_atom(rabi_over_gamma):
+    omega = rabi_over_gamma * GAMMA
+    liouvillian = _three_level_lindblad(omega, 0.0, BRANCH)
+    slow = np.array(SINK_SLOW)
+    fast = np.setdiff1d(np.arange(N_LEVELS**2), slow)
+    generator, (trace,) = _eliminate(
+        jnp.asarray(liouvillian), (jnp.asarray(THREE_LEVEL_TRACE),), slow, fast
+    )
+    generator, trace = np.asarray(generator), np.asarray(trace)
+    rho_ee = (omega**2 / 4) / (GAMMA**2 / 4 + omega**2 / 2)
+    rates = np.linalg.eigvals(generator)
+    leak = rates[np.argmax(np.abs(rates))]
+    np.testing.assert_allclose(leak.real, -BRANCH * GAMMA * rho_ee, rtol=BRANCH)
+    np.testing.assert_allclose(trace, [1, 1], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        trace @ generator, 0, rtol=0, atol=1e-12 * np.abs(generator).max()
+    )
