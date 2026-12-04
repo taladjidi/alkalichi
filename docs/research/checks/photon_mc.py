@@ -7,10 +7,15 @@ bracket is the largest uncertainty of R_trap(r) and of the phase in chi(r). Wher
 frequency redistribution (PFR), followed photon by photon, land between the two bounds?
 
 Geometry and opacity are those of the operator: infinite cylinder of radius CELL_RADIUS with
-absorbing walls, uniform k(nu) = b k_package(nu) (k of trapping.absorption_spectrum, bleached by
-b), z-uniform Gaussian source. Flights are exponential with that k; the transverse step is the
-flight times sin(theta). Absorptions are tallied per history (standard errors from the
-history-to-history spread).
+absorbing walls, k(r, nu) = b(r) k_package(nu) (k of trapping.absorption_spectrum, bleached by
+b(r), every line alike, as the scale of trapping.cylinder_operator), z-uniform Gaussian source.
+b(r) is piecewise constant on equal-width annuli; one annulus is a uniform b. A flight draws an
+optical depth tau ~ Exp(1) and spends it along the transverse projection of the ray, annulus by
+annulus, starting with the emitter's own b: in annulus j it stops after the transverse length
+tau_left sin(theta) / (b_j k), or crosses into the next annulus after spending b_j k l / sin(theta)
+on the chord l to it. With one annulus this is the exponential flight of uniform b k, the same
+floating-point operations and random draws as before the profile was added. Absorptions are
+tallied per history (standard errors from the history-to-history spread).
 
 Emission models.
   voigt, doppler: CFR; each emission draws a node j of the package grid with probability
@@ -66,6 +71,14 @@ Emission models.
     escapes with probability (1 / 2 pi) int dphi Ki_2(k l(phi)), l = -r0 cos phi +
     sqrt(R^2 - r0^2 sin^2 phi); one flight from the axis that stays inside moves it by
     E[rho^2] = E[s^2] <sin^2 theta> = 4 / (3 k^2).
+    Bleaching profile (check mode): one annulus gives the closed-form exponential flight of
+    uniform b k bit for bit, and UNIFORM_COPIES equal annuli the same flights to rounding. From
+    the axis every direction sees the same radial path, so a flight passes the transverse radius r
+    with probability Ki_2(k W(r)), W(r) = int_0^r b dr' (r = R: the escape); from an off-axis point
+    it escapes with (1 / 2 pi) int dphi Ki_2(k W(phi)), W(phi) the b-weighted chord to the wall
+    (length inside each annulus from the chord ends +-sqrt(B^2 - y^2)). Both for an increasing
+    profile (the local b of the Doppler feed) and the same reversed. A transparent outer half
+    (b = SHELL_BLEACH) leaves the cylinder of radius R / 2 (the geometry escape above).
 
 Source. A history starts with a laser photon (DETUNING from F = 2 -> F' = 3, along z) absorbed
 at a point of the beam profile exp(-2 r^2 / w^2) (or on the axis). Without --rayleigh the first
@@ -85,19 +98,24 @@ than WING_DOPPLER Doppler half widths from every line.
 Checks. Every comparison prints z = (MC - reference) / error; check and record end with an
 AssertionError listing every comparison with |z| >= Z_MAX (after all output is printed). The
 operator reference of record carries a discretisation error |Richardson - n = 512| added in
-quadrature to the MC error. The history-to-history errors of the Doppler core at b = 1 are
+quadrature to the MC error. A uniform b is compared with the operator of b k on radial_grid; a
+profile with cylinder_operator(k, scale=b) on equal-width nodes whose annuli nest the profile's,
+so both solve the same b(r). The history-to-history errors of the Doppler core at b = 1 are
 conservative rather than a calibrated 1 sigma (review: seed-to-seed spread / quoted error
 0.56 - 0.97 over 6 seeds).
 
 Position and phase. t is evaluated at each bound's own feed b (b_V and b_D) and applied to the
 self-consistent feed phases phi_V, phi_D; the phase window is the 1-sigma statistical spread
-over the PFR variants and both b, not a bound on the systematics listed below.
+over the PFR variants and both b, not a bound on the systematics listed below. The same holds
+for the local bleaching (cases "local"): t at the local b(r) of each bound, applied to the
+feed's local-b phases. The local profiles are the feed's printed b at FEED_RADII (5 digits),
+interpolated linearly in r onto BLEACH_ANNULI annuli; beyond 12.6 mm b is held at its last value.
 
 Not modelled: coherence between F' paths in the coherent scattering (amplitudes summed
-incoherently), polarisation, velocity-changing collisions, finite cell length, the radial
-variation of the bleaching, the self-consistent b of PFR (each model is run at the feed b of
-both bounds), and the response of the phase to R_trap (taken linear in ln R_trap between the
-two bounds of the feed).
+incoherently), polarisation, velocity-changing collisions, finite cell length, different
+bleaching of the F = 1 and F = 2 lines (b(r) scales every line alike, as the operator), the
+self-consistent b of PFR (each model is run at the feed b of both bounds), and the response of
+the phase to R_trap (taken linear in ln R_trap between the two bounds of the feed).
 
 Findings (package at 9690d61, seed SEED; `record 10000 <all models> 0.1266,0.0983,0.0741,0.0616`
 and `record 3000 <all models> 1.0`, all models = voigt, doppler and the five PFR variants; 60 of
@@ -117,11 +135,25 @@ and `record 3000 <all models> 1.0`, all models = voigt, doppler and the five PFR
   Conclusion: no photon Monte Carlo is needed in the model; the CFR operator with the Voigt
   emission is the closer bound.
 
+Findings with the local b(r) (seed SEED; `record 10000 <all models> local`, 2731 s on one thread
+of a Ryzen 3 4100; 48 of 48 comparisons within |z| < Z_MAX):
+  CFR against cylinder_operator(scale=b): largest |z| 2.14 over both bounds and both source factors.
+  t of the PFR variants at r = 0, 2, 6 mm: 0.05 to 0.28 on the axis (errors up to 0.08), 0.09 to
+  0.20 at 2 mm (errors up to 0.02), 0.05 to 0.16 at 6 mm (errors up to 0.02). PFR still sits near
+  the Voigt bound.
+  Phase window: source factor 1 removes 80 % / 87 % / 88 % of the local-b CFR bracket at r = 0, 2,
+  6 mm (windows -7.90 to -8.02, -6.62 to -6.85, -1.36 to -2.07 rad/mm); source factor 1.2958
+  removes 68 % / 91 % / 89 % (-8.10 to -8.24, -7.17 to -7.29, -1.80 to -2.46 rad/mm). At 6 mm
+  the local-b bracket is 6.0 to 6.1 rad/mm wide (uniform b: 1.0 - 1.1), so the same t leaves a
+  wider window.
+
 Usage (scratch copy of the repo, its own venv):
     uv run --no-sync python docs/research/checks/photon_mc.py check
     uv run --no-sync python docs/research/checks/photon_mc.py operator 0.1266
     uv run --no-sync python docs/research/checks/photon_mc.py run voigt 1.0 axis 10000
+    uv run --no-sync python docs/research/checks/photon_mc.py run voigt local-doppler-1 beam 10000
     uv run --no-sync python docs/research/checks/photon_mc.py record
+    uv run --no-sync python docs/research/checks/photon_mc.py record 10000 voigt,doppler,dephase local
 """
 
 import math
@@ -161,6 +193,21 @@ FEED_BLEACH = {("voigt", 1.0): 0.1266, ("voigt", RAYLEIGH_FACTOR): 0.0983,
 # Phase of chi at those points, rad/mm, r = 0, 2, 6 mm (same output, column "rad/mm (R)")
 FEED_PHASE = {("voigt", 1.0): (-7.9434, -4.1984, -0.47670), ("voigt", RAYLEIGH_FACTOR): (-8.1847, -4.4479, -0.56123),
               ("doppler", 1.0): (-8.3985, -5.4623, -1.5680), ("doppler", RAYLEIGH_FACTOR): (-8.5057, -5.5242, -1.5736)}
+# Local bleaching of the self-consistent feed (.agent/transit-7d/trapping_feed.txt, trapping_feed.py at 0ec07e7,
+# column "b" of the "local b" tables): b at FEED_RADII per (emission, source factor)
+FEED_RADII = (0.0, 0.5e-3, 1e-3, 2e-3, 3e-3, 4e-3, 6e-3, 8e-3, 10e-3, 12e-3, 12.6e-3)  # m, the rows of those tables
+FEED_LOCAL_BLEACH = {
+    ("voigt", 1.0): (0.13658, 0.14370, 0.16713, 0.28607, 0.51549, 0.71862, 0.87339, 0.92532, 0.95270, 0.97476, 0.99129),
+    ("voigt", RAYLEIGH_FACTOR): (0.10690, 0.11244, 0.13073, 0.22581, 0.43010, 0.64866, 0.84168, 0.90730, 0.94142, 0.96873, 0.98918),
+    ("doppler", 1.0): (0.065426, 0.067183, 0.072493, 0.092543, 0.11953, 0.14688, 0.20153, 0.26648, 0.36374, 0.60302, 0.87286),
+    ("doppler", RAYLEIGH_FACTOR): (0.054383, 0.055878, 0.060405, 0.077561, 0.10086, 0.12473, 0.17303, 0.23114, 0.31961, 0.54972, 0.84432)}
+# Phase of chi with that bleaching, rad/mm, r = 0, 2, 6 mm (same tables, column "rad/mm (R)")
+FEED_LOCAL_PHASE = {("voigt", 1.0): (-7.8570, -6.4778, -1.1420), ("voigt", RAYLEIGH_FACTOR): (-8.1100, -7.0147, -1.4281),
+                    ("doppler", 1.0): (-8.4745, -8.2126, -7.2175), ("doppler", RAYLEIGH_FACTOR): (-8.5687, -8.3467, -7.4758)}
+FEED_PHASES = {"uniform": FEED_PHASE, "local": FEED_LOCAL_PHASE}  # bleaching model of the feed -> its phases
+BLEACH_ANNULI = 64  # equal-width annuli of a local profile (0.198 mm, against FEED_RADII steps of 0.5 - 2 mm); divides OPERATOR_NODES
+NODE_OFFSET = 0.5  # equal-width reference nodes sit at (i + NODE_OFFSET) R / n: the operator's annuli are then [i R / n, (i + 1) R / n]
+UNBLEACHED = np.ones(1)  # b = 1 in a single annulus: the package k
 SOURCE_BIN_POINTS = 2001  # radial points of the bin average of the source
 OPERATOR_FINE_POINTS = 200001  # radial points of the bin average of the operator's n
 OPERATOR_CONVERGENCE_NODES = (256, 512, 1024)  # node counts printed by the operator mode
@@ -182,6 +229,15 @@ GEOMETRY_START = (0.0, 0.5)  # start radius / R of the escape check
 GEOMETRY_ANGLES = 20001  # azimuth points of the closed-form escape quadrature
 DISPLACEMENT_KR = 100.0  # k R of the displacement check (escape ~ Ki_2(100), negligible)
 RECORD_HISTORIES = 40000  # histories per production run (t at r = 0 to about +-0.03)
+UNIFORM_COPIES = 64  # equal annuli of the equal-valued profile compared with the one-annulus flight
+STEP_TOLERANCE = 1e-12  # max |position difference| / R of those two flights (rounding across up to 2 x 64 crossings)
+PROFILE_DEPTH = 1.0  # k int_0^R b dr of the profile checks (escape from the axis Ki_2(1) = 0.18)
+PROFILE_FRACTIONS = (0.13, 0.5, 0.87, 1.0)  # r / R of the from-axis checks P(rho > r); 1: the escape
+PROFILE_START = 0.5  # start radius / R of the off-axis escape check of a profile
+SHELL_BLEACH = 1e-12  # b of the transparent outer half (as the transparent-shell test of cylinder_operator)
+SHELL_PROFILE = np.array([1.0, SHELL_BLEACH])  # unbleached inner half, transparent outer half
+SHELL_KR = 1.0  # k R_inner of the transparent-shell check
+SHELL_START = 0.5  # start radius / R_inner of the transparent-shell check
 
 
 class Medium(NamedTuple):
@@ -223,6 +279,11 @@ MODELS = {m.name: m for m in (
     Model("limit_doppler", None, collision="transfer", p=1.0, centre_only=True),
     Model("limit_coherent", None, p=0.0),
 )}
+
+
+class Case(NamedTuple):
+    label: str  # printed name: "b=0.1266" for a uniform b, "local-<emission>-<source factor>" for a feed profile
+    bleach: np.ndarray  # b on equal-width annuli from the axis to the wall, (annuli,)
 
 
 class Sampler(NamedTuple):
@@ -418,24 +479,124 @@ def cfr_emission(medium, model, n, rng):
     return np.minimum(np.searchsorted(cdf, rng.random(n) * cdf[-1]), cdf.size - 1)
 
 
-def opacity(medium, nu, node, b):
-    k = np.where(node >= 0, medium.absorption[np.maximum(node, 0)], np.interp(nu, medium.detuning, medium.absorption))
-    return b * k
+def opacity(medium, nu, node):
+    """Unbleached k (1/m): the package node for CFR photons, interpolated for the others."""
+    return np.where(node >= 0, medium.absorption[np.maximum(node, 0)], np.interp(nu, medium.detuning, medium.absorption))
 
 
-def wall_distance(pos, unit):
+def bleach_bounds(bleach):
+    """Radii of the annulus boundaries of a profile, 0 to the wall, (annuli + 1,)."""
+    return np.linspace(0.0, CELL_RADIUS, bleach.size + 1)
+
+
+def annulus_index(radius, bleach):
+    """Annulus of the profile that contains each radius."""
+    return np.clip(np.searchsorted(bleach_bounds(bleach), radius, side="right") - 1, 0, bleach.size - 1)
+
+
+def midpoints(count):
+    """Middles of count equal-width annuli from the axis to the wall, m."""
+    return (np.arange(count) + NODE_OFFSET) * CELL_RADIUS / count
+
+
+def annulus_exit(pos, unit, bounds, annulus):
+    """Transverse distance along unit to the boundary that leaves the annulus, and whether it is the inner one."""
     proj = (pos * unit).sum(axis=1)
-    return -proj + np.sqrt(np.maximum(proj**2 + CELL_RADIUS**2 - (pos**2).sum(axis=1), 0.0))
+    radius2 = (pos**2).sum(axis=1)
+    outward = -proj + np.sqrt(np.maximum(proj**2 + bounds[annulus + 1] ** 2 - radius2, 0.0))
+    reach = proj**2 + bounds[annulus] ** 2 - radius2
+    inward = (annulus > 0) & (proj < 0) & (reach > 0)
+    return np.where(inward, -proj - np.sqrt(np.maximum(reach, 0.0)), outward), inward
 
 
-def fly(pos, direction, k, rng):
-    """Exponential flight; returns the new transverse position and the escaped mask."""
+def march(pos, unit, perp, k, tau, bleach):
+    """Transverse length that spends the optical depth tau through the annuli, and the escaped mask.
+
+    In annulus j the remaining tau covers tau sin(theta) / (b_j k); if that passes the annulus exit, the
+    chord l to it costs b_j k l / sin(theta) and the flight goes on in the neighbour annulus.
+    """
+    bounds = bleach_bounds(bleach)
+    annulus = annulus_index(np.hypot(pos[:, 0], pos[:, 1]), bleach)
+    step, escaped, here = np.zeros(k.size), np.zeros(k.size, dtype=bool), pos.copy()
+    pending = np.arange(k.size)
+    while pending.size:
+        kb = bleach[annulus[pending]] * k[pending]
+        length = tau[pending] / kb * perp[pending]
+        exit_, inward = annulus_exit(here[pending], unit[pending], bounds, annulus[pending])
+        stop = length < exit_
+        step[pending[stop]] += length[stop]
+        cross, exit_, kb, inward = pending[~stop], exit_[~stop], kb[~stop], inward[~stop]
+        tau[cross] -= kb * exit_ / perp[cross]
+        step[cross] += exit_
+        here[cross] += exit_[:, None] * unit[cross]
+        annulus[cross] += np.where(inward, -1, 1)
+        out = annulus[cross] == bleach.size
+        escaped[cross[out]] = True
+        pending = cross[~out]
+    return step, escaped
+
+
+def fly(pos, direction, k, bleach, rng):
+    """Flight of optical depth Exp(1) through the profile b(r) k; returns the new transverse position and the escaped mask."""
     perp = np.maximum(np.hypot(direction[:, 0], direction[:, 1]), DIRECTION_FLOOR)
     unit = direction[:, :2] / perp[:, None]
+    tau = rng.exponential(size=k.size)
     with np.errstate(divide="ignore"):
-        step = rng.exponential(size=k.size) / k * perp
-    escaped = step >= wall_distance(pos, unit)
+        step, escaped = march(pos, unit, perp, k, tau, bleach)
     return pos + np.where(escaped, 0.0, step)[:, None] * unit, escaped
+
+
+def weighted_radius(bleach, radius):
+    """W(r) = int_0^r b dr', m."""
+    bounds = bleach_bounds(bleach)
+    return np.clip(radius - bounds[:-1], 0.0, np.diff(bounds)) @ bleach
+
+
+def weighted_chord(bleach, start, impact):
+    """b-weighted length from the point at signed position start on the line of impact parameter impact to the wall, m.
+
+    The disk of each outer boundary B holds [-h, h] of the line, h = sqrt(B^2 - y^2); the path [start, h_wall] has
+    h - max(-h, start) inside it, and the differences between consecutive disks are the lengths per annulus.
+    """
+    half = np.sqrt(np.maximum(bleach_bounds(bleach)[None, 1:] ** 2 - impact[:, None] ** 2, 0.0))
+    inside = np.maximum(half - np.maximum(-half, start[:, None]), 0.0)
+    return np.diff(inside, axis=1, prepend=0.0) @ bleach
+
+
+def uniform_case(b):
+    return Case(f"b={b:.4f}", np.array([b]))
+
+
+def local_case(key):
+    """The feed's local b(r) of (emission, source factor), interpolated onto BLEACH_ANNULI annuli."""
+    emission, factor = key
+    return Case(f"local-{emission}-{factor:g}", np.interp(midpoints(BLEACH_ANNULI), FEED_RADII, FEED_LOCAL_BLEACH[key]))
+
+
+def feed_cases(model):
+    """(emission, source factor) -> Case of the feed's bleaching model, "uniform" or "local"."""
+    match model:
+        case "uniform":
+            return {key: uniform_case(b) for key, b in FEED_BLEACH.items()}
+        case "local":
+            return {key: local_case(key) for key in FEED_LOCAL_BLEACH}
+        case _:
+            raise ValueError(f"unknown bleaching model {model!r}: uniform or local")
+
+
+def parse_cases(tokens):
+    """Cases from command-line tokens: a number is a uniform b, "local" the four feed profiles, or one profile's label."""
+    local = {case.label: case for case in feed_cases("local").values()}
+    cases = []
+    for token in tokens:
+        match token:
+            case "local":
+                cases += list(local.values())
+            case _ if token in local:
+                cases.append(local[token])
+            case _:
+                cases.append(uniform_case(float(token)))
+    return cases
 
 
 def in_wing(medium, nu):
@@ -486,7 +647,7 @@ class Tally(NamedTuple):
     emitted: np.ndarray  # (H,) emissions
 
 
-def transport(medium, model, sampler, b, start, histories, rayleigh, rng):
+def transport(medium, model, sampler, bleach, start, histories, rayleigh, rng):
     """Follow histories photons to escape; per-history tallies."""
     match start:
         case "axis":
@@ -500,7 +661,7 @@ def transport(medium, model, sampler, b, start, histories, rayleigh, rng):
     count, wing, emitted = np.zeros(histories), in_wing(medium, nu).astype(float), np.ones(histories)
     bins = np.zeros((histories, len(PROFILE_RADII)))
     while hist.size:
-        pos, escaped = fly(pos, direction, opacity(medium, nu, node, b), rng)
+        pos, escaped = fly(pos, direction, opacity(medium, nu, node), bleach, rng)
         keep = ~escaped
         hist, pos, direction, nu, node, tag = hist[keep], pos[keep], direction[keep], nu[keep], node[keep], tag[keep]
         count += np.bincount(hist, minlength=histories)
@@ -513,10 +674,10 @@ def transport(medium, model, sampler, b, start, histories, rayleigh, rng):
     return Tally(count, bins, wing, emitted)
 
 
-def first_flight(medium, model, sampler, b, rayleigh, rng):
-    """Next-event escape of the first emission from the axis: E[Ki_2(b k R)], mean and error."""
+def first_flight(medium, model, sampler, bleach, rayleigh, rng):
+    """Next-event escape of the first emission from the axis: E[Ki_2(k W(R))], W(R) = int_0^R b dr, mean and error."""
     nu, _, node, _ = first_event(medium, model, sampler, FIRST_FLIGHT_SAMPLES, rayleigh, rng)
-    return mean_error(np.asarray(trapping.bickley(2, opacity(medium, nu, node, b) * CELL_RADIUS)))
+    return mean_error(np.asarray(trapping.bickley(2, opacity(medium, nu, node) * weighted_radius(bleach, CELL_RADIUS))))
 
 
 def mean_error(values):
@@ -549,13 +710,13 @@ def profile(tally, rayleigh, p):
     return source_bins(), trapped
 
 
-def summary(medium, model, sampler, tally, b, start, rayleigh, rng):
+def summary(medium, model, sampler, tally, bleach, start, rayleigh, rng):
     """One line per run."""
     count, dcount = mean_error(tally.count)
     wing = tally.wing.sum() / tally.emitted.sum()
     text = f"<N> = {count:.4e} +- {dcount:.1e}, wing share {wing:.4f}"
     if start == "axis":
-        esc, desc = first_flight(medium, model, sampler, b, rayleigh, rng)
+        esc, desc = first_flight(medium, model, sampler, bleach, rayleigh, rng)
         text += f", first-flight escape {esc:.4e} +- {desc:.1e}"
         for s in TAIL_STARTS:
             g, dg, m = tail_escape(tally.count, s)
@@ -568,11 +729,11 @@ def summary(medium, model, sampler, tally, b, start, rayleigh, rng):
     return text
 
 
-def run(medium, sampler, name, b, start, histories, rayleigh, rng):
+def run(medium, sampler, name, case, start, histories, rayleigh, rng):
     model = MODELS[name]
     clock = time.perf_counter()
-    tally = transport(medium, model, sampler, b, start, histories, rayleigh, rng)
-    print(f"{name:13s} b={b:.4f} {start:4s} rayleigh={rayleigh!s:5s} H={histories}: {summary(medium, model, sampler, tally, b, start, rayleigh, rng)} "
+    tally = transport(medium, model, sampler, case.bleach, start, histories, rayleigh, rng)
+    print(f"{name:13s} {case.label} {start:4s} rayleigh={rayleigh!s:5s} H={histories}: {summary(medium, model, sampler, tally, case.bleach, start, rayleigh, rng)} "
           f"[{time.perf_counter()-clock:.1f} s]", flush=True)
     return tally
 
@@ -615,84 +776,123 @@ def variant_spread(values):
     return worst
 
 
-def record(medium, sampler, histories, names, bleaches, rng):
-    """All models at all b: axis and beam runs, CFR against the operator; then the position of each PFR variant in the bracket."""
+def check_models(names):
+    """Raise unless every name is a model and both CFR bounds are in the list."""
     unknown = [name for name in names if name not in MODELS]
     if unknown:
         raise ValueError(f"unknown models {unknown}; known: {', '.join(MODELS)}")
     if not {"voigt", "doppler"} <= set(names):
         raise ValueError("record needs both CFR bounds, voigt and doppler, in the model list")
+
+
+def record(medium, sampler, histories, names, cases, rng):
+    """All models at all bleaching cases: axis and beam runs, CFR against the operator; then the position of each PFR variant in the bracket."""
+    check_models(names)
     ledger, profiles = [], {}
-    for b in bleaches:
+    for case in cases:
         for name in names:
-            axis = run(medium, sampler, name, b, "axis", histories, False, rng)
+            axis = run(medium, sampler, name, case, "axis", histories, False, rng)
             for rayleigh in (False, True):
-                beam = run(medium, sampler, name, b, "beam", histories, rayleigh, rng)
-                profiles[name, b, rayleigh] = trapped_profile(medium, beam, rayleigh)
+                beam = run(medium, sampler, name, case, "beam", histories, rayleigh, rng)
+                profiles[name, case.label, rayleigh] = trapped_profile(medium, beam, rayleigh)
             if MODELS[name].cfr is not None:
-                against_operator(medium, MODELS[name], sampler, b, axis, profiles[name, b, False], rng, ledger)
-    if 1.0 in bleaches:
+                against_operator(medium, MODELS[name], sampler, case, axis, profiles[name, case.label, False], rng, ledger)
+    if any(np.array_equal(case.bleach, UNBLEACHED) for case in cases):
         print("note: the doppler error bars at b = 1 are conservative, not a calibrated 1 sigma "
               "(review: seed-to-seed spread / quoted error 0.56 - 0.97 over 6 seeds)")
     pfr = [name for name in names if MODELS[name].cfr is None]
-    radii = ", ".join(f"{r*1e3:g}" for r in PROFILE_RADII)
-    print(f"\nposition t = ln(R_PFR / R_V) / ln(R_D / R_V) of the trapped part n - s at r = {radii} mm")
-    for b in bleaches:
-        for rayleigh in (False, True):
-            bounds = profiles["voigt", b, rayleigh], profiles["doppler", b, rayleigh]
-            rows = [position(profiles[name, b, rayleigh], *bounds) for name in pfr]
-            for name, (t, dt) in zip(pfr, rows, strict=True):
-                print(f"{name:13s} b={b:.4f} rayleigh={rayleigh!s:5s}: " + ", ".join(f"{v:+.3f} +- {e:.3f}" for v, e in zip(t, dt, strict=True)))
-            if rows:
-                t, dt = np.array([t for t, _ in rows]), np.array([dt for _, dt in rows])
-                spread = variant_spread([profiles[name, b, rayleigh] for name in pfr])
-                print(f"  t range over variants b={b:.4f} rayleigh={rayleigh!s:5s}: "
-                      + ", ".join(f"[{lo:+.3f}, {hi:+.3f}] (errors <= {e:.3f}, largest variant spread {s:.1f} standard errors)"
-                                  for lo, hi, e, s in zip(t.min(axis=0), t.max(axis=0), dt.max(axis=0), spread, strict=True)))
-    print(f"\nphase of chi(r), rad/mm, at r = {radii} mm: phi_V + t (phi_D - phi_V), t at b_V and b_D of the feed"
-          f" (source factor 1: no Rayleigh; {RAYLEIGH_FACTOR}: --rayleigh runs); window statistical only")
-    for factor, rayleigh in ((1.0, False), (RAYLEIGH_FACTOR, True)):
-        pv, pd = np.array(FEED_PHASE["voigt", factor]), np.array(FEED_PHASE["doppler", factor])
-        print(f"source factor {factor}: Voigt {pv}, Doppler core {pd}")
-        phases = []
-        for name in pfr:
-            for key in ("voigt", "doppler"):
-                b = FEED_BLEACH[key, factor]
-                if (name, b, rayleigh) in profiles:
-                    t, dt = position(profiles[name, b, rayleigh], profiles["voigt", b, rayleigh], profiles["doppler", b, rayleigh])
-                    phase, error = pv + t * (pd - pv), dt * np.abs(pd - pv)
-                    phases += [phase - error, phase + error]
-                    print(f"  {name:13s} t at b_{key[0].upper()} = {b}: phase " + ", ".join(f"{v:+.3f} +- {e:.3f}" for v, e in zip(phase, error, strict=True)))
-        if phases:
-            low, high = np.min(phases, axis=0), np.max(phases, axis=0)
-            print(f"  PFR window source factor {factor} (variants, both b, 1 sigma): "
-                  + ", ".join(f"[{lo:+.3f}, {hi:+.3f}] removes {1-(hi-lo)/abs(d-v):.0%} of the bracket"
-                              for lo, hi, v, d in zip(low, high, pv, pd, strict=True)))
+    print_positions(profiles, pfr, cases)
+    for model in FEED_PHASES:
+        phase_window(profiles, pfr, model)
     settle(ledger)
 
 
-def against_operator(medium, model, sampler, b, axis, beam, rng, ledger):
+def print_positions(profiles, pfr, cases):
+    """t of every PFR variant per case and Rayleigh setting, and its range over the variants."""
+    radii = ", ".join(f"{r*1e3:g}" for r in PROFILE_RADII)
+    print(f"\nposition t = ln(R_PFR / R_V) / ln(R_D / R_V) of the trapped part n - s at r = {radii} mm")
+    for case in cases:
+        for rayleigh in (False, True):
+            bounds = profiles["voigt", case.label, rayleigh], profiles["doppler", case.label, rayleigh]
+            rows = [position(profiles[name, case.label, rayleigh], *bounds) for name in pfr]
+            for name, (t, dt) in zip(pfr, rows, strict=True):
+                print(f"{name:13s} {case.label} rayleigh={rayleigh!s:5s}: " + ", ".join(f"{v:+.3f} +- {e:.3f}" for v, e in zip(t, dt, strict=True)))
+            if rows:
+                t, dt = np.array([t for t, _ in rows]), np.array([dt for _, dt in rows])
+                spread = variant_spread([profiles[name, case.label, rayleigh] for name in pfr])
+                print(f"  t range over variants {case.label} rayleigh={rayleigh!s:5s}: "
+                      + ", ".join(f"[{lo:+.3f}, {hi:+.3f}] (errors <= {e:.3f}, largest variant spread {s:.1f} standard errors)"
+                                  for lo, hi, e, s in zip(t.min(axis=0), t.max(axis=0), dt.max(axis=0), spread, strict=True)))
+
+
+def phase_window(profiles, pfr, model):
+    """Phase of chi(r) from t at the feed bleaching of each bound, per source factor, for the feed's model ("uniform" or "local")."""
+    cases, phases = feed_cases(model), FEED_PHASES[model]
+    if not any((name, case.label, False) in profiles for name in pfr for case in cases.values()):
+        return
+    radii = ", ".join(f"{r*1e3:g}" for r in PROFILE_RADII)
+    print(f"\nphase of chi(r) with {model} bleaching, rad/mm, at r = {radii} mm: phi_V + t (phi_D - phi_V), t at b_V and b_D"
+          f" of the feed (source factor 1: no Rayleigh; {RAYLEIGH_FACTOR}: --rayleigh runs); window statistical only")
+    for factor, rayleigh in ((1.0, False), (RAYLEIGH_FACTOR, True)):
+        pv, pd = np.array(phases["voigt", factor]), np.array(phases["doppler", factor])
+        print(f"source factor {factor}: Voigt {pv}, Doppler core {pd}")
+        bands = [phase_band(profiles, name, cases[key, factor], key, rayleigh, (pv, pd)) for name in pfr for key in ("voigt", "doppler")]
+        bands = [band for band in bands if band]
+        if bands:
+            low, high = np.min([lo for lo, _ in bands], axis=0), np.max([hi for _, hi in bands], axis=0)
+            print(f"  PFR window source factor {factor} (variants, both b, 1 sigma): "
+                  + ", ".join(f"[{lo:+.3f}, {hi:+.3f}] removes {1-(hi-lo)/abs(d-v):.0%} of the bracket"
+                              for lo, hi, v, d in zip(low, high, pv, pd, strict=True)))
+
+
+def phase_band(profiles, name, case, key, rayleigh, bracket):
+    """phi_V + t (phi_D - phi_V) +- 1 sigma of one PFR variant at one bound's bleaching, printed; () if not run."""
+    if (name, case.label, rayleigh) not in profiles:
+        return ()
+    pv, pd = bracket
+    t, dt = position(profiles[name, case.label, rayleigh], profiles["voigt", case.label, rayleigh], profiles["doppler", case.label, rayleigh])
+    phase, error = pv + t * (pd - pv), dt * np.abs(pd - pv)
+    print(f"  {name:13s} t at {case.label} (b_{key[0].upper()}): phase " + ", ".join(f"{v:+.3f} +- {e:.3f}" for v, e in zip(phase, error, strict=True)))
+    return phase - error, phase + error
+
+
+def against_operator(medium, model, sampler, case, axis, beam, rng, ledger):
     """MC CFR run against the operator (Richardson); the operator's discretisation error |Richardson - finest| enters z in quadrature."""
-    reference, finest = operator_reference(medium, model.cfr, b)
+    reference, finest = operator_reference(medium, model.cfr, case.bleach)
     count = mean_error(axis.count)
-    escape = first_flight(medium, model, sampler, b, False, rng)
+    escape = first_flight(medium, model, sampler, case.bleach, False, rng)
     g, dg, _ = tail_escape(axis.count, TAIL_STARTS[-1])
     base = source_bins()
     mc = [count, escape, (g, dg)] + [(base[j] + beam[0][j], beam[1][j]) for j in range(len(PROFILE_RADII))]
     labels = ["<N> axis", "first flight", "g", *(f"n/s({r*1e3:g} mm)" for r in PROFILE_RADII)]
     order = [1, 0, 2, *range(3, 3 + len(PROFILE_RADII))]  # operator rows: escape[0], <N>, g, bins
-    print(f"  {model.name} b={b:.4f} vs operator (error: MC and |Richardson - n={OPERATOR_NODES[-1]}| in quadrature):")
+    print(f"  {model.name} {case.label} vs operator (error: MC and |Richardson - n={OPERATOR_NODES[-1]}| in quadrature):")
     for label, (value, error), i in zip(labels, mc, order, strict=True):
-        verdict(f"{model.name} b={b:.4f} {label}", value, math.hypot(error, reference[i] - finest[i]), reference[i], ledger)
+        verdict(f"{model.name} {case.label} {label}", value, math.hypot(error, reference[i] - finest[i]), reference[i], ledger)
 
 
-def operator_rows(medium, name, b, nodes):
+def operator_grid(medium, bleach, count):
+    """Nodes, absorption and scale of the reference operator with count nodes.
+
+    A uniform b is the operator of b k on radial_grid (scale None, as before the profiles). A profile keeps k and passes
+    b as the scale, on equal-width nodes whose annuli nest the profile's annuli: the operator sees the MC's b(r) exactly.
+    """
+    if bleach.size == 1:
+        return radial_grid(count, CELL_RADIUS).r, bleach[0] * medium.absorption, None
+    if count % bleach.size:
+        raise ValueError(f"{count} operator nodes do not nest {bleach.size} bleaching annuli")
+    radius = midpoints(count)
+    return radius, medium.absorption, bleach[annulus_index(radius, bleach)]
+
+
+def operator_rows(medium, name, bleach, nodes):
     """Per node count: operator numbers from the axis (escape[0], <N>, g) and n / s(0) averaged over the tally bins."""
     rows = []
     for count in nodes:
-        radius = radial_grid(count, CELL_RADIUS).r
+        radius, absorption, scale = operator_grid(medium, bleach, count)
         source = np.exp(-2 * radius**2 / tp.WAIST**2)
-        op, n = tp.solve(radius, trapping.Spectrum(medium.detuning, b * medium.absorption, None), medium.emission[name], source)
+        op = trapping.cylinder_operator(radius, CELL_RADIUS, absorption, medium.emission[name], scale)
+        n = trapping.holstein_solve(op, source)
         fine = np.linspace(0, CELL_RADIUS, OPERATOR_FINE_POINTS)
         nf = np.interp(fine, radius, n)
         avg = []
@@ -704,20 +904,20 @@ def operator_rows(medium, name, b, nodes):
     return rows
 
 
-def operator_reference(medium, name, b):
+def operator_reference(medium, name, bleach):
     """Richardson in 1/n from OPERATOR_NODES (n, 2n), and the finer row."""
-    coarse, fine = operator_rows(medium, name, b, OPERATOR_NODES)
+    coarse, fine = operator_rows(medium, name, bleach, OPERATOR_NODES)
     return 2 * fine - coarse, fine
 
 
-def operator_table(medium, bleaches):
+def operator_table(medium, cases):
     """Operator numbers at OPERATOR_CONVERGENCE_NODES and the Richardson of OPERATOR_NODES."""
     for name in ("voigt", "doppler"):
-        for b in bleaches:
-            rows = dict(zip(OPERATOR_CONVERGENCE_NODES, operator_rows(medium, name, b, OPERATOR_CONVERGENCE_NODES), strict=True))
+        for case in cases:
+            rows = dict(zip(OPERATOR_CONVERGENCE_NODES, operator_rows(medium, name, case.bleach, OPERATOR_CONVERGENCE_NODES), strict=True))
             rows["Richardson"] = 2 * rows[OPERATOR_NODES[1]] - rows[OPERATOR_NODES[0]]
             for label, ref in rows.items():
-                print(f"operator {name} b={b:.4f} {label}: escape[0] {ref[0]:.4e}, <N> axis {ref[1]:.4e}, g {ref[2]:.4e}, bin n/s "
+                print(f"operator {name} {case.label} {label}: escape[0] {ref[0]:.4e}, <N> axis {ref[1]:.4e}, g {ref[2]:.4e}, bin n/s "
                       + ", ".join(f"{v:.4e}" for v in ref[3:]), flush=True)
 
 
@@ -750,6 +950,11 @@ def check(medium, sampler, rng):
         nu, _ = scatter(medium, MODELS[name], sampler, medium.detuning[incoming], isotropic(CHECK_SAMPLES, rng), np.ones(CHECK_SAMPLES, dtype=bool), rng)
         target = "doppler" if MODELS[name].centre_only else "voigt"
         compare_spectrum(medium, f"{name} (Voigt, isotropic in: stationarity)", nu, target, ledger)
+    uniform_flight_check(rng, ledger)
+    equal_annuli_check(rng, ledger)
+    profile_axis_check(rng, ledger)
+    profile_escape_check(rng, ledger)
+    shell_check(rng, ledger)
     settle(ledger)
 
 
@@ -822,12 +1027,93 @@ def geometry_check(rng, ledger):
         pos[:, 0] = r0
         for kr in GEOMETRY_KR:
             k = kr / CELL_RADIUS
-            _, escaped = fly(pos, isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), rng)
+            _, escaped = fly(pos, isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), UNBLEACHED, rng)
             exact = float(np.trapezoid(np.asarray(trapping.bickley(2, k * chord)), phi) / (2 * math.pi))
             verdict(f"geometry escape r0={start:g} R, k R={kr:g}", escaped.mean(), math.sqrt(exact * (1 - exact) / CHECK_SAMPLES), exact, ledger)
     k = DISPLACEMENT_KR / CELL_RADIUS
-    moved, escaped = fly(np.zeros((CHECK_SAMPLES, 2)), isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), rng)
+    moved, escaped = fly(np.zeros((CHECK_SAMPLES, 2)), isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), UNBLEACHED, rng)
     verdict(f"geometry k^2 E[rho^2] of one flight, k R={DISPLACEMENT_KR:g}", *mean_error(k**2 * (moved[~escaped] ** 2).sum(axis=1)), 4 / 3, ledger)
+
+
+def off_axis(fraction):
+    """CHECK_SAMPLES transverse positions at fraction R on the x axis."""
+    pos = np.zeros((CHECK_SAMPLES, 2))
+    pos[:, 0] = fraction * CELL_RADIUS
+    return pos
+
+
+def uniform_flight_check(rng, ledger):
+    """One annulus of b against the closed-form exponential flight of b k from the same draws: equal bit for bit."""
+    b, pos, direction = FEED_BLEACH["voigt", 1.0], off_axis(GEOMETRY_START[-1]), isotropic(CHECK_SAMPLES, rng)
+    k = np.full(CHECK_SAMPLES, GEOMETRY_KR[1] / CELL_RADIUS)
+    seed = int(rng.bit_generator.random_raw())
+    moved, escaped = fly(pos, direction, k, np.array([b]), np.random.default_rng(seed))
+    perp = np.maximum(np.hypot(direction[:, 0], direction[:, 1]), DIRECTION_FLOOR)
+    unit = direction[:, :2] / perp[:, None]
+    step = np.random.default_rng(seed).exponential(size=CHECK_SAMPLES) / (b * k) * perp
+    proj = (pos * unit).sum(axis=1)
+    exact = step >= -proj + np.sqrt(np.maximum(proj**2 + CELL_RADIUS**2 - (pos**2).sum(axis=1), 0.0))
+    same = np.array_equal(moved, pos + np.where(exact, 0.0, step)[:, None] * unit) and np.array_equal(escaped, exact)
+    print(f"one-annulus profile b = {b} against the exponential flight of b k: bit-identical {same} (escape share {exact.mean():.4f})")
+    ledger.append(("one-annulus flight = exponential flight", 0.0 if same else math.inf))
+
+
+def equal_annuli_check(rng, ledger):
+    """UNIFORM_COPIES annuli of the same b against one annulus, same draws: same escapes, positions to rounding."""
+    b, pos, direction = FEED_BLEACH["voigt", 1.0], off_axis(GEOMETRY_START[-1]), isotropic(CHECK_SAMPLES, rng)
+    k = np.full(CHECK_SAMPLES, GEOMETRY_KR[1] / CELL_RADIUS)
+    seed = int(rng.bit_generator.random_raw())
+    moved, escaped = fly(pos, direction, k, np.array([b]), np.random.default_rng(seed))
+    split, split_escaped = fly(pos, direction, k, np.full(UNIFORM_COPIES, b), np.random.default_rng(seed))
+    deviation, mismatch = float(np.abs(split - moved).max() / CELL_RADIUS), int((split_escaped != escaped).sum())
+    print(f"{UNIFORM_COPIES} equal annuli against one: max |position difference| / R {deviation:.1e} (tolerance {STEP_TOLERANCE:g}), "
+          f"{mismatch} escape mismatches")
+    ledger.append((f"{UNIFORM_COPIES} equal annuli = one annulus", 0.0 if deviation <= STEP_TOLERANCE and mismatch == 0 else math.inf))
+
+
+def check_profiles():
+    """An increasing profile (the local b of the Doppler feed, source factor 1) and the same reversed."""
+    rising = local_case(("doppler", 1.0)).bleach
+    return (("increasing", rising), ("decreasing", rising[::-1].copy()))
+
+
+def profile_axis_check(rng, ledger):
+    """From the axis: share of flights past the transverse radius r against Ki_2(k W(r)), W(r) = int_0^r b dr'."""
+    for label, bleach in check_profiles():
+        k = PROFILE_DEPTH / weighted_radius(bleach, CELL_RADIUS)
+        moved, escaped = fly(np.zeros((CHECK_SAMPLES, 2)), isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), bleach, rng)
+        rho = np.where(escaped, np.inf, np.hypot(moved[:, 0], moved[:, 1]))
+        for fraction in PROFILE_FRACTIONS:
+            exact = float(trapping.bickley(2, k * weighted_radius(bleach, fraction * CELL_RADIUS)))
+            verdict(f"{label} profile from the axis P(rho > {fraction:g} R)", float(np.mean(rho > fraction * CELL_RADIUS)),
+                    math.sqrt(exact * (1 - exact) / CHECK_SAMPLES), exact, ledger)
+
+
+def profile_escape_check(rng, ledger):
+    """From PROFILE_START R: escape against (1 / 2 pi) int dphi Ki_2(k W(phi)), W(phi) the b-weighted chord to the wall."""
+    phi = np.linspace(0.0, 2 * math.pi, GEOMETRY_ANGLES)
+    r0 = PROFILE_START * CELL_RADIUS
+    for label, bleach in check_profiles():
+        k = PROFILE_DEPTH / weighted_radius(bleach, CELL_RADIUS)
+        _, escaped = fly(off_axis(PROFILE_START), isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), bleach, rng)
+        depth = weighted_chord(bleach, r0 * np.cos(phi), np.abs(r0 * np.sin(phi)))
+        exact = float(np.trapezoid(np.asarray(trapping.bickley(2, k * depth)), phi) / (2 * math.pi))
+        verdict(f"{label} profile escape from r0={PROFILE_START:g} R", float(escaped.mean()), math.sqrt(exact * (1 - exact) / CHECK_SAMPLES), exact, ledger)
+
+
+def shell_check(rng, ledger):
+    """Transparent outer half (b = SHELL_BLEACH): escape against the chord quadrature of the cylinder of the inner radius."""
+    bleach = SHELL_PROFILE
+    inner = bleach_bounds(bleach)[1]
+    r0, k = SHELL_START * inner, SHELL_KR / inner
+    pos = np.zeros((CHECK_SAMPLES, 2))
+    pos[:, 0] = r0
+    _, escaped = fly(pos, isotropic(CHECK_SAMPLES, rng), np.full(CHECK_SAMPLES, k), bleach, rng)
+    phi = np.linspace(0.0, 2 * math.pi, GEOMETRY_ANGLES)
+    chord = -r0 * np.cos(phi) + np.sqrt(inner**2 - (r0 * np.sin(phi)) ** 2)
+    exact = float(np.trapezoid(np.asarray(trapping.bickley(2, k * chord)), phi) / (2 * math.pi))
+    verdict(f"transparent outer half: escape from r0={SHELL_START:g} R_inner, k R_inner={SHELL_KR:g}", float(escaped.mean()),
+            math.sqrt(exact * (1 - exact) / CHECK_SAMPLES), exact, ledger)
 
 
 def compare_spectrum(medium, label, nu, cfr, ledger):
@@ -851,15 +1137,17 @@ def main(argv):
         case "check":
             check(medium, sampler, rng)
         case "operator":
-            operator_table(medium, [float(v) for v in argv[2:]] or sorted({1.0, *FEED_BLEACH.values()}, reverse=True))
+            uniform = [uniform_case(b) for b in sorted({1.0, *FEED_BLEACH.values()}, reverse=True)]
+            operator_table(medium, parse_cases(argv[2:]) or uniform)
         case "run":
-            name, b, start, histories = argv[2], float(argv[3]), argv[4], int(argv[5])
-            run(medium, sampler, name, b, start, histories, "--rayleigh" in argv, rng)
+            name, start, histories = argv[2], argv[4], int(argv[5])
+            for case in parse_cases([argv[3]]):
+                run(medium, sampler, name, case, start, histories, "--rayleigh" in argv, rng)
         case "record":
             histories = int(argv[2]) if len(argv) > 2 else RECORD_HISTORIES
             names = argv[3].split(",") if len(argv) > 3 else [n for n in MODELS if not n.startswith("limit")]
-            bleaches = [float(v) for v in argv[4].split(",")] if len(argv) > 4 else [1.0, *FEED_BLEACH.values()]
-            record(medium, sampler, histories, names, bleaches, rng)
+            cases = parse_cases(argv[4].split(",")) if len(argv) > 4 else [uniform_case(b) for b in (1.0, *FEED_BLEACH.values())]
+            record(medium, sampler, histories, names, cases, rng)
         case _:
             raise ValueError(f"unknown mode {mode!r}: check, operator, run or record")
 
