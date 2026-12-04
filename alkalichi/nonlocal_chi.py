@@ -58,6 +58,7 @@ SLAB_LIBRARIES = {
 }  # the slab_* wrappers of each library method
 FINE_READOUT = {
     "native": native,
+    "cuda": cuda,
     "metal": metal,
 }  # the slab_fine_chi of each library method that reads chi out on a finer grid
 LIBRARY_NEEDS = {
@@ -1206,24 +1207,29 @@ def _fine_tables(table: PumpingTable, intensity: Array) -> tuple[Array, Array]:
 
 def _native_fine_chi_map(
     medium: NonlocalMedium,
-    intensity: np.ndarray,
+    intensity,
     factors: tuple[int, ...],
     initial: SlabState | None,
     tolerance: float,
     method: str,
-) -> tuple[Array, SlabState]:
-    """chi_map of a fine intensity by "native" or "metal": the solve on its window pixels, the fine readout.
+) -> tuple[Array | cuda.DeviceArray, SlabState]:
+    """chi_map of a fine intensity by a library method: the solve on its window pixels, the fine readout.
 
-    The slab is solved by method on the intensity at every f-th fine pixel (point restriction);
-    its packed deviation (on the host for both, float32 with "metal" above 1e-6) is then interpolated to each fine pixel
-    and chi read out there by the method's library (FINE_READOUT): in one CPU pass that never
-    stores the fine deviation (native.slab_fine_chi), or in float32 on the GPU
-    (metal.slab_fine_chi).
+    The slab is solved by method on the intensity at every f-th fine pixel (point restriction,
+    on the device for a device intensity); its packed deviation (float32 with "metal" above a
+    tolerance of 1e-6) is then interpolated to each fine pixel and chi read out there by the
+    method's library (FINE_READOUT): in one CPU pass that never stores the fine deviation
+    (native.slab_fine_chi), in float32 on the GPU (metal.slab_fine_chi), or in float64 on the GPU
+    in bands of fine rows (cuda.slab_fine_chi; a device intensity gives chi on the device,
+    complex128).
     """
     fx, fy = factors
-    _, state = _native_chi_map(
-        medium, intensity[::fx, ::fy], initial, tolerance, method
+    coarse = (
+        cuda.restrict(intensity, (fx, fy))
+        if cuda.on_device(intensity)
+        else intensity[::fx, ::fy]
     )
+    _, state = _native_chi_map(medium, coarse, initial, tolerance, method)
     table = medium.table
     chi = FINE_READOUT[method].slab_fine_chi(
         _slab(medium, method),
@@ -1235,7 +1241,7 @@ def _native_fine_chi_map(
         table.trace,
         state.deviation,
     )
-    return jnp.asarray(chi), state
+    return (chi if isinstance(chi, cuda.DeviceArray) else jnp.asarray(chi)), state
 
 
 def _jax_fine_chi_map(
@@ -1260,6 +1266,14 @@ def _jax_fine_chi_map(
     return _chi(deviation, jnp.asarray(medium.table.thermal), readout, trace), state
 
 
+def _library_intensity(intensity, method: str):
+    """The intensity a library method reads: a device array as is for "cuda", else float64 on the host."""
+    if method == "cuda" and cuda.on_device(intensity):
+        return intensity
+    else:
+        return np.asarray(intensity, dtype=float)
+
+
 def _fine_chi_map(
     medium: NonlocalMedium,
     intensity,
@@ -1267,11 +1281,11 @@ def _fine_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
-) -> tuple[Array, SlabState]:
-    """chi_map of an intensity f_x x f_y times finer than the window ("native", "metal" or "jax").
+) -> tuple[Array | cuda.DeviceArray, SlabState]:
+    """chi_map of an intensity f_x x f_y times finer than the window (any method).
 
     Raises:
-        ValueError: On a radial grid, or for method "cuda".
+        ValueError: On a radial grid.
     """
     grid = medium.grid
     if not isinstance(grid, PlaneGrid):
@@ -1280,15 +1294,14 @@ def _fine_chi_map(
         )
     else:
         match method:
-            case "cuda":
-                raise ValueError(
-                    f"method {method!r} reads chi out on the window only: pass an intensity of "
-                    f"the window's shape {grid.window_shape()}, or use 'native', 'metal' or 'jax'"
-                )
-            case "native" | "metal":
-                concrete = np.asarray(intensity, dtype=float)
+            case "native" | "metal" | "cuda":
                 return _native_fine_chi_map(
-                    medium, concrete, factors, initial, tolerance, method
+                    medium,
+                    _library_intensity(intensity, method),
+                    factors,
+                    initial,
+                    tolerance,
+                    method,
                 )
             case _:
                 traced = jnp.asarray(intensity, dtype=float)
@@ -1330,7 +1343,7 @@ def chi_map(
             (__cuda_array_interface__, e.g. a CuPy array): the solve runs on the stream the
             interface reports, so work that fills the array on another stream must have finished.
             On a plane grid it may also be finer than the window, (f_x n_x, f_y n_y) with whole
-            f_x, f_y >= 1 (not both 1), not with "cuda": the medium is then built on the
+            f_x, f_y >= 1 (not both 1): the medium is then built on the
             coarse axes X[::f_x], Y[::f_y] of the fine axes X, Y, and fine pixel (u, w) lies at
             window coordinates (u / f_x, w / f_y), the last f - 1 fine pixels of each axis past
             the window's last pixel. The populations are solved on the window from the intensity
@@ -1350,7 +1363,9 @@ def chi_map(
             the interpolation and the readout in one pass that never stores the fine deviation;
             "metal" does the same on the GPU in float32, as the change of chi from the thermal
             populations at the pixel's table node (3e-7 to 4e-7 of max|chi - chi(0)| from "native"
-            at 5 W and 0.01 W, benchmarks/profiles/2026-12-03-metal-solve.md); "jax" is its plain
+            at 5 W and 0.01 W, benchmarks/profiles/2026-12-03-metal-solve.md); "cuda" the same on
+            the GPU in float64, in bands of fine rows (chi of "native" to rounding; a device
+            intensity gives chi on the device); "jax" is its plain
             reference (it holds the fine deviation). Error against the solve
             on the fine grid: docs/how-to/nonlocal-slab.md, "Read chi out on a finer grid".
         initial: Previous slab's state; None starts from delta = 0. GMRES starts from the
@@ -1397,8 +1412,8 @@ def chi_map(
 
     Raises:
         ValueError: If the intensity is neither the window's shape nor a whole multiple of
-            it, or finer than the window on a radial grid or with "cuda"; if a device
-            intensity is not float64, C-contiguous and of the window's shape; if the
+            it, or finer than the window on a radial grid; if a device intensity is not
+            float64, C-contiguous and of the window's shape (or its multiple); if the
             initial state does not fit the medium, or the method is unknown, or "native",
             "cuda" or "metal" without its library (or device) or on a radial grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal" and "cuda":
@@ -1426,12 +1441,9 @@ def chi_map(
     if any(factor != 1 for factor in factors):
         return _fine_chi_map(medium, intensity, factors, initial, tolerance, method)
     elif method in SLAB_LIBRARIES:
-        concrete = (
-            intensity
-            if method == "cuda" and cuda.on_device(intensity)
-            else np.asarray(intensity, dtype=float)
+        return _native_chi_map(
+            medium, _library_intensity(intensity, method), initial, tolerance, method
         )
-        return _native_chi_map(medium, concrete, initial, tolerance, method)
     else:
         return _jax_chi_map(
             medium, jnp.asarray(intensity, dtype=float), initial, tolerance

@@ -10,13 +10,18 @@ cold and warm (from the cold deviation at WARM_FACTOR of the power, as a z-march
 calls, stage ms (its own window readout included). "readout" is native.slab_fine_chi alone (the
 fused interpolation and readout) at each of --threads, best of --repeats, with its nominal flops
 and bytes against the Mac's ceilings: share = max(flops / peak, bytes / triad) / wall.
-"call" is the whole chi_map by --method ("native", or "metal": GPU solve and GPU readout),
-cold and warm. With --method metal, "gpu_readout" is metal.slab_fine_chi alone (float32 on the GPU,
-host float64 in, host complex128 out) at each of --threads (host threads of its conversions), best
-of --repeats, and its error against the CPU readout of the same deviation,
-max |chi_gpu - chi_cpu| / max |chi_cpu - chi_zero|. --readout-only skips the solve and the call and times
-the readout on a constant deviation (its cost does not depend on the values): for windows whose
-solve does not fit in memory. --same-grid also solves the fine grid itself (chi_map, cold and
+"call" is the whole chi_map by --method ("native"; "metal" or "cuda": GPU solve and GPU readout),
+cold and warm. With a GPU --method, "gpu_readout" is its slab_fine_chi alone, best of --repeats,
+one record shape {label: {"s", ...}, "error_vs_cpu", ...} with error_vs_cpu =
+max |chi_gpu - chi_cpu| / max |chi_cpu - chi_zero| against the CPU readout of the same deviation:
+"metal" (float32 on the GPU, host float64 in, host complex128 out) labels each of --threads (host
+threads of its conversions) with "s"; "cuda" labels "host" (host intensity to host chi) and
+"device" (device intensity to device chi) with "s", "gflop_s" and "roofline_share", and adds
+"gflop", "gbyte", "bound_s" and "bound" against the RTX 3050's ceilings; "call_device" is then the
+chi_map of a device intensity. The CPU ceilings are the Mac's on Darwin, the box's on Linux.
+--readout-only skips the solve and the call and times the readout on a constant deviation (its
+cost does not depend on the values): for windows whose solve does not fit in memory. --same-grid
+also solves the fine grid itself (chi_map, cold and
 warm) and reports its error against the fine readout.
 """
 
@@ -30,7 +35,7 @@ import subprocess
 import time
 
 import numpy as np
-from alkalichi import metal, native
+from alkalichi import cuda, metal, native
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -46,17 +51,18 @@ from alkalichi.nonlocal_chi import (
 from alkalichi.pumping import build_pumping_table
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C (benchmarks/bench_slab_stages.py)
-DETUNING = -2e9  # Hz from F=2 -> F'=3 (benchmarks/bench_slab_stages.py)
+DETUNING = -2e9  # Hz from F=2 -> F'=3, default of --detuning: the point of benchmarks/profiles/2026-12-03-coarse-readout.md
 POWER = 5.0  # W; owner working point
 WAIST = 2.23e-3  # m; owner beam
 WARM_FACTOR = (
     0.9  # power of the warm slab against the cold one (benchmarks/bench_slab_stages.py)
 )
-FLOPS_PER_THREAD = (
-    52.8e9  # f64 FMA peak of one M3 Max core, low end (benchmarks/README.md:43)
-)
-FLOPS_PEAK = 628e9  # f64 FMA peak on 12 threads, low end (benchmarks/README.md:43)
-TRIAD = 172e9  # B/s; STREAM triad on 16 threads (benchmarks/README.md:43)
+CPU_CEILINGS = {  # f64 FMA FLOP/s of one thread and of all, triad B/s (benchmarks/README.md:42-46, low ends)
+    "Darwin": (52.8e9, 628e9, 172e9),  # Mac: 1 thread, 12, triad on 16
+    "Linux": (65.1e9, 243e9, 21.4e9),  # box CPU: 1 thread, 4, triad on 8
+}
+GPU_FLOPS = 128e9  # f64 FMA FLOP/s of the RTX 3050 (benchmarks/README.md:46)
+GPU_TRIAD = 206e9  # B/s; the RTX 3050's triad (benchmarks/README.md:47)
 COLUMN_CHUNK = (
     32  # coarse columns per pool task; mirrors native/cpu/slab_fine.cpp:21 COLUMN_CHUNK
 )
@@ -83,8 +89,11 @@ def _arguments():
     parser.add_argument("--readout-only", action="store_true")
     parser.add_argument("--same-grid", action="store_true")
     parser.add_argument(
+        "--detuning", type=float, default=DETUNING, help="Hz from F=2 -> F'=3"
+    )
+    parser.add_argument(
         "--method",
-        choices=["native", "metal"],
+        choices=["native", "metal", "cuda"],
         default="native",
         help='chi_map method of "call"',
     )
@@ -132,14 +141,15 @@ def _readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
         table.readout,
     )
     result = {"gflop": _significant(flops / 1e9), "gbyte": _significant(nbytes / 1e9)}
+    per_thread, all_threads, triad = CPU_CEILINGS[platform.system()]
     for n_threads in threads:
         best = math.inf
         for _ in range(repeats):
             start = time.perf_counter()
             native.slab_fine_chi(*arguments, table.trace, deviation, n_threads)
             best = min(best, time.perf_counter() - start)
-        peak = min(FLOPS_PEAK, n_threads * FLOPS_PER_THREAD)
-        bound = max(flops / peak, nbytes / TRIAD)
+        peak = min(all_threads, n_threads * per_thread)
+        bound = max(flops / peak, nbytes / triad)
         result[str(n_threads)] = {
             "s": _significant(best),
             "gflop_s": _significant(flops / best / 1e9),
@@ -149,7 +159,14 @@ def _readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
     return result
 
 
-def _gpu_readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
+def _error_vs_cpu(medium, chi, arguments) -> float:
+    """The error of a GPU chi: max |chi - chi_cpu| / max |chi_cpu - chi_zero| (native.slab_fine_chi)."""
+    reference = native.slab_fine_chi(_slab(medium), *arguments)
+    error = np.abs(chi - reference).max() / np.abs(reference - medium.chi_zero).max()
+    return _significant(error)
+
+
+def _metal_readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
     """metal.slab_fine_chi at each thread count, best of repeats, and its error against the CPU's."""
     table, runs = medium.table, _fine_runs(medium, (factor, factor))
     arguments = (
@@ -163,9 +180,44 @@ def _gpu_readout(medium, intensity, factor, deviation, threads, repeats) -> dict
             chi = metal.slab_fine_chi(_slab(medium, "metal"), *arguments, n_threads)
             best = min(best, time.perf_counter() - start)
         result[str(n_threads)] = {"s": _significant(best)}
-    reference = native.slab_fine_chi(_slab(medium), *arguments)
-    error = np.abs(chi - reference).max() / np.abs(reference - medium.chi_zero).max()
-    result["error_vs_cpu"] = _significant(error)
+    result["error_vs_cpu"] = _error_vs_cpu(medium, chi, arguments)
+    return result
+
+
+def _cuda_readout(medium, intensity, factor, deviation, repeats) -> dict:
+    """cuda.slab_fine_chi, host to host and device to device, best of repeats, against the GPU's ceilings."""
+    table, runs = medium.table, _fine_runs(medium, (factor, factor))
+    flops, nbytes = _nominal(medium, factor, runs, intensity.size)
+    bound = max(flops / GPU_FLOPS, nbytes / GPU_TRIAD)
+    packed = cuda.DeviceArray.from_host(deviation)
+    result = {
+        "gflop": _significant(flops / 1e9),
+        "gbyte": _significant(nbytes / 1e9),
+        "bound_s": _significant(bound),
+        "bound": "f64 flops" if flops / GPU_FLOPS > nbytes / GPU_TRIAD else "bytes",
+    }
+    for name, source in (
+        ("host", intensity),
+        ("device", cuda.DeviceArray.from_host(intensity)),
+    ):
+        best = math.inf
+        for _ in range(repeats):
+            start = time.perf_counter()
+            cuda.slab_fine_chi(
+                _slab(medium, "cuda"), source, (factor, factor), runs,
+                table.thermal, table.readout, table.trace, packed,
+            )  # fmt: skip
+            best = min(best, time.perf_counter() - start)
+        result[name] = {
+            "s": _significant(best),
+            "gflop_s": _significant(flops / best / 1e9),
+            "roofline_share": _significant(bound / best),
+        }
+    arguments = (
+        intensity, (factor, factor), runs, table.thermal, table.readout, table.trace, deviation,
+    )  # fmt: skip
+    chi = cuda.slab_fine_chi(_slab(medium, "cuda"), *arguments)
+    result["error_vs_cpu"] = _error_vs_cpu(medium, chi, arguments)
     return result
 
 
@@ -185,19 +237,26 @@ def _solve(medium, intensity, initial) -> tuple[dict, np.ndarray]:
     }, solution.deviation
 
 
-def _call(medium, intensity, method) -> tuple[dict, np.ndarray]:
+def _call(medium, intensity, method, device=False) -> tuple[dict, np.ndarray]:
+    cold_intensity, warm_intensity = intensity, WARM_FACTOR * intensity
+    if device:
+        cold_intensity, warm_intensity = (
+            cuda.DeviceArray.from_host(a) for a in (cold_intensity, warm_intensity)
+        )
+    else:
+        pass
     start = time.perf_counter()
-    chi, state = chi_map(medium, intensity, method=method)
+    chi, state = chi_map(medium, cold_intensity, method=method)
     cold = time.perf_counter() - start
     start = time.perf_counter()
-    chi_map(medium, WARM_FACTOR * intensity, initial=state, method=method)
+    chi_map(medium, warm_intensity, initial=state, method=method)
     warm = time.perf_counter() - start
     return {"cold_s": _significant(cold), "warm_s": _significant(warm)}, np.asarray(chi)
 
 
 def main() -> None:
     args = _arguments()
-    table = build_pumping_table(TEMPERATURE, DETUNING)
+    table = build_pumping_table(TEMPERATURE, args.detuning)
     fine_x = (np.arange(args.fine) - (args.fine - 1) / 2) * args.pixel
     x = fine_x[:: args.factor]
     medium = nonlocal_medium(
@@ -217,6 +276,7 @@ def main() -> None:
         "box": list(medium.grid.box_shape), "cell_pixels": int(np.count_nonzero(medium.mask)),
         "n_e": table.n_velocity * table.thermal.size, "tolerance": SOLVE_TOLERANCE,
         "load_average": [_significant(x) for x in os.getloadavg()], "method": args.method,
+        "detuning": args.detuning,
     }  # fmt: skip
     if args.readout_only:
         shape = (table.n_velocity, table.thermal.size, record["cell_pixels"])
@@ -226,14 +286,28 @@ def main() -> None:
         record["solve_cold"], deviation = _solve(medium, coarse, None)
         record["solve_warm"], _ = _solve(medium, WARM_FACTOR * coarse, deviation)
         record["call"], chi = _call(medium, intensity, args.method)
-    if args.method == "metal":
-        record["gpu_readout"] = _gpu_readout(
-            medium, intensity, args.factor, deviation, args.threads, args.repeats
-        )
-    else:
-        pass
+    match args.method:
+        case "metal":
+            record["gpu_readout"] = _metal_readout(
+                medium, intensity, args.factor, deviation, args.threads, args.repeats
+            )
+        case "cuda":
+            if not args.readout_only:
+                record["call_device"], _ = _call(medium, intensity, "cuda", device=True)
+            else:
+                pass
+            record["gpu_readout"] = _cuda_readout(
+                medium, intensity, args.factor, np.asarray(deviation), args.repeats
+            )
+        case _:
+            pass
     record["readout"] = _readout(
-        medium, intensity, args.factor, deviation, args.threads, args.repeats
+        medium,
+        intensity,
+        args.factor,
+        np.asarray(deviation),
+        args.threads,
+        args.repeats,
     )
     if args.same_grid:
         fine = nonlocal_medium(

@@ -11,14 +11,15 @@ extern "C" {
 
 // clang-format off
 /* The CUDA library _alkalichi_cuda (native/cuda, built when CMake's ALKALICHI_CUDA is ON) exports
-   ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply and ak_slab_solve with the
-   semantics of backend.h, run on the current CUDA device in float64 (or float32, below), and the functions below. Its
+   ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply, ak_slab_solve and
+   ak_slab_fine_chi with the semantics of backend.h, run on the current CUDA device in float64 (or float32, below), and the functions below. Its
    slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_DEVICE (else AK_E_DEVICE): y, out, initial and deviation are device
-     pointers (ak_cuda_alloc); the intensity (of ak_slab_prepare and ak_slab_problem) and chi may
-     be host or device memory (unified addressing tells which); every other array, the report
-     included, is host memory.
+     pointers (ak_cuda_alloc); the intensity (of ak_slab_prepare, ak_slab_problem and ak_slab_fine)
+     and chi may be host or device memory (unified addressing tells which); every other array, the
+     report and the fine runs included, is host memory.
+   - ak_slab_fine_chi reads the fine rows in bands (native/cuda/fine.cu) and ignores ctx->n_threads.
    - ctx->stream is a cudaStream_t, NULL for the legacy default stream; every call returns once its
      work on that stream is complete. ctx->n_threads: host threads of the node inverses (prepare).
    - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel: the
@@ -58,6 +59,11 @@ typedef struct {
   int32_t certify; /* 0 or 1 */
 } ak_cuda_options;
 ak_status ak_cuda_configure(const ak_cuda_options *options); /* AK_E_ARG for NULL, AK_E_SHAPE for certify not 0 or 1 */
+/* coarse[x][y] = fine[factor_x x][factor_y y], fine [factor_x window_x][factor_y window_y] and coarse
+   [window_x][window_y] device arrays: the window pixels of a fine intensity (ak_slab_fine), on ctx->stream, blocking.
+   ctx as ak_slab_prepare's; AK_E_ARG for a null pointer, a window size < 0 or a factor < 1, AK_E_ALIGN off 8 bytes. */
+ak_status ak_cuda_restrict(const ak_context *ctx, const double *fine, int64_t window_x, int64_t window_y,
+                           int32_t factor_x, int32_t factor_y, double *coarse);
 // clang-format on
 
 #ifdef __cplusplus

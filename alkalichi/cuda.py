@@ -8,7 +8,9 @@ the library when it is unset. `available()` is False without the library, withou
 or for another ABI version; nothing selects it automatically (nonlocal_chi.chi_map method
 "cuda"). The slab functions mirror alkalichi.native's, with their own slab ids. The solve's
 deviation stays on the device as a `DeviceArray`: `np.asarray` copies it to the host,
-`DeviceArray.from_host` uploads a host array. The solve runs in float32 with each class accepted
+`DeviceArray.from_host` uploads a host array. `slab_fine_chi` reads chi out on the device for
+an intensity finer than the window, and `restrict` samples a device intensity to the window.
+The solve runs in float32 with each class accepted
 on a measured margin or certified in float64 ("mixed", the default of the global precision
 float64, as the dense GPU solver's; `configure(certify=True)` certifies every class), in float32
 alone ("float32", the default of the global precision float32), or in float64; every other call
@@ -87,6 +89,17 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.ak_cuda_combine.restype = ctypes.c_int
     lib.ak_cuda_configure.argtypes = (ctypes.POINTER(Options),)
     lib.ak_cuda_configure.restype = ctypes.c_int
+    native._declare_fine_chi(lib)
+    lib.ak_cuda_restrict.argtypes = (
+        ctypes.POINTER(native._Context),
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+    )
+    lib.ak_cuda_restrict.restype = ctypes.c_int
 
 
 def _warn_abi(path: pathlib.Path, found: int | None) -> None:
@@ -609,3 +622,133 @@ def configure(certify: bool = False) -> None:
 def slab_destroy(slab_id: int) -> int:
     """Destroy a CUDA slab and drop its shapes; returns the ak_status of ak_slab_destroy."""
     return native._destroy_slab(_library(), _SLABS, slab_id)
+
+
+def restrict(intensity, factors: tuple[int, int]) -> DeviceArray:
+    """A device intensity at every f-th fine pixel, intensity[::fx, ::fy] (ak_cuda_restrict).
+
+    Args:
+        intensity: A float64 C-contiguous device array (__cuda_array_interface__) whose shape
+            is a whole multiple of factors; read on the stream its interface reports.
+        factors: (fx, fy) >= 1.
+
+    Returns:
+        The window pixels [rows / fx, columns / fy], a new DeviceArray, complete on return.
+
+    Raises:
+        ValueError: If the array is not on the device, a factor is below 1, the shape is no
+            whole multiple of factors, or the array is not float64, C-contiguous and unmasked.
+        RuntimeError: If ak_cuda_restrict fails (status named).
+    """
+    if not on_device(intensity):
+        raise ValueError("need a device array (__cuda_array_interface__) to restrict")
+    shape = tuple(intensity.__cuda_array_interface__["shape"])
+    if (
+        len(shape) != len(factors)
+        or min(factors) < 1
+        or any(n % f for n, f in zip(shape, factors, strict=True))
+    ):
+        raise ValueError(
+            f"need a 2-d intensity whose shape is a whole multiple of factors >= 1, "
+            f"got {shape} and {factors}"
+        )
+    else:
+        window = (shape[0] // factors[0], shape[1] // factors[1])
+    address, stream = _device_window(intensity, shape)
+    coarse = DeviceArray(window)
+    _check(
+        "ak_cuda_restrict",
+        int(
+            _library().ak_cuda_restrict(
+                ctypes.pointer(_context(stream=stream)),
+                address,
+                *window,
+                *factors,
+                coarse.address,
+            )
+        ),
+    )
+    return coarse
+
+
+def slab_fine_chi(
+    slab_id: int,
+    intensity,
+    factors: tuple[int, int],
+    runs,
+    thermal,
+    readout,
+    trace,
+    deviation,
+    n_threads: int = native.N_THREADS,
+):
+    """Susceptibility on a window fx x fy times finer than the slab's, on the GPU (ak_slab_fine_chi).
+
+    As native.slab_fine_chi, in float64: chi agrees with the CPU library's of the same deviation
+    to rounding.
+
+    Args:
+        slab_id: From `slab_create`; it need not be prepared.
+        intensity: I on the fine window [fx Wx, fy Wy], W/m^2: a host array, or a float64
+            C-contiguous device array (__cuda_array_interface__), read on the stream its
+            interface reports (as `slab_solve`).
+        factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
+        runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
+        thermal: p_th [g].
+        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
+        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        deviation: The slab's deviation packed [V, g, P]: a DeviceArray (`slab_solve`), or a
+            host array (uploaded).
+        n_threads: Unused (the device ignores ctx->n_threads, alkalichi/cuda.h); the parameter
+            of native's and metal's `slab_fine_chi`, so nonlocal_chi.FINE_READOUT calls all alike.
+
+    Returns:
+        chi [fx Wx, fy Wy], complex128, a host array, or a DeviceArray for a device intensity.
+
+    Raises:
+        ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
+        RuntimeError: If ak_slab_fine_chi fails (status named; out of memory names the
+            remedies), e.g. a run outside the fine row.
+    """
+    shape = slab_shape(slab_id)
+    fine_shape = (
+        factors[0] * shape.window_shape[0],
+        factors[1] * shape.window_shape[1],
+    )
+    device = on_device(intensity)
+    address, stream = _device_window(intensity, fine_shape) if device else (None, None)
+    packed = (
+        deviation
+        if isinstance(deviation, DeviceArray)
+        else np.require(deviation, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    )
+    fine, _kept = native._slab_fine(
+        shape,
+        factors,
+        (np.empty(fine_shape) if device else intensity, runs, thermal, readout, trace),
+        packed,
+    )  # _kept holds what fine points to until return; a device intensity: an unread host
+    # stand-in checks the shape, its address is replaced
+    if device:
+        fine.intensity = address
+        chi = DeviceArray(fine_shape, np.complex128)
+        chi_address = chi.address
+    else:
+        chi = np.empty(fine_shape, dtype=np.complex128)
+        chi_address = chi.ctypes.data
+    on_gpu = (
+        packed if isinstance(packed, DeviceArray) else DeviceArray.from_host(packed)
+    )
+    _check(
+        "ak_slab_fine_chi",
+        int(
+            _library().ak_slab_fine_chi(
+                slab_id,
+                ctypes.pointer(_context(stream=stream)),
+                ctypes.pointer(fine),
+                on_gpu.address,
+                chi_address,
+            )
+        ),
+    )
+    return chi

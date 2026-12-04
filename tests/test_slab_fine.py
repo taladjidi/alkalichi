@@ -7,7 +7,7 @@ import re
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import metal, native, nonlocal_chi
+from alkalichi import cuda, metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -52,11 +52,20 @@ NEEDS_METAL = pytest.mark.skipif(
     reason="Metal extension, Metal device or native extension missing",
 )
 METAL = pytest.param("metal", marks=NEEDS_METAL)
+NEEDS_CUDA = pytest.mark.skipif(
+    not (cuda.available() and native.available()),
+    reason="CUDA extension, CUDA device or native extension missing",
+)
+CUDA = pytest.param("cuda", marks=NEEDS_CUDA)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
 FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.FINE_READOUT)
     pytest.param("native", marks=NEEDS_NATIVE),
     METAL,
+    CUDA,
 ]
+CUDA_READOUT_RTOL = 1e-14  # max |chi_cuda - chi_native| / max |chi_native - chi_zero|, same deviation: rounding only (nvcc contracts to FMA, the x86 host build does not); 1.3e-15 measured over these cases (RTX 3050, n_e 115)
+# A fine window of more than one band of native/cuda/fine.cu: 128 fine rows of 0.99 MB at n_e 115, 68 per 64 MiB band, so 2 bands (measured)
+CUDA_BAND_FACTORS = (8, 64)
 FACTORS = ((2, 2), (3, 1), (1, 4))  # (f_x, f_y) of the tests
 UNIFORM_RTOL = 1e-12  # chi of a uniform beam against the window's: Lagrange weights sum to 1 to rounding, 1.1e-15 measured
 POLYNOMIAL_RTOL = 1e-12  # max |error| / max |exact| of the fine deviation (jax), and of chi - chi_zero (native), of a polynomial the taps reproduce: rounding only. Estimate Lambda^2 gamma_24 = 1.39^2 x 24 x 1.1e-16 = 5e-15 (Lebesgue constant of the 6 nodes on [0, 1), two passes of 12 roundings; Higham 2002, Lemma 3.1); 4.3e-16 (jax) and 4.3e-15 (native) measured (M3 Max)
@@ -156,15 +165,18 @@ def _fine_chi(
     )  # fmt: skip
 
 
-@NEEDS_NATIVE
-def test_factor_one_is_the_window_readout_bit_for_bit():
+@pytest.mark.parametrize(
+    "method", [pytest.param("native", marks=NEEDS_NATIVE), CUDA]
+)  # the float64 readouts ("metal" reads out in float32)
+def test_factor_one_is_the_window_readout_bit_for_bit(method):
     # The window crosses the wall: pixels off the cell take the thermal populations in both.
     x = _edge()
     medium = _medium(x, x)
     intensity = _fine_intensity(x, x, (1, 1), centre=EDGE_BEAM)
-    chi, state = chi_map(medium, intensity, method="native")
+    chi, state = chi_map(medium, intensity, method=method)
     np.testing.assert_array_equal(
-        _fine_chi(medium, intensity, (1, 1), state.deviation), np.asarray(chi)
+        _fine_chi(medium, intensity, (1, 1), state.deviation, method=method),
+        np.asarray(chi),
     )
 
 
@@ -382,9 +394,14 @@ def test_library_matches_the_jax_reference(method, window):
     reference, _ = chi_map(medium, intensity, method="jax")
     chi, state = chi_map(medium, intensity, method=method)
     assert _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-    # The method's own slab solved it (no fallback), and its state is packed on the host.
+    # The method's own slab solved it (no fallback); "cuda" read chi out on the GPU (no CPU
+    # slab exists) and keeps its state on the device, the others on the host.
     assert method in medium.slabs
-    assert isinstance(state.deviation, np.ndarray)
+    if method == "cuda":
+        assert "native" not in medium.slabs
+        assert isinstance(state.deviation, cuda.DeviceArray)
+    else:
+        assert isinstance(state.deviation, np.ndarray)
     assert state.deviation.shape == nonlocal_chi._packed_shape(medium, method)
 
 
@@ -506,7 +523,7 @@ def test_state_is_the_windows_and_starts_the_next_slab(method):
     )
 
 
-@pytest.mark.parametrize("method", [*FINE_METHODS, METAL])
+@pytest.mark.parametrize("method", [*FINE_METHODS, METAL, CUDA])
 def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
     # The state lives on the window either way: a same-shape call's state starts a fine call on
     # the same medium, whose state starts a same-shape call again. A medium of another factor has
@@ -526,7 +543,7 @@ def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
         chi_map(other, intensity, initial=coarse_state, method=method)
 
 
-def test_rejects_other_shapes_radial_grids_and_cuda():
+def test_rejects_other_shapes_and_radial_grids():
     x = _centred(WINDOW)
     medium = _medium(x, x)
     for shape in (
@@ -545,13 +562,6 @@ def test_rejects_other_shapes_radial_grids_and_cuda():
         chi_map(radial, np.zeros(512))
     with pytest.raises(ValueError, match="needs a plane grid"):
         fine_mask(radial, (2, 2))
-    # With the CUDA library the fine shape is refused; without it, the method is, first.
-    if nonlocal_chi.SLAB_LIBRARIES["cuda"].available():
-        expected = "'cuda' reads chi out on the window only"
-    else:
-        expected = "method 'cuda' needs the"
-    with pytest.raises(ValueError, match=expected):
-        chi_map(medium, np.zeros((2 * WINDOW, 2 * WINDOW)), method="cuda")
 
 
 @pytest.mark.parametrize("method", FINE_LIBRARIES)
@@ -559,7 +569,7 @@ def test_fine_readout_rejects_bad_arrays(method):
     x = _centred(WINDOW)
     medium = _medium(x, x)
     intensity = np.zeros((2 * WINDOW, 2 * WINDOW))
-    _, state = chi_map(medium, intensity[::2, ::2], method="native")
+    _, state = chi_map(medium, intensity[::2, ::2], method=method)
     table = medium.table
     runs = _fine_runs(medium, (2, 2))
     arguments = (table.thermal, table.readout, table.trace, state.deviation)
@@ -576,3 +586,61 @@ def test_fine_readout_rejects_bad_arrays(method):
         wrong[3] = bad
         with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
             readout(slab, intensity, (2, 2), wrong, *arguments)
+
+
+@NEEDS_CUDA
+@pytest.mark.parametrize("window", ["centred", "edge"])
+@pytest.mark.parametrize("factors", [*FACTORS, CUDA_BAND_FACTORS])
+def test_cuda_readout_is_the_cpu_readout_of_the_same_deviation(window, factors):
+    x, centre = (_centred(WINDOW), 0.0) if window == "centred" else (_edge(), EDGE_BEAM)
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, factors, centre=centre)
+    _, state = chi_map(medium, intensity[:: factors[0], :: factors[1]], method="native")
+    expected = _fine_chi(medium, intensity, factors, state.deviation)
+    chi = _fine_chi(medium, intensity, factors, state.deviation, method="cuda")
+    assert isinstance(chi, np.ndarray)
+    assert _chi_error(chi, expected, medium.chi_zero) <= CUDA_READOUT_RTOL
+
+
+@NEEDS_CUDA
+def test_device_fine_intensity_gives_the_host_chi_on_the_device():
+    # Same solve on the restricted intensity, same readout: the host path's chi to the bit.
+    x = _edge()
+    medium = _medium(x, x)
+    factors = WALL_FACTORS
+    intensity = _fine_intensity(x, x, factors, centre=EDGE_BEAM)
+    host, host_state = chi_map(medium, intensity, method="cuda")
+    chi, state = chi_map(medium, cuda.DeviceArray.from_host(intensity), method="cuda")
+    assert isinstance(chi, cuda.DeviceArray)
+    assert chi.dtype == np.complex128
+    assert chi.shape == intensity.shape
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))
+    np.testing.assert_array_equal(
+        np.asarray(state.deviation), np.asarray(host_state.deviation)
+    )
+    assert state.residual == host_state.residual
+
+
+@NEEDS_CUDA
+def test_restrict_takes_every_fth_pixel_on_the_device():
+    values = np.arange(6 * 12, dtype=float).reshape(6, 12)
+    coarse = cuda.restrict(cuda.DeviceArray.from_host(values), (2, 3))
+    assert isinstance(coarse, cuda.DeviceArray)
+    np.testing.assert_array_equal(np.asarray(coarse), values[::2, ::3])
+
+
+@pytest.mark.parametrize("shape", [(5, 12), (6,), (6, 12, 1)])
+def test_restrict_rejects_a_shape_no_whole_multiple(shape):
+    # Checked before any device call: runs without CUDA.
+    array = type("Foreign", (), {})()
+    array.__cuda_array_interface__ = {
+        "shape": shape, "typestr": "<f8", "data": (1, False), "version": 3,
+    }  # fmt: skip
+    with pytest.raises(ValueError, match="whole multiple of factors"):
+        cuda.restrict(array, (2, 3))
+
+
+def test_restrict_rejects_a_host_array():
+    """A NumPy intensity is a ValueError, with or without CUDA: restrict samples on the device."""
+    with pytest.raises(ValueError, match="device array"):
+        cuda.restrict(np.ones((4, 6)), (2, 3))

@@ -60,7 +60,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 17  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 18  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -385,7 +385,7 @@ def _declare(lib: ctypes.CDLL) -> None:
 
 
 def _declare_fine_chi(lib: ctypes.CDLL) -> None:
-    """Set the ctypes signature of ak_slab_fine_chi (backend.h; the Metal library's too)."""
+    """Set the ctypes signature of ak_slab_fine_chi (backend.h; the Metal and CUDA libraries' too)."""
     lib.ak_slab_fine_chi.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -2021,7 +2021,7 @@ def _check_fine_arrays(
 def _slab_fine(
     shape: _SlabShape, factors: tuple[int, int], arrays: tuple, deviation
 ) -> tuple[_SlabFine, list[np.ndarray]]:
-    """The checked ak_slab_fine of a fine readout (native or metal `slab_fine_chi`).
+    """The checked ak_slab_fine of a fine readout (native, metal or cuda `slab_fine_chi`).
 
     Args:
         shape: The slab's shapes.

@@ -135,6 +135,77 @@ by it), about 2.2 GB touched cold and 1.3 GB warm. Later in a march the state ke
 deviations, so the peak grows to about 4 × 2.98 + 0.67 + 2.05 ≈ 14.6 GB at f143dff (closed
 form, not measured).
 
+## CUDA readout (2026-12-04)
+
+`chi_map(..., method="cuda")` with a fine intensity: the window solved on the GPU, then the same
+pass on the GPU (`ak_slab_fine_chi` of the CUDA library, `native/cuda/fine.cu`), float64, in bands
+of fine rows (64 MiB of scratch, `FINE_BAND_BYTES`).
+
+- Machine: box GPU (RTX 3050 8 GB, driver 620.70.10, CUDA 13.3, host compiler g++ 15) and box CPU
+  (Ryzen 3 4100, 8 threads) for `method="native"`; ceilings from `benchmarks/README.md`
+  "Machines": f64 128 GFLOP/s and triad 206 GB/s (GPU), 243 GFLOP/s on 4 threads (CPU).
+- Commit 7c1d3d5 with the CUDA fine-readout change, every run through the box's job queue (load
+  average 1.0–3.3 at the start).
+- `benchmarks/bench_slab_fine.py --threads 8 --detuning=-2.5e9 --method cuda` (and `native`):
+  150 °C, −2.5 GHz (V = 19, g = 5, n_e = 95), 5 W Gaussian of waist 2.23 mm, tolerance 1e-5,
+  warm call on the intensity ×0.9 from the cold state, one call each; readout best of 3. "host":
+  NumPy intensity in, host χ out; "device": a `DeviceArray` intensity in, a `DeviceArray` χ out.
+
+| fine window | f | window | GPU readout ms host / device (bound) | CPU readout ms, 8 threads | warm call s: cuda host / device | warm call s: native | speed-up warm, host / device |
+|---|---|---|---|---|---|---|---|
+| 1024² × 12.5 µm | 2 | 512² | 56.9 / 51.4 (27.8) | 106 / 97.2 | 0.791 / 0.768 | 5.08 | 6.4 / 6.6 |
+| 1024² × 12.5 µm | 4 | 256² | 51.3 / 46.1 (25.1) | 87.2 / 87.1 | 0.256 / 0.229 | 1.23 | 4.8 / 5.4 |
+| 2048² × 6.25 µm | 4 | 512² | 209 / 181 (100) | 396 / 387 | 1.12 / 0.900 | 5.31 | 4.8 / 5.9 |
+| 2048² × 6.25 µm | 8 | 256² | 189 / 161 (95.1) | 355 / 362 | 0.605 / 0.344 | 1.52 | 2.5 / 4.4 |
+
+CPU readout: the `--method cuda` run / the `--method native` run. Bound: max(flops / 128 GFLOP/s,
+bytes / 206 GB/s), the flops in every row. Error of the GPU readout against the CPU's in the same
+run: 1.5e-15 (1024²) and 2.0e-15 (2048²). The warm host call is one call: a second measurement
+at 2048² f = 8 gave 0.436–0.438 s (below).
+
+The readout is bound by the f64 flops on the GPU (nominal flops of `_nominal`, 3.2–12.9 GFLOP,
+against 0.18–0.72 GB moved); it runs at 61–75 GFLOP/s, 48–59 % of the 128 GFLOP/s ceiling, against
+32–37 GFLOP/s (13–31 % of 243) for the CPU pass on 8 threads: 1.7–1.9× faster host to host,
+1.9–2.2× device to device. A host
+intensity costs the copies over PCIe and the JAX copy of χ: at 2048² f = 8, a warm call took
+0.438 s host and 0.347 s device (`cProfile`: 194 ms in `cuda.slab_fine_chi` against 161 ms
+device to device, and 55 ms in `jnp.asarray` of the 64 MiB χ).
+
+Error: χ of the CUDA readout against the CPU readout of the same deviation, max |Δχ| /
+max |χ − χ(0)|: 1.5e-15 (1024²) and 2.0e-15 (2048²) on the bench; 6.3e-16 to 1.3e-15 over the
+tests' windows (`tests/test_slab_fine.py`, centred and at the wall, f up to (8, 64) over two
+bands, −2 GHz). Against `method="jax"` on those windows the CUDA χ is 1.2e-6 (centred) and
+3.6e-6 to 4.0e-6 (at the wall) off, as the CPU's (1.2e-6, 3.6e-6 to 4.0e-6): the solves', not the readout's.
+
+Device memory (MiB above the use before the slab, polled with cudaMemGetInfo every 0.5 ms as
+`bench_slab_stages.py`):
+
+| fine window, f | cell pixels P | cold call peak (slab included) | held after it | readout peak above held | warm call peak |
+|---|---|---|---|---|---|
+| 1024² × 12.5 µm, 2 | 810 738 | 1322 | 794 | 64 | 1912 |
+| 1024² × 12.5 µm, 4 | 202 671 | 334 | 202 | 66 | 484 |
+| 2048² × 6.25 µm, 2 | 3 242 933 | 5164 | 3046 | 66 | out of memory |
+| 2048² × 6.25 µm, 4 | 810 705 | 1322 | 794 | 66 | 1912 |
+| 2048² × 6.25 µm, 4, device intensity | 810 705 | 1360 | 890 | 130 | 2046 |
+| 2048² × 6.25 µm, 8 | 202 669 | 334 | 202 | 66 | 484 |
+
+The readout adds its 64 MiB band of scratch, plus the χ it returns on the device (64 MiB at 2048²,
+16 B a pixel) for a device intensity; the held 890 − 794 = 96 MiB of that row are the 32 MiB
+intensity and the 64 MiB χ. The fine window does not enter the scratch, so the limit is the
+solve's: at 2048² with f = 2 (window 1024²) the cold call fits in 5.2 GiB, and the warm call
+from its state runs out of the 8 GB in `ak_slab_solve` (`RuntimeError` naming the remedies). Its
+closed form, (2 V + 34) g P float64 = 8907 MiB (`benchmarks/README.md`, "CUDA slab solve"), is
+above the card's 8 GB; the measured peaks sit below their closed forms (1912 MiB warm at 512²
+against 2227), but not enough. Starting the warm call without the history was not tried.
+
+A float32 readout was measured, not built: the JAX readout (`_chi`) in complex64 on the fine
+deviation of a tolerance-1e-9 solve (512² × 25 µm, f = 4, −2.5 GHz, M3 Max) is 8.8e-7 off the
+float64 one, against 2.9e-6 for the effect of tolerance 1e-5 on χ (vs 1e-9) and 7.7e-7 for 1e-6.
+It is not well below the solve's error, so the readout stays float64. Its gain is bounded by the
+readout's share of the call: at most the 46–209 ms above. With the f32 ceiling (8100 GFLOP/s) the
+pass would be bound by its bytes, 0.4–1.7 ms for half the 0.18–0.72 GB at 206 GB/s (closed form;
+the scratch traffic of the bands is not counted).
+
 ## Not done
 
 - No optimisation of the pass beyond the tile along x. Two candidates, worth at most the
@@ -144,4 +215,3 @@ form, not measured).
     deviation.
   `chi_pixel` is shared with the same-grid readout and the CUDA solve. It was left untouched so
   that same-shape calls stay identical.
-- The CUDA kernel: `method="cuda"` raises `ValueError` with a fine intensity.
