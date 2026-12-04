@@ -618,3 +618,21 @@ uv run python benchmarks/bench_transport.py --atoms 100000 --step 1e-6 --steps 5
 |---|---|---|---|
 | `bench_trajectory.py` | 10⁴ atoms, sector basis (106 unknowns), h = 1e-7 s, −2 GHz, 5 W peak, best of 3 | 5.0e3 atom-steps/s (1.99 s per step) | 11 squarings; 4.5e7 flop per atom-step nominal, 226 GFLOP/s; max \|δx\| 6.1e-13 against the eigendecomposition |
 | `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | widest record 5 events (one capacity replay at least); measured before the record width was rounded up to a power of two (8 here), not re-timed since |
+
+## Profile records
+
+Dated records of the perf pass, each with its configuration, commands and raw numbers. The
+tables above keep the current figures; these keep how they were reached.
+
+| Record | Subject |
+|---|---|
+| [tier2-mac](profiles/2026-12-03-tier2-mac.md) | plane solve on the Mac CPU, baseline profile |
+| [tier2-box](profiles/2026-12-03-tier2-box.md) | plane solve on the box (CPU and CUDA), baseline profile |
+| [package-and-nlse](profiles/2026-12-03-package-and-nlse.md) | the package outside the slab solve, and `chi_map` inside NLSE |
+| [setup-cost](profiles/2026-12-03-setup-cost.md) | imports, pumping table and medium of a tier-2 process |
+| [cpu-levers](profiles/2026-12-03-cpu-levers.md) | the CPU levers the profile gave, kept and dropped |
+| [mixed-precision](profiles/2026-12-03-mixed-precision.md) | float32 solve under a float64 residual |
+| [metal-kernels](profiles/2026-12-03-metal-kernels.md) | Metal float32 kernels against the roofline |
+| [metal-solve](profiles/2026-12-03-metal-solve.md) | Metal slab solve and its device acceptance |
+| [march-growth](profiles/2026-12-03-march-growth.md) | why the calls per slab grow along z, and the power-scaled start |
+| [coarse-readout](profiles/2026-12-03-coarse-readout.md) | coarse populations with a fine readout: accuracy and cost |
