@@ -13,6 +13,10 @@ dependencies = [
   "sympy>=1.14",
 ]
 
+[project.optional-dependencies]
+# JAX on an NVIDIA GPU (CUDA 13 driver); without it JAX runs on the CPU even beside the native CUDA backend.
+cuda = ["jax[cuda13]"]
+
 [dependency-groups]
 dev = [
   "pytest>=7.0",
