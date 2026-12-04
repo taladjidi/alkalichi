@@ -1,9 +1,10 @@
 // Tier-2 plane slab solve on the Apple GPU (ak_slab_solve of alkalichi/metal.h): per class,
 // float32 restarted GMRES on the device with the host control of native/cpu/gmres_control.h (each
 // Arnoldi step is one command buffer: the operator, the dots, their coefficients and the update).
-// A class whose float32 true residual passes device_bound is accepted on the device; any other
-// has r = b - A delta formed in float64 with one application of the CPU transport slab (slab.h),
-// overlapped with the device's next class, and gets correction solves if that check fails.
+// A class whose float32 residual (the one GMRES ended on: formed from its Krylov basis, or its
+// true one) passes device_bound is accepted on the device; any other has r = b - A delta formed in
+// float64 with one application of the CPU transport slab (slab.h), overlapped with the device's
+// next class, and gets correction solves if that check fails.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -55,12 +56,15 @@ constexpr double INNER_FLOOR = 1e-6;
 // below this, so the reported residual bounds the float64 one from above.
 constexpr double TAU_MARGIN = 1e-5;
 constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host pass
-// Margin (reference units) between a class's float32 true residual r32 and its float64 one r64:
-// a class with r32 + DEVICE_MARGIN <= tolerance is accepted without the float64 check and reports
-// r32 + DEVICE_MARGIN. Measured, not rigorous: max |r32 - r64| = 1.32e-7 over 2070 classes
-// (128^2 to 512^2, Gaussian, vortex and speckled beams, 1 W and 5 W, cold and a 4-slab march),
-// times a safety factor 7.6; the rigorous float32 FFT bound is ~91x that maximum (1.2e-5) and above
-// the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md, "Device acceptance").
+// Margin (reference units) between a class's float32 residual r32, the one GMRES ended on (formed
+// from its Krylov basis, or the operator's), and its float64 residual r64: a class with
+// r32 + DEVICE_MARGIN <= tolerance is accepted without the float64 check and reports
+// r32 + DEVICE_MARGIN. Measured, not rigorous: max |r32 - r64| = 1.42e-7 over 4536 classes at 1 W
+// and 5 W (128^2 to 512^2; the tests' medium with Gaussian, vortex and speckled beams, cold, a
+// 4-slab march and its last slab solved again from its solution, and the benchmark's 6-slab march
+// with every start), 7.0 times below it; at 0.2 W it reached 6.26e-7, 1.6 times below. The
+// rigorous float32 FFT bound (1.2e-5) is above the tolerance (benchmarks/profiles/
+// 2026-12-03-metal-solve.md, "Device acceptance").
 constexpr double DEVICE_MARGIN = 1e-6;
 
 std::mutex g_options_lock;
@@ -735,19 +739,17 @@ struct Lane {
     double exposed_ms = 0.0, convert_ms = 0.0, solve_ms = 0.0;
 };
 
-// The bound r32 + DEVICE_MARGIN (reference units) of a solved class, r32 its float32 true
-// residual, when that bound is at most the tolerance (tested on the sum itself: what is reported is
-// what was tested), else NaN: the float64 check decides. `accept` (device_threshold) only spares
-// the device application of a class that cannot pass. A formed class's residual is its Krylov
-// basis's, so its true one costs one device application; any other class ended on a true residual
-// (gmres_control.h).
-double device_bound(DeviceClass& ops, const GmresResult& result, double reference, double accept,
-                    double tolerance) {
-    if (accept < 0.0 || reference == 0.0 || !(result.residual <= accept)) {
+// The bound r32 + DEVICE_MARGIN (reference units) of a solved class, r32 the float32 residual it
+// ended on (gmres_control.h: formed from the last cycle's basis, or by the operator after a
+// restart or at a warm start; no further device application), when that bound is at most the
+// tolerance (tested on the sum itself: what is reported is what was tested), else NaN: the float64
+// check decides (a NaN residual too). `accept` (device_threshold) is negative when every class is
+// checked; reference 0 (no drive) is checked as well.
+double device_bound(const GmresResult& result, double reference, double accept, double tolerance) {
+    if (accept < 0.0 || reference == 0.0) {
         return NAN;
     } else {
-        const double r32 = result.formed ? ops.residual() / reference : result.residual;
-        const double bound = r32 + DEVICE_MARGIN;
+        const double bound = result.residual + DEVICE_MARGIN; // NaN for a NaN residual
         return bound <= tolerance ? bound : NAN;
     }
 }
@@ -777,7 +779,7 @@ void run_lane(Lane& lane) noexcept {
             const GmresResult result = gmres_class(ops, lane.inner, reference, lane.p.restart,
                                                    lane.p.max_restarts, lane.initial != nullptr);
             lane.checker.device[static_cast<std::size_t>(v)] =
-                device_bound(ops, result, reference, lane.accept, lane.p.tolerance);
+                device_bound(result, reference, lane.accept, lane.p.tolerance);
             lane.solve_ms += now_ms() - solving;
             lane.formed += result.formed ? 1 : 0;
             if (lane.overlap) {
@@ -803,9 +805,9 @@ Vectors& lane_vectors(MetalSlab& s, int32_t restart, int32_t lane) {
     return *static_cast<Vectors*>(kept.get());
 }
 
-// The largest float32 true residual (reference units) a class is accepted at without the float64
-// check: tolerance - DEVICE_MARGIN, or -1 (every class checked) with host_check or a tolerance at
-// or below the margin.
+// The largest float32 residual (reference units) a class is accepted at without the float64 check,
+// and the float32 GMRES target: tolerance - DEVICE_MARGIN, or -1 (every class checked) with
+// host_check or a tolerance at or below the margin.
 double device_threshold(const ak_metal_options& opt, double tolerance) {
     return opt.host_check == 0 && tolerance > DEVICE_MARGIN ? tolerance - DEVICE_MARGIN : -1.0;
 }

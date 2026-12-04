@@ -73,6 +73,10 @@ HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zer
 DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_cuda.py)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
 DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
+MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it
+MATCHED_SCALE = (
+    MISS_SCALE * SOLVE_TOLERANCE / (SOLVE_TOLERANCE - DEVICE_MARGIN)
+)  # the default's inner_scale that stops float32 GMRES where host_check's stops: it aims at tolerance - DEVICE_MARGIN
 BEAMS = ("gaussian", "vortex", "speckled")  # profiles of the device-acceptance test
 SPECKLE_DEPTH = 0.5  # relative intensity modulation of the speckled beam
 SPECKLE_ORDER = 7  # azimuthal order of the speckled beam's modulation
@@ -281,6 +285,41 @@ def test_device_acceptance_bounds_every_class(beam):
     assert len(states["metal"].history) == EXTRAPOLATION_HISTORY
     n_velocity = states["metal"].deviation.shape[0]
     assert metal.slab_stats(_slab(medium, "metal")).host_checked < n_velocity
+
+
+@needs_device
+def test_device_acceptance_takes_no_device_application():
+    """Stopped where host_check stops, the default takes its float32 calls and its solution.
+
+    Both float32 solves stop at MISS_SCALE x tolerance: the default accepts a class on the
+    residual GMRES ended on (no further device application, so the same operator calls) when it
+    is at most tolerance - DEVICE_MARGIN, and checks the others in float64 (some of each), where
+    those above the tolerance are refined as with host_check (the same solution, bitwise). Every
+    float64 residual meets the tolerance and the reported one bounds them.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    solved, checked = {}, {}
+    try:
+        for name, options in (
+            ("host_check", {"host_check": True, "inner_scale": MISS_SCALE}),
+            ("default", {"inner_scale": MATCHED_SCALE}),
+        ):
+            metal.configure(**options)
+            solved[name] = _library_solve(metal, medium, intensity)
+            checked[name] = metal.slab_stats(_slab(medium, "metal")).host_checked
+    finally:
+        metal.configure()
+    n_velocity = solved["default"].deviation.shape[0]
+    assert checked["host_check"] == n_velocity
+    assert 0 < checked["default"] < n_velocity
+    assert solved["default"].operator_calls == solved["host_check"].operator_calls
+    np.testing.assert_array_equal(
+        solved["default"].deviation, solved["host_check"].deviation
+    )
+    residuals = operator_residuals(medium, intensity, solved["default"].deviation)
+    assert residuals.max() <= SOLVE_TOLERANCE
+    _assert_bound(solved["default"].residual, residuals.max(), 2 * DEVICE_MARGIN)
 
 
 @needs_device

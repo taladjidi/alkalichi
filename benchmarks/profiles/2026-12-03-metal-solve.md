@@ -5,8 +5,9 @@ certified scheme of `2026-12-03-mixed-precision.md`), the chunk dots combined an
 rotations applied on the host in float64, then one float64 residual per velocity class on the
 CPU, overlapped with the GPU's next classes, and at most 3 refinements per class. Timed against
 `method="native"` on the same Mac. The default now accepts a class on the device by a measured
-margin instead ("Device acceptance", last section); the sections before it time the float64
-check of every class, `metal.configure(host_check=True)`.
+margin instead ("Device acceptance", and since 2026-12-04 on the residual GMRES ended on,
+"Acceptance without a device application", last section); the sections before it time the
+float64 check of every class, `metal.configure(host_check=True)`.
 
 ## Configuration
 
@@ -150,7 +151,9 @@ Plus the CPU check's slab (the native library's, on the host). 1024² was not ru
 
 ## Device acceptance
 
-A class whose float32 true residual r32 (|b − AMy| / reference, on the device) satisfies
+Up to 0a0bb78 (superseded below): a class whose float32 true residual r32 (|b − AMy| /
+reference, on the device; one more device application for a class that ended on its Krylov
+estimate) satisfies
 r32 + `DEVICE_MARGIN` ≤ tolerance is accepted without the float64 check and reports
 r32 + `DEVICE_MARGIN`; its float32 GMRES aims at tolerance − `DEVICE_MARGIN`. Every other class,
 every class with `metal.configure(host_check=True)`, and every class at a tolerance at or below
@@ -212,3 +215,69 @@ error as in the configuration, against native on the same start:
   most 5.8e-7.
 - Next bound of the 512² march: the GPU, 152 ms summed over the two lanes against 113 ms of
   wall, with 19 of its 53–59 device applications the acceptance residuals of formed classes.
+
+## Acceptance without a device application (2026-12-04)
+
+The device now tests the float32 residual each class ended on (`gmres_control.h`): the one
+formed from its last Krylov basis (r = −Σ formed_i U_i, no operator application) when the
+cycle met the target, else the operator's (after a restart, or a warm start that already met
+it). A class with that r32 + `DEVICE_MARGIN` ≤ tolerance is accepted and reports the sum; no
+class takes a further device application, so the 19 calls a solve the true residuals cost are
+gone. `host_check=True` still checks every class in float64; `DEVICE_MARGIN` stays 1e-6.
+
+What it guarantees: a class is accepted only when the residual it reports, r32 + 1e-6, is at
+most the tolerance, and r32 is the residual of the δ returned. What it does not: r64 ≤
+r32 + 1e-6 is measured, not rigorous; nothing bounds it outside the measured cases.
+
+- Margin: |r32 − r64| per class, r32 as above, r64 the float64 check of the δ the patch
+  returns (scratch diagnostic build: every class checked, both printed; `quick/margin.py`,
+  `quick/diagbench.sh`, `quick/margin_table.py`). 5778 classes, 128² to 512²: the tests'
+  medium (`_medium`, 23 classes, 12 mm) with Gaussian, vortex and speckled beams, cold, the
+  4-slab march and its last slab solved again from its own solution (zero-cycle warm starts),
+  and the benchmark's 6-slab march (19 classes, 12.8 mm) at every start (cold, previous,
+  linear, quadratic). 5123 classes ended formed, 655 were zero-cycle warm starts, none ended
+  on a restart's residual.
+
+  | population | classes | max \|r32 − r64\| | median | margin / max |
+  |---|---|---|---|---|
+  | 1 W and 5 W, cold and march (the 2070 above) | 2070 | 1.38e-7 | 6.5e-9 | 7.3 |
+  | 1 W and 5 W, all | 4536 | 1.42e-7 (bench, 256², 1 W) | 7.8e-9 | 7.0 |
+  | zero-cycle warm starts, 1 W and 5 W | 448 | 1.16e-7 | – | 8.6 |
+  | zero-cycle warm starts, 0.2 W | 207 | 6.19e-7 | – | 1.6 |
+  | 0.2 W, all | 1242 | 6.26e-7 (vortex, 256², march) | 2.4e-8 | 1.6 |
+
+  The error grows as the drive weakens (about 1/power), and the formed residual is as close
+  to r64 as the true r32 of 0a0bb78 (max |formed − true r32| = 2.8e-8). At 0.2 W the margin
+  is 1.6 times the largest error, for this rule and the previous one alike.
+- Timed in one queue session on the M3 Max (16 threads, 19 classes × 5 populations, tolerance
+  1e-5, lanes 2; load 5.0–12.4, the solves' own threads included):
+  `bench_slab_march.py --window W --power P --tolerance 1e-5 --method native | metal
+  --host-check | metal`, slabs 3–5 × 3 reruns, median of 9 (min–max), ms; "0a0bb78" is the
+  default before this change, built from that commit in a second tree; "forced" is
+  `host_check=True` on this patch; GPU is `gpu_ms` summed over the two lanes:
+
+| window | power | start | native | metal forced | default 0a0bb78 | default, this patch | gain | calls 0a0bb78 / patch | GPU 0a0bb78 / patch | checked |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 128² | 5 W | march | 17.1 | 17.1 | 17.2 (16.0–17.9) | 13.5 (12.5–14.4) | 21 % | 57–59 / 38–40 | 10.3 / 8.3 | 0 |
+| 256² | 5 W | march | 64.4 | 47.2 | 30.2 (26.9–32.5) | 25.6 (23.4–26.9) | 15 % | 53–59 / 37–40 | 26.7 / 22.3 | 0 |
+| 512² | 5 W | march | 271.4 | 196.7 | 115.0 (112.9–120.9) | 93.4 (86.8–95.7) | 19 % | 53–59 / 36–40 | 158.1 / 119.2 | 0 |
+| 128² | 1 W | march | 16.7 | 16.0 | 16.1 (15.4–18.6) | 12.8 (12.3–16.0) | 21 % | 55–59 / 37–40 | 10.0 / 8.2 | 0 |
+| 256² | 1 W | march | 67.5 | 46.9 | 30.3 (27.5–34.3) | 24.1 (23.0–27.6) | 20 % | 55–58 / 37–39 | 27.5 / 21.5 | 0 |
+| 512² | 1 W | march | 269.0 | 194.3 | 107.8 (98.7–114.6) | 88.1 (84.3–92.2) | 18 % | 48–55 / 34–37 | 144.5 / 113.7 | 0 |
+| 128² | 5 W | cold | 72.8 | 46.5 | 44.3 (39.4–48.8) | 41.3 (34.5–41.9) | 7 % | 168 / 149 | 32.6 / 30.7 | 0 |
+| 256² | 5 W | cold | 364.4 | 101.0 | 86.0 (82.4–88.7) | 83.6 (79.6–84.2) | 3 % | 168 / 149 | 99.1 / 96.4 | 0 |
+| 512² | 5 W | cold | 1396 | 351.9 | 313.0 (303.6–318.2) | 290.9 (285.3–302.2) | 7 % | 168 / 149 | 505.1 / 467.0 | 0 |
+| 128² | 1 W | cold | 60.4 | 40.2 | 38.9 (34.8–39.3) | 34.9 (29.4–40.4) | 10 % | 149 / 130 | 27.9 / 26.7 | 0 |
+| 256² | 1 W | cold | 291.0 | 89.2 | 74.0 (66.6–77.3) | 70.6 (67.1–72.5) | 5 % | 149 / 130 | 85.4 / 80.8 | 0 |
+| 512² | 1 W | cold | 1186 | 312.6 | 272.1 (266.8–283.2) | 252.2 (246.0–262.3) | 7 % | 149 / 130 | 439.7 / 404.8 | 0 |
+
+- No class was checked in float64 in any default solve here (checked = `Stats.host_checked`).
+  The march drops 15–21 % and the cold slab 3–10 %; the march's calls fall to forced's
+  (37–40 at 128², 36–40 at 512² 5 W), and at 512² the GPU sums 119 ms against 158 ms.
+- χ error (max|χ − χ_native| / max|χ_native − χ(0)|, `quick/chierr.py`: the bench's medium
+  marched with native, then one slab cold and from the quadratic start) is the same for this
+  patch, 0a0bb78 and forced, to the digits: cold 2.9e-7, 3.5e-7 and 4.2e-7 at 5 W (2.2e-7,
+  3.0e-7, 3.7e-7 at 1 W), quadratic 2.1e-7, 2.6e-7 and 3.7e-7 (2.0e-7, 3.0e-7, 3.4e-7), 128²
+  to 512². The cold χ and δ are bitwise those of 0a0bb78. From the quadratic start they
+  differ by at most 1.5e-11 in χ (max|χ| 2.2e-3), as 0a0bb78 differs from itself between
+  runs (three runs at 128² and 256², 5 W): the start is not bitwise reproducible.

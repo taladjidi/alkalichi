@@ -1,9 +1,10 @@
 """Operator calls and seconds of tier-2 march slabs against their initial guess, as one JSON line.
 
 Usage: uv run python benchmarks/bench_slab_march.py --window 256 [--slabs 6] [--threads 16]
-       [--full-table] [--method cuda|metal] [--host-check]
+       [--full-table] [--method cuda|metal] [--host-check] [--power 1]
 The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel = WINDOW * PIXEL
-/ window). A Gaussian beam whose power is multiplied by --power-drift and whose waist by
+/ window); --power sets the first slab's power (bench_slab_stages.POWER by default). A Gaussian
+beam whose power is multiplied by --power-drift and whose waist by
 --waist-drift from one slab to the next is marched with chi_map (--method, "native", "cuda" or "metal"),
 each slab started from the state of the one before. Every slab whose state holds
 EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
@@ -77,6 +78,9 @@ def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--window", type=int, default=WINDOW, help="pixels per side")
     parser.add_argument("--slabs", type=int, default=SLABS, help="intensities marched")
+    parser.add_argument(
+        "--power", type=float, default=POWER, help="first slab's beam power, W"
+    )
     parser.add_argument("--power-drift", type=float, default=POWER_DRIFT)
     parser.add_argument("--waist-drift", type=float, default=WAIST_DRIFT)
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
@@ -179,7 +183,7 @@ def main() -> None:
         _gpu_used() if args.method == "cuda" else 0
     )  # before the slab: the peaks include it
     for slab in range(args.slabs):
-        power = POWER * args.power_drift**slab
+        power = args.power * args.power_drift**slab
         waist = WAIST * args.waist_drift**slab
         intensity = _intensity(grid, power, waist)
         if state is not None and len(state.history) == EXTRAPOLATION_HISTORY:
@@ -201,7 +205,7 @@ def main() -> None:
         "method": args.method, "threads": None if args.method == "cuda" else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(grid.window_shape()), "box": list(grid.box_shape), "pixel_m": pixel, "pixels": pixels,
         "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
-        "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": POWER, "waist_m": WAIST,
+        "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": args.power, "waist_m": WAIST,
         "power_drift": args.power_drift, "waist_drift": args.waist_drift, "slabs": rows,
     }))  # fmt: skip
 

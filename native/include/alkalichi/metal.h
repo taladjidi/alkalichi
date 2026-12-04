@@ -25,10 +25,12 @@ extern "C" {
      reference x max(accept x inner_scale, 1e-6) (the float32 floor), with the CPU's reference
      tau |m (S - S0) p_th| (backend.h ak_slab_solve) formed in float64 on the host and accept = tolerance - 1e-6
      (the device margin), or the tolerance when the margin is off. Device acceptance (the default, while the
-     tolerance exceeds 1e-6): a class whose float32 true residual r32 (reference units, one more device application
-     for a class that ended on its Krylov estimate) is at most accept is accepted with residual r32 + 1e-6. The
-     margin is measured, not rigorous: 7.6 times the largest |r32 - r64| over 2070 classes
-     (benchmarks/profiles/2026-12-03-metal-solve.md). Every other class (all of them with ak_metal_options.host_check
+     tolerance exceeds 1e-6): a class whose float32 residual r32 (reference units: the one its GMRES ended on,
+     formed from its last Krylov basis or by the operator, with no further device application) has r32 + 1e-6 at
+     most the tolerance is accepted with residual r32 + 1e-6. The margin is measured, not rigorous: 7.0 times the
+     largest |r32 - r64| over 4536 classes at 1 W and 5 W, 1.6 times at 0.2 W (r64 the float64 residual;
+     benchmarks/profiles/2026-12-03-metal-solve.md); nothing bounds r64 by r32 + 1e-6 outside the measured
+     cases (a weaker beam, another medium). Every other class (all of them with ak_metal_options.host_check
      or a tolerance at or below 1e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
      CPU transport slab, delta the widened float32 solution that the call returns) while the device solves the next
      class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the

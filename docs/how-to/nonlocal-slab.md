@@ -171,19 +171,20 @@ default table), keep the default reduced table, or use a smaller window. A state
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
 
 On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 10⁻⁶ below
-`tolerance`. A velocity class whose float32 residual plus that margin meets `tolerance` is
-accepted on the GPU, and that sum is its residual. The margin is 7.6 times the largest
-float32 error of the residual measured on Gaussian, vortex and speckled beams: measured, not
-a rigorous bound. Any other class has its residual formed again in float64 on the CPU from
-the float32 solution widened to float64 (overlapped with the GPU's next class), and is
-refined if it misses `tolerance`. `alkalichi.metal.configure(host_check=True)` checks every
+`tolerance`. A velocity class whose float32 residual (the one its GMRES ended on, with no
+further GPU operator application) plus that margin meets `tolerance` is accepted on the GPU,
+and that sum is its residual. The margin is 7.0 times the largest float32 error of that
+residual measured on Gaussian, vortex and speckled beams at 1 W and 5 W, 1.6 times at 0.2 W:
+measured, not a rigorous bound. Any other class has its residual formed again in float64
+on the CPU from the float32 solution widened to float64 (overlapped with the GPU's next
+class), and is refined if it misses `tolerance`. `alkalichi.metal.configure(host_check=True)` checks every
 class that way, so that `state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or
 less every class is checked anyway. The state is float64 on the host as with `"native"`.
 Its $\chi$ differs from `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on
 4-slab marches (GMRES stops a step later than native's), 5.8 × 10⁻⁷ with `host_check`. In a
-march (`chi_map`'s default quadratic start) a slab takes 17.0, 30.9 and 113 ms at 128², 256²
-and 512² against 17.0, 65.7 and 281 ms with `"native"` (16.4, 46.8 and 196 ms with
-`host_check`); a cold slab 45, 84 and 309 ms against 74, 340 and 1376 ms. These are medians
+march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and 93.4 ms at 128², 256²
+and 512² against 17.1, 64.4 and 271 ms with `"native"` (17.1, 47.2 and 197 ms with
+`host_check`); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These are medians
 of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default reduced
 table (19 classes × 5 populations)
 (`benchmarks/profiles/2026-12-03-metal-solve.md`). It is never picked by default; the Metal library is built by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves

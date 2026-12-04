@@ -142,8 +142,8 @@ One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax
 128², and 5.0 s against 47 s at 512² (8 populations, tolerance 10⁻⁶). At 512² × 25 µm a march slab
 (default table and tolerance) takes 0.94–1.04 s with `"cuda"` on an RTX 3050 against
 2.51–2.74 s with `"native"` on the 8 threads of the same machine's Ryzen 3 4100; on an
-M3 Max (16 threads, tolerance 10⁻⁵) it takes 113 ms with `"metal"` (196 ms with every class
-checked in float64) against 281 ms with `"native"`. The four agree to the tolerance and a state of one starts another.
+M3 Max (16 threads, tolerance 10⁻⁵) it takes 93 ms with `"metal"` (197 ms with every class
+checked in float64) against 271 ms with `"native"`. The four agree to the tolerance and a state of one starts another.
 
 The CPU and CUDA solvers end a velocity class without a last operator application when the
 residual formed from its Krylov basis meets the tolerance: 19 calls fewer per solve, one
