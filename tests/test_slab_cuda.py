@@ -35,6 +35,8 @@ from conftest import (
     operator_residuals,
     probe_classes,
     synthetic_case,
+    two_axis_create_status,
+    two_readout_solve_status,
 )
 from jax import tree_util
 
@@ -750,3 +752,20 @@ def test_cuda_march_keeps_the_callers_states():
     for held, copies in zip(states, kept, strict=True):
         for array, copied in zip((held.deviation, *held.history), copies, strict=True):
             np.testing.assert_array_equal(np.asarray(array), copied)
+
+
+@needs_device
+def test_cuda_create_rejects_two_intensity_axes():
+    """The shared tables are built with one axis only: a medium with n_defect_nodes = 2 is AK_E_SHAPE."""
+    assert two_axis_create_status(cuda._library()) == AK_E_SHAPE
+
+
+@needs_device
+def test_cuda_solve_rejects_two_readouts():
+    """n_readouts = 2 is the CPU library's two-beam solve only: AK_E_SHAPE here."""
+    medium, radius = _medium(SMALL_WINDOW)
+    chi_map(medium, np.zeros_like(radius), method="cuda")
+    status = two_readout_solve_status(
+        cuda._library(), medium.slabs["cuda"], cuda._context()
+    )
+    assert status == AK_E_SHAPE

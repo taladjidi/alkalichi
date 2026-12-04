@@ -52,11 +52,12 @@ of different $F$) is a fast variable $f$.
 The generator and the two readout rows (one per line) are tabulated on a grid in
 $(I_f, I_d)$ and interpolated bilinearly in the logarithms of the intensities
 ({func}`~alkalichi.pumping.build_two_beam_table`). One slab solve transports the ground
-block once and gives both maps ({func}`~alkalichi.nonlocal_chi.chi_maps`). The solve holds
-$S$ and its preconditioner for every pixel and class, $n_v \times 18^2 \times 8$ B each per
-pixel: 2.9 GB each on a 256 × 256 window with 17 classes, 90 MB on a 2048-node radial grid.
-It therefore suits radial grids and small plane windows; a plane window of NLSE's size needs
-a native port.
+block once and gives both maps ({func}`~alkalichi.nonlocal_chi.chi_maps`). With `"jax"`
+the solve holds $S$ and its preconditioner for every pixel and class,
+$n_v \times 18^2 \times 8$ B each per pixel: 2.9 GB each on a 256 × 256 window with
+17 classes, 90 MB on a 2048-node radial grid. `"native"`, the default on a plane grid, keeps
+the tables at the $(I_f, I_d)$ nodes and interpolates the four nodes around each pixel as it
+applies them, as the one-beam slab does with two.
 
 ## Slaving and its limit
 

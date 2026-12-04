@@ -13,7 +13,10 @@
 // and the CUDA kernels (native/cuda): g x g products with column-major blocks, the drive, the warm
 // start, the chi readout and the node lookup. Templated on the number of ground states G so that
 // the products unroll at G = 8 and G = 5; G = 0 takes g at run time. The products and the drive
-// also take the real type T (double on the CPU; float in the CUDA float32 solve).
+// also take the real type T (double on the CPU; float in the CUDA float32 solve).// The overloads
+// on Corners interpolate bilinearly between the four table nodes of a slab of two intensity axes;
+// the one-axis functions are the one-beam path, untouched so that it stays bit for bit what it was
+// (floating-point contraction follows the expression's form).
 
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {
@@ -38,6 +41,46 @@ AK_HOST_DEVICE inline void matvec(int64_t g_, const T* a, const T* y, T* out) {
     for (int64_t j = 1; j < g; ++j) {
         for (int64_t i = 0; i < g; ++i) {
             out[i] += a[j * g + i] * y[j];
+        }
+    }
+}
+
+// Where one window pixel's table entries lie on the node grid [n_nodes][n_defect] of a slab of two
+// intensity axes (g x g blocks, or [V][g] readout or trace rows): entry e of node (i, k) at low[e],
+// of (i + 1, k) at low[along + e], of (i, k + 1) at low[across + e]. The pixel takes
+// (1 - u)((1 - t) X[i][k] + t X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1])
+// (pumping.py interpolate_grid).
+template <class T> struct Corners {
+    const T* low;
+    int64_t along, across;
+    T t, u;
+};
+
+// Entry e of the pixel's interpolated table.
+template <class T> AK_HOST_DEVICE inline T interpolate(const Corners<T>& c, int64_t e) {
+    const T low = (T(1) - c.t) * c.low[e] + c.t * c.low[c.along + e];
+    const T high = (T(1) - c.t) * c.low[c.across + e] + c.t * c.low[c.across + c.along + e];
+    return (T(1) - c.u) * low + c.u * high;
+}
+
+// out = A y, A the pixel's interpolated g x g block: the four node blocks weighted per column.
+template <int G, class T>
+AK_HOST_DEVICE inline void matvec_bilinear(int64_t g_, const Corners<T>& c, const T* y, T* out) {
+    const int64_t g = width<G>(g_);
+    const T* a00 = c.low;
+    const T* a10 = c.low + c.along;
+    const T* a01 = c.low + c.across;
+    const T* a11 = a10 + c.across;
+    const T w00 = (T(1) - c.u) * (T(1) - c.t), w10 = (T(1) - c.u) * c.t;
+    const T w01 = c.u * (T(1) - c.t), w11 = c.u * c.t;
+    for (int64_t i = 0; i < g; ++i) {
+        out[i] = T(0);
+    }
+    for (int64_t j = 0; j < g; ++j) {
+        const T y00 = w00 * y[j], y10 = w10 * y[j], y01 = w01 * y[j], y11 = w11 * y[j];
+        for (int64_t i = 0; i < g; ++i) {
+            const int64_t e = j * g + i;
+            out[i] += a00[e] * y00 + a10[e] * y10 + a01[e] * y01 + a11[e] * y11;
         }
     }
 }
@@ -75,6 +118,21 @@ AK_HOST_DEVICE inline void drive(int64_t g, const T* a0, T t, const T* outside, 
     }
 }
 
+// drive on two axes: d = (S - S0) p_th, S the pixel's interpolated block.
+template <class T>
+AK_HOST_DEVICE inline void drive(int64_t g, const Corners<T>& a, const T* outside, const T* thermal,
+                                 T* d) {
+    for (int64_t c = 0; c < g; ++c) {
+        d[c] = T(0);
+    }
+    for (int64_t h = 0; h < g; ++h) {
+        for (int64_t c = 0; c < g; ++c) {
+            const int64_t e = h * g + c;
+            d[c] += (interpolate(a, e) - outside[e]) * thermal[h];
+        }
+    }
+}
+
 // values = M^-1 values with M = (1 - t) M_i + t M_(i+1), a0 = M_i (LU with partial pivoting); a
 // singular M gives 0, starting the pixel from y = 0.
 template <int G>
@@ -84,6 +142,25 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const double* a0, double t
     int pivots[G > 0 ? G : MAX_GROUND];
     for (int64_t e = 0; e < gg; ++e) {
         a[e] = (1.0 - t) * a0[e] + t * a0[gg + e];
+    }
+    if (small_getrf(static_cast<int>(g), a, pivots) != 0) {
+        for (int64_t c = 0; c < g; ++c) {
+            values[c] = 0.0;
+        }
+    } else {
+        small_getrs(static_cast<int>(g), 1, a, pivots, values);
+    }
+}
+
+// unprecondition on two axes: M the pixel's interpolated node inverses.
+template <int G>
+AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Corners<double>& inverse,
+                                          double* values) {
+    const int64_t g = width<G>(g_), gg = g * g;
+    double a[G > 0 ? G * G : MAX_GROUND * MAX_GROUND];
+    int pivots[G > 0 ? G : MAX_GROUND];
+    for (int64_t e = 0; e < gg; ++e) {
+        a[e] = interpolate(inverse, e);
     }
     if (small_getrf(static_cast<int>(g), a, pivots) != 0) {
         for (int64_t c = 0; c < g; ++c) {
@@ -121,6 +198,28 @@ AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, con
             num_re += ((1.0 - t) * readout[2 * e] + t * readout[2 * (next + e)]) * f;
             num_im += ((1.0 - t) * readout[2 * e + 1] + t * readout[2 * (next + e) + 1]) * f;
             den += ((1.0 - t) * trace[e] + t * trace[next + e]) * f;
+        }
+        re += num_re / den;
+        im += num_im / den;
+    }
+    chi[0] = re;
+    chi[1] = im;
+}
+
+// chi_pixel on two axes: the readout and trace rows interpolated at the pixel (Corners of [V][g]
+// rows, readout complex interleaved).
+AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, const double* thermal,
+                                     const Corners<double>& readout, const Corners<double>& trace,
+                                     const double* deviation, double* chi) {
+    double re = 0.0, im = 0.0;
+    for (int64_t v = 0; v < n_v; ++v) {
+        double num_re = 0.0, num_im = 0.0, den = 0.0;
+        for (int64_t c = 0; c < g; ++c) {
+            const int64_t e = v * g + c;
+            const double f = thermal[c] + (deviation != nullptr ? deviation[e * pixels] : 0.0);
+            num_re += interpolate(readout, 2 * e) * f;
+            num_im += interpolate(readout, 2 * e + 1) * f;
+            den += interpolate(trace, e) * f;
         }
         re += num_re / den;
         im += num_im / den;

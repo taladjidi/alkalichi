@@ -136,9 +136,9 @@ times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier
 
 | `method=` | Runs | Use it |
 |---|---|---|
-| `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it) |
+| `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it), but for Metal's boxes on a Mac; the two-beam default |
 | `"cuda"` | the same solve on an NVIDIA GPU in float32, each class accepted there by a measured margin or checked in float64, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
-| `"metal"` | GMRES in float32 on the Mac GPU, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | on request, on a Mac (built by default there, {doc}`nonlocal-slab`) |
+| `"metal"` | GMRES in float32 on the Mac GPU, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box at a tolerance above 10⁻⁶ (built by default there, {doc}`nonlocal-slab`) |
 | `"jax"` | JAX on the CPU | fallback; the only one on a radial grid or under `jax.jit` |
 
 One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax"` at

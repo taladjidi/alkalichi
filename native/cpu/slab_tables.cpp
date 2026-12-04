@@ -22,14 +22,22 @@ bool nodes_valid(const double* nodes, int64_t n_nodes) {
     return valid;
 }
 
-ak_status check_medium(const ak_slab_medium& m) {
+ak_status check_medium(const ak_slab_medium& m, bool two_axes) {
+    if (m.n_defect_nodes < 1) {
+        return AK_E_SHAPE;
+    }
+    const bool defect = m.n_defect_nodes != 1; // its nodes are read
     if (m.mask == nullptr || m.multiplier == nullptr || m.nodes == nullptr ||
-        m.generator == nullptr || m.outside == nullptr) {
+        m.generator == nullptr || m.outside == nullptr || (defect && m.defect_nodes == nullptr)) {
         return AK_E_ARG;
     }
     if (!aligned(m.mask) || !aligned(m.multiplier) || !aligned(m.nodes) || !aligned(m.generator) ||
-        !aligned(m.outside)) {
+        !aligned(m.outside) || (defect && !aligned(m.defect_nodes))) {
         return AK_E_ALIGN;
+    }
+    if (defect &&
+        (!two_axes || m.n_defect_nodes < 2 || !nodes_valid(m.defect_nodes, m.n_defect_nodes))) {
+        return AK_E_SHAPE;
     }
     const bool box = m.box_x >= 1 && m.box_y >= 1;
     const bool window = m.window_x >= 1 && m.window_y >= 1 && m.offset_x >= 0 && m.offset_y >= 0 &&
@@ -86,15 +94,16 @@ void transpose_block(int64_t g, const double* src, double* dst) {
     }
 }
 
-// S nodes [n_nodes][V][g][g] row-major -> [V][n_nodes][g][g] column-major; S0 likewise.
+// S nodes [n_nodes][n_defect][V][g][g] row-major -> [V][n_nodes][n_defect][g][g] column-major
+// (flat node k = i n_defect + j); S0 likewise.
 void copy_tables(const ak_slab_medium& m, SlabTables& s) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    s.generator.resize(static_cast<std::size_t>(s.n_velocity * s.n_nodes * gg));
+    const int64_t gg = s.n_ground * s.n_ground, n_k = s.n_nodes * s.n_defect;
+    s.generator.resize(static_cast<std::size_t>(s.n_velocity * n_k * gg));
     s.outside.resize(static_cast<std::size_t>(s.n_velocity * gg));
     for (int64_t v = 0; v < s.n_velocity; ++v) {
-        for (int64_t k = 0; k < s.n_nodes; ++k) {
+        for (int64_t k = 0; k < n_k; ++k) {
             transpose_block(s.n_ground, m.generator + (k * s.n_velocity + v) * gg,
-                            s.generator.data() + (v * s.n_nodes + k) * gg);
+                            s.generator.data() + (v * n_k + k) * gg);
         }
         transpose_block(s.n_ground, m.outside + v * gg, s.outside.data() + v * gg);
     }
@@ -119,6 +128,7 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
     s.n_velocity = m.n_velocity;
     s.n_ground = m.n_ground;
     s.n_nodes = m.n_nodes;
+    s.n_defect = m.n_defect_nodes;
     s.rate = m.rate;
 }
 
@@ -151,16 +161,16 @@ void invert_tables(SlabTables& s, double tau, int32_t threads) {
     s.inverse_outside.resize(s.outside.size());
     const double* generator = s.generator.data();
     double* inverse = s.inverse.data();
-    parallel_for(s.n_velocity * s.n_nodes, threads, BLOCK_CHUNK, [=](int64_t b, int32_t) {
-        invert_block(g, tau, generator + b * gg, inverse + b * gg);
-    });
+    parallel_for(
+        s.n_velocity * s.n_nodes * s.n_defect, threads, BLOCK_CHUNK,
+        [=](int64_t b, int32_t) { invert_block(g, tau, generator + b * gg, inverse + b * gg); });
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s) {
-    const ak_status checked = check_medium(m);
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes) {
+    const ak_status checked = check_medium(m, two_axes);
     if (checked != AK_OK) {
         return checked;
     }
@@ -172,18 +182,27 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s) {
     copy_multiplier(m.multiplier, s);
     copy_tables(m, s);
     s.nodes.assign(m.nodes, m.nodes + s.n_nodes);
+    if (s.n_defect > 1) {
+        s.defect_nodes.assign(m.defect_nodes, m.defect_nodes + s.n_defect);
+    } else {
+        // one intensity axis: defect_nodes is not read
+    }
     return AK_OK;
 }
 
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
-                        const double* chi, const ak_slab_report* report) {
+                        const double* chi, const ak_slab_report* report, bool readouts) {
     if (p == nullptr || deviation == nullptr || chi == nullptr || report == nullptr ||
         p->intensity == nullptr || p->thermal == nullptr || p->readout == nullptr ||
         p->trace == nullptr) {
         return AK_E_ARG;
     }
-    if (p->restart < 1 || p->restart > AK_SLAB_MAX_RESTART || p->max_restarts < 0) {
+    if (p->restart < 1 || p->restart > AK_SLAB_MAX_RESTART || p->max_restarts < 0 ||
+        p->n_readouts < 1) {
         return AK_E_ARG;
+    }
+    if (p->n_readouts > 1 && !readouts) {
+        return AK_E_SHAPE;
     }
     const bool all_aligned = aligned(p->intensity) && aligned(p->thermal) && aligned(p->readout) &&
                              aligned(p->trace) && aligned(initial) && aligned(deviation) &&
@@ -201,6 +220,9 @@ ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double
     if (!(aligned(fine->intensity) && aligned(fine->thermal) && aligned(fine->readout) &&
           aligned(fine->trace) && aligned(deviation) && aligned(chi))) {
         return AK_E_ALIGN;
+    }
+    if (s.n_defect > 1) {
+        return AK_E_SHAPE; // the fine readout of two axes is not ported
     }
     const int64_t rows = fine->factor_x * s.window_x, columns = fine->factor_y * s.window_y;
     for (int64_t u = 0; u < rows; ++u) {

@@ -23,6 +23,7 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import (
     build_pumping_table,
+    interpolate_grid,
     interpolation_weights,
 )
 from conftest import (
@@ -252,7 +253,7 @@ def _medium_struct(case, **changes):
     fields = {
         "box_x": SYNTHETIC_BOX[0], "box_y": SYNTHETIC_BOX[1], "window_x": case["window_shape"][0],
         "window_y": case["window_shape"][1], "offset_x": case["offset"][0], "offset_y": case["offset"][1],
-        "n_velocity": SYNTHETIC_CLASSES, "n_ground": SYNTHETIC_GROUND, "n_nodes": SYNTHETIC_NODES, "rate": case["rate"],
+        "n_velocity": SYNTHETIC_CLASSES, "n_ground": SYNTHETIC_GROUND, "n_nodes": SYNTHETIC_NODES, "n_defect_nodes": 1, "rate": case["rate"],
         **{k: a.ctypes.data for k, a in zip(("mask", "multiplier", "nodes", "generator", "outside"), arrays, strict=True)},
     }  # fmt: skip
     return native._SlabMedium(**{**fields, **changes}), arrays
@@ -470,3 +471,126 @@ def test_node_lookup_matches_interpolation_weights():
                 )
         finally:
             native.slab_destroy(slab_id)
+
+
+DEFECT_NODES = (0.0, 5.0, 50.0)  # W/m^2; I_d nodes of the two-axis synthetic slab
+DEFECT_OVERSHOOT = (
+    1.3  # of the last defect node: the largest I_d, so a clamped pixel exists
+)
+GRID_RTOL = 1e-14  # relative; the same bilinear sum in another order, measured 1.9e-16
+TABLE_SPREAD = (
+    0.4  # relative change of S between two defect nodes: distinct blocks, same scale
+)
+
+
+def _two_axis_case() -> dict:
+    """The synthetic case with a defect axis: generator [n_nodes, n_d, V, g, g], and I = [I_f, I_d]."""
+    case = synthetic_case()
+    rng = np.random.default_rng(SEED)
+    single = np.asarray(case["nodes"])
+    generator = np.stack(
+        [single * (1 + TABLE_SPREAD * k) for k in range(len(DEFECT_NODES))], axis=1
+    )
+    defect = rng.uniform(0.0, DEFECT_OVERSHOOT * DEFECT_NODES[-1], case["window_shape"])
+    return {
+        **case,
+        "nodes": generator,
+        "intensity": np.stack([np.asarray(case["intensity"]), defect]),
+    }
+
+
+def _create_two_axes(case) -> int:
+    return native.slab_create(
+        np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
+        np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
+        case["window_shape"], case["offset"], defect_nodes=np.array(DEFECT_NODES),
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("n_defect", "defect_nodes", "status"),
+    [
+        (0, None, "AK_E_SHAPE"),  # no axis at all, not "two axes"
+        (2, None, "AK_E_ARG"),  # nodes read but null
+        (2, (0.0, 0.0), "AK_E_SHAPE"),  # not increasing
+        (2, (1.0, 2.0), "AK_E_SHAPE"),  # does not start at 0
+        (2, (0.0, math.nan), "AK_E_SHAPE"),
+    ],
+)
+def test_create_rejects_bad_defect_axis(n_defect, defect_nodes, status):
+    nodes = None if defect_nodes is None else np.array(defect_nodes)
+    medium, _arrays = _medium_struct(
+        synthetic_case(),
+        n_defect_nodes=n_defect,
+        defect_nodes=None if nodes is None else nodes.ctypes.data,
+    )
+    assert _raw_create(medium) == _status(status)
+
+
+def test_solve_rejects_no_readout():
+    """n_readouts < 1 is a solve argument (ak_slab_problem), not a medium field: AK_E_ARG."""
+    case = synthetic_case()
+    slab_id = _create(case)
+    try:
+        dummy = np.zeros(SYNTHETIC_GROUND)
+        problem = native._SlabProblem(
+            *(dummy.ctypes.data,) * 4, 1e-6, 1, 1, 0  # intensity..trace, tol, restart, max_restarts, n_readouts
+        )  # fmt: skip
+        context = native._Context(
+            None, native.AK_HOST, 1, native.PRECISIONS["float64"], 0.0
+        )
+        status = native._load().ak_slab_solve(
+            slab_id, ctypes.pointer(context), ctypes.pointer(problem),
+            None, dummy.ctypes.data, dummy.ctypes.data, ctypes.pointer(native._SlabReport()),
+        )  # fmt: skip
+        assert status == _status("AK_E_ARG")
+    finally:
+        native.slab_destroy(slab_id)
+
+
+def test_fine_chi_rejects_two_axes():
+    """The fine readout is not ported to two axes: AK_E_SHAPE, after the argument checks."""
+    slab_id = _create_two_axes(_two_axis_case())
+    try:
+        dummy = np.zeros(SYNTHETIC_GROUND)
+        fine = native._SlabFine(1, 1, *(dummy.ctypes.data,) * 5)
+        context = native._Context(
+            None, native.AK_HOST, 1, native.PRECISIONS["float64"], 0.0
+        )
+        status = native._load().ak_slab_fine_chi(
+            slab_id, ctypes.pointer(context), ctypes.pointer(fine), dummy.ctypes.data, dummy.ctypes.data
+        )  # fmt: skip
+        assert status == _status("AK_E_SHAPE")
+    finally:
+        native.slab_destroy(slab_id)
+
+
+def test_two_axis_interpolation_is_pumping_interpolate_grid():
+    """Flat node i n_d + k and weights [t, u] are interpolation_weights per axis; they rebuild interpolate_grid."""
+    case = _two_axis_case()
+    nodes, defect_nodes = np.asarray(case["intensities"]), np.array(DEFECT_NODES)
+    n_defect = len(DEFECT_NODES)
+    slab_id = _create_two_axes(case)
+    try:
+        native.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
+        flat, weight = native.slab_interpolation(slab_id)
+    finally:
+        native.slab_destroy(slab_id)
+    window = case["window_shape"]
+    assert flat.shape == tuple(window)
+    assert weight.shape == (2, *window)
+    fluid = interpolation_weights(nodes, case["intensity"][0])
+    defect = interpolation_weights(defect_nodes, case["intensity"][1])
+    assert (case["intensity"][1] > defect_nodes[-1]).any()  # a clamped pixel is covered
+    np.testing.assert_array_equal(flat, fluid[0] * n_defect + defect[0])
+    np.testing.assert_allclose(weight[0], fluid[1], rtol=0, atol=LOOKUP_ATOL)
+    np.testing.assert_allclose(weight[1], defect[1], rtol=0, atol=LOOKUP_ATOL)
+    values = np.arange(len(nodes) * n_defect, dtype=np.float64).reshape(-1, n_defect)
+    i, k = flat // n_defect, flat % n_defect
+    t, u = weight
+    rebuilt = (1 - u) * ((1 - t) * values[i, k] + t * values[i + 1, k]) + u * (
+        (1 - t) * values[i, k + 1] + t * values[i + 1, k + 1]
+    )
+    np.testing.assert_allclose(
+        rebuilt, interpolate_grid(values, fluid, defect), rtol=GRID_RTOL, atol=0
+    )

@@ -388,8 +388,14 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
                 double* deviation, double* chi, ak_slab_report& report) {
     const int32_t threads = apply_threads(s, ctx);
     Clock::time_point start = Clock::now();
-    report.tau = dwell_time(s, p.intensity, threads, nullptr);
-    prepare(s, ctx, report.tau, p.intensity);
+    if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
+        lookup_nodes(s, p.intensity, threads);
+        report.tau = dwell_time(s, drive_strength(s, p.thermal, threads).data(), threads, nullptr);
+        finish_prepare(s, report.tau, threads);
+    } else {
+        report.tau = dwell_time(s, p.intensity, threads, nullptr);
+        prepare(s, ctx, report.tau, p.intensity);
+    }
     report.stage_ms[STAGE_SETUP] += elapsed_ms(start);
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
@@ -423,8 +429,11 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         report.sweep_bytes += kr.moved * n * static_cast<int64_t>(sizeof(double));
     }
     start = Clock::now();
-    const ChiTables tables{p.thermal, p.readout, p.trace};
-    chi_readout(s, tables, deviation, chi, threads);
+    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // entries per readout
+    for (int64_t r = 0; r < p.n_readouts; ++r) {
+        const ChiTables tables{p.thermal, p.readout + 2 * r * table, p.trace};
+        chi_readout(s, tables, deviation, chi + 2 * r * s.window_x * s.window_y, threads);
+    }
     report.stage_ms[STAGE_READOUT] += elapsed_ms(start);
     return AK_OK;
 }
@@ -483,7 +492,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (context != AK_OK) {
             return context;
         }
-        const ak_status checked = check_problem(problem, initial, deviation, chi, report);
+        const ak_status checked = check_problem(problem, initial, deviation, chi, report, true);
         if (checked != AK_OK) {
             return checked;
         }

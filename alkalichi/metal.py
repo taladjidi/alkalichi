@@ -328,7 +328,7 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
 def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
     """The window's interpolation of a Metal slab's last prepare or solve, as native.slab_interpolation."""
     return native._slab_interpolation(
-        _library(), slab_shape(slab_id).window_shape, slab_id, native._check_status
+        _library(), slab_shape(slab_id), slab_id, native._check_status
     )
 
 

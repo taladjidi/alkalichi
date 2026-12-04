@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 20 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid, 20: the CUDA library's ak_slab_fine_chi takes AK_F32 and AK_MIXED); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 21 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid, 20: the CUDA library's ak_slab_fine_chi takes AK_F32 and AK_MIXED, 21: two intensity axes (ak_slab_medium.n_defect_nodes and defect_nodes) and ak_slab_problem.n_readouts); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -66,8 +66,8 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
    create are the pool's (Pool::max_threads, one per CPU of the process's affinity mask on Linux, as
    os.process_cpu_count; one per hardware thread on macOS), one scratch slot each. Calls on one slab
    are serialised by its lock (two threads may call them; one runs at a time); distinct slabs run concurrently.
-   Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, nodes or class out of range, precision not
-   AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
+   Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, nodes or class out of range, two intensity axes on
+   the CUDA or Metal library, precision not AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
    before prepare, or an FFTW plan failed; AK_E_MEMORY allocation failed. An exactly singular 1 - tau S_k gives NaN
    in that node's inverse (no status). */
 #define AK_SLAB_STAGES 3 /* stage_ms of ak_slab_apply: pass 1 rows (M, gamma_c + S, r2c), pass 2 column bands (c2c, multiplier, c2c), pass 3 rows (c2r, M y - conv) */
@@ -77,12 +77,14 @@ typedef struct {
   int32_t window_x, window_y;      /* Wx, Wy >= 1: window pixels */
   int32_t offset_x, offset_y;      /* box index of window pixel [0][0]; the window lies inside the box */
   int32_t n_velocity, n_ground;    /* V >= 1; 1 <= g <= 32 */
-  int32_t n_nodes;                 /* table nodes >= 2 */
+  int32_t n_nodes;                 /* table nodes >= 2 (of the fluid intensity I_f with two axes) */
+  int32_t n_defect_nodes;          /* 1: one intensity axis; >= 2: a second axis, the defect intensity I_d (CPU library only) */
   double rate;                     /* gamma_c, s^-1 */
   const double *mask;              /* [Bx][By] 0 or 1, the 1s of each row contiguous: the cell */
   const double *multiplier;        /* [Bx][By/2+1] G~ on the rfft2 grid, unnormalised: the slab applies 1/(Bx By) */
   const double *nodes;             /* [n_nodes] table intensities I_k, W/m^2: 0 = I_0 < I_1 < ... < I_(n_nodes-1), finite */
-  const double *generator;         /* [n_nodes][V][g][g] S at the table nodes, row-major g x g */
+  const double *defect_nodes;      /* [n_defect_nodes] I_d nodes as nodes; NULL (not read) for n_defect_nodes 1 */
+  const double *generator;         /* [n_nodes][n_defect_nodes][V][g][g] S at the table nodes, row-major g x g */
   const double *outside;           /* [V][g][g] S0, off the window */
 } ak_slab_medium;
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE) */
@@ -94,11 +96,16 @@ ak_status ak_slab_destroy(ak_slab slab);
    NaN takes i = n_nodes-2 and t = NaN: that pixel's M and S are NaN, the convolution spreads it, and ak_slab_solve
    reports residual NaN (no status: chi_map raises "did not converge").
    Computes the interpolation (on ak_slab_apply's threads) and the node inverses (1 - tau S_k)^-1 of every class once;
-   ak_slab_apply reuses them until the next prepare. */
-ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[Wx][Wy] W/m^2*/);
-/* The interpolation of the last prepare or solve (node index i and weight t per window pixel), for tests. AK_E_PLAN
-   unknown slab or none prepared, AK_E_ARG null pointer, AK_E_ALIGN pointer off the ABI alignment. */
-ak_status ak_slab_interpolation(ak_slab slab, int32_t *node_index /*[Wx][Wy]*/, double *node_weight /*[Wx][Wy]*/);
+   ak_slab_apply reuses them until the next prepare.
+   TWO AXES (n_defect_nodes >= 2): the intensity is [2][Wx][Wy], I_f then I_d; each is looked up on its own nodes as
+   above, (i, t) on nodes and (k, u) on defect_nodes, and pixel w takes the bilinear (1 - u)((1 - t) X[i][k] + t
+   X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1]) of S, of the node inverses and of the readout tables
+   (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1, bit for bit as ABI 20. */
+ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[axes][Wx][Wy] W/m^2*/);
+/* The interpolation of the last prepare or solve, for tests: node index i n_defect_nodes + k and weights t (then u
+   with two axes) per window pixel. AK_E_PLAN unknown slab or none prepared, AK_E_ARG null pointer, AK_E_ALIGN pointer
+   off the ABI alignment. */
+ak_status ak_slab_interpolation(ak_slab slab, int32_t *node_index /*[Wx][Wy]*/, double *node_weight /*[axes][Wx][Wy]*/);
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
@@ -108,22 +115,24 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    whose Givens estimate meets the tolerance forms its residual from its basis (A M V = V Hbar to rounding); if that
    meets it too, the class ends with delta = M y per pixel and no operator call. Else, and after a breakdown, the true
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
-   on the window and the mask; the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
+   on the window and the mask; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
+   ground states (nonlocal_chi._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
    first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class without drive gets delta = 0 and
    residual 0. The Krylov basis lives in an anonymous private mmap kept with the slab for its next solve (remapped when restart
    or the shapes change, freed by ak_slab_destroy). deviation may alias initial.
-   Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART] or
-   max_restarts < 0. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
+   Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART],
+   max_restarts < 0 or n_readouts < 1. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
 #define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
 #define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout */
 typedef struct {
-  const double *intensity;   /* [Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare */
+  const double *intensity;   /* [axes][Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare */
   const double *thermal;     /* [g] p_th */
-  const double *readout;     /* [n_nodes][V][g] complex, interleaved (re, im) */
-  const double *trace;       /* [n_nodes][V][g] */
+  const double *readout;     /* [n_readouts][n_nodes][n_defect_nodes][V][g] complex, interleaved (re, im) */
+  const double *trace;       /* [n_nodes][n_defect_nodes][V][g] */
   double tolerance;          /* relative residual */
   int32_t restart;           /* Krylov dimension in [1, AK_SLAB_MAX_RESTART] */
   int32_t max_restarts;      /* >= 0 */
+  int32_t n_readouts;        /* >= 1 (1 only, from the CUDA and Metal libraries): chi of each readout table */
 } ak_slab_problem;
 typedef struct {
   double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (formed or by the operator; CUDA AK_MIXED: its bound, cuda.h); NaN if any is NaN */
@@ -136,7 +145,7 @@ typedef struct {
 } ak_slab_report;
 ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
                         const double *initial /*[V][g][P] delta0 or NULL*/, double *deviation /*[V][g][P]*/,
-                        double *chi /*[Wx][Wy] complex interleaved*/, ak_slab_report *report);
+                        double *chi /*[n_readouts][Wx][Wy] complex interleaved*/, ak_slab_report *report);
 /* Fine readout of a coarse slab (nonlocal_chi.chi_map with an intensity fx x fy times finer than the window): chi on
    the fine window [fx Wx][fy Wy]. Fine pixel (u, w) lies at coarse window coordinates (u / fx, w / fy); its deviation
    is the Lagrange interpolation, along x then along y, of `deviation` (ak_slab_solve's, packed) at those of the box
@@ -146,7 +155,7 @@ ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_probl
    intensity (node lookup as ak_slab_prepare). Factor 1 on both axes, with runs the mask's on the window, gives
    ak_slab_solve's chi bit for bit. The fine deviation is never stored. Needs no prepare; runs on
    min(ctx->n_threads, threads at create) threads. Errors: AK_E_PLAN unknown slab; AK_E_ARG null pointer or a factor
-   < 1; AK_E_SHAPE precision not AK_F64 or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
+   < 1; AK_E_SHAPE precision not AK_F64, a slab of two intensity axes, or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
    bytes; AK_E_DEVICE memory not AK_HOST; AK_E_MEMORY allocation failed. */
 typedef struct {
   int32_t factor_x, factor_y; /* fx, fy >= 1: fine pixels per window pixel along x and y */

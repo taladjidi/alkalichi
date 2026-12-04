@@ -320,3 +320,38 @@ def two_pairs() -> Basis:
         jumps.append(jump)
     basis = _basis(labels, [0, 1], [2, 3], pi_dipole, jumps, [1 / 2, 1 / 2, 0, 0])
     return dataclasses.replace(basis, resolution="zeeman")
+
+
+def two_axis_create_status(lib) -> int:
+    """ak_slab_create of library lib (CUDA or Metal) on the synthetic medium with a second intensity axis."""
+    case = synthetic_case()
+    arrays = [
+        np.ascontiguousarray(case[k], dtype=np.float64)
+        for k in ("mask", "multiplier", "intensities", "nodes", "outside")
+    ] + [np.array([0.0, 1.0])]  # the I_d nodes
+    mask, multiplier, nodes, generator, outside, defect = (
+        a.ctypes.data for a in arrays
+    )
+    medium = native._SlabMedium(
+        *SYNTHETIC_BOX, *case["window_shape"], *case["offset"], SYNTHETIC_CLASSES, SYNTHETIC_GROUND,
+        SYNTHETIC_NODES, len(arrays[-1]), case["rate"], mask, multiplier, nodes, defect, generator, outside,
+    )  # fmt: skip
+    out = ctypes.c_int64(-1)
+    return int(lib.ak_slab_create(ctypes.pointer(medium), ctypes.pointer(out)))
+
+
+def two_readout_solve_status(lib, slab_id: int, context) -> int:
+    """ak_slab_solve of library lib on slab slab_id with n_readouts = 2 (the CPU library's only); arrays are dummies."""
+    dummy = np.zeros(SYNTHETIC_GROUND)
+    problem = native._SlabProblem(*(dummy.ctypes.data,) * 4, 1e-6, 1, 1, 2)
+    return int(
+        lib.ak_slab_solve(
+            slab_id,
+            ctypes.pointer(context),
+            ctypes.pointer(problem),
+            None,
+            dummy.ctypes.data,
+            dummy.ctypes.data,
+            ctypes.pointer(native._SlabReport()),
+        )
+    )

@@ -5,6 +5,7 @@
 #include "slab_operator.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -88,6 +89,13 @@ int64_t window_index(const Slab& s, int64_t x, int64_t j) {
     return (x - s.offset_x) * s.window_y + j - s.offset_y;
 }
 
+// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
+// entries per node (Corners).
+Corners<double> corners(const Slab& s, const double* table, int64_t size, int64_t w) {
+    return {table + s.node_index[w] * size, s.n_defect * size, size, s.node_weight[w],
+            s.defect_weight[w]};
+}
+
 template <int G> void gather(const Slab& s, const double* y, int64_t p, double* values) {
     for (int64_t c = 0; c < width<G>(s.n_ground); ++c) {
         values[c] = y[c * s.pixels + p];
@@ -98,7 +106,9 @@ template <int G> void gather(const Slab& s, const double* y, int64_t p, double* 
 template <int G>
 void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* y, double* x) {
     const int64_t gg = s.n_ground * s.n_ground;
-    if constexpr (G == G5) {
+    if (w >= 0 && s.n_defect > 1) {
+        matvec_bilinear<G>(s.n_ground, corners(s, k.inverse, gg, w), y, x);
+    } else if constexpr (G == G5) {
         if (w >= 0) {
             matvec_between5(k.inverse + s.node_index[w] * gg, s.node_weight[w], y, x);
         } else {
@@ -115,7 +125,9 @@ void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* 
 template <int G>
 void pump(const Slab& s, const ClassTables& k, int64_t w, const double* x, double* p) {
     const int64_t gg = s.n_ground * s.n_ground;
-    if constexpr (G == G5) {
+    if (w >= 0 && s.n_defect > 1) {
+        matvec_bilinear<G>(s.n_ground, corners(s, k.generator, gg, w), x, p);
+    } else if constexpr (G == G5) {
         if (w >= 0) {
             matvec_between5(k.generator + s.node_index[w] * gg, s.node_weight[w], x, p);
         } else {
@@ -210,7 +222,12 @@ double add_drive(const Slab& s, const ClassTables& k, const double* thermal, int
     double squares = 0.0;
     for (int64_t j = run.start; j < run.end; ++j) {
         const int64_t w = window_index(s, x, j);
-        drive(g, k.generator + s.node_index[w] * g * g, s.node_weight[w], k.outside, thermal, d);
+        if (s.n_defect > 1) {
+            drive(g, corners(s, k.generator, g * g, w), k.outside, thermal, d);
+        } else {
+            drive(g, k.generator + s.node_index[w] * g * g, s.node_weight[w], k.outside, thermal,
+                  d);
+        }
         for (int64_t c = 0; c < g; ++c) {
             rows[c * stride + j] += d[c];
             squares += d[c] * d[c];
@@ -313,7 +330,11 @@ void warm_row(const Slab& s, const ClassTables& k, double tau, const double* del
         gather<G>(s, delta, packed, values);
         if (j >= run.start && j < run.end) {
             const int64_t w = window_index(s, x, j);
-            unprecondition<G>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
+            if (s.n_defect > 1) {
+                unprecondition<G>(g, corners(s, k.inverse, g * g, w), values);
+            } else {
+                unprecondition<G>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
+            }
         } else {
             unprecondition_outside(g, k.outside, tau, values);
         }
@@ -331,10 +352,15 @@ void chi_row(const Slab& s, const ChiTables& tables, const double* deviation, do
     for (int64_t wy = 0; wy < s.window_y; ++wy) {
         const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
         const bool on_mask = j >= span.start && j < span.end;
-        const int64_t node = s.node_index[w] * n_v * g;
-        chi_pixel(g, n_v, s.pixels, tables.thermal, tables.readout + 2 * node, tables.trace + node,
-                  s.node_weight[w], on_mask ? deviation + span.packed + j - span.start : nullptr,
-                  chi + 2 * w);
+        const double* values = on_mask ? deviation + span.packed + j - span.start : nullptr;
+        if (s.n_defect > 1) {
+            chi_pixel(g, n_v, s.pixels, tables.thermal, corners(s, tables.readout, 2 * n_v * g, w),
+                      corners(s, tables.trace, n_v * g, w), values, chi + 2 * w);
+        } else {
+            const int64_t node = s.node_index[w] * n_v * g;
+            chi_pixel(g, n_v, s.pixels, tables.thermal, tables.readout + 2 * node,
+                      tables.trace + node, s.node_weight[w], values, chi + 2 * w);
+        }
     }
 }
 
@@ -385,6 +411,27 @@ double dwell_time(const Slab& s, const double* intensity, int32_t threads, doubl
         norm += partial[static_cast<std::size_t>(DWELL_SUMS * x + 1)];
     }
     return norm > 0.0 ? spread / norm : 0.0;
+}
+
+std::vector<double> drive_strength(const Slab& s, const double* thermal, int32_t threads) {
+    const int64_t g = s.n_ground, gg = g * g, wy = s.window_y;
+    const int64_t block = s.n_nodes * s.n_defect * gg;
+    std::vector<double> strength(static_cast<std::size_t>(s.window_x * wy));
+    parallel_for(s.window_x, threads, ROW_CHUNK, [&](int64_t wx, int32_t) {
+        double d[MAX_GROUND];
+        for (int64_t w = wx * wy; w < (wx + 1) * wy; ++w) {
+            double squares = 0.0;
+            for (int64_t v = 0; v < s.n_velocity; ++v) {
+                drive(g, corners(s, s.generator.data() + v * block, gg, w),
+                      s.outside.data() + v * gg, thermal, d);
+                for (int64_t c = 0; c < g; ++c) {
+                    squares += d[c] * d[c];
+                }
+            }
+            strength[static_cast<std::size_t>(w)] = std::sqrt(squares);
+        }
+    });
+    return strength;
 }
 
 void apply_preconditioner(const Slab& s, ClassTables k, const double* y, double* delta,

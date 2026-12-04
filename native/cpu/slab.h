@@ -47,9 +47,10 @@ class Mapping {
 };
 
 struct Slab : SlabTables {
-    std::vector<int32_t> node_index; // [Wx][Wy] set by ak_slab_prepare (node_lookup)
-    std::vector<double> node_weight; // [Wx][Wy]
-    ComplexBuffer spectrum;          // [g][Bx][half] of the class being applied
+    std::vector<int32_t> node_index;   // [Wx][Wy] i n_defect + k, set by lookup_nodes (node_lookup)
+    std::vector<double> node_weight;   // [Wx][Wy] t, of I_f's node i + 1
+    std::vector<double> defect_weight; // [Wx][Wy] u, of I_d's node k + 1; empty with one axis
+    ComplexBuffer spectrum;            // [g][Bx][half] of the class being applied
     std::vector<ThreadScratch> scratch;
     std::unique_ptr<BoxTransforms> transforms;
     // ak_slab_solve's Krylov vectors, kept for the next solve: its pages are faulted in already
@@ -74,8 +75,13 @@ ak_status check_context_f64(const ak_context* ctx);
 int32_t apply_threads(const Slab& s, const ak_context& ctx);
 // Doubles between the components of a scratch row (box_y rounded up to FFTW's alignment).
 int64_t row_stride(const Slab& s);
+// node_index, node_weight and defect_weight of every window pixel from the intensity [axes][Wx][Wy]
+// (node_lookup on each axis); clears prepared.
+void lookup_nodes(Slab& s, const double* intensity, int32_t threads);
+// The node inverses at tau after lookup_nodes; sets prepared.
+void finish_prepare(Slab& s, double tau, int32_t threads);
 // ak_slab_prepare once the arguments are checked: the window's interpolation from the intensity
-// [Wx][Wy] and the node inverses; prepared is false until both are complete.
+// [axes][Wx][Wy] and the node inverses; prepared is false until both are complete.
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
 // G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
 // (multiplier), rows (c2r, drain). Adds the wall ms of each pass to stage_ms[0..2] unless null.

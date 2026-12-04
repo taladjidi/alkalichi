@@ -472,9 +472,7 @@ def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
         ValueError: If the slab is unknown.
         RuntimeError: If ak_slab_interpolation fails (status named): AK_E_PLAN before a prepare.
     """
-    return native._slab_interpolation(
-        _library(), slab_shape(slab_id).window_shape, slab_id, _check
-    )
+    return native._slab_interpolation(_library(), slab_shape(slab_id), slab_id, _check)
 
 
 def slab_apply(slab_id: int, velocity: int, packed) -> tuple[np.ndarray, np.ndarray]:

@@ -8,8 +8,9 @@
 
 // The host side of a tier-2 plane slab (ak_slab_* in backend.h) that the CPU slab (slab.h) and the
 // CUDA slab (native/cuda/slab.h) share: argument checks, the mask's row segments and the tables.
-// Matrices are stored column-major per g x g block, class-major: [V][n_nodes][g][g], so that a
-// class's table is contiguous and A y is a sum of contiguous columns.
+// Matrices are stored column-major per g x g block, class-major: [V][n_nodes][n_defect][g][g], so
+// that a class's table is contiguous and A y is a sum of contiguous columns. One intensity axis is
+// n_defect = 1; with two, node (i, k) of I_f node i and I_d node k is block i n_defect + k.
 
 constexpr int32_t MAX_GROUND = 32; // ground states per class at most: the pixel kernels' stack
 
@@ -23,22 +24,24 @@ struct SlabTables {
     int64_t box_x = 0, box_y = 0, half = 0; // half = box_y / 2 + 1
     int64_t window_x = 0, window_y = 0, offset_x = 0, offset_y = 0;
     int64_t n_velocity = 0, n_ground = 0, n_nodes = 0, pixels = 0; // pixels = P
+    int64_t n_defect = 1; // I_d nodes; 1: one intensity axis
     double rate = 0.0;
-    std::vector<RowSpan> rows;      // [Bx]
-    std::vector<double> multiplier; // [Bx][half], times 1 / (Bx By)
-    std::vector<double> generator;  // [V][n_nodes][g][g] S, column-major blocks
-    std::vector<double> outside;    // [V][g][g] S0, column-major blocks
-    std::vector<double> nodes;      // [n_nodes] table intensities I_k, W/m^2
+    std::vector<RowSpan> rows;        // [Bx]
+    std::vector<double> multiplier;   // [Bx][half], times 1 / (Bx By)
+    std::vector<double> generator;    // [V][n_nodes][n_defect][g][g] S, column-major blocks
+    std::vector<double> outside;      // [V][g][g] S0, column-major blocks
+    std::vector<double> nodes;        // [n_nodes] table intensities I_k, W/m^2
+    std::vector<double> defect_nodes; // [n_defect] I_d nodes, W/m^2; empty with one axis
     // set by ak_slab_prepare
     bool prepared = false;
-    std::vector<double> inverse;         // [V][n_nodes][g][g] (1 - tau S_k)^-1, column-major blocks
+    std::vector<double> inverse;         // [V][n_nodes][n_defect][g][g] (1 - tau S_k)^-1, as S
     std::vector<double> inverse_outside; // [V][g][g] (1 - tau S0)^-1
 };
 
 // One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
 struct ClassTables {
-    const double* generator; // [n_nodes][g][g]
-    const double* inverse;   // [n_nodes][g][g]
+    const double* generator; // [n_nodes][n_defect][g][g]
+    const double* inverse;   // [n_nodes][n_defect][g][g]
     const double* outside;
     const double* inverse_outside;
 };
@@ -46,30 +49,32 @@ struct ClassTables {
 // The readout of chi on the window: per node and class, sum_c readout_c F_c / sum_c trace_c F_c.
 struct ChiTables {
     const double* thermal; // [g] p_th
-    const double* readout; // [n_nodes][V][g] complex, interleaved (re, im)
-    const double* trace;   // [n_nodes][V][g]
+    const double* readout; // [n_nodes][n_defect][V][g] complex, interleaved (re, im)
+    const double* trace;   // [n_nodes][n_defect][V][g]
 };
 
 // Class v's tables in the [V][...] tables that start at `first` (host or device copies).
 inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    return {first.generator + v * s.n_nodes * gg, first.inverse + v * s.n_nodes * gg,
-            first.outside + v * gg, first.inverse_outside + v * gg};
+    const int64_t gg = s.n_ground * s.n_ground, block = s.n_nodes * s.n_defect * gg;
+    return {first.generator + v * block, first.inverse + v * block, first.outside + v * gg,
+            first.inverse_outside + v * gg};
 }
 
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
-// sizes, the mask's row segments, the scaled multiplier and the column-major tables.
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s);
+// sizes, the mask's row segments, the scaled multiplier and the column-major tables. A medium of
+// two intensity axes is AK_E_SHAPE unless two_axes (the CPU library; CUDA and Metal: not ported).
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false);
 // The node inverses (1 - tau S_k)^-1 and (1 - tau S0)^-1 of every class (on `threads` pool
 // threads); the caller keeps prepared false until its prepare is complete.
 void invert_tables(SlabTables& s, double tau, int32_t threads);
-// ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1 or max_restarts < 0;
-// AK_E_ALIGN pointer off the ABI alignment.
+// ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1, max_restarts < 0 or
+// n_readouts < 1; AK_E_SHAPE n_readouts > 1 unless readouts (the CPU library); AK_E_ALIGN pointer
+// off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
-                        const double* chi, const ak_slab_report* report);
+                        const double* chi, const ak_slab_report* report, bool readouts = false);
 // ak_slab_fine_chi's argument checks (runs on the host): AK_E_ARG null pointer or factor < 1,
-// AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a fine mask run outside [0, fy Wy]
-// or reversed.
+// AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a slab of two intensity axes or a
+// fine mask run outside [0, fy Wy] or reversed.
 ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double* deviation,
                      const double* chi);
 

@@ -2,6 +2,7 @@
 #define ALKALICHI_CPU_SLAB_OPERATOR_H
 
 #include <cstdint>
+#include <vector>
 
 #include "slab.h"
 
@@ -55,6 +56,10 @@ class ResidualRows : public RowWork {
 // Dwell time tau = <I, G * I> / <I, I> with I on the window and the mask, 0 for I = 0 (as
 // nonlocal_chi._dwell_time); one convolution of one component. Adds its pass times to stage_ms.
 double dwell_time(const Slab& s, const double* intensity, int32_t threads, double* stage_ms);
+// The drive strength |(S - S0) p_th| per window pixel [Wx][Wy], over the classes and ground states:
+// the map whose dwell time a slab of two intensity axes takes (nonlocal_chi._two_beam_slab_data).
+// Needs lookup_nodes.
+std::vector<double> drive_strength(const Slab& s, const double* thermal, int32_t threads);
 
 // delta = M y of one class: the interpolated M per window pixel, M0 off the window (the x = M y
 // that OperatorRows stores, without the pump and the convolution). Needs the slab prepared.
@@ -66,7 +71,8 @@ void apply_preconditioner(const Slab& s, ClassTables k, const double* y, double*
 void warm_start(const Slab& s, ClassTables k, double tau, const double* delta, double* y,
                 int32_t threads);
 
-// chi [Wx][Wy] complex interleaved of the deviation [V][g][P] (delta = 0 off the mask).
+// chi [Wx][Wy] complex interleaved of the deviation [V][g][P] (delta = 0 off the mask), from one
+// readout table.
 void chi_readout(const Slab& s, const ChiTables& tables, const double* deviation, double* chi,
                  int32_t threads);
 

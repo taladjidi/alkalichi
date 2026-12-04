@@ -490,9 +490,11 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
 def test_default_method_and_fallback(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
-    assert _default_method(medium, intensity) == "native"
+    assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "native"
     traced = []
-    jax.jit(lambda i: traced.append(_default_method(medium, i)) or i)(intensity)
+    jax.jit(lambda i: traced.append(_default_method(medium, i, SOLVE_TOLERANCE)) or i)(
+        intensity
+    )
     assert traced == ["jax"]
     monkeypatch.setattr(native, "_load", lambda: None)
     _, state = chi_map(medium, intensity)

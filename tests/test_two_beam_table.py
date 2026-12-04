@@ -5,12 +5,15 @@ import math
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, RB87
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
+    SOLVE_TOLERANCE as CHI_TOLERANCE,
     Transport,
+    _default_method,
     chi_map,
     chi_maps,
     nonlocal_medium,
@@ -70,6 +73,18 @@ EDGE_RTOL = (
     1e-6  # of the defect's shift of chi_D2; O(I_f) slope change, measured 2.6e-8
 )
 WEAK_RTOL = 1e-4  # relative; O(I_d) second-order term, measured 3.8e-6
+NATIVE_POINTS = 16  # pixels per side of the native-against-JAX window
+NATIVE_FLUID = (
+    5e5,
+    0.8e-3,
+)  # W/m^2, m; peak and 1/e^2 radius of the fluid map, inside MIXED_FLUID
+NATIVE_DEFECT = (
+    5e4,
+    0.3e-3,
+    0.4e-3,
+)  # W/m^2, m, m; peak, 1/e^2 radius and x offset of the defect map, inside MIXED_DEFECT
+NATIVE_WARM = 0.98  # power of the warm slab, as after 2 % absorption
+CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over the tolerance (chi_map's contract)
 ZEEMAN_SLOW = 18  # 8 populations + Re, Im of 5 Delta m = 2, 4 same-F coherences
 HYPERFINE_SLOW = 2  # F = 1 and F = 2 populations
 
@@ -465,3 +480,101 @@ def test_trace_is_one_on_populations_and_zero_on_coherences_at_zero_local_rate()
         rtol=0,
         atol=1e-12,
     )
+
+
+def _two_beam_plane():
+    """A plane two-beam medium with a cell wall (MIXED) and its fluid and defect maps."""
+    x = np.linspace(-PLANE_HALF_WIDTH, PLANE_HALF_WIDTH, NATIVE_POINTS)
+    medium = two_beam_medium(
+        plane_grid(x, x, CELL_RADIUS),
+        MIXED,
+        Transport(MIXED.speed, MIXED.spin_exchange_rate, CELL_RADIUS),
+    )
+    r2 = x[:, None] ** 2 + x[None, :] ** 2
+    fluid = NATIVE_FLUID[0] * np.exp(-2 * r2 / NATIVE_FLUID[1] ** 2)
+    peak, waist, shift = NATIVE_DEFECT
+    defect = peak * np.exp(
+        -2 * ((x[:, None] - shift) ** 2 + x[None, :] ** 2) / waist**2
+    )
+    return medium, fluid, defect
+
+
+def _contrast_error(chi, reference, chi_zero):
+    """The largest |chi - reference| over the largest |reference - chi_zero|, per line."""
+    return {
+        line: np.abs(np.asarray(chi[line]) - np.asarray(reference[line])).max()
+        / np.abs(np.asarray(reference[line]) - chi_zero[line]).max()
+        for line in TWO_BEAM_LINES
+    }
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_native_chi_maps_is_the_jax_solve():
+    """The CPU library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
+    medium, fluid, defect = _two_beam_plane()
+    cold = {m: chi_maps(medium, fluid, defect, method=m) for m in ("native", "jax")}
+    assert cold["native"][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_SLOW)
+    errors = _contrast_error(cold["native"][0], cold["jax"][0], medium.chi_zero)
+    assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
+    warm = {
+        m: chi_maps(
+            medium,
+            NATIVE_WARM * fluid,
+            NATIVE_WARM * defect,
+            initial=cold[other][1],
+            method=m,
+        )
+        for m, other in (("native", "jax"), ("jax", "native"))
+    }
+    errors = _contrast_error(warm["native"][0], warm["jax"][0], medium.chi_zero)
+    assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_chi_maps_default_is_native_never_a_gpu(monkeypatch):
+    """method=None on a plane grid: native, even where chi_map would pick Metal; "cuda" is refused."""
+    medium, fluid, defect = _two_beam_plane()
+    monkeypatch.setattr(metal, "available", lambda: True)
+    monkeypatch.setattr(nonlocal_chi, "METAL_MIN_BOX_PIXELS", 0)
+    assert _default_method(medium, fluid, CHI_TOLERANCE) == "native"
+    with pytest.raises(ValueError, match="unknown method 'cuda'"):
+        chi_maps(medium, fluid, defect, method="cuda")
+
+
+ZERO_DEFECT_RTOL = 1e-12  # relative to max |chi - chi_0|: the same equations, so rounding and the GMRES tolerance
+CLAMP_FACTOR = 10.0  # of the defect peak: above the last defect node (MIXED_DEFECT[1]), where the table clamps
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_native_zero_defect_is_the_one_beam_native_map():
+    """With I_d = 0 the two-axis slab solves the fluid beam alone: chi_D2 is the one-beam native map."""
+    x = np.linspace(-PLANE_HALF_WIDTH, PLANE_HALF_WIDTH, NATIVE_POINTS)
+    grid = plane_grid(x, x, CELL_RADIUS)
+    transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
+    fluid = NATIVE_FLUID[0] * np.exp(
+        -2 * (x[:, None] ** 2 + x[None, :] ** 2) / NATIVE_FLUID[1] ** 2
+    )
+    chi, _ = chi_maps(
+        two_beam_medium(grid, TABLE, transport), fluid, np.zeros_like(fluid),
+        tolerance=SOLVE_TOLERANCE, method="native",
+    )  # fmt: skip
+    one_beam = nonlocal_medium(grid, ONE_BEAM["D2"], transport)
+    expected, _ = chi_map(one_beam, fluid, tolerance=SOLVE_TOLERANCE, method="native")
+    error = (
+        np.abs(np.asarray(chi["D2"]) - np.asarray(expected)).max()
+        / np.abs(np.asarray(expected) - one_beam.chi_zero).max()
+    )
+    print(f"zero-defect native vs one-beam native, relative: {error:.3e}")
+    assert error <= ZERO_DEFECT_RTOL, error
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_native_defect_above_the_last_node_is_the_jax_clamp():
+    """An I_d map peaking above the last defect node is clamped there, as chi_maps' JAX solve does."""
+    medium, fluid, defect = _two_beam_plane()
+    defect = CLAMP_FACTOR * defect
+    assert defect.max() > MIXED.defect_intensities[-1]
+    chi = {m: chi_maps(medium, fluid, defect, method=m)[0] for m in ("native", "jax")}
+    errors = _contrast_error(chi["native"], chi["jax"], medium.chi_zero)
+    print(f"clamped defect, native vs JAX contrast error: {errors}")
+    assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors

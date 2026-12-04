@@ -11,7 +11,7 @@ import math
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import metal, native
+from alkalichi import metal, native, nonlocal_chi
 from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
@@ -39,6 +39,8 @@ from conftest import (
     operator_residuals,
     probe_classes,
     synthetic_case,
+    two_axis_create_status,
+    two_readout_solve_status,
 )
 from jax import tree_util
 from test_nonlocal_chi import TRANSIT_TABLE, _tier1
@@ -55,6 +57,7 @@ GRID_LANES_AT = (
     (256, 3),
     (512, 2),
 )  # window side in pixels, and the lanes the default takes there (native/metal/solve.cpp GRID_LANES)
+MEMORY_WINDOW = 128  # pixels per side: a 288^2 box (nonlocal_chi.METAL_MIN_BOX_PIXELS)
 FLOOR_WINDOW = 128  # pixels per side of the float32 floor test (mixed-precision study)
 WARM_FACTOR = (
     0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_cuda.py)
@@ -598,14 +601,27 @@ def test_exhausted_refinements_name_the_worst_class():
         )  # fmt: skip
 
 
-def test_default_method_never_picks_metal(monkeypatch):
-    """method=None takes native, or jax without it, whether or not Metal is available."""
+def test_default_method_picks_metal_from_its_box(monkeypatch):
+    """method=None: metal from METAL_MIN_BOX_PIXELS box pixels above DEVICE_MARGIN, else native, else jax."""
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
+    box = math.prod(medium.grid.box_shape)
+    assert (
+        box < nonlocal_chi.METAL_MIN_BOX_PIXELS
+    )  # the cheap tests' medium stays native
     monkeypatch.setattr(metal, "available", lambda: True)
-    for native_available, expected in ((True, "native"), (False, "jax")):
-        monkeypatch.setattr(native, "available", lambda: native_available)
-        assert _default_method(medium, intensity) == expected
+    monkeypatch.setattr(native, "available", lambda: True)
+    for threshold, tolerance, expected in (
+        (box + 1, SOLVE_TOLERANCE, "native"),
+        (box, SOLVE_TOLERANCE, "metal"),
+        (box, metal.DEVICE_MARGIN, "native"),
+    ):
+        monkeypatch.setattr(nonlocal_chi, "METAL_MIN_BOX_PIXELS", threshold)
+        assert _default_method(medium, intensity, tolerance) == expected
+    monkeypatch.setattr(metal, "available", lambda: False)
+    assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "native"
+    monkeypatch.setattr(native, "available", lambda: False)
+    assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "jax"
 
 
 @needs_device
@@ -736,3 +752,55 @@ def test_check_even_rejects_one_odd_entry():
             medium.mask, odd, medium.transport.rate, medium.table.intensities,
             medium.table.generator, medium.outside, medium.grid.window_shape(), tuple(medium.grid.offset),
         )  # fmt: skip
+
+
+MEMORY_ERROR = "ak_slab_create failed with status 8 (AK_E_MEMORY)"  # native._status_error's message for Metal out of device memory
+RETRY_RTOL = (
+    1e-12  # relative to max |chi - chi_0|; the retry is the "native" call itself
+)
+
+
+def _no_memory(*_arguments, **_keywords):
+    raise RuntimeError(MEMORY_ERROR)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
+    """method=None picks "metal" on a >= 288^2 box; its create failing for memory gives the "native" result."""
+    medium, radius = _medium(MEMORY_WINDOW)
+    intensity = np.asarray(_gaussian(radius, POWER, WAIST))
+    assert math.prod(medium.grid.box_shape) >= nonlocal_chi.METAL_MIN_BOX_PIXELS
+    assert SOLVE_TOLERANCE > DEVICE_MARGIN
+    monkeypatch.setattr(metal, "available", lambda: True)
+
+    monkeypatch.setattr(metal, "slab_create", _no_memory)
+    assert nonlocal_chi._default_method(medium, intensity, SOLVE_TOLERANCE) == "metal"
+    expected, _ = chi_map(medium, intensity, method="native")
+    chi, _ = chi_map(medium, intensity)
+    np.testing.assert_allclose(
+        np.asarray(chi),
+        np.asarray(expected),
+        rtol=0,
+        atol=RETRY_RTOL * np.abs(np.asarray(expected) - medium.chi_zero).max(),
+    )
+    with pytest.raises(RuntimeError, match="AK_E_MEMORY"):
+        chi_map(medium, intensity, method="metal")
+
+
+@needs_device
+def test_metal_create_rejects_two_intensity_axes():
+    """The shared tables are built with one axis only: a medium with n_defect_nodes = 2 is AK_E_SHAPE."""
+    assert two_axis_create_status(metal._library()) == native.AK_STATUS_NAMES.index(
+        "AK_E_SHAPE"
+    )
+
+
+@needs_device
+def test_metal_solve_rejects_two_readouts():
+    """n_readouts = 2 is the CPU library's two-beam solve only: AK_E_SHAPE here."""
+    medium, radius = _medium(SMALL_WINDOW)
+    chi_map(medium, np.zeros_like(radius), method="metal")
+    status = two_readout_solve_status(
+        metal._library(), medium.slabs["metal"], metal._context()
+    )
+    assert status == native.AK_STATUS_NAMES.index("AK_E_SHAPE")

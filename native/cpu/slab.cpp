@@ -26,23 +26,39 @@ using Clock = std::chrono::steady_clock;
 std::mutex g_registry;
 std::vector<std::shared_ptr<Slab>> g_slabs;
 
-// node_index and node_weight of every window pixel from the intensity [Wx][Wy] (node_lookup).
+} // namespace
+
 void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
+    s.prepared = false; // until the interpolation and the inverses are complete
     s.node_index.resize(count);
     s.node_weight.resize(count);
+    s.defect_weight.resize(s.n_defect > 1 ? count : 0);
     const double* nodes = s.nodes.data();
-    const int64_t n_nodes = s.n_nodes, wy = s.window_y;
+    const double* defect_nodes = s.defect_nodes.data();
+    const int64_t n_nodes = s.n_nodes, n_defect = s.n_defect, wy = s.window_y;
+    const auto pixels = static_cast<int64_t>(count);
     int32_t* index = s.node_index.data();
     double* weight = s.node_weight.data();
+    double* defect_weight = s.defect_weight.data();
     parallel_for(s.window_x, threads, LOOKUP_ROWS, [=](int64_t x, int32_t) {
         for (int64_t w = x * wy; w < (x + 1) * wy; ++w) {
             node_lookup(nodes, n_nodes, intensity[w], index[w], weight[w]);
+            if (n_defect > 1) {
+                int32_t k = 0;
+                node_lookup(defect_nodes, n_defect, intensity[pixels + w], k, defect_weight[w]);
+                index[w] = static_cast<int32_t>(index[w] * n_defect + k);
+            } else {
+                // one intensity axis
+            }
         }
     });
 }
 
-} // namespace
+void finish_prepare(Slab& s, double tau, int32_t threads) {
+    invert_tables(s, tau, threads);
+    s.prepared = true;
+}
 
 std::shared_ptr<Slab> find_slab(ak_slab id) {
     std::lock_guard<std::mutex> lock(g_registry);
@@ -74,7 +90,7 @@ bool allocate_buffers(Slab& s) {
 }
 
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
-    const ak_status built = build_tables(m, s);
+    const ak_status built = build_tables(m, s, true);
     if (built != AK_OK) {
         return built;
     }
@@ -108,10 +124,8 @@ int32_t apply_threads(const Slab& s, const ak_context& ctx) {
 
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity) {
     const int32_t threads = apply_threads(s, ctx);
-    s.prepared = false; // until the interpolation and the inverses are complete
     lookup_nodes(s, intensity, threads);
-    invert_tables(s, tau, threads);
-    s.prepared = true;
+    finish_prepare(s, tau, threads);
 }
 
 namespace {
@@ -316,6 +330,8 @@ extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node
         }
         std::copy(found->node_index.begin(), found->node_index.end(), node_index);
         std::copy(found->node_weight.begin(), found->node_weight.end(), node_weight);
+        std::copy(found->defect_weight.begin(), found->defect_weight.end(),
+                  node_weight + found->node_weight.size());
         return AK_OK;
     } catch (...) { // std::system_error from the lock
         return AK_E_MEMORY;
