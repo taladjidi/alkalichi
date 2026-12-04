@@ -29,6 +29,7 @@ from conftest import (
     LOOKUP_NODE_COUNTS,
     RESIDUAL_ATOL,
     SHORT_RESTART,
+    SLAB_MAX_RESTART,
     SYNTHETIC_GROUND,
     class_reference,
     operator_residuals,
@@ -517,7 +518,7 @@ def test_non_finite_residual_raises():
 
 
 @needs_device
-@pytest.mark.parametrize("restart", [0, native.SLAB_MAX_RESTART + 1])
+@pytest.mark.parametrize("restart", [0, SLAB_MAX_RESTART + 1])
 def test_restart_outside_its_bound_raises(restart):
     medium, radius = _medium(SMALL_WINDOW)
     with pytest.raises(RuntimeError, match="AK_E_ARG"):

@@ -16,8 +16,8 @@ import sys
 import numpy as np
 import pytest
 import scipy.linalg
-from alkalichi.native import AK_OK, AK_STATUS_NAMES, STATUS_FALLBACK, STATUS_POLES
-from conftest import COMPILER
+from alkalichi.native import AK_OK, AK_STATUS_NAMES
+from conftest import COMPILER, STATUS_FALLBACK, STATUS_POLES
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHUR_CHECK = ROOT / "tests" / "native" / "schur_check.cpp"

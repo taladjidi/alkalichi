@@ -2,9 +2,11 @@
 
 Hand-built two-level, uncoupled, open-Lambda and two-pair bases; operator_residuals, the residual
 the slab tests check the libraries' reported residual against; synthetic_case, the synthetic slab
-medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class.
+medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class; direct and
+destroy, the library's ak_direct and ak_plan_destroy, which only the tests call.
 """
 
+import ctypes
 import dataclasses
 import functools
 import os
@@ -44,6 +46,9 @@ D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
 RB87_MASS = 1.44316089500e-25  # kg; Steck Rb87 Table 1
 SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
 RESIDUAL_ATOL = 1e-14  # |reported - max_v operator_residuals|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
+STATUS_POLES = 0  # ak_class_status AK_CLASS_POLES in backend.h: poles valid
+STATUS_FALLBACK = 1  # AK_CLASS_FALLBACK: LU at every node (NaN for a non-finite class)
+SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dimension
 # Even-to-odd coupling rank r of a fixture (test_native test_min_rank_between_fixtures)
 UNCOUPLED_RANK = 0  # no dipole: below MIN_RANK = 1 (native/cpu/checks.cpp)
 TWO_LEVEL_RANK = 1  # MIN_RANK
@@ -82,6 +87,65 @@ LOOKUP_NODE_COUNTS = (
     SYNTHETIC_NODES,
 )  # table sizes of the lookup tests: one linear interval, one log interval, all
 LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
+
+
+def direct(
+    plan_id: int,
+    theta: np.ndarray,
+    dtheta: np.ndarray | None = None,
+    *,
+    precision: str = "float64",
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Readout of the reduced system at each theta row, and its tangents along dtheta.
+
+    theta is [B, N_TERMS] and dtheta is [n_dir, B, N_TERMS] (directions first), float64.
+    Returns complex128 readout [B] and dreadout [n_dir, B] (None without dtheta). A zero or
+    non-finite pivot propagates NaN into the readout; no per-system status (ABI v3).
+    """
+    theta = np.require(theta, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    tangents = (
+        None
+        if dtheta is None
+        else np.require(dtheta, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    )
+    native._check_direct_shapes(theta, tangents)
+    code = native._precision_code(precision)
+    lib = native._library()
+    batch = theta.shape[0]
+    n_dir = 0 if tangents is None else tangents.shape[0]
+    readout = np.empty((batch, native.COMPLEX_PARTS), dtype=np.float64)
+    dreadout = (
+        None
+        if tangents is None
+        else np.empty((n_dir, batch, native.COMPLEX_PARTS), dtype=np.float64)
+    )
+    context = native._Context(None, native.AK_HOST, native.N_THREADS, code, 0.0)
+    status = int(
+        lib.ak_direct(
+            plan_id,
+            ctypes.pointer(context),
+            batch,
+            theta.ctypes.data,
+            n_dir,
+            None if tangents is None else tangents.ctypes.data,
+            readout.ctypes.data,
+            None if dreadout is None else dreadout.ctypes.data,
+        )
+    )
+    if status != native.AK_OK:
+        raise native._status_error("ak_direct", status)
+    out = readout.view(np.complex128)[:, 0]
+    dout = None if dreadout is None else dreadout.view(np.complex128)[..., 0]
+    return out, dout
+
+
+def destroy(plan_id: int) -> int:
+    """Destroy a plan and drop its cache entry; returns the ak_status of ak_plan_destroy."""
+    lib = native._library()
+    status = int(lib.ak_plan_destroy(plan_id))
+    for key in [k for k, entry in native._PLANS.items() if entry[2] == plan_id]:
+        del native._PLANS[key]
+    return status
 
 
 def _basis(labels, ground, excited, pi_dipole, jumps, thermal) -> Basis:

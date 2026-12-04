@@ -33,8 +33,12 @@ from alkalichi.table import table_intensities
 from conftest import (
     ATOM_RESONANCE,
     COMPILER,
+    STATUS_FALLBACK,
+    STATUS_POLES,
     TWO_LEVEL_RANK,
     UNCOUPLED_RANK,
+    destroy,
+    direct,
     lab_detuning,
 )
 
@@ -185,8 +189,8 @@ def test_zeeman_order():
 def test_plan_create_destroy(two_level):
     plan_id = native.plan(build_superoperators(two_level), "D2", two_level)
     assert isinstance(plan_id, int) and plan_id >= 0
-    assert native.destroy(plan_id) == 0
-    assert native.destroy(plan_id) == AK_PLAN_ERROR
+    assert destroy(plan_id) == 0
+    assert destroy(plan_id) == AK_PLAN_ERROR
 
 
 @skip_without_library
@@ -201,14 +205,14 @@ def test_plan_open_lambda(open_lambda):
         arrays["p_o"].shape[1],
     )
     assert sizes == (5, 4, 3, 3)
-    assert native.destroy(plan_id) == 0
+    assert destroy(plan_id) == 0
 
 
 @skip_without_library
 def test_plan_zeeman():
     basis = build_basis("Rb87", ("D2",), "zeeman")
     plan_id = native.plan(build_superoperators(basis), "D2", basis)
-    assert native.destroy(plan_id) == 0
+    assert destroy(plan_id) == 0
 
 
 def test_reduced_matches_coherence():
@@ -380,7 +384,7 @@ def _tangent_inputs():
 @skip_without_library
 def test_direct_matches_dense():
     _, sup, plan_id, thetas = _zeeman_case()
-    readout, _ = native.direct(plan_id, thetas)
+    readout, _ = direct(plan_id, thetas)
     reference = _unreduced_readouts(sup, thetas)
     error = np.max(np.abs(readout - reference) / np.abs(reference))
     assert error <= DIRECT_RTOL
@@ -389,7 +393,7 @@ def test_direct_matches_dense():
 @skip_without_library
 def test_direct_float32_band():
     _, sup, plan_id, thetas = _zeeman_case()
-    readout, _ = native.direct(plan_id, thetas, precision="float32")
+    readout, _ = direct(plan_id, thetas, precision="float32")
     reference = _unreduced_readouts(sup, thetas)
     error = np.max(np.abs(readout - reference) / np.abs(reference))
     assert FLOAT32_BAND[0] <= error <= FLOAT32_BAND[1]
@@ -399,7 +403,7 @@ def test_direct_float32_band():
 def test_direct_tangent():
     basis, sup, plan_id, thetas, dtheta = _tangent_inputs()
     arrays = native.system_arrays(sup, "D2", basis)
-    _, dreadout = native.direct(plan_id, thetas, dtheta)
+    _, dreadout = direct(plan_id, thetas, dtheta)
     reference = _reduced_tangents(arrays, thetas, dtheta)
     error = np.max(np.abs(dreadout - reference) / np.abs(reference))
     assert error <= DIRECT_RTOL
@@ -408,8 +412,8 @@ def test_direct_tangent():
 @skip_without_library
 def test_direct_tangent_float32_band():
     _, _, plan_id, thetas, dtheta = _tangent_inputs()
-    _, reference = native.direct(plan_id, thetas, dtheta)
-    _, single = native.direct(plan_id, thetas, dtheta, precision="float32")
+    _, reference = direct(plan_id, thetas, dtheta)
+    _, single = direct(plan_id, thetas, dtheta, precision="float32")
     error = np.max(np.abs(single - reference)) / np.max(np.abs(reference))
     assert F32_TANGENT_BAND[0] <= error <= F32_TANGENT_BAND[1]
 
@@ -420,13 +424,13 @@ def test_direct_rejects_rabi_tangent():
     dtheta = np.zeros((1, *thetas.shape))
     dtheta[..., 2] = 1.0
     with pytest.raises(RuntimeError):
-        native.direct(plan_id, thetas, dtheta)
+        direct(plan_id, thetas, dtheta)
 
 
 def test_direct_rejects_bad_shapes():
     for shape in ((84,), (84, 5), (6,)):
         with pytest.raises(ValueError):
-            native.direct(0, np.zeros(shape))
+            direct(0, np.zeros(shape))
 
 
 def _pole_case():
@@ -530,7 +534,7 @@ def _direct_chi(plan_id, rates, delta, nodes, weights, rabi):
     thetas = np.concatenate(
         [_class_thetas(rates, delta, nodes, omega) for omega in rabi]
     )
-    readout, _ = native.direct(plan_id, thetas)
+    readout, _ = direct(plan_id, thetas)
     return np.sum(weights * readout.reshape(len(rabi), len(nodes)), axis=1) / rabi
 
 
@@ -645,7 +649,7 @@ def test_pole_sums_destroyed_plan_raises(open_lambda):
         .lower(thetas, weights, np.ones(1))
         .compile()
     )
-    assert native.destroy(plan_id) == 0
+    assert destroy(plan_id) == 0
     with pytest.raises(Exception, match=f"status {AK_PLAN_ERROR}"):
         compiled(thetas, weights, np.ones(1))[0].block_until_ready()
 
@@ -994,7 +998,7 @@ def test_low_rank_pole_susceptibility_jvp(name, detuning, request):
     rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
     thetas = _class_thetas(rates, delta, nodes, 0.0)
     status = native.poles(native.plan(sup, "D2", basis), thetas)["status"]
-    assert np.all(status == native.STATUS_POLES)  # no class on the LU fallback
+    assert np.all(status == STATUS_POLES)  # no class on the LU fallback
     errors = _triple_jvp_errors(basis, sup, delta, nodes, weights)
     assert max(errors) <= LOW_RANK_JVP_RTOL
 
@@ -1073,7 +1077,7 @@ def test_poles_nonfinite_class(value):
     bad = thetas.copy()
     bad[NONFINITE_CLASS, 1] = value
     good, flagged = native.poles(plan_id, thetas), native.poles(plan_id, bad)
-    assert flagged["status"][NONFINITE_CLASS] == native.STATUS_FALLBACK
+    assert flagged["status"][NONFINITE_CLASS] == STATUS_FALLBACK
     assert not np.isfinite(flagged["slope"][NONFINITE_CLASS])
     for key, reference in good.items():
         np.testing.assert_array_equal(
@@ -1097,8 +1101,8 @@ def test_table_nonfinite_class(value, tangents, precision, capfd):
     if dtheta is not None:
         dtheta[..., 1] = 1.0  # d/dDelta
     table = native.table(plan_id, thetas, weights, rabi, dtheta, precision=precision)
-    expected = np.full(nodes.shape[0], native.STATUS_POLES)
-    expected[NONFINITE_CLASS] = native.STATUS_FALLBACK
+    expected = np.full(nodes.shape[0], STATUS_POLES)
+    expected[NONFINITE_CLASS] = STATUS_FALLBACK
     np.testing.assert_array_equal(table["status"], expected)
     assert not np.any(np.isfinite(table["chi"]))
     assert dtheta is None or not np.any(np.isfinite(table["dchi"]))
@@ -1114,12 +1118,12 @@ _RABI = np.ones(1)
     ("call", "match"),
     [
         pytest.param(
-            lambda: native.direct(0, _ROWS, np.zeros((1, 3, native.N_TERMS))),
+            lambda: direct(0, _ROWS, np.zeros((1, 3, native.N_TERMS))),
             "dtheta must have shape",
             id="direct-dtheta",
         ),
         pytest.param(
-            lambda: native.direct(0, _ROWS, precision="float16"),
+            lambda: direct(0, _ROWS, precision="float16"),
             "unknown precision",
             id="direct-precision",
         ),
@@ -1184,7 +1188,7 @@ def test_validators_raise(call, match):
             id="poles",
         ),
         pytest.param(
-            lambda: native.direct(UNKNOWN_PLAN, _ROWS),
+            lambda: direct(UNKNOWN_PLAN, _ROWS),
             RuntimeError,
             rf"ak_direct failed with status {AK_PLAN_ERROR} \(AK_E_PLAN\)",
             id="direct",
@@ -1226,7 +1230,7 @@ def test_library_calls_raise(call, error, match):
     "call",
     [
         pytest.param(lambda: native._create_plan({}), id="plan"),
-        pytest.param(lambda: native.direct(0, _ROWS), id="direct"),
+        pytest.param(lambda: direct(0, _ROWS), id="direct"),
         pytest.param(lambda: native.poles(0, _ROWS), id="poles"),
         pytest.param(lambda: native.table(0, _ROWS, _WEIGHTS, _RABI), id="table"),
         pytest.param(
@@ -1239,7 +1243,7 @@ def test_library_calls_raise(call, error, match):
             ),
             id="pole-sums-jvp",
         ),
-        pytest.param(lambda: native.destroy(0), id="destroy"),
+        pytest.param(lambda: destroy(0), id="destroy"),
         pytest.param(native.min_rank, id="min-rank"),
         pytest.param(lambda: native.plan_rank(0), id="plan-rank"),
         pytest.param(lambda: native.below_min_rank(0), id="below-min-rank"),
@@ -1266,7 +1270,7 @@ def test_min_rank_between_fixtures(uncoupled, two_level):
     nodes, _ = doppler_mesh(POLE_POINTS)
     poles = native.poles(boundary, _class_thetas(rates, 0.0, nodes, 0.0))
     assert poles["mu"].shape == (POLE_POINTS, TWO_LEVEL_RANK)
-    assert np.all(poles["status"] == native.STATUS_POLES)
+    assert np.all(poles["status"] == STATUS_POLES)
 
 
 @skip_without_library

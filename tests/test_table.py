@@ -34,7 +34,7 @@ from alkalichi.table import (
     table_intensities,
     table_points,
 )
-from conftest import ATOM_RESONANCE, UNCOUPLED_RANK, lab_detuning
+from conftest import ATOM_RESONANCE, STATUS_POLES, UNCOUPLED_RANK, lab_detuning
 
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
@@ -413,7 +413,7 @@ def test_low_rank_poles_match_direct(name, method, detuning, request):
     thetas = native.velocity_theta(delta, rates, doppler_mesh(N_VELOCITY)[0])
     plan_id = native.plan(build_superoperators(basis), "D2", basis)
     status = native.poles(plan_id, thetas)["status"]
-    assert np.all(status == native.STATUS_POLES)  # no class on the LU fallback
+    assert np.all(status == STATUS_POLES)  # no class on the LU fallback
     grid = table_intensities(1.0, 1e6, poles.n_points)
     chi, chi_zero = _two_level_chi(basis, rates, delta, grid)
     assert np.max(np.abs(poles.chi / chi - 1)) <= TWO_LEVEL_RTOL

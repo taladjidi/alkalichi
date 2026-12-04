@@ -74,9 +74,9 @@ AK_STATUS_NAMES = (
 )  # ak_status in backend.h, indexed by value
 AK_OK = 0  # ak_status AK_OK in backend.h
 AK_HOST = 0  # ak_memory AK_HOST in backend.h
-STATUS_POLES = 0  # ak_class_status AK_CLASS_POLES in backend.h: poles valid
-STATUS_FALLBACK = 1  # AK_CLASS_FALLBACK: LU at every node (NaN for a non-finite class)
-STATUS_SINGULAR = 2  # AK_CLASS_SINGULAR: singular sector block, NaN
+STATUS_SINGULAR = (
+    2  # ak_class_status AK_CLASS_SINGULAR in backend.h: singular sector block, NaN
+)
 COMPLEX_PARTS = 2  # doubles per readout entry (re, im); ABI readout [.][2]
 MATRIX_NDIM = 2  # theta is [B, N_TERMS]
 TENSOR_NDIM = 3  # dtheta is [n_dir, B, N_TERMS]
@@ -87,7 +87,6 @@ LIVE_PER_ACCUMULATOR = (
 )
 SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
 SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
-SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dimension
 SLAB_SOLVE_STAGES = (
     6  # AK_SLAB_SOLVE_STAGES in backend.h: stage_ms entries of ak_slab_solve
 )
@@ -938,56 +937,6 @@ def _check_direct_shapes(theta: np.ndarray, tangents: np.ndarray | None) -> None
         )
 
 
-def direct(
-    plan_id: int,
-    theta: np.ndarray,
-    dtheta: np.ndarray | None = None,
-    *,
-    precision: str = "float64",
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Readout of the reduced system at each theta row, and its tangents along dtheta.
-
-    theta is [B, N_TERMS] and dtheta is [n_dir, B, N_TERMS] (directions first), float64.
-    Returns complex128 readout [B] and dreadout [n_dir, B] (None without dtheta). A zero or
-    non-finite pivot propagates NaN into the readout; no per-system status (ABI v3).
-    """
-    theta = np.require(theta, dtype=np.float64, requirements=HOST_LAYOUT)
-    tangents = (
-        None
-        if dtheta is None
-        else np.require(dtheta, dtype=np.float64, requirements=HOST_LAYOUT)
-    )
-    _check_direct_shapes(theta, tangents)
-    code = _precision_code(precision)
-    lib = _library()
-    batch = theta.shape[0]
-    n_dir = 0 if tangents is None else tangents.shape[0]
-    readout = np.empty((batch, COMPLEX_PARTS), dtype=np.float64)
-    dreadout = (
-        None
-        if tangents is None
-        else np.empty((n_dir, batch, COMPLEX_PARTS), dtype=np.float64)
-    )
-    context = _Context(None, AK_HOST, N_THREADS, code, 0.0)
-    status = int(
-        lib.ak_direct(
-            plan_id,
-            ctypes.pointer(context),
-            batch,
-            theta.ctypes.data,
-            n_dir,
-            None if tangents is None else tangents.ctypes.data,
-            readout.ctypes.data,
-            None if dreadout is None else dreadout.ctypes.data,
-        )
-    )
-    if status != AK_OK:
-        raise _status_error("ak_direct", status)
-    out = readout.view(np.complex128)[:, 0]
-    dout = None if dreadout is None else dreadout.view(np.complex128)[..., 0]
-    return out, dout
-
-
 def min_rank() -> int:
     """Smallest even-to-odd coupling rank r the pole kernels take (MIN_RANK in native/cpu/checks.cpp).
 
@@ -1242,7 +1191,7 @@ def pole_sums(
 
     theta [V, N_TERMS], weight [V], rabi [N] must be float64. Returns chi [N, 2] and slope, cubic [2]
     as (re, im) pairs, and int32 status [V]; same sums and status codes as `table`. The call is
-    asynchronous: block on its results before `destroy(plan_id)`, which frees the plan it reads.
+    asynchronous: block on its results before `ak_plan_destroy` frees the plan it reads.
     ValueError for an unknown precision or a plan rank r below `min_rank()` (checked at trace
     time, see `check_pole_rank`); RuntimeError for an unknown plan id.
     """
@@ -1451,15 +1400,6 @@ def pole_susceptibility(
     prefactor = chi_prefactor(rates.density, dipole)
     unit_rabi = rabi_frequency(UNIT_INTENSITY, dipole)
     return prefactor * sums, prefactor * slope, prefactor * unit_rabi**2 * cubic
-
-
-def destroy(plan_id: int) -> int:
-    """Destroy a plan and drop its cache entry; returns the ak_status of ak_plan_destroy."""
-    lib = _library()
-    status = int(lib.ak_plan_destroy(plan_id))
-    for key in [k for k, entry in _PLANS.items() if entry[2] == plan_id]:
-        del _PLANS[key]
-    return status
 
 
 def pack(mask: np.ndarray, field: np.ndarray) -> np.ndarray:

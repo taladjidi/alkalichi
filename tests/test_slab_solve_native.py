@@ -33,7 +33,12 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
-from conftest import RESIDUAL_ATOL, SHORT_RESTART, operator_residuals
+from conftest import (
+    RESIDUAL_ATOL,
+    SHORT_RESTART,
+    SLAB_MAX_RESTART,
+    operator_residuals,
+)
 
 pytestmark = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -649,7 +654,7 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     ):
         chi_map(medium, intensity, method="native")
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
-        _solve(medium, intensity, restart=native.SLAB_MAX_RESTART + 1)
+        _solve(medium, intensity, restart=SLAB_MAX_RESTART + 1)
 
 
 def test_met_estimate_under_the_rounding_floor_is_not_reported():

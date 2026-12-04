@@ -528,7 +528,7 @@ def slab_solve(
         readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
         trace: Trace vectors at the table nodes [n_nodes, V, g].
         tolerance: Relative residual of each class.
-        restart: Krylov dimension, at most native.SLAB_MAX_RESTART.
+        restart: Krylov dimension, at most AK_SLAB_MAX_RESTART (backend.h).
         max_restarts: Restarts at most.
         initial: Previous deviation packed [V, g, P], a DeviceArray (used in place) or a host
             array (uploaded), or None to start from 0.
