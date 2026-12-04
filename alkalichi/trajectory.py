@@ -6,17 +6,21 @@ alkalichi.steady.assemble_liouvillian. Over one step the Rabi frequency and the 
 shift of each atom are constant, and the step is the exact exponential of the augmented
 generator [[L, Gamma_t x_th], [0, 0]] (degree-13 Padé with scaling and squaring, Higham 2005,
 Algorithm 2.3). Tier 3 moves atoms out of the beam explicitly, so it passes rates with
-transit = 0, which removes both -Gamma_t and the influx Gamma_t x_th.
+transit = 0, which removes both -Gamma_t and the influx Gamma_t x_th. Several beams, one per
+line, are one generator alkalichi.steady.assemble_drives: advance_drives; advance is its
+one-beam case.
 """
 
+import dataclasses
 import functools
+from collections.abc import Sequence
 
 import jax
 import jax.numpy as jnp
 from jax import Array
 
 from alkalichi.liouvillian import SuperOperators
-from alkalichi.steady import assemble_liouvillian
+from alkalichi.steady import Drive, assemble_drives
 from alkalichi.susceptibility import Rates
 
 # Dimensionless; Higham 2005, Algorithm 2.3 lines 1-5, b_0..b_13 of the [13/13] Padé
@@ -141,44 +145,39 @@ def matrix_exponential(matrix) -> Array:
 
 
 def _augmented_generator(
-    rabi, detuning, *, sup: SuperOperators, line: str, rates: Rates
+    drives: Sequence[Drive], *, sup: SuperOperators, transit, ground_relaxation
 ) -> Array:
-    """[[L, Gamma_t x_th], [0, 0]] of one atom, shape (m + 1, m + 1).
+    """[[L, Gamma_t x_th], [0, 0]] of one atom under its drives, shape (m + 1, m + 1).
 
     exp of it times duration maps [x, 1] to [x(duration), 1] under dx/dt = L x + Gamma_t x_th.
     """
-    liouvillian = assemble_liouvillian(
-        sup,
-        line,
-        detuning,
-        rabi,
-        rates.self_broadening,
-        rates.transit,
-        rates.ground_relaxation,
-        rates.trapping,
-    )
+    liouvillian = assemble_drives(sup, drives, transit, ground_relaxation)
     size = sup.thermal.size
     return (
         jnp.zeros((size + 1, size + 1))
         .at[:size, :size]
         .set(liouvillian)
         .at[:size, size]
-        .set(rates.transit * jnp.asarray(sup.thermal))
+        .set(transit * jnp.asarray(sup.thermal))
     )
 
 
 def _advance_atom(
-    atom: tuple[Array, Array, Array, Array],
+    atom: tuple[Array, tuple[Array, ...], tuple[Array, ...], Array],
     *,
     sup: SuperOperators,
-    line: str,
-    detuning,
-    rates: Rates,
+    drives: Sequence[Drive],
+    transit,
+    ground_relaxation,
 ) -> Array:
-    """State of one atom (state, rabi, doppler, duration) after its constant-field step."""
-    state, rabi, doppler, duration = atom
+    """State of one atom (state, detunings, rabis, duration) after its constant-field step."""
+    state, detunings, rabis, duration = atom
+    own = tuple(
+        dataclasses.replace(drive, detuning=detuning, rabi=rabi)
+        for drive, detuning, rabi in zip(drives, detunings, rabis, strict=True)
+    )
     generator = _augmented_generator(
-        rabi, detuning + doppler, sup=sup, line=line, rates=rates
+        own, sup=sup, transit=transit, ground_relaxation=ground_relaxation
     )
     propagator = matrix_exponential(duration * generator)
     return propagator[:-1, :-1] @ state + propagator[:-1, -1]
@@ -187,6 +186,59 @@ def _advance_atom(
 def _chunk_atoms(size: int) -> int:
     """Atoms per lax.map batch, so that one batch of generators holds CHUNK_ELEMENTS floats."""
     return max(1, CHUNK_ELEMENTS // (size + 1) ** 2)
+
+
+def advance_drives(
+    states,
+    drives: Sequence[Drive],
+    duration,
+    *,
+    sup: SuperOperators,
+    transit,
+    ground_relaxation,
+) -> Array:
+    """Advance each atom over one step in which the field of every drive is constant.
+
+    One generator alkalichi.steady.assemble_drives per atom, one drive per line, each in its
+    own rotating frame; the step is exact for the constant fields. For fields that vary along
+    the trajectory, holding them constant is the exponential midpoint rule (second-order
+    Magnus) when every rabi is sampled at the middle of the step: local error O(h^3), global
+    O(h^2) in the step h; sampled at the start of the step it is first order. The Doppler
+    shifts only change at collisions, which end a step, so they add no error. Atoms run
+    through jax.lax.map in batches of CHUNK_ELEMENTS generator elements. Inputs are not
+    checked: a NaN in a rabi, detuning or duration gives NaN states without an error, since
+    advance_drives runs under jit (alkalichi.reference) where it could not raise.
+
+    Args:
+        states: Real density vectors, shape (count, m).
+        drives: One Drive per driven line, sup built with their polarisations. detuning
+            (the core detuning plus the atom's Doppler shift -k_l v_z) and rabi are per atom,
+            rad/s, shape (count,) or scalar; self_broadening and trapping are scalars.
+        duration: Step length h, s; scalar or shape (count,).
+        sup: Superoperators of the basis.
+        transit: Gamma_t, s^-1. Tier 3 passes 0, since its atoms leave the beams explicitly;
+            a non-zero transit adds -Gamma_t and the influx Gamma_t x_th, so that a long step
+            at constant fields reaches steady_state, as in tiers 1 and 2.
+        ground_relaxation: R_SE, s^-1.
+
+    Returns:
+        States after the step, shape (count, m).
+    """
+    count, size = jnp.shape(states)
+    atoms = (
+        jnp.asarray(states),
+        tuple(jnp.broadcast_to(drive.detuning, (count,)) for drive in drives),
+        tuple(jnp.broadcast_to(drive.rabi, (count,)) for drive in drives),
+        jnp.broadcast_to(jnp.asarray(duration, dtype=float), (count,)),
+    )
+    step = functools.partial(
+        _advance_atom,
+        sup=sup,
+        drives=tuple(drives),
+        transit=transit,
+        ground_relaxation=ground_relaxation,
+    )
+    return jax.lax.map(step, atoms, batch_size=_chunk_atoms(size))
 
 
 def advance(
@@ -202,15 +254,7 @@ def advance(
 ) -> Array:
     """Advance each atom over one step in which its Rabi frequency and Doppler shift are constant.
 
-    The step is exact for the constant field. For a field that varies along the trajectory,
-    holding it constant is the exponential midpoint rule (second-order Magnus) when rabi is
-    sampled at the middle of the step: local error O(h^3), global O(h^2) in the step h;
-    sampled at the start of the step it is first order. The Doppler shift only changes at
-    collisions, which end a step, so it adds no error. Atoms run through jax.lax.map in
-    batches of CHUNK_ELEMENTS generator elements. Inputs are not checked: a NaN in rabi,
-    doppler or duration gives NaN states without an error, since advance runs under jit
-    (alkalichi.reference) where it could not raise.
-
+    advance_drives with the one drive of line: see there for the accuracy of the step.
 
     Args:
         states: Real density vectors, shape (count, m).
@@ -228,14 +272,18 @@ def advance(
     Returns:
         States after the step, shape (count, m).
     """
-    count, size = jnp.shape(states)
-    atoms = (
-        jnp.asarray(states),
-        jnp.asarray(rabi),
-        jnp.asarray(doppler),
-        jnp.broadcast_to(jnp.asarray(duration, dtype=float), (count,)),
+    drive = Drive(
+        line,
+        jnp.asarray(detuning) + jnp.asarray(doppler),
+        rabi,
+        rates.self_broadening,
+        rates.trapping,
     )
-    step = functools.partial(
-        _advance_atom, sup=sup, line=line, detuning=detuning, rates=rates
+    return advance_drives(
+        states,
+        (drive,),
+        duration,
+        sup=sup,
+        transit=rates.transit,
+        ground_relaxation=rates.ground_relaxation,
     )
-    return jax.lax.map(step, atoms, batch_size=_chunk_atoms(size))

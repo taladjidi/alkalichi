@@ -24,6 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 from alkalichi import trajectory
 from alkalichi.liouvillian import build_full_superoperators, build_superoperators
+from alkalichi.steady import Drive
 from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
 from alkalichi.table import production_basis
 
@@ -97,7 +98,18 @@ def _step_error(out, rabi, doppler, step: float, model: dict) -> tuple[float, in
     for k in range(REFERENCE_ATOMS):
         generator = np.asarray(
             trajectory._augmented_generator(
-                rabi[k], delta + doppler[k], sup=sup, line=LINE, rates=rates
+                (
+                    Drive(
+                        LINE,
+                        delta + doppler[k],
+                        rabi[k],
+                        rates.self_broadening,
+                        rates.trapping,
+                    ),
+                ),
+                sup=sup,
+                transit=rates.transit,
+                ground_relaxation=rates.ground_relaxation,
             )
         )
         norm = np.abs(generator * step).sum(axis=0).max()

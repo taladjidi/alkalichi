@@ -6,22 +6,32 @@ vector (alkalichi.trajectory), under the field of the current slab
 is straight between its events, so the step is replayed segment by segment: each segment is
 one exact constant-field step, at the Rabi frequency of the local intensity at the segment's
 midpoint (exponential midpoint rule, second order: alkalichi.trajectory.advance) and the
-Doppler shift -k v_z of the segment. A wall hit resets the atom to rho_th (no wall memory); a
+Doppler shift -k v_z of the segment. A segment along which the field varies by more than
+Sampling.field_tolerance is cut into equal pieces, each one such step at its own midpoint. A wall
+hit resets the atom to rho_th (no wall memory); a
 collision changes its velocity only (spin exchange is the linear ground relaxation of the
 generator). Segments are replayed in rounds by event slot: round 0 advances every atom up to
 its first event or the step end, round k only the atoms with at least k events, gathered.
 An atom without an event in the step therefore costs one matrix exponential, and an unused
 event slot costs none.
 
+Several beams, one per line (ReferenceMedium.beams; co-propagating along +z, polarisations set
+by the superoperators, e.g. pumping.TWO_BEAM_POLARISATION): each atom samples every beam's
+intensity map at the same midpoint and carries one state under one generator with a drive per
+line (alkalichi.trajectory.advance_drives), at the Doppler shift -k_l v_z of each line. Every
+beam gets its own chi, from the readout of its line. Intensities, fields and chi carry a leading
+beam axis when the caller gives one: an (n_x, n_y) intensity is the one beam of a one-beam
+medium, an (n_beams, n_x, n_y) one works for any medium.
+
 Estimator (design section 3.3). After burn_in steps, each of the next samples steps takes one
-snapshot per atom at the step end: the atom's chi_i = chi_prefactor * readout_i / Omega_i,
-with Omega_i the Rabi frequency of its last segment, binned at the radius of that segment's
-midpoint. The state at the step end is the exact solution for that held Omega_i, so its optical
-coherence belongs to Omega_i and to the midpoint where Omega_i was sampled. The bin value is the
-mean of these per-atom ratios over all snapshots in the bin; every snapshot weighs the same step
-duration, so this is the average over the atom time spent in the bin. Atoms with Omega_i = 0
-(outside the window, where the field is zero) give 0/0 and are left out; a bin without any
-sample is NaN, and chi_on_grid interpolates over the bins that have one. Standard errors come
+snapshot per atom at the step end: the atom's chi_i = chi_prefactor * readout_i / Omega_i
+per beam, with Omega_i the beam's Rabi frequency over the atom's last segment (its last piece),
+binned at the radius of that segment's midpoint. The state at the step end is the exact solution
+for that held Omega_i, so its optical coherence belongs to Omega_i and to the midpoint where
+Omega_i was sampled. The bin value is the mean of these per-atom ratios over all snapshots in
+the bin; every snapshot weighs the same step duration, so this is the average over the atom
+time spent in the bin. Atoms with Omega_i = 0 (outside the window, where the field is zero) give
+0/0 and are left out of that beam's chi; a bin without any sample is NaN, and chi_on_grid interpolates over the bins that have one. Standard errors come
 from ERROR_BATCHES independent batches of atoms (the test atoms only collide with the
 background, so different atoms are independent).
 
@@ -47,9 +57,10 @@ from alkalichi.ballistic import PlaneGrid
 from alkalichi.basis import Basis
 from alkalichi.liouvillian import SuperOperators, build_superoperators
 from alkalichi.propagation import field_intensity, propagate_slab
+from alkalichi.steady import Drive, check_drives
 from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
 from alkalichi.trajectory import (
-    advance as advance_states,
+    advance_drives,
     readout,
     reset,
     thermal_states,
@@ -73,31 +84,35 @@ ANNULUS_MEAN_SQUARE = (
     0.5  # the area mean of r^2 over an annulus a < r < b is (a^2 + b^2) / 2
 )
 MIN_EDGES = 2  # one radial bin needs two edges
+PROBES = 32  # points per segment where each beam's intensity curvature is probed: spacing <= 1 us x 1000 m/s / 31 = 32 um (a fast atom, 3.7 u at 150 C, over one 1 us step), about the curvature length w / 2 of the narrowest defect, 60 um (HANDOFF two-beam goal)
+NO_PIECES = math.inf  # Sampling.field_tolerance of a one-beam medium by default: segments are never cut, one exact step each
+AUTO_FIELD_TOLERANCE = 0.5  # Sampling.field_tolerance of a medium of several beams by default: an atom crossing an 80 um defect beam pumps within 9.1e-4 of its swing of the optical-pumping closed form, 8.6e-2 at 1 (tests/test_reference_beams.py, crossing case)
+SHARED_RATES = (
+    "density",
+    "transit",
+    "ground_relaxation",
+)  # Rates fields of the cell, not of a line: one value over the beams, read from the first
 SLAB_MIDDLE = 0.5  # fraction of a slab where its chi is taken; not tunable: only the midpoint rule is O(dz^2) (tests/test_reference.py, saturable absorber against the Lambert-W closed form)
 
 
 @dataclass(frozen=True, eq=False)
-class ReferenceMedium:
-    """Everything of a tier-3 slab that does not depend on the field.
-
-    Hashed by identity (eq=False), so that it is a static jit argument compiled once per medium.
+class ReferenceBeam:
+    """One beam of a tier-3 medium: its line, detuning and the rates of that line.
 
     Attributes:
-        sup: Superoperators of the basis.
         line: Driven line name.
         detuning: Core detuning Delta of the laser, rad/s (alkalichi.susceptibility.core_detuning).
-        rates: Collision rates with transit = 0: the atoms leave the beam explicitly.
-        kinetics: Test-atom kinematics.
+        rates: Collision rates of the line (collision_rates for it) with transit = 0: the
+            atoms leave the beam explicitly. self_broadening and trapping are the line's;
+            density and ground_relaxation are those of the cell, the same for every beam.
         wavelength: Vacuum wavelength of the line, m.
         reduced_dipole: Reduced dipole d of the line, C m.
         chi_prefactor: 2 N d^2 / (eps0 hbar), rad/s; chi of an atom is it times readout / Omega.
     """
 
-    sup: SuperOperators
     line: str
     detuning: float
     rates: Rates
-    kinetics: Kinetics
     wavelength: float
     reduced_dipole: float
     chi_prefactor: float
@@ -108,10 +123,108 @@ class ReferenceMedium:
         return math.tau / self.wavelength
 
 
+def reference_beam(
+    basis: Basis, line: str, detuning: float, rates: Rates
+) -> ReferenceBeam:
+    """Build the ReferenceBeam of a line, with the transit rate switched off.
+
+    Args:
+        basis: Level basis.
+        line: Driven line name.
+        detuning: Core detuning Delta, rad/s.
+        rates: Collision rates of the line; rates.density sets chi, transit is replaced by 0.
+
+    Returns:
+        The ReferenceBeam.
+    """
+    dipole = basis.reduced_dipole[line]
+    return ReferenceBeam(
+        line=line,
+        detuning=float(detuning),
+        rates=rates._replace(transit=jnp.zeros(())),
+        wavelength=basis.wavelength[line],
+        reduced_dipole=dipole,
+        chi_prefactor=float(chi_prefactor(rates.density, dipole)),
+    )
+
+
+@dataclass(frozen=True, eq=False)
+class ReferenceMedium:
+    """Everything of a tier-3 slab that does not depend on the field.
+
+    Hashed by identity (eq=False), so that it is a static jit argument compiled once per medium.
+    Two beams: sup = build_superoperators(basis, polarisation=pumping.TWO_BEAM_POLARISATION),
+    beams = (reference_beam(basis, "D2", ...), reference_beam(basis, "D1", ...)).
+
+    Attributes:
+        sup: Superoperators of the basis, built with the polarisation of every beam.
+        beams: One ReferenceBeam per driven line; per-beam arrays follow this order.
+        kinetics: Test-atom kinematics.
+    """
+
+    sup: SuperOperators
+    beams: tuple[ReferenceBeam, ...]
+    kinetics: Kinetics
+
+    def __post_init__(self) -> None:
+        """Raise ValueError unless the beams are on distinct lines of sup and share SHARED_RATES."""
+        check_drives(self.sup, _drives(self, (0.0,) * len(self.beams), 0.0))
+        for name in SHARED_RATES:
+            values = {float(getattr(beam.rates, name)) for beam in self.beams}
+            if len(values) > 1:
+                raise ValueError(
+                    f"the beams have {name} {values}: it is the cell's, one value"
+                )
+
+    @property
+    def beam(self) -> ReferenceBeam:
+        """The beam of a one-beam medium; ValueError for several beams."""
+        if len(self.beams) != 1:
+            raise ValueError(f"{len(self.beams)} beams: pick one from medium.beams")
+        else:
+            return self.beams[0]
+
+    @property
+    def line(self) -> str:
+        """Driven line of a one-beam medium."""
+        return self.beam.line
+
+    @property
+    def detuning(self) -> float:
+        """Core detuning of a one-beam medium, rad/s."""
+        return self.beam.detuning
+
+    @property
+    def rates(self) -> Rates:
+        """Collision rates of a one-beam medium, transit = 0."""
+        return self.beam.rates
+
+    @property
+    def chi_prefactor(self) -> float:
+        """Chi prefactor of a one-beam medium, rad/s."""
+        return self.beam.chi_prefactor
+
+
+def _drives(medium: ReferenceMedium, rabi, axial) -> tuple[Drive, ...]:
+    """Drives of the beams at Rabi frequencies rabi[l] and Doppler shifts -k_l v_z, v_z = axial."""
+    return tuple(
+        Drive(
+            beam.line,
+            beam.detuning - beam.wavenumber * axial,
+            beam_rabi,
+            beam.rates.self_broadening,
+            beam.rates.trapping,
+        )
+        for beam, beam_rabi in zip(medium.beams, rabi, strict=True)
+    )
+
+
 def reference_medium(
     basis: Basis, line: str, detuning: float, rates: Rates, kinetics: Kinetics
 ) -> ReferenceMedium:
-    """Build the ReferenceMedium of a basis, with the transit rate switched off.
+    """Build the one-beam ReferenceMedium of a basis, with the transit rate switched off.
+
+    The superoperators are the Delta m = 0 sector (build_superoperators default).
 
     Args:
         basis: Level basis.
@@ -123,16 +236,10 @@ def reference_medium(
     Returns:
         The ReferenceMedium.
     """
-    dipole = basis.reduced_dipole[line]
     return ReferenceMedium(
-        sup=build_superoperators(basis),
-        line=line,
-        detuning=float(detuning),
-        rates=rates._replace(transit=jnp.zeros(())),
-        kinetics=kinetics,
-        wavelength=basis.wavelength[line],
-        reduced_dipole=dipole,
-        chi_prefactor=float(chi_prefactor(rates.density, dipole)),
+        build_superoperators(basis),
+        (reference_beam(basis, line, detuning, rates),),
+        kinetics,
     )
 
 
@@ -145,20 +252,38 @@ class Sampling:
         burn_in: Steps run before the estimator starts, >= 0.
         samples: Steps whose end snapshots enter the estimator, >= 1.
         edges: Radial bin edges, m: 1D, increasing, edges[0] = 0.
+        field_tolerance: Longest piece of a segment, in units of the curvature length
+            l = sqrt(max I / max |d^2 I / ds^2|) of the beam along the segment (w / 2 across
+            the centre of a Gaussian beam of waist w), > 0, or None. A segment of length s is
+            cut into ceil(s / (field_tolerance l)) equal pieces, l the shortest over the beams,
+            with max I the beam's peak on the window and d^2 I / ds^2 the second differences
+            of its intensity at PROBES equally spaced points of the segment. When that spacing,
+            s / (PROBES - 1), exceeds the shortest curvature length of the window (from the
+            pixels' second differences along x and y), the probes cannot resolve the beam and
+            that window length is l. The midpoint rule's error, (s / pieces)^2 |d^2 I / ds^2|
+            / 24 per unit length, is then at most field_tolerance^2 max I / 24: second order.
+            None (default): AUTO_FIELD_TOLERANCE for several beams, NO_PIECES (inf, never
+            cut: one exact step per segment, as before pieces existed) for one beam.
     """
 
     step: float
     burn_in: int
     samples: int
     edges: np.ndarray
+    field_tolerance: float | None = None
 
     def __post_init__(self) -> None:
-        """Raise ValueError unless step > 0, burn_in >= 0, samples >= 1 and the edges are valid."""
+        """Raise ValueError unless step > 0, burn_in >= 0, samples >= 1, field_tolerance > 0 or None and the edges are valid."""
         edges = np.asarray(self.edges)
-        if not (self.step > 0 and self.burn_in >= 0 and self.samples >= 1):
+        if not (
+            self.step > 0
+            and self.burn_in >= 0
+            and self.samples >= 1
+            and (self.field_tolerance is None or self.field_tolerance > 0)
+        ):
             raise ValueError(
-                f"need step > 0, burn_in >= 0 and samples >= 1, got {self.step}, "
-                f"{self.burn_in}, {self.samples}"
+                f"need step > 0, burn_in >= 0, samples >= 1 and field_tolerance > 0 or None, got "
+                f"{self.step}, {self.burn_in}, {self.samples}, {self.field_tolerance}"
             )
         elif edges.ndim != 1 or edges.size < MIN_EDGES:
             raise ValueError(f"edges must be 1D with at least 2 entries, got {edges}")
@@ -195,8 +320,9 @@ class Replay(NamedTuple):
 
     Attributes:
         states: Real density vectors at the step end, (n_atoms, m).
-        rabi: Rabi frequency Omega of the last segment, rad/s, (n_atoms,).
-        midpoint: (x, y) of the last segment's midpoint, m, (n_atoms, 2).
+        rabi: Rabi frequency Omega of the last segment (its last piece), rad/s, (n_atoms,);
+            (n_beams, n_atoms) when the intensity has a beam axis.
+        midpoint: (x, y) of the last segment's (last piece's) midpoint, m, (n_atoms, 2).
     """
 
     states: Array
@@ -209,6 +335,7 @@ class SlabResult(NamedTuple):
 
     Attributes:
         chi: Mean chi per radial bin, complex (n_bins,); NaN in a bin without a sample.
+            (n_beams, n_bins) when the intensity has a beam axis.
         error: Standard error of chi: real part that of Re chi, imaginary part that of Im chi.
         atoms: Atoms at the end of the slab relaxation (warm start of the next one).
     """
@@ -222,9 +349,11 @@ class MarchResult(NamedTuple):
     """Field after the march and chi(r) of every slab.
 
     Attributes:
-        field: Field envelope at the exit, V/m, complex (n_x, n_y).
-        chi: chi per slab and radial bin, complex (n_slabs, n_bins).
-        error: Standard error of chi, as SlabResult.error, (n_slabs, n_bins).
+        field: Field envelope at the exit, V/m, complex (n_x, n_y); (n_beams, n_x, n_y) when
+            the entry field has a beam axis.
+        chi: chi per slab and radial bin, complex (n_slabs, n_bins); (n_slabs, n_beams,
+            n_bins) when the entry field has a beam axis.
+        error: Standard error of chi, as SlabResult.error, shaped as chi.
         atoms: Atoms at the end of the last slab.
     """
 
@@ -235,7 +364,7 @@ class MarchResult(NamedTuple):
 
 
 class _Window(NamedTuple):
-    """Intensity on the grid window, its first pixel and its spacing (x, y), SI units."""
+    """Intensities on the grid window (..., n_x, n_y), its first pixel and its spacing (x, y), SI."""
 
     intensity: Array
     origin: Array
@@ -256,7 +385,7 @@ class _Segments(NamedTuple):
 
 
 class _Tally(NamedTuple):
-    """Sums of chi and snapshot counts per (batch, bin)."""
+    """Sums of chi and snapshot counts per (beam, batch, bin), or (batch, bin)."""
 
     sums: Array
     weights: Array
@@ -280,8 +409,8 @@ def thermal_atoms(key: Array, n_atoms: int, medium: ReferenceMedium) -> Atoms:
 
 
 def _window(intensity, grid: PlaneGrid) -> _Window:
-    """Window of an intensity map on the grid; ValueError if the shapes differ."""
-    if jnp.shape(intensity) != grid.window_shape():
+    """Window of intensity maps (..., n_x, n_y) on the grid; ValueError if the map shape differs."""
+    if jnp.shape(intensity)[-2:] != grid.window_shape():
         raise ValueError(
             f"intensity shape {jnp.shape(intensity)} differs from the window "
             f"{grid.window_shape()}"
@@ -296,15 +425,36 @@ def _window(intensity, grid: PlaneGrid) -> _Window:
 
 
 def _sample_intensity(window: _Window, points: Array) -> Array:
-    """Bilinear intensity at points (n, 2), W/m^2; DARK outside the window."""
-    pixel = (points - window.origin) / window.spacing
-    return map_coordinates(
-        window.intensity,
-        list(pixel.T),
-        order=INTERPOLATION_ORDER,
-        mode="constant",
-        cval=DARK,
-    )
+    """Bilinear intensities at points (..., 2), W/m^2, shape (beams..., points...); DARK outside the window."""
+    pixel = list(jnp.moveaxis((points - window.origin) / window.spacing, -1, 0))
+    shape = jnp.shape(window.intensity)
+    maps = jnp.reshape(window.intensity, (-1, *shape[-2:]))
+    samples = [
+        map_coordinates(
+            intensity, pixel, order=INTERPOLATION_ORDER, mode="constant", cval=DARK
+        )
+        for intensity in maps
+    ]
+    return jnp.reshape(jnp.stack(samples), (*shape[:-2], *jnp.shape(points)[:-1]))
+
+
+def _beam_axis(maps, medium: ReferenceMedium) -> tuple[Array, bool]:
+    """Return maps (intensities or fields) with a leading beam axis, and whether the caller gave one.
+
+    Raises:
+        ValueError: If maps is neither (n_beams, n_x, n_y) nor, for one beam, (n_x, n_y).
+    """
+    maps = jnp.asarray(maps)
+    n_beams = len(medium.beams)
+    if maps.ndim == 3 and maps.shape[0] == n_beams:
+        return maps, True
+    elif maps.ndim == 2 and n_beams == 1:
+        return maps[None], False
+    else:
+        raise ValueError(
+            f"maps of shape {maps.shape} for {n_beams} beams: need (n_beams, n_x, n_y), or "
+            "(n_x, n_y) for one beam"
+        )
 
 
 @jax.jit
@@ -327,35 +477,88 @@ def _advance_rows(
     replayed: Replay,
     rows,
     slot,
+    piece,
+    pieces,
     segments: _Segments,
     window: _Window,
     medium: ReferenceMedium,
 ) -> Replay:
-    """Advance the atoms in rows over their segment in slot; rows past the end are padding."""
+    """Advance the atoms in rows over piece of their segment in slot, cut in pieces[row] parts.
+
+    Rows past the end are padding. A wall at the segment end resets the atom after its last
+    piece.
+    """
     position = segments.position.at[rows, slot].get(mode="fill", fill_value=0.0)
     velocity = segments.velocity.at[rows, slot].get(mode="fill", fill_value=0.0)
     duration = segments.duration.at[rows, slot].get(mode="fill", fill_value=0.0)
     wall = segments.wall.at[rows, slot].get(mode="fill", fill_value=False)
-    midpoint = (
+    length = duration / pieces
+    start = (
         position[:, TRANSVERSE_AXES]
-        + MIDPOINT * duration[:, None] * velocity[:, TRANSVERSE_AXES]
+        + piece * length[:, None] * velocity[:, TRANSVERSE_AXES]
     )
-    rabi = rabi_frequency(_sample_intensity(window, midpoint), medium.reduced_dipole)
-    states = advance_states(
+    midpoint = start + MIDPOINT * length[:, None] * velocity[:, TRANSVERSE_AXES]
+    intensity = _sample_intensity(window, midpoint)
+    rabi = jnp.stack(
+        [
+            rabi_frequency(beam_intensity, beam.reduced_dipole)
+            for beam_intensity, beam in zip(intensity, medium.beams, strict=True)
+        ]
+    )
+    states = advance_drives(
         replayed.states.at[rows].get(mode="fill", fill_value=0.0),
-        rabi,
-        -medium.wavenumber * velocity[:, AXIAL],
-        duration,
+        _drives(medium, rabi, velocity[:, AXIAL]),
+        length,
         sup=medium.sup,
-        line=medium.line,
-        detuning=medium.detuning,
-        rates=medium.rates,
+        transit=medium.beams[0].rates.transit,
+        ground_relaxation=medium.beams[0].rates.ground_relaxation,
     )
+    last = jnp.logical_and(wall, piece == pieces - 1)
     return Replay(
-        replayed.states.at[rows].set(reset(states, wall, medium.sup), mode="drop"),
-        replayed.rabi.at[rows].set(rabi, mode="drop"),
+        replayed.states.at[rows].set(reset(states, last, medium.sup), mode="drop"),
+        replayed.rabi.at[:, rows].set(rabi, mode="drop"),
         replayed.midpoint.at[rows].set(midpoint, mode="drop"),
     )
+
+
+def _sharpest(window: _Window) -> Array:
+    """1 / l of the window: sqrt(max |d^2 I| / max I) over the beams, along x and y, 1/m."""
+    peak = jnp.max(window.intensity, axis=(-2, -1))
+    scale = jnp.where(peak > 0, peak, jnp.inf)
+    curvatures = [
+        jnp.max(jnp.abs(jnp.diff(window.intensity, n=2, axis=axis)), axis=(-2, -1))
+        / window.spacing[index] ** 2
+        for index, axis in enumerate((-2, -1))
+    ]
+    return jnp.sqrt(jnp.max(jnp.maximum(*curvatures) / scale))
+
+
+@jax.jit
+def _pieces(rows, slot, segments: _Segments, window: _Window, tolerance) -> Array:
+    """Pieces of each row's segment in slot: ceil(s / (tolerance l)), at least 1 (Sampling.field_tolerance).
+
+    Rows past the end are padding (one piece).
+    """
+    position = segments.position.at[rows, slot].get(mode="fill", fill_value=0.0)
+    velocity = segments.velocity.at[rows, slot].get(mode="fill", fill_value=0.0)
+    position = position[:, TRANSVERSE_AXES]
+    velocity = velocity[:, TRANSVERSE_AXES]
+    duration = segments.duration.at[rows, slot].get(mode="fill", fill_value=0.0)
+    fraction = jnp.linspace(0.0, 1.0, PROBES)
+    probes = (
+        position[:, None]
+        + fraction[None, :, None] * duration[:, None, None] * velocity[:, None]
+    )
+    intensity = _sample_intensity(window, probes)
+    peak = jnp.max(window.intensity, axis=(-2, -1))
+    scale = jnp.where(peak > 0, peak, jnp.inf)[:, None]
+    # s / l = s sqrt(max |d^2 I| / (PROBES - 1)^-2 s^-2 / max I), the probe spacing s / (PROBES - 1)
+    curvature = jnp.max(jnp.abs(jnp.diff(intensity, n=2, axis=-1)), axis=-1) / scale
+    local = (PROBES - 1) * jnp.sqrt(jnp.max(curvature, axis=0))
+    # probes farther apart than the window's shortest length miss its beam: that length is l
+    window_ratio = duration * jnp.linalg.norm(velocity, axis=-1) * _sharpest(window)
+    ratio = jnp.where(window_ratio > PROBES - 1, window_ratio, local)
+    return jnp.maximum(1, jnp.ceil(ratio / tolerance)).astype(int)
 
 
 def _padded_rows(rows: np.ndarray, n_atoms: int) -> Array:
@@ -368,20 +571,60 @@ def _padded_rows(rows: np.ndarray, n_atoms: int) -> Array:
 
 
 def _replay(
-    states, start: Ensemble, events: Events, step: float, window: _Window, medium
+    states,
+    start: Ensemble,
+    events: Events,
+    step: float,
+    window: _Window,
+    medium,
+    tolerance: float | None,
 ) -> Replay:
-    """replay_step on a prepared window."""
+    """replay_step on a prepared window of stacked intensities; rabi (n_beams, n_atoms)."""
+    tolerance = _field_tolerance(tolerance, medium)
     n_atoms = start.position.shape[0]
     segments = _segments(start, events, step)
     replayed = Replay(
-        jnp.asarray(states), jnp.zeros(n_atoms), start.position[:, TRANSVERSE_AXES]
+        jnp.asarray(states),
+        jnp.zeros((len(medium.beams), n_atoms)),
+        start.position[:, TRANSVERSE_AXES],
     )
-    replayed = _advance_rows(replayed, jnp.arange(n_atoms), 0, segments, window, medium)
     counts = np.asarray(events.count)
-    for slot in range(1, int(counts.max(initial=0)) + 1):
-        rows = _padded_rows(np.flatnonzero(counts >= slot), n_atoms)
-        replayed = _advance_rows(replayed, rows, slot, segments, window, medium)
+    for slot in range(int(counts.max(initial=0)) + 1):
+        rows = np.flatnonzero(counts >= slot)
+        pieces = (
+            np.ones(rows.size, dtype=int)
+            if math.isinf(tolerance)
+            else np.asarray(
+                _pieces(_padded_rows(rows, n_atoms), slot, segments, window, tolerance)
+            )[: rows.size]
+        )
+        for piece in range(int(pieces.max())):
+            chosen = rows[pieces > piece]
+            # every atom in one unpadded round: padding to a power of two would cost up to 2x
+            padded = (
+                jnp.arange(n_atoms)
+                if chosen.size == n_atoms
+                else _padded_rows(chosen, n_atoms)
+            )
+            split = np.ones(padded.size, dtype=int)
+            split[: chosen.size] = pieces[pieces > piece]
+            replayed = _advance_rows(
+                replayed, padded, slot, piece, split, segments, window, medium
+            )
     return replayed
+
+
+def _field_tolerance(tolerance: float | None, medium: ReferenceMedium) -> float:
+    """Sampling.field_tolerance with None resolved for the medium's number of beams."""
+    if tolerance is not None:
+        return tolerance
+    else:
+        return AUTO_FIELD_TOLERANCE if len(medium.beams) > 1 else NO_PIECES
+
+
+def _unstacked(replayed: Replay, has_axis: bool) -> Replay:
+    """Return replayed with rabi (n_atoms,) for a caller who gave no beam axis."""
+    return replayed if has_axis else replayed._replace(rabi=replayed.rabi[0])
 
 
 def replay_step(
@@ -393,38 +636,61 @@ def replay_step(
     intensity,
     grid: PlaneGrid,
     medium: ReferenceMedium,
+    field_tolerance: float | None = None,
 ) -> Replay:
     """Advance the internal states along the paths of one transport step.
 
-    Each segment between events is one exact step of alkalichi.trajectory.advance at the Rabi
-    frequency of the bilinear intensity at the segment's midpoint (zero outside the window) and
-    at the Doppler shift -k v_z of the segment; a WALL event resets the atom to rho_th, a
-    COLLISION only changes the velocity of the next segment.
+    Each segment between events is one exact step of alkalichi.trajectory.advance_drives at
+    the Rabi frequency of each beam's bilinear intensity at the segment's midpoint (zero
+    outside the window) and at the Doppler shift -k_l v_z of the segment, or field_tolerance
+    cuts it into equal pieces, each such a step at its own midpoint (Sampling.field_tolerance);
+    a WALL event resets the atom to rho_th, a COLLISION only changes the velocity of the next
+    segment.
 
     Args:
         states: Real density vectors at the step start, (n_atoms, m).
         start: Ensemble at the step start (the one given to alkalichi.transport.advance).
         events: Events of the step.
         step: Step length h, s.
-        intensity: Intensity on the grid window, W/m^2, (n_x, n_y).
+        intensity: Intensity on the grid window, W/m^2: (n_x, n_y) for a one-beam medium,
+            or (n_beams, n_x, n_y).
         grid: Plane grid of the intensity.
         medium: The medium.
+        field_tolerance: As Sampling.field_tolerance; None (default) is AUTO_FIELD_TOLERANCE
+            for several beams, NO_PIECES (never cut) for one.
 
     Returns:
-        The Replay: states at the step end and each atom's last segment.
+        The Replay: states at the step end and each atom's last segment; rabi has the beam
+        axis of intensity.
 
     Raises:
-        ValueError: If the intensity does not have the window's shape.
+        ValueError: If the intensity does not have the window's shape or the beams' count.
     """
-    return _replay(states, start, events, step, _window(intensity, grid), medium)
+    stacked, has_axis = _beam_axis(intensity, medium)
+    window = _window(stacked, grid)
+    replayed = _replay(states, start, events, step, window, medium, field_tolerance)
+    return _unstacked(replayed, has_axis)
 
 
 def _step(
-    medium: ReferenceMedium, step: float, window: _Window, atoms: Atoms, key: Array
+    medium: ReferenceMedium,
+    sampling: Sampling,
+    window: _Window,
+    atoms: Atoms,
+    key: Array,
 ) -> tuple[Atoms, Replay]:
     """One transport step and its replay."""
+    step = sampling.step
     ensemble, events = advance_ensemble(atoms.ensemble, key, step, medium.kinetics)
-    replayed = _replay(atoms.states, atoms.ensemble, events, step, window, medium)
+    replayed = _replay(
+        atoms.states,
+        atoms.ensemble,
+        events,
+        step,
+        window,
+        medium,
+        sampling.field_tolerance,
+    )
     return Atoms(ensemble, replayed.states), replayed
 
 
@@ -432,20 +698,25 @@ def _step(
 def _tally(
     tally: _Tally, replayed: Replay, batch, edges, medium: ReferenceMedium
 ) -> _Tally:
-    """Add one snapshot: each lit atom's chi to its (batch, bin)."""
+    """Add one snapshot: each lit atom's chi of each beam to its (beam, batch, bin)."""
     n_bins = edges.size - 1
     bins = jnp.searchsorted(edges, jnp.linalg.norm(replayed.midpoint, axis=-1), "right")
     lit = replayed.rabi > 0
     valid = lit & (bins <= n_bins)
-    chi = (
-        medium.chi_prefactor
-        * readout(replayed.states, medium.sup, medium.line)
-        / jnp.where(lit, replayed.rabi, jnp.inf)
+    readouts = jnp.stack(
+        [readout(replayed.states, medium.sup, beam.line) for beam in medium.beams]
     )
-    cell = jnp.where(valid, batch * n_bins + bins - 1, 0)
+    prefactors = jnp.array([beam.chi_prefactor for beam in medium.beams])[:, None]
+    chi = prefactors * readouts / jnp.where(lit, replayed.rabi, jnp.inf)
+    beam = jnp.arange(len(medium.beams))[:, None]
+    cell = jnp.where(valid, (beam * ERROR_BATCHES + batch) * n_bins + bins - 1, 0)
     size = tally.weights.size
-    sums = jax.ops.segment_sum(jnp.where(valid, chi, 0.0), cell, num_segments=size)
-    weights = jax.ops.segment_sum(valid.astype(float), cell, num_segments=size)
+    sums = jax.ops.segment_sum(
+        jnp.where(valid, chi, 0.0).ravel(), cell.ravel(), num_segments=size
+    )
+    weights = jax.ops.segment_sum(
+        valid.astype(float).ravel(), cell.ravel(), num_segments=size
+    )
     return _Tally(
         tally.sums + sums.reshape(tally.sums.shape),
         tally.weights + weights.reshape(tally.weights.shape),
@@ -453,7 +724,7 @@ def _tally(
 
 
 def _estimate(tally: _Tally) -> tuple[Array, Array]:
-    """Mean chi per bin and its batch-means standard error (ratio estimator).
+    """Mean chi per bin and its batch-means standard error (ratio estimator), axes (..., batch, bin).
 
     With S_b, W_b the sum and count of batch b, s_b = W_b / W and m = sum S_b / sum W_b, the
     variance is sum_b s_b^2 (S_b / W_b - m)^2 / (1 - sum_b s_b^2): unbiased for independent
@@ -461,15 +732,16 @@ def _estimate(tally: _Tally) -> tuple[Array, Array]:
     factor B / (B - 1), when the W_b are equal. A bin whose samples all sit in one batch has
     no error estimate: NaN.
     """
-    weights = jnp.sum(tally.weights, axis=0)
-    chi = jnp.sum(tally.sums, axis=0) / weights
+    weights = jnp.sum(tally.weights, axis=-2, keepdims=True)
+    chi = jnp.sum(tally.sums, axis=-2, keepdims=True) / weights
     batch_chi = jnp.where(tally.weights > 0, tally.sums / tally.weights, chi)
     share = tally.weights / weights
-    spread = 1 - jnp.sum(share**2, axis=0)
+    spread = 1 - jnp.sum(share**2, axis=-2)
     scale = jnp.where(spread > 0, 1 / spread, jnp.nan)
     deviation = batch_chi - chi
-    error = jnp.sqrt(scale * jnp.sum(share**2 * deviation.real**2, axis=0))
-    error_imag = jnp.sqrt(scale * jnp.sum(share**2 * deviation.imag**2, axis=0))
+    error = jnp.sqrt(scale * jnp.sum(share**2 * deviation.real**2, axis=-2))
+    error_imag = jnp.sqrt(scale * jnp.sum(share**2 * deviation.imag**2, axis=-2))
+    chi = jnp.squeeze(chi, axis=-2)
     return chi, jax.lax.complex(error, error_imag)
 
 
@@ -492,41 +764,45 @@ def relax_slab(
     atoms: Atoms,
     key: Array,
 ) -> SlabResult:
-    """Relax the atoms under a frozen intensity map and estimate chi(r).
+    """Relax the atoms under frozen intensity maps and estimate chi(r) of every beam.
 
     Runs sampling.burn_in steps, then sampling.samples steps whose end snapshots enter the
     estimator of the module docstring. Warm start: pass the atoms of the previous result.
 
     Args:
         medium: The medium.
-        sampling: Step, burn-in, samples and radial bins.
+        sampling: Step, burn-in, samples, radial bins and field tolerance.
         grid: Plane grid of the intensity.
-        intensity: Intensity on the window, W/m^2, (n_x, n_y).
+        intensity: Intensity on the window, W/m^2: (n_x, n_y) for a one-beam medium, or
+            (n_beams, n_x, n_y) in the order of medium.beams.
         atoms: Atoms at the start.
         key: PRNG key.
 
     Returns:
-        The SlabResult.
+        The SlabResult; chi and error have the beam axis of intensity.
 
     Raises:
-        ValueError: If the intensity does not have the window's shape or there are fewer
-            than ERROR_BATCHES atoms.
+        ValueError: If the intensity does not have the window's shape or the beams' count,
+            or there are fewer than ERROR_BATCHES atoms.
     """
     _check_atoms(atoms)
-    window = _window(intensity, grid)
+    stacked, has_axis = _beam_axis(intensity, medium)
+    window = _window(stacked, grid)
     keys = jax.random.split(key, sampling.burn_in + sampling.samples)
     for step_key in keys[: sampling.burn_in]:
-        atoms, _ = _step(medium, sampling.step, window, atoms, step_key)
+        atoms, _ = _step(medium, sampling, window, atoms, step_key)
     n_atoms = atoms.states.shape[0]
-    shape = (ERROR_BATCHES, sampling.edges.size - 1)
+    shape = (len(medium.beams), ERROR_BATCHES, sampling.edges.size - 1)
     tally = _Tally(jnp.zeros(shape, dtype=complex), jnp.zeros(shape))
     batch = jnp.arange(n_atoms) * ERROR_BATCHES // n_atoms
     edges = jnp.asarray(sampling.edges, dtype=float)
     for step_key in keys[sampling.burn_in :]:
-        atoms, replayed = _step(medium, sampling.step, window, atoms, step_key)
+        atoms, replayed = _step(medium, sampling, window, atoms, step_key)
         tally = _tally(tally, replayed, batch, edges, medium)
     chi, error = _estimate(tally)
-    return SlabResult(chi, error, atoms)
+    return SlabResult(
+        chi if has_axis else chi[0], error if has_axis else error[0], atoms
+    )
 
 
 def chi_on_grid(chi, sampling: Sampling, grid: PlaneGrid) -> Array:
@@ -559,6 +835,22 @@ def chi_on_grid(chi, sampling: Sampling, grid: PlaneGrid) -> Array:
     return jax.lax.complex(jnp.asarray(real), jnp.asarray(imag))
 
 
+def _chi_maps(chi, has_axis: bool, sampling: Sampling, grid: PlaneGrid) -> Array:
+    """chi_on_grid of each beam's radial chi, (n_beams, n_x, n_y)."""
+    per_beam = chi if has_axis else chi[None]
+    return jnp.stack([chi_on_grid(beam_chi, sampling, grid) for beam_chi in per_beam])
+
+
+def _propagate(fields, chi, grid: PlaneGrid, medium: ReferenceMedium, length) -> Array:
+    """propagate_slab of each beam's field with its chi and wavelength, (n_beams, n_x, n_y)."""
+    return jnp.stack(
+        [
+            propagate_slab(field, beam_chi, grid, beam.wavelength, length)
+            for field, beam_chi, beam in zip(fields, chi, medium.beams, strict=True)
+        ]
+    )
+
+
 def march(
     medium: ReferenceMedium,
     sampling: Sampling,
@@ -569,15 +861,16 @@ def march(
     slab_length: float,
     n_slabs: int,
 ) -> MarchResult:
-    """March the field through n_slabs slabs, chi of each taken at the slab middle.
+    """March the field of every beam through n_slabs slabs, chi of each taken at the slab middle.
 
-    Second order in slab_length at one relaxation per slab. The field is carried to the
+    Second order in slab_length at one relaxation per slab. The fields are carried to the
     slab middle with the chi of the previous slab (for the first slab, of a relaxation under
-    the entry field); relax_slab under that intensity gives the slab's chi, and
-    alkalichi.propagation.propagate_slab carries the entry field over slab_length with it.
-    The atoms are carried over. Calls: one relax_slab under the entry field with the first
-    of jax.random.split(key, n_slabs + 1), then one per slab with the next key, each
-    starting from the atoms the previous one returned.
+    the entry fields); relax_slab under their intensities gives the slab's chi of each beam,
+    and alkalichi.propagation.propagate_slab carries each entry field over slab_length with
+    its own chi and wavelength (co-propagating beams along +z). The atoms are carried over.
+    Calls: one relax_slab under the entry fields with the first of
+    jax.random.split(key, n_slabs + 1), then one per slab with the next key, each starting
+    from the atoms the previous one returned.
 
     Stability of the lag (linearised for a uniform field, scalar recursion of the scheme): the
     lag adds a second mode per slab, the smaller root of lambda^2 - (1 - 3e/2) lambda - e/2,
@@ -588,32 +881,41 @@ def march(
 
     Args:
         medium: The medium.
-        sampling: Step, burn-in, samples and radial bins of every relaxation.
+        sampling: Step, burn-in, samples, radial bins and field tolerance of every relaxation.
         grid: Plane grid of the field.
-        field: Entry field envelope, V/m, complex (n_x, n_y).
+        field: Entry field envelope, V/m, complex: (n_x, n_y) for a one-beam medium, or
+            (n_beams, n_x, n_y) in the order of medium.beams.
         atoms: Atoms at the start.
         key: PRNG key.
         slab_length: Slab length dz, m.
         n_slabs: Number of slabs.
 
     Returns:
-        The MarchResult; its chi and error are those of the slab middles.
+        The MarchResult; its chi and error are those of the slab middles, field, chi and
+        error with the beam axis of field.
+
+    Raises:
+        ValueError: If the field does not have the beams' count (relax_slab raises on the
+            window's shape).
     """
+    fields, has_axis = _beam_axis(field, medium)
     starter_key, *slab_keys = jax.random.split(key, n_slabs + 1)
     slab = relax_slab(
         medium, sampling, grid, field_intensity(field), atoms, starter_key
     )
-    chi = chi_on_grid(slab.chi, sampling, grid)
+    chi = _chi_maps(slab.chi, has_axis, sampling, grid)
     chis, errors = [], []
     for slab_key in slab_keys:
-        middle = propagate_slab(
-            field, chi, grid, medium.wavelength, slab_length * SLAB_MIDDLE
-        )
-        slab = relax_slab(
-            medium, sampling, grid, field_intensity(middle), slab.atoms, slab_key
-        )
-        chi = chi_on_grid(slab.chi, sampling, grid)
-        field = propagate_slab(field, chi, grid, medium.wavelength, slab_length)
+        middle = _propagate(fields, chi, grid, medium, slab_length * SLAB_MIDDLE)
+        intensity = field_intensity(middle if has_axis else middle[0])
+        slab = relax_slab(medium, sampling, grid, intensity, slab.atoms, slab_key)
+        chi = _chi_maps(slab.chi, has_axis, sampling, grid)
+        fields = _propagate(fields, chi, grid, medium, slab_length)
         chis.append(slab.chi)
         errors.append(slab.error)
-    return MarchResult(field, jnp.stack(chis), jnp.stack(errors), slab.atoms)
+    return MarchResult(
+        fields if has_axis else fields[0],
+        jnp.stack(chis),
+        jnp.stack(errors),
+        slab.atoms,
+    )

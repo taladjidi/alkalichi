@@ -14,6 +14,7 @@ timing lock so two runs never share the cores.
 | `bench_slab_gmres.py` | operator calls per velocity class of one cold tier-2 slab under the JAX GMRES, per preconditioner, as one JSON line |
 | `bench_slab_native.py` | native slab operator `ak_slab_apply` of one class, ms and GB/s per pass, against the JAX matvec, as one JSON line |
 | `bench_reference.py` | wall time and χ(r) of one tier-3 slab (`relax_slab`) beside tier 2's `chi_map`, configuration as JSON |
+| `bench_reference_beams.py` | wall time and χ(r) of both beams of one two-beam tier-3 slab (fluid D2 + defect D1, small cell) beside tier 2's `chi_maps`, configuration as JSON |
 | `bench_trajectory.py` | tier 3's internal evolution (`trajectory.advance`): atom-steps/s and step error, as one JSON line |
 | `bench_transport.py` | tier 3's atom transport (`transport.advance`): atom-steps/s, as one JSON line |
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
