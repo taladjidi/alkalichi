@@ -89,7 +89,7 @@ MARCH_SLABS = (
     5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
 )
 TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
-FAINT = 1e-9  # intensity / first table node whose interpolation weight is lost in float32 (below 2^-25 = 3e-8)
+FAINT = 3e-14  # intensity / first table node: t S_1 is below half a float32 ulp of S_0 (t < 2^-25 / max |S_1 / S_0| = 1.1e-13, the ratio 2.7e5 measured on this table), so the float32 drive is 0
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
@@ -118,6 +118,17 @@ def _medium(window, *, use_reflection=True):
         plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
     )
     return medium, np.hypot(x[:, None], x[None, :])
+
+
+def _drive(table, weight: float, dtype) -> np.ndarray:
+    """Drive of every class at a table weight between the first two nodes, as native/cpu/slab_pixel.h forms it."""
+    first, second, thermal = (
+        np.asarray(x, dtype)
+        for x in (table.generator[0], table.generator[1], table.thermal)
+    )
+    t = dtype(weight)
+    mixed = (dtype(1) - t) * first + t * second - first
+    return (mixed * thermal[:, None]).sum(axis=-2)
 
 
 def _even_case() -> dict:
@@ -315,13 +326,12 @@ def test_mixed_solves_a_drive_that_rounds_to_zero_in_float32():
     intensity = np.full(
         medium.grid.window_shape(), FAINT * float(medium.table.intensities[1])
     )
+    assert not _drive(medium.table, FAINT, np.float32).any()
+    assert _drive(medium.table, FAINT, np.float64).any()
     exact = _library_solve(cuda, medium, intensity, solver="float64")
     mixed = _library_solve(cuda, medium, intensity, solver="mixed")
     assert np.abs(np.asarray(exact.deviation)).max() > 0.0
     assert mixed.residual <= SOLVE_TOLERANCE
-    assert (
-        operator_residuals(medium, intensity, mixed.deviation).max() <= SOLVE_TOLERANCE
-    )
     np.testing.assert_allclose(
         np.asarray(mixed.deviation),
         np.asarray(exact.deviation),

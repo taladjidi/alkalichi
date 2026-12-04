@@ -13,7 +13,8 @@
 // float32 per thread, float64 beyond; Givens rotations on the host in float64), then delta = M y in
 // float64. AK_MIXED then certifies each class: one float64 true residual of delta, and while it
 // misses the tolerance (at most MAX_CORRECTIONS times) a cold float32 GMRES of A M y_c = r to the
-// same absolute tolerance, delta += M y_c. A class still above it fails the solve (AK_E_CONVERGE).
+// same absolute tolerance (no lower than STOP_FLOOR of r), delta += M y_c. A class still above it
+// fails the solve (AK_E_CONVERGE).
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -36,7 +37,8 @@ template <class T> constexpr int64_t EXTRA_VECTORS = std::is_same_v<T, float> ? 
 // rule and three leave room for a slow one.
 constexpr int MAX_CORRECTIONS = 3;
 // Least relative residual a float32 GMRES is asked for (none in float64): below it the float32
-// operator stagnates on its rounding (native/metal/solve.cpp INNER_FLOOR); AK_MIXED reaches a
+// operator stagnates on its rounding (value borrowed from native/metal/solve.cpp INNER_FLOOR, not
+// measured with cuFFT); AK_MIXED reaches a
 // smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
