@@ -10,7 +10,8 @@ cold and warm (from the cold deviation at WARM_FACTOR of the power, as a z-march
 calls, stage ms (its own window readout included). "readout" is native.slab_fine_chi alone (the
 fused interpolation and readout) at each of --threads, best of --repeats, with its nominal flops
 and bytes against the Mac's ceilings: share = max(flops / peak, bytes / triad) / wall.
-"call" is the whole chi_map, cold and warm. --readout-only skips the solve and the call and times
+"call" is the whole chi_map by --method ("native", or "metal": GPU solve, the same CPU readout),
+cold and warm. --readout-only skips the solve and the call and times
 the readout on a constant deviation (its cost does not depend on the values): for windows whose
 solve does not fit in memory. --same-grid also solves the fine grid itself (chi_map, cold and
 warm) and reports its error against the fine readout.
@@ -78,6 +79,12 @@ def _arguments():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--readout-only", action="store_true")
     parser.add_argument("--same-grid", action="store_true")
+    parser.add_argument(
+        "--method",
+        choices=["native", "metal"],
+        default="native",
+        help='chi_map method of "call"',
+    )
     return parser.parse_args()
 
 
@@ -155,12 +162,12 @@ def _solve(medium, intensity, initial) -> tuple[dict, np.ndarray]:
     }, solution.deviation
 
 
-def _call(medium, intensity) -> tuple[dict, np.ndarray]:
+def _call(medium, intensity, method) -> tuple[dict, np.ndarray]:
     start = time.perf_counter()
-    chi, state = chi_map(medium, intensity, method="native")
+    chi, state = chi_map(medium, intensity, method=method)
     cold = time.perf_counter() - start
     start = time.perf_counter()
-    chi_map(medium, WARM_FACTOR * intensity, initial=state, method="native")
+    chi_map(medium, WARM_FACTOR * intensity, initial=state, method=method)
     warm = time.perf_counter() - start
     return {"cold_s": _significant(cold), "warm_s": _significant(warm)}, np.asarray(chi)
 
@@ -186,7 +193,7 @@ def main() -> None:
         "factor": args.factor, "window": list(medium.grid.window_shape()),
         "box": list(medium.grid.box_shape), "cell_pixels": int(np.count_nonzero(medium.mask)),
         "n_e": table.n_velocity * table.thermal.size, "tolerance": SOLVE_TOLERANCE,
-        "load_average": [_significant(x) for x in os.getloadavg()],
+        "load_average": [_significant(x) for x in os.getloadavg()], "method": args.method,
     }  # fmt: skip
     if args.readout_only:
         shape = (table.n_velocity, table.thermal.size, record["cell_pixels"])
@@ -195,7 +202,7 @@ def main() -> None:
         coarse = intensity[:: args.factor, :: args.factor]
         record["solve_cold"], deviation = _solve(medium, coarse, None)
         record["solve_warm"], _ = _solve(medium, WARM_FACTOR * coarse, deviation)
-        record["call"], chi = _call(medium, intensity)
+        record["call"], chi = _call(medium, intensity, args.method)
     record["readout"] = _readout(
         medium, intensity, args.factor, deviation, args.threads, args.repeats
     )
