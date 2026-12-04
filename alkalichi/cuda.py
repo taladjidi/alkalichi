@@ -13,8 +13,9 @@ an intensity finer than the window, and `restrict` samples a device intensity to
 The solve runs in float32 with each class accepted
 on a measured margin or certified in float64 ("mixed", the default of the global precision
 float64, as the dense GPU solver's; `configure(certify=True)` certifies every class), in float32
-alone ("float32", the default of the global precision float32), or in float64; every other call
-is float64.
+alone ("float32", the default of the global precision float32), or in float64. The fine readout
+follows the same solver name: float32 under "mixed" and "float32", float64 under "float64";
+every other call is float64.
 """
 
 import ctypes
@@ -681,11 +682,17 @@ def slab_fine_chi(
     trace,
     deviation,
     n_threads: int = native.N_THREADS,
+    *,
+    solver: str | None = None,
 ):
     """Susceptibility on a window fx x fy times finer than the slab's, on the GPU (ak_slab_fine_chi).
 
-    As native.slab_fine_chi, in float64: chi agrees with the CPU library's of the same deviation
-    to rounding.
+    As native.slab_fine_chi, in the precision of the solver named (ak_slab_fine_chi in
+    alkalichi/cuda.h). "float64": chi agrees with the CPU library's of the same deviation to
+    rounding (up to 2e-15 of max |chi - chi_zero| measured at 5 W, 1.2e-13 at 0.01 W). "mixed" and "float32": the interpolation
+    and the readout in float32, chi as chi_ref(0) plus its change in float32 (the Metal
+    library's scheme), within 1e-6 of max |chi - chi_zero| of the CPU library's (the tests'
+    bound, tests/test_slab_fine.py).
 
     Args:
         slab_id: From `slab_create`; it need not be prepared.
@@ -701,15 +708,20 @@ def slab_fine_chi(
             host array (uploaded).
         n_threads: Unused (the device ignores ctx->n_threads, alkalichi/cuda.h); the parameter
             of native's and metal's `slab_fine_chi`, so nonlocal_chi.FINE_READOUT calls all alike.
+        solver: The solve's precision, as `slab_solve`'s: "float64" reads out in float64,
+            "mixed" and "float32" in float32; None follows the global precision ("mixed" or
+            "float32": float32).
 
     Returns:
         chi [fx Wx, fy Wy], complex128, a host array, or a DeviceArray for a device intensity.
 
     Raises:
-        ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
+        ValueError: If the slab is unknown, a factor is below 1, an array does not fit or the
+            solver is unknown.
         RuntimeError: If ak_slab_fine_chi fails (status named; out of memory names the
             remedies), e.g. a run outside the fine row.
     """
+    precision = _solver_precision(solver)
     shape = slab_shape(slab_id)
     fine_shape = (
         factors[0] * shape.window_shape[0],
@@ -744,7 +756,7 @@ def slab_fine_chi(
         int(
             _library().ak_slab_fine_chi(
                 slab_id,
-                ctypes.pointer(_context(stream=stream)),
+                ctypes.pointer(_context(precision, stream)),
                 ctypes.pointer(fine),
                 on_gpu.address,
                 chi_address,

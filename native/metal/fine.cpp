@@ -63,8 +63,8 @@ void fit(MTL::Device* device, Buffer& b, std::size_t bytes) {
 }
 
 // The node tables (TableLayout) from the call's readout, trace and thermal, formed in float64 and
-// rounded once; returns chi_ref(0). N0 = r_i . p_th and D0 = tr_i . p_th per node i and class,
-// chi_ref(i) = sum_v N0 / D0, offset[i] = chi_ref(i) - chi_ref(0), the steps to node i + 1 (0 at
+// rounded once; returns chi_ref(0). N0, D0 and chi_ref per node i and class are class_sums
+// (slab_fine.h), offset[i] = chi_ref(i) - chi_ref(0), the steps to node i + 1 (0 at
 // the last node), inverse_step[i] = 1 / log(I_(i+1) / I_i) (0 at the last; unused at node 0).
 std::complex<double> fill_tables(const SlabTables& s, const ak_slab_fine& fine, char* out) {
     const TableLayout at(s);
@@ -74,26 +74,14 @@ std::complex<double> fill_tables(const SlabTables& s, const ak_slab_fine& fine, 
     auto* offset = reinterpret_cast<float*>(out + at.offset);
     auto* nodes = reinterpret_cast<float*>(out + at.nodes);
     auto* inverse_step = reinterpret_cast<float*>(out + at.inverse_step);
-    std::vector<std::complex<double>> num(static_cast<std::size_t>(n * n_v));
-    std::vector<double> den(static_cast<std::size_t>(n * n_v));
-    std::vector<std::complex<double>> reference(static_cast<std::size_t>(n));
-    for (int64_t i = 0; i < n; ++i) {
-        for (int64_t v = 0; v < n_v; ++v) {
-            std::complex<double> sum = 0.0;
-            double trace = 0.0;
-            for (int64_t c = 0; c < g; ++c) {
-                const int64_t e = i * n_e + v * g + c;
-                const std::complex<double> r(fine.readout[2 * e], fine.readout[2 * e + 1]);
-                sum += r * fine.thermal[c];
-                trace += fine.trace[e] * fine.thermal[c];
-                entry[ENTRY * e] = static_cast<float>(r.real());
-                entry[ENTRY * e + 1] = static_cast<float>(r.imag());
-                entry[ENTRY * e + 2] = static_cast<float>(fine.trace[e]);
-            }
-            num[static_cast<std::size_t>(i * n_v + v)] = sum;
-            den[static_cast<std::size_t>(i * n_v + v)] = trace;
-            reference[static_cast<std::size_t>(i)] += sum / trace;
-        }
+    const ClassSums sums = class_sums(s, fine);
+    const std::vector<std::complex<double>>& num = sums.num;
+    const std::vector<double>& den = sums.den;
+    const std::vector<std::complex<double>>& reference = sums.reference;
+    for (int64_t e = 0; e < n * n_e; ++e) {
+        entry[ENTRY * e] = static_cast<float>(fine.readout[2 * e]);
+        entry[ENTRY * e + 1] = static_cast<float>(fine.readout[2 * e + 1]);
+        entry[ENTRY * e + 2] = static_cast<float>(fine.trace[e]);
     }
     for (int64_t i = 0; i < n; ++i) {
         const bool last = i + 1 == n;

@@ -19,7 +19,10 @@ extern "C" {
      pointers (ak_cuda_alloc); the intensity (of ak_slab_prepare, ak_slab_problem and ak_slab_fine)
      and chi may be host or device memory (unified addressing tells which); every other array, the
      report and the fine runs included, is host memory.
-   - ak_slab_fine_chi reads the fine rows in bands (native/cuda/fine.cu) and ignores ctx->n_threads.
+   - ak_slab_fine_chi reads the fine rows in bands (native/cuda/fine.cu) and ignores ctx->n_threads. It also
+     takes ctx->precision AK_F32 and AK_MIXED (both alike): the interpolation and the readout in float32, chi as
+     chi_ref(0) plus its change in float32 from node tables formed in float64 and rounded once (as the Metal
+     library's, metal.h), within 1e-6 of max |chi - chi_zero| of the CPU library's (tests/test_slab_fine.py).
    - ctx->stream is a cudaStream_t, NULL for the legacy default stream; every call returns once its
      work on that stream is complete. ctx->n_threads: host threads of the node inverses (prepare).
    - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel: the
@@ -28,7 +31,7 @@ extern "C" {
      Givens rotations between them. sweep_bytes counts the basis kept unnormalised (no scaling
      sweep).
    - The Krylov basis is allocated on the device for the call (cudaMalloc).
-   - ak_slab_solve also takes ctx->precision AK_F32 and AK_MIXED (every other call AK_F64 only): the GMRES runs in
+   - ak_slab_solve also takes ctx->precision AK_F32 and AK_MIXED (every other call but ak_slab_fine_chi AK_F64 only): the GMRES runs in
      float32 (vectors, operator, C2C transforms; dots summed in float32 per thread over at most n / 163840 terms, in
      float64 beyond; Givens rotations and back substitution in float64 on the host), then delta = M y in float64.
      AK_F32 reports the float32 GMRES's residual. AK_MIXED gives each class a margin, max(1e-6, 0.4 eps a) with a

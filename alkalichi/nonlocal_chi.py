@@ -1219,9 +1219,9 @@ def _native_fine_chi_map(
     on the device for a device intensity); its packed deviation (float32 with "metal" above a
     tolerance of 1e-6) is then interpolated to each fine pixel and chi read out there by the
     method's library (FINE_READOUT): in one CPU pass that never stores the fine deviation
-    (native.slab_fine_chi), in float32 on the GPU (metal.slab_fine_chi), or in float64 on the GPU
-    in bands of fine rows (cuda.slab_fine_chi; a device intensity gives chi on the device,
-    complex128).
+    (native.slab_fine_chi), in float32 on the GPU (metal.slab_fine_chi), or on the GPU in bands
+    of fine rows, in float32 (cuda.slab_fine_chi, whose float64 readout under solver="float64" this
+    call never takes; a device intensity gives chi on the device, complex128).
     """
     fx, fy = factors
     coarse = (
@@ -1364,8 +1364,8 @@ def chi_map(
             "metal" does the same on the GPU in float32, as the change of chi from the thermal
             populations at the pixel's table node (3e-7 to 4e-7 of max|chi - chi(0)| from "native"
             at 5 W and 0.01 W, benchmarks/profiles/2026-12-03-metal-solve.md); "cuda" the same on
-            the GPU in float64, in bands of fine rows (chi of "native" to rounding; a device
-            intensity gives chi on the device); "jax" is its plain
+            the GPU in float32 as "metal", in bands of fine rows (1e-7 to 4e-7 of max|chi - chi(0)|
+            from "native"; a device intensity gives chi on the device); "jax" is its plain
             reference (it holds the fine deviation). Error against the solve
             on the fine grid: docs/how-to/nonlocal-slab.md, "Read chi out on a finer grid".
         initial: Previous slab's state; None starts from delta = 0. GMRES starts from the

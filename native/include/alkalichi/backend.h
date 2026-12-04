@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 19 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 20 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid, 20: the CUDA library's ak_slab_fine_chi takes AK_F32 and AK_MIXED); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -26,7 +26,7 @@ typedef struct {
   const double *p_o, *q_o;         /* [n_odd][rank_oe], [rank_oe][n_even]: R[odd][even] = p_o q_o */
 } ak_system;
 typedef enum { AK_HOST = 0, AK_HOST_PINNED = 1, AK_UNIFIED = 2, AK_DEVICE = 3 } ak_memory;
-typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, each class accepted on a measured margin or certified in float64: the CUDA slab solve only */ } ak_precision;
+typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, each class accepted on a measured margin or certified in float64: the CUDA slab solve; its fine readout runs in float32 under it */ } ak_precision;
 typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6, AK_E_ARG = 7, AK_E_CONVERGE = 8 /* AK_MIXED: above tolerance after its corrections */ } ak_status;
 typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision precision; double cond_max; } ak_context;
 /* status[v] of ak_poles and ak_table, per velocity class (N3):

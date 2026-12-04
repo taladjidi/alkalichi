@@ -1,7 +1,9 @@
 #ifndef ALKALICHI_CPU_SLAB_FINE_H
 #define ALKALICHI_CPU_SLAB_FINE_H
 
+#include <complex>
 #include <cstdint>
+#include <vector>
 
 #include "host_device.h"
 #include "slab_tables.h"
@@ -71,6 +73,37 @@ AK_HOST_DEVICE inline FineStencil fine_stencil(int64_t fine, int64_t factor, int
 // Packed index of box pixel (row span, column j), or -1 off the mask.
 AK_HOST_DEVICE inline int64_t fine_tap(const RowSpan& span, int64_t j) {
     return j >= span.start && j < span.end ? span.packed + j - span.start : -1;
+}
+
+// The float64 sums behind the float32 readout tables of the GPU libraries (Metal and CUDA), each
+// rounding them into its own layout: N0 = r_i . p_th and D0 = tr_i . p_th of node i and class v at
+// [i n_v + v], and chi_ref(i) = sum_v N0 / D0.
+struct ClassSums {
+    std::vector<std::complex<double>> num;       // [n_nodes][V] N0
+    std::vector<double> den;                     // [n_nodes][V] D0
+    std::vector<std::complex<double>> reference; // [n_nodes] chi_ref
+};
+
+inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine) {
+    const int64_t g = s.n_ground, n_v = s.n_velocity, n = s.n_nodes;
+    ClassSums sums{std::vector<std::complex<double>>(static_cast<std::size_t>(n * n_v)),
+                   std::vector<double>(static_cast<std::size_t>(n * n_v)),
+                   std::vector<std::complex<double>>(static_cast<std::size_t>(n))};
+    for (int64_t k = 0; k < n * n_v; ++k) {
+        std::complex<double> num = 0.0;
+        double den = 0.0;
+        for (int64_t c = 0; c < g; ++c) {
+            const int64_t e = k * g + c;
+            num += std::complex<double>(fine.readout[AK_COMPLEX_PARTS * e],
+                                        fine.readout[AK_COMPLEX_PARTS * e + 1]) *
+                   fine.thermal[c];
+            den += fine.trace[e] * fine.thermal[c];
+        }
+        sums.num[static_cast<std::size_t>(k)] = num;
+        sums.den[static_cast<std::size_t>(k)] = den;
+        sums.reference[static_cast<std::size_t>(k / n_v)] += num / den;
+    }
+    return sums;
 }
 
 #endif // ALKALICHI_CPU_SLAB_FINE_H

@@ -303,8 +303,10 @@ interpolation and the readout in one pass that never stores the fine populations
 the change from the thermal populations' $\chi$ at the pixel's table node (within 3.8 × 10⁻⁷ of
 max |χ − χ(0)| of `"native"`'s readout; 5.6 ms against 23 ms at 1024², f = 4, and 10 ms
 against 25 ms at f = 2, 16 threads of an M3 Max, commit cfced2b with this mode);
-`method="cuda"` solves the window on the GPU and does the same pass as `"native"` there, in
-float64, in bands of fine rows (`native/cuda/fine.cu`): a host intensity gives a host $\chi$,
+`method="cuda"` solves the window on the GPU and does the same pass there, in bands of fine rows
+(`native/cuda/fine.cu`), in float32 as `"metal"` (2.5 × 10⁻⁷ to 2.7 × 10⁻⁷ of max |χ − χ(0)|
+of `"native"`'s readout at 1024² and 2048²; in float64 as `"native"` through
+`alkalichi.cuda.slab_fine_chi(..., solver="float64")`): a host intensity gives a host $\chi$,
 and an intensity on the device (`__cuda_array_interface__`, float64, C-contiguous, such as a
 `alkalichi.cuda.DeviceArray`) gives a complex128 `DeviceArray`, sampled to the window on the
 device; the state is the window's, on the GPU, as for a same-shape call. `method="jax"` is the
@@ -343,14 +345,15 @@ On 12 threads of an M3 Max (commit f143dff with this mode), a warm call at 1024�
 and 91 ms, of warm calls of 5.3, 1.5 and 0.44 s
 (`benchmarks/profiles/2026-12-03-coarse-readout.md`).
 
-On an RTX 3050 with `method="cuda"` (−2.5 GHz, tolerance 1e-5, commit bf10c9a, one call each), a
-warm call at 1024² × 12.5 µm takes 0.53 s and 0.18 s at f = 2 and 4, against 5.1 s and 1.2 s with
-`method="native"` on the 8 threads of its Ryzen 3 4100 (measured on 7c1d3d5; the CPU solve has
-not changed since); at 2048² × 6.25 µm, 0.73 s and 0.36 s at
-f = 4 and 8, against 5.3 s and 1.5 s. The GPU readout takes 57, 52, 212 and 193 ms of these,
-1.6 to 1.9 times faster than the CPU's on 8 threads. An intensity already on the device saves the copies:
-0.51, 0.16, 0.64 and 0.28 s. The readout adds 64 MiB of device memory to the solve's (and the
-χ it returns on the device), so the solve sets the limit: at 2048² with f = 2 the cold call fits
+On an RTX 3050 with `method="cuda"` (−2.5 GHz, tolerance 1e-5, the float32 readout, one call
+each), a warm call at 1024² × 12.5 µm takes 0.48 s and 0.14 s at f = 2 and 4, against 5.1 s and
+1.2 s with `method="native"` on the 8 threads of its Ryzen 3 4100 (measured on 7c1d3d5; the CPU
+solve has not changed since); at 2048² × 6.25 µm, 0.55 s and 0.20 s at f = 4 and 8, against
+5.3 s and 1.5 s. The GPU readout takes 14, 11, 43 and 36 ms of these, 6.5 to 9.9 times faster
+than the CPU's on 8 threads (57, 52, 210 and 191 ms in float64). An intensity already on the
+device saves the copies: 0.47, 0.12, 0.48 and 0.13 s, the readout 11, 8.3, 25 and 18 ms. The
+readout adds 70 MiB of device memory to the solve's (and the χ it returns on the device), so
+the solve sets the limit: at 2048² with f = 2 the cold call fits
 in the 8 GB, and the warm one does not (`benchmarks/profiles/2026-12-03-coarse-readout.md`,
 section "CUDA readout").
 

@@ -63,7 +63,7 @@ FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.FINE_REA
     METAL,
     CUDA,
 ]
-CUDA_READOUT_RTOL = 1e-14  # max |chi_cuda - chi_native| / max |chi_native - chi_zero|, same deviation: rounding only (nvcc contracts to FMA, the x86 host build does not); 1.3e-15 measured over these cases (RTX 3050, n_e 115)
+CUDA_READOUT_RTOL = 1e-12  # max |chi_cuda - chi_native| / max |chi_native - chi_zero|, same deviation, solver "float64": rounding only (nvcc contracts to FMA, the x86 host build does not), relative to a max |chi - chi_zero| that shrinks with the power; 6.1e-16 to 1.6e-15 measured at 5 W, 5.7e-14 to 1.2e-13 at 0.01 W over these cases (RTX 3050, n_e 115)
 # A fine window of more than one band of native/cuda/fine.cu: 128 fine rows of 0.99 MB at n_e 115, 68 per 64 MiB band, so 2 bands (measured)
 CUDA_BAND_FACTORS = (8, 64)
 FACTORS = ((2, 2), (3, 1), (1, 4))  # (f_x, f_y) of the tests
@@ -108,6 +108,15 @@ METAL_CASES = [
     ("gaussian", WEAK_POWER, "centred"),
     ("gaussian", POWER, "edge"),
 ]  # (beam, power, window) of the Metal readout tests: the profiles, a weak beam (chi ~ chi_zero), the wall
+CUDA_CASES = [
+    *METAL_CASES,
+    ("gaussian", WEAK_POWER, "edge"),
+]  # (beam, power, window) of the CUDA readout tests: the Metal ones and the weak beam at the wall
+CUDA_READOUT_ERROR = 1e-6  # as CUDA_READOUT_RTOL, solver "mixed" (the float32 readout): METAL_READOUT_ERROR, the gate of the float32 readout; 1.1e-7 to 3.8e-7 measured over these cases (worst vortex, (8, 64); RTX 3050, n_e 115), 2.5e-7 to 2.7e-7 on the bench maps
+CUDA_SOLVER_BOUNDS = [
+    ("float64", CUDA_READOUT_RTOL),
+    ("mixed", CUDA_READOUT_ERROR),
+]  # (solver, bound) of the CUDA readout tests
 
 
 @functools.cache
@@ -156,26 +165,32 @@ def _chi_error(chi, reference, chi_zero):
 
 
 def _fine_chi(
-    medium, intensity, factors, deviation, n_threads=native.N_THREADS, method="native"
-):
+    medium, intensity, factors, deviation, n_threads=native.N_THREADS, method="native",
+    **options,
+):  # fmt: skip
+    """The method's slab_fine_chi of deviation; options go to it (cuda: solver)."""
     table = medium.table
     return nonlocal_chi.FINE_READOUT[method].slab_fine_chi(
         _slab(medium, method), intensity, factors, _fine_runs(medium, factors),
-        table.thermal, table.readout, table.trace, deviation, n_threads,
+        table.thermal, table.readout, table.trace, deviation, n_threads, **options,
     )  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    "method", [pytest.param("native", marks=NEEDS_NATIVE), CUDA]
-)  # the float64 readouts ("metal" reads out in float32)
-def test_factor_one_is_the_window_readout_bit_for_bit(method):
+    ("method", "options"),
+    [
+        pytest.param("native", {}, marks=NEEDS_NATIVE),
+        pytest.param("cuda", {"solver": "float64"}, marks=NEEDS_CUDA),
+    ],
+)  # the float64 readouts ("metal" and the default "cuda" read out in float32)
+def test_factor_one_is_the_window_readout_bit_for_bit(method, options):
     # The window crosses the wall: pixels off the cell take the thermal populations in both.
     x = _edge()
     medium = _medium(x, x)
     intensity = _fine_intensity(x, x, (1, 1), centre=EDGE_BEAM)
     chi, state = chi_map(medium, intensity, method=method)
     np.testing.assert_array_equal(
-        _fine_chi(medium, intensity, (1, 1), state.deviation, method=method),
+        _fine_chi(medium, intensity, (1, 1), state.deviation, method=method, **options),
         np.asarray(chi),
     )
 
@@ -589,17 +604,49 @@ def test_fine_readout_rejects_bad_arrays(method):
 
 
 @NEEDS_CUDA
-@pytest.mark.parametrize("window", ["centred", "edge"])
+@pytest.mark.parametrize(("solver", "bound"), CUDA_SOLVER_BOUNDS)
 @pytest.mark.parametrize("factors", [*FACTORS, CUDA_BAND_FACTORS])
-def test_cuda_readout_is_the_cpu_readout_of_the_same_deviation(window, factors):
+@pytest.mark.parametrize(("beam", "power", "window"), CUDA_CASES)
+def test_cuda_readout_is_the_cpu_readout_of_the_same_deviation(
+    beam, power, window, factors, solver, bound
+):
     x, centre = (_centred(WINDOW), 0.0) if window == "centred" else (_edge(), EDGE_BEAM)
     medium = _medium(x, x)
-    intensity = _fine_intensity(x, x, factors, centre=centre)
-    _, state = chi_map(medium, intensity[:: factors[0], :: factors[1]], method="native")
+    _, state = chi_map(
+        medium, _profile(beam, x - centre, x - centre, power, WAIST), method="native"
+    )
+    fine_x, fine_y = _fine(x, factors[0]) - centre, _fine(x, factors[1]) - centre
+    intensity = _profile(beam, fine_x, fine_y, power, WAIST)
     expected = _fine_chi(medium, intensity, factors, state.deviation)
-    chi = _fine_chi(medium, intensity, factors, state.deviation, method="cuda")
+    chi = _fine_chi(
+        medium, intensity, factors, state.deviation, method="cuda", solver=solver
+    )
     assert isinstance(chi, np.ndarray)
-    assert _chi_error(chi, expected, medium.chi_zero) <= CUDA_READOUT_RTOL
+    assert chi.dtype == np.complex128
+    assert _chi_error(chi, expected, medium.chi_zero) <= bound
+
+
+@NEEDS_CUDA
+def test_cuda_readout_follows_the_solver():
+    """None reads out as "mixed" (the global precision float64), "float32" alike; "float64" not."""
+    x = _edge()
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, WALL_FACTORS, centre=EDGE_BEAM)
+    _, state = chi_map(medium, intensity, method="cuda")
+    chi = {
+        solver: _fine_chi(
+            medium,
+            intensity,
+            WALL_FACTORS,
+            state.deviation,
+            method="cuda",
+            solver=solver,
+        )
+        for solver in (None, "mixed", "float32", "float64")
+    }
+    np.testing.assert_array_equal(chi[None], chi["mixed"])
+    np.testing.assert_array_equal(chi["float32"], chi["mixed"])
+    assert np.any(chi["float64"] != chi["mixed"])
 
 
 @NEEDS_CUDA

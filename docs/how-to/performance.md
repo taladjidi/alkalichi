@@ -149,9 +149,12 @@ With `"metal"`, a $\chi$ readout on a finer intensity also runs on the GPU, in f
 of max |χ − χ(0)| from the CPU's at worst): 5.6 ms against 23 ms on the 16 CPU threads at
 1024², f = 4, and 10 ms against 25 ms at f = 2 (warm calls 86 and 302 ms, against 99 and 317 ms
 with the CPU readout; `benchmarks/profiles/2026-12-03-metal-solve.md`, "Fine readout").
-With `"cuda"` it runs on the GPU in float64, within 2 × 10⁻¹⁵ of the CPU's: 57 ms against 93 ms
-on the 8 CPU threads at 1024², f = 2, on the RTX 3050 (51 ms for an intensity on the device)
-(`benchmarks/profiles/2026-12-03-coarse-readout.md`, "CUDA readout").
+With `"cuda"` it runs on the GPU in float32, as `"metal"`'s (2.5 × 10⁻⁷ to 2.7 × 10⁻⁷ of
+max |χ − χ(0)| from the CPU's): 14 ms against 92 ms on the 8 CPU threads at 1024², f = 2, on the
+RTX 3050 (11 ms for an intensity on the device), and 43 ms against 387 ms at 2048², f = 4; `chi_map`
+always reads out in float32 there, and the float64 readout, 57 and 210 ms, is kept for a direct
+`alkalichi.cuda.slab_fine_chi(..., solver="float64")`
+(`benchmarks/profiles/2026-12-03-coarse-readout.md`, "CUDA readout" and "Float32 CUDA readout").
 
 The CPU and CUDA solvers end a velocity class without a last operator application when the
 residual formed from its Krylov basis meets the tolerance: 19 calls fewer per solve, one

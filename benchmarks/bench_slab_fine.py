@@ -17,8 +17,9 @@ max |chi_gpu - chi_cpu| / max |chi_cpu - chi_zero| against the CPU readout of th
 "metal" (float32 on the GPU, host float64 in, host complex128 out) labels each of --threads (host
 threads of its conversions) with "s"; "cuda" labels "host" (host intensity to host chi) and
 "device" (device intensity to device chi) with "s", "gflop_s" and "roofline_share", and adds
-"gflop", "gbyte", "bound_s" and "bound" against the RTX 3050's ceilings; "call_device" is then the
-chi_map of a device intensity. The CPU ceilings are the Mac's on Darwin, the box's on Linux.
+"gflop", "gbyte", "bound_s" and "bound" against the RTX 3050's ceilings: "gpu_readout" is its
+default float32 readout (the solver "mixed"), "gpu_readout_float64" its float64 one (the solver
+"float64"); "call_device" is then the chi_map of a device intensity. The CPU ceilings are the Mac's on Darwin, the box's on Linux.
 --readout-only skips the solve and the call and times the readout on a constant deviation (its
 cost does not depend on the values): for windows whose solve does not fit in memory. --same-grid
 also solves the fine grid itself (chi_map, cold and
@@ -61,7 +62,10 @@ CPU_CEILINGS = {  # f64 FMA FLOP/s of one thread and of all, triad B/s (benchmar
     "Darwin": (52.8e9, 628e9, 172e9),  # Mac: 1 thread, 12, triad on 16
     "Linux": (65.1e9, 243e9, 21.4e9),  # box CPU: 1 thread, 4, triad on 8
 }
-GPU_FLOPS = 128e9  # f64 FMA FLOP/s of the RTX 3050 (benchmarks/README.md:46)
+GPU_FLOPS = {  # FMA FLOP/s of the RTX 3050 per cuda.slab_fine_chi solver (benchmarks/README.md:46)
+    "float64": 128e9,  # f64
+    "mixed": 8104e9,  # f32: the float32 readout
+}
 GPU_TRIAD = 206e9  # B/s; the RTX 3050's triad (benchmarks/README.md:47)
 COLUMN_CHUNK = (
     32  # coarse columns per pool task; mirrors native/cpu/slab_fine.cpp:21 COLUMN_CHUNK
@@ -184,17 +188,18 @@ def _metal_readout(medium, intensity, factor, deviation, threads, repeats) -> di
     return result
 
 
-def _cuda_readout(medium, intensity, factor, deviation, repeats) -> dict:
-    """cuda.slab_fine_chi, host to host and device to device, best of repeats, against the GPU's ceilings."""
+def _cuda_readout(medium, intensity, factor, deviation, repeats, solver) -> dict:
+    """cuda.slab_fine_chi of solver, host to host and device to device, best of repeats, against the GPU's ceilings."""
     table, runs = medium.table, _fine_runs(medium, (factor, factor))
     flops, nbytes = _nominal(medium, factor, runs, intensity.size)
-    bound = max(flops / GPU_FLOPS, nbytes / GPU_TRIAD)
+    peak = GPU_FLOPS[solver]
+    bound = max(flops / peak, nbytes / GPU_TRIAD)
     packed = cuda.DeviceArray.from_host(deviation)
     result = {
         "gflop": _significant(flops / 1e9),
         "gbyte": _significant(nbytes / 1e9),
         "bound_s": _significant(bound),
-        "bound": "f64 flops" if flops / GPU_FLOPS > nbytes / GPU_TRIAD else "bytes",
+        "bound": "flops" if flops / peak > nbytes / GPU_TRIAD else "bytes",
     }
     for name, source in (
         ("host", intensity),
@@ -205,7 +210,7 @@ def _cuda_readout(medium, intensity, factor, deviation, repeats) -> dict:
             start = time.perf_counter()
             cuda.slab_fine_chi(
                 _slab(medium, "cuda"), source, (factor, factor), runs,
-                table.thermal, table.readout, table.trace, packed,
+                table.thermal, table.readout, table.trace, packed, solver=solver,
             )  # fmt: skip
             best = min(best, time.perf_counter() - start)
         result[name] = {
@@ -216,7 +221,7 @@ def _cuda_readout(medium, intensity, factor, deviation, repeats) -> dict:
     arguments = (
         intensity, (factor, factor), runs, table.thermal, table.readout, table.trace, deviation,
     )  # fmt: skip
-    chi = cuda.slab_fine_chi(_slab(medium, "cuda"), *arguments)
+    chi = cuda.slab_fine_chi(_slab(medium, "cuda"), *arguments, solver=solver)
     result["error_vs_cpu"] = _error_vs_cpu(medium, chi, arguments)
     return result
 
@@ -296,9 +301,14 @@ def main() -> None:
                 record["call_device"], _ = _call(medium, intensity, "cuda", device=True)
             else:
                 pass
-            record["gpu_readout"] = _cuda_readout(
-                medium, intensity, args.factor, np.asarray(deviation), args.repeats
-            )
+            for key, solver in (
+                ("gpu_readout", "mixed"),
+                ("gpu_readout_float64", "float64"),
+            ):
+                record[key] = _cuda_readout(
+                    medium, intensity, args.factor, np.asarray(deviation), args.repeats,
+                    solver,
+                )  # fmt: skip
         case _:
             pass
     record["readout"] = _readout(

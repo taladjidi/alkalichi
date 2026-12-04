@@ -215,12 +215,69 @@ against 2227), but not enough. Starting the warm call without the history was no
 A float32 readout was measured, not built: the JAX readout (`_chi`) in complex64 on the fine
 deviation of a tolerance-1e-9 solve (512² × 25 µm, f = 4, −2.5 GHz, M3 Max) is 8.8e-7 off the
 float64 one, against 2.9e-6 for the effect of tolerance 1e-5 on χ (vs 1e-9) and 7.7e-7 for 1e-6.
-It is not well below the solve's error, so the readout stays float64. Its gain is bounded by the
-readout's share of the call: at most the 46–209 ms above. With the f32 ceiling (8100 GFLOP/s) the
-pass would be bound by its bytes, 0.4–1.7 ms for half the 0.18–0.72 GB at 206 GB/s (closed form;
-the scratch traffic of the bands is not counted).
+It is not well below the solve's error, so the readout stayed float64 here. It was then built
+as the Metal library's scheme (χ − χ_ref(0) in float32 from tables rounded once), 2.5e-7 to
+2.7e-7 off: section "Float32 CUDA readout" below.
+
+## Float32 CUDA readout (2026-12-04)
+
+`ak_slab_fine_chi` of the CUDA library under `ctx->precision` AK_F32 or AK_MIXED (ABI 20), the
+default of `chi_map(..., method="cuda")` (the solver "mixed" or "float32" of the global
+precision); the float64 pass above stays under the solver "float64"
+(`cuda.slab_fine_chi(..., solver="float64")`). Per band of fine rows: `rows32_kernel` takes the x
+pass of the float64 deviation into a float32 tile (Lagrange weights tabulated on the host per
+fraction and tap pattern, in float64, rounded once); `chi32_kernel<G>` takes the node lookup in
+float32, the y pass from the tile and the readout per class as `native/metal/slab.metal`
+`fine_chi`: (dN D0 − N0 dD) / (D0 (D0 + dD)) from the node tables `entry`, `klass`, `step` and
+`offset`, formed in float64 on the host and rounded once, then χ_ref(0) + the float32 sum in
+float64. No global band of deviations; the stored deviation stays float64.
+
+- Machine and command as above (box RTX 3050, `bench_slab_fine.py --threads 8
+  --detuning=-2.5e9 --method cuda`, readout best of 3, warm call one call), before
+  (`transit8a_merge`, bf10c9a) and after (bf10c9a + this change) in the same queue job, load
+  average 3.3–6.3 (the bench's own CPU readout and solves on 8 threads).
+
+| fine window | f | readout ms host / device, before | after (float32) | speed-up host / device | error vs CPU | warm call s host / device, before | after |
+|---|---|---|---|---|---|---|---|
+| 1024² × 12.5 µm | 2 | 56.5 / 51.2 | 14.3 / 11.4 | 4.0 / 4.5 | 2.5e-7 | 0.528 / 0.505 | 0.481 / 0.466 |
+| 1024² × 12.5 µm | 4 | 51.7 / 46.6 | 10.9 / 8.3 | 4.7 / 5.6 | 2.5e-7 | 0.183 / 0.163 | 0.139 / 0.125 |
+| 2048² × 6.25 µm | 4 | 210 / 181 | 43.4 / 24.7 | 4.8 / 7.3 | 2.7e-7 | 0.718 / 0.636 | 0.551 / 0.480 |
+| 2048² × 6.25 µm | 8 | 191 / 164 | 36.0 / 18.1 | 5.3 / 9.0 | 2.7e-7 | 0.359 / 0.280 | 0.203 / 0.135 |
+
+Error: max |χ_cuda − χ_cpu| / max |χ_cpu − χ(0)| on the bench's solved deviation. The float64
+readout of the after tree in the same runs: 51.8–209.5 / 46.6–181.4 ms, 1.5e-15 to 2.0e-15. Over
+the windows of `tests/test_slab_fine.py` (−2 GHz, n_e 115; Gaussian, vortex and speckled at 5 W
+centred, Gaussian at 0.01 W centred and at the wall, Gaussian at 5 W at the wall; f (2, 2),
+(3, 1), (1, 4) and (8, 64) over two bands): float32 1.1e-7 to 3.8e-7 (worst vortex, (8, 64)),
+float64 6.1e-16 to 1.6e-15 at 5 W and 5.7e-14 to 1.2e-13 at 0.01 W (rounding against a smaller
+max |χ − χ(0)|).
+
+Per-kernel profile (`nsys -t cuda`, constant deviation as `--readout-only`, ms per call):
+
+| fine window, f | before: bands, fine_chi_kernel, tile_kernel | after: bands, chi32_kernel, rows32_kernel | χ device to host (host intensity), after |
+|---|---|---|---|
+| 1024², 2 | 19, 39.7, 8.8 | 4, 3.4, 5.4 | 2.8 |
+| 1024², 4 | 16, 41.4, 5.2 | 2, 3.2, 2.4 | 2.9 |
+| 2048², 4 | 63, 157.2, 19.9 | 8, 11.4, 10.0 | 12.6 |
+| 2048², 8 | 56, 153.5, 9.1 | 5, 10.3, 4.6 | 12.9 |
+
+The float32 pass runs at 8–27 % of its bound (max(flops / 8104 GFLOP/s, bytes / 206 GB/s),
+benchmarks/README.md:46-47: 0.87–3.5 ms, bound by the bytes but at 2048² f = 8). What is left:
+the x pass reads the float64 deviation once per fine row (6 f times in all) and the float32 tile
+goes through DRAM; a host intensity adds its copies and χ's over PCIe (12.6 ms of 43 ms at
+2048², f = 4).
+
+Device memory, peak above the use held before the call (cudaMemGetInfo polled as above, constant
+deviation): float32 70 MiB with a host intensity at every configuration (66–68 MiB float64), 86
+(1024²) and 134 MiB (2048²) with a device intensity, χ included (82–84 and 130–132 MiB
+float64): the same 64 MiB band budget, plus under 1 MiB of float32 tables.
 
 ## Not done
+
+- The float32 CUDA readout's x pass with one thread per coarse row and fraction set (the f fine
+  rows of one coarse row share their taps) and a fused x and y pass in shared memory: worth at
+  most the 4.6–10 ms of `rows32_kernel` and the tile traffic, against the 2× gate met without
+  them.
 
 - No optimisation of the pass beyond the tile along x. Two candidates, worth at most the
   interpolation's share of the readout:
