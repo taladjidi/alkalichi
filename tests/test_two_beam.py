@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi.basis import Basis, Level, build_basis
+from alkalichi.basis import build_basis
 from alkalichi.constants import ISOTOPES
 from alkalichi.liouvillian import (
     _axis_superoperators,
@@ -34,6 +34,7 @@ from alkalichi.susceptibility import (
     rabi_frequency,
     velocity_class_drives,
 )
+from conftest import GAMMA_SELF_RATIO
 
 ISOTOPE = "Rb87"
 TEMPERATURE = 423.15  # K; 150 C, owner (swimmer experiment, arXiv 2512.09028)
@@ -77,7 +78,6 @@ SPIN_ATOL = 1e-13  # absolute; <S>, unit-trace full-space state (measured 9.5e-1
 CLOSED_FORM_RTOL = 1e-10  # relative, as tests/test_steady.py (measured max 1.0e-15)
 DOPPLER_RTOL = 1e-12  # relative; signed Doppler shifts against k u from the wavelengths
 BATCH_ATOL = 1e-13  # absolute; unit-trace x, batched vs one by one (measured 7.1e-15)
-GAMMA_SELF_RATIO = 0.5  # Gamma_self / Gamma of each line in the V system
 # Pump saturation s = Omega_2^2 gamma_b / (Gamma_2 (gamma_b^2 + Delta_2^2))
 V_SATURATION = (1e-3, 1.0, 30.0)
 V_DETUNING = (0.0, -2.0)  # Delta_2 / Gamma_2 of the pump
@@ -262,37 +262,6 @@ def test_signed_doppler_widths_give_the_two_photon_residual(direction):
     assert abs(got - expected) <= DOPPLER_RTOL * abs(expected)
 
 
-def _v_basis() -> Basis:
-    """Hyperfine V system: ground g (0), a on D1 (1), b on D2 (2), unit dipoles."""
-    real = build_basis(ISOTOPE, ("D1", "D2"), "hyperfine")
-    labels = (Level("ground", 1, None), Level("D1", 1, None), Level("D2", 1, None))
-    dipole = {}
-    decay = {}
-    for line, e in (("D1", 1), ("D2", 2)):
-        d = np.zeros((3, 3))
-        d[0, e] = d[e, 0] = 1.0
-        dipole[line] = d
-        jump = np.zeros((3, 3))
-        jump[0, e] = 1.0
-        decay[line] = (jump,)
-    return Basis(
-        isotope=ISOTOPE,
-        resolution="hyperfine",
-        lines=("D1", "D2"),
-        labels=labels,
-        ground=np.array([0]),
-        excited={"D1": np.array([1]), "D2": np.array([2])},
-        energy=np.zeros(3),
-        pi_dipole=dipole,
-        decay=decay,
-        rho_thermal=np.array([1.0, 0.0, 0.0]),
-        decay_rate=real.decay_rate,
-        reduced_dipole=real.reduced_dipole,
-        wavelength=real.wavelength,
-        mass=real.mass,
-    )
-
-
 def _v_readout(rabi_1, *, sup, delta_1, delta_2, rabi_2, gamma_self):
     """D1 readout of the closed V system (Gamma_t = R_SE = 0)."""
     drives = (
@@ -308,7 +277,9 @@ def _v_readout(rabi_1, *, sup, delta_1, delta_2, rabi_2, gamma_self):
 @pytest.mark.parametrize("two_photon", V_TWO_PHOTON)
 @pytest.mark.parametrize("pump_detuning", V_DETUNING)
 @pytest.mark.parametrize("saturation", V_SATURATION)
-def test_weak_d1_probe_of_d2_pumped_v_system(saturation, pump_detuning, two_photon):
+def test_weak_d1_probe_of_d2_pumped_v_system(
+    v_basis, saturation, pump_detuning, two_photon
+):
     """The slope d rho_ag / d Omega_1 at Omega_1 = 0 matches the V-system closed form.
 
     The D2 field alone gives the two-level state P = 1 - rho_bb, C = rho_gb; to first order
@@ -317,7 +288,7 @@ def test_weak_d1_probe_of_d2_pumped_v_system(saturation, pump_detuning, two_phot
     and d_ab = (Gamma_1 + Gamma_2 + Gamma_self,1 + Gamma_self,2) / 2 - i (Delta_1 - Delta_2),
     the excited coherence dephased by both lines' collisions (unit dipoles, no transit).
     """
-    basis = _v_basis()
+    basis = v_basis
     sup = build_superoperators(basis)
     gamma_1, gamma_2 = basis.decay_rate["D1"], basis.decay_rate["D2"]
     gamma_self = {"D1": GAMMA_SELF_RATIO * gamma_1, "D2": GAMMA_SELF_RATIO * gamma_2}

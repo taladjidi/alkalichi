@@ -15,6 +15,7 @@ PumpingTable.orbit maps them back to every sublevel.
 
 import concurrent.futures
 import functools
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -886,6 +887,46 @@ def _two_beam_grid(
     return tuple(out)
 
 
+def _two_beam_basis(basis: Basis | None) -> Basis:
+    """basis, or the Rb87 basis of both lines at TWO_BEAM_RESOLUTION.
+
+    Raises:
+        ValueError: If basis lacks one of TWO_BEAM_LINES.
+    """
+    if basis is None:
+        return build_basis(TWO_BEAM_ISOTOPE, ("D1", "D2"), TWO_BEAM_RESOLUTION)
+    elif not set(TWO_BEAM_LINES) <= set(basis.lines):
+        raise ValueError(f"the basis needs lines {TWO_BEAM_LINES}, has {basis.lines}")
+    else:
+        return basis
+
+
+def _two_beam_detunings(
+    basis: Basis, fluid_detuning: float, defect_detuning: float
+) -> tuple[dict[str, float], dict]:
+    """Line mapped to its lab detuning from TWO_BEAM_REFERENCES, and to its core_detuning."""
+    detuning = dict(zip(TWO_BEAM_LINES, (fluid_detuning, defect_detuning), strict=True))
+    delta = {
+        line: core_detuning(basis, detuning[line], TWO_BEAM_REFERENCES[line])
+        for line in TWO_BEAM_LINES
+    }
+    return detuning, delta
+
+
+def _two_beam_velocity_points(basis: Basis, rates: Mapping, delta: Mapping) -> int:
+    """The larger default_velocity_points of TWO_BEAM_LINES at the tier-1 doppler_tolerance."""
+    return max(
+        default_velocity_points(
+            basis,
+            line,
+            rates[line],
+            delta[line],
+            doppler_tolerance(basis.wavelength[line]),
+        )
+        for line in TWO_BEAM_LINES
+    )
+
+
 def build_two_beam_table(
     temperature: float,
     fluid_detuning: float,
@@ -926,36 +967,16 @@ def build_two_beam_table(
     """
     check_cell(temperature, fluid_detuning)
     check_cell(temperature, defect_detuning)
-    if basis is None:
-        basis = build_basis(TWO_BEAM_ISOTOPE, ("D1", "D2"), TWO_BEAM_RESOLUTION)
-    elif not set(TWO_BEAM_LINES) <= set(basis.lines):
-        raise ValueError(f"the basis needs lines {TWO_BEAM_LINES}, has {basis.lines}")
-    else:
-        pass
-    detuning = dict(zip(TWO_BEAM_LINES, (fluid_detuning, defect_detuning), strict=True))
+    basis = _two_beam_basis(basis)
+    detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
     rates = {
         line: collision_rates(basis, line, temperature, WAIST_FOR_RATES)._replace(
             transit=jnp.asarray(local_rate)
         )
         for line in TWO_BEAM_LINES
     }
-    delta = {
-        line: core_detuning(basis, detuning[line], TWO_BEAM_REFERENCES[line])
-        for line in TWO_BEAM_LINES
-    }
     if n_velocity is None:
-        n_velocity = max(
-            default_velocity_points(
-                basis,
-                line,
-                rates[line],
-                delta[line],
-                doppler_tolerance(basis.wavelength[line]),
-            )
-            for line in TWO_BEAM_LINES
-        )
-    else:
-        pass
+        n_velocity = _two_beam_velocity_points(basis, rates, delta)
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
     slow, fast, coordinates = ground_block_indices(basis, sup)
     velocities, weights = doppler_mesh(n_velocity)

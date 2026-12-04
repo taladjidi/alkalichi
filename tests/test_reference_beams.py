@@ -43,7 +43,7 @@ from alkalichi.transport import (
     advance as advance_ensemble,
     thermal_ensemble,
 )
-from conftest import D2_DECAY_RATE, D2_REDUCED_DIPOLE
+from conftest import D2_DECAY_RATE, D2_REDUCED_DIPOLE, GAMMA_SELF_RATIO
 from test_reference import (
     BEAM_STEP,
     DENSITY,
@@ -76,9 +76,7 @@ from test_two_beam import (
     FLUID_DETUNING,
     FLUID_POWER,
     FLUID_WAIST,
-    GAMMA_SELF_RATIO,
     _intensity,
-    _v_basis,
 )
 
 LINES = (
@@ -166,9 +164,9 @@ def _steady_readouts(sup, drives, transit):
     return jnp.stack([x @ sup.readout[drive.line] for drive in drives])
 
 
-def test_long_step_reaches_the_two_drive_steady_state():
+def test_long_step_reaches_the_two_drive_steady_state(v_basis):
     """(a) With transit, a step of STEADY_TRANSITS / Gamma_t lands on steady_state of both drives."""
-    basis = _v_basis()
+    basis = v_basis
     sup = build_superoperators(basis)
     transit = STEADY_TRANSIT * basis.decay_rate["D1"]
     drives = tuple(
@@ -275,9 +273,8 @@ def test_each_beam_alone_is_the_one_beam_reference(alone):
     )
 
 
-def _v_medium(kinetics, detunings):
+def _v_medium(basis, kinetics, detunings):
     """Two-beam medium of the V system, Delta_l = detuning[l] k_l u, transit and R_SE off."""
-    basis = _v_basis()
     beams = []
     for line in LINES:
         doppler_width = 2 * math.pi / basis.wavelength[line] * kinetics.speed
@@ -293,14 +290,14 @@ def _v_medium(kinetics, detunings):
     return ReferenceMedium(build_superoperators(basis), tuple(beams), kinetics)
 
 
-def test_uniform_beams_follow_both_doppler_classes():
+def test_uniform_beams_follow_both_doppler_classes(v_basis):
     """(c) Uniform beams: an atom whose last segment is long has the steady state of its class.
 
     Its two drives sit at Delta_l - k_l v_z with the Rabi frequencies of the two maps'
     intensities, computed here from UNIFORM_INTENSITY.
     """
     kinetics = _kinetics(SMALL_RADIUS, cross_section=SPIN_EXCHANGE_CROSS_SECTION)
-    medium = _v_medium(kinetics, UNIFORM_DETUNING)
+    medium = _v_medium(v_basis, kinetics, UNIFORM_DETUNING)
     grid = _grid(SMALL_HALF_WINDOW, WINDOW_PIXELS, SMALL_RADIUS)
     start = thermal_ensemble(jax.random.key(SEED), WEAK_ATOMS, kinetics)
     end, events = advance_ensemble(start, jax.random.key(SEED + 1), BEAM_STEP, kinetics)
@@ -316,13 +313,11 @@ def test_uniform_beams_follow_both_doppler_classes():
         grid=grid,
         medium=medium,
     )
-    slowest = V_SLOWEST_DECAY_FRACTION * min(
-        _v_basis().decay_rate[line] for line in LINES
-    )
+    slowest = V_SLOWEST_DECAY_FRACTION * min(v_basis.decay_rate[line] for line in LINES)
     last_event = np.max(np.where(np.isfinite(events.time), events.time, 0.0), axis=1)
     settled = BEAM_STEP - last_event >= TRANSIENT_DECAYS / slowest
     axial = jnp.asarray(end.velocity[:, 2])[settled]
-    basis = _v_basis()
+    basis = v_basis
     rabi = [
         rabi_frequency(UNIFORM_INTENSITY[line], basis.reduced_dipole[line])
         for line in LINES
@@ -425,14 +420,14 @@ def test_owner_beams_both_lit_reach_the_crossed_steady_state():
     np.testing.assert_allclose(got, np.array(want), rtol=OWNER_RTOL)
 
 
-def test_weak_beams_each_give_their_one_beam_chi():
+def test_weak_beams_each_give_their_one_beam_chi(v_basis):
     """(d) Weak beams, walls and collisions on: each beam's chi is the one-beam chi of its line.
 
     Same atoms, events and key: the estimates share their noise, and only the other beam's
     saturation, which empties the ground state by s / 2, separates them.
     """
     kinetics = _kinetics(SMALL_RADIUS)
-    medium = _v_medium(kinetics, UNIFORM_DETUNING)
+    medium = _v_medium(v_basis, kinetics, UNIFORM_DETUNING)
     grid = _grid(SMALL_HALF_WINDOW, WINDOW_PIXELS, SMALL_RADIUS)
     sampling = Sampling(STEP, WEAK_BURN_IN, CROSS_SAMPLES, WEAK_EDGES)
     weak = {line: np.full(grid.window_shape(), CROSS_INTENSITY[line]) for line in LINES}
@@ -563,13 +558,13 @@ def test_pieces_reach_the_optical_pumping_closed_form(open_lambda, waist):
     assert coarse >= CROSSING_ORDER * pieced
 
 
-def test_march_carries_each_beam_with_its_own_chi():
+def test_march_carries_each_beam_with_its_own_chi(v_basis):
     """(f) Weak beams through a thin vapour: the two-beam march is each line's one-beam march.
 
     Same atoms and keys, so chi and the exit field of each beam differ only by the other
     beam's saturation; each beam is diffracted at its own wavelength with its own chi.
     """
-    basis = _v_basis()
+    basis = v_basis
     kinetics = _kinetics(MARCH_RADIUS, cross_section=0.0)
     beams = []
     for line in LINES:

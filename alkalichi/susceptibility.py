@@ -32,6 +32,7 @@ from alkalichi.rates import (
 )
 from alkalichi.steady import (
     Drive,
+    assemble_drives,
     assemble_liouvillian,
     solver_precision,
     steady_state,
@@ -347,6 +348,68 @@ def velocity_class_drives(
         )
         for drive in drives
     )
+
+
+def _drive_readouts(
+    rabi,
+    *,
+    sup: SuperOperators,
+    drives: Sequence[Drive],
+    transit,
+    ground_relaxation,
+    solver,
+):
+    """Readout of every drive's line in the steady state at the Rabi frequencies rabi (n_drives,)."""
+    driven = tuple(
+        dataclasses.replace(drive, rabi=rabi[k]) for k, drive in enumerate(drives)
+    )
+    x = steady_state(
+        assemble_drives(sup, driven, transit, ground_relaxation),
+        transit * sup.thermal,
+        sup.trace_row,
+        solver,
+    )
+    return jnp.stack([x @ sup.readout[drive.line] for drive in drives])
+
+
+def drive_coherences(
+    sup: SuperOperators,
+    drives: Sequence[Drive],
+    transit,
+    ground_relaxation,
+    solver: str | None = None,
+) -> Array:
+    """Readout of each drive's line per unit Rabi frequency of that drive, for one velocity class.
+
+    Where a drive has Omega_l = 0 its entry is the exact slope d readout_l / d Omega_l there
+    (forward mode, as coherence_slope), with the other drives on: the probe of line l
+    in the state the other fields prepare.
+
+    Args:
+        sup: Superoperators of the basis, built with the polarisation of every drive.
+        drives: One Drive per line, scalar fields, Omega_l >= 0.
+        transit: Gamma_t, s^-1; the source is Gamma_t * thermal.
+        ground_relaxation: R_SE, s^-1.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        Complex (n_drives,): readout_l / Omega_l, or its slope where Omega_l = 0.
+    """
+    rabi = jnp.stack([jnp.asarray(drive.rabi, dtype=float) for drive in drives])
+    readouts = functools.partial(
+        _drive_readouts,
+        sup=sup,
+        drives=drives,
+        transit=transit,
+        ground_relaxation=ground_relaxation,
+        solver=solver,
+    )
+    unit = jnp.eye(len(drives))
+    slopes = jnp.stack(
+        [jax.jvp(readouts, (rabi,), (unit[k],))[1][k] for k in range(len(drives))]
+    )
+    positive = rabi > 0
+    return jnp.where(positive, readouts(rabi) / jnp.where(positive, rabi, 1.0), slopes)
 
 
 def _velocity_slope(

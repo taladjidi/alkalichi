@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from alkalichi import native
 from alkalichi.ballistic import _rfft_convolve
-from alkalichi.basis import Basis, Level
+from alkalichi.basis import Basis, Level, build_basis
 from alkalichi.nonlocal_chi import (
     _drive_norms,
     _move_grid_last,
@@ -87,6 +87,7 @@ LOOKUP_NODE_COUNTS = (
     SYNTHETIC_NODES,
 )  # table sizes of the lookup tests: one linear interval, one log interval, all
 LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
+GAMMA_SELF_RATIO = 0.5  # Gamma_self / Gamma of each line in the v_basis V system
 
 
 def direct(
@@ -354,4 +355,36 @@ def two_readout_solve_status(lib, slab_id: int, context) -> int:
             dummy.ctypes.data,
             ctypes.pointer(native._SlabReport()),
         )
+    )
+
+
+@pytest.fixture(scope="session")
+def v_basis() -> Basis:
+    """Hyperfine V system: ground g (0), a on D1 (1), b on D2 (2), unit dipoles."""
+    real = build_basis("Rb87", ("D1", "D2"), "hyperfine")
+    labels = (Level("ground", 1, None), Level("D1", 1, None), Level("D2", 1, None))
+    dipole = {}
+    decay = {}
+    for line, e in (("D1", 1), ("D2", 2)):
+        d = np.zeros((3, 3))
+        d[0, e] = d[e, 0] = 1.0
+        dipole[line] = d
+        jump = np.zeros((3, 3))
+        jump[0, e] = 1.0
+        decay[line] = (jump,)
+    return Basis(
+        isotope="Rb87",
+        resolution="hyperfine",
+        lines=("D1", "D2"),
+        labels=labels,
+        ground=np.array([0]),
+        excited={"D1": np.array([1]), "D2": np.array([2])},
+        energy=np.zeros(3),
+        pi_dipole=dipole,
+        decay=decay,
+        rho_thermal=np.array([1.0, 0.0, 0.0]),
+        decay_rate=real.decay_rate,
+        reduced_dipole=real.reduced_dipole,
+        wavelength=real.wavelength,
+        mass=real.mass,
     )

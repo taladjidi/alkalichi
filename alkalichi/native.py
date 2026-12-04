@@ -20,7 +20,7 @@ import importlib.metadata
 import os
 import pathlib
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import jax
@@ -36,7 +36,7 @@ from alkalichi.liouvillian import (
     hermitian_maps,
     to_real,
 )
-from alkalichi.steady import solver_precision
+from alkalichi.steady import Drive, solver_precision
 from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
 
 if TYPE_CHECKING:
@@ -650,24 +650,86 @@ def _is_reflection_symmetric(p: np.ndarray, sup: SuperOperators, line: str) -> b
     return commute and fixed
 
 
-def _term_matrices(sup: SuperOperators, line: str) -> np.ndarray:
-    """(6, n, n) term matrices in steady.py order; row 0 is zero except the trace row of term 0."""
+def _doppler_ratio(width: float, lead_width: float) -> float:
+    """k_l / k_lead from the two Doppler widths k u; 0 when neither line has a Doppler shift.
+
+    Raises:
+        ValueError: If only the lead line has no Doppler width: theta cannot carry the shift.
+    """
+    match (lead_width != 0.0, width == 0.0):
+        case (True, _):
+            return width / lead_width
+        case (False, True):
+            return 0.0
+        case _:
+            raise ValueError(
+                f"the lead drive has no Doppler width but another line has {width} rad/s"
+            )
+
+
+def _drive_terms(
+    sup: SuperOperators, drives: Sequence[Drive], doppler_widths: Mapping[str, float]
+) -> np.ndarray:
+    """(6, n, n) term matrices of drives seen by one velocity class; drives[0] leads.
+
+    theta is the lead's velocity_theta row: Delta_lead - k_lead u x, Gamma_self,lead,
+    Gamma_t, R_SE. Drive l sees Delta_l - k_l u x = rho_l (Delta_lead - k_lead u x) +
+    (Delta_l - rho_l Delta_lead), rho_l = k_l / k_lead, so term 1 is sum_l rho_l detuning[l]
+    and term 0 adds (Delta_l - rho_l Delta_lead) detuning[l] + Gamma_self,l self[l] of every
+    other drive. Term 2 is sum_l drive.rabi * rabi[l]: with drive.rabi the components
+    Omega_l / s of a direction, theta's Omega is the length s along that ray. The lead's
+    self_broadening is theta's. One drive with rabi 1 gives the one-line terms bit for bit.
+    Row 0 is zero except the trace row of term 0.
+
+    Raises:
+        ValueError: If a drive has radiation trapping (no pole term carries it), or by
+            _doppler_ratio.
+    """
+    if any(np.asarray(drive.trapping, dtype=float) != 0.0 for drive in drives):
+        raise ValueError("the pole terms have no radiation-trapping term")
+    else:
+        lead = drives[0]
+    lead_width = float(doppler_widths[lead.line])
+    constant = np.asarray(sup.constant, dtype=float)
+    detuning = np.asarray(sup.detuning[lead.line], dtype=float)
+    rabi = np.asarray(lead.rabi, dtype=float) * np.asarray(
+        sup.rabi[lead.line], dtype=float
+    )
+    for drive in drives[1:]:
+        ratio = _doppler_ratio(float(doppler_widths[drive.line]), lead_width)
+        line_detuning = np.asarray(sup.detuning[drive.line], dtype=float)
+        constant = (
+            constant
+            + (
+                np.asarray(drive.detuning, dtype=float)
+                - ratio * np.asarray(lead.detuning, dtype=float)
+            )
+            * line_detuning
+            + np.asarray(drive.self_broadening, dtype=float)
+            * np.asarray(sup.self_broadening[drive.line], dtype=float)
+        )
+        detuning = detuning + ratio * line_detuning
+        rabi = rabi + np.asarray(drive.rabi, dtype=float) * np.asarray(
+            sup.rabi[drive.line], dtype=float
+        )
     terms = np.stack(
         [
-            np.asarray(t, dtype=float)
-            for t in (
-                sup.constant,
-                sup.detuning[line],
-                sup.rabi[line],
-                sup.self_broadening[line],
-                sup.transit,
-                sup.ground_relaxation,
-            )
+            constant,
+            detuning,
+            rabi,
+            np.asarray(sup.self_broadening[lead.line], dtype=float),
+            np.asarray(sup.transit, dtype=float),
+            np.asarray(sup.ground_relaxation, dtype=float),
         ]
     )
     terms[:, 0, :] = 0.0
     terms[0, 0, :] = np.asarray(sup.trace_row, dtype=float)
     return terms
+
+
+def _term_matrices(sup: SuperOperators, line: str) -> np.ndarray:
+    """(6, n, n) term matrices of one driven line in steady.py order (_drive_terms of one drive)."""
+    return _drive_terms(sup, (Drive(line, 0.0, 1.0, 0.0),), {line: 0.0})
 
 
 def _term_rhs(thermal: np.ndarray) -> np.ndarray:
@@ -884,6 +946,24 @@ def _pack(
     }
 
 
+class SystemStructure(NamedTuple):
+    """Union sparsity pattern, elimination order and field-parity split of a term stack."""
+
+    pattern: np.ndarray
+    order: np.ndarray
+    even: np.ndarray
+    odd: np.ndarray
+
+
+def system_structure(terms: np.ndarray, rhs: np.ndarray) -> SystemStructure:
+    """SystemStructure of terms (6, n, n) and rhs (6, n): what _pack needs besides the values."""
+    pattern = np.any(terms != 0, axis=0)
+    even, odd = parity_split(terms, rhs)
+    return SystemStructure(
+        pattern, live_order(pattern, min_degree_order(pattern)), even, odd
+    )
+
+
 def system_arrays(
     sup: SuperOperators, line: str, basis: Basis
 ) -> dict[str, np.ndarray]:
@@ -897,10 +977,7 @@ def system_arrays(
         terms = terms[:, reps, :] @ orbit
         rhs = rhs[:, reps]
         readout = readout @ orbit
-    pattern = np.any(terms != 0, axis=0)
-    even, odd = parity_split(terms, rhs)
-    order = live_order(pattern, min_degree_order(pattern))
-    return _pack(terms, rhs, readout, pattern, order, even, odd)
+    return _pack(terms, rhs, readout, *system_structure(terms, rhs))
 
 
 def _system_struct(arrays: dict[str, np.ndarray]) -> _System:
@@ -939,6 +1016,94 @@ def plan(sup: SuperOperators, line: str, basis: Basis) -> int:
             raise _status_error("ak_plan_create", status)
         _PLANS[key] = (sup, basis, plan_id)
     return _PLANS[key][2]
+
+
+def ray_structure(
+    sup: SuperOperators, drives: Sequence[Drive], doppler_widths: Mapping[str, float]
+) -> SystemStructure:
+    """SystemStructure shared by every ray of the drives: Rabi directions with all components > 0.
+
+    No reflection reduction: reflection(basis) is built on the delta m = 0 sector, which
+    crossed polarisations leave.
+    """
+    terms = _drive_terms(sup, drives, doppler_widths)
+    return system_structure(terms, _term_rhs(np.asarray(sup.thermal, dtype=float)))
+
+
+def _scoped_table(
+    arrays: dict[str, np.ndarray], *args, precision: str
+) -> dict[str, np.ndarray | None]:
+    """`table` on a plan of arrays that lives for this call only.
+
+    The plan is destroyed before any error of `table` propagates; a failed destroy raises
+    only after a successful `table`, so it never masks that error.
+    """
+    status, plan_id = _create_plan(arrays)
+    _check_status("ak_plan_create", status)
+    try:
+        sums = table(plan_id, *args, precision=precision)
+    finally:
+        destroyed = int(_library().ak_plan_destroy(plan_id))
+    _check_status("ak_plan_destroy", destroyed)
+    return sums
+
+
+def ray_sums(
+    sup: SuperOperators,
+    drives: Sequence[Drive],
+    doppler_widths: Mapping[str, float],
+    structure: SystemStructure,
+    theta: np.ndarray,
+    weight: np.ndarray,
+    scale: np.ndarray,
+    *,
+    precision: str = "float64",
+) -> dict[str, dict[str, np.ndarray | None]]:
+    """Pole sums of every drive's readout along one ray Omega_l = drive.rabi * s.
+
+    L(s) = A + s sum_l drive.rabi rabi[l] is the one-parameter problem of `table`, so each
+    line gets one plan (one readout per plan) and one ak_table call over the ray.
+
+    Args:
+        sup: Superoperators of the basis, built with the polarisation of every drive.
+        drives: Drives at rest (_drive_terms); drive.rabi is the ray direction Omega_l / s.
+        doppler_widths: Line name mapped to its signed k_l u, rad/s.
+        structure: ray_structure of the drives.
+        theta: velocity_theta rows [V, N_TERMS] of the lead drive.
+        weight: Doppler weights [V].
+        scale: Ray lengths s [N], rad/s.
+        precision: "float64" or "float32".
+
+    Returns:
+        Line mapped to its `table` dict; chi = sum_v w_v c_l,v(s) / s, so the readout per
+        unit Omega_l is chi / drive.rabi.
+
+    Raises:
+        ValueError: If the ray's pattern is not structure.pattern (a zero direction
+            component), or by _drive_terms and `table`.
+    """
+    terms = _drive_terms(sup, drives, doppler_widths)
+    if not np.array_equal(np.any(terms != 0, axis=0), structure.pattern):
+        raise ValueError(
+            "the ray's sparsity pattern is not the shared one; need every drive.rabi > 0"
+        )
+    else:
+        rhs = _term_rhs(np.asarray(sup.thermal, dtype=float))
+    return {
+        drive.line: _scoped_table(
+            _pack(
+                terms,
+                rhs,
+                np.asarray(sup.readout[drive.line], dtype=complex),
+                *structure,
+            ),
+            theta,
+            weight,
+            scale,
+            precision=precision,
+        )
+        for drive in drives
+    }
 
 
 def _check_direct_shapes(theta: np.ndarray, tangents: np.ndarray | None) -> None:
