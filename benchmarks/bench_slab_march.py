@@ -14,7 +14,8 @@ the start chi_map builds out of the state with its history cut to 0, 1 and 2 ent
 float64 ("checked_classes": with "cuda", all of them with --certify, which turns the device
 acceptance off) and the sweep GB of each solve, and
 the s to form the start (one pass of the library's combine: on the CPU library's threads with
-"native", on the GPU with "cuda"; the new array's page faults included). One timed solve each:
+"native", on the GPU with "cuda"; the new array's page faults included; with "metal" the start
+is summed inside the solve, so it is in "s" and this is next to nothing). One timed solve each:
 on a loaded machine the calls are the robust number. With "cuda" each row also gives the device
 MiB in use at the peak of the chi_map call that solves the slab above the use before the march
 (the march's own step: 3 held deviations, the start the solution overwrites, the Krylov basis and
@@ -25,6 +26,7 @@ with --host-check, which turns the device acceptance off).
 """
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -71,7 +73,7 @@ GUESSES = (
 STARTS = {
     "native": _native_initial,
     "cuda": _device_initial,
-    "metal": _native_initial,
+    "metal": functools.partial(_native_initial, library=metal),
 }  # per method, how chi_map forms the start from a state
 
 

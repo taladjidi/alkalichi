@@ -468,3 +468,39 @@ this mode, best of 7 to 9.
   and 5.42 GB.
 - The tests' 25 cases (three beams, f = 1, 2, 4 and non-square factors, mask edge, 0.01 W):
   3.5e-7 at worst (vortex, (3, 1)).
+
+## Float32 state and the start inside the solve (2026-12-04)
+
+Above a tolerance of 1e-6 the state `"metal"` returns is float32 on the host, and the extrapolated
+start is no longer a float64 array formed before the solve: each lane sums its class's start from
+the history in float64 and rounds it into the device's float32 buffer while the other lane is on
+the GPU (`ak_metal_slab_solve_from`, ABI 17).
+
+Configuration: bbd85ed against bbd85ed plus this change, M3 Max (40-core GPU), 16 host threads, 2
+lanes, tolerance 1e-5, default reduced table (19 classes × 5 populations), −2.5 GHz, 150 °C, span
+12.8 mm, quadratic start. `bench_slab_march.py --method metal --window W --power P`.
+
+| Window, power | | s + start_s | s | start_s | convert_ms | calls | checked |
+|---|---|---|---|---|---|---|---|
+| 256², 5 W | before | 29.46 ms | 25.40 | 4.09 | 6.11 | 38–39 | 0 |
+| | after | 25.65 ms (−12.9 %) | 25.59 | 0.05 | 7.25 | 38–39 | 0 |
+| | start inside, float64 state | 27.08 ms (−8.1 %) | 27.02 | 0.05 | 10.97 | 38–39 | 0 |
+| 512², 5 W | before | 108.27 ms | 92.45 | 15.59 | 21.33 | 36–40 | 0 |
+| | after | 95.10 ms (−12.2 %) | 95.01 | 0.09 | 26.13 | 36–40 | 0 |
+| | start inside, float64 state | 99.69 ms (−7.9 %) | 99.62 | 0.08 | 43.15 | 36–40 | 0 |
+| 256², 1 mW | before / after | 31.58 / 27.65 ms (−12.5 %) | | | | 38 | 0 |
+| 512², 1 mW | before / after | 111.26 / 95.60 ms (−14.1 %) | | | | 38 | 0 |
+
+- 5 W rows: medians of 21 slabs, 7 runs with before and after interleaved, load 2.7–3.5. 1 mW rows:
+  3 slabs, one run, load 4.7–5.2.
+- `convert_ms` rises because the start is now counted there; it overlaps the other lane's GPU
+  work. The float32 state alone is worth about 4 %: its conversions were already hidden behind the
+  GPU. The start pass was not.
+- A second reading of the change alone, 9 slabs per window (3 runs), load 12–19 (Spotlight
+  indexing, no other job in the queue): 12.8, 24.7 and 92.6 ms at 128², 256² and 512²; with
+  `--host-check` 16.6, 46.9 and 191 ms. 128² has no reading before the change that counts the start.
+- χ against `"native"` from the same state (cold, warm, fine at f = 4; 256² and 512²; 5 W and
+  1 mW): 2.7e-7 to 5.4e-7 of max|χ − χ(0)| before and after; after against before at most 1.3e-15
+  at 5 W and 1.2e-12 at 1 mW.
+- Memory, closed form at 512² (19 × 5 × 810 693 elements): one deviation 616 → 308 MB, a state
+  with its two history arrays 1.85 → 0.92 GB. Not measured as peak RSS.

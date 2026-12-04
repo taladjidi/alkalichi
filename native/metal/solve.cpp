@@ -14,6 +14,7 @@
 #include <functional>
 #include <optional>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "checks.h"
@@ -25,8 +26,11 @@
 
 namespace {
 
-constexpr int64_t CONVERT_CHUNK = 1 << 16; // doubles per pool chunk of a state conversion
-constexpr int64_t CHI_ROWS = 4;            // window rows per pool chunk of the chi readout
+constexpr int64_t CONVERT_CHUNK = 1 << 16; // elements per pool chunk of a state conversion
+// Elements of a class start summed at a time on the stack: 8 KiB of doubles, in L1, so that the
+// loops vectorize (the compiler cannot tell the terms from the output).
+constexpr int64_t START_BLOCK = 1024;
+constexpr int64_t CHI_ROWS = 4; // window rows per pool chunk of the chi readout
 // report->stage_ms (metal.h): class solves on the GPU and around it, checks, exposed checks,
 // setup, readout.
 constexpr int STAGE_GPU = 0, STAGE_HOST = 1, STAGE_CHECK = 2, STAGE_EXPOSED = 3, STAGE_SETUP = 4,
@@ -393,15 +397,53 @@ void narrow(const double* in, float* out, int64_t n, int32_t threads) {
 
 namespace {
 
-// Chunk c of out = in (widened), or out += scale in if `add`.
-void widen_chunk(const float* in, double* out, int64_t n, bool add, double scale, int64_t c) {
+// The start of a solve: sum_k coefficients[k] terms[k] over the state's T; count 0: cold.
+template <typename T> struct Start {
+    std::array<const T*, AK_COMBINE_MAX_TERMS> terms{};
+    std::array<double, AK_COMBINE_MAX_TERMS> coefficients{};
+    int32_t count = 0;
+};
+
+// Chunk c of out = sum_k c_k terms[k][at + i] (count >= 1) over n elements, summed in float64 and
+// rounded to float32: a single term of coefficient 1 is narrowed (or copied) exactly.
+template <typename T>
+void start_chunk(const Start<T>& start, int64_t at, float* out, int64_t n, int64_t c) {
     const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
-    for (int64_t i = c * CONVERT_CHUNK; i < end; ++i) {
-        out[i] = add ? out[i] + scale * static_cast<double>(in[i]) : in[i];
+    double sum[START_BLOCK];
+    for (int64_t begin = c * CONVERT_CHUNK; begin < end; begin += START_BLOCK) {
+        const int64_t size = std::min(START_BLOCK, end - begin);
+        for (int32_t k = 0; k < start.count; ++k) {
+            const T* term = start.terms[static_cast<std::size_t>(k)] + at + begin;
+            const double weight = start.coefficients[static_cast<std::size_t>(k)];
+            for (int64_t i = 0; i < size; ++i) {
+                const double add = weight * static_cast<double>(term[i]);
+                sum[i] = k == 0 ? add : sum[i] + add;
+            }
+        }
+        for (int64_t i = 0; i < size; ++i) {
+            out[begin + i] = static_cast<float>(sum[i]);
+        }
     }
 }
 
-void widen(const float* in, double* out, int64_t n, int32_t threads, bool add, double scale) {
+// The start of class v (its n elements at v n) into out, on `threads`.
+template <typename T>
+void form_start(const Start<T>& start, int64_t v, float* out, int64_t n, int32_t threads) {
+    parallel_for(convert_chunks(n), threads, 1,
+                 [&start, v, out, n](int64_t c, int32_t) { start_chunk(start, v * n, out, n, c); });
+}
+
+// Chunk c of out = in, or out += scale in (summed in float64, rounded to the state's T) if `add`.
+template <typename T>
+void widen_chunk(const float* in, T* out, int64_t n, bool add, double scale, int64_t c) {
+    const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
+    for (int64_t i = c * CONVERT_CHUNK; i < end; ++i) {
+        out[i] = add ? static_cast<T>(out[i] + scale * static_cast<double>(in[i])) : in[i];
+    }
+}
+
+template <typename T>
+void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double scale) {
     parallel_for(convert_chunks(n), threads, 1,
                  [=](int64_t c, int32_t) { widen_chunk(in, out, n, add, scale, c); });
 }
@@ -448,7 +490,8 @@ void drive_table(const MetalSlab& s, const double* thermal, float* out) {
 }
 
 // Chunk c of r = out - u - delta into out; returns its sum of r^2.
-double residual_chunk(double* out, const double* u, const double* delta, int64_t n, int64_t c) {
+template <typename T>
+double residual_chunk(double* out, const double* u, const T* delta, int64_t n, int64_t c) {
     const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
     double sum = 0.0;
     for (int64_t i = c * CONVERT_CHUNK; i < end; ++i) {
@@ -467,15 +510,16 @@ struct Failed {
 
 // The float64 check of a solve, on `threads`: per class, r = b - A delta with one application of
 // the transport slab (slab.h): u = [(gamma_c + S) delta + window (S - S0) p_th] / lambda on the
-// host, out = u + m G * (lambda u), so r = m G * [...] - delta = out - u - delta.
-struct Checker {
+// host, out = u + m G * (lambda u), so r = m G * [...] - delta = out - u - delta. T: the state's
+// float or double.
+template <typename T> struct Checker {
     const MetalSlab& s;
     const Vectors& vec;
     std::vector<double>& u;   // [n] the transport slab's input
     std::vector<double>& out; // [n] its output, then r
     std::array<const Vectors*, AK_METAL_LANES> lane_vectors;
     int32_t lanes; // class v is solved on lane v % lanes, in slot (v / lanes) % SLOTS
-    double* deviation;
+    T* deviation;
     const double* thermal;
     double tolerance;
     int32_t threads;
@@ -495,7 +539,7 @@ struct Checker {
     std::exception_ptr error;
 
     Checker(const MetalSlab& s_, const std::array<Vectors*, AK_METAL_LANES>& lane_vectors_,
-            int32_t lanes_, const double* thermal_, double* deviation_, double tolerance_,
+            int32_t lanes_, const double* thermal_, T* deviation_, double tolerance_,
             int32_t threads_)
         : s(s_), vec(*lane_vectors_[0]), u(lane_vectors_[0]->u), out(lane_vectors_[0]->out),
           lane_vectors{}, lanes(lanes_), deviation(deviation_), thermal(thermal_),
@@ -532,7 +576,7 @@ struct Checker {
         const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
         const double* generator = s.generator.data() + v * s.n_nodes * gg;
         const double* outside = s.outside.data() + v * gg;
-        const double* delta = deviation + v * vec.n;
+        const T* delta = deviation + v * vec.n;
         const double scale = 1.0 / s.transport_scale; // a power of 2: exact
         const bool window_row = x >= s.offset_x && x < s.offset_x + s.window_x;
         double y[MAX_GROUND], z[MAX_GROUND], d[MAX_GROUND];
@@ -571,7 +615,7 @@ struct Checker {
         } else {
             // out = u + m G * (lambda u)
         }
-        const double* delta = deviation + v * vec.n;
+        const T* delta = deviation + v * vec.n;
         const int64_t n = vec.n;
         double *r = out.data(), *sums = partial.data();
         const double* input = u.data();
@@ -672,9 +716,9 @@ struct Checker {
 };
 
 // Runs the checker on its own thread and joins it on every exit.
-class CheckThread {
+template <typename T> class CheckThread {
   public:
-    explicit CheckThread(Checker& c) : c_(c), thread_(&Checker::loop, &c) {}
+    explicit CheckThread(Checker<T>& c) : c_(c), thread_(&Checker<T>::loop, &c) {}
     CheckThread(const CheckThread&) = delete;
     CheckThread& operator=(const CheckThread&) = delete;
     ~CheckThread() { join(); }
@@ -692,15 +736,16 @@ class CheckThread {
     }
 
   private:
-    Checker& c_;
+    Checker<T>& c_;
     std::thread thread_;
 };
 
 // Correction solves of a failed class on lane 0, slot 0: A M e = r / |r| to tolerance
 // reference / |r|, delta += |r| M e. A class still above the tolerance after
 // AK_METAL_REFINEMENTS keeps its residual: ak_slab_solve reports it (metal.h worst_class) and
-// alkalichi.metal.slab_solve raises.
-void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker& checker, Failed& f,
+// alkalichi.metal.slab_solve raises. A float32 state is checked as rounded.
+template <typename T>
+void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker<T>& checker, Failed& f,
             const ak_slab_problem& p, float tau, int64_t& refinements) {
     double r_norm = f.r_norm;
     for (int32_t pass = 0; pass < AK_METAL_REFINEMENTS && r_norm > p.tolerance * f.reference;
@@ -721,23 +766,43 @@ void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker& checker, Fa
     checker.residual[static_cast<std::size_t>(f.v)] = r_norm / f.reference;
 }
 
+// The deviation of packed pixel `at` as chi_pixel reads it: a float64 state in place (stride
+// pixels), a float32 one widened into `column` (stride 1).
+const double* pixel_values(const double* deviation, int64_t at, int64_t, std::vector<double>&) {
+    return deviation + at;
+}
+
+const double* pixel_values(const float* deviation, int64_t at, int64_t pixels,
+                           std::vector<double>& column) {
+    for (std::size_t e = 0; e < column.size(); ++e) {
+        column[e] = deviation[static_cast<int64_t>(e) * pixels + at];
+    }
+    return column.data();
+}
+
 // chi of window row wx of the deviation (as native/cpu/slab_operator.cpp chi_row), float64.
-void read_chi_row(const MetalSlab& s, const ak_slab_problem& p, const double* deviation,
-                  double* chi, int64_t wx) {
+template <typename T>
+void read_chi_row(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, double* chi,
+                  int64_t wx) {
     const int64_t g = s.n_ground, n_v = s.n_velocity, x = wx + s.offset_x;
+    const int64_t stride = std::is_same_v<T, double> ? s.pixels : 1;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    std::vector<double> column(static_cast<std::size_t>(n_v * g));
     for (int64_t wy = 0; wy < s.window_y; ++wy) {
         const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
         const bool on_mask = j >= span.start && j < span.end;
         const int64_t node = s.host_index[static_cast<std::size_t>(w)] * n_v * g;
-        chi_pixel(g, n_v, s.pixels, p.thermal, p.readout + 2 * node, p.trace + node,
+        chi_pixel(g, n_v, stride, p.thermal, p.readout + 2 * node, p.trace + node,
                   s.host_weight[static_cast<std::size_t>(w)],
-                  on_mask ? deviation + span.packed + j - span.start : nullptr, chi + 2 * w);
+                  on_mask ? pixel_values(deviation, span.packed + j - span.start, s.pixels, column)
+                          : nullptr,
+                  chi + 2 * w);
     }
 }
 
 // chi [Wx][Wy] of the deviation.
-void read_chi(const MetalSlab& s, const ak_slab_problem& p, const double* deviation, double* chi,
+template <typename T>
+void read_chi(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, double* chi,
               int32_t threads) {
     parallel_for(s.window_x, threads, CHI_ROWS, [&s, &p, deviation, chi](int64_t wx, int32_t) {
         read_chi_row(s, p, deviation, chi, wx);
@@ -746,12 +811,12 @@ void read_chi(const MetalSlab& s, const ak_slab_problem& p, const double* deviat
 
 // One lane: classes v = index, index + lanes, ... solved in float32 on its Vectors, each then
 // posted to the checker thread (or checked here when not overlapped).
-struct Lane {
+template <typename T> struct Lane {
     const MetalSlab& s;
     const ak_slab_problem& p;
-    const double* initial;
+    const Start<T>& start;
     Vectors& vec;
-    Checker& checker;
+    Checker<T>& checker;
     int32_t index, lanes, threads;
     bool overlap;
     float tau;
@@ -778,7 +843,7 @@ double device_bound(const GmresResult& result, double reference, bool accepts, d
 }
 
 // Runs a lane; an exception stops the checker and the other lanes (Checker::abort).
-void run_lane(Lane& lane) noexcept {
+template <typename T> void run_lane(Lane<T>& lane) noexcept {
     try {
         for (int64_t v = lane.index; v < lane.s.n_velocity; v += lane.lanes) {
             const int64_t turn = v / lane.lanes;
@@ -788,9 +853,8 @@ void run_lane(Lane& lane) noexcept {
                 // the slot is free
             }
             const double converting = now_ms();
-            if (lane.initial != nullptr) {
-                narrow(lane.initial + v * lane.vec.n, host<float>(lane.vec.start), lane.vec.n,
-                       lane.threads);
+            if (lane.start.count > 0) {
+                form_start(lane.start, v, host<float>(lane.vec.start), lane.vec.n, lane.threads);
             } else {
                 // cold start
             }
@@ -800,7 +864,7 @@ void run_lane(Lane& lane) noexcept {
                             true, lane.tau);
             const double reference = lane.checker.reference[static_cast<std::size_t>(v)];
             const GmresResult result = gmres_class(ops, lane.inner, reference, lane.p.restart,
-                                                   lane.p.max_restarts, lane.initial != nullptr);
+                                                   lane.p.max_restarts, lane.start.count > 0);
             lane.checker.device[static_cast<std::size_t>(v)] =
                 device_bound(result, reference, lane.accepts, lane.p.tolerance);
             lane.solve_ms += now_ms() - solving;
@@ -836,8 +900,9 @@ double device_threshold(const ak_metal_options& opt, double tolerance) {
 
 // Runs the lanes (lane 0 on this thread) and, overlapped, the checker on its own; returns the ms
 // waited for the checker after the lanes; rethrows the first failure.
-double run_lanes(std::vector<Lane>& work, Checker& checker, bool overlap) {
-    std::optional<CheckThread> thread;
+template <typename T>
+double run_lanes(std::vector<Lane<T>>& work, Checker<T>& checker, bool overlap) {
+    std::optional<CheckThread<T>> thread;
     if (overlap) {
         thread.emplace(checker);
     } else {
@@ -845,7 +910,7 @@ double run_lanes(std::vector<Lane>& work, Checker& checker, bool overlap) {
     }
     std::vector<std::thread> others;
     for (std::size_t lane = 1; lane < work.size(); ++lane) {
-        others.emplace_back(run_lane, std::ref(work[lane]));
+        others.emplace_back(run_lane<T>, std::ref(work[lane]));
     }
     run_lane(work[0]);
     for (std::thread& other : others) {
@@ -870,9 +935,9 @@ struct Totals {
     int64_t trips = DWELL_TRIPS, calls = 0, moved = 0, formed = 0;
 };
 
-Totals lane_totals(const std::vector<Lane>& work) {
+template <typename T> Totals lane_totals(const std::vector<Lane<T>>& work) {
     Totals t;
-    for (const Lane& lane : work) {
+    for (const Lane<T>& lane : work) {
         t.formed += lane.formed;
         t.exposed_ms = std::max(t.exposed_ms, lane.exposed_ms);
         t.convert_ms += lane.convert_ms;
@@ -905,9 +970,11 @@ int64_t worst_class(const std::vector<double>& residual) {
     return top - residual.begin();
 }
 
-// Every class on the lanes, the checks, the corrections, then chi; the slab's lock is held.
-void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
-           double* deviation, double* chi, ak_slab_report& report) {
+// Every class on the lanes, the checks, the corrections, then chi; the slab's lock is held. T:
+// the state's float or double (ctx.precision AK_F32 or AK_F64).
+template <typename T>
+void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const Start<T>& start,
+           T* deviation, double* chi, ak_slab_report& report) {
     const double started = now_ms();
     const ak_metal_options opt = options();
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
@@ -921,15 +988,15 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         vectors[lane] = &lane_vectors(s, p.restart, lane);
         drive_table(s, p.thermal, host<float>(vectors[lane]->drive));
     }
-    Checker checker(s, vectors, lanes, p.thermal, deviation, p.tolerance, check_threads);
+    Checker<T> checker(s, vectors, lanes, p.thermal, deviation, p.tolerance, check_threads);
     checker.references(report.tau);
     const auto tau = static_cast<float>(report.tau);
     const double accept = device_threshold(opt, p.tolerance);
     const double inner =
         std::max((accept > 0.0 ? accept : p.tolerance) * opt.inner_scale, INNER_FLOOR);
-    std::vector<Lane> work;
+    std::vector<Lane<T>> work;
     for (int32_t lane = 0; lane < lanes; ++lane) {
-        work.push_back({s, p, initial, *vectors[lane], checker, lane, lanes, threads, overlap, tau,
+        work.push_back({s, p, start, *vectors[lane], checker, lane, lanes, threads, overlap, tau,
                         inner, accept > 0.0});
     }
     const double setup_ms = now_ms() - started;
@@ -959,6 +1026,50 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
                exposed_ms, convert_ms,     now_ms() - started, device_mb, worst};
 }
 
+// The Start of the state's T of `count` terms (T arrays behind the ABI's double pointers).
+template <typename T>
+Start<T> start_of(const double* const* terms, const double* coefficients, int32_t count) {
+    Start<T> start;
+    start.count = count;
+    for (int32_t k = 0; k < count; ++k) {
+        start.terms[static_cast<std::size_t>(k)] = reinterpret_cast<const T*>(terms[k]);
+        start.coefficients[static_cast<std::size_t>(k)] = coefficients[k];
+    }
+    return start;
+}
+
+// solve with the state's T of ctx.precision (AK_F32: float, else double).
+void solve_state(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p,
+                 const double* const* terms, const double* coefficients, int32_t count,
+                 double* deviation, double* chi, ak_slab_report& report) {
+    if (ctx.precision == AK_F32) {
+        solve(s, ctx, p, start_of<float>(terms, coefficients, count),
+              reinterpret_cast<float*>(deviation), chi, report);
+    } else {
+        solve(s, ctx, p, start_of<double>(terms, coefficients, count), deviation, chi, report);
+    }
+}
+
+// ak_metal_slab_solve_from's checks of its terms (AK_E_ARG, AK_E_ALIGN as ak_slab_solve's).
+ak_status check_terms(const ak_slab_problem* problem, const double* const* terms,
+                      const double* coefficients, int32_t count, const double* deviation,
+                      const double* chi, const ak_slab_report* report) {
+    if (terms == nullptr || coefficients == nullptr || count < 1 || count > AK_COMBINE_MAX_TERMS) {
+        return AK_E_ARG;
+    }
+    for (int32_t k = 0; k < count; ++k) {
+        const ak_status checked = terms[k] == nullptr
+                                      ? AK_E_ARG
+                                      : check_problem(problem, terms[k], deviation, chi, report);
+        if (checked != AK_OK) {
+            return checked;
+        } else {
+            // term k is usable
+        }
+    }
+    return AK_OK;
+}
+
 } // namespace
 
 extern "C" AK_EXPORT ak_status ak_metal_configure(const ak_metal_options* options) {
@@ -984,7 +1095,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (found == nullptr) {
             return AK_E_PLAN;
         }
-        const ak_status context = check_host_context(ctx);
+        const ak_status context = check_state_context(ctx);
         if (context != AK_OK) {
             return context;
         }
@@ -994,7 +1105,40 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         }
         *report = ak_slab_report{};
         std::lock_guard<std::mutex> hold(found->busy);
-        solve(*found, *ctx, *problem, initial, deviation, chi, *report);
+        const double one = 1.0;
+        solve_state(*found, *ctx, *problem, &initial, &one, initial != nullptr ? 1 : 0, deviation,
+                    chi, *report);
+        return AK_OK;
+    } catch (const Failure& failure) {
+        return failure.status;
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
+
+extern "C" AK_EXPORT ak_status ak_metal_slab_solve_from(ak_slab slab, const ak_context* ctx,
+                                                        const ak_slab_problem* problem,
+                                                        const double* const* terms,
+                                                        const double* coefficients, int32_t count,
+                                                        double* deviation, double* chi,
+                                                        ak_slab_report* report) {
+    try {
+        const std::shared_ptr<MetalSlab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
+        const ak_status context = check_state_context(ctx);
+        if (context != AK_OK) {
+            return context;
+        }
+        const ak_status checked =
+            check_terms(problem, terms, coefficients, count, deviation, chi, report);
+        if (checked != AK_OK) {
+            return checked;
+        }
+        *report = ak_slab_report{};
+        std::lock_guard<std::mutex> hold(found->busy);
+        solve_state(*found, *ctx, *problem, terms, coefficients, count, deviation, chi, *report);
         return AK_OK;
     } catch (const Failure& failure) {
         return failure.status;

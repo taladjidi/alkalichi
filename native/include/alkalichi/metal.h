@@ -16,7 +16,9 @@ extern "C" {
    device by a measured margin or checked in float64 on the CPU), and the functions below. Its slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_HOST (else AK_E_DEVICE), ctx->precision AK_F64: every array is host float64 memory; the
-     device works on float32 copies in shared-storage buffers. ctx->n_threads: host threads of the node inverses, the
+     device works on float32 copies in shared-storage buffers. ak_slab_solve and ak_slab_fine_chi also take AK_F32:
+     the state (initial and deviation) is then host float32 memory behind the double pointers, every other array as
+     with AK_F64, chi complex128 (else AK_E_SHAPE). ctx->n_threads: host threads of the node inverses, the
      conversions, chi and (unless ak_metal_options.check_threads) the float64 check. ctx->stream is ignored.
    - ak_metal_set_cpu must have been called (else AK_E_PLAN from ak_slab_create): each slab keeps one float64 CPU slab
      (the transport slab of the check), made by ak_slab_create from those entry points and destroyed with it.
@@ -33,12 +35,13 @@ extern "C" {
      19206 classes, 5 W to 1e-4 W (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); nothing bounds r64
      by r32 + 1e-6 outside the measured cases (another medium). A class that is not accepted (one without drive,
      reference 0; all of them with ak_metal_options.host_check or a tolerance at or below 1e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
-     CPU transport slab, delta the widened float32 solution that the call returns) while the device solves the next
+     CPU transport slab, delta the float32 solution, widened with AK_F64, that the call returns) while the device solves the next
      class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the
      preconditioner and the reference, which takes a 1e-5 relative margin off, so |r| / reference bounds the float64
      residual from above. A class whose |r| / reference exceeds the tolerance gets
      up to AK_METAL_REFINEMENTS correction solves A M e = r / |r| (cold, float32, to the tolerance
-     max(tolerance reference / |r|, 1e-6)), delta += |r| M e, each checked again. report->residual is the largest
+     max(tolerance reference / |r|, 1e-6)), delta += |r| M e (in float64, then rounded to a float32 state), each
+     checked again as stored. report->residual is the largest
      class residual (float64 |r| / reference, or r32 + 1e-6 when accepted on the device): with host_check the solve
      is certified in float64 when it is at most the tolerance. A class still above it after
      AK_METAL_REFINEMENTS is returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller
@@ -47,10 +50,11 @@ extern "C" {
      checks - refinements is the number of classes checked in float64.
      report->stage_ms: [0] GPU time of the class solves, [1] host time of the class solves beyond the GPU (round trips,
      Givens), [2] the float64 checks (CPU, on their thread), [3] the checks' time not hidden behind the device (the
-     main thread waiting for them, refinements included), [4] setup (dwell time, prepare, state conversion to float32),
+     main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the initial state into the
+     device's float32 buffers),
      [5] chi readout (float64, CPU). ak_slab_apply: stage_ms[0] GPU ms of the whole operator, [1] and [2] 0.
-   - ak_slab_fine_chi (native/metal/fine.cpp): the host narrows the deviation of the window's stencil rows and
-     columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32; the device interpolates along x
+   - ak_slab_fine_chi (native/metal/fine.cpp): the host brings the deviation of the window's stencil rows and
+     columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32 (a float32 state is copied); the device interpolates along x
      into a tile of fine rows (bands of at most 32 MB) and reads each fine pixel out in float32 (node lookup with float32
      logarithms), as the change of chi from chi_ref(i) = sum_v (r_i . p_th) / (tr_i . p_th) at the pixel's node i, with
      those node tables formed in float64; the host adds chi_ref(0) in float64 into the complex128 chi. Measured
@@ -83,7 +87,7 @@ typedef struct {
   double gpu_ms;        /* GPU time, all command buffers */
   double check_ms;      /* CPU time of the checks, on their thread */
   double exposed_ms;    /* main thread waiting for the checks */
-  double convert_ms;    /* float64 <-> float32 state conversions */
+  double convert_ms;    /* state copies to and from the device's float32 buffers (float64 <-> float32 with AK_F64) */
   double wall_ms;       /* the whole ak_slab_solve */
   double device_mb;     /* shared-storage buffers of the slab and the solve, MB (1e6 bytes) */
   int64_t worst_class;  /* velocity class of report->residual (the first of the largest; a NaN ranks above all) */
@@ -93,6 +97,14 @@ int32_t ak_metal_device_count(void); /* 1 with a Metal device, else 0 */
 ak_status ak_metal_set_cpu(const ak_metal_cpu *cpu); /* process-wide; AK_E_ARG for a null table or entry */
 ak_status ak_metal_configure(const ak_metal_options *options); /* process-wide; AK_E_ARG null, AK_E_SHAPE inner_scale < 1, check_threads < 0, lanes outside 1 to AK_METAL_LANES or host_check not 0 or 1 */
 ak_status ak_metal_slab_stats(ak_slab slab, ak_metal_stats *out); /* of the slab's last solve; AK_E_PLAN unknown slab */
+/* ak_slab_solve from the start sum_k coefficients[k] terms[k] (count in [1, AK_COMBINE_MAX_TERMS], each [V][g][P]
+   in the state's precision, as initial), each class's start summed in float64 into the device's float32 buffer as the
+   class is solved: the march start with no start array and no pass before the solve. The terms are only read;
+   deviation may be one of them (a class's start is formed before its deviation is written). Errors as
+   ak_slab_solve, and AK_E_ARG for null terms or coefficients, a null term or count out of range. */
+ak_status ak_metal_slab_solve_from(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
+                                   const double *const *terms /*[count]*/, const double *coefficients /*[count]*/,
+                                   int32_t count, double *deviation, double *chi, ak_slab_report *report);
 // clang-format on
 
 #ifdef __cplusplus

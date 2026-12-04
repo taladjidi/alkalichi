@@ -360,6 +360,16 @@ ak_status check_host_context(const ak_context* ctx) {
     return ctx->memory == AK_HOST ? AK_OK : AK_E_DEVICE;
 }
 
+ak_status check_state_context(const ak_context* ctx) {
+    if (ctx == nullptr) {
+        return AK_E_ARG;
+    }
+    if (ctx->precision != AK_F64 && ctx->precision != AK_F32) {
+        return AK_E_SHAPE;
+    }
+    return ctx->memory == AK_HOST ? AK_OK : AK_E_DEVICE;
+}
+
 const ak_metal_cpu& cpu() {
     std::lock_guard<std::mutex> lock(g_cpu_lock);
     if (!g_cpu_set) {

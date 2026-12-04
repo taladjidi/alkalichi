@@ -122,6 +122,8 @@ std::shared_ptr<MetalSlab> find_slab(ak_slab id);
 // ctx non-null (else AK_E_ARG), precision AK_F64 (else AK_E_SHAPE), memory AK_HOST (else
 // AK_E_DEVICE).
 ak_status check_host_context(const ak_context* ctx);
+// As check_host_context, precision AK_F64 or AK_F32 (the state's: ak_slab_solve, ak_slab_fine_chi).
+ak_status check_state_context(const ak_context* ctx);
 // The CPU library's slab entry points (ak_metal_set_cpu); throws Failure(AK_E_PLAN) if unset.
 const ak_metal_cpu& cpu();
 // A shared-storage buffer of `bytes` (at least 16), zeroed; throws Failure(AK_E_MEMORY).

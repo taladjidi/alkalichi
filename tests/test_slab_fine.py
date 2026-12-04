@@ -389,18 +389,20 @@ def test_library_matches_the_jax_reference(method, window):
 
 
 @NEEDS_METAL
+@pytest.mark.parametrize("state", [np.float64, np.float32])
 @pytest.mark.parametrize("factors", METAL_FACTORS)
 @pytest.mark.parametrize(("beam", "power", "window"), METAL_CASES)
-def test_metal_readout_matches_native(beam, power, window, factors):
-    """The GPU's float32 readout of one deviation against the CPU's, on and off the cell."""
+def test_metal_readout_matches_native(beam, power, window, factors, state):
+    """The GPU's float32 readout of one deviation, held in float64 or float32, against the CPU's."""
     x, centre = (_centred(WINDOW), 0.0) if window == "centred" else (_edge(), EDGE_BEAM)
     medium = _medium(x, x)
     coarse = _profile(beam, x - centre, x - centre, power, WAIST)
-    _, state = chi_map(medium, coarse, method="native")
+    _, solved = chi_map(medium, coarse, method="native")
     fine_x, fine_y = _fine(x, factors[0]) - centre, _fine(x, factors[1]) - centre
     intensity = _profile(beam, fine_x, fine_y, power, WAIST)
-    reference = _fine_chi(medium, intensity, factors, state.deviation)
-    chi = _fine_chi(medium, intensity, factors, state.deviation, method="metal")
+    reference = _fine_chi(medium, intensity, factors, solved.deviation)
+    deviation = np.asarray(solved.deviation).astype(state)
+    chi = _fine_chi(medium, intensity, factors, deviation, method="metal")
     assert chi.dtype == np.complex128
     assert chi.shape == intensity.shape
     assert _chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR

@@ -168,8 +168,9 @@ class SlabState(NamedTuple):
     Attributes:
         deviation: delta = F - p_th: on the box, ``(n_velocity, n_g, *box_shape)``, from method
             "jax"; packed on the cell's pixels in row-major box order, ``(n_velocity, n_g, P)``
-            (alkalichi.native.pack), from method "native"; the same on the GPU
-            (alkalichi.cuda.DeviceArray) from method "cuda". Every method takes every form.
+            (alkalichi.native.pack), from method "native" and, in float32 above a tolerance of
+            1e-6, from method "metal"; the same on the GPU (alkalichi.cuda.DeviceArray) from
+            method "cuda". Every method takes every form.
             n_g counts the table's kept populations: on a reflection-reduced table each is one
             representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
             every sublevel on the box (PumpingTable).
@@ -814,13 +815,14 @@ def _library_start(library, deviations: tuple, coefficients: tuple[float, ...]):
     """A library method's start from packed deviations, newest first (native or cuda arrays).
 
     Args:
-        library: alkalichi.native or alkalichi.cuda, whose combine takes the deviations.
+        library: alkalichi.native, alkalichi.metal or alkalichi.cuda, whose combine takes the
+            deviations.
         deviations: Packed deviations of the latest slabs, newest first, of the library's kind.
         coefficients: c_k, one per deviation (_start_coefficients).
 
     Returns:
-        The single deviation itself; else a new array, sum_k c_k deviations[k] formed by
-        library.combine in one pass.
+        The single deviation itself; else sum_k c_k deviations[k] by library.combine: a new
+        array formed in one pass, or a metal.Start that metal.slab_solve sums class by class.
     """
     if len(deviations) == 1:
         return deviations[0]
@@ -829,26 +831,30 @@ def _library_start(library, deviations: tuple, coefficients: tuple[float, ...]):
 
 
 def _native_initial(
-    medium: NonlocalMedium, initial: SlabState | None, intensity_sum: float
-) -> np.ndarray | None:
+    medium: NonlocalMedium,
+    initial: SlabState | None,
+    intensity_sum: float,
+    library=native,
+) -> np.ndarray | metal.Start | None:
     """The initial deviation packed on the host, extrapolated there from the state's deviations.
 
     Args:
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
         intensity_sum: Sum of the slab's intensity over the window, W/m^2 (_start_coefficients).
+        library: alkalichi.native, or alkalichi.metal (_library_start).
 
     Returns:
         None without a state; the state's deviation packed (itself if it is a host packed
-        array) without a history; else a new array, sum_k c_k deviations[k] in one pass on the
-        CPU library's threads (native.combine).
+        array) without a history; else sum_k c_k deviations[k]: a new array formed in one pass
+        on the CPU library's threads, or a metal.Start (library.combine).
     """
     if initial is None:
         return None
     else:
         deviations = _deviations(initial)
         return _library_start(
-            native,
+            library,
             tuple(_packed(medium, d, "native") for d in deviations),
             _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
         )
@@ -939,7 +945,9 @@ def _native_chi_map(
         case "cuda":
             start = _device_initial(medium, initial, intensity_sum)
         case _:
-            start = _native_initial(medium, initial, intensity_sum)
+            start = _native_initial(
+                medium, initial, intensity_sum, SLAB_LIBRARIES[method]
+            )
     fresh = initial is not None and start is not initial.deviation
     solution = SLAB_LIBRARIES[method].slab_solve(
         _slab(medium, method), *problem, start, overwrite=fresh
@@ -1207,7 +1215,7 @@ def _native_fine_chi_map(
     """chi_map of a fine intensity by "native" or "metal": the solve on its window pixels, the fine readout.
 
     The slab is solved by method on the intensity at every f-th fine pixel (point restriction);
-    its packed deviation (float64 on the host for both) is then interpolated to each fine pixel
+    its packed deviation (on the host for both, float32 with "metal" above 1e-6) is then interpolated to each fine pixel
     and chi read out there by the method's library (FINE_READOUT): in one CPU pass that never
     stores the fine deviation (native.slab_fine_chi), or in float32 on the GPU
     (metal.slab_fine_chi).
@@ -1309,7 +1317,8 @@ def chi_map(
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
     refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class);
-    its state is float64 on the host as "native"'s; "jax" is the jitted JAX
+    its state is on the host as "native"'s, float32 at a tolerance above 1e-6
+    (metal.state_dtype); "jax" is the jitted JAX
     GMRES. All solve the same system to the same tolerance: their chi agree to within
     10 x tolerance of the light-induced change.
 
@@ -1366,14 +1375,16 @@ def chi_map(
         SlabState (on the window, also for a finer intensity), which holds this
         slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
         n_velocity x n_g x P float64 with a library method (P the cell's pixels on the box,
-        810 693 at 512^2 x 25 um) and n_velocity x n_g x box with "jax". The library methods
-        form the extrapolated guess in a new array (in one pass of their library) and write the
-        solution over it, never over the caller's state: during a call the caller's state (3)
-        and the guess coexist, 4 deviations at peak, beside the Krylov basis of one class at a
+        810 693 at 512^2 x 25 um; float32 with "metal" above 1e-6) and n_velocity x n_g x box
+        with "jax". The library methods form the extrapolated guess in a new array (in one pass
+        of their library) and write the solution over it, never over the caller's state ("metal"
+        forms each class's guess as it solves the class, with no guess array, and writes a new
+        one): during a call the caller's state (3) and the guess coexist, 4 deviations at peak
+        (3 and the new float32 one with "metal"), beside the Krylov basis of one class at a
         time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native", kept with the medium (a state
         of another method is converted for the call). With "jax" the guess and the new
         deviation are separate: about 5 deviations at peak. Method "metal" keeps its states on
-        the host as "native" and adds, in shared GPU memory, per lane (metal.LANES = 2 classes
+        the host and adds, in shared GPU memory, per lane (metal.LANES = 2 classes
         solved at once) the Krylov basis and the start of one class, (KRYLOV_DIMENSION + 7) n_g
         P float32, and a float32 transform box, beside its slab: 80, 317 and 1265 MB at 128^2,
         256^2 and 512^2 (19 x 5, boxes 288^2, 576^2, 1152^2); its float64 check holds one CPU

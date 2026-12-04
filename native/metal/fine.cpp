@@ -142,14 +142,16 @@ std::vector<ColumnRun> column_runs(const SlabTables& s, int64_t patch_y) {
 }
 
 // Patch row `item` = e patch_x + a: patch[e][a][b] = deviation_e at box row offset_x + FINE_FIRST
-// + a and the run's box column of b, 0 off the mask; for e = 0 also on_mask[a][b].
-void patch_row(const SlabTables& s, const double* deviation, const FineGeo& fg,
+// + a and the run's box column of b, 0 off the mask; for e = 0 also on_mask[a][b]. T: the
+// state's float or double.
+template <typename T>
+void patch_row(const SlabTables& s, const T* deviation, const FineGeo& fg,
                const std::vector<ColumnRun>& runs, int64_t item, float* patch,
                unsigned char* on_mask) {
     const int64_t e = item / fg.patch_x, a = item % fg.patch_x;
     const RowSpan& span =
         s.rows[static_cast<std::size_t>(wrap_index(s.offset_x + FINE_FIRST + a, s.box_x))];
-    const double* source = deviation + e * s.pixels + span.packed - span.start;
+    const T* source = deviation + e * s.pixels + span.packed - span.start;
     float* out = patch + item * fg.patch_y;
     unsigned char* mask = on_mask + a * fg.patch_y;
     std::fill_n(out, fg.patch_y, 0.0f);
@@ -173,7 +175,8 @@ void patch_row(const SlabTables& s, const double* deviation, const FineGeo& fg,
     }
 }
 
-void fill_patch(const SlabTables& s, const double* deviation, const FineGeo& fg, int32_t threads,
+template <typename T>
+void fill_patch(const SlabTables& s, const T* deviation, const FineGeo& fg, int32_t threads,
                 float* patch, unsigned char* on_mask) {
     const std::vector<ColumnRun> runs = column_runs(s, fg.patch_y);
     const int64_t rows = s.n_velocity * s.n_ground * fg.patch_x;
@@ -223,8 +226,9 @@ double run_bands(const MetalSlab& s, const FineBuffers& b, FineGeo fg, int64_t f
     return batch.run();
 }
 
-void fine_readout(MetalSlab& s, const ak_context& ctx, const ak_slab_fine& fine,
-                  const double* deviation, double* chi) {
+template <typename T>
+void fine_readout(MetalSlab& s, const ak_context& ctx, const ak_slab_fine& fine, const T* deviation,
+                  double* chi) {
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const int64_t n_e = s.n_velocity * s.n_ground, fine_x = fine.factor_x * s.window_x;
     const int64_t fine_y = fine.factor_y * s.window_y, pixels = fine_x * fine_y;
@@ -275,7 +279,7 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* 
         if (found == nullptr) {
             return AK_E_PLAN;
         }
-        const ak_status context = check_host_context(ctx);
+        const ak_status context = check_state_context(ctx);
         if (context != AK_OK) {
             return context;
         }
@@ -284,7 +288,11 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* 
             return checked;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        fine_readout(*found, *ctx, *fine, deviation, chi);
+        if (ctx->precision == AK_F32) {
+            fine_readout(*found, *ctx, *fine, reinterpret_cast<const float*>(deviation), chi);
+        } else {
+            fine_readout(*found, *ctx, *fine, deviation, chi);
+        }
         return AK_OK;
     } catch (const Failure& failure) {
         return failure.status;

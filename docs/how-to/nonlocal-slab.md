@@ -122,11 +122,14 @@ sequence's slabs accrue.
 The state holds the solutions of the last three slabs instead of one. Each is velocity
 classes × ground states × pixels of the cell on the box with `method="native"`, `"cuda"` or
 `"metal"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
-default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`), and ×
+default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`; half as
+much in float32 with `"metal"` at a tolerance above 10⁻⁶), and ×
 pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more). With
-`method="native"`, `"cuda"` or `"metal"` the extrapolated start is a new array, formed in one
-pass of the library (on the host for `"metal"`), and the new solution is written over it, never over your state: four
-such arrays at the peak during a call, beside the Krylov basis of one velocity class (32
+`method="native"` or `"cuda"` the extrapolated start is a new array, formed in one
+pass of the library, and the new solution is written over it, never over your state: four
+such arrays at the peak during a call (with `"metal"` each velocity class's start is summed
+as the class is solved, with no start array, into the GPU's float32 buffer: three and the
+new solution), beside the Krylov basis of one velocity class (32
 vectors of ground states × cell pixels with `"native"`, kept with the medium between calls:
 about 1 GiB at 512² × 25 µm). With `method="jax"` the start and the new solution are
 separate: about five.
@@ -194,16 +197,20 @@ residual formed again in float64 on the CPU from the float32 solution widened to
 (overlapped with the GPU's next class), and is refined if it misses `tolerance`.
 `alkalichi.metal.configure(host_check=True)` checks every class that way, so that
 `state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or less every class is
-checked anyway. The state is float64 on the host as with `"native"`. Its $\chi$ differs from
+checked anyway. The state is on the host as with `"native"`, in float32
+(`alkalichi.metal.state_dtype`; a refined class is rounded to float32, then checked again, so
+`state.residual` is that of the state returned); at a tolerance of 10⁻⁶ or less it is
+float64. A state of either dtype, or of another method, starts any method. Its $\chi$ differs from
 `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
 three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
 `host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
 one: at 512² a slab takes 89 ms at 0.05 W and at 0.01 W (91 ms at 5 W), where a drive formed in
 float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (134 and
 256 ms); at 256² 25 and 24 ms (35 and 69 ms) (`bench_slab_march.py --power`, quadratic start,
-medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and
-93.4 ms at 128², 256² and 512² against 17.1, 64.4 and 271 ms with `"native"` (17.1, 47.2 and
-197 ms with `host_check`); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
+medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 12.8, 24.7 and
+92.6 ms at 128², 256² and 512², its start included (16.6, 46.9 and 191 ms with `host_check`),
+against 17.1, 64.4 and 271 ms with `"native"` before its start pass (4 and 16 ms at 256² and
+512²); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
 are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default
 reduced table (19 classes × 5 populations) (`benchmarks/profiles/2026-12-03-metal-solve.md`).
 It is never picked by default; the Metal library is built by default on Apple

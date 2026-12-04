@@ -19,6 +19,7 @@ from alkalichi.nonlocal_chi import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     SOLVE_TOLERANCE,
+    SlabState,
     Transport,
     _default_method,
     _slab,
@@ -82,6 +83,11 @@ BEAMS = ("gaussian", "vortex", "speckled")  # profiles of the device-acceptance 
 SPECKLE_DEPTH = 0.5  # relative intensity modulation of the speckled beam
 SPECKLE_ORDER = 7  # azimuthal order of the speckled beam's modulation
 SPECKLE_SCALE = 1e-4  # m; radial scale of the speckled beam's modulation, sin(r / this)
+QUADRATIC = (
+    3.0,
+    -3.0,
+    1.0,
+)  # plain quadratic start coefficients: a float32 value times each is exact in float64, so the sum's rounding does not depend on fused multiply-adds
 BROKEN_ENTRY = (
     1,
     0,
@@ -230,7 +236,11 @@ def test_generic_ground_count_matches_jax():
 
 @needs_device
 def test_cold_and_warm_are_certified_and_match_native():
-    """Every class's float64 residual meets the tolerance, the reported one bounds them, chi is native's."""
+    """Every class's float64 residual meets the tolerance, the reported one bounds them, chi is native's.
+
+    The state is float32 at the default tolerance (metal.state_dtype), and its residual is that
+    of the float32 state.
+    """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     cpu, cpu_state = chi_map(medium, intensity, method="native")
@@ -246,7 +256,7 @@ def test_cold_and_warm_are_certified_and_match_native():
         _assert_bound(solved.residual, residuals.max(), 2 * DEVICE_MARGIN)
         assert (
             isinstance(solved.deviation, np.ndarray)
-            and solved.deviation.dtype == np.float64
+            and solved.deviation.dtype == np.float32
         )
         error = _chi_error(chi, reference, medium.chi_zero)
         assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
@@ -349,14 +359,18 @@ def test_device_acceptance_takes_no_device_application():
 
 @needs_device
 @pytest.mark.parametrize(
-    ("options", "tolerance"),
-    [({"host_check": True}, SOLVE_TOLERANCE), ({}, FLOOR_TOLERANCE)],
+    ("options", "tolerance", "state"),
+    [
+        ({"host_check": True}, SOLVE_TOLERANCE, np.float32),
+        ({}, FLOOR_TOLERANCE, np.float64),
+    ],
 )
-def test_host_check_checks_every_class(options, tolerance):
+def test_host_check_checks_every_class(options, tolerance, state):
     """host_check, or a tolerance at the margin: every class is checked in float64.
 
-    The reported residual is the float64 one within the reference's margin, chi is native's to
-    float32.
+    The reported residual is the float64 one of the state returned, within the reference's
+    margin: float32 under host_check at the default tolerance (a refined class is rounded, then
+    checked again), float64 at the margin. chi is native's to float32.
     """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
@@ -367,6 +381,7 @@ def test_host_check_checks_every_class(options, tolerance):
     finally:
         metal.configure()
     assert stats.host_checked == solved.deviation.shape[0]
+    assert solved.deviation.dtype == state == metal.state_dtype(tolerance)
     residuals = operator_residuals(medium, intensity, solved.deviation)
     assert residuals.max() <= tolerance
     _assert_bound(solved.residual, residuals.max())
@@ -414,7 +429,11 @@ def test_dark_slab_is_chi_zero():
 
 @needs_device
 def test_states_hand_over_between_methods():
-    """A native or jax state starts a metal slab and back; a converged state costs one float32 call per class."""
+    """A native or jax state starts a metal slab and back; a converged state costs one float32 call per class.
+
+    A metal state with a float32 history starts every method, the default too, as is, restarted
+    or rebuilt from its deviation, and is left as it was.
+    """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     _, cpu_state = chi_map(medium, intensity, method="native")
@@ -441,6 +460,78 @@ def test_states_hand_over_between_methods():
         again.operator_calls == n_velocity
     )  # the float32 start's residual meets the tolerance
     assert again.residual <= SOLVE_TOLERANCE
+    _, march = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="metal")
+    assert march.restart().deviation is march.deviation
+    next_intensity = WARM_FACTOR**2 * intensity
+    reference, _ = chi_map(medium, next_intensity, method="native")
+    alive = [np.array(d) for d in (march.deviation, *march.history)]
+    # a float32 history, opaque to the caller: the default method takes it; states taken
+    # again by any method stay as they were
+    for state, method in (
+        (march, None),
+        (march, "jax"),
+        (march, "metal"),
+        (march.restart(), "metal"),
+        (march.restart(), "native"),
+        (SlabState(deviation=march.deviation, residual=0.0), None),
+    ):
+        chi, _ = chi_map(medium, next_intensity, state, method=method)
+        assert (
+            _chi_error(chi, reference, medium.chi_zero)
+            <= HANDOVER_SLACK * SOLVE_TOLERANCE
+        )
+    for kept, now in zip(alive, (march.deviation, *march.history), strict=True):
+        np.testing.assert_array_equal(now, kept)
+
+
+@needs_device
+@pytest.mark.parametrize("tolerance", [SOLVE_TOLERANCE, FLOOR_TOLERANCE])
+def test_start_is_its_sum_rounded_to_the_state(tolerance):
+    """A metal.Start of float32 and float64 arrays solves as its float64 sum rounded to the state.
+
+    Bitwise the same deviation, chi and operator calls as the start summed in NumPy and rounded
+    to state_dtype(tolerance) (float32, or float64 at the margin), each class's start being
+    summed in float64 on the host as it is solved; the Start's arrays are not written.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensities = [
+        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST)
+        for k in range(len(QUADRATIC) + 1)
+    ]
+    *earlier, last = intensities
+    states = [_library_solve(metal, medium, i).deviation for i in earlier[::-1]]
+    arrays = (states[0], states[1].astype(np.float64), states[2])  # newest first, mixed
+    kept = [a.copy() for a in arrays]
+    summed = sum(
+        c * a.astype(np.float64) for c, a in zip(QUADRATIC, arrays, strict=True)
+    )
+    state = metal.state_dtype(tolerance)
+    folded = _library_solve(
+        metal, medium, last, metal.combine(QUADRATIC, arrays), tolerance
+    )
+    explicit = _library_solve(metal, medium, last, summed.astype(state), tolerance)
+    assert folded.deviation.dtype == state
+    np.testing.assert_array_equal(folded.deviation, explicit.deviation)
+    np.testing.assert_array_equal(folded.chi, explicit.chi)
+    assert folded.operator_calls == explicit.operator_calls
+    for array, copy in zip(arrays, kept, strict=True):
+        np.testing.assert_array_equal(array, copy)
+
+
+def test_start_rejects_bad_terms():
+    """A Start needs 1 to COMBINE_MAX_TERMS arrays of one shape, one coefficient each."""
+    medium, radius = _medium(SMALL_WINDOW)
+    shape = metal.slab_shape(_slab(medium, "metal"))
+    packed = np.zeros((shape.n_velocity, shape.n_ground, shape.pixels))
+    too_many = (packed,) * (native.COMBINE_MAX_TERMS + 1)
+    for start in (
+        metal.combine((), ()),
+        metal.combine((1.0,) * len(too_many), too_many),
+        metal.combine((1.0, 1.0), (packed,)),
+        metal.combine((1.0, 1.0), (packed, packed[:, :, :-1])),
+    ):
+        with pytest.raises(ValueError, match=r"need 1 to|of one shape"):
+            _library_solve(metal, medium, _gaussian(radius, POWER, WAIST), start)
 
 
 @needs_device

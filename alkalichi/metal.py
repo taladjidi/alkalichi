@@ -13,7 +13,10 @@ it stays above the tolerance (no RESIDUAL_SLACK).
 `available()` is False without the library, without the native library (it supplies the float64
 check), without a Metal device, or for another ABI version; nothing selects it automatically
 (nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's, with their
-own slab ids; every array is a host float64 array, as native's. `slab_fine_chi` reads chi out
+own slab ids; every array is a host array, float64 as native's, but the deviation (the state):
+float32 at a tolerance above DEVICE_MARGIN (`state_dtype`), where the solution is the device's
+float32 one. `combine` gives a lazy march start that `slab_solve` sums class by class.
+`slab_fine_chi` reads chi out
 on a finer grid in float32 on the GPU (within 3.8e-7 of max|chi - chi_zero| of
 native.slab_fine_chi on the same deviation, as measured).
 """
@@ -22,6 +25,7 @@ import ctypes
 import functools
 import pathlib
 import warnings
+from typing import NamedTuple
 
 import numpy as np
 
@@ -30,6 +34,7 @@ from alkalichi import native
 LIBRARY = "_alkalichi_metal"  # CMake target of native/metal, PREFIX ""
 REFINEMENTS = 3  # AK_METAL_REFINEMENTS in native/include/alkalichi/metal.h: correction solves per class
 LANES = 2  # AK_METAL_LANES in native/include/alkalichi/metal.h: classes solved at once at most
+DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: above it the 1.3e-7 at most the float32 rounding of a solution adds to its residual (9.8 times under it, benchmarks/profiles/2026-12-03-metal-solve.md "Drive") leaves the tolerance reachable, so the state is float32
 CPU_ENTRIES = (
     "ak_slab_create",
     "ak_slab_destroy",
@@ -104,6 +109,18 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.ak_metal_configure.restype = ctypes.c_int
     lib.ak_metal_slab_stats.argtypes = (ctypes.c_int64, ctypes.POINTER(Stats))
     lib.ak_metal_slab_stats.restype = ctypes.c_int
+    lib.ak_metal_slab_solve_from.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(native._Context),
+        ctypes.POINTER(native._SlabProblem),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(native._SlabReport),
+    )
+    lib.ak_metal_slab_solve_from.restype = ctypes.c_int
 
 
 def _bind_cpu(lib: ctypes.CDLL) -> bool:
@@ -170,11 +187,32 @@ def _library() -> ctypes.CDLL:
         return lib
 
 
-def _context(n_threads: int = native.N_THREADS) -> native._Context:
-    """ak_context of the Metal calls: host memory, float64 (the device copies are the library's)."""
+def _context(n_threads: int = native.N_THREADS, state=np.float64) -> native._Context:
+    """ak_context of the Metal calls: host memory, the state's precision (the device copies are the library's)."""
     return native._Context(
-        None, native.AK_HOST, n_threads, native.PRECISIONS["float64"], 0.0
+        None, native.AK_HOST, n_threads, native.PRECISIONS[np.dtype(state).name], 0.0
     )
+
+
+def state_dtype(tolerance: float) -> type:
+    """The dtype of `slab_solve`'s deviation at tolerance: float32 above DEVICE_MARGIN, else float64."""
+    return np.float32 if tolerance > DEVICE_MARGIN else np.float64
+
+
+class Start(NamedTuple):
+    """A march start sum_k coefficients[k] arrays[k] that `slab_solve` forms class by class.
+
+    Each class's start is summed in float64 into the device's float32 buffer as the class is
+    solved (ak_metal_slab_solve_from): no start array, no pass before the solve.
+    """
+
+    coefficients: tuple[float, ...]
+    arrays: tuple
+
+
+def combine(coefficients: tuple[float, ...], arrays: tuple) -> Start:
+    """The `Start` sum_k coefficients[k] arrays[k], formed by `slab_solve` (native.combine's role)."""
+    return Start(tuple(coefficients), tuple(arrays))
 
 
 def configure(
@@ -321,6 +359,57 @@ def slab_apply(
     return out, stage_ms
 
 
+def _terms(initial, state) -> list[np.ndarray]:
+    """The host arrays of a `slab_solve` initial (none, itself, or a Start's), of dtype state.
+
+    Raises:
+        ValueError: If a Start's counts or shapes do not fit native.combine's.
+    """
+    if initial is None:
+        return []
+    elif isinstance(initial, Start):
+        terms = [
+            np.require(a, dtype=state, requirements=native.HOST_LAYOUT)
+            for a in initial.arrays
+        ]
+        native._check_combine(len(initial.coefficients), [t.shape for t in terms])
+        return terms
+    else:
+        return [np.require(initial, dtype=state, requirements=native.HOST_LAYOUT)]
+
+
+def _solve_from(
+    call: native._SlabCall,
+    problem: native._SlabProblem,
+    coefficients: tuple[float, ...],
+    terms: list[np.ndarray],
+    outputs: tuple[np.ndarray, np.ndarray],
+) -> native._SlabReport:
+    """ak_metal_slab_solve_from of call from sum_k coefficients[k] terms[k] into (deviation, chi).
+
+    Raises:
+        RuntimeError: From call.check if it fails.
+    """
+    deviation, chi = outputs
+    pointers, weights = native._combine_terms(
+        coefficients, [t.ctypes.data for t in terms]
+    )
+    report = native._SlabReport()
+    status = call.lib.ak_metal_slab_solve_from(
+        call.slab_id,
+        ctypes.pointer(call.context),
+        ctypes.pointer(problem),
+        pointers,
+        weights,
+        len(terms),
+        deviation.ctypes.data,
+        chi.ctypes.data,
+        ctypes.pointer(report),
+    )
+    call.check("ak_metal_slab_solve_from", int(status))
+    return report
+
+
 def slab_solve(
     slab_id: int,
     intensity,
@@ -338,7 +427,10 @@ def slab_solve(
     """Solve every velocity class of a plane slab on the GPU, accepted or checked, and read chi out.
 
     Args are those of native.slab_solve (ak_slab_solve of the Metal library); the arrays stay
-    on the host. n_threads drives the host passes and the float64 checks.
+    on the host. n_threads drives the host passes and the float64 checks. initial may also be a
+    `Start`, whose arrays are never written. The initial (a Start's arrays) and the returned
+    deviation are `state_dtype(tolerance)` (an initial of another dtype is converted first, then
+    never overwritten).
 
     Returns:
         The SlabSolution: its residual is the largest class residual, at most the tolerance: the
@@ -355,26 +447,30 @@ def slab_solve(
             correction solves; the message names the class and its residual.
     """
     shape = slab_shape(slab_id)
-    start = (
-        None
-        if initial is None
-        else np.require(initial, dtype=np.float64, requirements=native.HOST_LAYOUT)
-    )
+    state = state_dtype(tolerance)
+    terms = _terms(initial, state)
+    start = terms[0] if len(terms) == 1 and not isinstance(initial, Start) else None
     problem = native._slab_problem(
         shape,
-        None if start is None else start.shape,
+        terms[0].shape if terms else None,
         (intensity, thermal, readout, trace),
         (tolerance, restart, max_restarts),
     )
-    deviation = native._solution_buffer(shape, start, overwrite)
+    deviation = native._solution_buffer(shape, start, overwrite, state)
     chi = np.empty(shape.window_shape, dtype=np.complex128)
-    report = native._solve_slab(
-        native._SlabCall(_library(), _context(n_threads), slab_id),
-        problem.struct,
-        None if start is None else start.ctypes.data,
-        deviation.ctypes.data,
-        chi.ctypes.data,
-    )
+    call = native._SlabCall(_library(), _context(n_threads, state), slab_id)
+    if isinstance(initial, Start):
+        report = _solve_from(
+            call, problem.struct, initial.coefficients, terms, (deviation, chi)
+        )
+    else:
+        report = native._solve_slab(
+            call,
+            problem.struct,
+            None if start is None else start.ctypes.data,
+            deviation.ctypes.data,
+            chi.ctypes.data,
+        )
     if not report.residual <= tolerance:
         stats = slab_stats(slab_id)
         raise RuntimeError(
@@ -411,7 +507,8 @@ def slab_fine_chi(
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
         trace: Trace vectors at the table nodes [n_nodes, V, g].
-        deviation: The slab's deviation packed [V, g, P] (`slab_solve`).
+        deviation: The slab's deviation packed [V, g, P] (`slab_solve`), float32 or float64
+            (any other dtype is taken as float64).
         n_threads: Host threads of the conversions; clamped to [1, the pool's].
 
     Returns:
@@ -421,7 +518,8 @@ def slab_fine_chi(
         ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
         RuntimeError: If ak_slab_fine_chi fails (status named), e.g. a run outside the fine row.
     """
-    deviation = np.require(deviation, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    state = np.float32 if np.asarray(deviation).dtype == np.float32 else np.float64
+    deviation = np.require(deviation, dtype=state, requirements=native.HOST_LAYOUT)
     fine, kept = native._slab_fine(
         slab_shape(slab_id),
         factors,
@@ -432,7 +530,7 @@ def slab_fine_chi(
     status = int(
         _library().ak_slab_fine_chi(
             slab_id,
-            ctypes.pointer(_context(n_threads)),
+            ctypes.pointer(_context(n_threads, state)),
             ctypes.pointer(fine),
             deviation.ctypes.data,
             chi.ctypes.data,

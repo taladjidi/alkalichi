@@ -412,7 +412,7 @@ def _native_solve(
     Args:
         medium: A plane medium.
         intensity: I on its window, W/m^2.
-        initial: Packed start (host or device array), or None for cold.
+        initial: Packed start (host or device array, or a metal.Start), or None for cold.
         method: "native", "cuda" or "metal".
         threads: Pool size of "native" and "metal" (host passes, float64 checks); unused by "cuda".
         tolerance: Relative residual of the solve.

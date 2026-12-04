@@ -60,7 +60,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 15  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 17  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -1898,14 +1898,15 @@ def _slab_solution(chi, deviation, report: _SlabReport) -> SlabSolution:
 
 
 def _solution_buffer(
-    shape: _SlabShape, start: np.ndarray | None, overwrite: bool
+    shape: _SlabShape, start: np.ndarray | None, overwrite: bool, dtype=np.float64
 ) -> np.ndarray:
     """Where `slab_solve` writes the deviation: start with overwrite, else a new [V, g, P] array.
 
     Args:
         shape: The slab's shapes.
-        start: The C-contiguous aligned float64 initial deviation, or None.
+        start: The C-contiguous aligned initial deviation, of dtype, or None.
         overwrite: Write over start (ak_slab_solve's deviation may alias its initial).
+        dtype: The state's dtype (float32: Metal's `state_dtype`).
 
     Returns:
         The output array.
@@ -1914,7 +1915,7 @@ def _solution_buffer(
         ValueError: If overwrite is asked of a read-only start.
     """
     if not overwrite or start is None:
-        return np.empty((shape.n_velocity, shape.n_ground, shape.pixels))
+        return np.empty((shape.n_velocity, shape.n_ground, shape.pixels), dtype=dtype)
     elif not start.flags.writeable:
         raise ValueError("overwrite needs a writeable initial deviation")
     else:

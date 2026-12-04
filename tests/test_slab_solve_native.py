@@ -13,7 +13,7 @@ from unittest import mock
 import jax
 import numpy as np
 import pytest
-from alkalichi import cuda, native, nonlocal_chi
+from alkalichi import cuda, metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -63,15 +63,23 @@ MARCHES = {
     "cuda": ("cuda",) * MARCH_SLABS,
     "to-cuda": ("cuda", "jax", "native", "jax", "cuda"),
     "from-cuda": ("native", "cuda", "jax", "cuda", "native"),
-}  # method of each slab of the march test; the crossings hand mixed box, packed and device histories over
+    "metal": ("metal",) * MARCH_SLABS,
+    "to-metal": ("native", "metal", "jax", "native", "metal"),
+    "from-metal": ("metal", "jax", "metal", "metal", "native"),
+    "metal-to-jax": ("metal", "native", "metal", "metal", "jax"),
+}  # method of each slab of the march test; the crossings hand mixed box, packed, device, float32 and float64 histories over
 SOLVERS = {
     "native": (native, "slab_solve"),
     "jax": (nonlocal_chi, "_solve"),
     "cuda": (cuda, "slab_solve"),
+    "metal": (metal, "slab_solve"),
 }  # per method, the function chi_map hands its start to, as its argument `initial`
 NEEDS_DEVICE = pytest.mark.skipif(
     not cuda.available(), reason="CUDA extension or CUDA device missing"
 )  # marks a march that runs method "cuda"
+NEEDS_METAL = pytest.mark.skipif(
+    not metal.available(), reason="Metal extension or Metal device missing"
+)  # marks a march that runs method "metal"
 PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
 WEAK_SCALE = 1e-8  # power of the weak march over POWER: peak 4e-4 W/m^2 on its last slab, linear pumping
 ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the plain quadratic misses by ((1 - q) / q)^3 = 1/64; q^-4 = 2.4 within START_SCALE_RANGE
@@ -286,9 +294,9 @@ def _in_layout(medium, deviation, method):
     deviation = np.asarray(deviation)
     mask = np.asarray(medium.mask)
     match (method, deviation.ndim == PACKED_NDIM):
-        case ("native" | "cuda", True) | ("jax", False):
+        case ("native" | "cuda" | "metal", True) | ("jax", False):
             return deviation
-        case ("native" | "cuda", False):
+        case ("native" | "cuda" | "metal", False):
             return native.pack(mask, deviation)
         case _:
             return native.unpack(mask, deviation)
@@ -305,23 +313,32 @@ def _expected_start(medium, state, held, method, intensity_sum):
         intensity_sum: Sum of the started slab's intensity, W/m^2: c_k from _start_coefficients.
 
     Returns:
-        The start formed in NumPy.
+        The start formed in NumPy, in float64 (from float32 "metal" deviations too).
     """
     deviations = (state.deviation, *state.history[:held])
     coefficients = _start_coefficients(held + 1, state.intensity_sums, intensity_sum)
+    return _host_sum(coefficients, [_in_layout(medium, d, method) for d in deviations])
+
+
+def _host_sum(coefficients, arrays):
+    """sum_k coefficients[k] arrays[k] in float64 NumPy."""
     return sum(
-        c * _in_layout(medium, d, method)
-        for c, d in zip(coefficients, deviations, strict=True)
+        c * np.asarray(a, dtype=np.float64)
+        for c, a in zip(coefficients, arrays, strict=True)
     )
 
 
 def _recorded(solver, starts, *args, **kwargs):
     """solver(*args, **kwargs), its `initial` copied to the host into starts before the call.
 
-    The library methods write the solution over a fresh start, so it is read before the solve.
+    The library methods write the solution over a fresh start, so it is read before the solve;
+    a metal.Start is summed in float64 (the sum "metal" rounds to float32 class by class).
     """
-    call = inspect.signature(solver).bind(*args, **kwargs)
-    starts.append(np.array(call.arguments["initial"]))
+    initial = inspect.signature(solver).bind(*args, **kwargs).arguments["initial"]
+    if isinstance(initial, metal.Start):
+        starts.append(_host_sum(initial.coefficients, initial.arrays))
+    else:
+        starts.append(np.array(initial))
     return solver(*args, **kwargs)
 
 
@@ -339,7 +356,11 @@ def _chi_map_start(medium, intensity, state, method):
 @pytest.mark.parametrize(
     "methods",
     [
-        pytest.param(methods, marks=[NEEDS_DEVICE] if "cuda" in methods else [])
+        pytest.param(
+            methods,
+            marks=[NEEDS_DEVICE] * ("cuda" in methods)
+            + [NEEDS_METAL] * ("metal" in methods),
+        )
         for methods in MARCHES.values()
     ],
     ids=MARCHES.keys(),
