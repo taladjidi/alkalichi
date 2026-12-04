@@ -6,7 +6,8 @@ rotations applied on the host in float64, then one float64 residual per velocity
 CPU, overlapped with the GPU's next classes, and at most 3 refinements per class. Timed against
 `method="native"` on the same Mac. The default now accepts a class on the device by a measured
 margin instead ("Device acceptance", and since 2026-12-04 on the residual GMRES ended on,
-"Acceptance without a device application", last section); the sections before it time the
+"Acceptance without a device application", with a margin that grows in a weak beam, "Weak-beam
+guard", last section); the sections before it time the
 float64 check of every class, `metal.configure(host_check=True)`.
 
 ## Configuration
@@ -161,7 +162,7 @@ the margin goes through the float64 check and its refinements as before.
 
 - `DEVICE_MARGIN` = 1e-6 = 7.6 × the largest |r32 − r64| measured, 1.32e-7 (512² vortex, 1 W,
   march). r64 is the float64 check of the same widened solution; the scratch diagnostic build
-  printed both per class (scratch `quick/margin.py`, `quick/margin_table.py`; M3 Max, the
+  printed both per class (scratch scripts, not kept; M3 Max, the
   tests' medium of `tests/test_slab_metal.py` `_medium`, 23 classes, 12 mm window, tolerance
   1e-5, 2070 classes over the cases below; beams as in the τ table above, at 1 W and 5 W). Max
   |r32 − r64| per case, cold (23 classes) / the 4-slab march (92 classes, drift 0.99 in power
@@ -230,8 +231,9 @@ most the tolerance, and r32 is the residual of the δ returned. What it does not
 r32 + 1e-6 is measured, not rigorous; nothing bounds it outside the measured cases.
 
 - Margin: |r32 − r64| per class, r32 as above, r64 the float64 check of the δ the patch
-  returns (scratch diagnostic build: every class checked, both printed; `quick/margin.py`,
-  `quick/diagbench.sh`, `quick/margin_table.py`). 5778 classes, 128² to 512²: the tests'
+  returns (scratch diagnostic build: every class checked, both printed per class; the scripts
+  were not kept, and the library reports only the worst class's residual, so no benchmark on it
+  can reproduce the table). 5778 classes, 128² to 512²: the tests'
   medium (`_medium`, 23 classes, 12 mm) with Gaussian, vortex and speckled beams, cold, the
   4-slab march and its last slab solved again from its own solution (zero-cycle warm starts),
   and the benchmark's 6-slab march (19 classes, 12.8 mm) at every start (cold, previous,
@@ -248,7 +250,8 @@ r32 + 1e-6 is measured, not rigorous; nothing bounds it outside the measured cas
 
   The error grows as the drive weakens (about 1/power), and the formed residual is as close
   to r64 as the true r32 of 0a0bb78 (max |formed − true r32| = 2.8e-8). At 0.2 W the margin
-  is 1.6 times the largest error, for this rule and the previous one alike.
+  is 1.6 times the largest error, for this rule and the previous one alike; "Weak-beam guard"
+  below widens it with the drive's float32 rounding.
 - Timed in one queue session on the M3 Max (16 threads, 19 classes × 5 populations, tolerance
   1e-5, lanes 2; load 5.0–12.4, the solves' own threads included):
   `bench_slab_march.py --window W --power P --tolerance 1e-5 --method native | metal
@@ -274,10 +277,81 @@ r32 + 1e-6 is measured, not rigorous; nothing bounds it outside the measured cas
 - No class was checked in float64 in any default solve here (checked = `Stats.host_checked`).
   The march drops 15–21 % and the cold slab 3–10 %; the march's calls fall to forced's
   (37–40 at 128², 36–40 at 512² 5 W), and at 512² the GPU sums 119 ms against 158 ms.
-- χ error (max|χ − χ_native| / max|χ_native − χ(0)|, `quick/chierr.py`: the bench's medium
+- χ error (max|χ − χ_native| / max|χ_native − χ(0)|, a scratch script, not kept: the bench's medium
   marched with native, then one slab cold and from the quadratic start) is the same for this
   patch, 0a0bb78 and forced, to the digits: cold 2.9e-7, 3.5e-7 and 4.2e-7 at 5 W (2.2e-7,
   3.0e-7, 3.7e-7 at 1 W), quadratic 2.1e-7, 2.6e-7 and 3.7e-7 (2.0e-7, 3.0e-7, 3.4e-7), 128²
   to 512². The cold χ and δ are bitwise those of 0a0bb78. From the quadratic start they
   differ by at most 1.5e-11 in χ (max|χ| 2.2e-3), as 0a0bb78 differs from itself between
   runs (three runs at 128² and 256², 5 W): the start is not bitwise reproducible.
+
+## Weak-beam guard (2026-12-04)
+
+The error |r32 − r64| of the rule above grows as the beam weakens: in the drive
+d = m (S − S0) p_th the float32 sum keeps a rounding of about eps32 |S0| |p_th| per pixel while
+d falls with the power. Per class, with n the window pixels on the mask,
+
+  a = sqrt(n) ‖(|S0| |p_th|)‖ / ‖d‖ (entrywise absolute values; eps32 = 2⁻²⁴),
+
+and the margin of a class is now max(1e-6, 0.5 eps32 a) (`native/metal/solve.cpp`
+`device_margin`, `DRIVE_MARGIN_SCALE` = 0.5); a class with r32 + margin ≤ tolerance is accepted
+and reports that sum, any other class takes the float64 check and its refinements as before
+(no drive: checked). The GMRES target stays tolerance − 1e-6.
+
+- Population: the diagnostic build of "Acceptance without a device application" (every class
+  checked, r32, r64 and a printed per class; the scripts were not kept), 19206 classes: the
+  tests' medium (23 classes, 12 mm) with the three beams, cold, 4-slab march and again, at
+  128², 256² and 512² over 5, 1, 0.2, 0.05, 0.01, 0.001 and 1e-4 W, and at 32² (the tests'
+  window) over 0.2 to 0.001 W; cold solves with restart 3 and 5 at 128² to 512², 5 to
+  0.001 W; the benchmark's 6-slab march at every start, 128² to 512², 5 to 0.01 W. Every
+  solve succeeded, down to 1e-4 W, where 978 of 1242 classes have r64 above the tolerance on
+  their first check and are refined.
+- The law holds: |r32 − r64| ≤ K eps32 a with K = 0.174 at most for a ≥ 3 (median 0.02 to
+  0.09 per half-decade of a), flat from a = 3 to 3e5; below a ≈ 1 a floor of 1.6e-7 (3.4e-7 at 32²),
+  which 1e-6 covers. Per power, all populations ("1e-6 alone": classes the rule above would
+  accept with r64 > r32 + 1e-6 / with r64 above the tolerance; "checked": classes the guard
+  sends to the float64 check; "margin / |r32 − r64|": its least ratio among all classes):
+
+  | power | classes | max a | max \|r32 − r64\| | K, a ≥ 3 | 1e-6 alone | checked | margin / \|r32 − r64\| |
+  |---|---|---|---|---|---|---|---|
+  | 5 W | 2682 | 6.25 | 3.8e-8 | 0.167 | 0 / 0 | 0 | 26 |
+  | 1 W | 2682 | 30.7 | 1.42e-7 | 0.173 | 0 / 0 | 0 | 7.0 |
+  | 0.2 W | 3096 | 153 | 6.7e-7 | 0.155 | 0 / 0 | 116 | 4.5 |
+  | 0.05 W | 3096 | 611 | 4.1e-6 | 0.146 | 376 / 0 | 1131 | 3.4 |
+  | 0.02 W | 414 | 1520 | 1.07e-5 | 0.166 | 158 / 27 | 214 | 2.9 |
+  | 0.01 W | 3096 | 3060 | 2.5e-5 | 0.166 | 1536 / 753 | 2079 | 3.0 |
+  | 0.005 W | 414 | 6070 | 5.7e-5 | 0.169 | 248 / 180 | 292 | 2.9 |
+  | 0.002 W | 414 | 1.5e4 | 1.4e-4 | 0.174 | 295 / 248 | 313 | 2.9 |
+  | 0.001 W | 2070 | 3.0e4 | 2.8e-4 | 0.157 | 1513 / 1357 | 1633 | 3.2 |
+  | 1e-4 W | 1242 | 3.0e5 | 1.7e-3 | 0.161 | 1046 / 978 | 1080 | 4.9 |
+  | all | 19206 | 3.0e5 | 1.7e-3 | 0.174 | 5172 / 3543 | 6858 | 2.87 |
+
+  No accepted class has r64 > r32 + margin. The 0.5 is 2.87 times the largest K; at most 0.546
+  keeps the margin at 1e-6 up to a = 30.7, the largest at 1 W and 5 W, so the strong beams are
+  as before.
+- Classes that ended on a formed residual after one or more restarts (restart 3 and 5, cold;
+  2472 of 2484, the other 12 ended within their first cycle; none ended on an operator
+  residual): the same law, K ≤ 0.173 for a ≥ 3, 1.37e-7 at most at 1 W and 5 W, margin at
+  least 3.9 times |r32 − r64|. They need no rule of their own.
+- At the tests' 32² window and 0.01 W (Gaussian, cold), the rule above accepts all 23 classes,
+  4 of them with r64 above the tolerance; the guard checks 13 (`tests/test_slab_metal.py`
+  `test_weak_beam_classes_fall_back_to_the_float64_check`). That test fails with
+  `DRIVE_MARGIN_SCALE` = 0 (no class checked), and `test_device_acceptance_bounds_every_class`
+  (reported ≥ max r64 + 5e-7 with no class checked) fails with `DEVICE_MARGIN` = 0: both were
+  rebuilt and run so.
+- Timings, 74cda97 against the guard, same session (M3 Max, `bench_slab_march.py --window W
+  --power P --tolerance 1e-5 --threads 16 --method metal`, slabs 3–5 × 3 reruns, median of 9,
+  ms, load 5.8–11.3); calls and checked are equal in both, checked 0 everywhere:
+
+  | window | power | march 74cda97 | march guard | cold 74cda97 | cold guard | calls march / cold |
+  |---|---|---|---|---|---|---|
+  | 128² | 5 W | 13.9 | 13.4 | 40.9 | 41.3 | 38–40 / 149 |
+  | 256² | 5 W | 25.5 | 25.0 | 83.6 | 83.0 | 37–40 / 149 |
+  | 512² | 5 W | 92.8 | 91.1 | 287.9 | 285.6 | 36–40 / 149 |
+  | 128² | 1 W | 13.4 | 13.3 | 35.2 | 36.2 | 37–40 / 130 |
+  | 256² | 1 W | 24.2 | 25.4 | 70.7 | 72.1 | 37–39 / 130 |
+  | 512² | 1 W | 86.7 | 89.3 | 249.3 | 249.3 | 34–37 / 130 |
+
+- χ against native on the tests' 4-slab marches of the three beams, re-measured on the guard:
+  at 5 W the default differs by at most 1.83e-5 (vortex, second slab, every window), `host_check`
+  by 5.79e-7 (speckled, 256²); at 1 W 3.8e-6 and 5.1e-7. No class was checked by default.

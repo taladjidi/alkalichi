@@ -56,16 +56,22 @@ constexpr double INNER_FLOOR = 1e-6;
 // below this, so the reported residual bounds the float64 one from above.
 constexpr double TAU_MARGIN = 1e-5;
 constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host pass
-// Margin (reference units) between a class's float32 residual r32, the one GMRES ended on (formed
-// from its Krylov basis, or the operator's), and its float64 residual r64: a class with
-// r32 + DEVICE_MARGIN <= tolerance is accepted without the float64 check and reports
-// r32 + DEVICE_MARGIN. Measured, not rigorous: max |r32 - r64| = 1.42e-7 over 4536 classes at 1 W
-// and 5 W (128^2 to 512^2; the tests' medium with Gaussian, vortex and speckled beams, cold, a
-// 4-slab march and its last slab solved again from its solution, and the benchmark's 6-slab march
-// with every start), 7.0 times below it; at 0.2 W it reached 6.26e-7, 1.6 times below. The
-// rigorous float32 FFT bound (1.2e-5) is above the tolerance (benchmarks/profiles/
-// 2026-12-03-metal-solve.md, "Device acceptance").
+// Least margin (reference units) between a class's float32 residual r32, the one GMRES ended on
+// (formed from its Krylov basis, or the operator's), and its float64 residual r64; the float32
+// GMRES aims at tolerance - this. A class's margin is the larger of this and its drive's
+// (device_margin); a class with r32 + margin <= tolerance is accepted without the float64 check
+// and reports r32 + margin. Measured, not rigorous (benchmarks/profiles/2026-12-03-metal-solve.md,
+// "Weak-beam guard"); the rigorous float32 FFT bound (1.2e-5) is above the tolerance.
 constexpr double DEVICE_MARGIN = 1e-6;
+constexpr double EPS32 = 0x1p-24; // float32 unit roundoff (IEEE 754 binary32)
+// Float32 error of r32 per unit drive amplification EPS32 a, a = sqrt(n) |(|S0| |p_th|)| / |d|
+// (n window pixels on the mask, d = m (S - S0) p_th): S ~ S0 in a weak beam, so the float32 drive
+// keeps a rounding error ~ EPS32 |S0| |p_th| per pixel against a small d. The largest measured
+// |r32 - r64| / (EPS32 a) is 0.174 for a >= 3 (19206 classes, 5 W to 1e-4 W, 32^2 to 512^2,
+// restarts included): the margin is at least 2.87 times |r32 - r64| on all of them; at most 0.546
+// keeps DEVICE_MARGIN at 1 W and 5 W (largest a 30.7) (2026-12-03-metal-solve.md, "Weak-beam
+// guard").
+constexpr double DRIVE_MARGIN_SCALE = 0.5;
 
 std::mutex g_options_lock;
 ak_metal_options g_options{1, 0, 1.0, AK_METAL_LANES, 0};
@@ -424,6 +430,43 @@ double drive_row_squares(const MetalSlab& s, const double* thermal, int64_t v, i
     return sum;
 }
 
+// Window pixels on the mask: those the drive is formed on (drive_row_squares).
+int64_t drive_pixels(const MetalSlab& s) {
+    int64_t pixels = 0;
+    for (int64_t x = s.offset_x; x < s.offset_x + s.window_x; ++x) {
+        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+        pixels += std::clamp(s.offset_y + s.window_y, span.start, span.end) -
+                  std::clamp(s.offset_y, span.start, span.end);
+    }
+    return pixels;
+}
+
+// |(|S0| |p_th|)| of class v: the scale of the float32 drive's rounding where S ~ S0.
+double drive_scale(const MetalSlab& s, const double* thermal, int64_t v) {
+    const int64_t g = s.n_ground;
+    const double* outside = s.outside.data() + v * g * g;
+    double sum = 0.0;
+    for (int64_t c = 0; c < g; ++c) {
+        double row = 0.0;
+        for (int64_t h = 0; h < g; ++h) {
+            row += std::fabs(outside[h * g + c]) * std::fabs(thermal[h]);
+        }
+        sum += row * row;
+    }
+    return std::sqrt(sum);
+}
+
+// A class's device margin (reference units): DEVICE_MARGIN, or DRIVE_MARGIN_SCALE EPS32 a when
+// larger, a = sqrt(pixels) scale / drive_norm (DRIVE_MARGIN_SCALE); infinite for no drive.
+double device_margin(double scale, int64_t pixels, double drive_norm) {
+    if (drive_norm > 0.0) {
+        const double amplification = std::sqrt(static_cast<double>(pixels)) * scale / drive_norm;
+        return std::max(DEVICE_MARGIN, DRIVE_MARGIN_SCALE * EPS32 * amplification);
+    } else {
+        return INFINITY; // no drive: checked in float64
+    }
+}
+
 // Chunk c of r = out - u - delta into out; returns its sum of r^2.
 double residual_chunk(double* out, const double* u, const double* delta, int64_t n, int64_t c) {
     const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
@@ -457,6 +500,7 @@ struct Checker {
     double tolerance;
     int32_t threads;
     std::vector<double> reference; // [V] tau |m (S - S0) p_th| times 1 - TAU_MARGIN (references)
+    std::vector<double> margin;    // [V] device_margin of the class (references)
     std::vector<double> residual;  // [V]
     std::vector<double> device;    // [V] device_bound of the class, NaN: checked in float64
     std::vector<double> partial;   // per conversion chunk: sum of r^2
@@ -478,15 +522,17 @@ struct Checker {
           lane_vectors{}, lanes(lanes_), deviation(deviation_), thermal(thermal_),
           tolerance(tolerance_), threads(threads_),
           ready(static_cast<std::size_t>(s_.n_velocity), 0),
-          reference(static_cast<std::size_t>(s_.n_velocity), 0.0), residual(reference.size(), 0.0),
-          device(reference.size(), NAN), partial(static_cast<std::size_t>(convert_chunks(vec.n))) {
+          reference(static_cast<std::size_t>(s_.n_velocity), 0.0), margin(reference.size(), NAN),
+          residual(reference.size(), 0.0), device(reference.size(), NAN),
+          partial(static_cast<std::size_t>(convert_chunks(vec.n))) {
         std::copy(lane_vectors_.begin(), lane_vectors_.end(), lane_vectors.begin());
     }
 
     // reference[v] = tau |m (S - S0) p_th| (1 - TAU_MARGIN) of every class, the drive by
     // slab_pixel.h as the CPU's residual pass (native/cpu/slab_operator.cpp add_drive), summed per
-    // window row and then in row order.
+    // window row and then in row order; margin[v] its device_margin.
     void references(double tau) {
+        const int64_t pixels = drive_pixels(s);
         const int64_t rows = s.window_x;
         std::vector<double> squares(static_cast<std::size_t>(s.n_velocity * rows), 0.0);
         double* row_sums = squares.data();
@@ -500,6 +546,8 @@ struct Checker {
                 sum += squares[static_cast<std::size_t>(v * rows + x)];
             }
             reference[static_cast<std::size_t>(v)] = tau * std::sqrt(sum) * (1.0 - TAU_MARGIN);
+            margin[static_cast<std::size_t>(v)] =
+                device_margin(drive_scale(s, thermal, v), pixels, std::sqrt(sum));
         }
     }
 
@@ -732,24 +780,24 @@ struct Lane {
     int32_t index, lanes, threads;
     bool overlap;
     float tau;
-    double inner;  // float32 stopping tolerance, reference units
-    double accept; // device_threshold
+    double inner; // float32 stopping tolerance, reference units
+    bool accepts; // device acceptance on (device_threshold positive)
     Tally tally{};
     int64_t formed = 0;
     double exposed_ms = 0.0, convert_ms = 0.0, solve_ms = 0.0;
 };
 
-// The bound r32 + DEVICE_MARGIN (reference units) of a solved class, r32 the float32 residual it
-// ended on (gmres_control.h: formed from the last cycle's basis, or by the operator after a
-// restart or at a warm start; no further device application), when that bound is at most the
-// tolerance (tested on the sum itself: what is reported is what was tested), else NaN: the float64
-// check decides (a NaN residual too). `accept` (device_threshold) is negative when every class is
-// checked; reference 0 (no drive) is checked as well.
-double device_bound(const GmresResult& result, double reference, double accept, double tolerance) {
-    if (accept < 0.0 || reference == 0.0) {
+// The bound r32 + margin (reference units) of a solved class, r32 the float32 residual it ended on
+// (gmres_control.h: formed from the last cycle's basis, or by the operator after a restart or at a
+// warm start; no further device application) and margin its device_margin, when that bound is at
+// most the tolerance (tested on the sum itself: what is reported is what was tested), else NaN:
+// the float64 check decides (a NaN residual, or an infinite margin, too). Without `accepts` every
+// class is checked.
+double device_bound(const GmresResult& result, double margin, bool accepts, double tolerance) {
+    if (!accepts) {
         return NAN;
     } else {
-        const double bound = result.residual + DEVICE_MARGIN; // NaN for a NaN residual
+        const double bound = result.residual + margin; // NaN for a NaN residual
         return bound <= tolerance ? bound : NAN;
     }
 }
@@ -779,7 +827,8 @@ void run_lane(Lane& lane) noexcept {
             const GmresResult result = gmres_class(ops, lane.inner, reference, lane.p.restart,
                                                    lane.p.max_restarts, lane.initial != nullptr);
             lane.checker.device[static_cast<std::size_t>(v)] =
-                device_bound(result, reference, lane.accept, lane.p.tolerance);
+                device_bound(result, lane.checker.margin[static_cast<std::size_t>(v)], lane.accepts,
+                             lane.p.tolerance);
             lane.solve_ms += now_ms() - solving;
             lane.formed += result.formed ? 1 : 0;
             if (lane.overlap) {
@@ -805,9 +854,8 @@ Vectors& lane_vectors(MetalSlab& s, int32_t restart, int32_t lane) {
     return *static_cast<Vectors*>(kept.get());
 }
 
-// The largest float32 residual (reference units) a class is accepted at without the float64 check,
-// and the float32 GMRES target: tolerance - DEVICE_MARGIN, or -1 (every class checked) with
-// host_check or a tolerance at or below the margin.
+// The float32 GMRES target (reference units): tolerance - DEVICE_MARGIN, or -1 (device acceptance
+// off: every class checked) with host_check or a tolerance at or below the margin.
 double device_threshold(const ak_metal_options& opt, double tolerance) {
     return opt.host_check == 0 && tolerance > DEVICE_MARGIN ? tolerance - DEVICE_MARGIN : -1.0;
 }
@@ -908,7 +956,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     std::vector<Lane> work;
     for (int32_t lane = 0; lane < lanes; ++lane) {
         work.push_back({s, p, initial, *vectors[lane], checker, lane, lanes, threads, overlap, tau,
-                        inner, accept});
+                        inner, accept > 0.0});
     }
     const double setup_ms = now_ms() - started;
     const double waited_ms = run_lanes(work, checker, overlap), refining = now_ms();

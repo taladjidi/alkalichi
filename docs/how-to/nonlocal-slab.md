@@ -172,23 +172,27 @@ another method starts `"cuda"` and vice versa: host arrays are uploaded for the 
 
 On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 10⁻⁶ below
 `tolerance`. A velocity class whose float32 residual (the one its GMRES ended on, with no
-further GPU operator application) plus that margin meets `tolerance` is accepted on the GPU,
-and that sum is its residual. The margin is 7.0 times the largest float32 error of that
-residual measured on Gaussian, vortex and speckled beams at 1 W and 5 W, 1.6 times at 0.2 W:
-measured, not a rigorous bound. Any other class has its residual formed again in float64
-on the CPU from the float32 solution widened to float64 (overlapped with the GPU's next
-class), and is refined if it misses `tolerance`. `alkalichi.metal.configure(host_check=True)` checks every
-class that way, so that `state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or
-less every class is checked anyway. The state is float64 on the host as with `"native"`.
-Its $\chi$ differs from `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on
-4-slab marches (GMRES stops a step later than native's), 5.8 × 10⁻⁷ with `host_check`. In a
-march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and 93.4 ms at 128², 256²
-and 512² against 17.1, 64.4 and 271 ms with `"native"` (17.1, 47.2 and 197 ms with
-`host_check`); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These are medians
-of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default reduced
-table (19 classes × 5 populations)
-(`benchmarks/profiles/2026-12-03-metal-solve.md`). It is never picked by default; the Metal library is built by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves
-it out, and `method="metal"` then raises `ValueError`, as on a radial grid).
+further GPU operator application) plus a margin meets `tolerance` is accepted on the GPU,
+and that sum is its residual. The margin is 10⁻⁶, or more in a weak beam, where the float32
+drive $m (S - S_0) p_{th}$ cancels and its rounding grows as 1/power: it covers the float32
+error of that residual at least 2.87 times on 19206 classes of Gaussian, vortex and speckled
+beams from 5 W to 10⁻⁴ W (7.0 times at 1 W and 5 W, where it stays 10⁻⁶): measured, not a
+rigorous bound. Any other class has its residual formed again in float64 on the CPU from the
+float32 solution widened to float64 (overlapped with the GPU's next class), and is refined
+if it misses `tolerance`; in a weak beam that is most classes (at 0.01 W, 2079 of 3096).
+`alkalichi.metal.configure(host_check=True)` checks every class that way, so that
+`state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or less every class is
+checked anyway. The state is float64 on the host as with `"native"`. Its $\chi$ differs from
+`"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
+three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 5.8 × 10⁻⁷ with
+`host_check`. In a march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and
+93.4 ms at 128², 256² and 512² against 17.1, 64.4 and 271 ms with `"native"` (17.1, 47.2 and
+197 ms with `host_check`); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
+are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default
+reduced table (19 classes × 5 populations) (`benchmarks/profiles/2026-12-03-metal-solve.md`).
+It is never picked by default; the Metal library is built by default on Apple
+(`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then raises `ValueError`, as
+on a radial grid).
 
 The GPU holds the slab and, per class being solved (two at once), its Krylov basis and
 start in float32 and one transform box: about 80 MB at 128², 317 MB at 256² and 1.27 GB at
