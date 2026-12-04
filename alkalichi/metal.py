@@ -33,7 +33,8 @@ from alkalichi import native
 
 LIBRARY = "_alkalichi_metal"  # CMake target of native/metal, PREFIX ""
 REFINEMENTS = 3  # AK_METAL_REFINEMENTS in native/include/alkalichi/metal.h: correction solves per class
-LANES = 2  # AK_METAL_LANES in native/include/alkalichi/metal.h: classes solved at once at most
+LANES = 4  # AK_METAL_LANES in native/include/alkalichi/metal.h: classes solved at once at most
+GRID_LANES = 0  # ak_metal_options.lanes: the lanes by the grid (metal.h)
 DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: above it the 1.3e-7 at most the float32 rounding of a solution adds to its residual (9.8 times under it, benchmarks/profiles/2026-12-03-metal-solve.md "Drive") leaves the tolerance reachable, so the state is float32
 CPU_ENTRIES = (
     "ak_slab_create",
@@ -61,7 +62,8 @@ class Options(ctypes.Structure):
         check_threads: Threads of the float64 check; 0 uses the call's n_threads.
         inner_scale: The float32 stopping tolerance over the tolerance, >= 1 (> 1 forces
             refinements).
-        lanes: Classes solved at once, each by its own host thread, 1 to LANES (overlap 0 uses 1).
+        lanes: Classes solved at once, each by its own host thread, 1 to LANES, or GRID_LANES
+            (by the grid, metal.h); at most one per class; overlap 0 uses 1.
         host_check: 1 checks every class in float64 on the CPU; 0 accepts a class on the device
             when its float32 residual is below the tolerance by the measured margin.
     """
@@ -219,7 +221,7 @@ def configure(
     overlap: bool = True,
     check_threads: int = 0,
     inner_scale: float = 1.0,
-    lanes: int = LANES,
+    lanes: int = GRID_LANES,
     host_check: bool = False,
 ) -> None:
     """Set the process-wide options of the Metal solve (ak_metal_configure).
@@ -230,7 +232,12 @@ def configure(
         inner_scale: The float32 stopping tolerance over the tolerance, >= 1; above 1 the float32
             solve stops early and the float64 check sends classes to refinement (tests).
         lanes: Classes solved at once, each by its own host thread so that one's round trip hides
-            behind the other's GPU work, 1 to LANES; overlap=False uses 1.
+            behind another's GPU work, 1 to LANES; GRID_LANES (the default) takes 4 up to a class
+            vector length g P of 506341, 3 up to 2026471, else 2: the fastest of 2 to 4 measured
+            on the M3 Max at g P = 253065, 1013105 and 4053465 (windows of 128^2, 256^2 and 512^2
+            at 5 ground states), the bounds being their geometric means (native/metal/solve.cpp
+            GRID_LANES). Never more than the velocity classes; overlap=False uses
+            1. Each lane holds its own Krylov basis and transform box on the device.
         host_check: Check every class in float64 on the CPU (the residual is then certified); False
             accepts a class on the device when the float32 residual its GMRES ended on (formed
             from its Krylov basis, or the operator's) plus the measured margin (1e-6;
@@ -239,7 +246,7 @@ def configure(
 
     Raises:
         RuntimeError: If the library is not available or rejects the options (AK_E_SHAPE for
-            inner_scale < 1, check_threads < 0 or lanes outside 1 to LANES).
+            inner_scale < 1, check_threads < 0 or lanes outside 0 to LANES).
     """
     options = Options(int(overlap), check_threads, inner_scale, lanes, int(host_check))
     native._check_status(

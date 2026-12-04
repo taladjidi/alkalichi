@@ -1399,10 +1399,11 @@ def chi_map(
         time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native", kept with the medium (a state
         of another method is converted for the call). With "jax" the guess and the new
         deviation are separate: about 5 deviations at peak. Method "metal" keeps its states on
-        the host and adds, in shared GPU memory, per lane (metal.LANES = 2 classes
-        solved at once) the Krylov basis and the start of one class, (KRYLOV_DIMENSION + 7) n_g
-        P float32, and a float32 transform box, beside its slab: 80, 317 and 1265 MB at 128^2,
-        256^2 and 512^2 (19 x 5, boxes 288^2, 576^2, 1152^2); its float64 check holds one CPU
+        the host and adds, in shared GPU memory, per lane (classes solved at once: by default
+        4, 3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis and the start
+        of one class, (KRYLOV_DIMENSION + 7) n_g P float32, and a float32 transform box, beside
+        its slab: 163, 486 and 1297 MB at 128^2, 256^2 and 512^2 (19 x 5, boxes 288^2, 576^2,
+        1152^2; ak_metal_stats.device_mb); its float64 check holds one CPU
         slab. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its device peak is
         4 deviations, the Krylov basis and the slab. With the float64 solver
         (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 4) n_g P float64:

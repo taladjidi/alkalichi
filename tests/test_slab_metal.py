@@ -45,6 +45,12 @@ WAIST = 2.23e-3  # m; owner beam
 POWER = 5.0  # W; owner working point
 WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_slab_cuda.py
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
+FEW_CLASSES = 3  # velocity classes of the few-classes test: fewer than metal.LANES
+GRID_LANES_AT = (
+    (128, 4),
+    (256, 3),
+    (512, 2),
+)  # window side in pixels, and the lanes the default takes there (native/metal/solve.cpp GRID_LANES)
 FLOOR_WINDOW = 128  # pixels per side of the float32 floor test (mixed-precision study)
 WARM_FACTOR = (
     0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_cuda.py)
@@ -143,13 +149,13 @@ def _assert_bound(reported, true, margin=0.0):
 
 
 @functools.cache
-def _table():
-    return build_pumping_table(TEMPERATURE, DETUNING)
+def _table(n_velocity=None):
+    return build_pumping_table(TEMPERATURE, DETUNING, n_velocity=n_velocity)
 
 
-def _medium(window):
-    """Plane medium of a window of WINDOW_WIDTH, and the window's radius."""
-    table = _table()
+def _medium(window, n_velocity=None):
+    """Plane medium of a window of WINDOW_WIDTH (n_velocity classes, the default's if None), and the window's radius."""
+    table = _table(n_velocity)
     x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
     medium = nonlocal_medium(
         plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
@@ -456,9 +462,9 @@ def test_states_hand_over_between_methods():
         )
     again = _library_solve(metal, medium, intensity, gpu_state.deviation)
     n_velocity = gpu_state.deviation.shape[0]
-    assert (
-        again.operator_calls == n_velocity
-    )  # the float32 start's residual meets the tolerance
+    # the float32 start's residual meets the tolerance: per class that residual and the first
+    # Arnoldi step run with it in one command buffer (native/metal/solve.cpp DeviceClass::start)
+    assert again.operator_calls == 2 * n_velocity
     assert again.residual <= SOLVE_TOLERANCE
     _, march = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="metal")
     assert march.restart().deviation is march.deviation
@@ -600,7 +606,13 @@ def test_default_method_never_picks_metal(monkeypatch):
 @needs_device
 @pytest.mark.parametrize(
     "options",
-    [{"check_threads": 1}, {"overlap": False, "check_threads": 1}, {"lanes": 1}],
+    [
+        {"check_threads": 1},
+        {"overlap": False, "check_threads": 1},
+        {"lanes": 1},
+        {"lanes": 2},
+        {"lanes": 3},
+    ],
 )
 def test_schedule_does_not_change_the_result(options):
     """Lanes, overlap and the check's threads change timings only: bitwise the same deviation and chi."""
@@ -616,13 +628,70 @@ def test_schedule_does_not_change_the_result(options):
     np.testing.assert_array_equal(solved.chi, reference.chi)
 
 
+@needs_device
+def test_fewer_classes_than_lanes_solve_as_one_lane():
+    """Lanes past the velocity classes stay idle: bitwise the one-lane deviation and chi, and one lane's vectors and box per class."""
+    medium, radius = _medium(SMALL_WINDOW, FEW_CLASSES)
+    assert medium.table.n_velocity == FEW_CLASSES < metal.LANES
+    intensity = _gaussian(radius, POWER, WAIST)
+    solved, device_mb = {}, {}
+    try:
+        for lanes in (1, FEW_CLASSES, metal.LANES, metal.GRID_LANES):
+            metal.configure(lanes=lanes)
+            solved[lanes] = _library_solve(metal, medium, intensity)
+            device_mb[lanes] = metal.slab_stats(_slab(medium, "metal")).device_mb
+    finally:
+        metal.configure()
+    for lanes in (FEW_CLASSES, metal.LANES, metal.GRID_LANES):
+        np.testing.assert_array_equal(solved[lanes].deviation, solved[1].deviation)
+        np.testing.assert_array_equal(solved[lanes].chi, solved[1].chi)
+        assert device_mb[lanes] == device_mb[FEW_CLASSES]
+    assert device_mb[1] < device_mb[FEW_CLASSES]
+
+
+def _device_mb(medium, intensity, lanes):
+    """Device memory of a cold solve on `lanes` lanes (the caller restores the options)."""
+    metal.configure(lanes=lanes)
+    _library_solve(metal, medium, intensity)
+    return metal.slab_stats(_slab(medium, "metal")).device_mb
+
+
+@needs_device
+def test_each_lane_holds_its_own_device_memory():
+    """Device memory grows with every lane from 1 to metal.LANES: no lane count runs as another."""
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, POWER, WAIST)
+    try:
+        device_mb = [
+            _device_mb(medium, intensity, lanes) for lanes in range(1, metal.LANES + 1)
+        ]
+    finally:
+        metal.configure()
+    assert np.all(np.diff(device_mb) > 0.0)
+
+
+@needs_device
+@pytest.mark.parametrize(("window", "lanes"), GRID_LANES_AT)
+def test_default_lanes_follow_the_grid(window, lanes):
+    """The default takes the lanes of the grid's size: that count's device memory, not one lane less."""
+    medium, radius = _medium(window)
+    intensity = _gaussian(radius, POWER, WAIST)
+    try:
+        by_grid = _device_mb(medium, intensity, metal.GRID_LANES)
+        chosen = _device_mb(medium, intensity, lanes)
+        fewer = _device_mb(medium, intensity, lanes - 1)
+    finally:
+        metal.configure()
+    assert by_grid == chosen > fewer
+
+
 def test_configure_rejects_bad_options():
     if not metal.available():
         pytest.skip("Metal extension or device missing")
     for options in (
         {"inner_scale": 0.5},
         {"check_threads": -1},
-        {"lanes": 0},
+        {"lanes": metal.GRID_LANES - 1},
         {"lanes": metal.LANES + 1},
     ):
         with pytest.raises(RuntimeError, match="AK_E_SHAPE"):

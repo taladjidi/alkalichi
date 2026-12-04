@@ -111,6 +111,7 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         k->intensity = Owned(pipeline(device, l, "intensity_field"));
         k->dwell = Owned(pipeline(device, l, "dwell_sums"));
         k->coefficients = Owned(pipeline(device, l, "coefficients"));
+        k->start_scale = Owned(pipeline(device, l, "start_scale"));
         k->update = Owned(pipeline(device, l, "update"));
         k->fill = Owned(pipeline(device, l, "fill"));
         k->copy = Owned(pipeline(device, l, "copy"));
@@ -173,8 +174,6 @@ struct TransportMedium {
     }
 };
 
-void make_transform(MetalSlab& s, int32_t lane);
-
 // The device side and the transport slab of a slab whose host tables are built.
 void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const Gpu& g = gpu();
@@ -196,11 +195,7 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     s.node_weight = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(float));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
     s.inverse_outside32 = shared_buffer(s.device, s.outside.size() * sizeof(float));
-    for (int32_t lane = 0; lane < AK_METAL_LANES; ++lane) {
-        s.box[lane] = shared_buffer(
-            s.device, static_cast<std::size_t>(s.n_ground * s.box_x * 2 * s.half) * sizeof(float));
-        make_transform(s, lane);
-    }
+    make_lane(s, 0); // apply, dwell_time and a one-lane solve
     s.transport_scale = s.rate > 0.0 ? std::exp2(std::round(std::log2(s.rate))) : 1.0;
     const TransportMedium transport(medium, s.transport_scale);
     const ak_metal_cpu& c = cpu();
@@ -303,6 +298,17 @@ void make_transform(MetalSlab& s, int32_t lane) {
 }
 
 } // namespace
+
+void make_lane(MetalSlab& s, int32_t lane) {
+    // a transform that failed is made again, on a new box
+    if (s.fft[lane] == nullptr || !s.fft[lane]->made) {
+        s.box[lane] = shared_buffer(
+            s.device, static_cast<std::size_t>(s.n_ground * s.box_x * 2 * s.half) * sizeof(float));
+        make_transform(s, lane);
+    } else {
+        // made by an earlier solve
+    }
+}
 
 MetalSlab::~MetalSlab() {
     const ak_metal_cpu* c = g_cpu_set ? &g_cpu : nullptr;
@@ -482,9 +488,12 @@ void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
     }
 }
 
-void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
-                     float scale, MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
-                     std::size_t out_at, int32_t lane) {
+namespace {
+
+// encode_operator with the pump's scale (index 9) bound by the caller.
+void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
+                            std::size_t y_at, MTL::Buffer* stored, std::size_t stored_at,
+                            MTL::Buffer* out, std::size_t out_at, int32_t lane) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const Geo geo = geometry(s, v);
     const uint32_t subtract = 1;
@@ -497,7 +506,6 @@ void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y
     e->setBuffer(s.inverse_outside32.get(), 0, 6);
     e->setBuffer(s.outside32.get(), 0, 7);
     e->setBuffer(y, y_at, 8);
-    e->setBytes(&scale, sizeof(scale), 9);
     e->setBuffer(stored, stored_at, 10);
     e->setBuffer(s.box[lane].get(), 0, 11);
     dispatch_pixels(batch, s, s.kernels->pump.get());
@@ -509,6 +517,22 @@ void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y
     e->setBuffer(out, out_at, 4);
     e->setBytes(&subtract, sizeof(subtract), 5);
     dispatch_pixels(batch, s, s.kernels->drain.get());
+}
+
+} // namespace
+
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
+                     float scale, MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
+                     std::size_t out_at, int32_t lane) {
+    batch.encoder()->setBytes(&scale, sizeof(scale), 9);
+    encode_scaled_operator(batch, s, v, y, y_at, stored, stored_at, out, out_at, lane);
+}
+
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
+                     MTL::Buffer* scale, std::size_t scale_at, MTL::Buffer* stored,
+                     std::size_t stored_at, MTL::Buffer* out, std::size_t out_at, int32_t lane) {
+    batch.encoder()->setBuffer(scale, scale_at, 9);
+    encode_scaled_operator(batch, s, v, y, y_at, stored, stored_at, out, out_at, lane);
 }
 
 void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,

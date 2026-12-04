@@ -207,8 +207,8 @@ three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4
 one: at 512² a slab takes 89 ms at 0.05 W and at 0.01 W (91 ms at 5 W), where a drive formed in
 float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (134 and
 256 ms); at 256² 25 and 24 ms (35 and 69 ms) (`bench_slab_march.py --power`, quadratic start,
-medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 10.4, 19.6 and
-85.7 ms at 128², 256² and 512², its start included (15.8, 45.4 and 193 ms with `host_check`),
+medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 7.4, 18.3 and
+84.5 ms at 128², 256² and 512², its start included (16.1, 46.3 and 198 ms with `host_check`),
 against 17.1, 64.4 and 271 ms with `"native"` before its start pass (4 and 16 ms at 256² and
 512²); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
 are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default
@@ -217,13 +217,14 @@ It is never picked by default; the Metal library is built by default on Apple
 (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then raises `ValueError`, as
 on a radial grid).
 
-The GPU holds the slab and, per class being solved (two at once), its Krylov basis and
-start in float32 and one transform box: about 80 MB at 128², 317 MB at 256² and 1.27 GB at
+The GPU holds the slab and, per class being solved (by default four at once at 128², three at
+256² and two from 512², the fastest of each measured on the M3 Max), its Krylov basis and
+start in float32 and one transform box: 163 MB at 128², 486 MB at 256² and 1.30 GB at
 512² (`alkalichi.metal.slab_stats` on the M3 Max), in memory it shares with the CPU; at 1024² × 12.5 µm the
 same per-pixel count gives about 5 GB (a closed form, not measured).
-`alkalichi.metal.configure` sets process-wide options: `lanes=1` solves one class at a
-time (about half the GPU memory when set before the first solve; up to 2.4 times slower at
-128²–256², as fast at 512² warm: 206.6 against 204.6 ms, on the M3 Max),
+`alkalichi.metal.configure` sets process-wide options: `lanes` (1 to 4) fixes the classes solved at
+once, each lane holding 40, 161 and 617 MB at 128², 256² and 512²; one lane is 1.9 and 1.3 times
+slower than the default at 128² and 256² (14.3 against 7.5 ms and 24.9 against 18.6 ms),
 `overlap=False` checks each class after its solve, `check_threads` sizes the float64 check.
 
 ```{code-cell} python

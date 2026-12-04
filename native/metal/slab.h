@@ -57,7 +57,7 @@ using Buffer = Owned<MTL::Buffer>;
 // Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
 struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
-        dwell, coefficients, update, fill, copy, fine_rows, fine_chi;
+        dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK]; // dots_1 .. dots_8
 };
 
@@ -81,7 +81,9 @@ struct MetalSlab : SlabTables {
     Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
     Buffer node_index;                   // [Wx][Wy] int, set by prepare
     Buffer node_weight;                  // [Wx][Wy] float, set by prepare
-    Buffer box[AK_METAL_LANES];          // per lane: [g][Bx][row] float, row = 2 half
+    // per lane: [g][Bx][row] float, row = 2 half; lane 0's made with the slab, another's by
+    // make_lane before its first solve, then kept
+    Buffer box[AK_METAL_LANES];
     std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box
     std::vector<int32_t> host_index; // [Wx][Wy] the float64 interpolation of the last prepare
     std::vector<double> host_weight;
@@ -148,6 +150,8 @@ Geo geometry(const MetalSlab& s, int64_t v);
 // The window's interpolation (float64 on the host, float on the device), the node inverses
 // (invert_tables, on n_threads) and their float copies.
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);
+// The lane's box and its transform, unless made already. Throws Failure (AK_E_MEMORY, AK_E_PLAN).
+void make_lane(MetalSlab& s, int32_t lane);
 // The lane's box: forward real-to-complex transform, the multiplier, the inverse, on the encoder.
 void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane);
 // Grid (By, Bx) of a pixel kernel; dispatches `pipe` with the threads per group above.
@@ -157,6 +161,11 @@ void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState
 void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
                      float scale, MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
                      std::size_t out_at, int32_t lane);
+// As above, with the float scale read at `scale_at` of `scale` when the operator runs (an earlier
+// dispatch of the batch may write it).
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
+                     MTL::Buffer* scale, std::size_t scale_at, MTL::Buffer* stored,
+                     std::size_t stored_at, MTL::Buffer* out, std::size_t out_at, int32_t lane);
 // delta = M y of class v.
 void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
                          MTL::Buffer* delta, std::size_t delta_at);

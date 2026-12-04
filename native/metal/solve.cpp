@@ -1,6 +1,7 @@
 // Tier-2 plane slab solve on the Apple GPU (ak_slab_solve of alkalichi/metal.h): per class,
 // float32 restarted GMRES on the device with the host control of native/cpu/gmres_control.h (each
-// Arnoldi step is one command buffer: the operator, the dots, their coefficients and the update).
+// Arnoldi step is one command buffer: the operator, the dots, their coefficients and the update;
+// a class's first step is in its start's, which forms scale_0 on the device).
 // A class whose float32 residual (the one GMRES ended on: formed from its Krylov basis, or its
 // true one) passes device_bound is accepted on the device; any other has r = b - A delta formed in
 // float64 with one application of the CPU transport slab (slab.h), overlapped with the device's
@@ -72,9 +73,20 @@ constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host
 // (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); the rigorous float32 FFT bound
 // (1.2e-5) is above the tolerance.
 constexpr double DEVICE_MARGIN = 1e-6;
+// The lanes of ak_metal_options.lanes 0 (default_lanes): {largest g P, lanes}, then
+// LARGE_GRID_LANES. Of 2 to 4 lanes, 4, 3 and 2 were the fastest at g P = 253065, 1013105 and
+// 4053465 (warm 128^2, 256^2 and 512^2 march slabs, M3 Max; at 512^2 a third lane, 617 MB of
+// device memory, gave -1.6 % without the step merged into the start and +0.9 % with it). The
+// bounds are the geometric means of those lengths: our choice, nothing between them measured.
+struct GridLanes {
+    int64_t length;
+    int32_t lanes;
+};
+constexpr GridLanes GRID_LANES[] = {{506341, 4}, {2026471, 3}};
+constexpr int32_t LARGE_GRID_LANES = 2;
 
 std::mutex g_options_lock;
-ak_metal_options g_options{1, 0, 1.0, AK_METAL_LANES, 0};
+ak_metal_options g_options{1, 0, 1.0, 0, 0};
 
 ak_metal_options options() {
     std::lock_guard<std::mutex> lock(g_options_lock);
@@ -98,7 +110,7 @@ struct Vectors {
     Buffer delta[SLOTS];
     Buffer partial;             // [groups][stride] dots
     Buffer norms;               // [groups] w . w of an update
-    Buffer b_norms;             // [groups] b . b, the cold start's |U_0|
+    Buffer start_norms;         // [groups] the start's |U_0|^2: b . b cold, |A M y - b|^2 warm
     Buffer scales;              // [restart + 1] scale_i
     Buffer coeffs;              // [restart + 1] device coefficients
     Buffer host_c;              // [3][restart + 2] host coefficients: correct, formed, one
@@ -124,7 +136,7 @@ struct Vectors {
         }
         partial = shared_buffer(s.device, ug * us * f);
         norms = shared_buffer(s.device, ug * f);
-        b_norms = shared_buffer(s.device, ug * f);
+        start_norms = shared_buffer(s.device, ug * f);
         scales = shared_buffer(s.device, us * f);
         coeffs = shared_buffer(s.device, us * f);
         host_c = shared_buffer(s.device, C_ROWS * us * f);
@@ -142,7 +154,7 @@ struct Vectors {
         double total = 0.0;
         for (const Buffer* buffer :
              {&basis, &b, &y, &stored, &start[0], &start[1], &delta[0], &delta[1], &partial, &norms,
-              &b_norms, &scales, &coeffs, &host_c, &drive}) {
+              &start_norms, &scales, &coeffs, &host_c, &drive}) {
             total += static_cast<double>(buffer->get()->length());
         }
         return total;
@@ -227,6 +239,18 @@ void encode_dots(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t c
                        MTL::Size(SWEEP_THREADS, 1, 1));
 }
 
+// scales[0] = sign / |U_0| from the start's |U_0|^2 per chunk (slab.metal start_scale).
+void encode_start_scale(Batch& batch, const MetalSlab& s, const Vectors& vec, float sign) {
+    MTL::ComputeCommandEncoder* e = batch.encoder();
+    const auto groups = static_cast<uint32_t>(vec.groups);
+    e->setComputePipelineState(s.kernels->start_scale.get());
+    e->setBuffer(vec.start_norms.get(), 0, 0);
+    e->setBytes(&groups, sizeof(groups), 1);
+    e->setBytes(&sign, sizeof(sign), 2);
+    e->setBuffer(vec.scales.get(), 0, 3);
+    e->dispatchThreads(MTL::Size(1, 1, 1), MTL::Size(1, 1, 1));
+}
+
 void encode_fill(Batch& batch, const MetalSlab& s, MTL::Buffer* out, int64_t n) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const auto count = static_cast<uint32_t>(n);
@@ -295,6 +319,9 @@ class DeviceClass {
                 float tau)
         : s_(s), vec_(vec), tally_(tally), v_(v), slot_(slot), drive_(drive), tau_(tau) {}
 
+    // Also step 0 of the first cycle, with the device's scale_0 = sign / |U_0| (gmres_class's sign:
+    // -1 warm, 1 cold), which the next step(0) takes. A class whose start meets the tolerance does
+    // not use that step.
     double start(bool warm) {
         Batch batch(s_);
         if (drive_) {
@@ -303,18 +330,22 @@ class DeviceClass {
             // the host wrote b
         }
         MTL::Buffer* b = vec_.b.get();
-        encode_update(batch, s_, vec_, b, vec_.coeffs.get(), 0, b, 0, 0, false, vec_.b_norms.get());
         if (warm) {
             encode_warm(batch, s_, vec_, v_, slot_, tau_);
-            encode_residual(batch);
+            encode_residual(batch, vec_.start_norms.get());
         } else {
+            encode_update(batch, s_, vec_, b, vec_.coeffs.get(), 0, b, 0, 0, false,
+                          vec_.start_norms.get());
             encode_fill(batch, s_, vec_.y.get(), vec_.n);
             encode_fill(batch, s_, delta(), vec_.n);
             encode_copy(batch, s_, b, vec_.basis.get(), vec_.n);
         }
+        encode_start_scale(batch, s_, vec_, warm ? -1.0f : 1.0f);
+        encode_step(batch, 0);
         run(batch, vec_, tally_);
-        tally_.moved += warm ? MOVED_WARM_START : MOVED_COLD_START;
-        return std::sqrt(sum_column(warm ? vec_.norms : vec_.b_norms, vec_.groups, 1, 0));
+        tally_.moved += (warm ? MOVED_WARM_START : MOVED_COLD_START) + 2 + MOVED_STEP_W; // step 0's
+        stepped_ = true;
+        return std::sqrt(sum_column(vec_.start_norms, vec_.groups, 1, 0));
     }
 
     void zero_delta() {
@@ -325,20 +356,19 @@ class DeviceClass {
 
     GmresStep step(int64_t k, double* scale, double* h) {
         float* scales = host<float>(vec_.scales);
-        for (int64_t i = 0; i <= k; ++i) {
-            scales[i] = static_cast<float>(scale[i]);
-            scale[i] = scales[i];
+        if (k == 0 && stepped_) {
+            scale[0] = scales[0]; // the start ran this step with the device's scale_0
+            stepped_ = false;
+        } else {
+            for (int64_t i = 0; i <= k; ++i) {
+                scales[i] = static_cast<float>(scale[i]);
+                scale[i] = scales[i];
+            }
+            Batch batch(s_);
+            encode_step(batch, k);
+            run(batch, vec_, tally_);
+            tally_.moved += 2 * (k + 1) + MOVED_STEP_W;
         }
-        const std::size_t w_at = at(k + 1);
-        Batch batch(s_);
-        encode_operator(batch, s_, v_, vec_.basis.get(), at(k), scales[k], vec_.stored.get(), 0,
-                        vec_.basis.get(), w_at, vec_.lane);
-        encode_dots(batch, s_, vec_, k + 1, w_at);
-        encode_update(batch, s_, vec_, vec_.basis.get(), vec_.coeffs.get(), 0, vec_.basis.get(),
-                      w_at, k + 1, false, vec_.norms.get());
-        run(batch, vec_, tally_);
-        ++tally_.calls;
-        tally_.moved += 2 * (k + 1) + MOVED_STEP_W;
         for (int64_t i = 0; i <= k; ++i) {
             h[i] = scale[i] * sum_column(vec_.partial, vec_.groups, vec_.stride, i);
         }
@@ -374,7 +404,7 @@ class DeviceClass {
 
     double residual() {
         Batch batch(s_);
-        encode_residual(batch);
+        encode_residual(batch, vec_.norms.get());
         run(batch, vec_, tally_);
         tally_.moved += MOVED_RESIDUAL;
         return std::sqrt(sum_column(vec_.norms, vec_.groups, 1, 0));
@@ -384,13 +414,24 @@ class DeviceClass {
     std::size_t at(int64_t i) const { return static_cast<std::size_t>(i * vec_.n) * sizeof(float); }
     MTL::Buffer* delta() const { return vec_.delta[slot_].get(); }
 
-    // U_0 = A M y - b, delta = M y; |U_0|^2 per chunk into norms.
-    void encode_residual(Batch& batch) {
+    // U_0 = A M y - b, delta = M y; |U_0|^2 per chunk into `norms`.
+    void encode_residual(Batch& batch, MTL::Buffer* norms) {
         encode_operator(batch, s_, v_, vec_.y.get(), 0, 1.0f, delta(), 0, vec_.basis.get(), 0,
                         vec_.lane);
         encode_update(batch, s_, vec_, vec_.b.get(), vec_.host_c.get(),
-                      C_ONE * vec_.stride * sizeof(float), vec_.basis.get(), 0, 1, false,
-                      vec_.norms.get());
+                      C_ONE * vec_.stride * sizeof(float), vec_.basis.get(), 0, 1, false, norms);
+        ++tally_.calls;
+    }
+
+    // Arnoldi step k (gmres_control.h step) with scales[k] as the device reads it.
+    void encode_step(Batch& batch, int64_t k) {
+        const std::size_t w_at = at(k + 1);
+        encode_operator(batch, s_, v_, vec_.basis.get(), at(k), vec_.scales.get(),
+                        static_cast<std::size_t>(k) * sizeof(float), vec_.stored.get(), 0,
+                        vec_.basis.get(), w_at, vec_.lane);
+        encode_dots(batch, s_, vec_, k + 1, w_at);
+        encode_update(batch, s_, vec_, vec_.basis.get(), vec_.coeffs.get(), 0, vec_.basis.get(),
+                      w_at, k + 1, false, vec_.norms.get());
         ++tally_.calls;
     }
 
@@ -401,6 +442,7 @@ class DeviceClass {
     int32_t slot_;
     bool drive_;
     float tau_;
+    bool stepped_ = false; // the start ran step 0
 };
 
 int64_t convert_chunks(int64_t n) { return (n + CONVERT_CHUNK - 1) / CONVERT_CHUNK; }
@@ -931,6 +973,7 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
 
 // Lane `lane`'s Vectors, kept on the slab while the restart is unchanged.
 Vectors& lane_vectors(MetalSlab& s, int32_t restart, int32_t lane) {
+    make_lane(s, lane);
     std::shared_ptr<void>& kept = s.vectors[lane];
     if (kept == nullptr || static_cast<Vectors*>(kept.get())->stride != restart + 2) {
         kept = nullptr; // the old restart's memory first
@@ -939,6 +982,25 @@ Vectors& lane_vectors(MetalSlab& s, int32_t restart, int32_t lane) {
         // reused
     }
     return *static_cast<Vectors*>(kept.get());
+}
+
+// The lanes of a class's vector length g P when the options leave them to the grid.
+int32_t default_lanes(int64_t length) {
+    for (const GridLanes& rule : GRID_LANES) {
+        if (length <= rule.length) {
+            return rule.lanes;
+        } else {
+            // a longer vector: fewer lanes
+        }
+    }
+    return LARGE_GRID_LANES;
+}
+
+// The lanes of a solve: the options' (default_lanes when 0), at most one per class; 1 without
+// overlap (inline checks share one scratch).
+int32_t solve_lanes(const MetalSlab& s, const ak_metal_options& opt) {
+    const int32_t chosen = opt.lanes > 0 ? opt.lanes : default_lanes(s.n_ground * s.pixels);
+    return opt.overlap != 0 ? static_cast<int32_t>(std::min<int64_t>(chosen, s.n_velocity)) : 1;
 }
 
 // The float32 GMRES target (reference units): tolerance - DEVICE_MARGIN, or -1 (device acceptance
@@ -1002,13 +1064,16 @@ template <typename T> Totals lane_totals(const std::vector<Lane<T>>& work) {
     return t;
 }
 
-// Shared-storage bytes of the slab's own buffers.
-double slab_buffer_bytes(const MetalSlab& s) {
+// Shared-storage bytes of the slab's own buffers, the boxes of the `lanes` lanes included.
+double slab_buffer_bytes(const MetalSlab& s, int32_t lanes) {
     double bytes = 0.0;
     for (const Buffer* buffer :
          {&s.packed_of, &s.weight, &s.generator32, &s.outside32, &s.inverse32, &s.inverse_outside32,
-          &s.node_index, &s.node_weight, &s.box[0], &s.box[1]}) {
+          &s.node_index, &s.node_weight}) {
         bytes += static_cast<double>(buffer->get()->length());
+    }
+    for (int32_t lane = 0; lane < lanes; ++lane) {
+        bytes += static_cast<double>(s.box[lane].get()->length());
     }
     return bytes;
 }
@@ -1031,7 +1096,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const int32_t check_threads = opt.check_threads > 0 ? opt.check_threads : threads;
     const bool overlap = opt.overlap != 0;
-    const int32_t lanes = overlap ? opt.lanes : 1; // inline checks share one scratch
+    const int32_t lanes = solve_lanes(s, opt);
     report.tau = dwell_time(s, p.intensity);
     prepare(s, ctx, report.tau, p.intensity);
     std::array<Vectors*, AK_METAL_LANES> vectors{};
@@ -1075,7 +1140,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     report.stage_ms[STAGE_CHECK] = checker.check_ms;
     report.stage_ms[STAGE_EXPOSED] = exposed_ms;
     report.stage_ms[STAGE_SETUP] = setup_ms + t.table_ms + t.convert_ms;
-    const double device_mb = (t.bytes + slab_buffer_bytes(s)) / BYTES_PER_MB;
+    const double device_mb = (t.bytes + slab_buffer_bytes(s, lanes)) / BYTES_PER_MB;
     s.stats = {t.trips,    checker.checks, refinements,        t.gpu_ms,  checker.check_ms,
                exposed_ms, convert_ms,     now_ms() - started, device_mb, worst};
 }
@@ -1129,7 +1194,7 @@ ak_status check_terms(const ak_slab_problem* problem, const double* const* terms
 extern "C" AK_EXPORT ak_status ak_metal_configure(const ak_metal_options* options) {
     if (options == nullptr) {
         return AK_E_ARG;
-    } else if (!(options->inner_scale >= 1.0) || options->check_threads < 0 || options->lanes < 1 ||
+    } else if (!(options->inner_scale >= 1.0) || options->check_threads < 0 || options->lanes < 0 ||
                options->lanes > AK_METAL_LANES ||
                (options->host_check != 0 && options->host_check != 1)) {
         return AK_E_SHAPE;

@@ -22,7 +22,8 @@
 //   void zero_delta(): delta = 0 (a class without drive).
 //   GmresStep step(int64_t k, double* scale, double* h): w = A M (scale_k U_k) into U_(k+1),
 //     h_i = scale_i (U_i . w) for i <= k, then U_(k+1) -= sum_i h_i scale_i U_i; returns |w| before
-//     and after. It may round scale[0..k] to the device's precision (in place) before it uses them.
+//     and after. It may round scale[0..k] to the device's precision (in place) before it uses them,
+//     or, for k = 0, replace scale_0 by sign / r_norm as the device computed it.
 //   std::optional<double> finish(int64_t count, const double* correct, const double* formed):
 //     y -= sum_(i < count) correct_i U_i; if `formed` is not null, also r = -sum_(i <= count)
 //     formed_i U_i into the device's formed residual and delta = M y, returning |r|; else nullopt.

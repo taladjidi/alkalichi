@@ -67,7 +67,7 @@ extern "C" {
    Errors as backend.h, and AK_E_DEVICE for no Metal device or a failed command buffer, AK_E_PLAN for a VkFFT or Metal
    compiler failure, AK_E_MEMORY when a buffer cannot be had; a CPU slab call's status is returned as is. */
 #define AK_METAL_REFINEMENTS 3 /* correction solves per class at most */
-#define AK_METAL_LANES 2       /* classes in flight on the device at most (ak_metal_options.lanes) */
+#define AK_METAL_LANES 4       /* classes in flight on the device at most (ak_metal_options.lanes) */
 typedef struct {
   ak_status (*create)(const ak_slab_medium *, ak_slab *);
   ak_status (*destroy)(ak_slab);
@@ -78,7 +78,7 @@ typedef struct {
   int32_t overlap;       /* 1 (default): check class v while the device solves v + 1; 0: check after each class */
   int32_t check_threads; /* threads of the float64 check; 0 (default): ctx->n_threads */
   double inner_scale;    /* float32 stopping tolerance / tolerance; 1 by default; > 1 forces refinements (tests) */
-  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES (default); overlap 0 uses 1 */
+  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES; 0 (default): by the grid, 4 up to g P = 506341, 3 up to 2026471, else 2 (native/metal/solve.cpp GRID_LANES); each lane holds its own vectors and box (device_mb); at most n_velocity; overlap 0 uses 1 */
   int32_t host_check;    /* 1: check every class in float64 (no device acceptance); 0 (default): accept on the device */
 } ak_metal_options;
 typedef struct {
@@ -96,7 +96,7 @@ typedef struct {
 int32_t ak_metal_abi_version(void);  /* AK_ABI_VERSION of the loaded library */
 int32_t ak_metal_device_count(void); /* 1 with a Metal device, else 0 */
 ak_status ak_metal_set_cpu(const ak_metal_cpu *cpu); /* process-wide; AK_E_ARG for a null table or entry */
-ak_status ak_metal_configure(const ak_metal_options *options); /* process-wide; AK_E_ARG null, AK_E_SHAPE inner_scale < 1, check_threads < 0, lanes outside 1 to AK_METAL_LANES or host_check not 0 or 1 */
+ak_status ak_metal_configure(const ak_metal_options *options); /* process-wide; AK_E_ARG null, AK_E_SHAPE inner_scale < 1, check_threads < 0, lanes outside 0 to AK_METAL_LANES or host_check not 0 or 1 */
 ak_status ak_metal_slab_stats(ak_slab slab, ak_metal_stats *out); /* of the slab's last solve; AK_E_PLAN unknown slab */
 /* ak_slab_solve from the start sum_k coefficients[k] terms[k] (count in [1, AK_COMBINE_MAX_TERMS], each [V][g][P]
    in the state's precision, as initial), each class's start summed in float64 into the device's float32 buffer as the

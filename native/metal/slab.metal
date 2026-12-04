@@ -390,9 +390,22 @@ DOTS_INSTANCE(6)
 DOTS_INSTANCE(7)
 DOTS_INSTANCE(8)
 
+// sum_(g < count) values[g stride], compensated (Neumaier) so that it is the float64 sum to float32
+// rounding.
+float compensated_sum(device const float* values, uint count, uint stride) {
+    float sum = 0.0f, compensation = 0.0f;
+    for (uint g = 0; g < count; ++g) {
+        const float term = values[g * stride];
+        const float t = sum + term;
+        compensation += fabs(sum) >= fabs(term) ? (sum - t) + term : (term - t) + sum;
+        sum = t;
+    }
+    return sum + compensation;
+}
+
 // c_i = scale_i^2 sum_groups partial[group stride + i] for i < count: the Gram-Schmidt coefficients
-// of an unnormalised basis (V_i = scale_i U_i, h_i = V_i . w, w -= h_i V_i), each sum compensated
-// (Neumaier) so that it is the float64 sum to float32 rounding. One thread per coefficient.
+// of an unnormalised basis (V_i = scale_i U_i, h_i = V_i . w, w -= h_i V_i), each sum compensated.
+// One thread per coefficient.
 kernel void coefficients(device const float* partial [[buffer(0)]],
                          constant uint3& layout [[buffer(1)]], // groups, stride, count
                          device const float* scale [[buffer(2)]], device float* c [[buffer(3)]],
@@ -400,14 +413,16 @@ kernel void coefficients(device const float* partial [[buffer(0)]],
     if (i >= layout.z) {
         return;
     }
-    float sum = 0.0f, compensation = 0.0f;
-    for (uint g = 0; g < layout.x; ++g) {
-        const float term = partial[g * layout.y + i];
-        const float t = sum + term;
-        compensation += fabs(sum) >= fabs(term) ? (sum - t) + term : (term - t) + sum;
-        sum = t;
-    }
-    c[i] = ((sum + compensation) * scale[i]) * scale[i];
+    c[i] = (compensated_sum(partial + i, layout.x, layout.y) * scale[i]) * scale[i];
+}
+
+// scale[0] = sign / sqrt(sum_groups partial[group]), the sum compensated: the first Arnoldi step's
+// scale_0 = sign / |U_0| (native/cpu/gmres_control.h) from the start's |U_0|^2 per chunk. One
+// thread.
+kernel void start_scale(device const float* partial [[buffer(0)]],
+                        constant uint& groups [[buffer(1)]], constant float& sign [[buffer(2)]],
+                        device float* scale [[buffer(3)]]) {
+    scale[0] = sign / sqrt(compensated_sum(partial, groups, 1));
 }
 
 // w -= sum_i c_i U_i (i < count), or w = -sum_i c_i U_i if `assign`; partial[group] = the chunk's

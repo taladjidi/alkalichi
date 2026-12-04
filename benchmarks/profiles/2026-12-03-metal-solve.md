@@ -642,3 +642,63 @@ Left out: 3 lanes with the event wait, 7.85 ms against 9.44 at 128² (−16.9 %)
 19.24 at 256² (−5.0 %) on the tracer build, for +45 % device memory (124.6 against 86.0 MB) and an
 ABI change; the start merged into the first step's command buffer (estimated −10 % at 128², not
 built).
+
+## More lanes by the grid, and the start merged with the first step (2026-12-04)
+
+Two changes on b92e40c (ABI 19), same machine and operating point as above.
+
+A, lanes: up to 4 (`AK_METAL_LANES`), and by default (`lanes = 0`) 4 up to a class vector length
+g P of 506341, 3 up to 2026471, else 2. Sweep with A alone, explicit lanes, median `s + start_s`:
+
+| window (g P) | 2 lanes | 3 lanes | 4 lanes |
+|---|---|---|---|
+| 128² (253065) | 10.28 ms | 8.10 (−21.1 %) | 7.61 (−25.9 %) |
+| 256² (1013105) | 19.81 | 18.30 (−7.6 %) | 18.77 (−5.2 %) |
+| 512² (4053465) | 85.24 | 83.86 (−1.6 %) | 84.11 (−1.3 %) |
+
+With A and B: 14.29, 8.98, 7.65 and 7.49 ms for 1 to 4 lanes at 128²; 24.85, 19.60, 18.64 and 18.91
+at 256²; 91.05 and 91.87 for 2 and 3 at 512². The default is the fastest of each; the bounds are
+the geometric means of the measured lengths (our choice: nothing was measured between them). A lane
+holds 40.3, 160.8 and 617 MB at 128², 256² and 512², so a third lane at 512² would cost 617 MB for
+no measured gain. A lane's box and transform are made at its first solve.
+
+B, merged start: a class's start and its first Arnoldi step run in one command buffer, the first
+scale (sign / |U₀|) formed on the device by a compensated sum (`start_scale`): one round trip less
+per class, 19 per solve (cold 188 → 169).
+
+Before (b92e40c) and after, interleaved, 5 runs per tree and window, 15 quadratic solves each,
+median of `s + start_s`, load 2.2–6.3 (each tree against its own base reading):
+
+| change | 128² | 256² | 512² |
+|---|---|---|---|
+| A | 10.19 → 7.65 ms (−24.9 %) | 19.62 → 18.31 (−6.7 %) | 85.88 → 86.53 (+0.8 %, the same 2 lanes) |
+| B | 10.15 → 8.76 (−13.7 %) | 19.41 → 18.86 (−2.8 %) | 84.75 → 82.75 (−2.4 %) |
+| A + B | 10.07 → 7.46 (−25.9 %) | 20.70 → 19.48 (−5.9 %) | 91.39 → 89.75 (−1.8 %) |
+
+A + B with `--host-check`: −1.6 %, +0.7 % (repeat of a +5.5 % reading taken at load 6.2–6.5) and
++0.4 %.
+
+A second reading on the repo tree (b92e40c plus the change, interleaved with b92e40c, medians of 9,
+load 3.2–11.0): 10.19 → 7.38 ms (−27.5 %), 19.83 → 18.34 (−7.5 %), 87.10 → 84.46 (−3.0 %); with
+`--host-check` 16.24 → 16.05 (−1.2 %), 46.29 → 46.33 (+0.1 %), 194.4 → 198.2 (+2.0 %).
+
+Device memory: 82.68 → 163.3 MB at 128² (4 lanes), 325.6 → 486.4 MB at 256² (3 lanes), 1297 MB
+unchanged at 512². CPU seconds of one bench process (user + sys, load 6.5–7.3): 3.82 → 3.96 s at
+128², 14.79 → 14.64 s at 512².
+
+χ: A is bitwise that of b92e40c (cold, warm and fine, 128² and 256²). B is not, since the first
+scale is rounded on the device: at most 1.3 × 10⁻⁷ (cold), 1.4 × 10⁻⁷ (warm) and 2.5 × 10⁻⁷ (fine)
+of max |χ|, 128² to 512². Float32 error against `"native"`, max |χ_metal − χ_native| / max |χ_native
+− χ₀|: 3.4, 3.9 and 4.5 × 10⁻⁷ cold at 128², 256² and 512² (2.9, 4.3 and 5.0 × 10⁻⁷ before), at most
+4.0 × 10⁻⁷ warm and fine; no class checked in float64.
+
+Operator calls: the same as b92e40c except in quadratic solves, at most 3 more. A class already
+converged at its start now runs the merged step for nothing: a converged warm solve counts
+2 × n_velocity operator calls where it counted n_velocity; that case was not timed.
+
+Not measured: the device-acceptance margin study (`DEVICE_MARGIN`, max |r32 − r64| over 19206
+classes) with B; lanes between the three grids; another machine; B alone with `--host-check`; a
+timeline. `device_mb` counts the lanes of the last solve, not those an earlier, higher setting
+left on the slab. Every step now binds its scale as a constant at a 4-byte offset in a buffer,
+which works on the M3 Max; whether another GPU (an Intel Mac's) needs a coarser alignment there
+was not checked.
