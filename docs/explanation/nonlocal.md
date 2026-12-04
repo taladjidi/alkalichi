@@ -107,8 +107,9 @@ mystnb:
     caption: |
       One atom pumped on the beam axis, moved by {func}`~alkalichi.transport.advance` with the
       collisions of tier 2 (fresh transverse velocity at the rate $\gamma_c$): it flies straight
-      between collisions until the wall makes it thermal again. Path and lengths to scale; the
-      atom and the dots are markers. One random path.
+      between collisions until the wall makes it thermal again. Left, the whole path to the wall
+      (cross: the wall hit), with the window of the right panel, joined to it by two lines; right, its first 30
+      collisions (dots) to scale. Lengths to scale; the atom and the markers are not. One random path.
 ---
 import dataclasses
 import math
@@ -123,6 +124,7 @@ from alkalichi.transport import advance as transport_advance
 from cartoons import transport_figure
 
 MM_PER_M = 1e3
+# the caption's "first 30 collisions" is cartoons.ZOOM_COLLISIONS
 PATH_SEED = 4  # one path; the mean number of flights to the wall is R^2/(2 ell^2), 1.3e3 at the default sigma_vc
 WALL_TIMES = 10  # the step lasts this many mean wall times R^2/(4D) from the axis, D = u^2/(2 gamma_c)
 RATE_RTOL = 1e-12  # the kinetics' mean collision rate is tier 2's gamma_c
