@@ -138,6 +138,11 @@ SAGLE_TRANSIT_FACTOR = math.sqrt(
 SPIN_EXCHANGE_CROSS_SECTION = (
     2.05e-18  # m^2 (2.05e-14 cm^2); Shuker arXiv:0807.3110 sec. IV.A
 )
+# Velocity-changing collisions keep the internal state and redraw the velocity; they set
+# ballistic vs diffusive transport (tier 2 gamma_c, tier 3 sigma_vc). No thermal Rb-Rb value is
+# measured: the default reuses sigma_SE, Skupin et al. PRL 98, 263902 (2007) p. 2
+# (arXiv:physics/0612200) use 2.5e-17 m^2 (citing Bali et al. 1999) for ground-ground collisions.
+VELOCITY_CHANGING_CROSS_SECTION = SPIN_EXCHANGE_CROSS_SECTION  # m^2; modelling choice
 
 # Cell geometry.
 CELL_RADIUS = 12.7e-3  # m; inner radius of a 1-inch (25.4 mm) cell, owner input 2026-12-01 (a modelling choice, not measured)

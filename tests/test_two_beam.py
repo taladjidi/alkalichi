@@ -161,6 +161,14 @@ def test_lab_polarisations_pick_the_quantisation_axis(lines, polarisation, axes,
     assert sup.constant.shape == (size, size)
 
 
+def test_hyperfine_basis_stores_z_for_crossed_beams():
+    """The hyperfine coupling is isotropic: every line is along z, whatever the lab fields."""
+    sup = build_superoperators(
+        build_basis(ISOTOPE, ("D1", "D2"), "hyperfine"), polarisation=CROSSED
+    )
+    assert dict(sup.axes) == {"D1": "z", "D2": "z"}
+
+
 @pytest.mark.parametrize("velocity", VELOCITIES)
 @pytest.mark.parametrize(("alone", "off"), [("D2", "D1"), ("D1", "D2")])
 def test_each_beam_alone_is_the_one_beam_result(alone, off, velocity):

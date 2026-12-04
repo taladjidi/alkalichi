@@ -1,0 +1,439 @@
+"""Two-beam pumping table and transport: one-beam limits, rate equations, bilinear nodes."""
+
+import math
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.basis import build_basis
+from alkalichi.constants import CELL_RADIUS
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.nonlocal_chi import (
+    Transport,
+    chi_map,
+    chi_maps,
+    nonlocal_medium,
+    two_beam_medium,
+)
+from alkalichi.pumping import (
+    TWO_BEAM_LINES,
+    TWO_BEAM_POLARISATION,
+    TWO_BEAM_REFERENCES,
+    build_pumping_table,
+    build_two_beam_table,
+    ground_block_indices,
+    interpolate_grid,
+    interpolate_rows,
+    interpolation_weights,
+    two_beam_pumping,
+)
+from alkalichi.susceptibility import collision_rates, core_detuning
+from test_nonlocal_chi import _gaussian
+
+TEMPERATURE = 423.15  # K; 150 C, owner
+FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
+DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
+NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
+N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
+RADIAL = radial_grid(
+    128, 25e-3
+)  # m; reaches 4 mean free paths (3.0 mm) beyond the cell
+FLUID_BEAM = (5.0, 2.3e-3)  # W, m; owner fluid beam
+DEFECT_BEAM = (0.09, 1e-3)  # W, m; a defect wide enough for 128 radial nodes
+SOLVE_TOLERANCE = 1e-12  # relative GMRES residual of the one-beam comparison
+ONE_BEAM_RTOL = (
+    1e-11  # relative to max |chi|; measured 1.5e-14 (D2), 2.6e-15 (D1) (M3 Max)
+)
+RATE_RABI = [(1e6, 0.0), (0.0, 1e6), (1e6, 1e6)]  # rad/s; (Omega_f, Omega_d), s ~ 1e-6
+RATE_RTOL = 1e-7  # relative to max |S - S0|; O(s) corrections, measured max 8.7e-9
+RELAXATION_RTOL = 1e-12  # relative; S at Omega = 0 is the relaxation, rounding only
+LOCAL_RATE = 1e4  # s^-1; Gamma_loc of the rate-equation and uniform-beam tests, any positive value (a uniform beam then has one steady state)
+MIXED_FLUID = (1e3, 1e6)  # W/m^2; 5 fluid nodes
+MIXED_DEFECT = (1e3, 1e5)  # W/m^2; 4 defect nodes, so a swapped axis cannot pass
+CORNER_FLUID = (1e4, 1e5)  # W/m^2; fluid nodes 2, 3 of MIXED_FLUID
+CORNER_DEFECT = (1e3, 1e4)  # W/m^2; defect nodes 1, 2 of MIXED_DEFECT
+CORNERS = (
+    ((2, 1), (1, 1)),
+    ((3, 2), (2, 2)),
+)  # (MIXED node, CORNER node) of the same (I_f, I_d), off the MIXED diagonal
+OFF_NODE = (3e4, 2e3)  # W/m^2; (I_f, I_d) inside the MIXED cell [2, 3] x [1, 2]
+EDGE_FLUID = (1e-3, 1e-2)  # W/m^2; a fluid node 1e-3 W/m^2 above the I_f = 0 edge
+WEAK_DEFECT = 1.0  # W/m^2; 1e-3 of the first defect node of MIXED_DEFECT
+PLANE_HALF_WIDTH = 1e-3  # m; half width of the uniform-beam window
+PLANE_POINTS = 8  # pixels per side of that window
+UNIFORM_RTOL = 1e-10  # of |chi - chi(0)|; measured 4.2e-14 (D2), 2.8e-15 (D1)
+EDGE_RTOL = (
+    1e-6  # of the defect's shift of chi_D2; O(I_f) slope change, measured 2.6e-8
+)
+WEAK_RTOL = 1e-4  # relative; O(I_d) second-order term, measured 3.8e-6
+ZEEMAN_SLOW = 18  # 8 populations + Re, Im of 5 Delta m = 2, 4 same-F coherences
+HYPERFINE_SLOW = 2  # F = 1 and F = 2 populations
+
+TABLE = build_two_beam_table(
+    TEMPERATURE,
+    FLUID_DETUNING,
+    DEFECT_DETUNING,
+    fluid_range=NODES,
+    defect_range=NODES,
+    points_per_decade=1,
+    n_velocity=N_VELOCITY,
+)
+MIXED = build_two_beam_table(
+    TEMPERATURE,
+    FLUID_DETUNING,
+    DEFECT_DETUNING,
+    local_rate=LOCAL_RATE,
+    fluid_range=MIXED_FLUID,
+    defect_range=MIXED_DEFECT,
+    points_per_decade=1,
+    n_velocity=N_VELOCITY,
+)
+ONE_BEAM = {
+    "D2": build_pumping_table(
+        TEMPERATURE,
+        FLUID_DETUNING,
+        intensity_min=NODES[0],
+        intensity_max=NODES[1],
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    ),
+    "D1": build_pumping_table(
+        TEMPERATURE,
+        DEFECT_DETUNING,
+        basis=build_basis("Rb87", ("D1",), "zeeman"),
+        detuning_reference=TWO_BEAM_REFERENCES["D1"],
+        intensity_min=NODES[0],
+        intensity_max=NODES[1],
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    ),
+}
+
+
+def _radius():
+    return np.asarray(RADIAL.radius())[: RADIAL.window_shape()[0]]
+
+
+@pytest.mark.parametrize("line", TWO_BEAM_LINES)
+def test_each_beam_alone_is_the_one_beam_map(line):
+    """D2 along x drives populations and Delta m = 2, 4 coherences: the rotated one-beam map."""
+    radius = _radius()
+    beam = _gaussian(radius, *(FLUID_BEAM if line == "D2" else DEFECT_BEAM))
+    dark = np.zeros_like(beam)
+    maps = (beam, dark) if line == "D2" else (dark, beam)
+    transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
+    chi, _ = chi_maps(
+        two_beam_medium(RADIAL, TABLE, transport), *maps, tolerance=SOLVE_TOLERANCE
+    )
+    expected, _ = chi_map(
+        nonlocal_medium(RADIAL, ONE_BEAM[line], transport),
+        beam,
+        tolerance=SOLVE_TOLERANCE,
+    )
+    expected = np.asarray(expected)
+    np.testing.assert_allclose(
+        np.asarray(chi[line]),
+        expected,
+        rtol=0,
+        atol=ONE_BEAM_RTOL * np.abs(expected).max(),
+    )
+
+
+def test_dark_cell_is_chi_zero():
+    transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
+    medium = two_beam_medium(RADIAL, TABLE, transport)
+    dark = np.zeros(RADIAL.window_shape())
+    chi, state = chi_maps(medium, dark, dark)
+    assert state.residual == 0.0
+    for line in TWO_BEAM_LINES:
+        np.testing.assert_array_equal(
+            np.asarray(chi[line]), np.full(dark.shape, medium.chi_zero[line])
+        )
+
+
+def test_chi_maps_rejects_mismatched_maps():
+    transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
+    medium = two_beam_medium(RADIAL, TABLE, transport)
+    dark = np.zeros(RADIAL.window_shape())
+    with pytest.raises(ValueError, match="window's shape"):
+        chi_maps(medium, dark, dark[:-1])
+
+
+def _rate_setup():
+    basis = build_basis("Rb87", ("D1", "D2"), "hyperfine")
+    sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+    slow, fast, _ = ground_block_indices(basis, sup)
+    rates = {
+        line: collision_rates(basis, line, TEMPERATURE, FLUID_BEAM[1])
+        for line in TWO_BEAM_LINES
+    }
+    detuning = np.array(
+        [
+            float(core_detuning(basis, lab, TWO_BEAM_REFERENCES[line]))
+            for line, lab in zip(
+                TWO_BEAM_LINES, (FLUID_DETUNING, DEFECT_DETUNING), strict=True
+            )
+        ]
+    )
+    kwargs = {
+        "sup": sup,
+        "self_broadening": jnp.array(
+            [rates[line].self_broadening for line in TWO_BEAM_LINES]
+        ),
+        "trapping": jnp.zeros(2),
+        "transit": LOCAL_RATE,
+        "ground_relaxation": float(rates["D2"].ground_relaxation),
+        "slow": slow,
+        "fast": fast,
+    }
+    return basis, rates, detuning, kwargs
+
+
+def _rate_equations(basis, rates, detuning, rabi):
+    """Pumping matrix of the F = 1, 2 populations, each line's rates added.
+
+    Each path g -> e absorbs at R = (Omega d_ge)^2 gamma / (2 (Delta_ge^2 + gamma^2)),
+    gamma = (Gamma + Gamma_self) / 2 + Gamma_loc, Delta_ge = Delta - (E_e - E_g); e decays at
+    Gamma to b with branching sum_J J_be^2 and leaves at Gamma_loc.
+    """
+    ground = list(basis.ground)
+    pumping = np.zeros((len(ground), len(ground)))
+    for k, line in enumerate(TWO_BEAM_LINES):
+        decay = basis.decay_rate[line]
+        gamma = 0.5 * (decay + float(rates[line].self_broadening)) + LOCAL_RATE
+        branching = sum(jump**2 for jump in basis.decay[line])
+        for e in basis.excited[line]:
+            for i, g in enumerate(ground):
+                offset = detuning[k] - (basis.energy[e] - basis.energy[g])
+                coupling = rabi[k] * basis.pi_dipole[line][g, e]
+                rate = coupling**2 * gamma / (2 * (offset**2 + gamma**2))
+                pumping[i, i] -= rate
+                for b, final in enumerate(ground):
+                    pumping[b, i] += (
+                        decay / (decay + LOCAL_RATE) * branching[final, e] * rate
+                    )
+    return pumping
+
+
+@pytest.mark.parametrize("rabi", RATE_RABI)
+def test_weak_hyperfine_pumping_is_the_rate_equations(rabi):
+    basis, rates, detuning, kwargs = _rate_setup()
+    rabi = np.array(rabi)
+    generator = np.asarray(
+        two_beam_pumping(jnp.asarray(rabi), jnp.asarray(detuning), **kwargs).generator
+    )
+    relaxation = np.asarray(
+        two_beam_pumping(jnp.zeros(2), jnp.asarray(detuning), **kwargs).generator
+    )
+    expected = _rate_equations(basis, rates, detuning, rabi)
+    np.testing.assert_allclose(
+        generator - relaxation,
+        expected,
+        rtol=0,
+        atol=RATE_RTOL * np.abs(expected).max(),
+    )
+    thermal = basis.rho_thermal[basis.ground]
+    spin_exchange = kwargs["ground_relaxation"]
+    closed = spin_exchange * (
+        np.outer(thermal, np.ones(2)) - np.eye(2)
+    ) - LOCAL_RATE * np.eye(2)
+    np.testing.assert_allclose(relaxation, closed, rtol=RELAXATION_RTOL)
+
+
+def test_slow_block_holds_the_crossed_coherences():
+    assert TABLE.generator.shape[-1] == ZEEMAN_SLOW
+    assert {part for _, _, part in TABLE.coordinates} == {"population", "re", "im"}
+    basis = build_basis("Rb87", ("D1", "D2"), "hyperfine")
+    sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+    slow, _, _ = ground_block_indices(basis, sup)
+    assert slow.size == HYPERFINE_SLOW
+
+
+def test_zero_defect_weight_is_interpolate_rows():
+    values = np.arange(4 * 3 * 2, dtype=float).reshape(4, 3, 2) ** 1.5
+    nodes = np.array([0.0, 1e2, 1e3, 1e4])
+    intensity = jnp.array([[0.0, 50.0], [3e2, 2e4]])
+    index, weight = interpolation_weights(jnp.asarray(nodes), intensity)
+    zero = (jnp.zeros_like(index), jnp.zeros_like(weight))
+    np.testing.assert_array_equal(
+        np.asarray(interpolate_grid(values, (index, weight), zero)),
+        np.asarray(interpolate_rows(values[:, 0], index, weight)),
+    )
+
+
+def test_table_records_both_lines():
+    assert TABLE.readout.keys() == set(TWO_BEAM_LINES)
+    assert TABLE.wavelength.keys() == set(TWO_BEAM_LINES)
+    assert TABLE.detuning == {"D2": FLUID_DETUNING, "D1": DEFECT_DETUNING}
+    assert TABLE.generator.shape[:3] == (
+        TABLE.fluid_intensities.size,
+        TABLE.defect_intensities.size,
+        N_VELOCITY,
+    )
+    assert TABLE.fluid_intensities[0] == TABLE.defect_intensities[0] == 0.0
+    assert math.isclose(TABLE.spin_exchange_rate, ONE_BEAM["D2"].spin_exchange_rate)
+
+
+def _cell(nodes, intensity):
+    """Lower node and weight of intensity: linear in I on [0, nodes[1]], in log I above."""
+    i = int(np.searchsorted(nodes[1:-1], intensity, side="right"))
+    if i == 0:
+        return i, intensity / nodes[1]
+    else:
+        return i, math.log(intensity / nodes[i]) / math.log(nodes[i + 1] / nodes[i])
+
+
+def _bilinear(values, table, fluid, defect):
+    """Interpolate values (n_f, n_d, ...) at (I_f, I_d), written out corner by corner."""
+    (i, s), (k, t) = (
+        _cell(table.fluid_intensities, fluid),
+        _cell(table.defect_intensities, defect),
+    )
+    low = (1 - t) * values[i, k] + t * values[i, k + 1]
+    high = (1 - t) * values[i + 1, k] + t * values[i + 1, k + 1]
+    return (1 - s) * low + s * high
+
+
+def _local_state(table, fluid, defect):
+    """Steady populations F_j of each class in a uniform beam: S_j F_j = S0_j p_th."""
+    generator = _bilinear(table.generator, table, fluid, defect)
+    thermal = table.thermal
+    drive = np.einsum("vgh,h->vg", generator - table.generator[0, 0], thermal)
+    return thermal + np.stack(
+        [
+            np.linalg.solve(-block, rhs)
+            for block, rhs in zip(generator, drive, strict=True)
+        ]
+    )
+
+
+def _readout(table, line, fluid, defect, populations):
+    """sum_j a_j F_j / t_j F_j with the rows interpolated at (I_f, I_d)."""
+    readout = _bilinear(table.readout[line], table, fluid, defect)
+    trace = _bilinear(table.trace, table, fluid, defect)
+    return complex(
+        np.sum(np.sum(readout * populations, 1) / np.sum(trace * populations, 1))
+    )
+
+
+def _uniform(table, fluid, defect):
+    """chi_maps of a uniform pair of beams on an infinite plane: (chi per line, chi_zero)."""
+    x = np.linspace(-PLANE_HALF_WIDTH, PLANE_HALF_WIDTH, PLANE_POINTS)
+    medium = two_beam_medium(
+        plane_grid(x, x, math.inf),
+        table,
+        Transport(table.speed, table.spin_exchange_rate, math.inf),
+    )
+    shape = (PLANE_POINTS, PLANE_POINTS)
+    chi, _ = chi_maps(
+        medium,
+        np.full(shape, fluid),
+        np.full(shape, defect),
+        tolerance=SOLVE_TOLERANCE,
+    )
+    return {line: np.asarray(chi[line]) for line in chi}, medium.chi_zero
+
+
+def test_both_beams_off_node_are_the_local_solve():
+    """A uniform pair of beams is tier 1: S F = S0 p_th per class, bilinear nodes by hand."""
+    assert MIXED.fluid_intensities.size != MIXED.defect_intensities.size
+    chi, chi_zero = _uniform(MIXED, *OFF_NODE)
+    populations = _local_state(MIXED, *OFF_NODE)
+    for line in TWO_BEAM_LINES:
+        expected = _readout(MIXED, line, *OFF_NODE, populations)
+        np.testing.assert_allclose(
+            chi[line],
+            expected,
+            rtol=0,
+            atol=UNIFORM_RTOL * abs(expected - chi_zero[line]),
+        )
+
+
+def test_interior_nodes_sit_at_their_intensities():
+    """Off-diagonal nodes of MIXED equal diagonal nodes of a table built at those intensities."""
+    corner = build_two_beam_table(
+        TEMPERATURE,
+        FLUID_DETUNING,
+        DEFECT_DETUNING,
+        local_rate=LOCAL_RATE,
+        fluid_range=CORNER_FLUID,
+        defect_range=CORNER_DEFECT,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    for mixed, own in CORNERS:
+        assert MIXED.fluid_intensities[mixed[0]] == corner.fluid_intensities[own[0]]
+        assert MIXED.defect_intensities[mixed[1]] == corner.defect_intensities[own[1]]
+        np.testing.assert_array_equal(MIXED.generator[mixed], corner.generator[own])
+        for line in TWO_BEAM_LINES:
+            np.testing.assert_array_equal(
+                MIXED.readout[line][mixed], corner.readout[line][own]
+            )
+
+
+def test_fluid_edge_slope_is_the_weak_fluid_limit():
+    """At I_f = 0 chi_D2 reads the d readout / d Omega slope; a 1e-3 W/m^2 fluid node agrees."""
+    table = build_two_beam_table(
+        TEMPERATURE,
+        FLUID_DETUNING,
+        DEFECT_DETUNING,
+        local_rate=LOCAL_RATE,
+        fluid_range=EDGE_FLUID,
+        defect_range=CORNER_DEFECT,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    defect = OFF_NODE[1]
+    edge, chi_zero = _uniform(table, 0.0, defect)
+    weak, _ = _uniform(table, EDGE_FLUID[0], defect)
+    shift = abs(edge["D2"][0, 0] - chi_zero["D2"])
+    np.testing.assert_allclose(weak["D2"], edge["D2"], rtol=0, atol=EDGE_RTOL * shift)
+
+
+def test_weak_defect_cross_term_is_linear():
+    """Delta chi_D2 from a weak defect doubles with I_d and is the first-order response.
+
+    F = F_f + I_d F1 with F1 = -S_f^-1 (dS/dI_d) F_f per class; the rows move by I_d da, I_d dt.
+    """
+    fluid = OFF_NODE[0]
+    alone, _ = _uniform(MIXED, fluid, 0.0)
+    once, _ = _uniform(MIXED, fluid, WEAK_DEFECT)
+    twice, _ = _uniform(MIXED, fluid, 2 * WEAK_DEFECT)
+    cross = once["D2"][0, 0] - alone["D2"][0, 0]
+    np.testing.assert_allclose(
+        twice["D2"][0, 0] - alone["D2"][0, 0], 2 * cross, rtol=WEAK_RTOL
+    )
+    node = MIXED.defect_intensities[1]
+    populations = _local_state(MIXED, fluid, 0.0)
+    rows = {
+        name: _bilinear(values, MIXED, fluid, 0.0)
+        for name, values in (
+            ("S", MIXED.generator),
+            ("a", MIXED.readout["D2"]),
+            ("t", MIXED.trace),
+        )
+    }
+    slopes = {
+        name: (_bilinear(values, MIXED, fluid, node) - rows[name]) / node
+        for name, values in (
+            ("S", MIXED.generator),
+            ("a", MIXED.readout["D2"]),
+            ("t", MIXED.trace),
+        )
+    }
+    first = np.stack(
+        [
+            np.linalg.solve(-block, slope @ state)
+            for block, slope, state in zip(
+                rows["S"], slopes["S"], populations, strict=True
+            )
+        ]
+    )
+    read = np.sum(rows["a"] * populations, 1)
+    norm = np.sum(rows["t"] * populations, 1)
+    expected = np.sum(
+        (np.sum(slopes["a"] * populations + rows["a"] * first, 1)) / norm
+        - read * np.sum(slopes["t"] * populations + rows["t"] * first, 1) / norm**2
+    )
+    np.testing.assert_allclose(cross / WEAK_DEFECT, expected, rtol=WEAK_RTOL)

@@ -12,6 +12,10 @@ import pytest
 from alkalichi import cuda, native, nonlocal_chi
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
+from alkalichi.constants import (
+    SPIN_EXCHANGE_CROSS_SECTION,
+    VELOCITY_CHANGING_CROSS_SECTION,
+)
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
@@ -72,6 +76,14 @@ WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
+SKUPIN_CROSS_SECTION = (
+    2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2
+)
+AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
+AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
+AXIAL_MIN_SHIFT = (
+    1e-3  # redrawing v_z moves chi by more than this of |chi - chi(0)|; measured 5.9e-3
+)
 
 BASIS = production_basis()
 SUP = build_superoperators(BASIS)
@@ -94,6 +106,15 @@ CONSERVING_TABLE = build_pumping_table(
     intensity_max=NODES[1],
     points_per_decade=1,
     n_velocity=N_VELOCITY,
+)
+AXIAL_TABLE = build_pumping_table(
+    TEMPERATURE,
+    DETUNING,
+    local_rate=float(RATES.transit),
+    intensity_min=NODES[0],
+    intensity_max=NODES[1],
+    points_per_decade=1,
+    n_velocity=AXIAL_VELOCITY,
 )
 RADIAL = radial_grid(
     256, 25e-3
@@ -736,3 +757,86 @@ def test_weak_beam_follows_ballistic_green_function():
         rtol=1e-5,
         atol=1e-5 * np.abs(expected).max(),
     )
+
+
+def test_velocity_changing_default_is_the_spin_exchange_rate():
+    """gamma_c = R_SE sigma_vc / sigma_SE, and the default sigma_vc keeps it bitwise R_SE."""
+    assert VELOCITY_CHANGING_CROSS_SECTION == SPIN_EXCHANGE_CROSS_SECTION
+    transport = default_transport(CONSERVING_TABLE)
+    assert transport.rate == CONSERVING_TABLE.spin_exchange_rate
+    assert not transport.axial_redistribution
+    scaled = default_transport(
+        CONSERVING_TABLE, velocity_changing_cross_section=SKUPIN_CROSS_SECTION
+    )
+    assert scaled.rate == pytest.approx(
+        CONSERVING_TABLE.spin_exchange_rate
+        * SKUPIN_CROSS_SECTION
+        / SPIN_EXCHANGE_CROSS_SECTION,
+        rel=1e-15,
+    )
+    with pytest.raises(ValueError, match="rate"):
+        default_transport(CONSERVING_TABLE, velocity_changing_cross_section=0.0)
+
+
+def _redistributed_tier1(table, node, rate):
+    """Uniform beam, infinite cell: gamma_c (delta_j - sum_k w_k delta_k) - S_j delta_j = (S_j - S0_j) p_th."""
+    generator = np.asarray(table.generator[node])
+    n_velocity, n_g = generator.shape[:2]
+    weights = doppler_mesh(n_velocity)[1]
+    mixing = np.kron(
+        np.eye(n_velocity) - np.outer(np.ones(n_velocity), weights / weights.sum()),
+        np.eye(n_g),
+    )
+    system = rate * mixing - _block_diagonal(generator)
+    thermal = np.asarray(table.thermal)
+    drive = np.einsum("vgh,h->vg", generator - np.asarray(table.generator[0]), thermal)
+    populations = thermal + np.linalg.solve(system, drive.ravel()).reshape(
+        n_velocity, n_g
+    )
+    readout, trace = np.asarray(table.readout[node]), np.asarray(table.trace[node])
+    return complex(
+        np.sum(np.sum(readout * populations, 1) / np.sum(trace * populations, 1))
+    )
+
+
+def _block_diagonal(blocks):
+    n_velocity, n_g = blocks.shape[:2]
+    out = np.zeros((n_velocity * n_g, n_velocity * n_g))
+    for j in range(n_velocity):
+        out[j * n_g : (j + 1) * n_g, j * n_g : (j + 1) * n_g] = blocks[j]
+    return out
+
+
+def _uniform_chi(table, axial):
+    """Susceptibility of a uniform beam at table node AXIAL_NODE on an infinite plane, method "jax"."""
+    x = np.linspace(-1e-3, 1e-3, 8)
+    transport = Transport(
+        table.speed, table.spin_exchange_rate, math.inf, axial_redistribution=axial
+    )
+    medium = nonlocal_medium(plane_grid(x, x, math.inf), table, transport)
+    intensity = float(table.intensities[AXIAL_NODE])
+    chi, _ = chi_map(medium, np.full((8, 8), intensity), tolerance=1e-12)
+    return np.asarray(chi), medium.chi_zero
+
+
+def test_axial_redistribution_of_a_uniform_beam_is_the_coupled_local_solve():
+    """A collision redraws v_z too: the classes couple through gamma_c sum_k w_k delta_k."""
+    per_class, chi_zero = _uniform_chi(AXIAL_TABLE, axial=False)
+    chi, _ = _uniform_chi(AXIAL_TABLE, axial=True)
+    pumped = np.abs(per_class - chi_zero).max()
+    assert np.abs(chi - per_class).max() > AXIAL_MIN_SHIFT * pumped
+    expected = _redistributed_tier1(
+        AXIAL_TABLE, AXIAL_NODE, AXIAL_TABLE.spin_exchange_rate
+    )
+    np.testing.assert_allclose(chi, expected, rtol=0, atol=1e-10 * pumped)
+
+
+@pytest.mark.parametrize("method", ["native", "metal", "cuda"])
+def test_axial_redistribution_needs_jax(method):
+    x = np.linspace(-1e-3, 1e-3, 4)
+    transport = Transport(
+        CONSERVING_TABLE.speed, CONSERVING_TABLE.spin_exchange_rate, math.inf, True
+    )
+    medium = nonlocal_medium(plane_grid(x, x, math.inf), CONSERVING_TABLE, transport)
+    with pytest.raises(ValueError, match="axial_redistribution needs 'jax'"):
+        chi_map(medium, np.ones((4, 4)), method=method)

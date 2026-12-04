@@ -36,8 +36,20 @@ from alkalichi.ballistic import (
     embed,
     kernel_multiplier,
 )
-from alkalichi.constants import CELL_RADIUS
-from alkalichi.pumping import PumpingTable, interpolate_rows, interpolation_weights
+from alkalichi.constants import (
+    CELL_RADIUS,
+    SPIN_EXCHANGE_CROSS_SECTION,
+    VELOCITY_CHANGING_CROSS_SECTION,
+)
+from alkalichi.doppler import doppler_mesh
+from alkalichi.pumping import (
+    TWO_BEAM_LINES,
+    PumpingTable,
+    TwoBeamTable,
+    interpolate_grid,
+    interpolate_rows,
+    interpolation_weights,
+)
 
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l: 6.8e-6 at w = 2.23 mm, 1.3e-4 at w = 8 mm, 5 W (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6, cold (docs/reference/tier2-accuracy.md); warm, on a 200-slab NLSE march, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
@@ -88,15 +100,26 @@ START_SCALE_RANGE = 3.0  # a scaled start takes S / S_k in [1/3, 3]: the largest
 class Transport:
     """Ballistic transport of the ground populations.
 
+    Velocity-changing collisions keep the internal state; spin exchange, the other collision
+    channel, resets it and sits in the table's generator S at R_SE. Without
+    axial_redistribution a collision redraws v_perp and keeps v_z, so each Doppler class is
+    transported on its own (the BGK closure of docs/explanation/nonlocal.md); with it, the
+    collision redraws the whole velocity from the Maxwellian, and class j gains
+    gamma_c sum_k w_k F_k (w the Doppler weights, normalised) instead of gamma_c F_j, which
+    couples the classes: they are solved in one GMRES, whose Krylov basis holds every class
+    (about 5x the peak memory of the per-class solve at 23 classes, see _solve).
+
     Attributes:
         speed: Most probable speed u, m/s; 0 means no transport (tier 1 per pixel).
-        rate: Velocity-randomising collision rate gamma_c > 0, s^-1.
+        rate: Velocity-changing collision rate gamma_c > 0, s^-1.
         cell_radius: Inner cell radius R, m; math.inf for no wall (plane grids only).
+        axial_redistribution: Whether a collision also redraws v_z; method "jax" only.
     """
 
     speed: float
     rate: float
     cell_radius: float
+    axial_redistribution: bool = False
 
     def __post_init__(self) -> None:
         """Raise ValueError unless rate > 0 (G~(0) = 1/gamma_c), speed >= 0 and cell_radius > 0."""
@@ -110,18 +133,30 @@ class Transport:
 
 
 def default_transport(
-    table: PumpingTable, cell_radius: float = CELL_RADIUS
+    table: PumpingTable | TwoBeamTable,
+    cell_radius: float = CELL_RADIUS,
+    *,
+    velocity_changing_cross_section: float = VELOCITY_CHANGING_CROSS_SECTION,
 ) -> Transport:
-    """Transport at the table's temperature with gamma_c = R_SE (sigma_vc = sigma_SE).
+    """Transport at the table's temperature, gamma_c = R_SE sigma_vc / sigma_SE, v_z kept.
+
+    Both rates are N sigma <|v - w|> (alkalichi.rates.spin_exchange_rate), so gamma_c
+    scales R_SE by sigma_vc / SPIN_EXCHANGE_CROSS_SECTION (1 by default: gamma_c = R_SE).
 
     Args:
-        table: Pumping table, for u and R_SE.
+        table: One-beam or two-beam pumping table, for u and R_SE.
         cell_radius: Inner cell radius, m.
+        velocity_changing_cross_section: sigma_vc, m^2; no thermal Rb-Rb measurement exists,
+            Skupin et al. (PRL 98, 263902) use 2.5e-17.
 
     Returns:
         The Transport.
+
+    Raises:
+        ValueError: Unless sigma_vc > 0 (Transport needs gamma_c > 0).
     """
-    return Transport(table.speed, table.spin_exchange_rate, cell_radius)
+    ratio = velocity_changing_cross_section / SPIN_EXCHANGE_CROSS_SECTION
+    return Transport(table.speed, table.spin_exchange_rate * ratio, cell_radius)
 
 
 @dataclass(frozen=True)
@@ -227,20 +262,30 @@ def nonlocal_medium(
         ValueError: If a radial grid does not reach RADIAL_WALL_MARGIN mean free paths beyond a
             finite wall, or if a plane grid's box does not hold the window and the cell.
     """
-    _check_grid(grid, transport)
-    radius = grid.radius()
-    multiplier = kernel_multiplier(grid.wavenumber(), transport.speed, transport.rate)
+    convolve, mask, weight = _grid_parts(grid, transport)
     return NonlocalMedium(
         grid=grid,
         table=table,
         transport=transport,
-        convolve=grid.convolver(multiplier),
-        mask=jnp.asarray(radius < transport.cell_radius, dtype=float),
+        convolve=convolve,
+        mask=mask,
         outside=jnp.asarray(table.generator[0]),
-        weight=jnp.asarray(
-            radius if isinstance(grid, RadialGrid) else np.ones_like(radius)
-        ),
+        weight=weight,
         chi_zero=_chi_zero(table),
+    )
+
+
+def _grid_parts(
+    grid: PlaneGrid | RadialGrid, transport: Transport
+) -> tuple[tree_util.Partial, Array, Array]:
+    """The convolution with G, the cell mask and the area weight of a grid, after _check_grid."""
+    _check_grid(grid, transport)
+    radius = grid.radius()
+    multiplier = kernel_multiplier(grid.wavenumber(), transport.speed, transport.rate)
+    return (
+        grid.convolver(multiplier),
+        jnp.asarray(radius < transport.cell_radius, dtype=float),
+        jnp.asarray(radius if isinstance(grid, RadialGrid) else np.ones_like(radius)),
     )
 
 
@@ -315,6 +360,35 @@ def _preconditioned(
 ) -> Array:
     """A M y, with the per-pixel right preconditioner M = (1 - tau S)^-1."""
     return _operator(
+        _apply_pixels(
+            preconditioner, preconditioner_outside, field, window_shape, offset
+        ),
+        window_shape=window_shape,
+        offset=offset,
+        **operator,
+    )
+
+
+def _redistributed(
+    deviation, convolve, mask, generator, outside, rate, mixing, window_shape, offset
+) -> Array:
+    """A delta = delta - m G * [gamma_c sum_k w_k delta_k + S delta], all classes at once.
+
+    mixing holds the normalised Doppler weights w_k: a collision redraws v_z too
+    (Transport.axial_redistribution).
+    """
+    mean = jnp.tensordot(mixing, deviation, axes=1)
+    pumped = rate * mean[None] + _apply_pixels(
+        generator, outside, deviation, window_shape, offset
+    )
+    return deviation - mask * convolve(pumped)
+
+
+def _preconditioned_mixed(
+    field, preconditioner, preconditioner_outside, window_shape, offset, **operator
+) -> Array:
+    """A M y of _redistributed, with M = (1 - tau S)^-1 per class and pixel."""
+    return _redistributed(
         _apply_pixels(
             preconditioner, preconditioner_outside, field, window_shape, offset
         ),
@@ -409,8 +483,12 @@ def _solve_class(
     offset,
     restart,
     maxiter,
+    mixing=None,
 ):
     """Right-preconditioned GMRES for the delta of the classes in the leading axis.
+
+    With mixing (normalised Doppler weights) the operator is _redistributed and the leading
+    axis must hold every class; drive then holds every class's norm.
 
     GMRES solves A M y = b with M = (1 - tau S)^-1 per pixel, so its residual is the true one;
     delta = M y, and the warm start is y0 = (1 - tau S) delta0. It stops at |b - A M y| <=
@@ -432,10 +510,15 @@ def _solve_class(
         "window_shape": window_shape,
         "offset": offset,
     }
+    if mixing is None:
+        operator, preconditioned_operator = _operator, _preconditioned
+    else:
+        operator, preconditioned_operator = _redistributed, _preconditioned_mixed
+        common["mixing"] = mixing
     preconditioner = _pixel_inverse(generator, tau)
     preconditioner_outside = _pixel_inverse(outside, tau)
     system = tree_util.Partial(
-        _preconditioned,
+        preconditioned_operator,
         preconditioner=preconditioner,
         preconditioner_outside=preconditioner_outside,
         **common,
@@ -456,7 +539,7 @@ def _solve_class(
     solution = scale * _apply_pixels(
         preconditioner, preconditioner_outside, preconditioned, window_shape, offset
     )
-    error = jnp.linalg.norm(_operator(solution, **common) - rhs)
+    error = jnp.linalg.norm(operator(solution, **common) - rhs)
     return jnp.where(dark, 0.0, solution), jnp.where(
         dark, 0.0, error / jnp.where(dark, 1.0, reference)
     )
@@ -514,6 +597,50 @@ def _solve(
     return solution[:, 0], jnp.max(residual)
 
 
+@functools.partial(
+    jax.jit, static_argnames=("window_shape", "offset", "restart", "maxiter")
+)
+def _solve_mixed(
+    rhs,
+    initial,
+    tolerance,
+    tau,
+    drive,
+    convolve,
+    mask,
+    generator,
+    outside,
+    rate,
+    mixing,
+    window_shape,
+    offset,
+    restart,
+    maxiter,
+):
+    """Solve delta of all classes in one GMRES: a collision redraws v_z, which couples them.
+
+    Same arguments as _solve, plus mixing, the normalised Doppler weights; the residual is
+    that of the whole system, relative to tau |m (S - S0) p_th| over every class.
+    """
+    return _solve_class(
+        rhs,
+        initial,
+        generator,
+        outside,
+        drive,
+        tolerance=tolerance,
+        tau=tau,
+        convolve=convolve,
+        mask=mask,
+        rate=rate,
+        window_shape=window_shape,
+        offset=offset,
+        restart=restart,
+        maxiter=maxiter,
+        mixing=mixing,
+    )
+
+
 @jax.jit
 def _chi(deviation_window, thermal, readout, trace) -> Array:
     """Susceptibility sum_j (readout_j . F_j) / (trace_j . F_j), F = p_th + delta; arrays (n_v, g, *grid)."""
@@ -544,9 +671,10 @@ def _check_method(grid: PlaneGrid | RadialGrid, method: str) -> None:
 
 
 def _default_method(medium: NonlocalMedium, intensity) -> str:
-    """The default solver: native on a plane grid with the extension and a concrete intensity."""
+    """The default solver: native on a plane grid with the extension, a concrete intensity and v_z kept."""
     concrete = not isinstance(intensity, Tracer)
-    if concrete and isinstance(medium.grid, PlaneGrid) and native.available():
+    library = not medium.transport.axial_redistribution and native.available()
+    if concrete and isinstance(medium.grid, PlaneGrid) and library:
         return "native"
     else:
         return "jax"
@@ -1028,13 +1156,53 @@ def _jax_chi_map(
     # NumPy's pairwise sum, as the library methods (np.sum would call the JAX array's own sum)
     intensity_sum = float(np.sum(np.asarray(intensity)))
     guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
+    state = _jax_state(
+        medium, generator, rhs, tau, guess, initial, intensity_sum, tolerance
+    )
+    return _chi(
+        crop(state.deviation, window_shape, offset), thermal, readout, trace
+    ), state
+
+
+def _jax_state(
+    medium: "NonlocalMedium | TwoBeamMedium",
+    generator: Array,
+    rhs: Array,
+    tau: Array,
+    guess: Array,
+    initial: SlabState | None,
+    intensity_sum: float,
+    tolerance: float,
+) -> SlabState:
+    """Solve a slab by the jitted JAX GMRES, per class (_solve) or coupled (_solve_mixed).
+
+    Args:
+        medium: One-beam or two-beam medium.
+        generator: Per-pixel S on the window, (n_velocity, n_g, n_g, *window).
+        rhs: Right-hand side on the box, (n_velocity, n_g, *box).
+        tau: Dwell time of the preconditioner, s.
+        guess: Initial deviation on the box.
+        initial: Previous slab's state, or None.
+        intensity_sum: Sum of the slab's intensity over the window, W/m^2.
+        tolerance: Relative residual of the linear solve.
+
+    Returns:
+        The converged SlabState.
+
+    Raises:
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+    """
+    grid = medium.grid
+    window_shape = grid.window_shape()
+    offset = tuple(grid.offset)
     if float(jnp.linalg.norm(rhs)) == 0.0:
         state = _next_state(initial, jnp.zeros_like(rhs), 0.0, intensity_sum)
     else:
+        thermal = jnp.asarray(medium.table.thermal)
         drive = _drive_norms(
             generator, medium.outside, thermal, medium.mask, window_shape, offset
         )
-        solution, residual = _solve(
+        arguments = (
             rhs,
             guess,
             tolerance,
@@ -1045,16 +1213,24 @@ def _jax_chi_map(
             generator,
             medium.outside,
             medium.transport.rate,
-            window_shape,
-            offset,
-            KRYLOV_DIMENSION,
-            MAX_RESTARTS,
         )
+        if medium.transport.axial_redistribution:
+            weights = doppler_mesh(medium.table.n_velocity)[1]
+            mixing = jnp.asarray(weights / np.sum(weights))
+            solution, residual = _solve_mixed(
+                *arguments,
+                mixing,
+                window_shape,
+                offset,
+                KRYLOV_DIMENSION,
+                MAX_RESTARTS,
+            )
+        else:
+            solution, residual = _solve(
+                *arguments, window_shape, offset, KRYLOV_DIMENSION, MAX_RESTARTS
+            )
         state = _next_state(initial, solution, float(residual), intensity_sum)
-    state = _converged(state, tolerance)
-    return _chi(
-        crop(state.deviation, window_shape, offset), thermal, readout, trace
-    ), state
+    return _converged(state, tolerance)
 
 
 def _fine_factors(
@@ -1434,10 +1610,15 @@ def chi_map(
           alike (it lives on the window), but not a medium of another factor, whose window
           differs (ValueError "fits neither").
     """
-    if method is None:
-        method = _default_method(medium, intensity)
-    else:
-        _check_method(medium.grid, method)
+    match method:
+        case None:
+            method = _default_method(medium, intensity)
+        case _ if medium.transport.axial_redistribution and method != "jax":
+            raise ValueError(
+                f"method {method!r} keeps v_z through collisions; axial_redistribution needs 'jax'"
+            )
+        case _:
+            _check_method(medium.grid, method)
     factors = _fine_factors(np.shape(intensity), medium.grid.window_shape())
     if any(factor != 1 for factor in factors):
         return _fine_chi_map(medium, intensity, factors, initial, tolerance, method)
@@ -1449,3 +1630,216 @@ def chi_map(
         return _jax_chi_map(
             medium, jnp.asarray(intensity, dtype=float), initial, tolerance
         )
+
+
+@dataclass(frozen=True)
+class TwoBeamMedium:
+    """Everything of a two-beam slab solve that does not depend on the intensity maps.
+
+    Attributes:
+        grid: Plane or radial grid.
+        table: Two-beam pumping table.
+        transport: Transport parameters.
+        convolve: G * field over the grid's trailing axes (a jax Partial).
+        mask: 1 inside the cell, 0 outside, on the box.
+        outside: S with both beams off per class, (n_velocity, n_s, n_s), applied off the window.
+        weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
+        chi_zero: Line name mapped to its total chi with both beams off (thermal state); complex.
+    """
+
+    grid: PlaneGrid | RadialGrid
+    table: TwoBeamTable
+    transport: Transport
+    convolve: tree_util.Partial
+    mask: Array
+    outside: Array
+    weight: Array
+    chi_zero: dict[str, complex]
+
+    @property
+    def wavelength(self) -> dict[str, float]:
+        """Line name mapped to its vacuum wavelength, m."""
+        return self.table.wavelength
+
+
+def two_beam_medium(
+    grid: PlaneGrid | RadialGrid, table: TwoBeamTable, transport: Transport
+) -> TwoBeamMedium:
+    """Precompute the kernel multiplier, the cell mask and the dark-pixel generator of two beams.
+
+    Args:
+        grid: Plane grid (built with the same cell radius) or radial grid.
+        table: Two-beam pumping table.
+        transport: Transport parameters.
+
+    Returns:
+        The TwoBeamMedium.
+
+    Raises:
+        ValueError: As nonlocal_medium.
+    """
+    convolve, mask, weight = _grid_parts(grid, transport)
+    thermal = jnp.asarray(table.thermal)
+    zero = jnp.zeros((table.n_velocity, thermal.size))
+    trace = jnp.asarray(table.trace[0, 0])
+    return TwoBeamMedium(
+        grid=grid,
+        table=table,
+        transport=transport,
+        convolve=convolve,
+        mask=mask,
+        outside=jnp.asarray(table.generator[0, 0]),
+        weight=weight,
+        chi_zero={
+            line: complex(_chi(zero, thermal, jnp.asarray(row[0, 0]), trace))
+            for line, row in table.readout.items()
+        },
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("window_shape", "box_shape", "offset"))
+def _two_beam_slab_data(
+    intensities,
+    nodes,
+    generator,
+    readouts,
+    trace,
+    thermal,
+    convolve,
+    mask,
+    weight,
+    window_shape,
+    box_shape,
+    offset,
+):
+    """Per-pixel generator, readouts and trace on the window; right-hand side; dwell time.
+
+    As _slab_data, with bilinear interpolation in (I_f, I_d) (interpolate_grid). The dwell
+    time is that of the drive map |(S - S0) s_th| per pixel, over classes and coordinates: for
+    one weak beam it is proportional to the intensity, as in _slab_data, and with two beams
+    it weighs each by the pumping it does.
+    """
+    n_grid = len(offset)
+    weights = tuple(
+        interpolation_weights(node, intensity)
+        for node, intensity in zip(nodes, intensities, strict=True)
+    )
+    pixel_generator = _move_grid_last(interpolate_grid(generator, *weights), n_grid)
+    pixel_readouts = tuple(
+        _move_grid_last(interpolate_grid(readout, *weights), n_grid)
+        for readout in readouts
+    )
+    pixel_trace = _move_grid_last(interpolate_grid(trace, *weights), n_grid)
+    thermal_window = jnp.broadcast_to(
+        thermal[None, :, *([None] * n_grid)], pixel_trace.shape
+    )
+    dark = generator[0, 0][..., *([None] * n_grid)]
+    drive = _apply_generator(pixel_generator - dark, thermal_window)
+    window_mask = crop(mask, window_shape, offset)
+    rhs = mask * convolve(embed(window_mask * drive, box_shape, offset))
+    strength = jnp.sqrt(jnp.sum(drive * drive, axis=(0, 1)))
+    tau = _dwell_time(
+        embed(window_mask * strength, box_shape, offset), convolve, weight
+    )
+    return pixel_generator, pixel_readouts, pixel_trace, rhs, tau
+
+
+def _two_beam_initial(
+    initial: SlabState | None, box: tuple, intensity_sum: float
+) -> Array:
+    """The initial deviation of chi_maps, extrapolated as _jax_initial from box deviations only.
+
+    Raises:
+        ValueError: If a deviation of the state is not of the box shape.
+    """
+    if initial is None:
+        return jnp.zeros(box)
+    else:
+        deviations = _deviations(initial)
+        shapes = {tuple(np.shape(d)) for d in deviations}
+        if shapes != {box}:
+            raise ValueError(
+                f"initial state shapes {sorted(shapes)} do not fit the medium's box {box}"
+            )
+        else:
+            return _extrapolate(
+                tuple(jnp.asarray(d) for d in deviations),
+                _start_coefficients(
+                    len(deviations), initial.intensity_sums, intensity_sum
+                ),
+            )
+
+
+def chi_maps(
+    medium: TwoBeamMedium,
+    fluid_intensity,
+    defect_intensity,
+    initial: SlabState | None = None,
+    tolerance: float = SOLVE_TOLERANCE,
+) -> tuple[dict[str, Array], SlabState]:
+    """Nonlocal susceptibilities of both lines of one slab for two frozen intensity maps.
+
+    The slow ground block (TwoBeamTable) of each class is transported and pumped by both
+    beams; chi of each line is read out with its own row. Solved by the jitted JAX GMRES
+    (chi_map's method "jax"), on the window only (no fine readout).
+
+    Memory: the solve holds S and its preconditioner (1 - tau S)^-1 for every window pixel
+    and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 18 on the Zeeman basis): 2.9 GB
+    each on a 256 x 256 window with 17 classes, 90 MB each on a 2048-node radial grid. So
+    it suits radial grids and small plane windows; an NLSE-size plane window needs a native
+    port that interpolates the four (I_f, I_d) nodes per pixel on the fly.
+
+    Args:
+        medium: Precomputed two-beam medium.
+        fluid_intensity: I_f on the grid window, W/m^2: (n_x, n_y) on a plane grid, (n,) on a
+            radial grid.
+        defect_intensity: I_d, the same shape.
+        initial: Previous slab's state; None starts from delta = 0. It is extrapolated as in
+            chi_map, with the intensity sum of both beams.
+        tolerance: Relative residual of the linear solve.
+
+    Returns:
+        Line name ("D2", "D1") mapped to chi on the window, complex; and the SlabState (box
+        deviation ``(n_velocity, n_s, *box_shape)``).
+
+    Raises:
+        ValueError: If the two maps differ in shape or are not the window's shape.
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+    """
+    grid, table = medium.grid, medium.table
+    window_shape = grid.window_shape()
+    fluid = jnp.asarray(fluid_intensity, dtype=float)
+    defect = jnp.asarray(defect_intensity, dtype=float)
+    if not fluid.shape == defect.shape == tuple(window_shape):
+        raise ValueError(
+            f"both intensities must have the window's shape {tuple(window_shape)}, got "
+            f"{fluid.shape} and {defect.shape}"
+        )
+    else:
+        pass
+    offset = tuple(grid.offset)
+    thermal = jnp.asarray(table.thermal)
+    generator, readouts, trace, rhs, tau = _two_beam_slab_data(
+        (fluid, defect),
+        (jnp.asarray(table.fluid_intensities), jnp.asarray(table.defect_intensities)),
+        jnp.asarray(table.generator),
+        tuple(jnp.asarray(table.readout[line]) for line in TWO_BEAM_LINES),
+        jnp.asarray(table.trace),
+        thermal,
+        medium.convolve,
+        medium.mask,
+        medium.weight,
+        window_shape,
+        tuple(grid.box_shape),
+        offset,
+    )
+    intensity_sum = float(np.sum(np.asarray(fluid)) + np.sum(np.asarray(defect)))
+    guess = _two_beam_initial(initial, rhs.shape, intensity_sum)
+    state = _jax_state(
+        medium, generator, rhs, tau, guess, initial, intensity_sum, tolerance
+    )
+    window = crop(state.deviation, window_shape, offset)
+    return {
+        line: _chi(window, thermal, readout, trace)
+        for line, readout in zip(TWO_BEAM_LINES, readouts, strict=True)
+    }, state

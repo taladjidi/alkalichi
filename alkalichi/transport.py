@@ -37,7 +37,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-from alkalichi.constants import CELL_RADIUS, RB87, SPIN_EXCHANGE_CROSS_SECTION
+from alkalichi.constants import CELL_RADIUS, RB87, VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.rates import most_probable_speed, number_density
 
 EVENT_CAPACITY = 4  # event slots per atom and step; at 150 C, 1 us steps: 1.1e-5 of atom-steps had 4 or more events, 2 of 3e6 had 5 (1e6 atoms, 3 steps, seed 0)
@@ -130,10 +130,10 @@ class Kinetics:
 
 
 def default_kinetics(temperature: float, length: float) -> Kinetics:
-    """Kinetics of the 87Rb cell at temperature T, with sigma_vc = sigma_SE as tier 2.
+    """Kinetics of the 87Rb cell at temperature T, sigma_vc = VELOCITY_CHANGING_CROSS_SECTION.
 
-    Tier 2's default_transport sets gamma_c = R_SE; the same cross section here gives the
-    same mean collision rate. Sweep sigma_vc with dataclasses.replace.
+    Tier 2's default_transport takes gamma_c from the same cross section, so both tiers have
+    the same mean collision rate. Sweep sigma_vc with dataclasses.replace.
 
     Args:
         temperature: Cell temperature, K.
@@ -145,7 +145,7 @@ def default_kinetics(temperature: float, length: float) -> Kinetics:
     return Kinetics(
         speed=float(most_probable_speed(temperature, RB87.mass)),
         density=float(number_density(temperature)),
-        cross_section=SPIN_EXCHANGE_CROSS_SECTION,
+        cross_section=VELOCITY_CHANGING_CROSS_SECTION,
         radius=CELL_RADIUS,
         length=length,
     )

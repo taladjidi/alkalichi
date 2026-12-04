@@ -23,12 +23,17 @@ import numpy as np
 from jax import Array
 
 from alkalichi import native
-from alkalichi.basis import Basis
+from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import SuperOperators, _superoperators
+from alkalichi.liouvillian import (
+    SuperOperators,
+    _superoperators,
+    build_superoperators,
+    polarisation_sector,
+)
 from alkalichi.rates import most_probable_speed
-from alkalichi.steady import assemble_liouvillian
+from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
 from alkalichi.susceptibility import (
     Rates,
     chi_prefactor,
@@ -50,6 +55,27 @@ from alkalichi.table import (
 PUMPING_POINTS_PER_DECADE = 64  # log-I nodes per decade; the interpolation error scales as h^2 and was measured at 1e-4 relative chi with 64 per decade (150 C, -2 GHz, w 2.23 mm chi(I) map)
 WAIST_FOR_RATES = 1.0  # m; collision_rates needs a waist for Gamma_t, which tier 2 replaces by local_rate
 PUMPING_CHUNKS = 8  # node chunks solved on concurrent threads; 70 ms against 321 ms in one call, bit-identical (385 nodes, 23 classes, M3 Max; benchmarks/profiles/2026-12-03-setup-cost.md)
+TWO_BEAM_LINES = (
+    "D2",
+    "D1",
+)  # (fluid, defect) lines of the two-beam table; owner 2026-12-04
+TWO_BEAM_REFERENCES = {
+    "D2": "F2_F3p",
+    "D1": "D1_F2_F2p",
+}  # detuning reference of each line; owner 2026-12-04
+TWO_BEAM_POLARISATION = {
+    "D2": "x",
+    "D1": "y",
+}  # crossed linear polarisations, beams co-propagating along z; owner 2026-12-04
+TWO_BEAM_ISOTOPE = "Rb87"  # pure 87Rb cell; owner 2026-12-04
+TWO_BEAM_RESOLUTION = (
+    "zeeman"  # crossed beams need the Zeeman half-turn sector (512 coordinates)
+)
+FLUID_INTENSITY_MIN = 1e2  # W/m^2; lowest positive fluid node, 1.7e-4 of the 6.0e5 W/m^2 peak (5 W, 2.3 mm)
+FLUID_INTENSITY_MAX = 1e6  # W/m^2; as INTENSITY_MAX, above the 6.0e5 W/m^2 peak
+DEFECT_INTENSITY_MIN = 1e1  # W/m^2; lowest positive defect node, 4e-7 of the 2.5e7 W/m^2 peak (140 mW, 60 um)
+DEFECT_INTENSITY_MAX = 3e7  # W/m^2; above the 2.5e7 W/m^2 peak of 140 mW at 60 um
+TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
 PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
 
 
@@ -186,17 +212,32 @@ def local_pumping(
         rates.ground_relaxation,
         rates.trapping,
     )
+    generator, (readout, trace) = _eliminate(
+        liouvillian, (sup.readout[line], sup.trace_row), slow, fast
+    )
+    return LocalPumping(generator=generator, readout=readout, trace=trace)
+
+
+def _eliminate(
+    liouvillian: Array, rows: tuple, slow: np.ndarray, fast: np.ndarray
+) -> tuple[Array, tuple]:
+    """Schur complement S = A - B D^-1 C of L on the slow block, and each row acting on the slow block.
+
+    Args:
+        liouvillian: L, real (n, n).
+        rows: Rows r acting on the full state x.
+        slow: Indices of the slow coordinates in x.
+        fast: Indices of the other coordinates in x.
+
+    Returns:
+        S and, per row, r_slow - r_fast D^-1 C (the row on the state slaved to the slow block).
+    """
     a = liouvillian[np.ix_(slow, slow)]
     b = liouvillian[np.ix_(slow, fast)]
     c = liouvillian[np.ix_(fast, slow)]
     d = liouvillian[np.ix_(fast, fast)]
     slaved = -jnp.linalg.solve(d, c)
-    readout = sup.readout[line]
-    return LocalPumping(
-        generator=a + b @ slaved,
-        readout=readout[slow] + readout[fast] @ slaved,
-        trace=sup.trace_row[slow] + sup.trace_row[fast] @ slaved,
-    )
+    return a + b @ slaved, tuple(row[slow] + row[fast] @ slaved for row in rows)
 
 
 def _readout_only(rabi, **kwargs) -> Array:
@@ -271,31 +312,34 @@ def _zero_nodes(
     return _zero_node_pumping(slow=np.asarray(slow), fast=np.asarray(fast), **kwargs)
 
 
-def _node_chunk(rabi, **kwargs) -> LocalPumping:
-    """_node_map on one chunk, waited for: XLA runs a device's calls one at a time."""
-    return jax.block_until_ready(_node_map(rabi, **kwargs))
+def _node_chunk(rabi, *, node_map, **kwargs):
+    """node_map on one chunk, waited for: XLA runs a device's calls one at a time."""
+    return jax.block_until_ready(node_map(rabi, **kwargs))
 
 
-def _concurrent_nodes(rabi, **kwargs) -> LocalPumping:
-    """_node_map in PUMPING_CHUNKS equal chunks on as many threads, the last padded with its edge node.
+def _concurrent_nodes(rabi, node_map=_node_map, **kwargs):
+    """node_map in PUMPING_CHUNKS equal chunks on as many threads, the last padded with its edge node.
 
     The worker threads do not inherit thread-local JAX contexts (jax.default_device,
     jax.default_matmul_precision) of the caller: they run on the process defaults.
 
     Args:
-        rabi: Rabi frequencies of the nodes, rad/s, (n_nodes,).
-        **kwargs: The other arguments of _node_map.
+        rabi: Rabi frequencies of the nodes, rad/s, (n_nodes, ...): one per drive after the
+            node axis.
+        node_map: Jitted map over the node axis: _node_map or _two_beam_map.
+        **kwargs: The other arguments of node_map.
 
     Returns:
-        The pumping per node and class, as _node_map(rabi, **kwargs).
+        The pumping per node and class, as node_map(rabi, **kwargs).
     """
     n_nodes = rabi.shape[0]
     size = -(-n_nodes // PUMPING_CHUNKS)
-    padded = jnp.pad(rabi, (0, size * PUMPING_CHUNKS - n_nodes), mode="edge")
+    pad = ((0, size * PUMPING_CHUNKS - n_nodes),) + ((0, 0),) * (rabi.ndim - 1)
+    padded = jnp.pad(rabi, pad, mode="edge")
     with concurrent.futures.ThreadPoolExecutor(PUMPING_CHUNKS) as pool:
         chunks = pool.map(
-            functools.partial(_node_chunk, **kwargs),
-            padded.reshape(PUMPING_CHUNKS, size),
+            functools.partial(_node_chunk, node_map=node_map, **kwargs),
+            padded.reshape(PUMPING_CHUNKS, size, *rabi.shape[1:]),
         )
         return jax.tree.map(lambda *c: jnp.concatenate(c)[:n_nodes], *chunks)
 
@@ -569,6 +613,402 @@ def _pumping_table(
     )
 
 
+class TwoBeamPumping(NamedTuple):
+    """Slow-block dynamics of one velocity class under both drives, at one (Omega_f, Omega_d).
+
+    Attributes:
+        generator: S, real (n_s, n_s); ds/dt = S s + Gamma_loc s_th.
+        fluid_readout: Complex (n_s,); the fluid line's sum_ge mu_ge rho_eg per slow coordinate.
+        defect_readout: Complex (n_s,); the same for the defect line.
+        trace: Real (n_s,); trace of the full state per slow coordinate.
+    """
+
+    generator: Array
+    fluid_readout: Array
+    defect_readout: Array
+    trace: Array
+
+
+@dataclass(frozen=True)
+class TwoBeamTable:
+    """Local pumping of every Doppler class on the (I_f, I_d) node grid of two beams.
+
+    The fluid beam drives TWO_BEAM_LINES[0] (D2) and the defect beam TWO_BEAM_LINES[1] (D1),
+    with crossed linear polarisations (TWO_BEAM_POLARISATION), co-propagating. The slow
+    coordinates s are the ground-state density matrix within each hyperfine level F: the
+    populations and the Zeeman coherences of the sector (ground_block_indices). At B = 0 these
+    coherences (the alignment a beam polarised along the atom's x writes) relax as slowly as the
+    populations, so tier 2 transports them too; coherences between F = 1 and F = 2 oscillate
+    at 6.8 GHz and are slaved like the optical ones. chi of line l at a pixel whose class-j
+    slow coordinates are s_j is sum_j (readout[l]_j . s_j) / (trace_j . s_j).
+
+    Attributes:
+        fluid_intensities: Fluid nodes, W/m^2: 0 then logspace; (n_f,).
+        defect_intensities: Defect nodes, W/m^2: 0 then logspace; (n_d,).
+        generator: S per node and class, real (n_f, n_d, n_velocity, n_s, n_s), s^-1.
+        readout: Line name mapped to its chi per slow coordinate, including chi_prefactor, the
+            Doppler weight and 1/Omega of that line; where that line's intensity is 0 it is
+            the exact Omega -> 0 limit. Complex (n_f, n_d, n_velocity, n_s).
+        trace: Trace row per node and class, real (n_f, n_d, n_velocity, n_s).
+        thermal: Thermal slow coordinates s_th, (n_s,): populations, coherences 0.
+        source: Gamma_loc s_th, s^-1 (n_s,).
+        coordinates: Per slow coordinate, (i, j, part): levels i <= j of basis.labels and
+            "population", "re" or "im" (Re or Im of rho_ij).
+        local_rate: Gamma_loc, s^-1; 0 when transport replaces transit.
+        speed: Most probable speed u = sqrt(2 k_B T / m), m/s.
+        spin_exchange_rate: R_SE in the generator, s^-1.
+        temperature: Cell temperature, K.
+        detuning: Line name mapped to its lab detuning from TWO_BEAM_REFERENCES[line], Hz.
+        isotope: Isotope name.
+        wavelength: Line name mapped to its vacuum wavelength, m.
+        resolution: Level resolution of the basis.
+        n_velocity: Number of Doppler nodes.
+    """
+
+    fluid_intensities: np.ndarray
+    defect_intensities: np.ndarray
+    generator: np.ndarray
+    readout: dict[str, np.ndarray]
+    trace: np.ndarray
+    thermal: np.ndarray
+    source: np.ndarray
+    coordinates: tuple[tuple[int, int, str], ...]
+    local_rate: float
+    speed: float
+    spin_exchange_rate: float
+    temperature: float
+    detuning: dict[str, float]
+    isotope: str
+    wavelength: dict[str, float]
+    resolution: str
+    n_velocity: int
+
+
+def ground_block_indices(
+    basis: Basis, sup: SuperOperators
+) -> tuple[np.ndarray, np.ndarray, tuple[tuple[int, int, str], ...]]:
+    """Indices in x of the slow ground block (populations, same-F coherences), of the rest, and their labels.
+
+    The slow block is every ground population, then Re and Im of every coherence rho_ij
+    (i < j, both ground, same F) that the sector of sup keeps, in x order. In the Delta m = 0
+    sector it is the populations alone, so it extends slow_fast_indices.
+
+    Args:
+        basis: Level basis.
+        sup: Its superoperators: on all n^2 real coordinates, or on polarisation_sector of
+            sup.axes.
+
+    Returns:
+        slow, fast and the (i, j, part) label of each slow coordinate.
+
+    Raises:
+        ValueError: If the thermal source has a fast component.
+    """
+    n = basis.energy.size
+    full = sup.thermal.size == n * n
+    keep = np.arange(n * n) if full else polarisation_sector(basis, dict(sup.axes))
+    position = {int(x): k for k, x in enumerate(keep)}
+    ground = [int(g) for g in basis.ground]
+    slow = list(ground)
+    labels = [(g, g, "population") for g in ground]
+    k = n
+    for i in range(n):
+        for j in range(i + 1, n):
+            same_f = i in ground and j in ground
+            same_f = same_f and basis.labels[i].f == basis.labels[j].f
+            if same_f and k in position:
+                slow.extend((position[k], position[k + 1]))
+                labels.extend(((i, j, "re"), (i, j, "im")))
+            else:
+                pass  # optical, excited, F = 1 / F = 2 or outside the sector
+            k += 2
+    slow_index = np.array(slow, dtype=int)
+    fast = np.setdiff1d(np.arange(sup.thermal.size), slow_index)
+    if np.any(sup.thermal[fast] != 0):
+        raise ValueError("thermal source must sit on the ground block only")
+    else:
+        return slow_index, fast, tuple(labels)
+
+
+def _two_beam_drives(rabi, detuning, self_broadening, trapping) -> tuple[Drive, ...]:
+    """The fluid and defect Drive from (2,) arrays ordered as TWO_BEAM_LINES."""
+    return tuple(
+        Drive(line, detuning[k], rabi[k], self_broadening[k], trapping[k])
+        for k, line in enumerate(TWO_BEAM_LINES)
+    )
+
+
+def two_beam_pumping(
+    rabi,
+    detuning,
+    *,
+    sup: SuperOperators,
+    self_broadening,
+    trapping,
+    transit,
+    ground_relaxation,
+    slow: np.ndarray,
+    fast: np.ndarray,
+) -> TwoBeamPumping:
+    """Exact Schur-complement elimination of the fast variables under both drives.
+
+    Args:
+        rabi: (Omega_f, Omega_d), rad/s, ordered as TWO_BEAM_LINES.
+        detuning: Class detunings (Delta_f, Delta_d), rad/s.
+        sup: Superoperators of the two-line basis.
+        self_broadening: (Gamma_self,f, Gamma_self,d), rad/s.
+        trapping: (R_trap,f, R_trap,d), s^-1.
+        transit: Gamma_loc on every coordinate, s^-1.
+        ground_relaxation: R_SE, s^-1.
+        slow: Indices of the slow block in x (ground_block_indices).
+        fast: Indices of the other coordinates in x.
+
+    Returns:
+        The TwoBeamPumping of the class, readouts not divided by Omega.
+    """
+    drives = _two_beam_drives(rabi, detuning, self_broadening, trapping)
+    liouvillian = assemble_drives(sup, drives, transit, ground_relaxation)
+    rows = (*(sup.readout[line] for line in TWO_BEAM_LINES), sup.trace_row)
+    generator, (fluid, defect, trace) = _eliminate(liouvillian, rows, slow, fast)
+    return TwoBeamPumping(generator, fluid, defect, trace)
+
+
+def _two_beam_readouts(rabi, detuning, **kwargs) -> tuple[Array, Array]:
+    """Both readout rows of two_beam_pumping, for their Omega derivatives."""
+    local = two_beam_pumping(rabi, detuning, **kwargs)
+    return local.fluid_readout, local.defect_readout
+
+
+def _two_beam_class(rabi, detuning, *, edge: bool, **kwargs) -> TwoBeamPumping:
+    """two_beam_pumping with each readout per unit Omega of its line.
+
+    Interior nodes (edge False) have both Omega > 0. On an edge node a line with Omega = 0
+    takes the exact slope d readout / d Omega of its line there.
+    """
+    local = two_beam_pumping(rabi, detuning, **kwargs)
+    readouts = (local.fluid_readout, local.defect_readout)
+    positive = rabi > 0
+    divisor = jnp.where(positive, rabi, 1.0)
+    n_lines = len(TWO_BEAM_LINES)
+    if edge:
+        rows = functools.partial(_two_beam_readouts, detuning=detuning, **kwargs)
+        slopes = tuple(
+            jax.jvp(rows, (rabi,), (jnp.eye(n_lines)[k],))[1][k] for k in range(n_lines)
+        )
+        per_rabi = tuple(
+            jnp.where(positive[k], readouts[k] / divisor[k], slopes[k])
+            for k in range(n_lines)
+        )
+    else:
+        per_rabi = tuple(readouts[k] / divisor[k] for k in range(n_lines))
+    return TwoBeamPumping(local.generator, *per_rabi, local.trace)
+
+
+def _two_beam_node(rabi, *, detunings, **kwargs) -> TwoBeamPumping:
+    """_two_beam_class of every class (detunings (n_velocity, 2)) at one Rabi pair."""
+    return jax.vmap(functools.partial(_two_beam_class, rabi, **kwargs))(detunings)
+
+
+@functools.partial(jax.jit, static_argnames=("slow", "fast", "edge"))
+def _two_beam_map(
+    rabi,
+    *,
+    detunings,
+    sup: SuperOperators,
+    self_broadening,
+    trapping,
+    transit,
+    ground_relaxation,
+    slow,
+    fast,
+    edge: bool,
+) -> TwoBeamPumping:
+    """_two_beam_node at each Rabi pair, (n_nodes, 2); see _two_beam_class for edge."""
+    node = functools.partial(
+        _two_beam_node,
+        detunings=detunings,
+        sup=sup,
+        self_broadening=self_broadening,
+        trapping=trapping,
+        transit=transit,
+        ground_relaxation=ground_relaxation,
+        slow=np.asarray(slow),
+        fast=np.asarray(fast),
+        edge=edge,
+    )
+    return jax.lax.map(node, rabi)
+
+
+def _node_axis(intensity_min: float, intensity_max: float, points_per_decade: int):
+    """Nodes [0] + logspace(I_min, I_max) of one beam, W/m^2."""
+    n_points = table_points(intensity_min, intensity_max, points_per_decade)
+    return np.concatenate(
+        [[0.0], table_intensities(intensity_min, intensity_max, n_points)]
+    )
+
+
+def _two_beam_grid(
+    edge: TwoBeamPumping, interior: TwoBeamPumping, shape: tuple[int, int]
+) -> tuple[np.ndarray, ...]:
+    """Arrays (n_f, n_d, ...) from the edge nodes (I_f = 0 row, then the I_d = 0 column) and the interior."""
+    n_f, n_d = shape
+    out = []
+    for e, i in zip(edge, interior, strict=True):
+        e, i = np.asarray(e), np.asarray(i)
+        grid = np.empty((n_f, n_d, *i.shape[1:]), dtype=i.dtype)
+        grid[0, :] = e[:n_d]
+        grid[1:, 0] = e[n_d:]
+        grid[1:, 1:] = i.reshape(n_f - 1, n_d - 1, *i.shape[1:])
+        out.append(grid)
+    return tuple(out)
+
+
+def build_two_beam_table(
+    temperature: float,
+    fluid_detuning: float,
+    defect_detuning: float,
+    *,
+    basis: Basis | None = None,
+    local_rate: float = 0.0,
+    fluid_range: tuple[float, float] = (FLUID_INTENSITY_MIN, FLUID_INTENSITY_MAX),
+    defect_range: tuple[float, float] = (DEFECT_INTENSITY_MIN, DEFECT_INTENSITY_MAX),
+    points_per_decade: int = TWO_BEAM_POINTS_PER_DECADE,
+    n_velocity: int | None = None,
+) -> TwoBeamTable:
+    """Tabulate the local pumping of a D2 fluid beam and a D1 defect beam on an (I_f, I_d) grid.
+
+    Each axis is [0] + a log grid. Both beams are co-propagating with crossed linear
+    polarisations (TWO_BEAM_POLARISATION); the rates are collision_rates of each line with
+    Gamma_t replaced by local_rate, as build_pumping_table.
+
+    Args:
+        temperature: Cell temperature, K.
+        fluid_detuning: D2 lab detuning from TWO_BEAM_REFERENCES["D2"] (F=2 -> F'=3), Hz.
+        defect_detuning: D1 lab detuning from TWO_BEAM_REFERENCES["D1"] (D1 F=2 -> F'=2), Hz.
+        basis: Rb87 D1 + D2 basis; defaults to the Zeeman one. A hyperfine basis keeps the
+            populations of F = 1 and F = 2 only.
+        local_rate: Gamma_loc, s^-1: relaxation to thermal of every coordinate.
+        fluid_range: Lowest positive and highest fluid node, W/m^2; above it is clamped.
+        defect_range: The same for the defect.
+        points_per_decade: Nodes per decade on both axes.
+        n_velocity: Doppler mesh size; defaults to the larger default_velocity_points of
+            the two lines at the tier-1 doppler_tolerance, with Gamma_t replaced by local_rate.
+
+    Returns:
+        The TwoBeamTable.
+
+    Raises:
+        ValueError: On a non-positive temperature, a non-finite detuning, invalid node
+            arguments, or a basis without both lines.
+    """
+    check_cell(temperature, fluid_detuning)
+    check_cell(temperature, defect_detuning)
+    if basis is None:
+        basis = build_basis(TWO_BEAM_ISOTOPE, ("D1", "D2"), TWO_BEAM_RESOLUTION)
+    elif not set(TWO_BEAM_LINES) <= set(basis.lines):
+        raise ValueError(f"the basis needs lines {TWO_BEAM_LINES}, has {basis.lines}")
+    else:
+        pass
+    detuning = dict(zip(TWO_BEAM_LINES, (fluid_detuning, defect_detuning), strict=True))
+    rates = {
+        line: collision_rates(basis, line, temperature, WAIST_FOR_RATES)._replace(
+            transit=jnp.asarray(local_rate)
+        )
+        for line in TWO_BEAM_LINES
+    }
+    delta = {
+        line: core_detuning(basis, detuning[line], TWO_BEAM_REFERENCES[line])
+        for line in TWO_BEAM_LINES
+    }
+    if n_velocity is None:
+        n_velocity = max(
+            default_velocity_points(
+                basis,
+                line,
+                rates[line],
+                delta[line],
+                doppler_tolerance(basis.wavelength[line]),
+            )
+            for line in TWO_BEAM_LINES
+        )
+    else:
+        pass
+    sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+    slow, fast, coordinates = ground_block_indices(basis, sup)
+    velocities, weights = doppler_mesh(n_velocity)
+    nodes = (
+        _node_axis(*fluid_range, points_per_decade),
+        _node_axis(*defect_range, points_per_decade),
+    )
+    rabi = [
+        rabi_frequency(jnp.asarray(axis), basis.reduced_dipole[line])
+        for axis, line in zip(nodes, TWO_BEAM_LINES, strict=True)
+    ]
+    fluid_rabi, defect_rabi = np.meshgrid(*rabi, indexing="ij")
+    pairs = np.stack([fluid_rabi, defect_rabi], axis=-1)
+    edge_pairs = np.concatenate([pairs[0, :], pairs[1:, 0]])
+    interior_pairs = pairs[1:, 1:].reshape(-1, 2)
+    kwargs = {
+        "sup": sup,
+        "detunings": jnp.stack(
+            [
+                _class_detunings(delta[line], rates[line], velocities)
+                for line in TWO_BEAM_LINES
+            ],
+            axis=-1,
+        ),
+        "self_broadening": jnp.stack(
+            [rates[line].self_broadening for line in TWO_BEAM_LINES]
+        ),
+        "trapping": jnp.stack(
+            [jnp.asarray(rates[line].trapping, dtype=float) for line in TWO_BEAM_LINES]
+        ),
+        "transit": rates[TWO_BEAM_LINES[0]].transit,
+        "ground_relaxation": rates[TWO_BEAM_LINES[0]].ground_relaxation,
+        "slow": tuple(slow.tolist()),
+        "fast": tuple(fast.tolist()),
+    }
+    edge = _concurrent_nodes(
+        jnp.asarray(edge_pairs), _two_beam_map, edge=True, **kwargs
+    )
+    interior = _concurrent_nodes(
+        jnp.asarray(interior_pairs), _two_beam_map, edge=False, **kwargs
+    )
+    generator, fluid_readout, defect_readout, trace = _two_beam_grid(
+        edge, interior, pairs.shape[:2]
+    )
+    scale = {
+        line: float(chi_prefactor(rates[line].density, basis.reduced_dipole[line]))
+        * weights
+        for line in TWO_BEAM_LINES
+    }
+    thermal = np.asarray(sup.thermal[slow])
+    return TwoBeamTable(
+        fluid_intensities=nodes[0],
+        defect_intensities=nodes[1],
+        generator=generator,
+        readout={
+            line: scale[line][:, None] * rows
+            for line, rows in zip(
+                TWO_BEAM_LINES, (fluid_readout, defect_readout), strict=True
+            )
+        },
+        trace=trace,
+        thermal=thermal,
+        source=local_rate * thermal,
+        coordinates=coordinates,
+        local_rate=local_rate,
+        speed=float(most_probable_speed(temperature, basis.mass)),
+        spin_exchange_rate=float(rates[TWO_BEAM_LINES[0]].ground_relaxation),
+        temperature=temperature,
+        detuning=detuning,
+        isotope=basis.isotope,
+        wavelength={line: float(basis.wavelength[line]) for line in TWO_BEAM_LINES},
+        resolution=basis.resolution,
+        n_velocity=n_velocity,
+    )
+
+
 def interpolation_weights(nodes, intensity) -> tuple[Array, Array]:
     """Lower node index and weight t of each intensity: value = (1 - t) v[i] + t v[i + 1].
 
@@ -600,3 +1040,28 @@ def interpolate_rows(values, index: Array, weight: Array) -> Array:
     table = jnp.asarray(values)
     t = weight.reshape(weight.shape + (1,) * (table.ndim - 1))
     return (1 - t) * table[index] + t * table[index + 1]
+
+
+def interpolate_grid(
+    values, fluid: tuple[Array, Array], defect: tuple[Array, Array]
+) -> Array:
+    """Bilinear interpolation of per-node values ``(n_f, n_d, ...)`` on two node axes.
+
+    Each axis takes its interpolation_weights (linear in I on its first interval, in log I
+    above); with a defect weight of 0 this is interpolate_rows along the fluid axis.
+
+    Args:
+        values: Per-node values, (n_f, n_d, ...).
+        fluid: Index and weight of the fluid axis, each of shape grid.
+        defect: Index and weight of the defect axis, of the same shape.
+
+    Returns:
+        The values at each grid point, ``(*grid, ...)``.
+    """
+    table = jnp.asarray(values)
+    (i, s), (k, t) = fluid, defect
+    shape = s.shape + (1,) * (table.ndim - 2)
+    s, t = s.reshape(shape), t.reshape(shape)
+    return (1 - s) * ((1 - t) * table[i, k] + t * table[i, k + 1]) + s * (
+        (1 - t) * table[i + 1, k] + t * table[i + 1, k + 1]
+    )

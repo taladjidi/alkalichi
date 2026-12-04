@@ -542,7 +542,8 @@ def build_full_superoperators(
             given; None puts every line along lab x (quantisation_axes).
 
     Returns:
-        The SuperOperators of the basis, in the real coordinates x.
+        The SuperOperators of the basis, in the real coordinates x. A hyperfine basis has no
+        sector to pick, so its axes hold QUANTISATION_AXIS for every line.
 
     Raises:
         ValueError: If polarisation names a line not in the basis or an unknown axis.
@@ -551,7 +552,13 @@ def build_full_superoperators(
         factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
     else:
         factor = coherence_factor
-    return _axis_superoperators(basis, factor, quantisation_axes(basis, polarisation))
+    axes = quantisation_axes(basis, polarisation)  # validates the polarisation
+    if basis.resolution == "hyperfine":
+        # isotropic coupling (axis_dipole): no sector, so every line is stored along z
+        axes = dict.fromkeys(basis.lines, QUANTISATION_AXIS)
+    else:
+        pass
+    return _axis_superoperators(basis, factor, axes)
 
 
 def _axis_superoperators(

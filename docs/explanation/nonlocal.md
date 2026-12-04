@@ -196,17 +196,48 @@ $$G(r)=\frac{1}{\pi u r}\int_0^\infty e^{-\gamma_c r/(u\xi)-\xi^2}\,d\xi,\qquad
 \tilde G(q)=\frac{\sqrt\pi}{qu}\,\mathrm{erfcx}\!\left(\frac{\gamma_c}{qu}\right),\qquad
 \tilde G(0)=\frac1{\gamma_c},$$
 
-with $q$ the transverse wavenumber. $\gamma_c$ is the rate of velocity-randomising
-collisions. Its default, $\gamma_c = R_\mathrm{SE}$, is a modelling assumption: the
-velocity-changing cross-section $\sigma_\mathrm{vc}$ is taken equal to the spin-exchange
-cross-section $\sigma_\mathrm{SE}$ of [Shuker et al.](https://arxiv.org/abs/0807.3110).
-The mean free path is then $\ell = u/R_\mathrm{SE}$, 3.03 mm at 150 °C (printed above).
-Small $q$ gives diffusion, $1/\tilde G \approx \gamma_c + u^2q^2/2\gamma_c$; large $q$
-gives free flight, $1/\tilde G \approx uq/\sqrt\pi$. Diffusion would be wrong here,
-because $\ell$ is comparable to the waist.
+with $q$ the transverse wavenumber and $\gamma_c$ the rate of velocity-changing collisions.
+
+**Two collision channels.** Two channels act together, each at $N\sigma\langle
+v_\mathrm{rel}\rangle$ with its own cross-section ({func}`~alkalichi.rates.spin_exchange_rate`).
+Spin exchange ($\sigma_\mathrm{SE}$ = 2.05e-18 m²,
+[Shuker et al., sec. IV.A](https://arxiv.org/abs/0807.3110)) resets the ground state
+towards thermal at $R_\mathrm{SE}$ and changes no velocity: it sits in $S$. A
+velocity-changing collision ($\sigma_\mathrm{vc}$) redraws the velocity and keeps the
+internal state: it is $\gamma_c$, in $G$ and in the reinjection $\gamma_c\delta$ below, and
+nowhere else. Its dephasing of the optical coherences, about $10^6$ s⁻¹ at the larger
+value below, is already part of the measured self-broadening, so it is not added again. No
+thermal Rb–Rb value of $\sigma_\mathrm{vc}$ is measured. The default takes
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
+({data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`), so $\gamma_c = R_\mathrm{SE}$
+and $\ell = u/\gamma_c$ = 3.03 mm at 150 °C (printed above);
+[Skupin et al.](https://arxiv.org/pdf/physics/0612200v1#page=2) use 2.5e-17 m², twelve
+times more ($\ell$ = 0.248 mm).
+
+The vapour is dense, $N$ = 1.0e20 m⁻³: 47.9 atoms per (780 nm)³, 215 nm apart. The mean
+free path $1/(\sqrt2 N\sigma)$ is nevertheless 3.4 mm for $\sigma_\mathrm{SE}$ and 0.28 mm
+for 2.5e-17 m², because the target an atom must hit, $\sqrt{\sigma/\pi}$ = 0.8 nm and
+2.8 nm, is tiny next to the spacing. (These mean free paths use the mean speed
+$2u/\sqrt\pi$, so they are $2/\sqrt\pi$ times $\ell$.)
+
+Small $q$ gives diffusion, $1/\tilde G \approx \gamma_c + u^2q^2/2\gamma_c$: a transverse
+diffusion coefficient $D = u^2/2\gamma_c$. A deviation that relaxes at $R$ then spreads
+over $L = \sqrt{D/R} = u/\sqrt{2\gamma_c R} = \sqrt{\ell_\mathrm{vc}\,\ell_R/2}$, with
+$\ell_x = u/x$ for each rate; this holds when $\gamma_c \gg R$. With $R = R_\mathrm{SE}$ and
+2.5e-17 m², $L$ = 0.61 mm (the estimate $\sqrt{0.28 \times 3.4}$ mm = 0.98 mm uses mean free
+paths and drops the 1/2). Large $q$ gives free flight, $1/\tilde G \approx uq/\sqrt\pi$.
+With the default $\gamma_c = R_\mathrm{SE}$ there is no diffusive regime: $\ell$ is
+comparable to the waist, and transport is ballistic.
 
 Each collision redraws the transverse velocity $v_\perp$ from the Maxwellian and keeps
-$v_z$ (BGK closure). The populations $F_j(\mathbf{r})$ of class $j$ at the point
+$v_z$ (BGK closure). Keeping $v_z$ is the limit of slow axial velocity changes: each
+Doppler class is transported on its own, and pumping that selects a velocity stays in its
+class. {class}`~alkalichi.nonlocal_chi.Transport` with `axial_redistribution=True` takes
+the opposite limit: a collision redraws $v_z$ too, class $j$ receives
+$\gamma_c \sum_k w_k F_k$ ($w$ the normalised Doppler weights) instead of
+$\gamma_c F_j$, and the classes are solved together (method "jax"). At the working point
+(5 W, −2.5 GHz, 2.23 mm) this moves $\chi$ by 1.5e-3 of max$\lvert\chi - \chi(0)\rvert$ with
+the default $\sigma_\mathrm{vc}$ and by 3.5e-3 with 2.5e-17 m². The populations $F_j(\mathbf{r})$ of class $j$ at the point
 $\mathbf{r}$ of the slab, averaged over $v_\perp$, then obey
 
 $$
@@ -352,3 +383,60 @@ and the wing is fed mostly by fast atoms, which are less pumped than the average
 gives them. Only the radial profile was tested, not this velocity correlation.
 The closure error is a property of the BGK model, not of how tier 2 solves it, and
 {doc}`../reference/tier2-accuracy` lists it with the other errors.
+
+## Two beams
+
+A second beam on the D1 line, the defect, can be added to the D2 fluid
+({func}`~alkalichi.pumping.build_two_beam_table`, {func}`~alkalichi.nonlocal_chi.chi_maps`).
+The two beams share the ground state, so each changes the other's $\chi$ through the
+pumped populations. With crossed linear polarisations, the defect is $\pi$ about the
+quantisation axis and the fluid is polarised along $x$, so the fluid also creates
+$\Delta m = \pm 2$ ground coherences. The slow block therefore holds the 8 populations and
+the 5 same-$F$ coherences of the half-turn sector (18 real coordinates). They are
+transported like the populations, which is exact at $B = 0$. $S$ and the two readouts are
+tabulated on a grid in $(I_f, I_d)$ and interpolated bilinearly in the logarithms of the
+intensities. One slab solve then gives both maps. The solve holds $S$ and its
+preconditioner for every pixel and class, $n_v \times 18^2 \times 8$ B each per pixel:
+2.9 GB each on a 256 × 256 window with 17 classes, 90 MB on a 2048-node radial grid. It
+therefore suits radial grids and small plane windows; a plane window of NLSE's size needs a
+native port.
+
+At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
+($w$ = 80 µm, +2 GHz from D1 F = 2 → F′ = 2) give the following on axis (measured once,
+radial grid, 17 Doppler classes; the second row takes
+`default_transport(table, velocity_changing_cross_section=2.5e-17)`):
+
+| $\sigma_\mathrm{vc}$ (m²) | D2 $\Delta n$, fluid alone | D2 $\Delta n$ added by the defect | D1 $\Delta n$, defect alone | D1 $\Delta n$ added by the fluid |
+|---|---|---|---|---|
+| 2.05e-18 | −1.34e-5 | −7.32e-5 | 3.12e-4 | 2.0e-5 |
+| 2.5e-17 | −1.75e-5 | −7.21e-5 | 3.24e-4 | 2.4e-5 |
+
+On axis the defect's effect on the fluid's index is 4.1–5.5 times larger than the fluid's own, because the
+defect pumps the atoms into F = 1, out of the fluid's resonance. The fluid changes the
+defect's index by 6–8 %.
+These numbers carry tier 2's slaving of the fast variables, which the strong defect strains: over one
+crossing of the defect at $v_\perp = u$ the slaved model pumps 13 % more population into F = 1 than the full
+Liouvillian, and 6 % more at $u/4$ ({doc}`../reference/approximations`).
+
+The pumped region outside the defect is the halo. Radii of the defect-induced change of
+the F = 1 population (both beams minus the fluid alone), with the defect intensity
+itself at 48 µm (HWHM):
+
+| $\sigma_\mathrm{vc}$ (m²) | HWHM | 1/e | 1 % | decay length, 0.5–2 mm | $\Delta\chi_{D2}$ HWHM | $\Delta\chi_{D1}$ HWHM |
+|---|---|---|---|---|---|---|
+| 2.05e-18 | 139 µm | 168 µm | 1.81 mm | 0.70 mm | 71 µm | 88 µm |
+| 2.5e-17 | 158 µm | 202 µm | 1.63 mm | 0.49 mm | 74 µm | 95 µm |
+
+The core of the halo is the defect's own width plus one flight through its strong
+pumping; it widens by 14–20 % with the larger $\sigma_\mathrm{vc}$. The tail is the pumped
+F = 1 population carried away from the defect and reset by spin exchange: the defect alone
+in a dark cell gives the same decay lengths (0.70 mm and 0.50 mm), so the fluid hardly
+shortens it. With $\Delta$ that change of the F = 1 population, part of the decay is geometric: a deviation spreading from a thin beam is
+diluted as $1/r$ in free flight and as $1/\sqrt r$ in diffusion. With
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the motion is ballistic: $r\Delta$ decays over
+1.7 mm between 0.5 and 2 mm (1.8 mm for the defect alone), shorter than $u/R_\mathrm{SE}$ = 3.0 mm; our reading is that the atoms
+that get that far before a spin exchange are the slow ones. With 2.5e-17 m² the motion is
+diffusive: $\sqrt r\,\Delta$ decays over 0.62 mm (0.64 mm for the defect alone), against $\sqrt{\ell_\mathrm{vc}\,
+\ell_\mathrm{SE}/2}$ = 0.61 mm. Redrawing $v_z$ in collisions (`axial_redistribution=True`)
+leaves the $\Delta\chi$ radii within 1 % and narrows the population halo's 1/e radius by
+1 % and 15 %.
