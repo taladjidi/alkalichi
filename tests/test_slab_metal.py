@@ -518,6 +518,7 @@ def test_start_is_its_sum_rounded_to_the_state(tolerance):
         np.testing.assert_array_equal(array, copy)
 
 
+@needs_device
 def test_start_rejects_bad_terms():
     """A Start needs 1 to COMBINE_MAX_TERMS arrays of one shape, one coefficient each."""
     medium, radius = _medium(SMALL_WINDOW)
