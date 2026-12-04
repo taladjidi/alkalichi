@@ -371,10 +371,14 @@ drive; a class of reference 0 (no drive, or a dwell time that underflows) is che
 
 - Population: the same 19206 classes as the guard's (diagnostic build of this tree, every
   class checked). |r32 − r64| no longer depends on the power or on a: at 128² to 512² it is
-  at most 1.02e-7 at every power (the operator's float32 floor, 9.8 times below 1e-6); the
-  largest anywhere is 6.5e-7 at 32² (Gaussian 0.05 W, march, a = 0.03, reproduced on a rerun),
-  where the drive's own float32 error is 3.9e-8 of d: the operator floor of the small window
-  (3.4e-7 in the same a < 0.1 band before), not a cancellation. No class has r64 > r32 + 1e-6,
+  at most 1.02e-7 at every power (9.8 times below 1e-6); the largest anywhere is 6.5e-7 at
+  32² (one class: Gaussian 0.05 W, march, a = 0.03, reproduced on a rerun), where the drive's
+  own float32 error is 3.9e-8 of d, so it is not the cancellation; its cause is not
+  identified (the other 32² powers give 5.7e-8 to 3.3e-7). Default solves of 6-slab marches
+  of the three beams at 16², 24², 32², 48² and 64², 5 W to 1e-4 W (11970 classes, none
+  checked), have a float64 residual of at most 9.07e-6, and cold Gaussian solves at 16² to
+  96² at most 8.97e-6: no window size is known to accept a class above the tolerance, but
+  nothing bounds the gap below 16² or in another medium. No class has r64 > r32 + 1e-6,
   and no class has r64 above the tolerance on its first check, down to 1e-4 W:
 
   | power | classes | max \|r32 − r64\| guard | drive (128²–512²) | r64 > r32 + 1e-6 guard / drive | r64 > tol guard / drive | 1e-6 / max \|r32 − r64\| |
@@ -412,6 +416,16 @@ drive; a class of reference 0 (no drive, or a dwell time that underflows) is che
   | 512² | 0.01 W | 255.8 | 88.9 | 346.7 | 220.7 | 37–38 / 115 | 13–15 / 0 |
 
   The guard's weak-beam march calls were 42–44 at 0.01 W (its refinements), the drive's 37–38.
+  Fainter still (one run each, slabs 3–5, median of 3; guard at 27a46d3 under load 7–9, drive
+  at this tree under load 1–5; native takes 72 ms at 256² and 281–292 ms at 512² at every power):
+
+  | window | power | march guard | march drive | cold guard | cold drive | calls march guard / drive | checked guard / drive |
+  |---|---|---|---|---|---|---|---|
+  | 256² | 1 mW | 126.5 | 24.7 | 149 | 64 | 120 / 38 | 17 / 0 |
+  | 256² | 0.1 mW | 172.0 | 25.8 | 190 | 64 | 196 / 38 | 18 / 0 |
+  | 512² | 1 mW | 452.4 | 95.5 | 553 | 216 | 119 / 38 | 17 / 0 |
+  | 512² | 0.1 mW | 616.4 | 92.9 | 687 | 213 | 195 / 38 | 18 / 0 |
+
 - χ against native on the tests' 4-slab marches of the three beams, 128² to 512²: at 5 W the
   default differs by at most 1.84e-5 (vortex, second slab), `host_check` by 6.4e-7; at 0.01 W
   9.6e-7 and 4.1e-7 (the guard: 9.3e-7 and 5.9e-7, with 57 to 62 of 92 classes checked by

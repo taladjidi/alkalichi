@@ -199,7 +199,7 @@ checked anyway. The state is float64 on the host as with `"native"`. Its $\chi$ 
 three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
 `host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
 one: at 512² a slab takes 89 ms at 0.05 W and at 0.01 W (91 ms at 5 W), where a drive formed in
-float32 needed a margin that sent 7 to 15 of the 19 classes to the float64 check (134 and
+float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (134 and
 256 ms); at 256² 25 and 24 ms (35 and 69 ms) (`bench_slab_march.py --power`, quadratic start,
 medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and
 93.4 ms at 128², 256² and 512² against 17.1, 64.4 and 271 ms with `"native"` (17.1, 47.2 and

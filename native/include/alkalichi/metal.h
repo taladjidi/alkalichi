@@ -31,8 +31,8 @@ extern "C" {
      formed in float64 per node, so a weak beam (S ~ S0) does not cancel it in float32. The margin is measured, not
      rigorous: 9.8 times |r32 - r64| (r64 the float64 residual) at 128^2 to 512^2 and 1.5 times at 32^2 over
      19206 classes, 5 W to 1e-4 W (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); nothing bounds r64
-     by r32 + 1e-6 outside the measured cases (another medium). A class without drive (reference 0) is checked. Every other class (all of them with ak_metal_options.host_check
-     or a tolerance at or below 1e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
+     by r32 + 1e-6 outside the measured cases (another medium). A class that is not accepted (one without drive,
+     reference 0; all of them with ak_metal_options.host_check or a tolerance at or below 1e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
      CPU transport slab, delta the widened float32 solution that the call returns) while the device solves the next
      class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the
      preconditioner and the reference, which takes a 1e-5 relative margin off, so |r| / reference bounds the float64
