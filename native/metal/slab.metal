@@ -173,14 +173,13 @@ kernel void multiply(constant Geo& geo [[buffer(0)]], device const float* weight
     }
 }
 
-// The drive ((1 - t) S_i + t S_(i+1) - S0) p_th on the window and the mask, zero elsewhere
-// (slab_pixel.h drive). Grid (By, Bx).
+// The drive (1 - t) D_i + t D_(i+1) on the window and the mask, zero elsewhere: D_k = (S_k - S0)
+// p_th formed in float64 on the host (solve.cpp drive_table), so that S ~ S0 does not cancel in
+// float32; equal to slab_pixel.h drive in exact arithmetic. Grid (By, Bx).
 kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                   device const int* node_index [[buffer(2)]],
                   device const float* node_weight [[buffer(3)]],
-                  device const float* generator [[buffer(4)]],
-                  device const float* outside [[buffer(5)]],
-                  device const float* thermal [[buffer(6)]], device float* box [[buffer(7)]],
+                  device const float* table [[buffer(4)]], device float* box [[buffer(5)]],
                   uint2 gid [[thread_position_in_grid]]) {
     const uint j = gid.x, x = gid.y;
     if (j >= geo.box_y || x >= geo.box_x) {
@@ -196,21 +195,10 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
         return;
     }
     const float t = node_weight[w];
-    device const float* a0 = generator + (geo.velocity * geo.n_nodes + uint(node_index[w])) * GG;
-    device const float* a1 = a0 + GG;
-    device const float* s0 = outside + geo.velocity * GG;
-    float d[G];
+    device const float* d0 = table + (geo.velocity * geo.n_nodes + uint(node_index[w])) * G;
+    device const float* d1 = d0 + G;
     for (int c = 0; c < G; ++c) {
-        d[c] = 0.0f;
-    }
-    for (int h = 0; h < G; ++h) {
-        for (int c = 0; c < G; ++c) {
-            const int e = h * G + c;
-            d[c] += ((1.0f - t) * a0[e] + t * a1[e] - s0[e]) * thermal[h];
-        }
-    }
-    for (int c = 0; c < G; ++c) {
-        field[c * plane] = d[c];
+        field[c * plane] = (1.0f - t) * d0[c] + t * d1[c];
     }
 }
 

@@ -3,8 +3,7 @@
 The library (native/metal) is built on Apple by default (``ALKALICHI_METAL=0 uv sync`` leaves it
 out). Each class is solved by restarted GMRES in float32 on the GPU. A class whose float32
 residual (the one GMRES ended on: formed from its Krylov basis, or the operator's) plus a measured
-margin (native/metal/solve.cpp device_margin: 1e-6, more for a weak beam whose float32 drive
-cancels) is within the tolerance is accepted there and
+margin (native/metal/solve.cpp DEVICE_MARGIN, 1e-6) is within the tolerance is accepted there and
 reports that sum: a measured bound, not a rigorous one, which holds only as far as the measured
 cases reach (benchmarks/profiles/2026-12-03-metal-solve.md). Any other class, and
 every class with ``configure(host_check=True)``, has its residual b - A delta formed in float64
@@ -193,9 +192,9 @@ def configure(
             behind the other's GPU work, 1 to LANES; overlap=False uses 1.
         host_check: Check every class in float64 on the CPU (the residual is then certified); False
             accepts a class on the device when the float32 residual its GMRES ended on (formed
-            from its Krylov basis, or the operator's) plus the measured margin (1e-6, more for a
-            weak beam; native/metal/solve.cpp device_margin; measured, not rigorous) is within the
-            tolerance, and reports that sum as its residual.
+            from its Krylov basis, or the operator's) plus the measured margin (1e-6;
+            native/metal/solve.cpp DEVICE_MARGIN; measured, not rigorous) is within the tolerance,
+            and reports that sum as its residual.
 
     Raises:
         RuntimeError: If the library is not available or rejects the options (AK_E_SHAPE for
@@ -341,8 +340,8 @@ def slab_solve(
     Returns:
         The SlabSolution: its residual is the largest class residual, at most the tolerance: the
         float64 |b - A delta| over the reference tau |m (S - S0) p_th| (as native's) of a class
-        checked on the CPU, the float32 one GMRES ended on plus the measured margin (at least
-        1e-6; not a rigorous bound) of a class accepted on the device (`configure`
+        checked on the CPU, the float32 one GMRES ended on plus the measured margin (1e-6; not
+        a rigorous bound) of a class accepted on the device (`configure`
         host_check=True checks every class);
         operator_calls the float32 GPU applications (the float64 ones are `slab_stats`.checks),
         stage_ms as in native/include/alkalichi/metal.h.

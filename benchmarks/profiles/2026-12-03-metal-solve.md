@@ -287,6 +287,8 @@ r32 + 1e-6 is measured, not rigorous; nothing bounds it outside the measured cas
 
 ## Weak-beam guard (2026-12-04)
 
+Superseded by "Drive" below, which removes the cancellation and this guard.
+
 The error |r32 − r64| of the rule above grows as the beam weakens: in the drive
 d = m (S − S0) p_th the float32 sum keeps a rounding of about eps32 |S0| |p_th| per pixel while
 d falls with the power. Per class, with n the window pixels on the mask,
@@ -355,3 +357,62 @@ and reports that sum, any other class takes the float64 check and its refinement
 - χ against native on the tests' 4-slab marches of the three beams, re-measured on the guard:
   at 5 W the default differs by at most 1.83e-5 (vortex, second slab, every window), `host_check`
   by 5.79e-7 (speckled, 256²); at 1 W 3.8e-6 and 5.1e-7. No class was checked by default.
+
+## Drive (2026-12-04)
+
+The guard above fixed the symptom; the cause is the float32 drive kernel forming
+((1 − t) S_i + t S_(i+1) − S0) p_th from float32 copies of S and S0. The device drive now
+interpolates a table D_k = (S_k − S0) p_th of every class and intensity node, formed in float64
+on the host at each solve and narrowed (`native/metal/solve.cpp` `drive_table`; V × nodes × g
+floats per lane, 147 kB on the default table: 19 × 386 × 5): d = (1 − t) D_i + t D_(i+1), equal to
+`slab_pixel.h` `drive` in exact arithmetic, with a float32 error relative to d itself. The CPU
+and CUDA drives are untouched. The margin is DEVICE_MARGIN = 1e-6 again for every class with a
+drive; a class of reference 0 (no drive, or a dwell time that underflows) is checked.
+
+- Population: the same 19206 classes as the guard's (diagnostic build of this tree, every
+  class checked). |r32 − r64| no longer depends on the power or on a: at 128² to 512² it is
+  at most 1.02e-7 at every power (the operator's float32 floor, 9.8 times below 1e-6); the
+  largest anywhere is 6.5e-7 at 32² (Gaussian 0.05 W, march, a = 0.03, reproduced on a rerun),
+  where the drive's own float32 error is 3.9e-8 of d: the operator floor of the small window
+  (3.4e-7 in the same a < 0.1 band before), not a cancellation. No class has r64 > r32 + 1e-6,
+  and no class has r64 above the tolerance on its first check, down to 1e-4 W:
+
+  | power | classes | max \|r32 − r64\| guard | drive (128²–512²) | r64 > r32 + 1e-6 guard / drive | r64 > tol guard / drive | 1e-6 / max \|r32 − r64\| |
+  |---|---|---|---|---|---|---|
+  | 5 W | 2682 | 3.8e-8 | 4.7e-8 (4.7e-8) | 0 / 0 | 0 / 0 | 21 |
+  | 1 W | 2682 | 1.42e-7 | 5.5e-8 (5.5e-8) | 0 / 0 | 0 / 0 | 18 |
+  | 0.2 W | 3096 | 6.7e-7 | 1.20e-7 (7.8e-8) | 0 / 0 | 0 / 0 | 8.3 |
+  | 0.05 W | 3096 | 4.1e-6 | 6.5e-7 (7.2e-8) | 376 / 0 | 0 / 0 | 1.5 |
+  | 0.02 W | 414 | 1.07e-5 | 3.3e-7 (32² only) | 158 / 0 | 27 / 0 | 3.1 |
+  | 0.01 W | 3096 | 2.5e-5 | 1.52e-7 (1.02e-7) | 1536 / 0 | 753 / 0 | 6.6 |
+  | 0.005 W | 414 | 5.7e-5 | 7.1e-8 (32² only) | 248 / 0 | 180 / 0 | 14 |
+  | 0.002 W | 414 | 1.4e-4 | 5.7e-8 (32² only) | 295 / 0 | 248 / 0 | 18 |
+  | 0.001 W | 2070 | 2.8e-4 | 1.03e-7 (1.00e-7) | 1513 / 0 | 1357 / 0 | 9.7 |
+  | 1e-4 W | 1242 | 1.7e-3 | 1.02e-7 (1.02e-7) | 1046 / 0 | 978 / 0 | 9.8 |
+  | all | 19206 | 1.7e-3 | 6.5e-7 (1.02e-7) | 5172 / 0 | 3543 / 0 | 1.5 |
+
+  Restarted classes (restart 3 and 5): |r32 − r64| ≤ 6.6e-8.
+- `tests/test_slab_metal.py` `test_weak_beam_classes_are_device_accepted` (32², 0.01 W,
+  Gaussian, cold): no class checked, every r64 within the tolerance, the reported residual
+  above them by at least 5e-7. Rebuilt with the float32 drive kernel and no guard, it fails
+  (a float64 residual above the tolerance); 27a46d3's guard checks 13 classes there.
+- Timings, 27a46d3 (guard) against the drive table, same session (M3 Max,
+  `bench_slab_march.py --window W --power P --method metal`: tolerance 1e-5, 16 threads,
+  default table; slabs 3–5 × 3 reruns interleaved, median of 9, ms, load 1.6–5.0):
+
+  | window | power | march guard | march drive | cold guard | cold drive | calls march / cold, drive | checked guard / drive |
+  |---|---|---|---|---|---|---|---|
+  | 256² | 5 W | 25.1 | 25.1 | 83.8 | 83.8 | 38–39 / 149 | 0 / 0 |
+  | 256² | 0.2 W | 25.4 | 25.4 | 65.7 | 67.2 | 37–39 / 120 | 0–1 / 0 |
+  | 256² | 0.05 W | 35.4 | 24.9 | 68.0 | 63.7 | 37–38 / 116 | 6–10 / 0 |
+  | 256² | 0.01 W | 69.1 | 24.2 | 94.0 | 64.9 | 37–38 / 115 | 13–15 / 0 |
+  | 512² | 5 W | 92.4 | 91.1 | 286.1 | 286.9 | 36–40 / 149 | 0 / 0 |
+  | 512² | 0.2 W | 94.4 | 88.9 | 231.1 | 230.7 | 36–38 / 120 | 0–1 / 0 |
+  | 512² | 0.05 W | 134.1 | 89.4 | 248.1 | 221.5 | 35–38 / 116 | 6–9 / 0 |
+  | 512² | 0.01 W | 255.8 | 88.9 | 346.7 | 220.7 | 37–38 / 115 | 13–15 / 0 |
+
+  The guard's weak-beam march calls were 42–44 at 0.01 W (its refinements), the drive's 37–38.
+- χ against native on the tests' 4-slab marches of the three beams, 128² to 512²: at 5 W the
+  default differs by at most 1.84e-5 (vortex, second slab), `host_check` by 6.4e-7; at 0.01 W
+  9.6e-7 and 4.1e-7 (the guard: 9.3e-7 and 5.9e-7, with 57 to 62 of 92 classes checked by
+  default). No class was checked by default.

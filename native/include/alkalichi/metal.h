@@ -26,13 +26,12 @@ extern "C" {
      tau |m (S - S0) p_th| (backend.h ak_slab_solve) formed in float64 on the host and accept = tolerance - 1e-6
      (the device margin), or the tolerance when the margin is off. Device acceptance (the default, while the
      tolerance exceeds 1e-6): a class whose float32 residual r32 (reference units: the one its GMRES ended on,
-     formed from its last Krylov basis or by the operator, with no further device application) has r32 + margin at
-     most the tolerance is accepted with residual r32 + margin; the margin is the larger of 1e-6 and
-     0.5 eps32 sqrt(n) |(|S0| |p_th|)| / |m (S - S0) p_th| (n window pixels on the mask), the float32 rounding
-     of a drive that cancels in a weak beam. The margin is measured, not rigorous: at least 2.87 times
-     |r32 - r64| (r64 the float64 residual) over 19206 classes, 5 W to 1e-4 W
-     (benchmarks/profiles/2026-12-03-metal-solve.md, "Weak-beam guard"); nothing bounds r64 by r32 + margin
-     outside the measured cases (another medium). Every other class (all of them with ak_metal_options.host_check
+     formed from its last Krylov basis or by the operator, with no further device application) has r32 + 1e-6 at
+     most the tolerance is accepted with residual r32 + 1e-6. The device's drive interpolates (S_k - S0) p_th
+     formed in float64 per node, so a weak beam (S ~ S0) does not cancel it in float32. The margin is measured, not
+     rigorous: 9.8 times |r32 - r64| (r64 the float64 residual) at 128^2 to 512^2 and 1.5 times at 32^2 over
+     19206 classes, 5 W to 1e-4 W (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); nothing bounds r64
+     by r32 + 1e-6 outside the measured cases (another medium). A class without drive (reference 0) is checked. Every other class (all of them with ak_metal_options.host_check
      or a tolerance at or below 1e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
      CPU transport slab, delta the widened float32 solution that the call returns) while the device solves the next
      class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the

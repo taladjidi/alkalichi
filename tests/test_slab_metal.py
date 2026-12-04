@@ -72,8 +72,8 @@ FORCING_SCALE = (
 HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start or another stopping step, as device acceptance's (tests/test_slab_cuda.py CHI_SLACK; 1.8 measured, 128^2 to 512^2 vortex march)
 DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_cuda.py)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
-DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + at least this
-WEAK_POWER = 0.01  # W; at SMALL_WINDOW, DEVICE_MARGIN alone accepts 4 of 23 classes above the tolerance, the guard checks 13 (diagnostic build, benchmarks/profiles/2026-12-03-metal-solve.md "Weak-beam guard")
+DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
+WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")
 MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it
 MATCHED_SCALE = (
     MISS_SCALE * SOLVE_TOLERANCE / (SOLVE_TOLERANCE - DEVICE_MARGIN)
@@ -263,10 +263,9 @@ def test_device_acceptance_bounds_every_class(beam):
     """Device acceptance, cold then along a MARCH_SLABS march: every class meets the tolerance.
 
     Every class's float64 residual meets the tolerance, the reported one bounds them, chi is
-    native's to the tolerance (GMRES aims below it, so it may stop a step after native's); at
-    POWER no class is checked in float64 (the weak-beam guard stays off), so the reported residual
-    is some class's r32 + margin and exceeds every float64 one by DEVICE_MARGIN less the float32
-    error (at least half of it).
+    native's to the tolerance (GMRES aims below it, so it may stop a step after native's); no
+    class is checked in float64, so the reported residual is some class's r32 + DEVICE_MARGIN and
+    exceeds every float64 one by DEVICE_MARGIN less the float32 error (at least half of it).
     """
     medium, _ = _medium(SMALL_WINDOW)
     states = {"native": None, "metal": None}
@@ -290,23 +289,22 @@ def test_device_acceptance_bounds_every_class(beam):
 
 
 @needs_device
-def test_weak_beam_classes_fall_back_to_the_float64_check():
-    """A beam so weak that the float32 drive's rounding exceeds DEVICE_MARGIN: the guard checks.
+def test_weak_beam_classes_are_device_accepted():
+    """A beam so weak that S ~ S0: the device drive keeps DEVICE_MARGIN and accepts every class.
 
-    At WEAK_POWER some classes' float64 residual exceeds their r32 by more than DEVICE_MARGIN
-    (S ~ S0, the float32 drive cancels), so DEVICE_MARGIN alone would accept a class above the
-    tolerance; their drive margin sends them to the float64 check (and its refinements), and
-    every float64 residual meets the tolerance under the reported one.
+    At WEAK_POWER a drive formed in float32 from S and S0 cancels, so some float64 residuals
+    exceed their r32 by more than DEVICE_MARGIN; formed from float64 differences (solve.cpp
+    drive_table) it does not: no class is checked, every float64 residual meets the tolerance and
+    the reported one exceeds them by at least half of DEVICE_MARGIN.
     """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, WEAK_POWER, WAIST)
     solved = _library_solve(metal, medium, intensity)
-    checked = metal.slab_stats(_slab(medium, "metal")).host_checked
-    assert 0 < checked
+    assert metal.slab_stats(_slab(medium, "metal")).host_checked == 0
     residuals = operator_residuals(medium, intensity, solved.deviation)
     assert residuals.max() <= SOLVE_TOLERANCE
-    # a drive margin reaches the tolerance: only the lower bound binds here
-    _assert_bound(solved.residual, residuals.max(), SOLVE_TOLERANCE)
+    _assert_bound(solved.residual, residuals.max(), 2 * DEVICE_MARGIN)
+    assert solved.residual >= residuals.max() + DEVICE_MARGIN / 2
 
 
 @needs_device

@@ -56,22 +56,15 @@ constexpr double INNER_FLOOR = 1e-6;
 // below this, so the reported residual bounds the float64 one from above.
 constexpr double TAU_MARGIN = 1e-5;
 constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host pass
-// Least margin (reference units) between a class's float32 residual r32, the one GMRES ended on
-// (formed from its Krylov basis, or the operator's), and its float64 residual r64; the float32
-// GMRES aims at tolerance - this. A class's margin is the larger of this and its drive's
-// (device_margin); a class with r32 + margin <= tolerance is accepted without the float64 check
-// and reports r32 + margin. Measured, not rigorous (benchmarks/profiles/2026-12-03-metal-solve.md,
-// "Weak-beam guard"); the rigorous float32 FFT bound (1.2e-5) is above the tolerance.
+// Margin (reference units) between a class's float32 residual r32, the one GMRES ended on (formed
+// from its Krylov basis, or the operator's), and its float64 residual r64: the float32 GMRES aims
+// at tolerance - this, and a class with r32 + DEVICE_MARGIN <= tolerance is accepted without the
+// float64 check and reports r32 + DEVICE_MARGIN. Measured, not rigorous: with the drive formed from
+// float64 differences (drive_table) max |r32 - r64| is 1.02e-7 at 128^2 to 512^2 and 6.5e-7 at
+// 32^2 over 19206 classes, 5 W to 1e-4 W, restarts included, 9.8 and 1.5 times below it
+// (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); the rigorous float32 FFT bound
+// (1.2e-5) is above the tolerance.
 constexpr double DEVICE_MARGIN = 1e-6;
-constexpr double EPS32 = 0x1p-24; // float32 unit roundoff (IEEE 754 binary32)
-// Float32 error of r32 per unit drive amplification EPS32 a, a = sqrt(n) |(|S0| |p_th|)| / |d|
-// (n window pixels on the mask, d = m (S - S0) p_th): S ~ S0 in a weak beam, so the float32 drive
-// keeps a rounding error ~ EPS32 |S0| |p_th| per pixel against a small d. The largest measured
-// |r32 - r64| / (EPS32 a) is 0.174 for a >= 3 (19206 classes, 5 W to 1e-4 W, 32^2 to 512^2,
-// restarts included): the margin is at least 2.87 times |r32 - r64| on all of them; at most 0.546
-// keeps DEVICE_MARGIN at 1 W and 5 W (largest a 30.7) (2026-12-03-metal-solve.md, "Weak-beam
-// guard").
-constexpr double DRIVE_MARGIN_SCALE = 0.5;
 
 std::mutex g_options_lock;
 ak_metal_options g_options{1, 0, 1.0, AK_METAL_LANES, 0};
@@ -101,7 +94,7 @@ struct Vectors {
     Buffer scales;              // [restart + 1] scale_i
     Buffer coeffs;              // [restart + 1] device coefficients
     Buffer host_c;              // [3][restart + 2] host coefficients: correct, formed, one
-    Buffer thermal;             // [g]
+    Buffer drive;               // [V][n_nodes][g] D_k = (S_k - S0) p_th (drive_table)
     std::vector<double> u, out; // [n] the check's transport input and output (Checker)
     Vectors(const MetalSlab& s, int32_t restart, int32_t lane_)
         : lane(lane_), n(s.n_ground * s.pixels), groups((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK),
@@ -122,13 +115,15 @@ struct Vectors {
         scales = shared_buffer(s.device, us * f);
         coeffs = shared_buffer(s.device, us * f);
         host_c = shared_buffer(s.device, C_ROWS * us * f);
-        thermal = shared_buffer(s.device, static_cast<std::size_t>(s.n_ground) * f);
+        drive = shared_buffer(s.device, static_cast<std::size_t>(s.n_velocity * s.n_nodes) *
+                                            static_cast<std::size_t>(s.n_ground) * f);
         host<float>(host_c)[C_ONE * stride] = 1.0f;
     }
     double bytes() const {
         double total = 0.0;
-        for (const Buffer* buffer : {&basis, &b, &y, &stored, &start, &delta[0], &delta[1],
-                                     &partial, &norms, &b_norms, &scales, &coeffs, &host_c}) {
+        for (const Buffer* buffer :
+             {&basis, &b, &y, &stored, &start, &delta[0], &delta[1], &partial, &norms, &b_norms,
+              &scales, &coeffs, &host_c, &drive}) {
             total += static_cast<double>(buffer->get()->length());
         }
         return total;
@@ -234,10 +229,8 @@ void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v)
     e->setBuffer(s.packed_of.get(), 0, 1);
     e->setBuffer(s.node_index.get(), 0, 2);
     e->setBuffer(s.node_weight.get(), 0, 3);
-    e->setBuffer(s.generator32.get(), 0, 4);
-    e->setBuffer(s.outside32.get(), 0, 5);
-    e->setBuffer(vec.thermal.get(), 0, 6);
-    e->setBuffer(s.box[vec.lane].get(), 0, 7);
+    e->setBuffer(vec.drive.get(), 0, 4);
+    e->setBuffer(s.box[vec.lane].get(), 0, 5);
     dispatch_pixels(batch, s, s.kernels->drive.get());
     encode_transform(batch, s, vec.lane);
     e->setBytes(&geo, sizeof(geo), 0);
@@ -430,40 +423,23 @@ double drive_row_squares(const MetalSlab& s, const double* thermal, int64_t v, i
     return sum;
 }
 
-// Window pixels on the mask: those the drive is formed on (drive_row_squares).
-int64_t drive_pixels(const MetalSlab& s) {
-    int64_t pixels = 0;
-    for (int64_t x = s.offset_x; x < s.offset_x + s.window_x; ++x) {
-        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        pixels += std::clamp(s.offset_y + s.window_y, span.start, span.end) -
-                  std::clamp(s.offset_y, span.start, span.end);
-    }
-    return pixels;
-}
-
-// |(|S0| |p_th|)| of class v: the scale of the float32 drive's rounding where S ~ S0.
-double drive_scale(const MetalSlab& s, const double* thermal, int64_t v) {
-    const int64_t g = s.n_ground;
-    const double* outside = s.outside.data() + v * g * g;
-    double sum = 0.0;
-    for (int64_t c = 0; c < g; ++c) {
-        double row = 0.0;
-        for (int64_t h = 0; h < g; ++h) {
-            row += std::fabs(outside[h * g + c]) * std::fabs(thermal[h]);
+// D_k = (S_k - S0) p_th of every class v and node k into out ([V][n_nodes][g]), formed in float64
+// (as slab_pixel.h drive at t = 0) and narrowed: the device's drive interpolates these, so its
+// float32 error is relative to D, not to S0 p_th.
+void drive_table(const MetalSlab& s, const double* thermal, float* out) {
+    const int64_t g = s.n_ground, gg = g * g;
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        const double* outside = s.outside.data() + v * gg;
+        for (int64_t k = 0; k < s.n_nodes; ++k) {
+            const double* a = s.generator.data() + (v * s.n_nodes + k) * gg;
+            double d[MAX_GROUND] = {};
+            for (int64_t h = 0; h < g; ++h) {
+                for (int64_t c = 0; c < g; ++c) {
+                    d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
+                }
+            }
+            std::copy(d, d + g, out + (v * s.n_nodes + k) * g);
         }
-        sum += row * row;
-    }
-    return std::sqrt(sum);
-}
-
-// A class's device margin (reference units): DEVICE_MARGIN, or DRIVE_MARGIN_SCALE EPS32 a when
-// larger, a = sqrt(pixels) scale / drive_norm (DRIVE_MARGIN_SCALE); infinite for no drive.
-double device_margin(double scale, int64_t pixels, double drive_norm) {
-    if (drive_norm > 0.0) {
-        const double amplification = std::sqrt(static_cast<double>(pixels)) * scale / drive_norm;
-        return std::max(DEVICE_MARGIN, DRIVE_MARGIN_SCALE * EPS32 * amplification);
-    } else {
-        return INFINITY; // no drive: checked in float64
     }
 }
 
@@ -500,7 +476,6 @@ struct Checker {
     double tolerance;
     int32_t threads;
     std::vector<double> reference; // [V] tau |m (S - S0) p_th| times 1 - TAU_MARGIN (references)
-    std::vector<double> margin;    // [V] device_margin of the class (references)
     std::vector<double> residual;  // [V]
     std::vector<double> device;    // [V] device_bound of the class, NaN: checked in float64
     std::vector<double> partial;   // per conversion chunk: sum of r^2
@@ -522,17 +497,15 @@ struct Checker {
           lane_vectors{}, lanes(lanes_), deviation(deviation_), thermal(thermal_),
           tolerance(tolerance_), threads(threads_),
           ready(static_cast<std::size_t>(s_.n_velocity), 0),
-          reference(static_cast<std::size_t>(s_.n_velocity), 0.0), margin(reference.size(), NAN),
-          residual(reference.size(), 0.0), device(reference.size(), NAN),
-          partial(static_cast<std::size_t>(convert_chunks(vec.n))) {
+          reference(static_cast<std::size_t>(s_.n_velocity), 0.0), residual(reference.size(), 0.0),
+          device(reference.size(), NAN), partial(static_cast<std::size_t>(convert_chunks(vec.n))) {
         std::copy(lane_vectors_.begin(), lane_vectors_.end(), lane_vectors.begin());
     }
 
     // reference[v] = tau |m (S - S0) p_th| (1 - TAU_MARGIN) of every class, the drive by
     // slab_pixel.h as the CPU's residual pass (native/cpu/slab_operator.cpp add_drive), summed per
-    // window row and then in row order; margin[v] its device_margin.
+    // window row and then in row order.
     void references(double tau) {
-        const int64_t pixels = drive_pixels(s);
         const int64_t rows = s.window_x;
         std::vector<double> squares(static_cast<std::size_t>(s.n_velocity * rows), 0.0);
         double* row_sums = squares.data();
@@ -546,8 +519,6 @@ struct Checker {
                 sum += squares[static_cast<std::size_t>(v * rows + x)];
             }
             reference[static_cast<std::size_t>(v)] = tau * std::sqrt(sum) * (1.0 - TAU_MARGIN);
-            margin[static_cast<std::size_t>(v)] =
-                device_margin(drive_scale(s, thermal, v), pixels, std::sqrt(sum));
         }
     }
 
@@ -787,17 +758,17 @@ struct Lane {
     double exposed_ms = 0.0, convert_ms = 0.0, solve_ms = 0.0;
 };
 
-// The bound r32 + margin (reference units) of a solved class, r32 the float32 residual it ended on
-// (gmres_control.h: formed from the last cycle's basis, or by the operator after a restart or at a
-// warm start; no further device application) and margin its device_margin, when that bound is at
-// most the tolerance (tested on the sum itself: what is reported is what was tested), else NaN:
-// the float64 check decides (a NaN residual, or an infinite margin, too). Without `accepts` every
-// class is checked.
-double device_bound(const GmresResult& result, double margin, bool accepts, double tolerance) {
-    if (!accepts) {
+// The bound r32 + DEVICE_MARGIN (reference units) of a solved class, r32 the float32 residual it
+// ended on (gmres_control.h: formed from the last cycle's basis, or by the operator after a
+// restart or at a warm start; no further device application), when that bound is at most the
+// tolerance (tested on the sum itself: what is reported is what was tested), else NaN: the float64
+// check decides (a NaN residual too). Without `accepts` every class is checked; so is a class of
+// reference 0 (no drive, or a dwell time tau that underflows), whose r32 is relative to nothing.
+double device_bound(const GmresResult& result, double reference, bool accepts, double tolerance) {
+    if (!accepts || reference == 0.0) {
         return NAN;
     } else {
-        const double bound = result.residual + margin; // NaN for a NaN residual
+        const double bound = result.residual + DEVICE_MARGIN; // NaN for a NaN residual
         return bound <= tolerance ? bound : NAN;
     }
 }
@@ -827,8 +798,7 @@ void run_lane(Lane& lane) noexcept {
             const GmresResult result = gmres_class(ops, lane.inner, reference, lane.p.restart,
                                                    lane.p.max_restarts, lane.initial != nullptr);
             lane.checker.device[static_cast<std::size_t>(v)] =
-                device_bound(result, lane.checker.margin[static_cast<std::size_t>(v)], lane.accepts,
-                             lane.p.tolerance);
+                device_bound(result, reference, lane.accepts, lane.p.tolerance);
             lane.solve_ms += now_ms() - solving;
             lane.formed += result.formed ? 1 : 0;
             if (lane.overlap) {
@@ -945,7 +915,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     std::array<Vectors*, AK_METAL_LANES> vectors{};
     for (int32_t lane = 0; lane < lanes; ++lane) {
         vectors[lane] = &lane_vectors(s, p.restart, lane);
-        std::copy(p.thermal, p.thermal + s.n_ground, host<float>(vectors[lane]->thermal));
+        drive_table(s, p.thermal, host<float>(vectors[lane]->drive));
     }
     Checker checker(s, vectors, lanes, p.thermal, deviation, p.tolerance, check_threads);
     checker.references(report.tau);

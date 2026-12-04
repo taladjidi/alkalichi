@@ -184,20 +184,24 @@ another method starts `"cuda"` and vice versa: host arrays are uploaded for the 
 
 On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 10⁻⁶ below
 `tolerance`. A velocity class whose float32 residual (the one its GMRES ended on, with no
-further GPU operator application) plus a margin meets `tolerance` is accepted on the GPU,
-and that sum is its residual. The margin is 10⁻⁶, or more in a weak beam, where the float32
-drive $m (S - S_0) p_{th}$ cancels and its rounding grows as 1/power: it covers the float32
-error of that residual at least 2.87 times on 19206 classes of Gaussian, vortex and speckled
-beams from 5 W to 10⁻⁴ W (7.0 times at 1 W and 5 W, where it stays 10⁻⁶): measured, not a
-rigorous bound. Any other class has its residual formed again in float64 on the CPU from the
-float32 solution widened to float64 (overlapped with the GPU's next class), and is refined
-if it misses `tolerance`; in a weak beam that is most classes (at 0.01 W, 2079 of 3096).
+further GPU operator application) plus 10⁻⁶ meets `tolerance` is accepted on the GPU,
+and that sum is its residual. The GPU interpolates the drive $m (S - S_0) p_{th}$ between
+differences $(S_k - S_0) p_{th}$ formed in float64 at the intensity nodes, so a weak beam,
+where $S \approx S_0$, does not cancel it in float32: 10⁻⁶ covers the float32 error of that
+residual 9.8 times at 128² to 512² (1.5 times at 32²) on 19206 classes of Gaussian, vortex
+and speckled beams from 5 W to 10⁻⁴ W: measured, not a rigorous bound. Any other class has its
+residual formed again in float64 on the CPU from the float32 solution widened to float64
+(overlapped with the GPU's next class), and is refined if it misses `tolerance`.
 `alkalichi.metal.configure(host_check=True)` checks every class that way, so that
 `state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or less every class is
 checked anyway. The state is float64 on the host as with `"native"`. Its $\chi$ differs from
 `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
-three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 5.8 × 10⁻⁷ with
-`host_check`. In a march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and
+three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
+`host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
+one: at 512² a slab takes 89 ms at 0.05 W and at 0.01 W (91 ms at 5 W), where a drive formed in
+float32 needed a margin that sent 7 to 15 of the 19 classes to the float64 check (134 and
+256 ms); at 256² 25 and 24 ms (35 and 69 ms) (`bench_slab_march.py --power`, quadratic start,
+medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 13.5, 25.6 and
 93.4 ms at 128², 256² and 512² against 17.1, 64.4 and 271 ms with `"native"` (17.1, 47.2 and
 197 ms with `host_check`); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
 are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default
