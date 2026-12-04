@@ -106,8 +106,7 @@ In the three-level example it gives $b\,\Gamma\rho_{ee}$ to $O(b)$.
 One atom with $v_z = 0$ crosses the defect through its axis at speed $v_\perp$ in the
 fluid; the model and the full 512-coordinate Liouvillian are propagated through the
 crossing and the pumped population of F = 1 is compared
-([`two_beam_slaving.py`](../research/checks/two_beam_slaving.py), relative path until the
-commit exists). The ratio is the F = 1 population change of the model to that of the
+([`two_beam_slaving.py`](https://github.com/taladjidi/alkalichi/blob/aa8a9945723a6bf0bf93df09a220fbe98c0cf956/docs/research/checks/two_beam_slaving.py)). The ratio is the F = 1 population change of the model to that of the
 full Liouvillian:
 
 | $v_\perp / u$ | plain slaving | $\sigma$ transport |
@@ -145,8 +144,7 @@ slow coordinates per node).
 At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
 ($w$ = 80 µm, +2 GHz from D1 F = 2 → F′ = 2) give the following on axis (radial grid of
 2048 nodes to 25 mm, 8 nodes per decade, 17 Doppler classes, box GPU, 2026-12-04,
-[`two_beam_reference.py`](../research/checks/two_beam_reference.py), relative path until the
-commit exists; the first row is the default, the second takes
+[`two_beam_reference.py`](https://github.com/taladjidi/alkalichi/blob/aa8a9945723a6bf0bf93df09a220fbe98c0cf956/docs/research/checks/two_beam_reference.py); the first row is the default, the second takes
 `default_transport(table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`).
 $\Delta n$ is the real part of $\Delta\chi/2$; the defect's effect on the fluid is the
 $\Delta n$ of both beams minus the fluid alone, and the fluid's effect on the defect likewise:
