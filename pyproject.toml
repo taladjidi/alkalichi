@@ -21,6 +21,8 @@ cuda = ["jax[cuda13]"]
 dev = [
   "pytest>=7.0",
   "pytest-cov",
+  # Records which lines each test runs in .testmondata; `pytest --testmon` reruns only tests whose code changed.
+  "pytest-testmon>=2.4",
   "ruff",
   # Pinned as in NLSE: ty is pre-1.0 and its diagnostics change between releases.
   "ty==0.0.112",

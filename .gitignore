@@ -17,3 +17,4 @@ docs/api/generated/
 HANDOFF.md
 CLAUDE.md
 .agent/
+.testmondata*

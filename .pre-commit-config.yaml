@@ -1,6 +1,7 @@
 # uv sync && uv run pre-commit install
 # Every hook is local and runs through `uv run --locked`, the versions pinned in
-# uv.lock, as in NLSE. On commit: ruff, ty, clang-format. On push: the tests.
+# uv.lock, as in NLSE. On commit: ruff, ty, clang-format. On push: only the tests the change
+# reaches (pytest-testmon), the whole suite when a non-Python input changes.
 minimum_pre_commit_version: "4.4.0"
 default_install_hook_types: [pre-commit, pre-push]
 
@@ -41,10 +42,18 @@ repos:
             pass_filenames: false
             files: ^(pyproject\.toml|uv\.lock)$
 
-          - id: pytest
-            name: pytest
-            entry: uv run --locked pytest tests/ -q
+          - id: pytest-full
+            name: pytest (everything, non-Python input changed)
+            entry: uv run --locked pytest tests/ -q --testmon-noselect
             language: unsupported
             pass_filenames: false
             stages: [pre-push]
-            types_or: [python, pyi, c, c++, cuda, metal]
+            files: ^(native/|tests/native/|CMakeLists\.txt|pyproject\.toml|uv\.lock)
+
+          - id: pytest-testmon
+            name: pytest (only tests the change reaches)
+            entry: uv run --locked pytest tests/ -q --testmon  # exits 0 when it selects nothing (measured)
+            language: unsupported
+            pass_filenames: false
+            stages: [pre-push]
+            types_or: [python, pyi]
