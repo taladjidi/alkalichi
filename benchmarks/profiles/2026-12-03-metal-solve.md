@@ -460,5 +460,11 @@ this mode, best of 7 to 9.
 - Whole warm `chi_map(method="metal")`, best (median) of 9, two rounds interleaved, load 8.8–10.5:
   f = 4 86.0 (89.9) ms against 99.2 (105.8) ms with the CPU readout (the same tree, metal's readout routed to native.slab_fine_chi as at cfced2b); f = 2 301.6 (304.7) ms
   against 316.9 (320.0) ms.
+- Larger map, commit c90e71a, one run of `bench_slab_fine.py --fine 2048 --pixel 12.5e-6 --method metal
+  --threads 16 8` (best of its repeats, load 10.2–10.3): f = 4 CPU 77.5 ms (125 ms on 8 threads), GPU
+  15.1 ms, error 3.8e-7, warm call 98.2 ms; f = 2 CPU 85.4 ms (142 ms), GPU 27.0 ms, error 3.0e-7, warm
+  call 320 ms. The same run at 1024² (load 9.0–9.2): warm call 80.2 ms (f = 4) and 269 ms (f = 2), against
+  97.7 and 287 ms at cfced2b (load 3.5); peak RSS of the whole benchmark 1.84 and 5.62 GB against 1.72
+  and 5.42 GB.
 - The tests' 25 cases (three beams, f = 1, 2, 4 and non-square factors, mask edge, 0.01 W):
   3.5e-7 at worst (vortex, (3, 1)).
