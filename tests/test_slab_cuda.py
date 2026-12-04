@@ -91,10 +91,12 @@ MARCH_SLABS = (
     5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
 )
 TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
-FAINT = 3e-14  # intensity / first table node: t S_1 is below half a float32 ulp of S_0 (t < 2^-25 / max |S_1 / S_0| = 1.1e-13, the ratio 2.7e5 measured on this table), so the float32 drive is 0
+FAINT = 1e-3  # intensity / first table node: a drive formed from S and S0 is off by up to 10.9 times itself in float32 (class 22), by 3.4e-8 in float64; at 1e-6 the float64 one (jax, native, the float64 solve) is already off by 2.7e-5 (class 20), above the tolerance
+VERY_FAINT = 1e-9  # intensity / first table node: the float64 drive from S and S0 is off by 3e-2 here (native/cuda/solve.cu DEVICE_MARGIN)
+LINEAR_FAINT = 1e-6  # intensity / first table node of the linearity test's reference: nonlinear by O(1e-6), below SOLVE_TOLERANCE
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
-FAINT_POWER = 0.01  # W; the float32 drive's rounding (native/cuda/solve.cu DRIVE_ERROR) leaves the weak classes no device margin under SOLVE_TOLERANCE: up to 2.4e-5 between their float32 and float64 residuals at 0.01 W (benchmarks/README.md "CUDA slab solve")
-DEVICE_MARGIN = 1e-6  # native/cuda/solve.cu DEVICE_MARGIN: a device-accepted class reports its float32 residual + at least this
+FAINT_POWER = 0.01  # W; formed in float32 from S and S0, the drive cancelled where S ~ S0 and put up to 2.4e-5 between the weak classes' float32 and float64 residuals at 0.01 W (benchmarks/README.md "Device acceptance"); native/cuda/solve.cu drive_table keeps them within DEVICE_MARGIN
+DEVICE_MARGIN = 1e-6  # native/cuda/solve.cu DEVICE_MARGIN: a device-accepted class reports its float32 residual + this
 AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.h
 AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
@@ -352,21 +354,28 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
 
 
 @needs_device
-def test_mixed_solves_a_drive_that_rounds_to_zero_in_float32():
-    """A uniform beam of FAINT x the first table node: its float32 drive is 0, its float64 one not."""
+def test_mixed_accepts_a_drive_that_cancels_in_float32():
+    """A uniform beam of FAINT x the first table node: formed in float32 from S and S0, its drive is wrong.
+
+    The device interpolates (S_k - S0) p_th formed in float64 (native/cuda/solve.cu drive_table):
+    every class is accepted on the device and the deviation is the float64 solve's.
+    """
     medium, _ = _medium(SMALL_WINDOW)
     intensity = np.full(
         medium.grid.window_shape(), FAINT * float(medium.table.intensities[1])
     )
-    assert not _drive(medium.table, FAINT, np.float32).any()
-    assert _drive(medium.table, FAINT, np.float64).any()
+    wide = _drive(medium.table, FAINT, np.float64)
+    narrow = _drive(medium.table, FAINT, np.float32)
+    assert (
+        np.linalg.norm(narrow - wide, axis=1) / np.linalg.norm(wide, axis=1)
+    ).max() > 1.0
     exact = _library_solve(cuda, medium, intensity, solver="float64")
     mixed = _library_solve(cuda, medium, intensity, solver="mixed")
     assert np.abs(np.asarray(exact.deviation)).max() > 0.0
-    assert mixed.residual <= SOLVE_TOLERANCE
+    assert mixed.checked_classes == 0
     assert (
-        mixed.checked_classes == medium.table.n_velocity
-    )  # no float32 drive to accept
+        operator_residuals(medium, intensity, mixed.deviation).max() <= SOLVE_TOLERANCE
+    )
     np.testing.assert_allclose(
         np.asarray(mixed.deviation),
         np.asarray(exact.deviation),
@@ -376,19 +385,42 @@ def test_mixed_solves_a_drive_that_rounds_to_zero_in_float32():
 
 
 @needs_device
-def test_mixed_certifies_the_weak_classes_of_a_faint_beam():
-    """At FAINT_POWER the weak classes alone fall back to the float64 certificate.
+def test_mixed_deviation_is_linear_in_a_very_faint_beam():
+    """Closed form, weak-pumping limit: the deviation is linear in the intensity (alkalichi/nonlocal_chi.py).
 
-    Their float32 residual misses the float64 one by more than the tolerance; accepted on the
-    device they would leave the jax residual above it.
+    Below ~1e-5 of the first node the float64 drive formed from S and S0 cancels, so no float64
+    reference exists there; the device's table drive must still give delta(I) / I constant.
+    """
+    medium, _ = _medium(SMALL_WINDOW)
+    node = float(medium.table.intensities[1])
+    slopes = []
+    for weight in (VERY_FAINT, LINEAR_FAINT):
+        intensity = np.full(medium.grid.window_shape(), weight * node)
+        solved = _library_solve(cuda, medium, intensity, solver="mixed")
+        assert solved.checked_classes == 0
+        slopes.append(np.asarray(solved.deviation) / weight)
+    np.testing.assert_allclose(
+        slopes[0],
+        slopes[1],
+        rtol=0,
+        atol=CHI_SLACK * SOLVE_TOLERANCE * np.abs(slopes[1]).max(),
+    )
+
+
+@needs_device
+def test_mixed_accepts_the_weak_classes_of_a_faint_beam():
+    """At FAINT_POWER, where S ~ S0, every class is accepted on the device within DEVICE_MARGIN.
+
+    The float32 drive interpolates (S_k - S0) p_th formed in float64 (native/cuda/solve.cu
+    drive_table), so it does not cancel: no class is certified, the jax residual meets the
+    tolerance and the reported one exceeds it by at least half of DEVICE_MARGIN.
     """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, FAINT_POWER, WAIST)
     solved = _library_solve(cuda, medium, intensity, solver="mixed")
     true_residual = operator_residuals(medium, intensity, solved.deviation).max()
-    assert true_residual - RESIDUAL_ATOL <= solved.residual <= SOLVE_TOLERANCE
-    # the weak classes are checked, the strong ones stay on the device
-    assert 0 < solved.checked_classes < medium.table.n_velocity
+    assert solved.checked_classes == 0
+    assert true_residual + DEVICE_MARGIN / 2 <= solved.residual <= SOLVE_TOLERANCE
 
 
 @needs_device

@@ -604,7 +604,9 @@ The float64 residual of a class costs a float64 operator (timed as setup): setup
 (`--method native --threads 8`, same commit, load average to 8.2 with its own threads) takes
 1.85–2.08 s for the 512² quadratic start and 7.30–7.55 s cold.
 
-The margin of class c is max(1e-6, 0.4 ε a_c), ε = 2⁻²³ the float32 epsilon and
+Superseded by the drive table below ("Drive table"); the record of 7c1d3d5 follows.
+
+The margin of class c was max(1e-6, 0.4 ε a_c), ε = 2⁻²³ the float32 epsilon and
 a_c = √(Wx Wy) ‖ |S0| |p_th| ‖ / |(S − S0) p_th| (`drive_scale` over the drive's norm): the
 float32 drive (S − S0) p_th cancels by a_c (S0 p_th is 0, so the scale is the entrywise
 product, 3.58e4 for every class of this medium; a_c does not depend on the window).
@@ -664,6 +666,62 @@ Against a float64 solve at the same tolerance 1e-5 (128² and 256²) the certifi
 to 1.6e-6 at most, mostly by stopping each class on the same Krylov step; the patch differs by up
 to 1.3e-5 (all windows; 512², 0.05 W, warm): aiming up to the margin lower moves a class's stop by
 a step.
+
+#### Drive table
+
+The float32 drive formed as ((1 − t) S_i + t S_(i+1) − S0) p_th cancelled where S ≈ S0, so a
+weak beam's classes took the float64 check through the a_c margin above. As on Metal (c59d947),
+the GPU now interpolates (1 − t) D_i + t D_(i+1), D_k = (S_k − S0) p_th formed in float64 on
+the host once per solve (`drive_table` in `native/cuda/solve.cu`), and the margin is 1e-6 for
+every class (`DRIVE_ERROR` and `drive_scale` removed).
+
+2026-12-04, c56d256 against c56d256 plus the patch in the same queue session, box GPU (RTX 3050,
+driver 620.70.10, CUDA 13.3, cuFFT 12.3), load average 1.8–5.3 (other sessions share the box).
+Quadratic start, slabs 3–5 of `bench_slab_march.py`, base and patch interleaved per power;
+median ms per slab (calls per slab; most classes checked on one slab):
+
+```bash
+uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method cuda --power 0.01
+```
+
+| Window | Power | c56d256 | Patch |
+|---|---|---|---|
+| 256² | 5 W | 48.3 (38–39; 0) | 48.5 (38–39; 0) |
+| 256² | 0.05 W | 77.2 (38–40; 8) | 48.3 (37–38; 0) |
+| 256² | 0.01 W | 125.4 (42–44; 14) | 48.6 (37–38; 0) |
+| 256² | 1e-3 W | 229.4 (115–119; 17) | 48.5 (38; 0) |
+| 256² | 1e-4 W | 319.3 (194–196; 18) | 48.5 (38; 0) |
+| 512² | 5 W | 183.7 (36–40; 0) | 184.7 (36–40; 0) |
+| 512² | 0.05 W | 287.5 (35–39; 8) | 176.8 (35–38; 0) |
+| 512² | 0.01 W | 484.5 (42–44; 14) | 181.3 (37–38; 0) |
+| 512² | 1e-3 W | 901.5 (115–117; 17) | 181.0 (38; 0) |
+| 512² | 1e-4 W | 1254 (193–194; 18) | 180.6 (38; 0) |
+
+|r32 − r64| on a diagnostic build of the patch (every class certified, r32 and r64 printed),
+Gaussian, LG01 vortex and speckled beams of 5, 1, 0.2, 0.05, 0.01, 1e-3 and 1e-4 W, cold and a
+6-slab warm march, GMRES aiming 1e-6 below the tolerance:
+
+| Window | Classes | max abs(r32 − r64) | 1e-6 / max | Accepted, r64 > 1e-5 | max r64 |
+|---|---|---|---|---|---|
+| 32² | 4389 | 5.53e-8 | 18.1 | 0 | 9.01e-6 |
+| 256² | 4389 | 1.96e-7 | 5.1 | 0 | 9.01e-6 |
+| 512² | 2472 | 1.44e-7 | 6.9 | 0 | 9.00e-6 |
+
+The largest gap does not grow as the power falls (256²: 6.5e-8 at 5 W, 1.4e-7 at 1 W,
+1.9e-7 from 0.2 W down). On uniform beams of the tests' table (23 classes, 32² and 128²) it is
+at most 3.1e-7 from 1e-5 to 1 times the first table node. Fainter, the float64 side is the
+one off: the float64 drive formed from S and S0 (native, jax, `solver="float64"`, the
+certificate) cancels by up to 2.7e-5 of itself at 1e-6 (3.3e-2 at 1e-9), while the table's
+drive does not, so r64 there measures the reference, not the device.
+
+χ against `"native"` (8 threads), max |χ − χ_native| / max |χ_native − χ(0)| over 4-slab
+marches at 256² of the three beams: 1.0e-5 at 5 W for both (speckled, slab 3; set by the
+tolerance), at most 6.9e-7 at 0.01 W (9.4e-7 on c56d256) and 5.4e-7 at 1e-4 W (3.7e-6).
+NLSE's faint case (Rb87 D2, 423.15 K, −2 GHz, `build_pumping_table(intensity_min=1e3,
+intensity_max=1e5, points_per_decade=1, n_velocity=3)`, 32 × 16 px of 125 µm, wall-less,
+Gaussian of waist 0.7 mm and peak 1e-3 W/m², 4 slabs of 1 mm): `"cuda"` differs from
+`"native"` by 3.5e-7 to 6.5e-7 of the light-induced change (2.7e-7 to 8.6e-7 on c56d256),
+no class checked, |r32 − r64| ≤ 2.0e-7.
 
 ## Tier-2 GMRES preconditioner, `bench_slab_gmres.py`
 

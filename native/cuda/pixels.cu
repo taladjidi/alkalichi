@@ -157,13 +157,15 @@ template <class T> __global__ void multiply_kernel(Geometry geo, const T* weight
     }
 }
 
-// Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive (S - S0) p_th on
-// the window and the mask (none for a null thermal), plus (gamma_c + S) x into the box, x = M y
-// stored, or x = y with direct, or none for a null y; partial[block][RESIDUAL_DRIVE] = the
-// block's |drive|^2 in float64. Every thread reaches block_sums.
+// Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive on the window
+// and the mask, (1 - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (solve.cu drive_table),
+// else (S - S0) p_th from thermal (slab_pixel.h drive), none for both null; plus (gamma_c + S) x
+// into the box, x = M y stored, or x = y with direct, or none for a null y;
+// partial[block][RESIDUAL_DRIVE] = the block's |drive|^2 in float64. Every thread reaches
+// block_sums.
 template <int G, class T>
-__global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, const T* y,
-                            bool direct, T* stored, Complex<T>* box, double* partial,
+__global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, const T* table,
+                            const T* y, bool direct, T* stored, Complex<T>* box, double* partial,
                             int64_t slots) {
     const int64_t i = thread_index();
     double sums[1] = {0.0};
@@ -171,7 +173,13 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, co
     if (p >= 0) {
         const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
         T values[stack_size<G>()];
-        if (w >= 0 && thermal != nullptr) {
+        if (w >= 0 && table != nullptr) {
+            const T* d0 = table + geo.node_index[w] * g;
+            const T t = static_cast<T>(geo.node_weight[w]);
+            for (int64_t c = 0; c < g; ++c) {
+                values[c] = (T(1) - t) * d0[c] + t * d0[g + c];
+            }
+        } else if (w >= 0 && thermal != nullptr) {
             drive(g, k.generator + geo.node_index[w] * g * g, static_cast<T>(geo.node_weight[w]),
                   k.outside, thermal, values);
         } else {
@@ -421,7 +429,8 @@ Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock
     clock.mark(terms.call ? STAGE_PUMP : STAGE_SETUP);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         fill_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(
-            geo, k, terms.thermal, y, terms.direct, stored, box, sw.partial.get(), sw.slots);
+            geo, k, terms.thermal, terms.table, y, terms.direct, stored, box, sw.partial.get(),
+            sw.slots);
     });
     check_launch();
     clock.mark(terms.call ? STAGE_CONVOLVE : STAGE_SETUP);

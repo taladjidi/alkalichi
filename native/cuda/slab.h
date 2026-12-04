@@ -136,6 +136,7 @@ struct Residual {
 // What one true residual pumps, and how it is timed.
 template <class T, class O> struct ResidualTerms {
     const T* thermal; // [g] p_th on the device: the drive (S - S0) p_th; null: no drive
+    const T* table;   // [n_nodes][g] D_k of class v (solve.cu drive_table): the drive instead
     const O* rhs;     // a right-hand side added to r (the float32 corrections), or null
     bool direct;      // y is x itself: not preconditioned, nothing stored
     bool call;        // an operator call: timed as its passes, else as STAGE_SETUP

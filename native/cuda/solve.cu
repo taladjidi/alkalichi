@@ -11,17 +11,17 @@
 //
 // AK_F32 and AK_MIXED run the GMRES in float32 (vectors, operator, transforms; dots summed in
 // float32 per thread, float64 beyond; Givens rotations on the host in float64), then delta = M y in
-// float64. AK_MIXED accepts a class on the device when its float32 GMRES's last residual (formed
-// from the basis, or by the float32 operator) plus the class's margin (device_margin) meets the
-// tolerance, its GMRES aiming that margin below it; any other class (every class with
-// ak_cuda_options.certify, a margin aiming it below STOP_FLOOR, a drive that rounds to 0 in
-// float32; the GMRES then aiming at the tolerance) is certified: one float64 true residual of
-// delta, and while it misses the tolerance (at most MAX_CORRECTIONS times) a cold float32 GMRES
-// of A M y_c = r to the same absolute tolerance (no lower than STOP_FLOOR of r), delta += M y_c. A
-// class still above it fails the solve (AK_E_CONVERGE).
+// float64; their drive interpolates D_k = (S_k - S0) p_th formed in float64 (drive_table), so that
+// S ~ S0 (a weak beam) does not cancel in float32. AK_MIXED accepts a class on the device when its
+// float32 GMRES's last residual (formed from the basis, or by the float32 operator) plus
+// DEVICE_MARGIN meets the tolerance, its GMRES aiming DEVICE_MARGIN below it; any other class
+// (every class with ak_cuda_options.certify or under a tolerance that would aim it below
+// STOP_FLOOR, a drive that is 0 in float32; the GMRES then aiming at the tolerance) is certified:
+// one float64 true residual of delta, and while it misses the tolerance (at most MAX_CORRECTIONS
+// times) a cold float32 GMRES of A M y_c = r to the same absolute tolerance (no lower than
+// STOP_FLOOR of r), delta += M y_c. A class still above it fails the solve (AK_E_CONVERGE).
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <type_traits>
@@ -47,23 +47,20 @@ constexpr int MAX_CORRECTIONS = 3;
 // measured with cuFFT); AK_MIXED reaches a
 // smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
-// A class's device margin is the bound on |r32 - r64|, r32 the float32 GMRES's last residual of an
-// AK_MIXED class (formed from its basis or by the float32 operator) and r64 the float64 true
-// residual of the delta it returns, both relative to tau |m (S - S0) p_th|: a class with r32 +
-// margin <= tolerance is accepted without the float64 residual and reports r32 + margin. Measured,
-// not rigorous, on RTX 3050, cuFFT 12.3, g = 5, 19 classes, tolerance 1e-5, the GMRES aiming at
-// the tolerance and 1e-6 below it, Gaussian and LG01 vortex beams of 0.01 to 5 W at 128^2, 256^2
-// and 512^2 over a 12.8 mm window, cold and a 6-slab chi_map march (8778 classes).
-// The floor (reference units): max |r32 - r64| = 1.36e-7 over the 5016 classes of 1 W and 5 W,
-// times 7.4; the float32 operator's own true residual is no closer (1.24e-7). Same value as
-// native/metal/solve.cpp DEVICE_MARGIN, measured apart (another FFT, another summation order).
+// The device margin, a bound on |r32 - r64|, r32 the float32 GMRES's last residual of an AK_MIXED
+// class (formed from its basis or by the float32 operator) and r64 the float64 true residual of
+// the delta it returns, both relative to tau |m (S - S0) p_th|: a class with r32 + DEVICE_MARGIN
+// <= tolerance is accepted without the float64 residual and reports r32 + DEVICE_MARGIN.
+// Measured, not rigorous, with the drive formed from float64 differences (drive_table), on
+// RTX 3050, cuFFT 12.3, g = 5, 19 classes, tolerance 1e-5, the GMRES aiming 1e-6 below it:
+// max |r32 - r64| = 1.96e-7 (times 5.1) over 11250 classes of Gaussian, LG01 vortex and speckled
+// beams of 1e-4 to 5 W, 32^2 to 512^2 over a 12.8 mm window, cold and a 6-slab chi_map march;
+// 3.1e-7 for uniform beams of 1e-5 to 1 times the first table node (the tests' 23 classes, 32^2
+// and 128^2). Fainter, r64 carries the float64 drive's own cancellation (2.7e-5 of the drive
+// at 1e-6), not the device's error.
+// Same value as native/metal/solve.cpp DEVICE_MARGIN, measured apart (another FFT, another
+// summation order).
 constexpr double DEVICE_MARGIN = 1e-6;
-// The float32 drive's rounding: |r32 - r64| <= DRIVE_ERROR eps a, eps = 2^-23 (float32 epsilon),
-// a = sqrt(Wx Wy) || |S0| |p_th| || / |(S - S0) p_th| (drive_scale over the drive's norm), the
-// cancellation of (1 - t) S_i + t S_(i+1) - S0 at a weak drive. Measured as DEVICE_MARGIN:
-// |r32 - r64| / (eps a) <= 0.058 where it exceeds the floor (a >= 30; up to 2.41e-5 at 0.01 W,
-// a = 4.3e3), times 6.9; 1 W reaches a = 43, 5 W 8.7: their margin stays below the tolerance.
-constexpr double DRIVE_ERROR = 0.4;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 static_assert(STAGE_SETUP == STAGE_SWEEPS + 1, "stage_ms layout of ak_slab_report");
@@ -90,7 +87,8 @@ template <class T> struct Krylov {
     int64_t n;
     int32_t restart;
     T* basis;         // [restart + 1][n] U_i
-    const T* thermal; // [g] on the device; null: no drive (a correction)
+    const T* thermal; // [g] on the device; null: no drive (a correction) or the table's
+    const T* table;   // [n_nodes][g] D_k of class v (drive_table); null: thermal's drive
     const T* rhs;     // [n] a correction's right-hand side, or null
     T* y;
     T* stored; // M y of the operator calls; the formed residual
@@ -149,7 +147,7 @@ template <class T> void correct(Krylov<T>& kr, int64_t count, const double* z) {
 // U_0 = r = b - A M y and x = M y (y null: r = b, timed as setup and not counted as a call).
 template <class T> Residual residual(Krylov<T>& kr, const T* y) {
     kr.calls += y != nullptr ? 1 : 0;
-    const ResidualTerms<T, T> terms{kr.thermal, kr.rhs, false, y != nullptr};
+    const ResidualTerms<T, T> terms{kr.thermal, kr.table, kr.rhs, false, y != nullptr};
     return true_residual<T, T>(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, terms, y, kr.x,
                                column(kr, 0));
 }
@@ -240,7 +238,7 @@ double gmres(Krylov<T>& kr, const ak_slab_problem& problem, double r_norm, doubl
 // r = b - A delta in float64 (one convolution, timed as setup, not an operator call), written
 // in float32 as the next correction's right-hand side.
 Residual certify(Krylov<float>& kr, const double* thermal, float* rhs) {
-    const ResidualTerms<double, float> terms{thermal, nullptr, true, false};
+    const ResidualTerms<double, float> terms{thermal, nullptr, nullptr, true, false};
     return true_residual<double, float>(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, terms, kr.delta,
                                         nullptr, rhs);
 }
@@ -255,43 +253,23 @@ struct ClassResult {
     bool checked;
 };
 
-// sqrt(Wx Wy) || |S0| |p_th| || of class v: the float32 drive's rounding error over the float32
-// epsilon, summed in quadrature over the window (an upper count: a pixel at S = S0 adds none).
-double drive_scale(const CudaSlab& s, int64_t v, const double* thermal) {
-    const int64_t g = s.n_ground;
-    const double* outside = s.outside.data() + v * g * g; // column-major: S0[c][h] at h g + c
-    double sum = 0.0;
-    for (int64_t c = 0; c < g; ++c) {
-        double row = 0.0;
-        for (int64_t h = 0; h < g; ++h) {
-            row += std::abs(outside[h * g + c]) * std::abs(thermal[h]);
-        }
-        sum += row * row;
-    }
-    return std::sqrt(static_cast<double>(s.window_x * s.window_y) * sum);
-}
-
-// The device margin of a class whose float32 drive has norm `drive`: DEVICE_MARGIN, or the drive's
-// rounding amplified by DRIVE_ERROR when larger; none without device acceptance (no `scale`), for
-// a drive that rounds to 0, or when the GMRES would have to aim below STOP_FLOOR: the float64
-// residual decides.
-std::optional<double> device_margin(std::optional<double> scale, double drive, double tolerance) {
-    if (!scale.has_value() || drive == 0.0) {
-        return std::nullopt;
+// The device margin of a solve with device acceptance (`device`): DEVICE_MARGIN; none without it,
+// or when the GMRES would have to aim below STOP_FLOOR: the float64 residual decides.
+std::optional<double> device_margin(bool device, double tolerance) {
+    if (device && tolerance - DEVICE_MARGIN >= STOP_FLOOR<float>) {
+        return DEVICE_MARGIN;
     } else {
-        const double margin = std::max(
-            DEVICE_MARGIN, DRIVE_ERROR * std::numeric_limits<float>::epsilon() * *scale / drive);
-        return tolerance - margin >= STOP_FLOOR<float> ? std::optional<double>(margin)
-                                                       : std::nullopt;
+        return std::nullopt;
     }
 }
 
 // The bound r_norm / reference + margin of a class the float32 GMRES left at r_norm, when it is
 // at most the tolerance (tested on the sum itself: what is reported is what was tested); none
-// without a margin or for a NaN: the float64 residual decides.
+// without a margin, for a drive that is 0 in float32 (a residual relative to nothing) or for a
+// NaN: the float64 residual decides.
 std::optional<double> device_bound(double r_norm, double reference, std::optional<double> margin,
                                    double tolerance) {
-    if (!margin.has_value()) {
+    if (!margin.has_value() || reference == 0.0) {
         return std::nullopt;
     } else {
         const double bound = r_norm / reference + *margin;
@@ -316,6 +294,7 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
     for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
         Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, r0 = r
         fix.thermal = nullptr;
+        fix.table = nullptr;
         fix.rhs = rhs;
         fix.formed = false;
         check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
@@ -332,14 +311,13 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
 
 // GMRES for one class, as the CPU's: b - A M y from the operator, or formed from the last cycle's
 // basis when that met the tolerance. For float, delta = M y in float64; then with `wide_thermal`
-// (AK_MIXED) the class is accepted on the device (with a `scale`, drive_scale, and a margin,
-// device_margin, the GMRES aiming that margin below the tolerance) or certified in float64
-// (certified_class); a drive that rounds to 0 in float32 is judged, and solved, from its float64
-// residual.
+// (AK_MIXED) the class is accepted on the device (with a `margin`, device_margin, the GMRES
+// aiming that margin below the tolerance) or certified in float64 (certified_class); a drive that
+// is 0 in float32 is judged, and solved, from its float64 residual.
 template <class T>
 ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const double* initial,
                         double tau, const double* wide_thermal, T* rhs,
-                        std::optional<double> scale) {
+                        std::optional<double> margin) {
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(T);
     if (initial != nullptr) {
         kr.clock.mark(STAGE_SETUP);
@@ -359,7 +337,6 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
             // AK_MIXED: delta = 0 goes to the float64 residual below
         }
     }
-    const std::optional<double> margin = device_margin(scale, first.drive, problem.tolerance);
     const double aim = problem.tolerance - margin.value_or(0.0);
     const double atol = std::max(aim, STOP_FLOOR<T>) * reference;
     const double r_norm = reference == 0.0 ? 0.0 : gmres(kr, problem, first.norm, atol);
@@ -386,25 +363,57 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
     }
 }
 
-// The problem's host arrays the kernels read, on the device; thermal in both precisions.
+// D_k = (S_k - S0) p_th of every class v and node k ([V][n_nodes][g]), formed in float64 (as
+// slab_pixel.h drive at t = 0) and narrowed: the float32 drive interpolates these, so its rounding
+// is relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam).
+std::vector<float> drive_table(const CudaSlab& s, const double* thermal) {
+    const int64_t g = s.n_ground, gg = g * g;
+    std::vector<float> table(static_cast<std::size_t>(s.n_velocity * s.n_nodes * g));
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        const double* outside = s.outside.data() + v * gg; // column-major: S0[c][h] at h g + c
+        for (int64_t k = 0; k < s.n_nodes; ++k) {
+            const double* a = s.generator.data() + (v * s.n_nodes + k) * gg;
+            for (int64_t c = 0; c < g; ++c) {
+                double d = 0.0;
+                for (int64_t h = 0; h < g; ++h) {
+                    d += (a[h * g + c] - outside[h * g + c]) * thermal[h];
+                }
+                table[static_cast<std::size_t>((v * s.n_nodes + k) * g + c)] =
+                    static_cast<float>(d);
+            }
+        }
+    }
+    return table;
+}
+
+// The problem's host arrays the kernels read, on the device; the float32 drive as its table.
 struct ProblemTables {
     Device<double> intensity, thermal, readout, trace;
-    Device<float> narrow_thermal;
+    Device<float> drive; // [V][n_nodes][g] drive_table
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
         : intensity(device_copy(p.intensity, s.window_x * s.window_y, stream)),
           thermal(device_copy(p.thermal, s.n_ground, stream)),
           readout(device_copy(p.readout, PARTS * s.n_nodes * s.n_velocity * s.n_ground, stream)),
           trace(device_copy(p.trace, s.n_nodes * s.n_velocity * s.n_ground, stream)),
-          narrow_thermal(device_copy(std::vector<float>(p.thermal, p.thermal + s.n_ground).data(),
-                                     s.n_ground, stream)) {}
+          drive(device_copy(drive_table(s, p.thermal).data(), s.n_velocity * s.n_nodes * s.n_ground,
+                            stream)) {}
 };
 
-// The device thermal populations in T.
+// The device thermal populations of the drive in T: float64's; none in float32 (its table).
 template <class T> const T* thermal_of(const ProblemTables& tables) {
     if constexpr (std::is_same_v<T, float>) {
-        return tables.narrow_thermal.get();
+        return nullptr;
     } else {
         return tables.thermal.get();
+    }
+}
+
+// Class v's rows of the float32 drive table in T; none in float64 (its thermal populations).
+template <class T> const T* table_of(const CudaSlab& s, const ProblemTables& tables, int64_t v) {
+    if constexpr (std::is_same_v<T, float>) {
+        return tables.drive.get() + v * s.n_nodes * s.n_ground;
+    } else {
+        return nullptr;
     }
 }
 
@@ -435,7 +444,8 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     T* stored = y + n;
     T* rhs = std::is_same_v<T, float> ? stored + n : nullptr;
     const double* wide_thermal = ctx.precision == AK_MIXED ? tables.thermal.get() : nullptr;
-    const bool device = wide_thermal != nullptr && options().certify == 0;
+    const std::optional<double> margin =
+        device_margin(wide_thermal != nullptr && options().certify == 0, p.tolerance);
     bool met = true;
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
@@ -454,6 +464,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
                      p.restart,
                      basis,
                      thermal_of<T>(tables),
+                     table_of<T>(s, tables, v),
                      nullptr,
                      y,
                      stored,
@@ -461,9 +472,9 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
                      delta,
                      std::vector<double>(static_cast<std::size_t>(restart) + 1),
                      report.stage_ms};
-        const ClassResult result = solve_class(
-            kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau, wide_thermal, rhs,
-            device ? std::optional<double>(drive_scale(s, v, p.thermal)) : std::nullopt);
+        const ClassResult result =
+            solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau,
+                        wide_thermal, rhs, margin);
         report.residual = worst(report.residual, result.residual);
         met = met && result.met;
         report.checked_classes += result.checked ? 1 : 0;
