@@ -190,3 +190,24 @@ ak_status check_problem(const ak_slab_problem* p, const double* initial, const d
                              aligned(chi) && aligned(report);
     return all_aligned ? AK_OK : AK_E_ALIGN;
 }
+
+ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double* deviation,
+                     const double* chi) {
+    if (fine == nullptr || deviation == nullptr || chi == nullptr || fine->intensity == nullptr ||
+        fine->runs == nullptr || fine->thermal == nullptr || fine->readout == nullptr ||
+        fine->trace == nullptr || fine->factor_x < 1 || fine->factor_y < 1) {
+        return AK_E_ARG;
+    }
+    if (!(aligned(fine->intensity) && aligned(fine->thermal) && aligned(fine->readout) &&
+          aligned(fine->trace) && aligned(deviation) && aligned(chi))) {
+        return AK_E_ALIGN;
+    }
+    const int64_t rows = fine->factor_x * s.window_x, columns = fine->factor_y * s.window_y;
+    for (int64_t u = 0; u < rows; ++u) {
+        const int64_t start = fine->runs[2 * u], end = fine->runs[2 * u + 1];
+        if (start < 0 || start > end || end > columns) {
+            return AK_E_SHAPE;
+        }
+    }
+    return AK_OK;
+}

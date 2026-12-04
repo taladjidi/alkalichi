@@ -26,6 +26,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
+from test_slab_metal import BEAMS, WEAK_POWER, _profile
 
 NEEDS_NATIVE = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -52,7 +53,7 @@ NEEDS_METAL = pytest.mark.skipif(
 )
 METAL = pytest.param("metal", marks=NEEDS_METAL)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
-FINE_LIBRARIES = [  # methods whose fine readout is the CPU library's
+FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.FINE_READOUT)
     pytest.param("native", marks=NEEDS_NATIVE),
     METAL,
 ]
@@ -82,6 +83,22 @@ SEXTIC = (
     0.25,
 )  # the negative control: one degree above what 6 taps reproduce
 WALL_FACTORS = (2, 3)  # (f_x, f_y) of the tests across the wall
+METAL_FACTORS = (
+    (1, 1),
+    (2, 2),
+    (4, 4),
+    *FACTORS[1:],
+)  # (f_x, f_y) of the Metal readout tests
+METAL_READOUT_ERROR = 1e-6  # max |chi_metal - chi_native| / max |chi_native - chi_zero| on one deviation: the gate of the float32 readout; 3.5e-7 worst over these cases (vortex, (3, 1)), 2.9e-7 to 3.8e-7 on the 1024^2 bench map (M3 Max)
+BAND_FACTORS = (
+    300,
+    1,
+)  # (f_x, f_y): 4800 fine rows of 16 pixels, over the 4204 one tile holds (native/metal/fine.cpp TILE_BYTES 32 MiB / (95 elements x 21 patch columns x 4 B)): two bands, the second partial
+METAL_CASES = [
+    *((beam, POWER, "centred") for beam in BEAMS),
+    ("gaussian", WEAK_POWER, "centred"),
+    ("gaussian", POWER, "edge"),
+]  # (beam, power, window) of the Metal readout tests: the profiles, a weak beam (chi ~ chi_zero), the wall
 
 
 @functools.cache
@@ -129,10 +146,12 @@ def _chi_error(chi, reference, chi_zero):
     )
 
 
-def _fine_chi(medium, intensity, factors, deviation, n_threads=native.N_THREADS):
+def _fine_chi(
+    medium, intensity, factors, deviation, n_threads=native.N_THREADS, method="native"
+):
     table = medium.table
-    return native.slab_fine_chi(
-        _slab(medium), intensity, factors, _fine_runs(medium, factors),
+    return nonlocal_chi.FINE_READOUT[method].slab_fine_chi(
+        _slab(medium, method), intensity, factors, _fine_runs(medium, factors),
         table.thermal, table.readout, table.trace, deviation, n_threads,
     )  # fmt: skip
 
@@ -369,6 +388,49 @@ def test_library_matches_the_jax_reference(method, window):
     assert state.deviation.shape == nonlocal_chi._packed_shape(medium, method)
 
 
+@NEEDS_METAL
+@pytest.mark.parametrize("factors", METAL_FACTORS)
+@pytest.mark.parametrize(("beam", "power", "window"), METAL_CASES)
+def test_metal_readout_matches_native(beam, power, window, factors):
+    """The GPU's float32 readout of one deviation against the CPU's, on and off the cell."""
+    x, centre = (_centred(WINDOW), 0.0) if window == "centred" else (_edge(), EDGE_BEAM)
+    medium = _medium(x, x)
+    coarse = _profile(beam, x - centre, x - centre, power, WAIST)
+    _, state = chi_map(medium, coarse, method="native")
+    fine_x, fine_y = _fine(x, factors[0]) - centre, _fine(x, factors[1]) - centre
+    intensity = _profile(beam, fine_x, fine_y, power, WAIST)
+    reference = _fine_chi(medium, intensity, factors, state.deviation)
+    chi = _fine_chi(medium, intensity, factors, state.deviation, method="metal")
+    assert chi.dtype == np.complex128
+    assert chi.shape == intensity.shape
+    assert _chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
+
+
+@NEEDS_METAL
+def test_metal_readout_spans_several_bands():
+    """More fine rows than one tile holds: every band of the GPU's readout against the CPU's."""
+    x = _centred(WINDOW)
+    medium = _medium(x, x)
+    _, state = chi_map(
+        medium, _profile("gaussian", x, x, POWER, WAIST), method="native"
+    )
+    fine_x, fine_y = _fine(x, BAND_FACTORS[0]), _fine(x, BAND_FACTORS[1])
+    intensity = _profile("gaussian", fine_x, fine_y, POWER, WAIST)
+    reference = _fine_chi(medium, intensity, BAND_FACTORS, state.deviation)
+    chi = _fine_chi(medium, intensity, BAND_FACTORS, state.deviation, method="metal")
+    assert _chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
+
+
+@NEEDS_METAL
+def test_metal_chi_map_reads_chi_out_on_the_device():
+    x = _centred(WINDOW)
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, (2, 3))
+    chi, state = chi_map(medium, intensity, method="metal")
+    expected = _fine_chi(medium, intensity, (2, 3), state.deviation, method="metal")
+    np.testing.assert_array_equal(np.asarray(chi), expected)
+
+
 @NEEDS_NATIVE
 def test_fine_readout_approaches_the_fine_solve():
     x = (np.arange(FINE_SOLVE_WINDOW) - (FINE_SOLVE_WINDOW - 1) / 2) * FINE_SOLVE_PIXEL
@@ -490,8 +552,8 @@ def test_rejects_other_shapes_radial_grids_and_cuda():
         chi_map(medium, np.zeros((2 * WINDOW, 2 * WINDOW)), method="cuda")
 
 
-@NEEDS_NATIVE
-def test_fine_readout_rejects_bad_arrays():
+@pytest.mark.parametrize("method", FINE_LIBRARIES)
+def test_fine_readout_rejects_bad_arrays(method):
     x = _centred(WINDOW)
     medium = _medium(x, x)
     intensity = np.zeros((2 * WINDOW, 2 * WINDOW))
@@ -499,12 +561,16 @@ def test_fine_readout_rejects_bad_arrays():
     table = medium.table
     runs = _fine_runs(medium, (2, 2))
     arguments = (table.thermal, table.readout, table.trace, state.deviation)
+    readout, slab = (
+        nonlocal_chi.FINE_READOUT[method].slab_fine_chi,
+        _slab(medium, method),
+    )
     with pytest.raises(ValueError, match="factors must be >= 1"):
-        native.slab_fine_chi(_slab(medium), intensity, (0, 2), runs, *arguments)
+        readout(slab, intensity, (0, 2), runs, *arguments)
     with pytest.raises(ValueError, match="need intensity, runs"):
-        native.slab_fine_chi(_slab(medium), intensity[:-1], (2, 2), runs, *arguments)
+        readout(slab, intensity[:-1], (2, 2), runs, *arguments)
     for bad in ((-1, 3), (5, 4), (0, 2 * WINDOW + 1)):
         wrong = runs.copy()
         wrong[3] = bad
         with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-            native.slab_fine_chi(_slab(medium), intensity, (2, 2), wrong, *arguments)
+            readout(slab, intensity, (2, 2), wrong, *arguments)

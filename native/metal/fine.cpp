@@ -1,0 +1,294 @@
+// Fine readout of a coarse slab on the Apple GPU (ak_slab_fine_chi of alkalichi/metal.h): the
+// semantics of native/cpu/slab_fine.cpp in float32 on the device. The host narrows the window's
+// deviation patch (the box rows and columns the stencils reach, FINE_FIRST to FINE_TAPS - 1 +
+// FINE_FIRST past the window, wrapped) and the fine intensity; slab.metal's fine_rows interpolates
+// the patch along x into a tile of fine rows, a band at a time, and fine_chi reads each fine
+// pixel's chi out of it as the change from chi_ref(0), with the node tables formed in float64 here.
+// The host adds chi_ref(0) in float64 while widening to complex128.
+#include "slab.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+
+#include "export.h"
+#include "pool.h"
+#include "slab_fine.h"
+
+namespace {
+
+// Bytes of the x-pass tile of one band at most: 4 bands of the 1024^2 map at f = 4 (n_e 115,
+// 261 patch columns: 120 KB per fine row).
+constexpr std::size_t TILE_BYTES = std::size_t{32} << 20;
+constexpr int64_t PATCH_CHUNK = 8;       // patch rows per pool chunk of the narrowing
+constexpr int64_t WIDEN_CHUNK = 1 << 16; // floats per pool chunk of the widening
+constexpr int64_t ENTRY = 4, CLASS = 4;  // floats per entry and per class row of the tables
+
+// slab.metal FineGeo.
+struct FineGeo {
+    uint32_t factor_x, factor_y;
+    uint32_t patch_x, patch_y;
+    uint32_t fine_y;
+    uint32_t first_row, band_rows;
+    uint32_t n_velocity, n_nodes;
+};
+
+// Device buffers of the fine readout, kept on the slab (MetalSlab::fine) and grown on demand.
+struct FineBuffers {
+    Buffer patch, on_mask, intensity, runs, tile, valid, chi, tables;
+};
+
+// Byte offsets in FineBuffers::tables (slab.metal fine_chi): entry [n_nodes][V g] float4,
+// klass [2][n_nodes][V] float4, offset [n_nodes] float2, nodes [n_nodes], inverse_step [n_nodes].
+struct TableLayout {
+    std::size_t entry = 0, klass, offset, nodes, inverse_step, bytes;
+    explicit TableLayout(const SlabTables& s) {
+        const auto n = static_cast<std::size_t>(s.n_nodes);
+        klass =
+            entry + n * static_cast<std::size_t>(s.n_velocity * s.n_ground * ENTRY) * sizeof(float);
+        offset = klass + 2 * n * static_cast<std::size_t>(s.n_velocity * CLASS) * sizeof(float);
+        nodes = offset + 2 * n * sizeof(float);
+        inverse_step = nodes + n * sizeof(float);
+        bytes = inverse_step + n * sizeof(float);
+    }
+};
+
+// b, or a new zeroed buffer of `bytes` if it is smaller.
+void fit(MTL::Device* device, Buffer& b, std::size_t bytes) {
+    if (b.get() == nullptr || b.get()->length() < bytes) {
+        b = shared_buffer(device, bytes);
+    } else {
+        // large enough: kept
+    }
+}
+
+// The node tables (TableLayout) from the call's readout, trace and thermal, formed in float64 and
+// rounded once; returns chi_ref(0). N0 = r_i . p_th and D0 = tr_i . p_th per node i and class,
+// chi_ref(i) = sum_v N0 / D0, offset[i] = chi_ref(i) - chi_ref(0), the steps to node i + 1 (0 at
+// the last node), inverse_step[i] = 1 / log(I_(i+1) / I_i) (0 at the last; unused at node 0).
+std::complex<double> fill_tables(const SlabTables& s, const ak_slab_fine& fine, char* out) {
+    const TableLayout at(s);
+    const int64_t g = s.n_ground, n_v = s.n_velocity, n_e = n_v * g, n = s.n_nodes;
+    auto* entry = reinterpret_cast<float*>(out + at.entry);
+    auto* klass = reinterpret_cast<float*>(out + at.klass);
+    auto* offset = reinterpret_cast<float*>(out + at.offset);
+    auto* nodes = reinterpret_cast<float*>(out + at.nodes);
+    auto* inverse_step = reinterpret_cast<float*>(out + at.inverse_step);
+    std::vector<std::complex<double>> num(static_cast<std::size_t>(n * n_v));
+    std::vector<double> den(static_cast<std::size_t>(n * n_v));
+    std::vector<std::complex<double>> reference(static_cast<std::size_t>(n));
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t v = 0; v < n_v; ++v) {
+            std::complex<double> sum = 0.0;
+            double trace = 0.0;
+            for (int64_t c = 0; c < g; ++c) {
+                const int64_t e = i * n_e + v * g + c;
+                const std::complex<double> r(fine.readout[2 * e], fine.readout[2 * e + 1]);
+                sum += r * fine.thermal[c];
+                trace += fine.trace[e] * fine.thermal[c];
+                entry[ENTRY * e] = static_cast<float>(r.real());
+                entry[ENTRY * e + 1] = static_cast<float>(r.imag());
+                entry[ENTRY * e + 2] = static_cast<float>(fine.trace[e]);
+            }
+            num[static_cast<std::size_t>(i * n_v + v)] = sum;
+            den[static_cast<std::size_t>(i * n_v + v)] = trace;
+            reference[static_cast<std::size_t>(i)] += sum / trace;
+        }
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        const bool last = i + 1 == n;
+        for (int64_t v = 0; v < n_v; ++v) {
+            const auto k = static_cast<std::size_t>(i * n_v + v);
+            const std::complex<double> step = last ? 0.0 : num[k + n_v] - num[k];
+            const double step_den = last ? 0.0 : den[k + n_v] - den[k];
+            float* row = klass + CLASS * static_cast<int64_t>(k);
+            float* next = row + CLASS * n * n_v;
+            row[0] = static_cast<float>(num[k].real());
+            row[1] = static_cast<float>(num[k].imag());
+            row[2] = static_cast<float>(den[k]);
+            next[0] = static_cast<float>(step.real());
+            next[1] = static_cast<float>(step.imag());
+            next[2] = static_cast<float>(step_den);
+        }
+        const std::complex<double> change = reference[static_cast<std::size_t>(i)] - reference[0];
+        offset[2 * i] = static_cast<float>(change.real());
+        offset[2 * i + 1] = static_cast<float>(change.imag());
+        nodes[i] = static_cast<float>(s.nodes[static_cast<std::size_t>(i)]);
+        inverse_step[i] =
+            last ? 0.0f
+                 : static_cast<float>(1.0 / std::log(s.nodes[static_cast<std::size_t>(i + 1)] /
+                                                     s.nodes[static_cast<std::size_t>(i)]));
+    }
+    return reference[0];
+}
+
+// Patch columns [b0, b1) at consecutive box columns from column0: one run, or more where the
+// patch wraps around the box.
+struct ColumnRun {
+    int64_t b0, b1, column0;
+};
+
+std::vector<ColumnRun> column_runs(const SlabTables& s, int64_t patch_y) {
+    std::vector<ColumnRun> runs;
+    for (int64_t b = 0; b < patch_y; ++b) {
+        const int64_t column = wrap_index(s.offset_y + FINE_FIRST + b, s.box_y);
+        if (runs.empty() || column != runs.back().column0 + b - runs.back().b0) {
+            runs.push_back({b, b + 1, column});
+        } else {
+            runs.back().b1 = b + 1;
+        }
+    }
+    return runs;
+}
+
+// Patch row `item` = e patch_x + a: patch[e][a][b] = deviation_e at box row offset_x + FINE_FIRST
+// + a and the run's box column of b, 0 off the mask; for e = 0 also on_mask[a][b].
+void patch_row(const SlabTables& s, const double* deviation, const FineGeo& fg,
+               const std::vector<ColumnRun>& runs, int64_t item, float* patch,
+               unsigned char* on_mask) {
+    const int64_t e = item / fg.patch_x, a = item % fg.patch_x;
+    const RowSpan& span =
+        s.rows[static_cast<std::size_t>(wrap_index(s.offset_x + FINE_FIRST + a, s.box_x))];
+    const double* source = deviation + e * s.pixels + span.packed - span.start;
+    float* out = patch + item * fg.patch_y;
+    unsigned char* mask = on_mask + a * fg.patch_y;
+    std::fill_n(out, fg.patch_y, 0.0f);
+    if (e == 0) {
+        std::fill_n(mask, fg.patch_y, 0);
+    } else {
+        // the mask is the same for every entry: written once
+    }
+    for (const ColumnRun& run : runs) {
+        const int64_t first = std::max(run.column0, span.start);
+        const int64_t last = std::min(run.column0 + run.b1 - run.b0, span.end);
+        const int64_t shift = run.b0 - run.column0; // b of box column j is j + shift
+        for (int64_t j = first; j < last; ++j) {
+            out[j + shift] = static_cast<float>(source[j]);
+        }
+        if (e == 0 && first < last) {
+            std::fill(mask + first + shift, mask + last + shift, 1);
+        } else {
+            // no column of the run on the mask, or not entry 0
+        }
+    }
+}
+
+void fill_patch(const SlabTables& s, const double* deviation, const FineGeo& fg, int32_t threads,
+                float* patch, unsigned char* on_mask) {
+    const std::vector<ColumnRun> runs = column_runs(s, fg.patch_y);
+    const int64_t rows = s.n_velocity * s.n_ground * fg.patch_x;
+    parallel_for(rows, threads, PATCH_CHUNK, [&](int64_t item, int32_t) {
+        patch_row(s, deviation, fg, runs, item, patch, on_mask);
+    });
+}
+
+// Chunk c of chi = base + in over n floats (re, im interleaved).
+void widen_chunk(const float* in, std::complex<double> base, int64_t n, int64_t c, double* chi) {
+    const int64_t end = std::min(n, (c + 1) * WIDEN_CHUNK);
+    for (int64_t i = c * WIDEN_CHUNK; i < end; i += 2) {
+        chi[i] = base.real() + static_cast<double>(in[i]);
+        chi[i + 1] = base.imag() + static_cast<double>(in[i + 1]);
+    }
+}
+
+// fine_rows then fine_chi per band of band_rows fine rows, in one command buffer; returns its GPU
+// ms.
+double run_bands(const MetalSlab& s, const FineBuffers& b, FineGeo fg, int64_t fine_x,
+                 int64_t band_rows) {
+    const TableLayout at(s);
+    Batch batch(s);
+    MTL::ComputeCommandEncoder* e = batch.encoder();
+    const MTL::Size group(PIXEL_GROUP_X, PIXEL_GROUP_Y, 1);
+    for (int64_t first = 0; first < fine_x; first += band_rows) {
+        fg.first_row = static_cast<uint32_t>(first);
+        fg.band_rows = static_cast<uint32_t>(std::min(band_rows, fine_x - first));
+        e->setComputePipelineState(s.kernels->fine_rows.get());
+        e->setBytes(&fg, sizeof(fg), 0);
+        e->setBuffer(b.patch.get(), 0, 1);
+        e->setBuffer(b.on_mask.get(), 0, 2);
+        e->setBuffer(b.tile.get(), 0, 3);
+        e->setBuffer(b.valid.get(), 0, 4);
+        e->dispatchThreads(MTL::Size(fg.patch_y, fg.band_rows, 1), group);
+        e->setComputePipelineState(s.kernels->fine_chi.get());
+        e->setBuffer(b.intensity.get(), 0, 1);
+        e->setBuffer(b.runs.get(), 0, 2);
+        e->setBuffer(b.tables.get(), at.nodes, 5);
+        e->setBuffer(b.tables.get(), at.inverse_step, 6);
+        e->setBuffer(b.tables.get(), at.entry, 7);
+        e->setBuffer(b.tables.get(), at.klass, 8);
+        e->setBuffer(b.tables.get(), at.offset, 9);
+        e->setBuffer(b.chi.get(), 0, 10);
+        e->dispatchThreads(MTL::Size(fg.fine_y, fg.band_rows, 1), group);
+    }
+    return batch.run();
+}
+
+void fine_readout(MetalSlab& s, const ak_context& ctx, const ak_slab_fine& fine,
+                  const double* deviation, double* chi) {
+    const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
+    const int64_t n_e = s.n_velocity * s.n_ground, fine_x = fine.factor_x * s.window_x;
+    const int64_t fine_y = fine.factor_y * s.window_y, pixels = fine_x * fine_y;
+    const FineGeo fg{static_cast<uint32_t>(fine.factor_x),
+                     static_cast<uint32_t>(fine.factor_y),
+                     static_cast<uint32_t>(s.window_x + FINE_TAPS - 1),
+                     static_cast<uint32_t>(s.window_y + FINE_TAPS - 1),
+                     static_cast<uint32_t>(fine_y),
+                     0,
+                     0,
+                     static_cast<uint32_t>(s.n_velocity),
+                     static_cast<uint32_t>(s.n_nodes)};
+    const auto row_bytes = static_cast<std::size_t>(n_e) * fg.patch_y * sizeof(float);
+    const int64_t band_rows =
+        std::clamp<int64_t>(static_cast<int64_t>(TILE_BYTES / row_bytes), 1, fine_x);
+    if (s.fine == nullptr) {
+        s.fine = std::make_shared<FineBuffers>();
+    } else {
+        // the last call's buffers, grown below if this one needs more
+    }
+    FineBuffers& b = *std::static_pointer_cast<FineBuffers>(s.fine);
+    const std::size_t patch = static_cast<std::size_t>(fg.patch_x) * fg.patch_y;
+    fit(s.device, b.patch, static_cast<std::size_t>(n_e) * patch * sizeof(float));
+    fit(s.device, b.on_mask, patch);
+    fit(s.device, b.intensity, static_cast<std::size_t>(pixels) * sizeof(float));
+    fit(s.device, b.runs, static_cast<std::size_t>(2 * fine_x) * sizeof(int32_t));
+    fit(s.device, b.tile, static_cast<std::size_t>(band_rows) * row_bytes);
+    fit(s.device, b.valid, static_cast<std::size_t>(band_rows) * fg.patch_y);
+    fit(s.device, b.chi, static_cast<std::size_t>(2 * pixels) * sizeof(float));
+    fit(s.device, b.tables, TableLayout(s).bytes);
+    const std::complex<double> base = fill_tables(s, fine, host<char>(b.tables));
+    fill_patch(s, deviation, fg, threads, host<float>(b.patch), host<unsigned char>(b.on_mask));
+    narrow(fine.intensity, host<float>(b.intensity), pixels, threads);
+    std::copy_n(fine.runs, 2 * fine_x, host<int32_t>(b.runs));
+    run_bands(s, b, fg, fine_x, band_rows);
+    const float* out = host<float>(b.chi);
+    parallel_for((2 * pixels + WIDEN_CHUNK - 1) / WIDEN_CHUNK, threads, 1,
+                 [&](int64_t c, int32_t) { widen_chunk(out, base, 2 * pixels, c, chi); });
+}
+
+} // namespace
+
+extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* ctx,
+                                                const ak_slab_fine* fine, const double* deviation,
+                                                double* chi) {
+    try {
+        const std::shared_ptr<MetalSlab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
+        const ak_status context = check_host_context(ctx);
+        if (context != AK_OK) {
+            return context;
+        }
+        const ak_status checked = check_fine(*found, fine, deviation, chi);
+        if (checked != AK_OK) {
+            return checked;
+        }
+        std::lock_guard<std::mutex> hold(found->busy);
+        fine_readout(*found, *ctx, *fine, deviation, chi);
+        return AK_OK;
+    } catch (const Failure& failure) {
+        return failure.status;
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}

@@ -1,10 +1,11 @@
 // float32 Metal kernels of the tier-2 plane slab (native/metal/slab.cpp, solve.cpp): ports of
 // native/cuda/pixels.cu and sweeps.cu with the arithmetic of native/cpu/slab_pixel.h, one velocity
 // class per dispatch. The host prepends the defines G (ground states), SWEEP_THREADS (threads of a
-// sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h (slab.cpp
-// kernel_prelude), and compiles this source at run time with fast math off. Tables are column-major
-// g x g blocks, class-major [V][n_nodes][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row]
-// floats, row = 2 (By / 2 + 1), transformed in place by VkFFT (real to complex).
+// sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, and FINE_TAPS
+// and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this source at
+// run time with fast math off. Tables are column-major g x g blocks, class-major
+// [V][n_nodes][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row] floats, row = 2 (By / 2 +
+// 1), transformed in place by VkFFT (real to complex).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -446,4 +447,142 @@ kernel void copy(device const float* in [[buffer(0)]], device float* out [[buffe
     if (i < n) {
         out[i] = in[i];
     }
+}
+
+// ---- Fine readout (native/metal/fine.cpp, ak_slab_fine_chi): ports of native/cpu/slab_fine.h and
+// slab_pixel.h's node_lookup. FINE_TAPS and FINE_FIRST come from the host (slab_fine.h). The
+// deviation is a dense patch [V g][Wx + FINE_TAPS - 1][Wy + FINE_TAPS - 1] of the window's box
+// rows and columns from FINE_FIRST on (wrapped), 0 off the mask, with on_mask [rows][columns].
+// The readout is the change of chi from the thermal populations at node i (fine.cpp
+// fill_tables), so that float32 rounds the contrast, not chi itself.
+
+struct FineGeo {
+    uint factor_x, factor_y;
+    uint patch_x, patch_y; // patch rows and columns: Wx + FINE_TAPS - 1, Wy + FINE_TAPS - 1
+    uint fine_y;           // fy Wy
+    uint first_row;        // fine row of the band's first tile row
+    uint band_rows;        // fine rows of the band
+    uint n_velocity, n_nodes;
+};
+
+// slab_fine.h lagrange_weights in float32.
+inline void lagrange_weights(float t, uint valid, thread float* weight) {
+    for (int k = 0; k < FINE_TAPS; ++k) {
+        float w = 0.0f;
+        if ((valid >> k & 1u) != 0u) {
+            w = 1.0f;
+            for (int r = 0; r < FINE_TAPS; ++r) {
+                if (r != k && (valid >> r & 1u) != 0u) {
+                    w *= (t - float(r + FINE_FIRST)) / float(k - r);
+                } else {
+                    // the point itself, or off the mask: no factor
+                }
+            }
+        } else {
+            // off the mask: no weight
+        }
+        weight[k] = w;
+    }
+}
+
+// slab_pixel.h node_lookup in float32; inverse_step[i] = 1 / log(I_(i+1) / I_i) (float64 on the
+// host).
+inline uint node_lookup(device const float* nodes, uint n_nodes, device const float* inverse_step,
+                        float intensity, thread float& weight) {
+    const float positive = intensity < 0.0f ? 0.0f : intensity;
+    const float c = positive > nodes[n_nodes - 1] ? nodes[n_nodes - 1] : positive;
+    uint low = 1, high = n_nodes - 1;
+    while (low < high) {
+        const uint middle = (low + high) / 2;
+        if (c < nodes[middle]) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    const uint i = low - 1;
+    weight = i == 0 ? c / nodes[1] : log(c / nodes[i]) * inverse_step[i];
+    return i;
+}
+
+// The x pass of one band: tile[row][e][b] = sum_k w_k patch[e][u / fx + k][b], the Lagrange
+// weights at (u % fx) / fx of the stencil rows on the mask in patch column b (slab_fine.cpp
+// fill_tile); valid[row][b] = 1 if any is. Grid (patch_y, band_rows).
+kernel void fine_rows(constant FineGeo& fg [[buffer(0)]], device const float* patch [[buffer(1)]],
+                      device const uchar* on_mask [[buffer(2)]], device float* tile [[buffer(3)]],
+                      device uchar* valid [[buffer(4)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint b = gid.x, row = gid.y;
+    if (b >= fg.patch_y || row >= fg.band_rows) {
+        return;
+    }
+    const uint u = fg.first_row + row, coarse = u / fg.factor_x;
+    uint bits = 0u;
+    for (int k = 0; k < FINE_TAPS; ++k) {
+        bits |= on_mask[(coarse + k) * fg.patch_y + b] != 0 ? 1u << k : 0u;
+    }
+    float w[FINE_TAPS];
+    lagrange_weights(float(u % fg.factor_x) / float(fg.factor_x), bits, w);
+    const uint n_e = fg.n_velocity * G, plane = fg.patch_x * fg.patch_y;
+    device const float* source = patch + coarse * fg.patch_y + b;
+    device float* out = tile + row * n_e * fg.patch_y + b;
+    for (uint e = 0; e < n_e; ++e) {
+        float sum = 0.0f;
+        for (int k = 0; k < FINE_TAPS; ++k) {
+            sum += w[k] != 0.0f ? w[k] * source[e * plane + k * fg.patch_y] : 0.0f;
+        }
+        out[e * fg.patch_y] = sum;
+    }
+    valid[row * fg.patch_y + b] = bits != 0u ? 1 : 0;
+}
+
+// chi - chi_ref(0) of each fine pixel of the band (slab_fine.cpp fine_chunk, slab_pixel.h
+// chi_pixel): the node lookup, the y pass from the tile (on the fine mask; delta = 0 off it), and
+// per class v with N0 = r_i . p_th, D0 = tr_i . p_th (node i) and the changes
+// dN = t (N0(i+1) - N0) + r(t) . delta, dD = t (D0(i+1) - D0) + tr(t) . delta:
+// (N0 + dN) / (D0 + dD) - N0 / D0 = (dN D0 - N0 dD) / (D0 (D0 + dD)); plus chi_ref(i) - chi_ref(0).
+// entry [n_nodes][V g] (re r, im r, tr, 0); klass [n_nodes][V] (re N0, im N0, D0, 0) and
+// [n_nodes][V] (re dN0, im dN0, dD0, 0) after it; offset [n_nodes]. Grid (fine_y, band_rows).
+kernel void
+fine_chi(constant FineGeo& fg [[buffer(0)]], device const float* intensity [[buffer(1)]],
+         device const int* runs [[buffer(2)]], device const float* tile [[buffer(3)]],
+         device const uchar* valid [[buffer(4)]], device const float* nodes [[buffer(5)]],
+         device const float* inverse_step [[buffer(6)]], device const float4* entry [[buffer(7)]],
+         device const float4* klass [[buffer(8)]], device const float2* offset [[buffer(9)]],
+         device float2* chi [[buffer(10)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint w = gid.x, row = gid.y;
+    if (w >= fg.fine_y || row >= fg.band_rows) {
+        return;
+    }
+    const uint u = fg.first_row + row, pixel = u * fg.fine_y + w;
+    float t = 0.0f;
+    const uint i = node_lookup(nodes, fg.n_nodes, inverse_step, intensity[pixel], t);
+    const bool on = int(w) >= runs[2 * u] && int(w) < runs[2 * u + 1];
+    const uint column = w / fg.factor_y;
+    float wy[FINE_TAPS];
+    uint bits = 0u;
+    for (int k = 0; k < FINE_TAPS; ++k) {
+        bits |= on && valid[row * fg.patch_y + column + k] != 0 ? 1u << k : 0u;
+    }
+    lagrange_weights(float(w % fg.factor_y) / float(fg.factor_y), bits, wy);
+    const uint n_v = fg.n_velocity, n_e = n_v * G;
+    device const float* source = tile + row * n_e * fg.patch_y + column;
+    device const float4* r0 = entry + i * n_e;
+    device const float4* r1 = r0 + n_e;
+    device const float4* base = klass + i * n_v;
+    device const float4* step = klass + fg.n_nodes * n_v + i * n_v;
+    float2 sum = offset[i];
+    for (uint v = 0; v < n_v; ++v) {
+        const float4 n0 = base[v];
+        float3 change = t * step[v].xyz; // (re dN, im dN, dD)
+        for (int c = 0; c < G && on; ++c) {
+            const uint e = v * G + c;
+            float delta = 0.0f;
+            for (int k = 0; k < FINE_TAPS; ++k) {
+                delta += wy[k] != 0.0f ? wy[k] * source[e * fg.patch_y + k] : 0.0f;
+            }
+            change += ((1.0f - t) * r0[e].xyz + t * r1[e].xyz) * delta;
+        }
+        sum += (change.xy * n0.z - n0.xy * change.z) / (n0.z * (n0.z + change.z));
+    }
+    chi[pixel] = sum;
 }

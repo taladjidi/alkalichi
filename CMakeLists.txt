@@ -95,7 +95,7 @@ if(ALKALICHI_METAL)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/slab.metal)
   # The host tables and the thread pool of the CPU library, compiled in (no link to it).
-  add_library(_alkalichi_metal SHARED native/metal/slab.cpp native/metal/solve.cpp
+  add_library(_alkalichi_metal SHARED native/metal/slab.cpp native/metal/solve.cpp native/metal/fine.cpp
               native/cpu/slab_tables.cpp native/cpu/pool.cpp)
   add_dependencies(_alkalichi_metal alkalichi_vkfft_source)
   set_target_properties(_alkalichi_metal PROPERTIES

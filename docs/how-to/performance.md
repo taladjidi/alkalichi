@@ -145,6 +145,10 @@ with every class checked in float64) against 1.85–2.08 s with `"native"` on th
 same machine's Ryzen 3 4100; on an
 M3 Max (16 threads, tolerance 10⁻⁵) it takes 93 ms with `"metal"` (197 ms with every class
 checked in float64) against 271 ms with `"native"`. The four agree to the tolerance and a state of one starts another.
+With `"metal"`, a $\chi$ readout on a finer intensity also runs on the GPU, in float32 (3.8 × 10⁻⁷
+of max |χ − χ(0)| from the CPU's at worst): 5.6 ms against 23 ms on the 16 CPU threads at
+1024², f = 4, and 10 ms against 25 ms at f = 2 (warm calls 86 and 302 ms, against 99 and 317 ms
+with the CPU readout; `benchmarks/profiles/2026-12-03-metal-solve.md`, "Fine readout").
 
 The CPU and CUDA solvers end a velocity class without a last operator application when the
 residual formed from its Krylov basis meets the tolerance: 19 calls fewer per solve, one

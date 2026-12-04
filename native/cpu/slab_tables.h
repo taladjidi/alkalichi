@@ -67,5 +67,10 @@ void invert_tables(SlabTables& s, double tau, int32_t threads);
 // AK_E_ALIGN pointer off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
                         const double* chi, const ak_slab_report* report);
+// ak_slab_fine_chi's argument checks (runs on the host): AK_E_ARG null pointer or factor < 1,
+// AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a fine mask run outside [0, fy Wy]
+// or reversed.
+ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double* deviation,
+                     const double* chi);
 
 #endif // ALKALICHI_CPU_SLAB_TABLES_H

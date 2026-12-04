@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <vector>
 
-#include "checks.h"
 #include "export.h"
 #include "pool.h"
 #include "slab.h"
@@ -121,29 +120,6 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
         chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal, f.fine.readout + 2 * node * n_e,
                   f.fine.trace + node * n_e, t, on_mask ? delta : nullptr, f.chi + 2 * pixel);
     }
-}
-
-// AK_E_ARG null pointer or factor < 1, AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE
-// a fine mask run outside [0, fy Wy] or reversed.
-ak_status check_fine(const Slab& s, const ak_slab_fine* fine, const double* deviation,
-                     const double* chi) {
-    if (fine == nullptr || deviation == nullptr || chi == nullptr || fine->intensity == nullptr ||
-        fine->runs == nullptr || fine->thermal == nullptr || fine->readout == nullptr ||
-        fine->trace == nullptr || fine->factor_x < 1 || fine->factor_y < 1) {
-        return AK_E_ARG;
-    }
-    if (!(aligned(fine->intensity) && aligned(fine->thermal) && aligned(fine->readout) &&
-          aligned(fine->trace) && aligned(deviation) && aligned(chi))) {
-        return AK_E_ALIGN;
-    }
-    const int64_t rows = fine->factor_x * s.window_x, columns = fine->factor_y * s.window_y;
-    for (int64_t u = 0; u < rows; ++u) {
-        const int64_t start = fine->runs[2 * u], end = fine->runs[2 * u + 1];
-        if (start < 0 || start > end || end > columns) {
-            return AK_E_SHAPE;
-        }
-    }
-    return AK_OK;
 }
 
 void fine_readout(const Slab& s, const ak_context& ctx, const ak_slab_fine& fine,

@@ -56,6 +56,10 @@ SLAB_LIBRARIES = {
     "cuda": cuda,
     "metal": metal,
 }  # the slab_* wrappers of each library method
+FINE_READOUT = {
+    "native": native,
+    "metal": metal,
+}  # the slab_fine_chi of each library method that reads chi out on a finer grid
 LIBRARY_NEEDS = {
     "native": "the native extension",
     "cuda": "the CUDA extension and a CUDA device: build it with ALKALICHI_CUDA=1 uv sync (CUDACXX, "
@@ -1204,16 +1208,17 @@ def _native_fine_chi_map(
 
     The slab is solved by method on the intensity at every f-th fine pixel (point restriction);
     its packed deviation (float64 on the host for both) is then interpolated to each fine pixel
-    and chi read out there in one pass of the CPU library (native.slab_fine_chi), which never
-    stores the fine deviation.
+    and chi read out there by the method's library (FINE_READOUT): in one CPU pass that never
+    stores the fine deviation (native.slab_fine_chi), or in float32 on the GPU
+    (metal.slab_fine_chi).
     """
     fx, fy = factors
     _, state = _native_chi_map(
         medium, intensity[::fx, ::fy], initial, tolerance, method
     )
     table = medium.table
-    chi = native.slab_fine_chi(
-        _slab(medium),
+    chi = FINE_READOUT[method].slab_fine_chi(
+        _slab(medium, method),
         intensity,
         (fx, fy),
         _fine_runs(medium, factors),
@@ -1316,8 +1321,7 @@ def chi_map(
             (__cuda_array_interface__, e.g. a CuPy array): the solve runs on the stream the
             interface reports, so work that fills the array on another stream must have finished.
             On a plane grid it may also be finer than the window, (f_x n_x, f_y n_y) with whole
-            f_x, f_y >= 1 (not both 1), not with "cuda" ("metal" solves on the GPU and reads chi
-            out on the CPU): the medium is then built on the
+            f_x, f_y >= 1 (not both 1), not with "cuda": the medium is then built on the
             coarse axes X[::f_x], Y[::f_y] of the fine axes X, Y, and fine pixel (u, w) lies at
             window coordinates (u / f_x, w / f_y), the last f - 1 fine pixels of each axis past
             the window's last pixel. The populations are solved on the window from the intensity
@@ -1335,7 +1339,10 @@ def chi_map(
             populations at their own intensity, as the same-grid readout does off the cell (so
             f = 1 is bit-identical); it is chi(0) there only where they are dark. "native" does
             the interpolation and the readout in one pass that never stores the fine deviation;
-            "jax" is its plain reference (it holds the fine deviation). Error against the solve
+            "metal" does the same on the GPU in float32, as the change of chi from the thermal
+            populations at the pixel's table node (3e-7 to 4e-7 of max|chi - chi(0)| from "native"
+            at 5 W and 0.01 W, benchmarks/profiles/2026-12-03-metal-solve.md); "jax" is its plain
+            reference (it holds the fine deviation). Error against the solve
             on the fine grid: docs/how-to/nonlocal-slab.md, "Read chi out on a finer grid".
         initial: Previous slab's state; None starts from delta = 0. GMRES starts from the
             polynomial extrapolation through the state's deviation and its history (up to

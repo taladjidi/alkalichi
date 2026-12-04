@@ -57,7 +57,7 @@ using Buffer = Owned<MTL::Buffer>;
 // Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
 struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
-        dwell, coefficients, update, fill, copy;
+        dwell, coefficients, update, fill, copy, fine_rows, fine_chi;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK]; // dots_1 .. dots_8
 };
 
@@ -89,6 +89,7 @@ struct MetalSlab : SlabTables {
     double transport_scale = 1.0;                  // its lambda, s^-1
     ak_metal_stats stats{};                        // of the last solve
     std::shared_ptr<void> vectors[AK_METAL_LANES]; // solve.cpp's Vectors per lane, kept
+    std::shared_ptr<void> fine;                    // fine.cpp's FineBuffers, kept
     std::mutex busy; // serialises prepare, apply and solve on this slab
     MetalSlab() = default;
     MetalSlab(const MetalSlab&) = delete;
@@ -142,6 +143,8 @@ void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y
 // delta = M y of class v.
 void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
                          MTL::Buffer* delta, std::size_t delta_at);
+// out = in rounded to float32, on `threads` pool threads (defined in solve.cpp).
+void narrow(const double* in, float* out, int64_t n, int32_t threads);
 // tau = <I, G * I> / <I, I> on the window and the mask (float32 sums per chunk, float64 over the
 // chunks), 0 for I = 0; one round trip on lane 0.
 double dwell_time(const MetalSlab& s, const double* intensity);

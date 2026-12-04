@@ -18,6 +18,7 @@
 #include "export.h"
 #include "kernels_source.h"
 #include "pool.h"
+#include "slab_fine.h"
 #include "slab_pixel.h"
 
 namespace {
@@ -71,11 +72,13 @@ MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, 
     }
 }
 
-// The defines slab.metal takes from the host: its one definition of each value is slab.h's.
+// The defines slab.metal takes from the host: its one definition of each value is slab.h's or
+// slab_fine.h's.
 std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
            std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
-           "u\n";
+           "u\n#define FINE_TAPS " + std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " +
+           std::to_string(FINE_FIRST) + "\n";
 }
 
 // slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
@@ -110,6 +113,8 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         k->update = Owned(pipeline(device, l, "update"));
         k->fill = Owned(pipeline(device, l, "fill"));
         k->copy = Owned(pipeline(device, l, "copy"));
+        k->fine_rows = Owned(pipeline(device, l, "fine_rows"));
+        k->fine_chi = Owned(pipeline(device, l, "fine_chi"));
         for (int32_t b = 0; b < DOT_BLOCK; ++b) {
             const std::string name = "dots_" + std::to_string(b + 1);
             k->dots[b] = Owned(pipeline(device, l, name.c_str()));

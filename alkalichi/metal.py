@@ -13,7 +13,9 @@ it stays above the tolerance (no RESIDUAL_SLACK).
 `available()` is False without the library, without the native library (it supplies the float64
 check), without a Metal device, or for another ABI version; nothing selects it automatically
 (nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's, with their
-own slab ids; every array is a host float64 array, as native's.
+own slab ids; every array is a host float64 array, as native's. `slab_fine_chi` reads chi out
+on a finer grid in float32 on the GPU (within 3.8e-7 of max|chi - chi_zero| of
+native.slab_fine_chi on the same deviation, as measured).
 """
 
 import ctypes
@@ -93,6 +95,7 @@ class Stats(ctypes.Structure):
 def _declare(lib: ctypes.CDLL) -> None:
     """Set the ctypes signatures of the library's functions (alkalichi/metal.h)."""
     native._declare_slab(lib)
+    native._declare_fine_chi(lib)
     lib.ak_metal_device_count.argtypes = ()
     lib.ak_metal_device_count.restype = ctypes.c_int32
     lib.ak_metal_set_cpu.argtypes = (ctypes.POINTER(_Cpu),)
@@ -380,6 +383,63 @@ def slab_solve(
         )
     else:
         return native._slab_solution(chi, deviation, report)
+
+
+def slab_fine_chi(
+    slab_id: int,
+    intensity,
+    factors: tuple[int, int],
+    runs,
+    thermal,
+    readout,
+    trace,
+    deviation,
+    n_threads: int = native.N_THREADS,
+) -> np.ndarray:
+    """`native.slab_fine_chi` on the GPU: the fine readout in float32, chi in complex128.
+
+    The host narrows the deviation of the window's stencil rows and columns and the fine
+    intensity to float32; the device interpolates the deviation to each fine pixel and reads out
+    the change of chi from the thermal populations at the pixel's lower table node (node tables
+    formed in float64), which the host adds back in float64 (alkalichi/metal.h).
+
+    Args:
+        slab_id: From `slab_create`; it need not be prepared.
+        intensity: I on the fine window [fx Wx, fy Wy], W/m^2.
+        factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
+        runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
+        thermal: p_th [g].
+        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
+        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        deviation: The slab's deviation packed [V, g, P] (`slab_solve`).
+        n_threads: Host threads of the conversions; clamped to [1, the pool's].
+
+    Returns:
+        chi [fx Wx, fy Wy], complex128.
+
+    Raises:
+        ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
+        RuntimeError: If ak_slab_fine_chi fails (status named), e.g. a run outside the fine row.
+    """
+    deviation = np.require(deviation, dtype=np.float64, requirements=native.HOST_LAYOUT)
+    fine, kept = native._slab_fine(
+        slab_shape(slab_id),
+        factors,
+        (intensity, runs, thermal, readout, trace),
+        deviation,
+    )
+    chi = np.empty(kept[0].shape, dtype=np.complex128)
+    status = int(
+        _library().ak_slab_fine_chi(
+            slab_id,
+            ctypes.pointer(_context(n_threads)),
+            ctypes.pointer(fine),
+            deviation.ctypes.data,
+            chi.ctypes.data,
+        )
+    )
+    native._check_status("ak_slab_fine_chi", status)
+    return chi
 
 
 def slab_destroy(slab_id: int) -> int:

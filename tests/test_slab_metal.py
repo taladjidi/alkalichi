@@ -98,12 +98,17 @@ def _gaussian(radius, power, waist):
 
 
 def _beam(name, window, power, waist):
-    """Gaussian, vortex or speckled beam on _medium(window)'s window, W/m^2.
+    """Gaussian, vortex or speckled beam on _medium(window)'s window, W/m^2 (_profile)."""
+    x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
+    return _profile(name, x, x, power, waist)
+
+
+def _profile(name, x, y, power, waist):
+    """Gaussian, vortex or speckled beam centred at 0 on the axes x, y, W/m^2.
 
     The charge-1 vortex is 2 r^2 / w^2 times the Gaussian (the same power).
     """
-    x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
-    radius = np.hypot(x[:, None], x[None, :])
+    radius = np.hypot(x[:, None], y[None, :])
     gaussian = _gaussian(radius, power, waist)
     match name:
         case "gaussian":
@@ -111,7 +116,7 @@ def _beam(name, window, power, waist):
         case "vortex":
             return gaussian * 2 * radius**2 / waist**2
         case "speckled":
-            angle = np.arctan2(x[None, :], x[:, None])
+            angle = np.arctan2(y[None, :], x[:, None])
             modulation = np.cos(SPECKLE_ORDER * angle) * np.sin(radius / SPECKLE_SCALE)
             return gaussian * (1 + SPECKLE_DEPTH * modulation)
         case _:

@@ -430,3 +430,35 @@ drive; a class of reference 0 (no drive, or a dwell time that underflows) is che
   default differs by at most 1.84e-5 (vortex, second slab), `host_check` by 6.4e-7; at 0.01 W
   9.6e-7 and 4.1e-7 (the guard: 9.3e-7 and 5.9e-7, with 57 to 62 of 92 classes checked by
   default). No class was checked by default.
+
+## Fine readout on the GPU (2026-12-04)
+
+`metal.slab_fine_chi` (native/metal/fine.cpp, slab.metal fine_rows and fine_chi): float32 on the
+device, node tables and chi_ref(0) in float64 on the host. 1024² fine map × 12.5 µm, gaussian
+5 W, w = 2.23 mm, 150 °C, −2 GHz (`bench_slab_fine.py`), n_e = 115, M3 Max, commit cfced2b with
+this mode, best of 7 to 9.
+
+- Where the CPU readout goes (16 threads, load 4.6, by ablation): f = 2 (512² window) 25.0 ms,
+  of which the x pass about 10.6, the y pass about 6.6, chi_pixel about 6 and the node lookup
+  about 0.8; f = 4 (256²) 22.5 ms. At 1 thread 299 ms (f = 2). The warm metal call before:
+  f = 4 108.6 ms (solve 85.4, readout 23.2), f = 2 314.7 ms (solve 290.7, readout 26.3).
+- Readout alone, same float64 deviation (error = max |chi_gpu − chi_cpu| / max |chi_cpu − chi_zero|):
+
+  | f | window | power | CPU 16 thr | GPU (16 host thr) | error | load |
+  |---|---|---|---|---|---|---|
+  | 4 | 256² | 5 W | 22.2 ms | 5.54 ms | 3.1e-7 | 3.9–4.4 |
+  | 4 | 256² | 0.01 W | 21.5 ms | 5.42 ms | 3.0e-7 | 3.9–4.4 |
+  | 2 | 512² | 5 W | 24.6 ms | 10.2 ms | 3.2e-7 | 3.9–4.4 |
+  | 2 | 512² | 0.01 W | 25.7 ms | 10.1 ms | 2.9e-7 | 3.9–4.4 |
+  | 4 | 256² | 5 W (bench, cold deviation) | 23.1 ms | 5.58 ms | 3.8e-7 | 9.7 |
+  | 2 | 512² | 5 W (bench, cold deviation) | 24.9 ms | 10.3 ms | 3.0e-7 | 10.3 |
+
+  With 8 host threads the GPU readout is unchanged (5.58 / 10.1 ms); the CPU's takes 37.5 / 40.9 ms.
+- GPU split: f = 4 patch narrowing 1.2 ms, GPU 3.6 ms (4 bands of the 32 MB tile), widening
+  0.2 ms; f = 2 patch 4.7 ms (about 78 GB/s, contiguous column runs), GPU 4.35 ms (8 bands),
+  widening 0.2 ms; tables 0.04 ms, intensity narrowing 0.12 ms.
+- Whole warm `chi_map(method="metal")`, best (median) of 9, two rounds interleaved, load 8.8–10.5:
+  f = 4 86.0 (89.9) ms against 99.2 (105.8) ms with the CPU readout (the same tree, metal's readout routed to native.slab_fine_chi as at cfced2b); f = 2 301.6 (304.7) ms
+  against 316.9 (320.0) ms.
+- The tests' 25 cases (three beams, f = 1, 2, 4 and non-square factors, mask edge, 0.01 W):
+  3.5e-7 at worst (vortex, (3, 1)).

@@ -291,7 +291,10 @@ only where they are dark; `fine_mask(medium, (f_x, f_y))` gives the fine pixels 
 cell, a boolean array of the fine window's shape. The state is the
 window's, and starts the next call (fine or not) as `initial=`. `method="native"` does the
 interpolation and the readout in one pass that never stores the fine populations;
-`method="metal"` solves the window on the GPU and takes the same CPU pass for the readout;
+`method="metal"` solves the window on the GPU and reads $\chi$ out there too, in float32, as
+the change from the thermal populations' $\chi$ at the pixel's table node (within 3.8 × 10⁻⁷ of
+max |χ − χ(0)| of `"native"`'s readout; 5.6 ms against 23 ms at 1024², f = 4, and 10 ms
+against 25 ms at f = 2, 16 threads of an M3 Max, commit cfced2b with this mode);
 `method="jax"` is the plain reference; `method="cuda"` and a radial grid raise `ValueError`.
 
 Nothing records the factor: it is implicit in the shape ratio, and the state holds neither the

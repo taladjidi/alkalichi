@@ -10,8 +10,11 @@ cold and warm (from the cold deviation at WARM_FACTOR of the power, as a z-march
 calls, stage ms (its own window readout included). "readout" is native.slab_fine_chi alone (the
 fused interpolation and readout) at each of --threads, best of --repeats, with its nominal flops
 and bytes against the Mac's ceilings: share = max(flops / peak, bytes / triad) / wall.
-"call" is the whole chi_map by --method ("native", or "metal": GPU solve, the same CPU readout),
-cold and warm. --readout-only skips the solve and the call and times
+"call" is the whole chi_map by --method ("native", or "metal": GPU solve and GPU readout),
+cold and warm. With --method metal, "gpu_readout" is metal.slab_fine_chi alone (float32 on the GPU,
+host float64 in, host complex128 out) at each of --threads (host threads of its conversions), best
+of --repeats, and its error against the CPU readout of the same deviation,
+max |chi_gpu - chi_cpu| / max |chi_cpu - chi_zero|. --readout-only skips the solve and the call and times
 the readout on a constant deviation (its cost does not depend on the values): for windows whose
 solve does not fit in memory. --same-grid also solves the fine grid itself (chi_map, cold and
 warm) and reports its error against the fine readout.
@@ -27,7 +30,7 @@ import subprocess
 import time
 
 import numpy as np
-from alkalichi import native
+from alkalichi import metal, native
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -146,6 +149,26 @@ def _readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
     return result
 
 
+def _gpu_readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
+    """metal.slab_fine_chi at each thread count, best of repeats, and its error against the CPU's."""
+    table, runs = medium.table, _fine_runs(medium, (factor, factor))
+    arguments = (
+        intensity, (factor, factor), runs, table.thermal, table.readout, table.trace, deviation,
+    )  # fmt: skip
+    result = {}
+    for n_threads in threads:
+        best = math.inf
+        for _ in range(repeats):
+            start = time.perf_counter()
+            chi = metal.slab_fine_chi(_slab(medium, "metal"), *arguments, n_threads)
+            best = min(best, time.perf_counter() - start)
+        result[str(n_threads)] = {"s": _significant(best)}
+    reference = native.slab_fine_chi(_slab(medium), *arguments)
+    error = np.abs(chi - reference).max() / np.abs(reference - medium.chi_zero).max()
+    result["error_vs_cpu"] = _significant(error)
+    return result
+
+
 def _solve(medium, intensity, initial) -> tuple[dict, np.ndarray]:
     table = medium.table
     start = time.perf_counter()
@@ -203,6 +226,12 @@ def main() -> None:
         record["solve_cold"], deviation = _solve(medium, coarse, None)
         record["solve_warm"], _ = _solve(medium, WARM_FACTOR * coarse, deviation)
         record["call"], chi = _call(medium, intensity, args.method)
+    if args.method == "metal":
+        record["gpu_readout"] = _gpu_readout(
+            medium, intensity, args.factor, deviation, args.threads, args.repeats
+        )
+    else:
+        pass
     record["readout"] = _readout(
         medium, intensity, args.factor, deviation, args.threads, args.repeats
     )
@@ -210,7 +239,7 @@ def main() -> None:
         fine = nonlocal_medium(
             plane_grid(fine_x, fine_x, CELL_RADIUS), table, default_transport(table)
         )
-        record["same_grid"], reference = _call(fine, intensity)
+        record["same_grid"], reference = _call(fine, intensity, args.method)
         error = np.abs(chi - reference).max() / np.abs(reference - fine.chi_zero).max()
         record["same_grid"]["error"] = _significant(error)
         record["same_grid"]["solve_cold"], _ = _solve(fine, intensity, None)

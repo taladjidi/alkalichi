@@ -384,10 +384,14 @@ void narrow_chunk(const double* in, float* out, int64_t n, int64_t c) {
     }
 }
 
+} // namespace
+
 void narrow(const double* in, float* out, int64_t n, int32_t threads) {
     parallel_for(convert_chunks(n), threads, 1,
                  [=](int64_t c, int32_t) { narrow_chunk(in, out, n, c); });
 }
+
+namespace {
 
 // Chunk c of out = in (widened), or out += scale in if `add`.
 void widen_chunk(const float* in, double* out, int64_t n, bool add, double scale, int64_t c) {

@@ -11,8 +11,8 @@ extern "C" {
 
 // clang-format off
 /* The Metal library _alkalichi_metal (native/metal, built on Apple when CMake's ALKALICHI_METAL is ON, the default there)
-   exports ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply and ak_slab_solve
-   with the semantics of backend.h, run on the system's default Metal device in float32 (each class accepted on the
+   exports ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply, ak_slab_solve
+   and ak_slab_fine_chi with the semantics of backend.h, run on the system's default Metal device in float32 (each class accepted on the
    device by a measured margin or checked in float64 on the CPU), and the functions below. Its slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_HOST (else AK_E_DEVICE), ctx->precision AK_F64: every array is host float64 memory; the
@@ -49,6 +49,15 @@ extern "C" {
      Givens), [2] the float64 checks (CPU, on their thread), [3] the checks' time not hidden behind the device (the
      main thread waiting for them, refinements included), [4] setup (dwell time, prepare, state conversion to float32),
      [5] chi readout (float64, CPU). ak_slab_apply: stage_ms[0] GPU ms of the whole operator, [1] and [2] 0.
+   - ak_slab_fine_chi (native/metal/fine.cpp): the host narrows the deviation of the window's stencil rows and
+     columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32; the device interpolates along x
+     into a tile of fine rows (bands of at most 32 MB) and reads each fine pixel out in float32 (node lookup with float32
+     logarithms), as the change of chi from chi_ref(i) = sum_v (r_i . p_th) / (tr_i . p_th) at the pixel's node i, with
+     those node tables formed in float64; the host adds chi_ref(0) in float64 into the complex128 chi. Measured
+     2.9e-7 to 3.8e-7 of max |chi - chi_zero| from the CPU library's at 5 W and 0.01 W
+     (benchmarks/profiles/2026-12-03-metal-solve.md, "Fine readout"), at factor 1 too: not ak_slab_solve's chi bit
+     for bit, as the CPU entry's is. The slab keeps the readout's buffers (about
+     n_e (Wx + 5)(Wy + 5) 4 bytes, the 32 MB tile and 12 bytes per fine pixel) until it is destroyed.
    - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel (the box transform is real).
    Errors as backend.h, and AK_E_DEVICE for no Metal device or a failed command buffer, AK_E_PLAN for a VkFFT or Metal
    compiler failure, AK_E_MEMORY when a buffer cannot be had; a CPU slab call's status is returned as is. */
