@@ -50,8 +50,9 @@ extern "C" {
      checks - refinements is the number of classes checked in float64.
      report->stage_ms: [0] GPU time of the class solves, [1] host time of the class solves beyond the GPU (round trips,
      Givens), [2] the float64 checks (CPU, on their thread), [3] the checks' time not hidden behind the device (the
-     main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the initial state into the
-     device's float32 buffers),
+     main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the lanes' drive tables, each class's
+     reference and its start into the device's float32 buffers; summed over the lanes, and from a lane's second class
+     on done while the device solves the class before, so it is work, not wall time),
      [5] chi readout (float64, CPU). ak_slab_apply: stage_ms[0] GPU ms of the whole operator, [1] and [2] 0.
    - ak_slab_fine_chi (native/metal/fine.cpp): the host brings the deviation of the window's stencil rows and
      columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32 (a float32 state is copied); the device interpolates along x

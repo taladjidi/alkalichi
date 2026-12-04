@@ -504,3 +504,61 @@ lanes, tolerance 1e-5, default reduced table (19 classes × 5 populations), −2
   at 5 W and 1.2e-12 at 1 mW.
 - Memory, closed form at 512² (19 × 5 × 810 693 elements): one deviation 616 → 308 MB, a state
   with its two history arrays 1.85 → 0.92 GB. Not measured as peak RSS.
+
+## A lane's next class prepared while the GPU runs (2026-12-04)
+
+A timeline of the warm solve at 60b6422 (every command buffer, round trip and host block of 6
+quadratic solves per window; scratch tracer, not in the repo), M3 Max (40-core GPU), 16 threads, 2
+lanes, tolerance 1e-5, 5 W, −2.5 GHz, 150 °C, `bench_slab_march.py --window W --method metal
+--power 5`, load 11.9–15.5, medians, ms:
+
+| | 128² | 256² | 512² |
+|---|---|---|---|
+| solve | 12.1 | 25.2 | 93.2 |
+| serial setup: dwell time (1 GPU trip) | 0.32 | 1.02 | 1.57 |
+| serial setup: prepare (lookup, inverses) | 0.29 | 0.41 | 0.64 |
+| serial setup: drive tables (both lanes) | 0.23 | 0.26 | 0.25 |
+| serial setup: references (float64, 16 threads) | 0.41 | 1.29 | 5.15 |
+| lanes phase | 10.4 | 21.2 | 81.2 |
+| GPU busy in it | 5.6 | 14.4 | 71.2 |
+| GPU idle in it | 4.8 | 6.8 | 10.4 |
+| of which no command buffer in flight | 0.29 | 0.99 | 2.4 |
+| χ readout after the lanes (serial) | 0.29 | 0.94 | 4.31 |
+| start forming per lane (sum) | 0.5 | 1.7–2.2 | 6.7–7.8 |
+| round trips (3 per warm class) | 57–59 | 55–57 | 53–59 |
+
+The GPU is idle 46 %, 32 % and 13 % of the lanes phase, almost always with a command buffer in
+flight: a round trip costs 0.16–0.34 ms beyond its GPU time, most of it between the GPU's end and
+the return of `waitUntilCompleted`. Off the GPU entirely: the serial setup and the readout, 13 to
+16 % of the solve.
+
+Change (native/metal/solve.cpp only, no ABI change): each lane has two start buffers; while class v
+is on the device, the start and the float64 reference of the lane's next class are formed on their
+own thread, and the lane takes them before that class. Each lane builds its own drive table, and
+the serial references pass is gone. χ is bitwise that of 60b6422 (cold, warm and fine, 128² to
+512²); device memory rises 2.5 % (80.65 → 82.68, 317.5 → 325.6, 1265 → 1297 MB).
+
+Before (60b6422) and after, interleaved, 5 runs per tree and window, 15 quadratic solves each,
+median of `s + start_s`, load 4.0–4.2, same operator calls solve by solve, no class checked in
+float64:
+
+| window | before ms | after ms | change |
+|---|---|---|---|
+| 128² | 13.26 | 11.79 | −11.1 % |
+| 256² | 25.22 | 21.36 | −15.3 % |
+| 512² | 95.34 | 88.77 | −6.9 % |
+
+With every class checked in float64 (`--host-check`: the checker holds the thread pool, so the
+prepared class spawns its own threads), interleaved, 9 solves per tree (36 at 128²), load 4.9–8.8:
+16.51 → 16.57 ms (+0.4 %) at 128², 47.08 → 46.07 ms (−2.2 %) at 256², 195.4 → 193.8 ms (−0.8 %)
+at 512²: no gain and no loss there.
+
+A second reading on the repo tree (bf10c9a plus the change, medians of 9, load 5.9–7.0): 11.73,
+21.47 and 88.97 ms; 16.13, 45.9 and 188.7 ms with `--host-check`.
+
+Tried and dropped: one command queue per lane, −1.2 %, +0.5 % and −2.2 % (6 solves per window),
+within noise, so the wake-up latency is not the shared queue's ordering.
+
+Not measured: a timeline after the change; 1 mW; a float64 state. Left: the χ readout after the
+lanes (0.3, 0.9 and 4.3 ms) and the 0.5 ms GPU wake-up of the dwell-time trip are still serial;
+`stage_ms[4]` (setup) now sums work that overlaps the device, so it is no longer wall time.

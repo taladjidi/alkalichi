@@ -143,7 +143,7 @@ One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax
 (default table and tolerance) takes 174–188 ms with `"cuda"` on an RTX 3050 (432–446 ms
 with every class checked in float64) against 1.85–2.08 s with `"native"` on the 8 threads of the
 same machine's Ryzen 3 4100; on an
-M3 Max (16 threads, tolerance 10⁻⁵) it takes 93 ms with `"metal"`, its start included (191 ms with every class
+M3 Max (16 threads, tolerance 10⁻⁵) it takes 89 ms with `"metal"`, its start included (189 ms with every class
 checked in float64), against 271 ms and a 16 ms start pass with `"native"`. The four agree to the tolerance and a state of one starts another.
 With `"metal"`, a $\chi$ readout on a finer intensity also runs on the GPU, in float32 (3.8 × 10⁻⁷
 of max |χ − χ(0)| from the CPU's at worst): 5.6 ms against 23 ms on the 16 CPU threads at
