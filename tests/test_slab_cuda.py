@@ -1,6 +1,7 @@
 """CUDA tier-2 plane slab solve (alkalichi.cuda, chi_map method "cuda") against the CPU library."""
 
 import copy
+import ctypes
 import functools
 import math
 import pickle
@@ -91,6 +92,9 @@ MARCH_SLABS = (
 TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
 FAINT = 3e-14  # intensity / first table node: t S_1 is below half a float32 ulp of S_0 (t < 2^-25 / max |S_1 / S_0| = 1.1e-13, the ratio 2.7e5 measured on this table), so the float32 drive is 0
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
+FAINT_POWER = 0.01  # W; the float32 drive's rounding (native/cuda/solve.cu DRIVE_ERROR) leaves the weak classes no device margin under SOLVE_TOLERANCE: up to 2.4e-5 between their float32 and float64 residuals at 0.01 W (benchmarks/README.md "CUDA slab solve")
+AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.h
+AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
 needs_device = pytest.mark.skipif(
@@ -241,21 +245,31 @@ def test_slab_solve_matches_native(use_reflection):
 
 
 @needs_device
-@pytest.mark.parametrize("solver", ["mixed", "float32"])
-def test_float32_solves_meet_the_tolerance_in_float64(solver):
+@pytest.mark.parametrize(
+    ("solver", "certify"),
+    [("mixed", False), ("mixed", True), ("float32", False)],
+    ids=["mixed", "certified", "float32"],
+)
+def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
     """The float32 GMRES, cold and warm, meets the tolerance in float64; chi as the float64 one.
 
-    "mixed" meets it in the jax residual and reports that residual; "float32" lands within its
-    rounding of it.
+    "mixed" accepts classes on the device: its reported residual bounds the jax one from above,
+    within its margin and the float32 error it covers. Certified, it checks every class in
+    float64 and reports the jax residual; "float32" lands within its rounding of it.
     """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
+    n_velocity = medium.table.n_velocity
     cpu = _library_solve(native, medium, intensity)
     cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
-    gpu = _library_solve(cuda, medium, intensity, solver=solver)
-    gpu_warm = _library_solve(
-        cuda, medium, WARM_FACTOR * intensity, gpu.deviation, solver=solver
-    )
+    try:
+        cuda.configure(certify=certify)
+        gpu = _library_solve(cuda, medium, intensity, solver=solver)
+        gpu_warm = _library_solve(
+            cuda, medium, WARM_FACTOR * intensity, gpu.deviation, solver=solver
+        )
+    finally:
+        cuda.configure()
     bound = SOLVE_TOLERANCE * (1.0 if solver == "mixed" else FLOAT32_SLACK)
     for solved, reference, drive in (
         (gpu, cpu, intensity),
@@ -263,10 +277,20 @@ def test_float32_solves_meet_the_tolerance_in_float64(solver):
     ):
         true_residual = operator_residuals(medium, drive, solved.deviation).max()
         assert true_residual <= bound
-        if solver == "mixed":
-            assert solved.residual == pytest.approx(true_residual, abs=RESIDUAL_ATOL)
-        else:
-            assert solved.residual <= SOLVE_TOLERANCE
+        match (solver, certify):
+            case ("mixed", True):
+                assert solved.residual == pytest.approx(
+                    true_residual, abs=RESIDUAL_ATOL
+                )
+                assert solved.checked_classes == n_velocity
+            case ("mixed", False):
+                assert (
+                    true_residual - RESIDUAL_ATOL <= solved.residual <= SOLVE_TOLERANCE
+                )
+                assert solved.checked_classes < n_velocity
+            case _:
+                assert solved.residual <= SOLVE_TOLERANCE
+                assert solved.checked_classes == 0
         assert solved.operator_calls <= FLOAT32_CALLS * reference.operator_calls
         assert (
             _chi_error(solved.chi, reference.chi, medium.chi_zero)
@@ -311,6 +335,9 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
     true_residual = operator_residuals(medium, intensity, mixed.deviation).max()
     assert true_residual <= TIGHT_TOLERANCE
     assert mixed.residual == pytest.approx(true_residual, abs=RESIDUAL_ATOL)
+    assert (
+        mixed.checked_classes == medium.table.n_velocity
+    )  # no margin leaves the GMRES an aim above STOP_FLOOR
     exact = _library_solve(
         cuda, medium, intensity, solver="float64", tolerance=TIGHT_TOLERANCE
     )
@@ -332,12 +359,40 @@ def test_mixed_solves_a_drive_that_rounds_to_zero_in_float32():
     mixed = _library_solve(cuda, medium, intensity, solver="mixed")
     assert np.abs(np.asarray(exact.deviation)).max() > 0.0
     assert mixed.residual <= SOLVE_TOLERANCE
+    assert (
+        mixed.checked_classes == medium.table.n_velocity
+    )  # no float32 drive to accept
     np.testing.assert_allclose(
         np.asarray(mixed.deviation),
         np.asarray(exact.deviation),
         rtol=0,
         atol=CHI_SLACK * SOLVE_TOLERANCE * np.abs(np.asarray(exact.deviation)).max(),
     )
+
+
+@needs_device
+def test_mixed_certifies_the_weak_classes_of_a_faint_beam():
+    """At FAINT_POWER the weak classes alone fall back to the float64 certificate.
+
+    Their float32 residual misses the float64 one by more than the tolerance; accepted on the
+    device they would leave the jax residual above it.
+    """
+    medium, radius = _medium(SMALL_WINDOW)
+    intensity = _gaussian(radius, FAINT_POWER, WAIST)
+    solved = _library_solve(cuda, medium, intensity, solver="mixed")
+    true_residual = operator_residuals(medium, intensity, solved.deviation).max()
+    assert true_residual - RESIDUAL_ATOL <= solved.residual <= SOLVE_TOLERANCE
+    # the weak classes are checked, the strong ones stay on the device
+    assert 0 < solved.checked_classes < medium.table.n_velocity
+
+
+@needs_device
+def test_configure_rejects_bad_options():
+    """ak_cuda_configure takes certify 0 or 1 only, and no NULL; configure() restores the default."""
+    lib = cuda._library()
+    assert lib.ak_cuda_configure(ctypes.pointer(cuda.Options(2))) == AK_E_SHAPE
+    assert lib.ak_cuda_configure(None) == AK_E_ARG
+    cuda.configure()
 
 
 def test_unknown_solver_raises():

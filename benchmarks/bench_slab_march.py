@@ -1,7 +1,7 @@
 """Operator calls and seconds of tier-2 march slabs against their initial guess, as one JSON line.
 
 Usage: uv run python benchmarks/bench_slab_march.py --window 256 [--slabs 6] [--threads 16]
-       [--full-table] [--method cuda|metal] [--host-check] [--power 1]
+       [--full-table] [--method cuda|metal] [--host-check] [--certify] [--power 1]
 The working point and the 12.8 mm window side are bench_slab_stages.py's (pixel = WINDOW * PIXEL
 / window); --power sets the first slab's power (bench_slab_stages.POWER by default). A Gaussian
 beam whose power is multiplied by --power-drift and whose waist by
@@ -10,7 +10,9 @@ each slab started from the state of the one before. Every slab whose state holds
 EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
 the start chi_map builds out of the state with its history cut to 0, 1 and 2 entries
 ("previous", "linear", "quadratic"): operator calls, wall s, the library's stage ms
-(STAGE_NAMES), the classes that ended on a formed residual and the sweep GB of each solve, and
+(STAGE_NAMES), the classes that ended on a formed residual, those whose residual was formed in
+float64 ("checked_classes": with "cuda", all of them with --certify, which turns the device
+acceptance off) and the sweep GB of each solve, and
 the s to form the start (one pass of the library's combine: on the CPU library's threads with
 "native", on the GPU with "cuda"; the new array's page faults included). One timed solve each:
 on a loaded machine the calls are the robust number. With "cuda" each row also gives the device
@@ -30,7 +32,7 @@ import platform
 import time
 
 import numpy as np
-from alkalichi import metal, native
+from alkalichi import cuda, metal, native
 from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
@@ -96,6 +98,9 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--host-check", action="store_true", help="metal: check every class in float64"
     )
+    parser.add_argument(
+        "--certify", action="store_true", help="cuda: certify every class in float64"
+    )
     return parser.parse_args()
 
 
@@ -115,7 +120,8 @@ def _timed(
     assert solution.residual <= RESIDUAL_SLACK * tolerance, solution.residual
     stages = (_significant(x) for x in solution.stage_ms)
     row = {
-        "operator_calls": solution.operator_calls, "formed_classes": solution.formed_classes, "s": _significant(seconds),
+        "operator_calls": solution.operator_calls, "formed_classes": solution.formed_classes,
+        "checked_classes": solution.checked_classes, "s": _significant(seconds),
         "stage_ms": dict(zip(STAGE_NAMES[method], stages, strict=True)), "sweep_gb": _significant(solution.sweep_bytes / 1e9),
         "residual": solution.residual,
     }  # fmt: skip
@@ -165,8 +171,10 @@ def main() -> None:
     args = _arguments()
     if args.method == "metal":
         metal.configure(host_check=args.host_check)
+    elif args.method == "cuda":
+        cuda.configure(certify=args.certify)
     else:
-        pass  # host_check is the Metal solve's
+        pass  # host_check is the Metal solve's, certify the CUDA solve's
     pixel = WINDOW * PIXEL / args.window
     medium, _ = _medium(
         argparse.Namespace(
@@ -202,7 +210,7 @@ def main() -> None:
     n_velocity, n_ground, pixels = state.deviation.shape
     print(json.dumps({
         "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
-        "method": args.method, "threads": None if args.method == "cuda" else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
+        "method": args.method, "certify": args.certify, "threads": None if args.method == "cuda" else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(grid.window_shape()), "box": list(grid.box_shape), "pixel_m": pixel, "pixels": pixels,
         "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
         "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": args.power, "waist_m": WAIST,

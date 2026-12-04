@@ -30,10 +30,16 @@ extern "C" {
    - ak_slab_solve also takes ctx->precision AK_F32 and AK_MIXED (every other call AK_F64 only): the GMRES runs in
      float32 (vectors, operator, C2C transforms; dots summed in float32 per thread over at most n / 163840 terms, in
      float64 beyond; Givens rotations and back substitution in float64 on the host), then delta = M y in float64.
-     AK_F32 reports the float32 GMRES's residual. AK_MIXED certifies each class with one float64 true residual of
-     delta; while it misses the tolerance, a cold float32 GMRES of A M y_c = r to the same absolute tolerance adds
-     M y_c to delta, at most 3 times; a class still above it returns AK_E_CONVERGE (deviation, chi and report filled).
-     The float64 residuals are timed as setup and are not operator calls.
+     AK_F32 reports the float32 GMRES's residual. AK_MIXED gives each class a margin, max(1e-6, 0.4 eps a) with a
+     its float32 drive's rounding amplification (DEVICE_MARGIN, DRIVE_ERROR and drive_scale in native/cuda/solve.cu),
+     aims its GMRES that margin below the tolerance and accepts it when its last float32 residual (formed or by the
+     operator) plus the margin meets the tolerance, reporting that sum: accepted on a measured margin (at least 6.9
+     times |r32 - r64| on each of 8778 classes of 0.01 to 5 W, benchmarks/README.md), not rigorous. Any other class
+     (every class with ak_cuda_options.certify, a margin that would aim the GMRES below 1e-6, as at a tolerance under
+     2e-6 or a weak drive; the GMRES then aiming at the tolerance) is certified: one float64 true residual of delta; while it misses the
+     tolerance, a cold float32 GMRES of A M y_c = r to the same absolute tolerance adds M y_c to delta, at most 3
+     times; a class still above it returns AK_E_CONVERGE (deviation, chi and report filled). The float64 residuals
+     are timed as setup and are not operator calls; report->checked_classes counts the certified classes.
    Errors as backend.h, and AK_E_DEVICE for a CUDA runtime error (no device, a failed launch),
    AK_E_PLAN for a cuFFT failure, AK_E_MEMORY when device memory cannot be had. */
 int32_t ak_cuda_abi_version(void);  /* AK_ABI_VERSION of the loaded library */
@@ -46,6 +52,12 @@ ak_status ak_cuda_copy(void *dst, const void *src, int64_t bytes, int32_t to_dev
    or n < 0. */
 ak_status ak_cuda_combine(double *out, const double *const *arrays /*[count] device*/,
                           const double *coefficients /*[count] host*/, int32_t count, int64_t n);
+/* Process-wide settings of ak_slab_solve, read when a solve starts: certify 1 forms every AK_MIXED class's residual in
+   float64 (the rigorous certificate, no device acceptance), 0 (the default) accepts classes on the margin above. */
+typedef struct {
+  int32_t certify; /* 0 or 1 */
+} ak_cuda_options;
+ak_status ak_cuda_configure(const ak_cuda_options *options); /* AK_E_ARG for NULL, AK_E_SHAPE for certify not 0 or 1 */
 // clang-format on
 
 #ifdef __cplusplus

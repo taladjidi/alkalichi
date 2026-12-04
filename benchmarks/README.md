@@ -573,6 +573,98 @@ one more deviation kept beside the march (0.92 GiB) fits, a second one or a larg
 out of memory, which raises
 `RuntimeError` naming the remedies.
 
+### Device acceptance (float32, `solver="mixed"`)
+
+The default CUDA solve runs GMRES in float32 and accepts a velocity class on the GPU when its
+last float32 residual (formed from the Krylov basis, or by the float32 operator) plus a margin
+meets the tolerance; any other class is certified as before (one float64 residual of the
+solution, float32 corrections). `cuda.configure(certify=True)` certifies every class.
+
+2026-12-04, commit 7c1d3d5 plus the device-acceptance patch, box GPU (RTX 3050, driver
+620.70.10, CUDA 13.3, cuFFT 12.3), each run alone in the queue, load average 1.4–2.3. Same
+working point and march as above but tolerance 1e-5 (the default), g = 5, 5 W; one run of
+slabs 4–6 each, ms per slab (operator calls); "certified" is 7c1d3d5, whose calls and
+residuals `--certify` on the patch repeats to the digits, within 0.4 % of its time.
+
+```bash
+uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method cuda --tolerance 1e-5 [--certify]
+```
+
+| Window | Start | Certified | Device | Gain |
+|---|---|---|---|---|
+| 128² | cold | 78.1–81.3 (148–149) | 62.9–64.1 (149) | 20 % |
+| 128² | quadratic | 33.1–34.3 (37–40) | 17.8–18.7 (38–40) | 45 % |
+| 256² | cold | 235–236 (148–149) | 168–170 (149) | 28 % |
+| 256² | quadratic | 113–115 (36–38) | 47.8–49.1 (38–39) | 57 % |
+| 512² | cold | 928–929 (148–149) | 666–673 (149) | 28 % |
+| 512² | quadratic | 432–446 (35–39) | 174–188 (36–40) | 58 % |
+
+The float64 residual of a class costs a float64 operator (timed as setup): setup falls from
+299 to 36 ms at 512² (21.6 to 5.4 ms at 128²); no class was certified at 5 W. The box CPU
+(`--method native --threads 8`, same commit, load average to 8.2 with its own threads) takes
+1.85–2.08 s for the 512² quadratic start and 7.30–7.55 s cold.
+
+The margin of class c is max(1e-6, 0.4 ε a_c), ε = 2⁻²³ the float32 epsilon and
+a_c = √(Wx Wy) ‖ |S0| |p_th| ‖ / |(S − S0) p_th| (`drive_scale` over the drive's norm): the
+float32 drive (S − S0) p_th cancels by a_c (S0 p_th is 0, so the scale is the entrywise
+product, 3.58e4 for every class of this medium; a_c does not depend on the window).
+Measured |r32 − r64| (r32 the GMRES's last residual, r64 the float64 residual of the solution
+it returns), Gaussian and LG01 vortex beams, 128², 256² and 512², cold and a warm march of 6
+slabs, GMRES aiming at the tolerance, on a diagnostic build of 7c1d3d5 (every class certified);
+"eligible" is a margin of at most 9e-6 (the GMRES would otherwise aim below 1e-6), "accepted"
+also has r32 + margin ≤ 1e-5:
+
+| Power | Classes | max a_c | max abs(r32 − r64) | max abs(r32 − r64) / (ε a_c), a_c ≥ 30 | r32 + 1e-6 < r64 | Eligible | Accepted | Accepted, r64 > 1e-5 | min margin / abs(r32 − r64) |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 W | 1254 | 8.73 | 5.34e-8 | | 0 | 1254 | 1254 | 0 | 18.7 |
+| 1 W | 1254 | 43.3 | 1.36e-7 | 0.031 | 0 | 1254 | 1253 | 0 | 9.36 |
+| 0.2 W | 1254 | 216 | 9.05e-7 | 0.040 | 0 | 1215 | 1092 | 0 | 7.87 |
+| 0.05 W | 1254 | 865 | 4.77e-6 | 0.053 | 300 | 660 | 568 | 0 | 7.57 |
+| 0.01 W | 1254 | 4.32e3 | 2.41e-5 | 0.058 | 797 | 297 | 274 | 0 | 6.95 |
+
+Below a_c = 30 the error has a floor, 1.54e-7 at most over 3345 classes; above, it grows as
+0.058 ε a_c at most. A fixed margin of 1e-6 does not bound 1097 classes of 0.05 and 0.01 W
+(r64 above r32 + 1e-6); with max(1e-6, 0.4 ε a_c) the margin is at least 6.95 times
+|r32 − r64| on every class: measured, not a rigorous bound. A class with a_c above 189 (margin
+above 9e-6 at tolerance 1e-5) is certified without trying. 1 W reaches a_c = 43 (margin
+2.1e-6), 5 W 8.7 (margin 1e-6).
+
+Path taken on the patch (`checked_classes`, same beams, windows and marches, 10 solves of 19
+classes per power and start): none certified at 1 W and 5 W; 6 of 190 at 0.2 W, 90 at 0.05 W,
+145 at 0.01 W, the same at every window; every reported residual at most 1e-5.
+
+χ error, max |χ − χ_ref| / max |χ_ref − χ(0)| over cold and a warm march of 3 slabs, χ_ref a
+float64 solve at 1e-8 (`solver="float64"`), Gaussian and vortex beams:
+
+| Window | Power | Start | Certified (7c1d3d5) | Device (patch) |
+|---|---|---|---|---|
+| 128² | 5 W | cold | 1.5e-05 | 1.5e-05 |
+| 128² | 5 W | warm | 1.3e-05 | 1.2e-05 |
+| 128² | 1 W | cold | 9.9e-06 | 9.2e-06 |
+| 128² | 1 W | warm | 5.9e-06 | 3.7e-06 |
+| 128² | 0.2 W | cold | 1.4e-06 | 1.4e-06 |
+| 128² | 0.2 W | warm | 4.7e-06 | 1.7e-06 |
+| 128² | 0.05 W | cold | 1.5e-06 | 1.3e-06 |
+| 128² | 0.05 W | warm | 2.2e-06 | 9.2e-07 |
+| 128² | 0.01 W | cold | 7.5e-07 | 7.5e-07 |
+| 128² | 0.01 W | warm | 2.4e-06 | 2.4e-06 |
+| 256² | 5 W | cold | 1.5e-05 | 1.5e-05 |
+| 256² | 5 W | warm | 1.2e-05 | 1.2e-05 |
+| 256² | 1 W | cold | 1e-05 | 9.3e-06 |
+| 256² | 1 W | warm | 6.1e-06 | 3.7e-06 |
+| 256² | 0.2 W | cold | 1.5e-06 | 1.5e-06 |
+| 256² | 0.2 W | warm | 4.7e-06 | 1.7e-06 |
+| 256² | 0.05 W | cold | 1.7e-06 | 1.5e-06 |
+| 256² | 0.05 W | warm | 3e-06 | 9.7e-07 |
+| 256² | 0.01 W | cold | 8.6e-07 | 8.6e-07 |
+| 256² | 0.01 W | warm | 2.2e-06 | 2.2e-06 |
+
+Device acceptance does not move χ away from the reference: the error is set by the tolerance.
+Against a float64 solve at the same tolerance 1e-5 (128² and 256²) the certified solve agrees
+to 1.6e-6 at most, mostly by stopping each class on the same Krylov step; the patch differs by up
+to 1.3e-5 (all windows; 512², 0.05 W, warm): aiming up to the margin lower moves a class's stop by
+a step.
+
 ## Tier-2 GMRES preconditioner, `bench_slab_gmres.py`
 
 Operator calls per velocity class of one cold slab under `chi_map`'s JAX GMRES (each class its

@@ -8,10 +8,11 @@ the library when it is unset. `available()` is False without the library, withou
 or for another ABI version; nothing selects it automatically (nonlocal_chi.chi_map method
 "cuda"). The slab functions mirror alkalichi.native's, with their own slab ids. The solve's
 deviation stays on the device as a `DeviceArray`: `np.asarray` copies it to the host,
-`DeviceArray.from_host` uploads a host array. The solve runs in float32 and is certified in
-float64 ("mixed", the default of the global precision float64, as the dense GPU solver's), in
-float32 alone ("float32", the default of the global precision float32), or in float64; every
-other call is float64.
+`DeviceArray.from_host` uploads a host array. The solve runs in float32 with each class accepted
+on a measured margin or certified in float64 ("mixed", the default of the global precision
+float64, as the dense GPU solver's; `configure(certify=True)` certifies every class), in float32
+alone ("float32", the default of the global precision float32), or in float64; every other call
+is float64.
 """
 
 import ctypes
@@ -49,6 +50,17 @@ OUT_OF_MEMORY = (
 _SLABS: dict[int, native._SlabShape] = {}  # shapes of the live CUDA slabs, by id
 
 
+class Options(ctypes.Structure):
+    """Mirror of ak_cuda_options (cuda.h): process-wide settings of the CUDA solve.
+
+    Attributes:
+        certify: 1 forms every "mixed" class's residual in float64; 0 accepts a class on the
+            device when its float32 residual is below the tolerance by the measured margin.
+    """
+
+    _fields_ = [("certify", ctypes.c_int32)]
+
+
 def _declare(lib: ctypes.CDLL) -> None:
     """Set the ctypes signatures of the library's functions (alkalichi/cuda.h)."""
     native._declare_slab(lib)
@@ -73,6 +85,8 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_int64,
     )
     lib.ak_cuda_combine.restype = ctypes.c_int
+    lib.ak_cuda_configure.argtypes = (ctypes.POINTER(Options),)
+    lib.ak_cuda_configure.restype = ctypes.c_int
 
 
 def _warn_abi(path: pathlib.Path, found: int | None) -> None:
@@ -507,9 +521,12 @@ def slab_solve(
             array (uploaded), or None to start from 0.
         overwrite: Write the deviation over initial's device memory (one deviation less at the
             device peak); initial then holds the solution. Ignored without initial.
-        solver: "mixed" (float32 GMRES, each class certified by a float64 residual and corrected
-            in float32 until it meets the tolerance), "float32" (float32 GMRES alone, its own
-            residual reported) or "float64"; None follows the global precision: "float32" under
+        solver: "mixed" (float32 GMRES aiming a measured margin below the tolerance; a class
+            whose float32 residual plus that margin meets the tolerance is accepted on the
+            device and reports that sum: measured, not rigorous (`configure`); any other class,
+            such as a weak one whose margin leaves no room, is certified by a float64 residual
+            and corrected in float32 until it meets the tolerance), "float32" (float32 GMRES alone, its own residual reported) or
+            "float64"; None follows the global precision: "float32" under
             set_precision("float32"), else "mixed".
 
     Returns:
@@ -568,6 +585,25 @@ def slab_solve(
         chi_address,
     )
     return native._slab_solution(chi, deviation, report)
+
+
+def configure(certify: bool = False) -> None:
+    """Set the process-wide options of the CUDA solve (ak_cuda_configure), read by each solve.
+
+    Args:
+        certify: Form every "mixed" class's residual in float64 and correct it in float32 until
+            it meets the tolerance (the residual is then certified); False accepts a class on the
+            device when its float32 residual plus its measured margin (1e-6, more for a weak
+            drive: native/cuda/solve.cu device_margin; measured, not rigorous) is within the
+            tolerance, and reports that sum as its residual.
+
+    Raises:
+        RuntimeError: If the library is not available or rejects the options.
+    """
+    _check(
+        "ak_cuda_configure",
+        _library().ak_cuda_configure(ctypes.pointer(Options(int(certify)))),
+    )
 
 
 def slab_destroy(slab_id: int) -> int:

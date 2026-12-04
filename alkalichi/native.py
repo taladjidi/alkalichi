@@ -60,7 +60,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 13  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 14  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -200,6 +200,7 @@ class _SlabReport(ctypes.Structure):
         ("tau", ctypes.c_double),
         ("operator_calls", ctypes.c_int64),
         ("formed_classes", ctypes.c_int64),
+        ("checked_classes", ctypes.c_int64),
         ("sweep_bytes", ctypes.c_int64),
         ("stage_ms", ctypes.c_double * SLAB_SOLVE_STAGES),
     ]
@@ -228,11 +229,15 @@ class SlabSolution(NamedTuple):
         deviation: delta = F - p_th packed on the mask [V, g, P]; on the GPU from alkalichi.cuda.
         residual: Largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (relative to the
             deviation the drive builds in one dwell time): by the operator, or formed from the
-            last cycle's basis (the same to rounding) when that met the tolerance.
+            last cycle's basis (the same to rounding) when that met the tolerance; for a CUDA
+            "mixed" class accepted on the device, its float32 residual plus the measured margin
+            (alkalichi.cuda.configure).
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.
         formed_classes: Classes that ended on their formed residual, without a closing
             operator call.
+        checked_classes: Classes whose residual was formed in float64 (CUDA "mixed": those
+            not accepted on the device); 0 from the CPU and Metal libraries.
         sweep_bytes: Compulsory bytes of the vector sweeps, each vector read or written once.
         stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h).
     """
@@ -243,6 +248,7 @@ class SlabSolution(NamedTuple):
     tau: float
     operator_calls: int
     formed_classes: int
+    checked_classes: int
     sweep_bytes: int
     stage_ms: np.ndarray
 
@@ -1880,6 +1886,7 @@ def _slab_solution(chi, deviation, report: _SlabReport) -> SlabSolution:
         float(report.tau),
         int(report.operator_calls),
         int(report.formed_classes),
+        int(report.checked_classes),
         int(report.sweep_bytes),
         np.array(report.stage_ms),
     )

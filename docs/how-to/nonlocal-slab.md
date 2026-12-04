@@ -138,13 +138,25 @@ tolerance, and a state from one method starts the other. Treat the state as opaq
 its history with `state.restart()` as above): with `method="native"` its `deviation` is a
 NumPy array packed on the cell's pixels, not a box.
 
-On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, each
-velocity class checked by one float64 residual and corrected in float32 until it meets the
-tolerance (`RuntimeError` after three corrections), or in float32 alone under
-`set_precision("float32")`. With the earlier float64 solver, on an RTX 3050
-at 512² × 25 µm, it ran 2.5 times faster than `"native"` on 8 CPU threads with the default table and
-2.7 to 2.9 times with its 8 ground states (`benchmarks/README.md`, section "CUDA slab solve"). It is never picked by default and needs the CUDA library, built on request with
-the CUDA toolkit:
+On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, aiming a
+margin below `tolerance`. A velocity class whose float32 residual plus that margin meets
+`tolerance` is accepted on the GPU, and that sum is its residual. The margin is 10⁻⁶, or
+0.4 ε a when larger (ε the float32 epsilon, a how much the class's float32 drive cancels:
+below 44 from 1 W up, 4.3 × 10³ at 0.01 W): at least 6.9 times the float32 error of the
+residual measured on Gaussian and vortex beams of 0.01 to 5 W, not a rigorous bound. Any
+other class (every class at a tolerance under 2 × 10⁻⁶, the weak classes of a faint beam)
+has its residual formed again in float64 on the GPU and is corrected in float32 until it
+meets `tolerance` (`RuntimeError` after three corrections).
+`alkalichi.cuda.configure(certify=True)` checks every class that way, so that
+`state.residual` is a float64 residual; under `set_precision("float32")` the float32 residual
+alone decides. In a march at tolerance 10⁻⁵ on the default table a slab takes 18, 48 and
+174–188 ms at 128², 256² and 512² on an RTX 3050, against 33, 113 and 432–446 ms with every
+class checked (`benchmarks/README.md`, section "CUDA slab solve"). Its $\chi$ is as close to
+a float64 solve at 10⁻⁸ as with every class checked: at most 1.5 × 10⁻⁵ of the light-induced
+change at 5 W, set by `tolerance`. With the earlier float64
+solver, at 512² × 25 µm, it ran 2.5 times faster than `"native"` on 8 CPU threads with the
+default table and 2.7 to 2.9 times with its 8 ground states. It is never picked by default and
+needs the CUDA library, built on request with the CUDA toolkit:
 
 ```bash
 export ALKALICHI_CUDA=1 CUDACXX=/usr/local/cuda/bin/nvcc CUDAHOSTCXX=g++

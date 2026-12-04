@@ -43,7 +43,7 @@ RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6, cold (docs/reference/tier2-accuracy.md); warm, on a 200-slab NLSE march, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 9-20 operator calls to reach SOLVE_TOLERANCE on the owner regime, inside one restart cycle (docs/reference/tier2-accuracy.md)
 MAX_RESTARTS = 40  # GMRES outer iterations
-RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
+RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports, per class, its float32 residual plus the measured margin when that meets the tolerance, else the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
 METHODS = (
     "native",
@@ -1295,8 +1295,11 @@ def chi_map(
 
     Method "native" runs the whole solve and the readout in one call of the CPU library
     (alkalichi.native.slab_solve, float64), "cuda" in one call of the CUDA library
-    (alkalichi.cuda.slab_solve, never picked by default: float32 certified in float64, or
-    float32 alone under set_precision("float32")), "metal" in one call of the
+    (alkalichi.cuda.slab_solve, never picked by default): float32 GMRES, a class accepted on the
+    GPU when its float32 residual plus a measured margin (not a rigorous bound) meets the
+    tolerance, else certified in float64 and corrected until it meets it
+    (alkalichi.cuda.configure(certify=True) certifies every class), or float32 alone under
+    set_precision("float32"); "metal" in one call of the
     Metal library (alkalichi.metal.slab_solve, never picked by default): float32 GMRES on the
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and

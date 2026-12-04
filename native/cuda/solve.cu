@@ -11,12 +11,18 @@
 //
 // AK_F32 and AK_MIXED run the GMRES in float32 (vectors, operator, transforms; dots summed in
 // float32 per thread, float64 beyond; Givens rotations on the host in float64), then delta = M y in
-// float64. AK_MIXED then certifies each class: one float64 true residual of delta, and while it
-// misses the tolerance (at most MAX_CORRECTIONS times) a cold float32 GMRES of A M y_c = r to the
-// same absolute tolerance (no lower than STOP_FLOOR of r), delta += M y_c. A class still above it
-// fails the solve (AK_E_CONVERGE).
+// float64. AK_MIXED accepts a class on the device when its float32 GMRES's last residual (formed
+// from the basis, or by the float32 operator) plus the class's margin (device_margin) meets the
+// tolerance, its GMRES aiming that margin below it; any other class (every class with
+// ak_cuda_options.certify, a margin aiming it below STOP_FLOOR, a drive that rounds to 0 in
+// float32; the GMRES then aiming at the tolerance) is certified: one float64 true residual of
+// delta, and while it misses the tolerance (at most MAX_CORRECTIONS times) a cold float32 GMRES
+// of A M y_c = r to the same absolute tolerance (no lower than STOP_FLOOR of r), delta += M y_c. A
+// class still above it fails the solve (AK_E_CONVERGE).
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <mutex>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -41,12 +47,37 @@ constexpr int MAX_CORRECTIONS = 3;
 // measured with cuFFT); AK_MIXED reaches a
 // smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
+// A class's device margin is the bound on |r32 - r64|, r32 the float32 GMRES's last residual of an
+// AK_MIXED class (formed from its basis or by the float32 operator) and r64 the float64 true
+// residual of the delta it returns, both relative to tau |m (S - S0) p_th|: a class with r32 +
+// margin <= tolerance is accepted without the float64 residual and reports r32 + margin. Measured,
+// not rigorous, on RTX 3050, cuFFT 12.3, g = 5, 19 classes, tolerance 1e-5, the GMRES aiming at
+// the tolerance and 1e-6 below it, Gaussian and LG01 vortex beams of 0.01 to 5 W at 128^2, 256^2
+// and 512^2 over a 12.8 mm window, cold and a 6-slab chi_map march (8778 classes).
+// The floor (reference units): max |r32 - r64| = 1.36e-7 over the 5016 classes of 1 W and 5 W,
+// times 7.4; the float32 operator's own true residual is no closer (1.24e-7). Same value as
+// native/metal/solve.cpp DEVICE_MARGIN, measured apart (another FFT, another summation order).
+constexpr double DEVICE_MARGIN = 1e-6;
+// The float32 drive's rounding: |r32 - r64| <= DRIVE_ERROR eps a, eps = 2^-23 (float32 epsilon),
+// a = sqrt(Wx Wy) || |S0| |p_th| || / |(S - S0) p_th| (drive_scale over the drive's norm), the
+// cancellation of (1 - t) S_i + t S_(i+1) - S0 at a weak drive. Measured as DEVICE_MARGIN:
+// |r32 - r64| / (eps a) <= 0.058 where it exceeds the floor (a >= 30; up to 2.41e-5 at 0.01 W,
+// a = 4.3e3), times 6.9; 1 W reaches a = 43, 5 W 8.7: their margin stays below the tolerance.
+constexpr double DRIVE_ERROR = 0.4;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 static_assert(STAGE_SETUP == STAGE_SWEEPS + 1, "stage_ms layout of ak_slab_report");
 constexpr int STAGE_READOUT = STAGE_SETUP + 1;
 constexpr int STAGE_END = STAGE_READOUT + 1; // closes the last stage; never accumulated
 static_assert(STAGE_END == AK_SLAB_SOLVE_STAGES, "stage_ms layout of ak_slab_report");
+
+std::mutex g_options_lock;
+ak_cuda_options g_options{0}; // ak_cuda_configure; device acceptance on
+
+ak_cuda_options options() {
+    std::lock_guard<std::mutex> lock(g_options_lock);
+    return g_options;
+}
 
 // One class's GMRES in T: the slab, the stream, the vectors, the scales of the basis and the
 // counters.
@@ -215,19 +246,100 @@ Residual certify(Krylov<float>& kr, const double* thermal, float* rhs) {
 }
 
 // The outcome of one class: its residual relative to tau |m (S - S0) p_th| (0 for a zero drive),
-// and whether AK_MIXED certified it.
+// whether it meets the tolerance (always, but for an AK_MIXED class still above it after its
+// corrections), and whether its residual was formed in float64 (an AK_MIXED class not accepted on
+// the device).
 struct ClassResult {
     double residual;
-    bool certified;
+    bool met;
+    bool checked;
 };
 
+// sqrt(Wx Wy) || |S0| |p_th| || of class v: the float32 drive's rounding error over the float32
+// epsilon, summed in quadrature over the window (an upper count: a pixel at S = S0 adds none).
+double drive_scale(const CudaSlab& s, int64_t v, const double* thermal) {
+    const int64_t g = s.n_ground;
+    const double* outside = s.outside.data() + v * g * g; // column-major: S0[c][h] at h g + c
+    double sum = 0.0;
+    for (int64_t c = 0; c < g; ++c) {
+        double row = 0.0;
+        for (int64_t h = 0; h < g; ++h) {
+            row += std::abs(outside[h * g + c]) * std::abs(thermal[h]);
+        }
+        sum += row * row;
+    }
+    return std::sqrt(static_cast<double>(s.window_x * s.window_y) * sum);
+}
+
+// The device margin of a class whose float32 drive has norm `drive`: DEVICE_MARGIN, or the drive's
+// rounding amplified by DRIVE_ERROR when larger; none without device acceptance (no `scale`), for
+// a drive that rounds to 0, or when the GMRES would have to aim below STOP_FLOOR: the float64
+// residual decides.
+std::optional<double> device_margin(std::optional<double> scale, double drive, double tolerance) {
+    if (!scale.has_value() || drive == 0.0) {
+        return std::nullopt;
+    } else {
+        const double margin = std::max(
+            DEVICE_MARGIN, DRIVE_ERROR * std::numeric_limits<float>::epsilon() * *scale / drive);
+        return tolerance - margin >= STOP_FLOOR<float> ? std::optional<double>(margin)
+                                                       : std::nullopt;
+    }
+}
+
+// The bound r_norm / reference + margin of a class the float32 GMRES left at r_norm, when it is
+// at most the tolerance (tested on the sum itself: what is reported is what was tested); none
+// without a margin or for a NaN: the float64 residual decides.
+std::optional<double> device_bound(double r_norm, double reference, std::optional<double> margin,
+                                   double tolerance) {
+    if (!margin.has_value()) {
+        return std::nullopt;
+    } else {
+        const double bound = r_norm / reference + *margin;
+        return bound <= tolerance ? std::optional<double>(bound) : std::nullopt;
+    }
+}
+
+// The float64 residual of an AK_MIXED class's delta and its float32 corrections (at most
+// MAX_CORRECTIONS), as solve_class leaves it: delta = M y.
+ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, double tau,
+                            const double* wide_thermal, float* rhs) {
+    const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(float);
+    const Residual verdict = certify(kr, wide_thermal, rhs);
+    double wide_norm = verdict.norm;
+    const double wide_reference = tau * verdict.drive;
+    if (wide_reference == 0.0) { // no drive in float64 either: delta = 0 is the solution
+        return {0.0, true, true};
+    } else {
+        // judged against the float64 reference below
+    }
+    const double wide_atol = problem.tolerance * wide_reference;
+    for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
+        Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, r0 = r
+        fix.thermal = nullptr;
+        fix.rhs = rhs;
+        fix.formed = false;
+        check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
+        check(cudaMemcpyAsync(column(fix, 0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
+        gmres(fix, problem, wide_norm, std::max(wide_atol, STOP_FLOOR<float> * wide_norm));
+        apply_preconditioner<float>(fix.s, fix.stream, fix.v, fix.y, fix.delta, true);
+        kr.calls = fix.calls;
+        kr.moved = fix.moved;
+        kr.formed = fix.formed;
+        wide_norm = certify(kr, wide_thermal, rhs).norm;
+    }
+    return {wide_norm / wide_reference, !(wide_norm > wide_atol), true};
+}
+
 // GMRES for one class, as the CPU's: b - A M y from the operator, or formed from the last cycle's
-// basis when that met the tolerance. For float, delta = M y in float64, then with `wide_thermal`
-// (AK_MIXED) the float64 residual and its corrections; a drive that rounds to 0 in float32 is
-// then judged, and solved, from its float64 residual.
+// basis when that met the tolerance. For float, delta = M y in float64; then with `wide_thermal`
+// (AK_MIXED) the class is accepted on the device (with a `scale`, drive_scale, and a margin,
+// device_margin, the GMRES aiming that margin below the tolerance) or certified in float64
+// (certified_class); a drive that rounds to 0 in float32 is judged, and solved, from its float64
+// residual.
 template <class T>
 ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const double* initial,
-                        double tau, const double* wide_thermal, T* rhs) {
+                        double tau, const double* wide_thermal, T* rhs,
+                        std::optional<double> scale) {
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(T);
     if (initial != nullptr) {
         kr.clock.mark(STAGE_SETUP);
@@ -242,15 +354,17 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
     if (reference == 0.0) {
         check(cudaMemsetAsync(kr.delta, 0, wide_bytes, kr.stream));
         if (wide_thermal == nullptr) {
-            return {0.0, true};
+            return {0.0, true, false};
         } else {
             // AK_MIXED: delta = 0 goes to the float64 residual below
         }
     }
-    const double atol = std::max(problem.tolerance, STOP_FLOOR<T>) * reference;
+    const std::optional<double> margin = device_margin(scale, first.drive, problem.tolerance);
+    const double aim = problem.tolerance - margin.value_or(0.0);
+    const double atol = std::max(aim, STOP_FLOOR<T>) * reference;
     const double r_norm = reference == 0.0 ? 0.0 : gmres(kr, problem, first.norm, atol);
     if constexpr (std::is_same_v<T, double>) {
-        return {r_norm / reference, true};
+        return {r_norm / reference, true, false};
     } else {
         if (reference != 0.0) {
             apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
@@ -258,35 +372,17 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
             // delta = 0 already
         }
         if (wide_thermal == nullptr) { // AK_F32: the float32 GMRES's own residual
-            return {r_norm / reference, true};
+            return {r_norm / reference, true, false};
         } else {
-            // certify below
+            // AK_MIXED below
         }
-        const Residual verdict = certify(kr, wide_thermal, rhs);
-        double wide_norm = verdict.norm;
-        const double wide_reference = tau * verdict.drive;
-        if (wide_reference == 0.0) { // no drive in float64 either: delta = 0 is the solution
-            return {0.0, true};
+        const std::optional<double> bound =
+            device_bound(r_norm, reference, margin, problem.tolerance);
+        if (bound.has_value()) {
+            return {*bound, true, false};
         } else {
-            // judged against the float64 reference below
+            return certified_class(kr, problem, tau, wide_thermal, rhs);
         }
-        const double wide_atol = problem.tolerance * wide_reference;
-        for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
-            Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, r0 = r
-            fix.thermal = nullptr;
-            fix.rhs = rhs;
-            fix.formed = false;
-            check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
-            check(
-                cudaMemcpyAsync(column(fix, 0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
-            gmres(fix, problem, wide_norm, std::max(wide_atol, STOP_FLOOR<float> * wide_norm));
-            apply_preconditioner<float>(fix.s, fix.stream, fix.v, fix.y, fix.delta, true);
-            kr.calls = fix.calls;
-            kr.moved = fix.moved;
-            kr.formed = fix.formed;
-            wide_norm = certify(kr, wide_thermal, rhs).norm;
-        }
-        return {wide_norm / wide_reference, !(wide_norm > wide_atol)};
     }
 }
 
@@ -324,7 +420,7 @@ void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& table
     check(cudaStreamSynchronize(stream));
 }
 
-// Every class in T; returns whether every class is certified (always, but for AK_MIXED).
+// Every class in T; returns whether every class meets the tolerance (always, but for AK_MIXED).
 template <class T>
 bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
                    const ProblemTables& tables, StageClock& clock, const double* initial,
@@ -339,7 +435,8 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     T* stored = y + n;
     T* rhs = std::is_same_v<T, float> ? stored + n : nullptr;
     const double* wide_thermal = ctx.precision == AK_MIXED ? tables.thermal.get() : nullptr;
-    bool certified = true;
+    const bool device = wide_thermal != nullptr && options().certify == 0;
+    bool met = true;
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
         T* x = nullptr;
@@ -365,14 +462,16 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
                      std::vector<double>(static_cast<std::size_t>(restart) + 1),
                      report.stage_ms};
         const ClassResult result = solve_class(
-            kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau, wide_thermal, rhs);
+            kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau, wide_thermal, rhs,
+            device ? std::optional<double>(drive_scale(s, v, p.thermal)) : std::nullopt);
         report.residual = worst(report.residual, result.residual);
-        certified = certified && result.certified;
+        met = met && result.met;
+        report.checked_classes += result.checked ? 1 : 0;
         report.operator_calls += kr.calls;
         report.formed_classes += kr.formed ? 1 : 0;
         report.sweep_bytes += kr.moved * n * static_cast<int64_t>(sizeof(T));
     }
-    return certified;
+    return met;
 }
 
 // Every class, then chi; the slab's lock is held.
@@ -384,7 +483,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     const ProblemTables tables(s, p, stream);
     report.tau = dwell_time(s, stream, tables.intensity.get());
     prepare(s, ctx, report.tau, tables.intensity.get());
-    const bool certified =
+    const bool met =
         ctx.precision == AK_F64
             ? solve_classes<double>(s, ctx, p, tables, clock, initial, deviation, report)
             : solve_classes<float>(s, ctx, p, tables, clock, initial, deviation, report);
@@ -392,10 +491,22 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     read_chi(s, stream, tables, deviation, chi);
     clock.mark(STAGE_END);
     clock.add_to(report.stage_ms);
-    return certified ? AK_OK : AK_E_CONVERGE;
+    return met ? AK_OK : AK_E_CONVERGE;
 }
 
 } // namespace
+
+extern "C" AK_EXPORT ak_status ak_cuda_configure(const ak_cuda_options* options) {
+    if (options == nullptr) {
+        return AK_E_ARG;
+    } else if (options->certify != 0 && options->certify != 1) {
+        return AK_E_SHAPE;
+    } else {
+        std::lock_guard<std::mutex> lock(g_options_lock);
+        g_options = *options;
+        return AK_OK;
+    }
+}
 
 extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx,
                                              const ak_slab_problem* problem, const double* initial,

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 13 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 14 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -26,7 +26,7 @@ typedef struct {
   const double *p_o, *q_o;         /* [n_odd][rank_oe], [rank_oe][n_even]: R[odd][even] = p_o q_o */
 } ak_system;
 typedef enum { AK_HOST = 0, AK_HOST_PINNED = 1, AK_UNIFIED = 2, AK_DEVICE = 3 } ak_memory;
-typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, float64-certified: the CUDA slab solve only */ } ak_precision;
+typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, each class accepted on a measured margin or certified in float64: the CUDA slab solve only */ } ak_precision;
 typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6, AK_E_ARG = 7, AK_E_CONVERGE = 8 /* AK_MIXED: above tolerance after its corrections */ } ak_status;
 typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision precision; double cond_max; } ak_context;
 /* status[v] of ak_poles and ak_table, per velocity class (N3):
@@ -126,10 +126,11 @@ typedef struct {
   int32_t max_restarts;      /* >= 0 */
 } ak_slab_problem;
 typedef struct {
-  double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (formed or by the operator); NaN if any is NaN */
+  double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (formed or by the operator; CUDA AK_MIXED: its bound, cuda.h); NaN if any is NaN */
   double tau;             /* dwell time, s */
   int64_t operator_calls; /* A M y over all classes */
   int64_t formed_classes; /* classes that ended on their formed residual, without a closing operator call */
+  int64_t checked_classes; /* classes whose residual was formed in float64 (CUDA AK_MIXED, cuda.h); 0 from the CPU and Metal libraries (Metal: ak_metal_stats) */
   int64_t sweep_bytes;    /* compulsory bytes of the vector sweeps (Gram-Schmidt, residuals, updates) */
   double stage_ms[AK_SLAB_SOLVE_STAGES];
 } ak_slab_report;
