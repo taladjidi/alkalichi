@@ -1,4 +1,22 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+---
+
 # Two beams
+
+```{code-cell} python
+:tags: [remove-cell]
+import matplotlib.pyplot as plt
+import numpy as np
+
+FLUID_COLOUR, DEFECT_COLOUR = "C5", "C0"  # D2 fluid and D1 defect, as in physical-system
+
+%config InlineBackend.figure_formats = ["svg"]
+plt.style.use("tableau-colorblind10")
+plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+```
 
 A weak wide beam on the D2 line (the fluid) and a strong narrow beam on the D1 line (the
 defect) can share one cell: the defect carves a hole in the fluid's index and the fluid
@@ -115,6 +133,115 @@ full Liouvillian:
 | 1/4 | 1.058 | 0.9990 |
 | 1/16 | 1.021 | 0.9994 |
 
+```{code-cell} python
+:tags: [remove-cell]
+import math
+
+import jax.numpy as jnp
+import scipy.linalg
+
+from alkalichi.basis import build_basis
+from alkalichi.liouvillian import build_superoperators
+from alkalichi.pumping import (
+    TWO_BEAM_LINES,
+    TWO_BEAM_POLARISATION,
+    TWO_BEAM_REFERENCES,
+    ground_block_indices,
+    two_beam_pumping,
+)
+from alkalichi.rates import most_probable_speed
+from alkalichi.steady import Drive, assemble_drives
+from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
+
+TEMPERATURE = 423.15  # K, 150 C
+DETUNINGS = (-8e9, 2e9)  # Hz, fluid from D2 F = 2 -> F' = 3, defect from D1 F = 2 -> F' = 2
+DEFECT_POWER, DEFECT_WAIST = 0.09, 80e-6  # W, m
+FLUID_INTENSITY = 6e5  # W/m^2, peak of 5 W at w = 2.3 mm
+HALF_SPAN = 3.5  # the crossing runs from -HALF_SPAN w to +HALF_SPAN w
+STEP = 2e-9  # s, resolves the 26 ns lifetime
+THERMAL_F1 = 3 / 8  # thermal F = 1 population of 87Rb (3 of 8 ground Zeeman states)
+NS = 1e9  # ns per s
+
+basis = build_basis("Rb87", ("D1", "D2"), "zeeman")
+sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+slow, fast, coordinates = ground_block_indices(basis, sup)
+rates = {line: collision_rates(basis, line, TEMPERATURE, 1.0) for line in TWO_BEAM_LINES}
+detuning = [float(core_detuning(basis, hz, TWO_BEAM_REFERENCES[line]))
+            for line, hz in zip(TWO_BEAM_LINES, DETUNINGS, strict=True)]
+broadening = [float(rates[line].self_broadening) for line in TWO_BEAM_LINES]
+spin_exchange = float(rates[TWO_BEAM_LINES[0]].ground_relaxation)
+speed = float(most_probable_speed(TEMPERATURE, basis.mass))
+peak = 2 * DEFECT_POWER / (math.pi * DEFECT_WAIST**2)  # W/m^2
+f1_slow = [k for k, (i, _, part) in enumerate(coordinates) if part == "population" and basis.labels[i].f == 1]
+
+
+def plain_and_k(liouvillian):
+    """Plain slaved generator A + B Y0 and K = 1 + B D^-2 C of the slow block of L."""
+    a = liouvillian[np.ix_(slow, slow)]
+    b = liouvillian[np.ix_(slow, fast)]
+    c = liouvillian[np.ix_(fast, slow)]
+    d = liouvillian[np.ix_(fast, fast)]
+    y0 = -np.linalg.solve(d, c)
+    return a + b @ y0, np.eye(len(slow)) - b @ np.linalg.solve(d, y0)
+
+
+def step_models(defect_intensity):
+    """Full Liouvillian, plain slaved generator, K and sigma generator at one defect intensity."""
+    rabi = [float(rabi_frequency(i, basis.reduced_dipole[line]))
+            for i, line in zip((FLUID_INTENSITY, defect_intensity), TWO_BEAM_LINES, strict=True)]
+    drives = tuple(Drive(line, detuning[k], rabi[k], broadening[k], 0.0) for k, line in enumerate(TWO_BEAM_LINES))
+    liouvillian = np.asarray(assemble_drives(sup, drives, 0.0, spin_exchange))
+    plain, k = plain_and_k(liouvillian)
+    transport = two_beam_pumping(jnp.array(rabi), jnp.array(detuning), sup=sup,
+                                self_broadening=jnp.array(broadening), trapping=jnp.zeros(2),
+                                transit=0.0, ground_relaxation=spin_exchange, slow=slow, fast=fast)
+    return liouvillian, plain, k, np.asarray(transport.generator)
+
+
+crossing = DEFECT_WAIST / speed  # v_perp = u
+times = np.linspace(-HALF_SPAN * crossing, HALF_SPAN * crossing, int(2 * HALF_SPAN * crossing / STEP) + 1)
+dt = times[1] - times[0]
+full = np.asarray(sup.thermal).copy()
+plain = full[slow].copy()
+sigma = plain.copy()
+history = [[full[slow][f1_slow].sum(), plain[f1_slow].sum(), plain[f1_slow].sum()]]
+for t in times[:-1]:
+    liouvillian, generator_plain, k, generator_sigma = step_models(peak * math.exp(-2 * ((t + dt / 2) * speed) ** 2 / DEFECT_WAIST ** 2))
+    full = scipy.linalg.expm(liouvillian * dt) @ full
+    plain = scipy.linalg.expm(generator_plain * dt) @ plain
+    sigma = scipy.linalg.expm(generator_sigma * dt) @ sigma
+    history.append([full[slow][f1_slow].sum(), plain[f1_slow].sum(), np.linalg.solve(k, sigma)[f1_slow].sum()])
+history = np.array(history)
+```
+
+The population of F = 1 through the crossing at $v_\perp = u$ shows where the plain slaving overshoots.
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-two-beams-slaving
+    caption: |
+      F = 1 population of one $v_z = 0$ atom crossing the defect axis at $v_\perp = u$ in the
+      fluid: the full 512-coordinate Liouvillian, plain slaving and $\sigma$ transport. The grey
+      line is the thermal population, 3/8; the shaded window is where the defect intensity is above
+      $1/e^2$ of its peak.
+---
+fig, ax = plt.subplots(figsize=(6.4, 3.6), layout="constrained")
+ax.plot(NS * (times - times[0]) , history[:, 0], color=DEFECT_COLOUR, label="full Liouvillian")
+ax.plot(NS * (times - times[0]), history[:, 1], color=DEFECT_COLOUR, ls="--", label="plain slaving")
+ax.plot(NS * (times - times[0]), history[:, 2], color=DEFECT_COLOUR, ls=":", label=r"$\sigma$ transport")
+ax.axhline(THERMAL_F1, color="0.45", lw=0.8, label="thermal, 3/8")
+ax.axvspan(NS * (HALF_SPAN - 1) * crossing, NS * (HALF_SPAN + 1) * crossing, color="0.45", alpha=0.15, lw=0)
+ax.set(xlabel="time (ns)", ylabel="F = 1 population")
+ax.legend(fontsize="small")
+plt.show()
+
+pumped = (history[-1, 1:] - THERMAL_F1) / (history[-1, 0] - THERMAL_F1)
+print(f"v_perp = u, pumped ratio to the full Liouvillian: plain slaving {pumped[0]:.3f}, sigma transport {pumped[1]:.4f} (table: 1.128, 0.9985)")
+```
+
 What remains is smaller and has three sources.
 
 - The readout of D1 lags for fast atoms. Within the crossing the excited share trails the
@@ -139,6 +266,65 @@ $\Delta n$ goes from −4.702086e-4 to −4.707466e-4, and the largest change of
 table costs more to build, 103 s against 72 s on the GPU (one more linear solve of the 18
 slow coordinates per node).
 
+```{code-cell} python
+:tags: [remove-cell]
+import math
+
+import numpy as np
+
+from alkalichi.ballistic import radial_grid
+from alkalichi.basis import build_basis
+from alkalichi.constants import SPIN_EXCHANGE_CROSS_SECTION, VELOCITY_CHANGING_CROSS_SECTION
+from alkalichi.nonlocal_chi import chi_maps, default_transport, two_beam_medium
+from alkalichi.pumping import build_two_beam_table
+
+TEMPERATURE = 423.15  # K, 150 C
+FLUID_DETUNING = -8e9  # Hz from D2 F = 2 -> F' = 3
+DEFECT_DETUNING = 2e9  # Hz from D1 F = 2 -> F' = 2
+FLUID = (5.0, 2.3e-3)  # W, m (power, 1/e^2 radius)
+DEFECT = (0.09, 80e-6)  # W, m
+POINTS_PER_DECADE = 8  # table nodes per decade; the reference script uses 8
+RADIAL_NODES = 2048  # radial grid nodes to RADIAL_EXTENT; the reference script uses 2048
+RADIAL_EXTENT = 25e-3  # m
+FIT_RANGE = (0.5e-3, 2e-3)  # m, decay-length fit window
+SIGMAS = (VELOCITY_CHANGING_CROSS_SECTION, SPIN_EXCHANGE_CROSS_SECTION)  # m^2
+UM, MM = 1e6, 1e3  # um per m, mm per m
+
+
+def gauss(r, power, waist):
+    """Gaussian intensity of a beam of given power and 1/e^2 radius, W/m^2."""
+    return 2 * power / (math.pi * waist**2) * np.exp(-2 * r**2 / waist**2)
+
+
+def decay_length(r, a, weight=0.0):
+    """Decay length of r^weight |a| over FIT_RANGE from a log-linear fit, m."""
+    m = (r >= FIT_RANGE[0]) & (r <= FIT_RANGE[1])
+    return -1 / np.polyfit(r[m], np.log(r[m] ** weight * np.abs(a[m])), 1)[0]
+
+
+def solve(medium, f1, n, fluid, defect):
+    """chi maps and the F = 1 population deviation for the fluid, the defect and both."""
+    out = {}
+    for name, a, b in (("fluid", fluid, 0 * defect), ("defect", 0 * fluid, defect), ("both", fluid, defect)):
+        chi, state = chi_maps(medium, a, b)
+        dev = np.asarray(state.deviation)[..., :n]
+        out[name] = ({k: np.asarray(v) for k, v in chi.items()}, dev[:, f1].sum(axis=(0, 1)))
+    return out
+
+
+table = build_two_beam_table(TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING, points_per_decade=POINTS_PER_DECADE)
+grid = radial_grid(RADIAL_NODES, RADIAL_EXTENT)
+n = grid.window_shape()[0]
+r = np.asarray(grid.radius())[:n]
+fluid, defect = gauss(r, *FLUID), gauss(r, *DEFECT)
+labels = build_basis("Rb87", ("D1", "D2"), "zeeman").labels
+f1 = [k for k, (i, _, part) in enumerate(table.coordinates) if part == "population" and labels[i].f == 1]
+solutions, dark = {}, {}
+for sigma in SIGMAS:
+    medium = two_beam_medium(grid, table, default_transport(table, velocity_changing_cross_section=sigma))
+    solutions[sigma], dark[sigma] = solve(medium, f1, n, fluid, defect), medium.chi_zero
+```
+
 ## Reference case
 
 At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
@@ -153,6 +339,51 @@ $\Delta n$ of both beams minus the fluid alone, and the fluid's effect on the de
 |---|---|---|---|---|
 | 2.5e-17 (default) | −1.752e-5 | −7.353e-5 | 3.306e-4 | 2.57e-5 |
 | 2.05e-18 ($\sigma_\mathrm{SE}$) | −1.349e-5 | −7.458e-5 | 3.187e-4 | 2.11e-5 |
+
+The on-axis values are the first point of the profiles below.
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-two-beams-index
+    caption: |
+      Index change along a radius, default $\sigma_\mathrm{vc}$. Left, D2 ($-\Delta n$): the fluid
+      alone and the change the defect adds. Right, D1 ($\Delta n$): the defect alone and the change
+      the fluid adds; its rise off axis is the fluid's own pumping of D1. Tables and curves of this page
+      use the reference script's configuration: 8 table nodes per decade, radial grid of 2048 nodes
+      to 25 mm.
+---
+SIGMA_DEFAULT, SIGMA_SE = SIGMAS
+SCALE = 1e-5  # index unit of the axes
+WINDOW_A = 600e-6  # m, radius shown in the index figure
+sol, c0 = solutions[SIGMA_DEFAULT], dark[SIGMA_DEFAULT]
+chi = {k: v[0] for k, v in sol.items()}
+near = r <= WINDOW_A
+
+
+def half(x):
+    """Index change from a susceptibility change."""
+    return x.real / 2
+
+
+d2 = {"fluid alone": half(chi["fluid"]["D2"] - c0["D2"]), "added by the defect": half(chi["both"]["D2"] - chi["fluid"]["D2"])}
+d1 = {"defect alone": half(chi["defect"]["D1"] - c0["D1"]), "added by the fluid": half(chi["both"]["D1"] - chi["defect"]["D1"])}
+fig, (left, right) = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+for ax, curves, colours, sign in ((left, d2, (FLUID_COLOUR, DEFECT_COLOUR), -1), (right, d1, (DEFECT_COLOUR, FLUID_COLOUR), 1)):
+    for (label, y), colour in zip(curves.items(), colours, strict=True):
+        ax.plot(UM * r[near], sign * y[near] / SCALE, "o-", ms=3, color=colour, label=label)
+    ax.set(xlabel=r"$r$ (µm)")
+    ax.legend(fontsize="small")
+left.set(ylabel=r"D2 $-\Delta n$ ($10^{-5}$)")
+right.set(ylabel=r"D1 $\Delta n$ ($10^{-5}$)")
+plt.show()
+
+TABLE_AXIS = {"fluid alone": -1.752e-5, "added by the defect": -7.353e-5, "defect alone": 3.306e-4, "added by the fluid": 2.57e-5}  # table of the page, default sigma_vc
+for label, value in (*d2.items(), *d1.items()):
+    print(f"on axis, {label}: {value[0]:.4e}, table {TABLE_AXIS[label]:.4e}, relative difference {value[0] / TABLE_AXIS[label] - 1:+.1e}")
+```
 
 On axis the defect's effect on the fluid's index is 4.2–5.5 times larger than the fluid's own, because the
 defect pumps the atoms into F = 1, out of the fluid's resonance. The fluid changes the
@@ -184,6 +415,45 @@ $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the motion is ballistic: $r\Delta$ dec
 that get that far before a spin exchange are the slow ones. Redrawing $v_z$ in collisions (`axial_redistribution=True`)
 leaves the $\Delta\chi$ radii within 0.3 % and narrows the population halo's 1/e radius by
 16 % with the default $\sigma_\mathrm{vc}$ and 2 % with $\sigma_\mathrm{SE}$.
+
+The two decays are straightened by the weights of the paragraph above.
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-two-beams-halo
+    caption: |
+      Left, the defect-induced change $\Delta$ of the F = 1 population (both beams minus the fluid
+      alone), both $\sigma_\mathrm{vc}$. Right, $\sqrt{r}\,\lvert\Delta\rvert$ (default) and
+      $r\lvert\Delta\rvert$ ($\sigma_\mathrm{SE}$), each set to 1 at 0.5 mm and drawn over the
+      0.5 to 2 mm window of the decay fit: the diffusive and the ballistic decay.
+---
+WINDOW_B = 3e-3  # m, radius shown in the halo figure
+NORMALISE_AT = FIT_RANGE[0]  # m, radius where the straightened curves are set to 1
+halo = {s: solutions[s]["both"][1] - solutions[s]["fluid"][1] for s in SIGMAS}
+far = r <= WINDOW_B
+ref = np.argmin(np.abs(r - NORMALISE_AT))
+fig, (left, right) = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+fit = (r >= FIT_RANGE[0]) & (r <= FIT_RANGE[1])
+for s, style, label in ((SIGMA_DEFAULT, "-", "default"), (SIGMA_SE, "--", r"$\sigma_\mathrm{SE}$")):
+    left.plot(MM * r[far], np.abs(halo[s][far]), style, color=DEFECT_COLOUR, label=label)
+weights = ((SIGMA_DEFAULT, 0.5, "-", r"$\sqrt{r}\,|\Delta|$, default"), (SIGMA_SE, 1.0, "--", r"$r\,|\Delta|$, $\sigma_\mathrm{SE}$"))
+for s, weight, style, label in weights:
+    y = r**weight * np.abs(halo[s])
+    right.plot(MM * r[fit], y[fit] / y[ref], style, color=DEFECT_COLOUR, label=label)
+for ax in (left, right):
+    ax.set(xlabel=r"$r$ (mm)", yscale="log")
+    ax.legend(fontsize="small")
+left.set(ylabel=r"$|\Delta|$ of the F = 1 population")
+right.set(ylabel=r"weighted $|\Delta|$, 1 at 0.5 mm (decay)")
+plt.show()
+
+for s, name in ((SIGMA_DEFAULT, "default"), (SIGMA_SE, "sigma_SE")):
+    print(f"{name}: decay length {MM * decay_length(r, halo[s]):.2f} mm,"
+          f" sqrt(r) {MM * decay_length(r, halo[s], 0.5):.2f} mm, r {MM * decay_length(r, halo[s], 1.0):.2f} mm")
+```
 
 The slaving of the fast variables sets the limit of these numbers for the strong defect:
 what remains after the correction is listed under Accuracy above.
