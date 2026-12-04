@@ -4,9 +4,11 @@ import numpy as np
 import pytest
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import (
+    _axis_superoperators,
     build_full_superoperators,
     build_superoperators,
     delta_m_sector,
+    half_turn_sector,
     hermitian_maps,
     spin_exchange_complex,
     trapping_complex,
@@ -108,6 +110,13 @@ SECTOR_CASES = [
     ("Rb87", ("D1", "D2"), 196),
 ]
 
+HALF_TURN_CASES = [  # atom axes of each line
+    ("Rb87", ("D2",), {"D2": "x"}, 288),
+    ("Rb85", ("D2",), {"D2": "y"}, 648),
+    ("Rb87", ("D1", "D2"), {"D2": "z", "D1": "x"}, 512),
+    ("Rb87", ("D1", "D2"), {"D2": "x", "D1": "y"}, 512),
+]  # sizes measured; n^2 / 2 for these bases (n^2 = 576, 1296, 1024)
+
 
 def _ground_pair_indices(basis):
     """Flat indices a*n+b of the ground-ground block of a row-major vec."""
@@ -154,6 +163,20 @@ def test_delta_m_sector_is_invariant(isotope, lines, size):
             assert np.count_nonzero(part[np.ix_(drop, keep)]) == 0
     assert np.count_nonzero(full.thermal[drop]) == 0
     assert build_superoperators(basis).constant.shape == (size, size)
+
+
+@pytest.mark.parametrize(("isotope", "lines", "axes", "size"), HALF_TURN_CASES)
+def test_half_turn_sector_is_invariant(isotope, lines, axes, size):
+    """No part of L, built for these atom axes, leaks out of the half-turn sector."""
+    basis = build_basis(isotope, lines, "zeeman")
+    full = _axis_superoperators(basis, 0.5, axes)
+    keep = half_turn_sector(basis, axes)
+    assert keep.size == size
+    drop = np.setdiff1d(np.arange(basis.energy.size**2), keep)
+    for line in lines:
+        for part in _parts(full, line):
+            assert np.count_nonzero(part[np.ix_(drop, keep)]) == 0
+    assert np.count_nonzero(full.thermal[drop]) == 0
 
 
 def _population_index(basis, level):

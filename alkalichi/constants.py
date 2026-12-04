@@ -148,7 +148,7 @@ class DetuningReference:
     """Absolute laser frequency a lab detuning is measured from.
 
     Attributes:
-        line: The D line it sits on ("D2" for all three references).
+        line: The D line it sits on, "D1" or "D2".
         frequency: Absolute frequency, Hz.
     """
 
@@ -156,7 +156,7 @@ class DetuningReference:
     frequency: float
 
 
-# Detuning references (owner decision, 2026-12-01).
+# Detuning references (owner decisions: D2 2026-12-01, D1 2026-12-04).
 DETUNING_REFERENCES = {
     # Hz; Rb87 F=2 -> F'=3, Steck Rb87 Table 3 and Fig. 2
     "F2_F3p": DetuningReference("D2", transition_frequency(RB87, "D2", 2, 3)),
@@ -171,5 +171,9 @@ DETUNING_REFERENCES = {
             + transition_frequency(RB85, "D2", 3, 3)
         ),
     ),
+    # Hz; Rb87 D1 F=2 -> F'=2, Steck Rb87 Table 4 and Fig. 3; the D1 reference (owner 2026-12-04)
+    "D1_F2_F2p": DetuningReference("D1", transition_frequency(RB87, "D1", 2, 2)),
+    # Hz; Rb87 D1 line centroid, Steck Rb87 Table 4
+    "D1_centroid": DetuningReference("D1", RB87.lines["D1"].frequency),
 }
 DEFAULT_DETUNING_REFERENCE = "F2_F3p"  # owner 2026-12-01

@@ -1,13 +1,16 @@
 """Doppler-averaged susceptibility chi(I) and exact linear chi(0) of one D line, in jax.numpy."""
 
+import dataclasses
 import functools
 import math
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from jax.typing import ArrayLike
 
 from alkalichi.basis import Basis
 from alkalichi.constants import (
@@ -27,7 +30,12 @@ from alkalichi.rates import (
     spin_exchange_rate,
     transit_rate,
 )
-from alkalichi.steady import assemble_liouvillian, solver_precision, steady_state
+from alkalichi.steady import (
+    Drive,
+    assemble_liouvillian,
+    solver_precision,
+    steady_state,
+)
 
 TAYLOR_CUBIC = 6.0  # 3!; coherence = a1 Omega + a3 Omega^3 + ..., a3 = c'''(0) / 3!
 TRAPPING_MAX_STEPS = 32  # Newton steps of trapping_fixed_point; max 10 measured over 0 <= f <= 0.9999, 1e3-6.4e5 W/m^2 (docs/research/checks/trapping_sweep.py)
@@ -309,6 +317,34 @@ def _velocity_coherence(
         detuning=delta - rates.doppler_width * velocity,
         rates=rates,
         solver=solver,
+    )
+
+
+def velocity_class_drives(
+    drives: Sequence[Drive], doppler_widths: Mapping[str, ArrayLike], velocity
+) -> tuple[Drive, ...]:
+    """Drives seen by the velocity class u * velocity along z.
+
+    Each detuning becomes Delta_l - k_l u velocity, with k_l signed: positive for a beam
+    along +z, as in the one-beam _velocity_coherence, negative for a beam along -z. Co-
+    propagating beams (both positive) leave the two-photon detuning Delta_D1 - Delta_D2 a
+    residual (k_D2 - k_D1) u velocity, small since k_D1 / k_D2 = lambda_D2 / lambda_D1 =
+    0.981 (Steck Rb87 Tables 3 and 4); counter-propagating ones leave (k_D2 + k_D1) u velocity.
+
+    Args:
+        drives: Drives with the detunings of an atom at rest, rad/s.
+        doppler_widths: Line name mapped to its signed k_l u, rad/s: Rates.doppler_width of
+            collision_rates for that line, negated for a beam along -z.
+        velocity: Axial velocity in units of the most probable speed u; scalar or array.
+
+    Returns:
+        The drives with their detunings shifted.
+    """
+    return tuple(
+        dataclasses.replace(
+            drive, detuning=drive.detuning - doppler_widths[drive.line] * velocity
+        )
+        for drive in drives
     )
 
 

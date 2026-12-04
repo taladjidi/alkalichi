@@ -5,6 +5,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from alkalichi.basis import build_basis
+from alkalichi.liouvillian import ATOM_AXES, axis_dipole
 
 CONFIGS = [
     (isotope, lines)
@@ -143,3 +144,25 @@ def test_thermal_populations():
 def test_invalid_arguments(isotope, lines, resolution):
     with pytest.raises(ValueError):
         build_basis(isotope, lines, resolution)
+
+
+@pytest.mark.parametrize("isotope", ("Rb87", "Rb85"))
+@pytest.mark.parametrize("line", ("D1", "D2"))
+def test_cartesian_dipoles_are_orthonormal(isotope, line):
+    """d.e_a is Hermitian and sum_g <g|d_a|e><e|d_b|g> over a uniform ground is c delta_ab.
+
+    A uniform ground is isotropic, so the three Cartesian dipoles of a line are orthogonal
+    and of one length; a wrong sign or phase between the q = -1, +1 blocks breaks it.
+    """
+    basis = build_basis(isotope, (line,), "zeeman")
+    dipoles = [axis_dipole(basis, line, axis) for axis in ATOM_AXES]
+    ground = np.zeros(basis.energy.size)
+    ground[basis.ground] = 1.0
+    for d in dipoles:
+        np.testing.assert_allclose(d, d.conj().T, rtol=0, atol=ABS_TOL)
+    gram = np.array(
+        [[np.trace(np.diag(ground) @ a @ b) for b in dipoles] for a in dipoles]
+    )
+    np.testing.assert_allclose(
+        gram, gram[2, 2] * np.eye(3), rtol=0, atol=REL_TOL * abs(gram[2, 2])
+    )

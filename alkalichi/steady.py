@@ -1,11 +1,14 @@
 """Liouvillian assembly and trace-normalised steady-state solve in real coordinates x."""
 
 import functools
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsl
-from jax import Array
+from jax import Array, tree_util
+from jax.typing import ArrayLike
 
 from alkalichi.liouvillian import SuperOperators
 from alkalichi.precision import get_precision
@@ -37,6 +40,113 @@ def solver_precision(solver: str | None) -> str:
         raise ValueError(f"unknown solver {solver!r}; known: {SOLVERS}")
 
 
+@dataclass(frozen=True)
+class Drive:
+    """One laser field on one line, with the collisional terms of that line.
+
+    The polarisation of the field is not here: it fixes the invariant sector and the
+    readout, so it is set when the superoperators are built
+    (build_superoperators(polarisation=...)).
+
+    Attributes:
+        line: Driven line, "D1" or "D2".
+        detuning: Delta = omega_L - omega_0(line centroid) seen by the atom (Doppler shift
+            included), rad/s; scalar or array (batch). From a lab detuning it is
+            core_detuning with a reference on this line (D1_F2_F2p or D1_centroid for D1).
+        rabi: Omega of the field, rad/s; scalar or array (batch).
+        self_broadening: Gamma_self of the line, rad/s.
+        trapping: R_trap on the line, s^-1 (liouvillian.trapping_complex); 0 is off.
+    """
+
+    line: str
+    detuning: ArrayLike
+    rabi: ArrayLike
+    self_broadening: ArrayLike
+    trapping: ArrayLike = 0.0
+
+
+tree_util.register_dataclass(
+    Drive,
+    data_fields=["detuning", "rabi", "self_broadening", "trapping"],
+    meta_fields=["line"],
+)  # a pytree with a static line, so drives pass through jit and vmap
+
+
+def check_drives(sup: SuperOperators, drives: Sequence[Drive]) -> None:
+    """Raise ValueError unless there is at least one drive, each on its own line of sup.
+
+    Two fields on one line have no common rotating frame: the steady-state solver refuses
+    them (notes/design/solvers.md D-two-fields, check C7).
+    """
+    lines = [drive.line for drive in drives]
+    if not lines:
+        raise ValueError("need at least one drive")
+    elif len(set(lines)) != len(lines):
+        raise ValueError(
+            f"two drives on one line {lines}: no common rotating frame (D-two-fields)"
+        )
+    elif not set(lines) <= set(sup.rabi):
+        raise ValueError(f"drives on {lines}, but the basis lines are {list(sup.rabi)}")
+    else:
+        pass
+
+
+def _add_fields(total, sup: SuperOperators, drives: Sequence[Drive]):
+    """Return total plus, over the drives, Delta*detuning[line] + Omega*rabi[line], term by term."""
+    for drive in drives:
+        delta = jnp.asarray(drive.detuning)[..., None, None]
+        omega = jnp.asarray(drive.rabi)[..., None, None]
+        total = total + delta * sup.detuning[drive.line]
+        total = total + omega * sup.rabi[drive.line]
+    return total
+
+
+def _add_self_broadening(total, sup: SuperOperators, drives: Sequence[Drive]):
+    """Return total plus, over the drives, Gamma_self*self_broadening[line], term by term."""
+    for drive in drives:
+        total = total + drive.self_broadening * sup.self_broadening[drive.line]
+    return total
+
+
+def _add_trapping(total, sup: SuperOperators, drives: Sequence[Drive]):
+    """Return total plus, over the drives, R_trap*trapping[line], term by term."""
+    for drive in drives:
+        total = total + drive.trapping * sup.trapping[drive.line]
+    return total
+
+
+def assemble_drives(
+    sup: SuperOperators, drives: Sequence[Drive], transit, ground_relaxation
+) -> Array:
+    """Assemble L for one field per line, each in its own rotating frame (liouvillian.py).
+
+    L = constant + sum_l [Delta_l*detuning[l] + Omega_l*rabi[l]] + sum_l Gamma_self,l*self[l]
+    + Gamma_t*transit + R_SE*ground + sum_l R_trap,l*trapping[l], added term by term in that
+    order, so one drive gives the same L bit for bit as assemble_liouvillian always did, and
+    R_trap = 0 adds nothing. A line without a drive is never populated and gets no term.
+
+    Args:
+        sup: Superoperators of the basis, built with the polarisation of every drive.
+        drives: One Drive per driven line; their batch shapes broadcast.
+        transit: Gamma_t, rad/s. With two beams, the fluid (wide) beam's rate (owner
+            2026-12-04): the narrow defect beam's finite size enters through tier-2 transport
+            of the ground populations, since its optical coherences relax locally (an atom
+            crosses 80 um in 270 ns, about 10 / Gamma).
+        ground_relaxation: R_SE, rad/s.
+
+    Returns:
+        Liouvillian of shape (..., N, N), N the size of x.
+
+    Raises:
+        ValueError: If drives is empty, two drives share a line, or a line is not in sup.
+    """
+    check_drives(sup, drives)
+    total = _add_fields(sup.constant, sup, drives)
+    total = _add_self_broadening(total, sup, drives)
+    total = total + transit * sup.transit + ground_relaxation * sup.ground_relaxation
+    return jnp.asarray(_add_trapping(total, sup, drives))
+
+
 def assemble_liouvillian(
     sup: SuperOperators,
     line: str,
@@ -49,7 +159,8 @@ def assemble_liouvillian(
 ) -> Array:
     """Assemble L = constant + Delta*detuning + Omega*rabi + Gamma_self*self + Gamma_t*transit + R_SE*ground + R_trap*trapping.
 
-    The trapping term is added last, so R_trap = 0 gives the same L bit for bit as without it.
+    One drive: assemble_drives with a single Drive. The trapping term is added last, so
+    R_trap = 0 gives the same L bit for bit as without it.
 
     Args:
         sup: Superoperators of the basis.
@@ -64,17 +175,8 @@ def assemble_liouvillian(
     Returns:
         Liouvillian of shape (..., n*n, n*n).
     """
-    delta = jnp.asarray(detuning)[..., None, None]
-    omega = jnp.asarray(rabi)[..., None, None]
-    return jnp.asarray(
-        sup.constant
-        + delta * sup.detuning[line]
-        + omega * sup.rabi[line]
-        + self_broadening * sup.self_broadening[line]
-        + transit * sup.transit
-        + ground_relaxation * sup.ground_relaxation
-        + trapping * sup.trapping[line]
-    )
+    drive = Drive(line, detuning, rabi, self_broadening, trapping)
+    return assemble_drives(sup, (drive,), transit, ground_relaxation)
 
 
 def _matvec(matrix, vector) -> Array:

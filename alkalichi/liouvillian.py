@@ -5,14 +5,30 @@ Conventions:
     - Real coordinates x (length n*n): x[:n] holds the populations rho_ii; then, for each pair
       i < j in lexicographic order, Re rho_ij followed by Im rho_ij.
       vec(rho) = V x and x = W vec(rho).
-    - Hamiltonian in the rotating frame of the driven line, in rad/s:
-      H = diag(energy) - Delta * P_e(line) - (Omega_ref / 2) * pi_dipole[line],
-      with Delta = omega_L - omega_0(line centroid).
+    - Hamiltonian in the rotating frame of the drives, in rad/s, one field per driven line l:
+      H = diag(energy) - sum_l [Delta_l * P_e(l) + (Omega_l / 2) * d_l],
+      with Delta_l = omega_L,l - omega_0(l centroid) and d_l the line's dipole along its
+      polarisation (pi_dipole along the quantisation axis z). The excited manifold of each line
+      rotates at its own laser frequency and every energy is measured from its manifold's
+      centroid, so one frame exists for any set of drives on distinct lines
+      (notes/design/solvers.md D-two-fields). A field's coupling to the other line, 15 nm
+      away, is dropped (rotating-wave approximation).
+    - Polarisation: linear, along lab x or y (LAB_POLARISATIONS), the beams propagating along
+      lab z. With B = 0 only the angles between the polarisations matter, so the quantisation
+      axis z is put along a beam's polarisation (quantisation_axes): one beam or parallel
+      beams drive pi transitions only (Delta m = 0 sector), and an orthogonal beam drives
+      sigma+ and sigma- along the atom's x axis (half-turn sector).
+    - Collisional dephasing (self_broadening[l], per unit Gamma_self,l): Gamma_self,l / 2 on
+      the optical coherences of line l, and on the coherences between the excited levels of
+      l and of another line, so that the D1-D2 excited coherence dephases at
+      (Gamma_self,D1 + Gamma_self,D2) / 2 (docs/reference/approximations.md).
     - Equation of motion: dx/dt = L x + Gamma_t x_th, with
-      L = constant + Delta*detuning[line] + Omega*rabi[line] + Gamma_self*self_broadening[line]
-      + Gamma_t*transit + R_SE*ground_relaxation + R_trap*trapping[line].
+      L = constant + sum_l [Delta_l*detuning[l] + Omega_l*rabi[l]]
+      + sum_l Gamma_self,l*self_broadening[l] + Gamma_t*transit + R_SE*ground_relaxation
+      + sum_l R_trap,l*trapping[l] (steady.assemble_drives).
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -33,6 +49,13 @@ COHERENCE_NUMERATOR_SLOPE = 6.0
 COHERENCE_NUMERATOR_OFFSET = 1.0
 COHERENCE_DENOMINATOR_SLOPE = 8.0
 COHERENCE_DENOMINATOR_OFFSET = 4.0
+QUANTISATION_AXIS = (
+    "z"  # atom axis: a field along it drives pi (Delta m = 0) transitions
+)
+ORTHOGONAL_AXIS = "x"  # atom axis of a polarisation orthogonal to the quantisation axis
+ATOM_AXES = ("x", "y", QUANTISATION_AXIS)  # Cartesian axes of the atom's dipoles
+LAB_POLARISATIONS = ("x", "y")  # lab axes of a linear polarisation; beams along lab z
+DEFAULT_POLARISATION = "x"  # lab polarisation when none is given
 
 
 @dataclass(frozen=True)
@@ -42,15 +65,21 @@ class SuperOperators:
     Attributes:
         constant: Hamiltonian and decay part of L, (n*n, n*n).
         detuning: Line name mapped to its detuning superoperator per rad/s of Delta.
-        rabi: Line name mapped to its Rabi superoperator per rad/s of Omega.
-        self_broadening: Line name mapped to its collisional broadening superoperator.
+        rabi: Line name mapped to its Rabi superoperator per rad/s of Omega, for the line's
+            polarisation (build_superoperators).
+        self_broadening: Line name mapped to its collisional dephasing superoperator per unit
+            Gamma_self (_dephasing_mask).
         transit: Transit-loss superoperator, -I.
         ground_relaxation: Spin-exchange superoperator per unit R_SE.
         trapping: Line name mapped to its radiation-trapping superoperator per unit R_trap
             (trapping_complex).
         thermal: Source vector W vec(diag(rho_thermal)).
         trace_row: Row that returns the trace of x.
-        readout: Line name mapped to the complex row giving sum_ge mu_ge rho_eg.
+        readout: Line name mapped to the complex row giving sum_ge mu_ge rho_eg, with mu the
+            line's dipole along its polarisation.
+        axes: (line, atom axis) pairs, one per line (quantisation_axes): the polarisation of
+            each line in the atom frame, which fixes the sector (polarisation_sector). Empty
+            for superoperators built by hand: every line along z.
     """
 
     constant: np.ndarray
@@ -63,6 +92,7 @@ class SuperOperators:
     thermal: np.ndarray
     trace_row: np.ndarray
     readout: dict[str, np.ndarray]
+    axes: tuple[tuple[str, str], ...] = ()
 
 
 tree_util.register_dataclass(
@@ -79,7 +109,7 @@ tree_util.register_dataclass(
         "trace_row",
         "readout",
     ],
-    meta_fields=[],
+    meta_fields=["axes"],
 )  # a pytree, so that jitted functions take it as an argument (pumping._node_map, pumping._zero_nodes)
 
 
@@ -235,14 +265,141 @@ def _projector(n: int, indices: np.ndarray) -> np.ndarray:
     return diagonal
 
 
-def _line_readout(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
-    """Complex row giving sum_ge mu_ge rho_eg for one line."""
+def _line_readout(
+    basis: Basis, line: str, dipole: np.ndarray, v: np.ndarray
+) -> np.ndarray:
+    """Complex row giving sum_ge mu_ge rho_eg for one line, mu_ge = dipole[g, e]."""
     n = basis.energy.size
     ground = basis.ground
     excited = basis.excited[line]
     c = np.zeros((n, n), dtype=complex)
-    c[np.ix_(excited, ground)] = basis.pi_dipole[line][np.ix_(ground, excited)].T
+    c[np.ix_(excited, ground)] = dipole[np.ix_(ground, excited)].T
     return c.reshape(-1) @ v
+
+
+def quantisation_axes(
+    basis: Basis, polarisation: Mapping[str, str] | None
+) -> dict[str, str]:
+    """Atom-frame axis of every line's polarisation, with z along one beam's polarisation.
+
+    The quantisation axis is the lab polarisation of the first line of basis.lines that is
+    given (lab x if none is). A line given along it, or not given, is along the atom's z
+    (QUANTISATION_AXIS); a line given orthogonal to it is along the atom's x
+    (ORTHOGONAL_AXIS). So one beam, or parallel beams, need only the Delta m = 0 sector.
+
+    Args:
+        basis: Level basis.
+        polarisation: Line name mapped to its lab polarisation in LAB_POLARISATIONS, the beams
+            propagating along lab z; None for every line along lab x.
+
+    Returns:
+        Every line of basis.lines mapped to its atom axis.
+
+    Raises:
+        ValueError: If a line is not in the basis or a polarisation not in LAB_POLARISATIONS.
+    """
+    given = {} if polarisation is None else dict(polarisation)
+    unknown = sorted(set(given) - set(basis.lines))
+    if unknown:
+        raise ValueError(f"lines {unknown} are not in the basis lines {basis.lines}")
+    else:
+        pass
+    for lab in given.values():
+        if lab not in LAB_POLARISATIONS:
+            raise ValueError(
+                f"unknown polarisation {lab!r}; allowed: {LAB_POLARISATIONS} (beams along z)"
+            )
+        else:
+            pass
+    first = [given[line] for line in basis.lines if line in given]
+    reference = first[0] if first else DEFAULT_POLARISATION
+    return {
+        line: QUANTISATION_AXIS
+        if given.get(line, reference) == reference
+        else ORTHOGONAL_AXIS
+        for line in basis.lines
+    }
+
+
+def axis_dipole(basis: Basis, line: str, axis: str) -> np.ndarray:
+    """Dipole matrix (n, n) of one line along an atom axis, in units of <J||er||J'>.
+
+    The hyperfine basis has one effective, isotropic coupling, pi_dipole, for every axis.
+
+    Raises:
+        ValueError: If a Zeeman basis has no transverse dipoles for the line (hand-built).
+    """
+    if axis == QUANTISATION_AXIS or basis.resolution == "hyperfine":
+        return basis.pi_dipole[line]
+    elif axis not in basis.transverse_dipole.get(line, {}):
+        raise ValueError(
+            f"the basis has no {axis!r} dipole for {line}: set Basis.transverse_dipole"
+        )
+    else:
+        return basis.transverse_dipole[line][axis]
+
+
+def _transverse_levels(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
+    """(n,) 1 on the excited levels of every line polarised off the atom's z, else 0."""
+    marks = np.zeros(basis.energy.size, dtype=int)
+    for line, axis in axes.items():
+        if axis != QUANTISATION_AXIS:
+            marks[basis.excited[line]] = 1
+        else:
+            pass
+    return marks
+
+
+def half_turn_sector(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
+    """Indices in x of the sector of a half-turn about z: all populations, then pairs (i, j) of equal parity.
+
+    The parity of level i is m_i + t_i mod 2, t_i = 1 on the excited levels of a line
+    polarised along the atom's x or y (a field odd under the half-turn) and 0 elsewhere. Pi
+    and sigma couplings, decay, spin exchange and trapping keep it (tests/test_liouvillian.py).
+    """
+    n = basis.energy.size
+    parity = (
+        np.array([level.m for level in basis.labels]) + _transverse_levels(basis, axes)
+    ) % 2
+    indices = list(range(n))
+    k = n
+    for i in range(n):
+        for j in range(i + 1, n):
+            if parity[i] == parity[j]:
+                indices.extend((k, k + 1))
+            else:
+                pass
+            k += 2
+    return np.array(indices, dtype=int)
+
+
+def polarisation_sector(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
+    """Smallest invariant index set of a Zeeman basis for the atom axes of its lines.
+
+    Delta m = 0 (delta_m_sector) when every line is along the atom's z; otherwise the
+    half-turn sector (half_turn_sector), about half of the n*n coordinates.
+    """
+    if all(axis == QUANTISATION_AXIS for axis in axes.values()):
+        return delta_m_sector(basis)
+    else:
+        return half_turn_sector(basis, axes)
+
+
+def _dephasing_mask(basis: Basis, line: str) -> np.ndarray:
+    """(n, n) 1 where Gamma_self of a line dephases at Gamma_self / 2, else 0.
+
+    The optical coherences of the line, and the coherences between its excited levels and
+    another line's: each excited level is dephased independently, so the D1-D2 excited
+    coherence gets (Gamma_self,D1 + Gamma_self,D2) / 2. A one-line basis has no such pair.
+    """
+    n = basis.energy.size
+    mask = coherence_mask(n, basis.ground, basis.excited[line])
+    for other in basis.lines:
+        if other != line:
+            mask = mask + coherence_mask(n, basis.excited[line], basis.excited[other])
+        else:
+            pass
+    return mask
 
 
 def _uncoupled_states(nuclear_spin: Fraction) -> list[tuple[Rational, Rational]]:
@@ -312,8 +469,9 @@ def spin_exchange_complex(basis: Basis) -> np.ndarray:
 
     This is Happer's d rho/dt = R_SE (S.rho.S - 3/4 rho) on the ground block, equal to
     R_SE (Tr_S(rho) x 1/2 - rho) (Walker & Happer 1997; notes/research/collisions.md).
-    The mean spin <S> of the vapour is taken as 0 (pi light, B = 0): the term in <S>.S of
-    the general exchange equation is dropped.
+    The mean spin <S> of the vapour is taken as 0 (linear light, B = 0): the term in <S>.S
+    of the general exchange equation is dropped. Parallel or orthogonal linear drives on two
+    lines keep <S> = 0 (half-turns about their axes; tests/test_two_beam.py).
     Optical and excited elements are untouched.
     """
     n = basis.energy.size
@@ -361,11 +519,14 @@ def restrict(sup: SuperOperators, keep: np.ndarray) -> SuperOperators:
         thermal=sup.thermal[keep],
         trace_row=sup.trace_row[keep],
         readout={line: row[keep] for line, row in sup.readout.items()},
+        axes=sup.axes,
     )
 
 
 def build_full_superoperators(
-    basis: Basis, coherence_factor: float | None = None
+    basis: Basis,
+    coherence_factor: float | None = None,
+    polarisation: Mapping[str, str] | None = None,
 ) -> SuperOperators:
     """Build the fixed superoperators of a basis, on all real coordinates.
 
@@ -376,14 +537,27 @@ def build_full_superoperators(
         basis: Level basis of one isotope.
         coherence_factor: Ground coherence factor for different-F spin exchange, or None to
             use (6I+1)/(8I+4) for the isotope's nuclear spin.
+        polarisation: Line name mapped to its lab polarisation, "x" or "y" (LAB_POLARISATIONS),
+            the beams propagating along lab z; a line not given is parallel to the first one
+            given; None puts every line along lab x (quantisation_axes).
 
     Returns:
         The SuperOperators of the basis, in the real coordinates x.
+
+    Raises:
+        ValueError: If polarisation names a line not in the basis or an unknown axis.
     """
     if coherence_factor is None:
         factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
     else:
         factor = coherence_factor
+    return _axis_superoperators(basis, factor, quantisation_axes(basis, polarisation))
+
+
+def _axis_superoperators(
+    basis: Basis, coherence_factor: float, axes: Mapping[str, str]
+) -> SuperOperators:
+    """Superoperators on all real coordinates, each line along its atom axis in axes."""
     n = basis.energy.size
     v, w = hermitian_maps(n)
     constant = np.zeros((n * n, n * n), dtype=complex)
@@ -400,28 +574,27 @@ def build_full_superoperators(
             for line in basis.lines
         },
         rabi={
-            line: to_real(commutator(-0.5 * basis.pi_dipole[line]), v, w)
+            line: to_real(commutator(-0.5 * axis_dipole(basis, line, axes[line])), v, w)
             for line in basis.lines
         },
         self_broadening={
             line: to_real(
-                np.diag(
-                    -0.5
-                    * coherence_mask(n, basis.ground, basis.excited[line]).reshape(-1)
-                ),
-                v,
-                w,
+                np.diag(-0.5 * _dephasing_mask(basis, line).reshape(-1)), v, w
             )
             for line in basis.lines
         },
         transit=-np.eye(n * n),
-        ground_relaxation=to_real(_ground_relaxation(basis, factor), v, w),
+        ground_relaxation=to_real(_ground_relaxation(basis, coherence_factor), v, w),
         trapping={
             line: to_real(trapping_complex(basis, line), v, w) for line in basis.lines
         },
         thermal=(w @ np.diag(basis.rho_thermal).reshape(-1)).real,
         trace_row=np.array([1.0] * n + [0.0] * (n * n - n)),
-        readout={line: _line_readout(basis, line, v) for line in basis.lines},
+        readout={
+            line: _line_readout(basis, line, axis_dipole(basis, line, axes[line]), v)
+            for line in basis.lines
+        },
+        axes=tuple((line, axes[line]) for line in basis.lines),
     )
 
 
@@ -434,21 +607,32 @@ def _ground_relaxation(basis: Basis, coherence_factor: float) -> np.ndarray:
 
 
 def build_superoperators(
-    basis: Basis, coherence_factor: float | None = None
+    basis: Basis,
+    coherence_factor: float | None = None,
+    polarisation: Mapping[str, str] | None = None,
 ) -> SuperOperators:
-    """Build the superoperators of a basis, restricted to the delta-m = 0 sector for Zeeman.
+    """Build the superoperators of a basis, restricted to an invariant sector for Zeeman.
+
+    The sector is polarisation_sector: Delta m = 0 for one beam or parallel beams (the
+    default), the half-turn sector for orthogonal beams. The hyperfine basis is not
+    restricted, and its polarisation changes nothing (axis_dipole).
 
     Args:
         basis: Level basis of one isotope.
         coherence_factor: Ground coherence factor for different-F spin exchange (hyperfine
             basis only), or None for (6I+1)/(8I+4).
+        polarisation: Line name mapped to its lab polarisation, "x" or "y"; see
+            build_full_superoperators.
 
     Returns:
         The SuperOperators of the basis, in the real coordinates x.
+
+    Raises:
+        ValueError: If polarisation names a line not in the basis or an unknown axis.
     """
-    sup = build_full_superoperators(basis, coherence_factor)
+    sup = build_full_superoperators(basis, coherence_factor, polarisation)
     if basis.resolution == "zeeman":
-        return restrict(sup, delta_m_sector(basis))
+        return restrict(sup, polarisation_sector(basis, dict(sup.axes)))
     else:
         return sup
 

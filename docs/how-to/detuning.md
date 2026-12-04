@@ -30,6 +30,20 @@ named transition: the laser frequency is $f_L = f_\mathrm{ref} + \delta$
   reference of thesis [§3.3.3](https://theses.hal.science/tel-04391272/document#page=81)
   ("−2.2 GHz from the crossover").
 
+`D1_F2_F2p`
+: the ⁸⁷Rb D1 F = 2 → F′ = 2 transition
+  ([Steck Table 4](https://steck.us/alkalidata/rubidium87numbers.pdf#page=18) and
+  [Fig. 3](https://steck.us/alkalidata/rubidium87numbers.pdf#page=27)), the reference of a
+  beam on the D1 line. It sits 2.258 GHz below the D1 centroid.
+
+`D1_centroid`
+: the ⁸⁷Rb D1 line centroid
+  ([Steck Table 4](https://steck.us/alkalidata/rubidium87numbers.pdf#page=18)), for reading
+  papers that quote the D1 detuning from the line centre.
+
+Each reference belongs to one line, and a detuning from it is the detuning of a beam on that
+line: `F2_F3p`, `D2_centroid` and `Rb85_co` for D2, `D1_F2_F2p` and `D1_centroid` for D1.
+
 Their absolute frequencies are in {data}`alkalichi.constants.DETUNING_REFERENCES`:
 
 ```{code-cell} python

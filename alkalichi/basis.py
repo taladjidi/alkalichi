@@ -1,6 +1,6 @@
 """Level basis of the Rb85 and Rb87 D lines: hyperfine or Zeeman states, dipoles, decay jumps and thermal state."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import NamedTuple
 
@@ -16,6 +16,11 @@ SQRT3 = np.sqrt(
     3.0
 )  # dimensionless; pi coupling = reduced / sqrt(3), so 3 pi^2 = S_FF'; Steck eq. 43
 Q_VALUES = (-1, 0, 1)  # dimensionless; spherical dipole components q; Steck eq. 35
+# Dimensionless; Cartesian from spherical components r_q = e_q . r: r_x = (r_-1 - r_+1) / sqrt2
+# and r_y = i (r_-1 + r_+1) / sqrt2, Steck, Quantum and Atom Optics eq. 7.191,
+# https://atomoptics.uoregon.edu/~dsteck/teaching/quantum-optics/quantum-optics-notes.pdf#page=328
+SQRT2 = np.sqrt(2.0)
+TRANSVERSE_AXES = ("x", "y")  # axes perpendicular to the quantisation axis z
 
 
 class Level(NamedTuple):
@@ -44,13 +49,19 @@ class Basis:
         ground: Integer indices of the ground levels.
         excited: Line name mapped to the integer indices of its excited levels.
         energy: Level energies, rad/s.
-        pi_dipole: Line name mapped to the real symmetric pi dipole matrix (n, n).
+        pi_dipole: Line name mapped to the real symmetric pi dipole matrix (n, n): the
+            dipole along the quantisation axis z, d.e_z (Zeeman), or the effective isotropic
+            coupling (hyperfine).
         decay: Line name mapped to its unit-rate jump matrices (n, n).
         rho_thermal: Thermal level populations (n,), summing to 1.
         decay_rate: Line name mapped to its natural decay rate Gamma, rad/s.
         reduced_dipole: Line name mapped to its reduced dipole <J||er||J'>, C m.
         wavelength: Line name mapped to its wavelength, m.
         mass: Atomic mass, kg.
+        transverse_dipole: Line name mapped to {"x": d.e_x, "y": d.e_y}, the Hermitian
+            (n, n) dipole matrices along the two axes perpendicular to z (Zeeman basis); empty
+            (the default, as for a hand-built basis) in the hyperfine basis, whose
+            effective coupling pi_dipole has no direction.
     """
 
     isotope: str
@@ -67,6 +78,7 @@ class Basis:
     reduced_dipole: dict[str, float]
     wavelength: dict[str, float]
     mass: float
+    transverse_dipole: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
 
 
 def to_rational(value: Fraction | int) -> Rational:
@@ -201,6 +213,29 @@ def _pi_matrix(n: int, gi: np.ndarray, ei: np.ndarray, block: np.ndarray) -> np.
     return full
 
 
+def _hermitian_matrix(
+    n: int, gi: np.ndarray, ei: np.ndarray, block: np.ndarray
+) -> np.ndarray:
+    """Places a complex ground-excited block <g|d|e> and its conjugate transpose into an (n, n) matrix."""
+    full = np.zeros((n, n), dtype=complex)
+    full[np.ix_(gi, ei)] = block
+    full[np.ix_(ei, gi)] = block.conj().T
+    return full
+
+
+def _transverse_dipoles(
+    n: int, gi: np.ndarray, ei: np.ndarray, dq: dict[int, np.ndarray]
+) -> dict[str, np.ndarray]:
+    """Returns d.e_x and d.e_y of one line from its spherical blocks <g|r_q|e> (SQRT2)."""
+    blocks = {
+        "x": (dq[-1] - dq[1]) / SQRT2,
+        "y": 1j * (dq[-1] + dq[1]) / SQRT2,
+    }
+    return {
+        axis: _hermitian_matrix(n, gi, ei, blocks[axis]) for axis in TRANSVERSE_AXES
+    }
+
+
 def _hyperfine_couplings(
     n: int,
     gi: np.ndarray,
@@ -209,8 +244,8 @@ def _hyperfine_couplings(
     excited: list[Level],
     red: np.ndarray,
     norm2: float,
-) -> tuple[np.ndarray, list[np.ndarray]]:
-    """Returns the pi matrix and the decay jumps of one line in the hyperfine basis."""
+) -> tuple[np.ndarray, dict[str, np.ndarray], list[np.ndarray]]:
+    """Returns the pi matrix, no transverse dipoles and the decay jumps of one line in the hyperfine basis."""
     pi = _pi_matrix(n, gi, ei, red / SQRT3)
     jumps = []
     for i, g in enumerate(ground):
@@ -222,7 +257,7 @@ def _hyperfine_couplings(
                 jumps.append(jump)
             else:
                 continue
-    return pi, jumps
+    return pi, {}, jumps
 
 
 def _zeeman_couplings(
@@ -233,12 +268,12 @@ def _zeeman_couplings(
     excited: list[Level],
     red: np.ndarray,
     norm2: float,
-) -> tuple[np.ndarray, list[np.ndarray]]:
-    """Returns the pi matrix and the decay jumps of one line in the Zeeman basis."""
+) -> tuple[np.ndarray, dict[str, np.ndarray], list[np.ndarray]]:
+    """Returns the pi matrix, the transverse dipoles and the decay jumps of one line in the Zeeman basis."""
     dq = {q: _zeeman_block(ground, excited, red, q) for q in Q_VALUES}
     pi = _pi_matrix(n, gi, ei, dq[0])
     jumps = [_embed(n, gi, ei, dq[q] / np.sqrt(norm2)) for q in Q_VALUES]
-    return pi, jumps
+    return pi, _transverse_dipoles(n, gi, ei, dq), jumps
 
 
 def _dipoles(
@@ -248,12 +283,17 @@ def _dipoles(
     ground_idx: np.ndarray,
     excited_idx: dict[str, np.ndarray],
     resolution: str,
-) -> tuple[dict[str, np.ndarray], dict[str, tuple[np.ndarray, ...]]]:
-    """Returns the pi dipole matrices and the decay jumps of each line."""
+) -> tuple[
+    dict[str, np.ndarray],
+    dict[str, dict[str, np.ndarray]],
+    dict[str, tuple[np.ndarray, ...]],
+]:
+    """Returns the pi dipole matrices, the transverse dipoles and the decay jumps of each line."""
     data = ISOTOPES[isotope]
     n = len(levels)
     ground = [levels[i] for i in ground_idx]
     pi_dipole: dict[str, np.ndarray] = {}
+    transverse_dipole: dict[str, dict[str, np.ndarray]] = {}
     decay: dict[str, tuple[np.ndarray, ...]] = {}
     for line in lines:
         line_data = data.lines[line]
@@ -261,16 +301,17 @@ def _dipoles(
         red = _red_matrix(ground, excited, line_data.excited_j, data.nuclear_spin)
         norm2 = float((2 * GROUND_J + 1) / (2 * line_data.excited_j + 1))
         if resolution == "hyperfine":
-            pi, jumps = _hyperfine_couplings(
+            pi, transverse, jumps = _hyperfine_couplings(
                 n, ground_idx, excited_idx[line], ground, excited, red, norm2
             )
         else:
-            pi, jumps = _zeeman_couplings(
+            pi, transverse, jumps = _zeeman_couplings(
                 n, ground_idx, excited_idx[line], ground, excited, red, norm2
             )
         pi_dipole[line] = pi
+        transverse_dipole[line] = transverse
         decay[line] = tuple(jumps)
-    return pi_dipole, decay
+    return pi_dipole, transverse_dipole, decay
 
 
 def _thermal_weight(level: Level, resolution: str) -> float:
@@ -311,7 +352,7 @@ def build_basis(isotope: str, lines: tuple[str, ...], resolution: str) -> Basis:
         excited_idx[line] = np.arange(len(levels), len(levels) + len(line_levels))
         levels.extend(line_levels)
         energies.extend(line_energies)
-    pi_dipole, decay = _dipoles(
+    pi_dipole, transverse_dipole, decay = _dipoles(
         isotope, lines, levels, ground_idx, excited_idx, resolution
     )
     weights = np.array([_thermal_weight(level, resolution) for level in levels])
@@ -324,6 +365,7 @@ def build_basis(isotope: str, lines: tuple[str, ...], resolution: str) -> Basis:
         excited=excited_idx,
         energy=np.array(energies),
         pi_dipole=pi_dipole,
+        transverse_dipole=transverse_dipole,
         decay=decay,
         rho_thermal=weights / weights.sum(),
         decay_rate={line: data.lines[line].decay_rate for line in lines},

@@ -130,3 +130,19 @@ def test_detuning_references(name, offset):
     assert (
         abs(reference.frequency - RB87.lines["D2"].frequency - offset) < DETUNING_TOL_HZ
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "offset"),
+    [
+        # MHz; F'=2 shift 305.44 minus the F=2 shift 2563.005979, Steck Rb87 Fig. 3
+        ("D1_F2_F2p", (305.44 - 2563.005979089109) * HZ_PER_MHZ),
+        ("D1_centroid", 0.0),
+    ],
+)
+def test_d1_detuning_references(name, offset):
+    reference = DETUNING_REFERENCES[name]
+    assert reference.line == "D1"
+    assert (
+        abs(reference.frequency - RB87.lines["D1"].frequency - offset) < DETUNING_TOL_HZ
+    )
