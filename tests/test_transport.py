@@ -53,7 +53,7 @@ UNIT_SPEED = 300.0  # m/s; speed of the hand-built cases
 OFF_AXIS = 0.6  # transverse offset of a hand-built atom, in units of R
 ROUNDING = 1e-12  # relative; float64 rounding of radii and energies
 CAPACITY_SMALL = 1  # event slots, overflowed on purpose
-OVERFLOW_STEP = 2e-5  # s; ~2 events per atom, at most RUN_CAPACITY (asserted)
+OVERFLOW_STEP = 2e-5  # s; ~2 events per atom at sigma_vc = sigma_SE, at most RUN_CAPACITY (asserted)
 TINY_NEGATIVE_Z = -1e-20  # m; below half an ulp of SLAB_LENGTH (1.1e-19 / 2)
 
 
@@ -112,7 +112,7 @@ def _run(kinetics: Kinetics, step: float, n_steps: int, seed: int) -> Run:
 
 @pytest.fixture(scope="module", params=list(CollisionModel))
 def collision_run(request) -> Run:
-    """Walls and collisions at sigma_vc = sigma_SE (tier-2 default), one run per model."""
+    """Walls and collisions at sigma_vc = sigma_SE (COLLISION_STEP is sized for it), one run per model."""
     kinetics = dataclasses.replace(
         _kinetics(SPIN_EXCHANGE_CROSS_SECTION), model=request.param
     )
@@ -405,8 +405,10 @@ def test_overflow_widens_the_record():
     """An atom with more events than capacity widens the record; the trajectory is unchanged.
 
     The width is the next power of two of the largest event count, so few widths compile.
+    At sigma_vc = sigma_SE, for which OVERFLOW_STEP is sized: at the default sigma_vc an atom
+    has more than RUN_CAPACITY events in it.
     """
-    kinetics = default_kinetics(TEMPERATURE, SLAB_LENGTH)
+    kinetics = _kinetics(SPIN_EXCHANGE_CROSS_SECTION)
     ensemble = thermal_ensemble(jax.random.key(10), N_ATOMS, kinetics)
     key = jax.random.key(11)
     narrow = advance(ensemble, key, OVERFLOW_STEP, kinetics, CAPACITY_SMALL)

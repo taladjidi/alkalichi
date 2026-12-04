@@ -76,9 +76,7 @@ WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
-SKUPIN_CROSS_SECTION = (
-    2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2
-)
+SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
 AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
 AXIAL_MIN_SHIFT = (
@@ -118,7 +116,7 @@ AXIAL_TABLE = build_pumping_table(
 )
 RADIAL = radial_grid(
     256, 25e-3
-)  # m; reaches RADIAL_WALL_MARGIN l = 12.1 mm beyond the wall
+)  # m; reaches 12.3 mm beyond the wall, past RADIAL_WALL_MARGIN l at sigma_vc = sigma_SE (12.1 mm) and at the default (0.99 mm)
 POLYNOMIAL = (
     0.5,
     -2.0,
@@ -495,7 +493,7 @@ WEAK_DRIVE = (
     1e-18  # scale of one class's right-hand side; below the 2.2e-16 GMRES threshold
 )
 LOOSE_TOLERANCE = 1e-2  # relative residual; the classes stop at different residuals
-WEAK_SLACK = 10.0  # weak class's max error over tolerance x its scale: 2.4 measured at 1e-6, 1.8 at 1e-5 (M3 Max)
+WEAK_SLACK = 10.0  # weak class's max error over tolerance x its scale at sigma_vc = sigma_SE: 2.4 measured at 1e-6, 1.8 at 1e-5 (M3 Max)
 
 
 def _solve_scaled(medium, intensity, drive, tolerance, initial):
@@ -540,10 +538,15 @@ def _solve_scaled(medium, intensity, drive, tolerance, initial):
 
 
 def test_weak_and_dark_classes_are_solved_per_class():
-    """A class with a 1e-18 drive is solved to scale; a dark class is exactly 0, warm start or not."""
-    medium = nonlocal_medium(
-        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    """A class with a 1e-18 drive is solved to scale; a dark class is exactly 0, warm start or not.
+
+    At sigma_vc = sigma_SE, where WEAK_SLACK was measured: at the default sigma_vc the weak
+    class's error is 81 x tolerance x its scale (the reference class carries the same error).
+    """
+    transport = default_transport(
+        CONSERVING_TABLE, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION
     )
+    medium = nonlocal_medium(RADIAL, CONSERVING_TABLE, transport)
     intensity = _gaussian(RADIAL.r, 1.0, WAIST)
     reference, _ = _solve_scaled(
         medium, intensity, (1.0, 1.0, 1.0), SOLVE_TOLERANCE, None
@@ -664,7 +667,8 @@ def test_off_centre_window_sees_the_wall_on_the_cell_axis(method):
 def test_plane_window_matches_radial_grid_in_production(method):
     # Production path: default table (23 Doppler classes, 64 nodes per decade), 64^2 window of
     # 12 mm in the padded box with the wall at CELL_RADIUS, against the radial grid.
-    # Measured max |d chi_plane - d chi_radial| / max |d chi_radial|: 1.6e-4 at 0.5 W, 2.2e-4 at 5 W.
+    # Measured max |d chi_plane - d chi_radial| / max |d chi_radial|: 3.3e-5 at 0.5 W, 2.5e-5 at 5 W
+    # (1.6e-4 and 2.2e-4 at sigma_vc = sigma_SE).
     table = build_pumping_table(TEMPERATURE, DETUNING)
     transport = default_transport(table)
     x = (np.arange(64) - 31.5) * (12e-3 / 64)
@@ -721,8 +725,9 @@ def _ballistic_gaussian(radius, speed, rate):
 
 
 def test_weak_beam_follows_ballistic_green_function():
-    # Hyperfine basis: S0 = R_SE (p_th 1^T - 1); with gamma_c = R_SE, (gamma_c + S0) delta = 0
-    # for 1^T delta = 0, so delta = m G * [I S1 p_th] exactly at first order in I.
+    # Hyperfine basis: S0 = R_SE (p_th 1^T - 1); with gamma_c = R_SE (sigma_vc = sigma_SE, set
+    # here: not the default), (gamma_c + S0) delta = 0 for 1^T delta = 0, so
+    # delta = m G * [I S1 p_th] exactly at first order in I.
     table = build_pumping_table(
         TEMPERATURE,
         DETUNING,
@@ -732,7 +737,9 @@ def test_weak_beam_follows_ballistic_green_function():
         points_per_decade=1,
         n_velocity=N_VELOCITY,
     )
-    transport = default_transport(table)
+    transport = default_transport(
+        table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION
+    )
     medium = nonlocal_medium(RADIAL, table, transport)
     profile = np.exp(-2 * RADIAL.r**2 / SOURCE_WAIST**2)
     _, state = chi_map(medium, WEAK_PEAK * profile, tolerance=1e-12)
@@ -759,21 +766,21 @@ def test_weak_beam_follows_ballistic_green_function():
     )
 
 
-def test_velocity_changing_default_is_the_spin_exchange_rate():
-    """gamma_c = R_SE sigma_vc / sigma_SE, and the default sigma_vc keeps it bitwise R_SE."""
-    assert VELOCITY_CHANGING_CROSS_SECTION == SPIN_EXCHANGE_CROSS_SECTION
+def test_velocity_changing_default_is_skupins_cross_section():
+    """gamma_c = R_SE sigma_vc / sigma_SE, sigma_vc = Skupin's by default; sigma_SE gives R_SE bitwise."""
+    assert VELOCITY_CHANGING_CROSS_SECTION == SKUPIN_CROSS_SECTION
     transport = default_transport(CONSERVING_TABLE)
-    assert transport.rate == CONSERVING_TABLE.spin_exchange_rate
-    assert not transport.axial_redistribution
-    scaled = default_transport(
-        CONSERVING_TABLE, velocity_changing_cross_section=SKUPIN_CROSS_SECTION
-    )
-    assert scaled.rate == pytest.approx(
+    assert transport.rate == pytest.approx(
         CONSERVING_TABLE.spin_exchange_rate
         * SKUPIN_CROSS_SECTION
         / SPIN_EXCHANGE_CROSS_SECTION,
         rel=1e-15,
     )
+    assert not transport.axial_redistribution
+    spin_exchange = default_transport(
+        CONSERVING_TABLE, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION
+    )
+    assert spin_exchange.rate == CONSERVING_TABLE.spin_exchange_rate
     with pytest.raises(ValueError, match="rate"):
         default_transport(CONSERVING_TABLE, velocity_changing_cross_section=0.0)
 

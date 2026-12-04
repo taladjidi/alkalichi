@@ -323,6 +323,8 @@ Fourier transforms, and FFTLog (it changes the grid and is no faster at this siz
 
 ## Tier-2 march, initial guess
 
+At the default σ_vc = 2.5e-17 m² (the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`.
+
 `chi_map` starts each slab from the polynomial through the deviations its state holds: the
 last slab's alone, linear with one earlier deviation, quadratic with two
 (`EXTRAPOLATION_HISTORY`). Since 2026-12-03, where the slabs' intensity sums show a sustained
@@ -724,6 +726,8 @@ Gaussian of waist 0.7 mm and peak 1e-3 W/m², 4 slabs of 1 mm): `"cuda"` differs
 no class checked, |r32 − r64| ≤ 2.0e-7.
 
 ## Tier-2 GMRES preconditioner, `bench_slab_gmres.py`
+
+At the default σ_vc = 2.5e-17 m² (the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`; since 2026-12-04 the bench no longer measures τ = 0, which runs every restart and measures nothing.
 
 Operator calls per velocity class of one cold slab under `chi_map`'s JAX GMRES (each class its
 own GMRES, restart 30), with the right preconditioner M = (1 − τS)⁻¹ at τ = the dwell time

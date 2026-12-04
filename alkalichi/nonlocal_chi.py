@@ -51,9 +51,9 @@ from alkalichi.pumping import (
     interpolation_weights,
 )
 
-RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l: 6.8e-6 at w = 2.23 mm, 1.3e-4 at w = 8 mm, 5 W (docs/reference/tier2-accuracy.md)
-SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 3.9e-6 of max |delta chi| at 5 W, 2.23 mm, -2 GHz, against 1.2e-6 at 1e-6, cold (docs/reference/tier2-accuracy.md); warm, on a 200-slab NLSE march, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
-KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 9-20 operator calls to reach SOLVE_TOLERANCE on the owner regime, inside one restart cycle (docs/reference/tier2-accuracy.md)
+RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
+SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error of max |delta chi| at 5 W, cold, sigma_vc 2.5e-17 m^2: 2.0e-5 and 1.0e-5 radial, 4.7e-6 and 4.1e-6 plane at 2.23 mm, -2 and -2.5 GHz, 6.6e-6 radial at 0.1 mm (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md); not lower: below ~2e-6 the GPU float32 GMRES aims at its floor (STOP_FLOOR) where DEVICE_MARGIN does not hold (device-accepted classes with float64 residual above the tolerance, measured at 2e-6), and 1e-6 float64-checks every class (2.7x the median warm 256^2 CUDA march slab, benchmarks/profiles/2026-12-04-sigma-vc.md b, c); warm, on a 200-slab NLSE march at sigma_vc = sigma_SE, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
+KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
 MAX_RESTARTS = 40  # GMRES outer iterations
 RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports, per class, its float32 residual plus the measured margin when that meets the tolerance, else the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
@@ -88,8 +88,8 @@ FINE_STENCIL = (
     2,
     3,
 )  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
-EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 36-40 operator calls per slab against 57 linear, 99 from the last deviation and 147-148 cold at 128^2 and 256^2 at SOLVE_TOLERANCE, about 2 per velocity class (the first residual and one Arnoldi step) (benchmarks/bench_slab_march.py, benchmarks/README.md "Tier-2 march, initial guess")
-SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
+EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 77-81 operator calls per slab against 102-105 linear, 238-244 from the last deviation and 414-424 cold at 128^2 and 256^2 at SOLVE_TOLERANCE (36-40, 57, 99 and 147-148 at sigma_vc = sigma_SE) (benchmarks/bench_slab_march.py, benchmarks/profiles/2026-12-04-sigma-vc.md d; benchmarks/README.md "Tier-2 march, initial guess" for sigma_SE)
+SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march at sigma_vc = sigma_SE 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
 SUMS_HELD = (
     EXTRAPOLATION_HISTORY + 2
 )  # intensity sums (W/m^2 each) a SlabState keeps: its slab's and the 3 before it, one more than the deviations, for the plain quadratic's miss on this slab and on the last (_start_coefficients)
@@ -141,13 +141,15 @@ def default_transport(
     """Transport at the table's temperature, gamma_c = R_SE sigma_vc / sigma_SE, v_z kept.
 
     Both rates are N sigma <|v - w|> (alkalichi.rates.spin_exchange_rate), so gamma_c
-    scales R_SE by sigma_vc / SPIN_EXCHANGE_CROSS_SECTION (1 by default: gamma_c = R_SE).
+    scales R_SE by sigma_vc / SPIN_EXCHANGE_CROSS_SECTION (12.2 with the default sigma_vc;
+    velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION gives gamma_c = R_SE).
 
     Args:
         table: One-beam or two-beam pumping table, for u and R_SE.
         cell_radius: Inner cell radius, m.
-        velocity_changing_cross_section: sigma_vc, m^2; no thermal Rb-Rb measurement exists,
-            Skupin et al. (PRL 98, 263902) use 2.5e-17.
+        velocity_changing_cross_section: sigma_vc, m^2; by default
+            VELOCITY_CHANGING_CROSS_SECTION, the Rb-Rb ground-ground value of Skupin et al.
+            (PRL 98, 263902, p. 2), likely an upper bound (alkalichi.constants).
 
     Returns:
         The Transport.
@@ -1553,7 +1555,7 @@ def chi_map(
             sequence of evenly spaced slabs, as in a z march; otherwise it costs iterations
             (SlabState.restart starts a new sequence). From any start the solve stops with its
             residual under tolerance; the chi error that leaves depends on the start: 1.3e-5 to
-            2.1e-5 of the contrast along a warm NLSE march at tolerance 1e-5
+            2.1e-5 of the contrast along a warm NLSE march at tolerance 1e-5, measured at sigma_vc = sigma_SE
             (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
             its history may mix methods.
         tolerance: Relative residual of the linear solve.

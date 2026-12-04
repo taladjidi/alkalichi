@@ -52,14 +52,15 @@ plt.show()
 | 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | {func}`~alkalichi.saturable.fit_saturable` |
 | 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
 | 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {func}`~alkalichi.pumping.build_pumping_table`, {func}`~alkalichi.nonlocal_chi.nonlocal_medium`, {func}`~alkalichi.nonlocal_chi.chi_map` ({doc}`nonlocal`, {doc}`../how-to/nonlocal-slab`) |
-| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | `alkalichi.reference.relax_slab` for one slab, `alkalichi.reference.march` along $z$; used as a check of tier 2: one slab takes about 25 min on an M3 Max (`benchmarks/bench_reference.py`) |
+| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | `alkalichi.reference.relax_slab` for one slab, `alkalichi.reference.march` along $z$; used as a check of tier 2: one slab took about 25 min on an M3 Max with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04 (`benchmarks/bench_reference.py`) |
 
 Tier 1 is local: the response at a point depends only on the intensity at that point,
 and the motion of atoms across the beam enters only as the transit rate $\Gamma_t$
 ({doc}`obe`). In reality an atom pumped at the centre of the beam carries its ground
 state to where it next goes, so the response at one point depends on the intensity
-around it. In a hot vapour this transport is ballistic, which makes the nonlinearity
-nonlocal and changes how beams self-focus
+around it. At 150 °C an atom flies about 0.25 mm between velocity-changing collisions, so
+this transport is ballistic across thin beams and diffusive across wide ones; either way
+it makes the nonlinearity nonlocal and changes how beams self-focus
 ([Skupin, Saffman & Królikowski 2007](https://arxiv.org/pdf/physics/0612200v1#page=1)). Tiers 2
 and 3 describe this transport.
 
@@ -69,13 +70,15 @@ and 3 describe this transport.
 makes them, and their size at the working point. Two differences between tiers matter most
 there:
 
-- **Tier 1 → tier 2: transport.** Transport makes the response on axis about 5 % stronger
-  at −2 GHz and gives the beam a wing that tier 1 does not have ({doc}`nonlocal`).
+- **Tier 1 → tier 2: transport.** Transport makes the response on axis 13 % (5 W) to 38 %
+  (0.5 W) stronger at −2 GHz and gives the beam a wing that tier 1 does not have ({doc}`nonlocal`).
 - **Tier 2 → tier 3: the closure.** Tier 2 uses a BGK closure (after
   [Bhatnagar, Gross & Krook, Phys. Rev. 94, 511 (1954)](https://doi.org/10.1103/PhysRev.94.511)):
   a collision redraws an atom's transverse velocity from the Maxwellian, and the
   pumping acts on the populations averaged over that velocity, so an atom keeps no memory
-  of how fast it crosses the beam. At −2.5 GHz and 5 W tier 2 is 6 % weaker than tier 3 on
+  of how fast it crosses the beam. At −2.5 GHz and 5 W, with
+  $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the default until 2026-12-04, not repeated
+  since), tier 2 is 6 % weaker than tier 3 on
   axis and 19 % stronger at twice the waist. Test atoms that carry tier 2's pumping and
   collisions and differ from it only by the closure ("tier 2.5") reproduce tier 3 within
   its statistical error; against them tier 2 is 7 % weaker on axis and 15 % stronger at

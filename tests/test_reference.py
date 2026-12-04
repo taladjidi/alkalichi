@@ -18,7 +18,13 @@ import numpy as np
 import pytest
 from alkalichi import reference
 from alkalichi.ballistic import plane_grid
-from alkalichi.constants import HBAR, ISOTOPES, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY
+from alkalichi.constants import (
+    HBAR,
+    ISOTOPES,
+    SPEED_OF_LIGHT,
+    SPIN_EXCHANGE_CROSS_SECTION,
+    VACUUM_PERMITTIVITY,
+)
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     delta_m_sector,
@@ -292,8 +298,10 @@ def test_steady_atoms_follow_their_doppler_class(two_level):
     """(a1) After a step, an atom whose last segment is long has chi_v at Delta - k v_z.
 
     Long: TRANSIENT_DECAYS over the slowest two-level decay, so populations have settled too.
+    At sigma_vc = sigma_SE, where most atoms fly that long: at the default sigma_vc the mean
+    time between collisions, 0.87 us, is under 30 / SLOWEST_DECAY = 1.6 us and 536 of 4096 do.
     """
-    kinetics = _kinetics(SMALL_RADIUS)
+    kinetics = _kinetics(SMALL_RADIUS, cross_section=SPIN_EXCHANGE_CROSS_SECTION)
     medium = _two_level_medium(two_level, kinetics)
     grid = _grid(SMALL_HALF_WINDOW, WINDOW_PIXELS, SMALL_RADIUS)
     start = thermal_ensemble(jax.random.key(SEED), WEAK_ATOMS, kinetics)

@@ -123,7 +123,7 @@ from alkalichi.transport import advance as transport_advance
 from cartoons import transport_figure
 
 MM_PER_M = 1e3
-PATH_SEED = 4  # a path with 13 collisions; the mean number of flights to the wall is R^2/(2 ell^2) = 9
+PATH_SEED = 4  # one path; the mean number of flights to the wall is R^2/(2 ell^2), 1.3e3 at the default sigma_vc
 WALL_TIMES = 10  # the step lasts this many mean wall times R^2/(4D) from the axis, D = u^2/(2 gamma_c)
 RATE_RTOL = 1e-12  # the kinetics' mean collision rate is tier 2's gamma_c
 
@@ -141,7 +141,7 @@ if walls.size == 0:
 else:
     path = np.vstack([np.zeros(2), np.asarray(events.position[0, : walls[0] + 1, :2])])
 transport_figure(MM_PER_M * path, MM_PER_M * WAIST, MM_PER_M * transport.cell_radius,
-                 MM_PER_M * transport.speed / transport.rate, r"$\ell = u/\gamma_c$, $\gamma_c = R_\mathrm{SE}$")
+                 MM_PER_M * transport.speed / transport.rate, r"$\ell = u/\gamma_c$, $\gamma_c = R_\mathrm{SE}\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$")
 plt.show()
 ```
 
@@ -205,14 +205,18 @@ Spin exchange ($\sigma_\mathrm{SE}$ = 2.05e-18 m²,
 towards thermal at $R_\mathrm{SE}$ and changes no velocity: it sits in $S$. A
 velocity-changing collision ($\sigma_\mathrm{vc}$) redraws the velocity and keeps the
 internal state: it is $\gamma_c$, in $G$ and in the reinjection $\gamma_c\delta$ below, and
-nowhere else. Its dephasing of the optical coherences, about $10^6$ s⁻¹ at the larger
+nowhere else. Its dephasing of the optical coherences, about $10^6$ s⁻¹ at the default
 value below, is already part of the measured self-broadening, so it is not added again. No
-thermal Rb–Rb value of $\sigma_\mathrm{vc}$ is measured. The default takes
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
-({data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`), so $\gamma_c = R_\mathrm{SE}$
-and $\ell = u/\gamma_c$ = 3.03 mm at 150 °C (printed above);
-[Skupin et al.](https://arxiv.org/pdf/physics/0612200v1#page=2) use 2.5e-17 m², twelve
-times more ($\ell$ = 0.248 mm).
+thermal Rb–Rb value of $\sigma_\mathrm{vc}$ of its own is measured. The default
+({data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`) is the ground–ground Rb–Rb
+cross-section of [Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#page=2),
+2.5e-17 m², which they take from Bali et al., PRA 60, R29 (1999). It is likely a total
+cross-section, so an upper bound on $\sigma_\mathrm{vc}$. Then
+$\gamma_c = R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ = 12.2 $R_\mathrm{SE}$
+and $\ell = u/\gamma_c$ = 0.248 mm at 150 °C (printed above). Until 2026-12-04 the default
+was $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, so $\gamma_c = R_\mathrm{SE}$ and
+$\ell$ = 3.03 mm; `default_transport(table,
+velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)` still gives it.
 
 The vapour is dense, $N$ = 1.0e20 m⁻³: 47.9 atoms per (780 nm)³, 215 nm apart. The mean
 free path $1/(\sqrt2 N\sigma)$ is nevertheless 3.4 mm for $\sigma_\mathrm{SE}$ and 0.28 mm
@@ -226,7 +230,10 @@ over $L = \sqrt{D/R} = u/\sqrt{2\gamma_c R} = \sqrt{\ell_\mathrm{vc}\,\ell_R/2}$
 $\ell_x = u/x$ for each rate; this holds when $\gamma_c \gg R$. With $R = R_\mathrm{SE}$ and
 2.5e-17 m², $L$ = 0.61 mm (the estimate $\sqrt{0.28 \times 3.4}$ mm = 0.98 mm uses mean free
 paths and drops the 1/2). Large $q$ gives free flight, $1/\tilde G \approx uq/\sqrt\pi$.
-With the default $\gamma_c = R_\mathrm{SE}$ there is no diffusive regime: $\ell$ is
+With the default $\sigma_\mathrm{vc}$, $\ell$ is 9 times smaller than the 2.23 mm waist
+and $L$ is 3.7 times smaller: transport across the beam is diffusive, and flight matters
+only within $\ell$ of sharp features (a thin beam, the wall). With
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ there is no diffusive regime: $\ell$ is
 comparable to the waist, and transport is ballistic.
 
 Each collision redraws the transverse velocity $v_\perp$ from the Maxwellian and keeps
@@ -236,8 +243,8 @@ class. {class}`~alkalichi.nonlocal_chi.Transport` with `axial_redistribution=Tru
 the opposite limit: a collision redraws $v_z$ too, class $j$ receives
 $\gamma_c \sum_k w_k F_k$ ($w$ the normalised Doppler weights) instead of
 $\gamma_c F_j$, and the classes are solved together (method "jax"). At the working point
-(5 W, −2.5 GHz, 2.23 mm) this moves $\chi$ by 1.5e-3 of max$\lvert\chi - \chi(0)\rvert$ with
-the default $\sigma_\mathrm{vc}$ and by 3.5e-3 with 2.5e-17 m². The populations $F_j(\mathbf{r})$ of class $j$ at the point
+(5 W, −2.5 GHz, 2.23 mm) this moves $\chi$ by 3.5e-3 of max$\lvert\chi - \chi(0)\rvert$ with
+the default $\sigma_\mathrm{vc}$ and by 1.5e-3 with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$. The populations $F_j(\mathbf{r})$ of class $j$ at the point
 $\mathbf{r}$ of the slab, averaged over $v_\perp$, then obey
 
 $$
@@ -251,8 +258,9 @@ $\tilde G(0) = 1/\gamma_c$ turns this into the tier-1 steady state $S_j F_j + s 
 This is exact for uniform beams and at first order in the pumping. Beyond that, it loses
 the $v_\perp$ memory of an atom across pumping events: the pumping acts on the
 $v_\perp$-averaged $F_j$. The neglected term is $S_j$ times the departure of the
-populations from their $v_\perp$ average. At the working point, against test atoms that
-differ from tier 2 only by this closure, it makes tier 2 7 % too weak on axis and 15 % too
+populations from their $v_\perp$ average. At the working point with
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, against test atoms that differ from tier 2 only
+by this closure, it makes tier 2 7 % too weak on axis and 15 % too
 strong at $2w$ ([Closure error](#closure-error-at-the-working-point) below).
 
 **Wall.** The cell wall depolarises fully
@@ -305,25 +313,35 @@ errors and run times of both.
 
 ## Results at 150 °C, −2 GHz
 
-These results were measured once with the default tables (23 Doppler classes) and the
-default transport ($u$ = 284.5 m/s, $\gamma_c = R_\mathrm{SE}$ = 9.39e4 s⁻¹,
-$\ell$ = 3.03 mm, $R$ = 12.7 mm); they are not recomputed when the page is built.
+These results were measured once (2026-12-04) with the default tables (23 Doppler
+classes, 1 to 1e8 W/m²), the default transport ($u$ = 284.5 m/s,
+$\gamma_c$ = 1.15e6 s⁻¹, $\ell$ = 0.248 mm, $R$ = 12.7 mm) and a 128² window of 12 mm;
+tier 1 takes the transit rate of the waist. They are not recomputed when the page is
+built. The last column is the ratio with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the
+default until 2026-12-04.
 
-| $P$ (W), $w$ = 2.23 mm | tier-2 $\Delta n$ on axis | tier-1 $\Delta n$ | ratio |
-|---|---|---|---|
-| 0.5 | −2.52e-4 | −2.42e-4 | 1.045 |
-| 1 | −3.86e-4 | −3.66e-4 | 1.054 |
-| 2 | −5.32e-4 | −5.01e-4 | 1.060 |
-| 5 | −6.91e-4 | −6.56e-4 | 1.054 |
+| $P$ (W), $w$ = 2.23 mm | tier-2 $\Delta n$ on axis | tier-1 $\Delta n$ | ratio | ratio at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ |
+|---|---|---|---|---|
+| 0.5 | −3.34e-4 | −2.42e-4 | 1.38 | 1.045 |
+| 1 | −4.77e-4 | −3.66e-4 | 1.30 | 1.054 |
+| 2 | −6.13e-4 | −5.01e-4 | 1.22 | 1.060 |
+| 5 | −7.38e-4 | −6.56e-4 | 1.13 | 1.054 |
 
-On axis, tier 2 is about 5 % stronger than tier 1.
+On axis, tier 2 is 13 % (5 W) to 38 % (0.5 W) stronger than tier 1. Our reading is that
+an atom that diffuses stays longer in the beam than one that flies through it, so it is
+pumped more than tier 1's transit rate allows. With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the excess was about
+5 %.
+
+The waist scans and the closure check below were measured with
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ = 2.05e-18 m², the default until 2026-12-04, and
+have not been repeated with the new default.
 
 Waist scan, $w_0$ = 0.1–4 mm, $P$ = 0.04–0.56 W as in the experiment of
 [Baker-Rasooli, thesis, Sorbonne Université (2025), Fig. 1.8](https://theses.hal.science/tel-05554507/document):
 we fit the on-axis
 $\Delta n = n_2 I/(1 + I/I_s)$ for each waist and then a power law in $w_0$. The scan uses
 9 waists in geometric steps and 14 equally spaced powers; tier 2 runs on a radial grid of
-radius $R + 4\ell$ (24.8 mm) with 9.1 µm node spacing, and tier 1 takes the peak intensity
+radius $R + 4\ell$ (24.8 mm at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) with 9.1 µm node spacing, and tier 1 takes the peak intensity
 $2P/(\pi w_0^2)$ with the transit rate of each waist. With 1σ fit errors:
 
 | | $n_2$ exponent | $I_s$ exponent |
@@ -349,7 +367,7 @@ once: {func}`~alkalichi.table.build_chi_table` with `n_velocity=201` against the
 | Baker-Rasooli (2025), experiment | 1.03 ± 0.08 | −1.10 ± 0.15 |
 
 At the experiment's detuning, both tiers agree with the measured exponents within the experimental error.
-So the exponents depend on the detuning, and ballistic transport changes them only by about 0.04.
+So the exponents depend on the detuning, and ballistic transport ($\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) changes them only by about 0.04.
 Tier 2 gives a larger $|n_2|$ and a lower $I_s$ than tier 1 at small waists: at
 $w_0$ = 0.1 mm, $|n_2|$ is 1.12× larger and $I_s$ 0.89×.
 
@@ -357,7 +375,8 @@ $w_0$ = 0.1 mm, $|n_2|$ is 1.12× larger and $I_s$ 0.89×.
 
 Tier 3 (`alkalichi.reference`, {doc}`tiers`) follows test atoms with the full Bloch
 equations, so it has no closure. At the working point (−2.5 GHz from F = 2 → F′ = 3, 5 W,
-$w$ = 2.23 mm, 150 °C, one slab from a thermal start) tier 2 is 6 % below tier 3 in
+$w$ = 2.23 mm, 150 °C, one slab from a thermal start) and with
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ in both tiers, tier 2 is 6 % below tier 3 in
 $\operatorname{Re}\chi - \operatorname{Re}\chi(0)$ on axis and 8–40 % above it beyond
 $1.25w$ (19 % at $2w$). To find which approximation causes this, a check script carries tier 2's own
 pumping (the Schur generator $S$, readout, trace and $p_\mathrm{th}$ of each class) on
@@ -403,13 +422,13 @@ native port.
 
 At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
 ($w$ = 80 µm, +2 GHz from D1 F = 2 → F′ = 2) give the following on axis (measured once,
-radial grid, 17 Doppler classes; the second row takes
-`default_transport(table, velocity_changing_cross_section=2.5e-17)`):
+radial grid, 17 Doppler classes; the first row is the default, the second takes
+`default_transport(table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`):
 
 | $\sigma_\mathrm{vc}$ (m²) | D2 $\Delta n$, fluid alone | D2 $\Delta n$ added by the defect | D1 $\Delta n$, defect alone | D1 $\Delta n$ added by the fluid |
 |---|---|---|---|---|
-| 2.05e-18 | −1.34e-5 | −7.32e-5 | 3.12e-4 | 2.0e-5 |
-| 2.5e-17 | −1.75e-5 | −7.21e-5 | 3.24e-4 | 2.4e-5 |
+| 2.5e-17 (default) | −1.75e-5 | −7.21e-5 | 3.24e-4 | 2.4e-5 |
+| 2.05e-18 ($\sigma_\mathrm{SE}$) | −1.34e-5 | −7.32e-5 | 3.12e-4 | 2.0e-5 |
 
 On axis the defect's effect on the fluid's index is 4.1–5.5 times larger than the fluid's own, because the
 defect pumps the atoms into F = 1, out of the fluid's resonance. The fluid changes the
@@ -424,19 +443,19 @@ itself at 48 µm (HWHM):
 
 | $\sigma_\mathrm{vc}$ (m²) | HWHM | 1/e | 1 % | decay length, 0.5–2 mm | $\Delta\chi_{D2}$ HWHM | $\Delta\chi_{D1}$ HWHM |
 |---|---|---|---|---|---|---|
-| 2.05e-18 | 139 µm | 168 µm | 1.81 mm | 0.70 mm | 71 µm | 88 µm |
-| 2.5e-17 | 158 µm | 202 µm | 1.63 mm | 0.49 mm | 74 µm | 95 µm |
+| 2.5e-17 (default) | 158 µm | 202 µm | 1.63 mm | 0.49 mm | 74 µm | 95 µm |
+| 2.05e-18 ($\sigma_\mathrm{SE}$) | 139 µm | 168 µm | 1.81 mm | 0.70 mm | 71 µm | 88 µm |
 
 The core of the halo is the defect's own width plus one flight through its strong
-pumping; it widens by 14–20 % with the larger $\sigma_\mathrm{vc}$. The tail is the pumped
+pumping; it is 14–20 % wider with the default $\sigma_\mathrm{vc}$ than with $\sigma_\mathrm{SE}$. The tail is the pumped
 F = 1 population carried away from the defect and reset by spin exchange: the defect alone
-in a dark cell gives the same decay lengths (0.70 mm and 0.50 mm), so the fluid hardly
+in a dark cell gives the same decay lengths (0.50 mm and 0.70 mm), so the fluid hardly
 shortens it. With $\Delta$ that change of the F = 1 population, part of the decay is geometric: a deviation spreading from a thin beam is
-diluted as $1/r$ in free flight and as $1/\sqrt r$ in diffusion. With
+diluted as $1/r$ in free flight and as $1/\sqrt r$ in diffusion. With the default
+$\sigma_\mathrm{vc}$ the motion is diffusive: $\sqrt r\,\Delta$ decays over 0.62 mm (0.64 mm
+for the defect alone), against $\sqrt{\ell_\mathrm{vc}\,\ell_\mathrm{SE}/2}$ = 0.61 mm. With
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the motion is ballistic: $r\Delta$ decays over
 1.7 mm between 0.5 and 2 mm (1.8 mm for the defect alone), shorter than $u/R_\mathrm{SE}$ = 3.0 mm; our reading is that the atoms
-that get that far before a spin exchange are the slow ones. With 2.5e-17 m² the motion is
-diffusive: $\sqrt r\,\Delta$ decays over 0.62 mm (0.64 mm for the defect alone), against $\sqrt{\ell_\mathrm{vc}\,
-\ell_\mathrm{SE}/2}$ = 0.61 mm. Redrawing $v_z$ in collisions (`axial_redistribution=True`)
+that get that far before a spin exchange are the slow ones. Redrawing $v_z$ in collisions (`axial_redistribution=True`)
 leaves the $\Delta\chi$ radii within 1 % and narrows the population halo's 1/e radius by
-1 % and 15 %.
+15 % with the default $\sigma_\mathrm{vc}$ and 1 % with $\sigma_\mathrm{SE}$.

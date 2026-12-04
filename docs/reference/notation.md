@@ -31,9 +31,9 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $f$ | trapping factor: fraction of the spontaneous photons absorbed again on the spot, $R_\mathrm{trap} = f\Gamma\langle n_e\rangle$, $0 \le f < 1$ | — | `trapping_factor` of {func}`~alkalichi.table.build_chi_table`, {func}`~alkalichi.susceptibility.trapping_fixed_point` |
 | $\langle n_e\rangle$ | Doppler-averaged excited population per atom | — | {func}`~alkalichi.susceptibility.excited_population` |
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
-| $\gamma_c$ | rate of velocity-changing collisions in tier 2, $N\sigma_\mathrm{vc}\langle v_\mathrm{rel}\rangle$ = $R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ (default $R_\mathrm{SE}$): the velocity is redrawn, the internal state kept | s⁻¹ | `Transport.rate`, {func}`~alkalichi.nonlocal_chi.default_transport` |
+| $\gamma_c$ | rate of velocity-changing collisions in tier 2, $N\sigma_\mathrm{vc}\langle v_\mathrm{rel}\rangle$ = $R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ (12.2 $R_\mathrm{SE}$ by default): the velocity is redrawn, the internal state kept | s⁻¹ | `Transport.rate`, {func}`~alkalichi.nonlocal_chi.default_transport` |
 | $\sigma_\mathrm{SE}$ | spin-exchange cross-section, 2.05e-18 | m² | {data}`~alkalichi.constants.SPIN_EXCHANGE_CROSS_SECTION` |
-| $\sigma_\mathrm{vc}$ | velocity-changing cross-section, default $\sigma_\mathrm{SE}$ | m² | {data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, `velocity_changing_cross_section` of {func}`~alkalichi.nonlocal_chi.default_transport` |
+| $\sigma_\mathrm{vc}$ | velocity-changing cross-section, default 2.5e-17 ([Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#page=2)), likely a total cross-section and so an upper bound | m² | {data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, `velocity_changing_cross_section` of {func}`~alkalichi.nonlocal_chi.default_transport` |
 | $T$ | cell temperature | K | `temperature` arguments |
 | $N$ | number density of the isotope, $\eta N_\mathrm{Rb}$ | m⁻³ | `Rates.density` |
 | $N_\mathrm{Rb}$ | number density of all Rb atoms, from the vapour pressure; sets $\Gamma_\mathrm{self}$, $R_\mathrm{SE}$ and $\gamma_c$ | m⁻³ | {func}`~alkalichi.rates.number_density`, `Kinetics.density` |

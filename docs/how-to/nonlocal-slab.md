@@ -101,9 +101,10 @@ when an absorbing cell takes the beam's power, each deviation is divided by its 
 and the start multiplied by the new slab's: at weak pumping, where the deviation is linear
 in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing
 little power the plain polynomial is kept, as on the first slabs of a march (too few sums).
-On a drifting Gaussian beam at 128² and 256² the start cuts the native solve from 99 to
-about 38 operator calls per slab (`benchmarks/README.md`, section "Tier-2 march, initial
-guess"). On NLSE's 200-slab march at 1 W, −2 GHz, losing 7–9 % of the power per slab, it
+On a drifting Gaussian beam at 128² and 256² the start cuts the native solve from 238–244
+to 77–81 operator calls per slab (99 to about 38 at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) (`benchmarks/README.md`, section "Tier-2 march, initial
+guess"). On NLSE's 200-slab march with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the
+default until 2026-12-04) at 1 W, −2 GHz, losing 7–9 % of the power per slab, it
 takes 50–65 calls per slab from slab 20 on, where the plain polynomial climbs to 112; slabs
 1–3 take 126 and 4–19 take 65. At 5 W, −2.5 GHz it takes 41–59 from slab 4 on against 41–80
 (`benchmarks/profiles/2026-12-03-march-growth.md`). Whatever the start, the solve stops
@@ -146,7 +147,7 @@ On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32
 is accepted on the GPU, and that sum is its residual. As with `"metal"`, the GPU
 interpolates the drive between differences $(S_k - S_0) p_{th}$ formed in float64, so a weak
 beam does not cancel it in float32: 10⁻⁶ covers the float32 error of that residual 5.1 times
-on 11250 classes of Gaussian, vortex and speckled beams from 5 W to 10⁻⁴ W at 32² to 512²:
+(with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04) on 11250 classes of Gaussian, vortex and speckled beams from 5 W to 10⁻⁴ W at 32² to 512²:
 measured, not a rigorous bound. Any other class (every class at a tolerance under
 2 × 10⁻⁶) has its residual formed again in float64 on the GPU and is corrected in float32
 until it meets `tolerance` (`RuntimeError` after three corrections). That float64 residual,

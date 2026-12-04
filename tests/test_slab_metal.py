@@ -13,6 +13,10 @@ import numpy as np
 import pytest
 from alkalichi import metal, native
 from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
+from alkalichi.constants import (
+    SPIN_EXCHANGE_CROSS_SECTION,
+    VELOCITY_CHANGING_CROSS_SECTION,
+)
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     EXTRAPOLATION_HISTORY,
@@ -81,7 +85,7 @@ DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly 
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
 DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
 WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")
-MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it
+MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it (at gamma_c = R_SE; at the default sigma_vc all 23 do)
 MATCHED_SCALE = (
     MISS_SCALE * SOLVE_TOLERANCE / (SOLVE_TOLERANCE - DEVICE_MARGIN)
 )  # the default's inner_scale that stops float32 GMRES where host_check's stops: it aims at tolerance - DEVICE_MARGIN
@@ -153,13 +157,12 @@ def _table(n_velocity=None):
     return build_pumping_table(TEMPERATURE, DETUNING, n_velocity=n_velocity)
 
 
-def _medium(window, n_velocity=None):
-    """Plane medium of a window of WINDOW_WIDTH (n_velocity classes, the default's if None), and the window's radius."""
+def _medium(window, n_velocity=None, cross_section=VELOCITY_CHANGING_CROSS_SECTION):
+    """Plane medium of a window of WINDOW_WIDTH (n_velocity classes, the default's if None) at sigma_vc = cross_section (m^2), and the window's radius."""
     table = _table(n_velocity)
     x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
-    medium = nonlocal_medium(
-        plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
-    )
+    transport = default_transport(table, velocity_changing_cross_section=cross_section)
+    medium = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)
     return medium, np.hypot(x[:, None], x[None, :])
 
 
@@ -336,9 +339,11 @@ def test_device_acceptance_takes_no_device_application():
     residual GMRES ended on (no further device application, so the same operator calls) when it
     is at most tolerance - DEVICE_MARGIN, and checks the others in float64 (some of each), where
     those above the tolerance are refined as with host_check (the same solution, bitwise). Every
-    float64 residual meets the tolerance and the reported one bounds them.
+    float64 residual meets the tolerance and the reported one bounds them. At gamma_c = R_SE
+    (sigma_vc = sigma_SE), where MISS_SCALE leaves some classes on each side: at the default
+    sigma_vc every class misses tolerance - DEVICE_MARGIN and none is accepted on the device.
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = _medium(SMALL_WINDOW, cross_section=SPIN_EXCHANGE_CROSS_SECTION)
     intensity = _gaussian(radius, POWER, WAIST)
     solved, checked = {}, {}
     try:

@@ -29,7 +29,7 @@ AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; flo
 TIE_ULPS = 16.0  # tie band of _centred_offset, in eps (first^2 + |position|) pixels: x[0] / dx of an arange or linspace axis rounds by <= 2 eps first^2 (measured, |first| 0.5 to 1e6 pixels), adding (size - 1) / 2 by eps |position| / 2
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
 CONVOLUTION_RTOL = 1e-12  # ||C - C_H||_F / ||C||_F of the hierarchical radial convolution matrix; G * f then differs from the dense QDHT by <= 3.4e-12 of max|G * f| on random fields and 9.4e-13 on the slab solver's fields, n = 1024-4096 (measured); at 1e-14 the rounding of C sets the ranks (529 at n = 2048)
-BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box; max delta chi error vs the radial grid 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
+BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box, 10 l at the default sigma_vc; max delta chi error vs the radial grid 2.6e-5 at 0.1 to 1.0; at sigma_vc = sigma_SE 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
 FFT_LEVEL_NS = 2.05  # ns per box point and per log2(n) of one slab convolution's FFTW transforms at n^2 (g = 5: r2c and c2r rows, c2c column bands), fit with FFT_ODD_NS over the 5- and 7-smooth n in [240, 1300], rms 1.8 ns; M3 Max, one thread, MEASURE plans (benchmarks/profiles/2026-12-03-cpu-levers.md)
 FFT_ODD_NS = 8.5  # ns per box point added at odd n, where r2c lacks the half-length complex transform; same fit (1125: 27 ns per point measured, 1152: 20)
 

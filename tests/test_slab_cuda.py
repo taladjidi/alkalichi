@@ -611,6 +611,17 @@ def test_device_array_refuses_copies(duplicate):
 
 @needs_device
 def test_states_hand_over_between_methods():
+    """Each method's state starts the others; the GPU state is a converged native state.
+
+    The deviations are not compared entry by entry: GMRES in float32 and in float64 stop at
+    different points that both meet the residual tolerance, and the operator stretches that
+    residual ball into deviations 1e2 to 3.3e2 x tolerance x max |delta| from the converged one
+    (this window, tolerance 1e-7 to 1e-5; 72 to 151 x at sigma_vc = sigma_SE), against at most
+    0.54 x on chi (box RTX 3050, 2026-12-04). The handed-over state is checked on the solver's
+    own contract instead: native re-solving the same slab from the GPU deviation only checks it,
+    one operator call per class, as from its own state (tests/test_slab_solve_native.py
+    test_own_state_costs_one_call_per_class).
+    """
     medium, radius = _medium(SMALL_WINDOW)
     intensity = _gaussian(radius, POWER, WAIST)
     _, cpu_state = chi_map(medium, intensity, method="native")
@@ -623,11 +634,9 @@ def test_states_hand_over_between_methods():
         assert (
             _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
         )
-    np.testing.assert_allclose(
-        np.asarray(gpu_state.deviation),
-        cpu_state.deviation,
-        atol=CHI_SLACK * SOLVE_TOLERANCE * np.abs(cpu_state.deviation).max(),
-    )
+    handed = _library_solve(native, medium, intensity, np.asarray(gpu_state.deviation))
+    assert handed.operator_calls <= medium.table.n_velocity
+    assert handed.formed_classes == 0
 
 
 @needs_device

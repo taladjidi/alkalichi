@@ -127,7 +127,10 @@ restarted GMRES ({doc}`../explanation/nonlocal`). Its time is the number of oper
 applications ("calls") times the time of one. Five choices set it, largest gain first; the numbers
 are at −2.5 GHz, 5 W, 150 °C (19 velocity classes), float64, from
 [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md),
-which gives the commit, the load and the command of each.
+which gives the commit, the load and the command of each. Unless stated they were measured
+with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04; with the
+default $\sigma_\mathrm{vc}$ each class needs more calls, and a cold slab at 128² takes 4.1
+times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier2-accuracy`).
 
 ### Choose the solver
 
@@ -175,14 +178,18 @@ about 5/8: 1.6 to 1.7 times faster cold on the CPU at 128² to 512² (Ryzen 3 41
 With `initial=state`, the solve starts from the last three solutions extrapolated one slab
 ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
 the GPU with `"cuda"`). Operator calls per slab on a drifting Gaussian beam at 256²
-(1 % less power and 1 % more waist per slab), at the default tolerance:
+(1 % less power and 1 % more waist per slab), at the default tolerance, with the default
+$\sigma_\mathrm{vc}$ (2026-12-04, M3 Max under a load average of 8 to 11; the calls are in
+[the profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md),
+section d, whose seconds for that column are unrecorded) and with
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$:
 
-| Start | Calls | M3 Max, 16 threads |
-|---|---|---|
-| cold (`initial=None`) | 147–148 | 0.37–0.38 s |
-| last solution only | 99 | 0.23–0.25 s |
-| linear (third slab) | 57 | 0.14–0.16 s |
-| quadratic (fourth slab on) | 37–38 | 0.10–0.11 s |
+| Start | Calls | M3 Max, 16 threads | Calls, $\sigma_\mathrm{SE}$ | M3 Max, $\sigma_\mathrm{SE}$ |
+|---|---|---|---|---|
+| cold (`initial=None`) | 424 | 1.40–1.45 s | 147–148 | 0.37–0.38 s |
+| last solution only | 243–244 | 0.60–0.69 s | 99 | 0.23–0.25 s |
+| linear (third slab) | 105 | 0.23 s | 57 | 0.14–0.16 s |
+| quadratic (fourth slab on) | 78–81 | 0.15–0.16 s | 37–38 | 0.10–0.11 s |
 
 The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained
 decay it is scaled by them, which cuts the growth absorption causes along $z$: on NLSE's
@@ -194,20 +201,23 @@ calls per slab at slabs 150–200 go from 112 to 64–65 at 1 W, −2 GHz and fr
 ### Loosen or tighten the tolerance
 
 `tolerance` is the relative residual at which each class stops; the default
-`SOLVE_TOLERANCE` is 10⁻⁵ (10⁻⁶ until 2026-12-03). The error on $\delta\chi$ is the range
-over two detunings and two grids of {doc}`../reference/tier2-accuracy`, as a fraction of
+`SOLVE_TOLERANCE` is 10⁻⁵ (10⁻⁶ until 2026-12-03). 2·10⁻⁶ was measured and rejected on 2026-12-04: the GPU device acceptance breaks there ({doc}`../reference/tier2-accuracy`), and 10⁻⁶ float64-checks every class, a warm 256² CUDA march slab costing 0.22–0.26 s against 0.08–0.095 s at 10⁻⁵ (RTX 3050; [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md), sections b and c). The error on $\delta\chi$ is the range
+over the five cases of {doc}`../reference/tier2-accuracy`, as a fraction of
 $\max|\delta\chi|$; the calls and seconds are the quadratic-start slab of the table above;
 the last column is a 200-slab march of a vortex pair over 20 cm at 512² on the same Mac
-(under intermittent load; its input field is not in the repository).
+(under intermittent load; its input field is not in the repository), with
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$.
 
 | `tolerance` | Error on $\delta\chi$ | Calls per slab | Seconds per slab | 200-slab march |
 |---|---|---|---|---|
-| 1e-4 | 1.7e-5 to 5.4e-5 | | | 200 s |
-| 1e-5 (default) | 2.7e-6 to 3.9e-6 | 37–38 | 0.10–0.11 | 228 s |
-| 1e-6 | 6.2e-7 to 1.2e-6 | 48–57 | 0.12–0.14 | 293 s |
+| 1e-4 | 5.0e-5 to 1.3e-4 | | | 200 s |
+| 1e-5 (default) | 4.1e-6 to 2.0e-5 | 78–81 | 0.15–0.16 | 228 s |
+| 2e-6 (rejected) | 7.0e-7 to 3.2e-6 | not measured | not measured | not measured |
+| 1e-6 | 3.2e-7 to 2.1e-6 | 90–121 | 0.18–0.26 | 293 s |
 
 These errors are of one cold solve. Along a warm march each slab stops just under the
-tolerance from a start already close to it: on NLSE's 200-slab march the largest error on
+tolerance from a start already close to it: on NLSE's 200-slab march at
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the largest error on
 $\delta\chi$ is 1.3e-5 to 1.5e-5 of the contrast at 1 W and 1.4e-5 to 2.1e-5 at 5 W
 (`benchmarks/profiles/2026-12-03-march-growth.md`). Before the start was scaled by the
 intensity sums it was 2.4e-6 at 128² and 4.4e-6 at 256² at 1 W, against 1.5e-5 and 1.3e-5
@@ -217,7 +227,7 @@ Between 10⁻⁶ and 10⁻⁵ the exit vortices of that march (plain starts, bef
 moved by 2.5 nm (25 µm pixels) and the transmission by 8 × 10⁻⁷ relative, for 22 % less
 time. Pass `tolerance=1e-6` to reproduce results computed before the change. 10⁻⁴ saved
 another 12 % of that march for about ten times the error; on the Gaussian beam above the
-default already sits on the floor of two calls per class.
+default sat on the floor of two calls per class at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$.
 
 ### Use thicker slabs
 

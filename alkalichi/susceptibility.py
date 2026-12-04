@@ -93,7 +93,8 @@ def collision_rates(
     scale with eta: density = eta N_Rb sets chi in every tier and the trapping optical
     depth (Siddons 2008 eq. 24, https://arxiv.org/pdf/0805.1139#page=9, and eq. A.3,
     https://arxiv.org/pdf/0805.1139#page=17). The perturbers are all Rb atoms: Gamma_self
-    and R_SE (so the tier-2 gamma_c = R_SE) use N_Rb, as does transport.default_kinetics.
+    and R_SE (so the tier-2 gamma_c = R_SE sigma_vc / sigma_SE) use N_Rb, as does
+    transport.default_kinetics.
     Whether 85Rb-87Rb pairs broaden as resonantly as identical atoms is not settled: Weller
     2011 derives beta for identical atoms (eq. 1, https://arxiv.org/pdf/1107.3092#page=1).
     Their beta, fitted against N_Rb on the 87Rb D1 line of a natural cell, agrees with

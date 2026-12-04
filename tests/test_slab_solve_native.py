@@ -15,6 +15,10 @@ import numpy as np
 import pytest
 from alkalichi import cuda, metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.constants import (
+    SPIN_EXCHANGE_CROSS_SECTION,
+    VELOCITY_CHANGING_CROSS_SECTION,
+)
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     EXTRAPOLATION_HISTORY,
@@ -123,7 +127,7 @@ ALIGN_OFFSET = (
 )
 TOO_MANY_TERMS = native.COMBINE_MAX_TERMS + 1  # arrays of a combine ak_combine refuses
 START_CHI_RTOL = 1e-12  # max |chi - chi from the NumPy start| / max |chi - chi_zero|: the starts differ by rounding (FMA on arm64); measured 9.7e-16 on an M3 Max, 0 on x86-64
-FLOOR_TOLERANCE = 1e-15  # relative residual under the rounding floor of the 32^2 problem (5.9e-15 reached, M3 Max): every class's Givens estimate meets it, the formed residuals of 13 of its 23 classes miss it
+FLOOR_TOLERANCE = 1e-15  # relative residual under the rounding floor of the 32^2 problem at gamma_c = R_SE (5.9e-15 reached, M3 Max): every class's Givens estimate meets it, the formed residuals of 13 of its 23 classes miss it
 UNREACHABLE_TOLERANCE = (
     1e-30  # relative residual far under the rounding floor: no class converges
 )
@@ -131,7 +135,7 @@ DARK_CHI_RTOL = (
     1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly, 0 measured (M3 Max)
 )
 RESOLVE_CHI_RTOL = 1e-12  # chi of a re-solve from the cold deviation against the cold chi: rounding of y0 = M^-1 delta0, 4.3e-16 measured (M3 Max)
-LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE: 751 calls in all, at most 61 steps a class (M3 Max)
+LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE and gamma_c = R_SE: 751 calls in all, at most 61 steps a class (M3 Max); at the default sigma_vc a class runs out of it (2140 calls)
 UNIT_SLAB_PIXELS = (
     1  # pixels per side of the box, window and mask of the one-pixel slab
 )
@@ -177,13 +181,12 @@ def _table():
     return build_pumping_table(TEMPERATURE, DETUNING)
 
 
-def _medium(window):
-    """Plane medium of a window of WINDOW_WIDTH, and the window's radius."""
+def _medium(window, cross_section=VELOCITY_CHANGING_CROSS_SECTION):
+    """Plane medium of a window of WINDOW_WIDTH at sigma_vc = cross_section (m^2), and the window's radius."""
     table = _table()
     x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
-    medium = nonlocal_medium(
-        plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
-    )
+    transport = default_transport(table, velocity_changing_cross_section=cross_section)
+    medium = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)
     return medium, np.hypot(x[:, None], x[None, :])
 
 
@@ -666,9 +669,11 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
     most the tolerance. The classes whose formed residual meets the tolerance end on it
     (formed_classes > 0); the others, the estimate met and the formed residual above the
     tolerance, end on an operator call (formed_classes < V; a solver that ended them on their
-    formed residual reports V, mutation-checked).
+    formed residual reports V, mutation-checked). At gamma_c = R_SE (sigma_vc = sigma_SE), where
+    FLOOR_TOLERANCE and LONG_RESTART were measured: at the default sigma_vc a class exhausts the
+    basis before its estimate meets the tolerance.
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = _medium(SMALL_WINDOW, SPIN_EXCHANGE_CROSS_SECTION)
     intensity = _gaussian(radius, POWER, WAIST)
     solved = _solve(
         medium,

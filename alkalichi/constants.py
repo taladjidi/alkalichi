@@ -139,10 +139,15 @@ SPIN_EXCHANGE_CROSS_SECTION = (
     2.05e-18  # m^2 (2.05e-14 cm^2); Shuker arXiv:0807.3110 sec. IV.A
 )
 # Velocity-changing collisions keep the internal state and redraw the velocity; they set
-# ballistic vs diffusive transport (tier 2 gamma_c, tier 3 sigma_vc). No thermal Rb-Rb value is
-# measured: the default reuses sigma_SE, Skupin et al. PRL 98, 263902 (2007) p. 2
-# (arXiv:physics/0612200) use 2.5e-17 m^2 (citing Bali et al. 1999) for ground-ground collisions.
-VELOCITY_CHANGING_CROSS_SECTION = SPIN_EXCHANGE_CROSS_SECTION  # m^2; modelling choice
+# ballistic vs diffusive transport (tier 2 gamma_c, tier 3 sigma_vc). No thermal Rb-Rb value of
+# their own is measured: the default is the ground-ground Rb-Rb cross section in a pure vapour
+# of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2),
+# citing Bali et al., PRA 60, R29 (1999). It is likely a total cross section, so an upper bound
+# for the velocity-changing one. The default until 2026-12-04 reused SPIN_EXCHANGE_CROSS_SECTION,
+# 12.2x smaller, which made transport near-ballistic at 150 C.
+VELOCITY_CHANGING_CROSS_SECTION = (
+    2.5e-17  # m^2; Skupin 2007 p. 2, likely an upper bound
+)
 
 # Cell geometry.
 CELL_RADIUS = 12.7e-3  # m; inner radius of a 1-inch (25.4 mm) cell, owner input 2026-12-01 (a modelling choice, not measured)

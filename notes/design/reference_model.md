@@ -161,7 +161,7 @@ matrix, coupled to a propagated CW field, iterated to self-consistency.
 | V8 | Zeeman vs hyperfine basis, weak field | same χ |
 
 ## 5. Ablation plan
-Base: everything on, B = 0, σ_vc = σ_SE, R_trap = 0, β_wall = 0.
+Base: everything on, B = 0, σ_vc = 2.5e-17 m² (the default since 2026-12-04; σ_SE before), R_trap = 0, β_wall = 0.
 Metric: Δφ_NL(P) on axis at Δ = −2, −3.5, −5 GHz, P = 0.5–5 W. An effect is kept if
 switching it off moves Δφ_NL by more than π/50 rad (interferometer accuracy, owner)
 anywhere in that range; the Monte Carlo error must stay below π/500.

@@ -6,8 +6,10 @@ The working point of bench_slab_stages.py (150 C, -2.5 GHz, default table; --ful
 8 ground populations) under a Gaussian beam of --power and --waist. Each velocity class is solved
 alone from delta = 0 by chi_map's JAX GMRES (nonlocal_chi._solve, restart KRYLOV_DIMENSION, at
 most MAX_RESTARTS cycles) with the right preconditioner M = (1 - tau S)^-1 per pixel at three
-values of tau: "dwell" (chi_map's own, the dwell time of the beam), "collision" (1 / gamma_c,
-i.e. M = (1 - S / gamma_c)^-1) and "none" (tau = 0, M = 1). The calls of a class are its operator
+values of tau: "dwell" (chi_map's own, the dwell time of the beam) and "collision" (1 / gamma_c,
+i.e. M = (1 - S / gamma_c)^-1). tau = 0 (M = 1) is not measured: solve_classes stops at
+tolerance * tau * |drive| = 0, so it runs every restart (1242 calls per class, residual 0.0) and
+measures nothing. The calls of a class are its operator
 applications counted on the host: GMRES's initial residual and chi_map's final true residual
 included. "residual" is the largest relative residual over the classes, so a class that did not
 reach --tolerance shows there.
@@ -25,6 +27,7 @@ from alkalichi.nonlocal_chi import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     SOLVE_TOLERANCE,
+    _drive_norms,
     _solve as solve_classes,
 )
 from bench_slab_stages import (
@@ -44,8 +47,7 @@ from jax import tree_util
 PRECONDITIONERS = (
     "dwell",
     "collision",
-    "none",
-)  # tau of M = (1 - tau S)^-1: chi_map's dwell time, 1 / gamma_c, 0
+)  # tau of M = (1 - tau S)^-1: chi_map's dwell time, 1 / gamma_c
 
 
 def _arguments() -> argparse.Namespace:
@@ -85,14 +87,16 @@ def _beam(grid, power: float, waist: float) -> np.ndarray:
     return 2 * power / (np.pi * waist**2) * np.exp(-2 * radius_squared / waist**2)
 
 
-def _class_calls(medium, slab, shapes, tau: float, velocity: int, tolerance: float):
+def _class_calls(
+    medium, slab, shapes, drive, tau: float, velocity: int, tolerance: float
+):
     """Operator calls and relative residual of the cold solve of one velocity class."""
     generator, _, _, rhs, _ = slab
     window_shape, _, offset = shapes
     one = slice(velocity, velocity + 1)
     counted = tree_util.Partial(_counted, inner=medium.convolve)
     _CALLS[0] = 0
-    _, residual = solve_classes(rhs[one], jnp.zeros_like(rhs[one]), tolerance, tau, counted, medium.mask, generator[one],
+    _, residual = solve_classes(rhs[one], jnp.zeros_like(rhs[one]), tolerance, tau, drive[one], counted, medium.mask, generator[one],
                                 jnp.asarray(medium.outside)[one], medium.transport.rate, window_shape, offset,
                                 KRYLOV_DIMENSION, MAX_RESTARTS)  # fmt: skip
     jax.block_until_ready(residual)
@@ -100,11 +104,13 @@ def _class_calls(medium, slab, shapes, tau: float, velocity: int, tolerance: flo
     return _CALLS[0], float(residual)
 
 
-def _preconditioner_calls(medium, slab, shapes, tau: float, tolerance: float) -> dict:
+def _preconditioner_calls(
+    medium, slab, shapes, drive, tau: float, tolerance: float
+) -> dict:
     """Calls of every velocity class and the largest residual, for one tau."""
     n_velocity = int(slab[3].shape[0])
     solves = [
-        _class_calls(medium, slab, shapes, tau, velocity, tolerance)
+        _class_calls(medium, slab, shapes, drive, tau, velocity, tolerance)
         for velocity in range(n_velocity)
     ]
     calls = [count for count, _ in solves]
@@ -133,16 +139,17 @@ def main() -> None:
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
     slab = _slab(medium, _beam(grid, args.power, args.waist), shapes)
     dwell = float(slab[4])
-    taus = dict(
-        zip(PRECONDITIONERS, (dwell, 1.0 / medium.transport.rate, 0.0), strict=True)
-    )
+    window_shape, _, offset = shapes
+    drive = _drive_norms(slab[0], jnp.asarray(medium.outside), jnp.asarray(medium.table.thermal), medium.mask,
+                         window_shape, offset)  # fmt: skip
+    taus = dict(zip(PRECONDITIONERS, (dwell, 1.0 / medium.transport.rate), strict=True))
     print(json.dumps({
         "machine": platform.machine(), "jax": jax.__version__, "temperature_k": T_OWNER, "detuning_hz": DETUNING,
         "power_w": args.power, "waist_m": args.waist, "radial_nodes": args.radial or None,
         "window": list(shapes[0]), "box": list(shapes[1]), "pixel_m": None if args.radial else args.pixel,
         "n_velocity": int(slab[3].shape[0]), "n_ground": int(slab[3].shape[1]), "restart": KRYLOV_DIMENSION,
         "max_restarts": MAX_RESTARTS, "tolerance": args.tolerance, "tau_s": taus,
-        "preconditioners": {name: _preconditioner_calls(medium, slab, shapes, tau, args.tolerance)
+        "preconditioners": {name: _preconditioner_calls(medium, slab, shapes, drive, tau, args.tolerance)
                             for name, tau in taus.items()},
     }))  # fmt: skip
 

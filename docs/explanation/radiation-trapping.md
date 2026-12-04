@@ -25,7 +25,7 @@ exactly as the laser does, and emits again. The excitation therefore spreads thr
 vapour as a random walk of photons, with steps from micrometres to centimetres.
 
 {doc}`nonlocal` (tier 2) moves the ground-state populations with the atoms, over the
-collision mean free path $\ell$ = 3.03 mm. Radiation trapping is a second transport of the
+collision mean free path $\ell$ = 0.248 mm. Radiation trapping is a second transport of the
 same kind, carried by photons instead of atoms. Its kernel is different: it has no single
 length, and a power-law tail reaches the walls. This page computes it for the working cell
 with {mod}`alkalichi.trapping`: a pure ⁸⁷Rb cell of radius $R$ = 12.7 mm
@@ -165,7 +165,7 @@ import math
 from alkalichi import trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
-from alkalichi.constants import CELL_RADIUS, HBAR
+from alkalichi.constants import CELL_RADIUS, HBAR, SPIN_EXCHANGE_CROSS_SECTION, VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import collision_rates
 
@@ -285,7 +285,7 @@ def ballistic_share(s, rate):
 def azam_share(s):
     return (1 + s / SIGMA_AZAM) * np.exp(-s / SIGMA_AZAM)
 
-collision = float(rates.ground_relaxation)
+collision = float(rates.ground_relaxation) * VELOCITY_CHANGING_CROSS_SECTION / SPIN_EXCHANGE_CROSS_SECTION  # gamma_c, s^-1
 grid = np.geomspace(1e-7, 2e-2, 300)
 fig, ax = plt.subplots(layout="constrained")
 shares = {}
@@ -294,7 +294,7 @@ for name, phi in emissions.items():
     ax.loglog(1e3 * grid, t, label=f"photons, {name}")
     shares[name] = trapping.transverse_transmission(np.array(RANGES), spectrum.absorption, phi)
     shares[name + " median (µm)"] = 1e6 * np.interp(0.5, t[::-1], grid[::-1])
-ax.loglog(1e3 * grid, ballistic_share(grid, collision), "--", label="atoms, ballistic ($\\ell$ = 3.0 mm)")
+ax.loglog(1e3 * grid, ballistic_share(grid, collision), "--", label=f"atoms, ballistic ($\\ell$ = {1e3 * SPEED / collision:.2f} mm)")
 ax.loglog(1e3 * grid, azam_share(grid), ":", label="Azam et al., $\\sigma$ = 70 µm")
 ax.set(ylim=(1e-4, 1.1), xlabel="transverse distance $s$ (mm)", ylabel="share beyond $s$")
 ax.legend(fontsize=8)
@@ -311,7 +311,7 @@ Markdown(
 
 Half of the photons land within about 6 µm of their emitter, the absorption length at line
 centre: the core of the photon kernel is ten times shorter than the 70 µm of Azam et al.
-and hundreds of times shorter than the atoms' mean free path. Its tail is heavy, though: a
+and forty times shorter than the atoms' mean free path. Its tail is heavy, though: a
 few percent of the photons fly beyond 100 µm, and in the Voigt case 0.2 % fly beyond 1 cm,
 where the exponential kernel has nothing left. The local slope $\mathrm{d}\ln T_\perp/
 \mathrm{d}\ln s$ is −0.43 at 1 mm for Voigt emission, close to the Lorentz value −1/2, and

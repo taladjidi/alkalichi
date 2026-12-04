@@ -3,7 +3,9 @@
 Measured errors and run times of tier 2 ({doc}`../explanation/nonlocal`,
 {doc}`../how-to/nonlocal-slab`). Errors on $\delta\chi$ are fractions of
 $\max|\delta\chi|$. These values were measured once; they are not recomputed when the
-docs are built.
+docs are built. Unless a section says otherwise they take the default
+$\sigma_\mathrm{vc}$ = 2.5e-17 m² ($\ell$ = 0.248 mm at 150 °C); the default until
+2026-12-04 was $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ($\ell$ = 3.03 mm).
 
 ## Limits tested
 
@@ -22,12 +24,17 @@ The test suite checks tier 2 against these limits.
 | Ground population, $\Gamma_\mathrm{loc} = 0$ | $\sum_g \delta = 0$ over every sublevel (`np.einsum("sg,vg...->vs...", table.orbit, deviation)`); $\delta = 0$ outside the cell | 1e-11 |
 | Table reduced to 5 populations ($m \to -m$) against all 8, 5 W, GMRES tolerance 1e-10: plane 32² window (native and JAX), radial 256 nodes | $\chi$; every sublevel's $\delta$ | 1e-9 (measured 5.1e-11); 1e-8 of $\max\lvert\delta\rvert$ (measured 2.5e-9) |
 | Off-centre window, $x \in [-2, 9.8]$ mm | the same $\chi$ as a centred window on the same lattice | 1e-9 (measured 4e-16) |
-| Plane 64² window vs radial grid, 2.23 mm beam, 0.5 and 5 W, default table | $\max\lvert\Delta\,\delta\chi\rvert / \max\lvert\delta\chi\rvert$ | 3e-4 (measured 1.6e-4, 2.2e-4) |
+| Plane 64² window vs radial grid, 2.23 mm beam, 0.5 and 5 W, default table | $\max\lvert\Delta\,\delta\chi\rvert / \max\lvert\delta\chi\rvert$ | 3e-4 (measured 3.3e-5, 2.5e-5; 1.6e-4, 2.2e-4 with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) |
 
 ## Time per slab
 
 Measured on an Apple M3 Max, JAX 0.12.1 on CPU in float64, at 150 °C and −2 GHz with 23
 Doppler classes of 8 ground populations (before the table kept 5 of them).
+
+The README's timings up to 2026-12-04 take $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$. With
+the default $\sigma_\mathrm{vc}$ a cold slab at −2.5 GHz, 5 W, $w$ = 2.23 mm on a 128² window of
+100 µm takes 0.32 s native and 4.2 s with JAX, against 0.078 s and 1.70 s with
+$\sigma_\mathrm{SE}$ (M3 Max, 2026-12-04).
 
 The run times of a slab solve change with the code and the machine, so they are kept in
 one place, [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md): sections
@@ -41,39 +48,61 @@ one place, [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/ma
 Operator calls (matrix-vector products) per velocity class of one cold slab, each class with
 its own GMRES (restart 30), counting the initial and the final true residual, measured with
 `benchmarks/bench_slab_gmres.py` on the Apple M3 Max (JAX, float64) at 150 °C, −2.5 GHz, 19
-Doppler classes of 5 ground populations: $w$ = 2.23 mm at 0.5–5 W on a 12 mm window (64² and
-128² give the same counts with a preconditioner), and $w_0$ = 0.1 mm at 0.56 W on 2048 radial nodes.
+Doppler classes of 5 ground populations: $w$ = 2.23 mm at 0.5 and 5 W on a 64² window of
+12 mm, and $w_0$ = 0.1 mm at 0.56 W on 2048 radial nodes (2026-12-04).
 
 | Preconditioner | $10^{-5}$ (default), $w$ = 2.23 mm | $10^{-6}$, $w$ = 2.23 mm | $10^{-5}$ / $10^{-6}$, $w_0$ = 0.1 mm |
 |---|---|---|---|
-| none | 11–427, not converged (true residual 4.5 × 10⁻⁴ to 1.4 × 10⁻³) | 12–443, not converged (3.2 × 10⁻⁵ to 1.2 × 10⁻⁴) | 10–162 / 12–168, not converged |
-| $(1 - \tau S)^{-1}$, τ the dwell time (default) | 9–16 | 10–19 | 10–20 / 11–23 |
-| $(1 - S/\gamma_c)^{-1}$ | 9–17 | 10–22 | 16–101 / 19–87 |
+| none | not measured: the stop is relative to $\tau\lvert m(S - S_0)p_\mathrm{th}\rvert$, 0 at τ = 0 | | |
+| $(1 - \tau S)^{-1}$, τ the dwell time (default) | 17–27 | 23–31 | 18–27 / 23–33 |
+| $(1 - S/\gamma_c)^{-1}$ | 17–27 | 23–31 | 18–24 / 24–30 |
 
-Over the 19 classes the default takes 182–206 calls at $10^{-5}$ and 204–237 at $10^{-6}$.
-Without a preconditioner GMRES stops on its own residual estimate while the true residual is
-6 to 140 times the tolerance.
+Over the 19 classes the default takes 455–483 calls at $10^{-5}$ and 550–569 at $10^{-6}$
+(not re-measured at $2\times10^{-6}$: 19–31 calls a class).
+With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (2026-12-03) it took 9–16 calls a class
+(182–206 in all) at $10^{-5}$, 10–19 at $10^{-6}$ and 10–20 / 11–23 on the radial grid; the
+two preconditioners then differed on the thin beam (16–101 / 19–87 calls for
+$(1 - S/\gamma_c)^{-1}$), and without one GMRES stopped on its own residual estimate while
+the true residual was 6 to 140 times the tolerance.
 
 ## Solver tolerance
 
 Error on $\delta\chi$ of one cold solve at 5 W with $w$ = 2.23 mm, against the solve at
-tolerance 1e-10 (2026-12-03, default pumping table). "Radial" is 512 nodes to 25 mm (JAX
+tolerance 1e-10 (2026-12-04, default pumping table). "Radial" is 512 nodes to 25 mm (JAX
 solve), "plane" a 128² window of 100 µm pixels (native solve).
 
-| GMRES tolerance | −2 GHz, radial | −2 GHz, plane | −2.5 GHz, radial | −2.5 GHz, plane |
-|---|---|---|---|---|
-| 1e-4 | 3.7e-5 | 5.4e-5 | 1.7e-5 | 3.7e-5 |
-| 1e-5 (default) | 3.9e-6 | 3.7e-6 | 2.7e-6 | 2.9e-6 |
-| 1e-6 | 1.2e-6 | 1.1e-6 | 8.2e-7 | 6.2e-7 |
-| 1e-8 | 6.2e-9 | 5.3e-9 | 3.4e-9 | 9.5e-9 |
+| GMRES tolerance | −2 GHz, radial | −2 GHz, plane | −2.5 GHz, radial | −2.5 GHz, plane | −2.5 GHz, radial, $w$ = 0.1 mm |
+|---|---|---|---|---|---|
+| 1e-4 | 1.3e-4 | 7.2e-5 | 1.1e-4 | 5.0e-5 | 6.3e-5 |
+| 1e-5 (default) | 2.0e-5 | 4.7e-6 | 1.0e-5 | 4.1e-6 | 6.6e-6 |
+| 2e-6 (measured, rejected) | 3.2e-6 | 1.2e-6 | 2.8e-6 | 7.0e-7 | 7.6e-7 |
+| 1e-6 | 2.1e-6 | 5.8e-7 | 1.3e-6 | 3.2e-7 | 4.6e-7 |
+| 1e-8 | 1.5e-8 | 6.3e-9 | 1.3e-8 | 3.6e-9 | 3.9e-9 |
+
+All rows, with 1e-7, the calls and the times, are one logged run in
+[benchmarks/profiles/2026-12-04-sigma-vc.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md)
+(section a). The last column is a 2048-node radial grid to 25 mm. A class takes 16–28
+operator calls at 1e-5, 19–31 at 2e-6 and 21–32 at 1e-6, over the five cases.
+
+With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (2026-12-03) the default gave 3.9e-6, 3.7e-6,
+2.7e-6 and 2.9e-6: the larger $\gamma_c$ leaves up to 5 times more error per unit of
+residual on the radial grid, 1.3 times on the plane.
 
 These are cold solves. A warm march stops each slab just under the tolerance from a close
 start: on NLSE's 200-slab march at 1e-5 the largest error over the slabs is 1.3e-5 to 1.5e-5
 of the contrast at 1 W, −2 GHz and 1.4e-5 to 2.1e-5 at 5 W, −2.5 GHz (128² and 256²,
-`benchmarks/profiles/2026-12-03-march-growth.md`).
+`benchmarks/profiles/2026-12-03-march-growth.md`, with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$).
 
-The default was 1e-6 until 2026-12-03; the time it costs is in
-{doc}`../how-to/performance`.
+The default is 1e-5. It was 1e-6 until 2026-12-03; the time each costs is in
+{doc}`../how-to/performance`. 2e-6 was measured and rejected on 2026-12-04: it is the
+smallest tolerance with room for the CUDA and Metal device acceptance (a class is accepted on
+the float32 residual when it plus `DEVICE_MARGIN` (1e-6, `native/cuda/solve.cu`) is under the
+tolerance, and the GMRES cannot aim below `STOP_FLOOR` = 1e-6), but there the float32 GMRES
+aims at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
+measured at 1e-5 only, does not hold: device-accepted classes had float64 residuals of
+2.2–5.0e-6 on CUDA (RTX 3050) and up to 3.0e-6 on Metal. At 1e-6 every class is
+float64-checked and a warm 256² CUDA march slab costs 2.7× at the median (0.22–0.26 s against
+0.08–0.095 s at 1e-5, 0.10–0.12 s at 2e-6; sections b and c of the profile above).
 
 ## Box size
 
@@ -86,37 +115,51 @@ Time of an rfft2 + irfft2 of 184 fields.
 
 ## Radial grid radius
 
-Error on $\delta\chi$ inside the cell at 5 W with 15 µm node spacing, against a 60 mm
-grid (rows below $3\ell$ against 40 mm, whose own error is ≤ 3.4e-5);
+Error on $\delta\chi$ at 5 W and −2 GHz with 15 µm node spacing, against a 60 mm grid;
 {func}`~alkalichi.nonlocal_chi.nonlocal_medium` requires $R_\mathrm{max} \ge R + 4\ell$
-(24.8 mm at 150 °C).
+(13.7 mm at 150 °C). For $w$ = 2.23 mm the error is the largest inside the cell; for
+$w$ = 8 mm it is the largest inside $R$ − 1 mm, because within a few nodes of the wall
+the comparison is set by interpolating the steep wall layer between two node sets (up to
+3.4e-3 there, at every margin, and not falling with it).
 
-| $R_\mathrm{max} - R$ | $w$ = 2.23 mm | $w$ = 8 mm |
+| $R_\mathrm{max} - R$ | $w$ = 2.23 mm | $w$ = 8 mm, $r < R$ − 1 mm |
 |---|---|---|
-| 0.43ℓ (1.3 mm) | 8.9e-4 | 1.1e-2 |
-| 1.1ℓ (3.3 mm) | 3.1e-4 | 3.2e-3 |
-| 3ℓ | 2.3e-5 | 2.7e-4 |
-| 4ℓ (required) | 6.8e-6 | 1.3e-4 |
-| 5ℓ | 2.6e-6 | 8.7e-5 |
+| 0.43ℓ (0.11 mm) | 4.4e-6 | — |
+| 2ℓ | 4.3e-6 | 1.2e-4 |
+| 3ℓ | 1.4e-6 | 3.6e-5 |
+| 4ℓ (required) | 3.6e-6 | 4.5e-5 |
+| 5ℓ | 6.3e-7 | 8.1e-6 |
+| 7ℓ | 4.6e-6 | 5.4e-5 |
+| 40 mm | 1.2e-6 | 1.2e-5 |
+
+At this $\ell$ the error does not fall with the margin: it is set by the node spacing (at
+7.5 µm the $w$ = 8 mm error at 4ℓ is 2.6e-6). With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
+($\ell$ = 3.03 mm, 4ℓ = 24.8 mm) the margin set the error: 8.9e-4 and 1.1e-2 at 0.43ℓ,
+2.3e-5 and 2.7e-4 at 3ℓ, 6.8e-6 and 1.3e-4 at 4ℓ for $w$ = 2.23 and 8 mm.
 
 ## Box margin
 
-Error on $\delta\chi$ of the plane grid against the radial grid, for a 64² window of
-12 mm, 5 W and the default table.
+Error on $\delta\chi$ of the plane grid against the radial grid ($R + 4\ell$, 13.7 µm
+nodes), for a 64² window of 12 mm, 5 W and the default table.
 
-| Box margin | Box (64² window) | Error on $\delta\chi$ |
-|---|---|---|
-| 0.1 (default) | 150² | 2.2e-4 |
-| 0.25 | 180² | 6.0e-5 |
-| 0.5 | 216² | 1.6e-5 |
-| 1.0 | 288² | 8.8e-6 |
+| Box margin | Box (64² window) | Error on $\delta\chi$ | with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ |
+|---|---|---|---|
+| 0.1 (default) | 150² | 2.6e-5 | 2.2e-4 |
+| 0.25 | 180² | 2.6e-5 | 6.0e-5 |
+| 0.5 | 216² | 2.6e-5 | 1.6e-5 |
+| 1.0 | 288² | 2.6e-5 | 8.8e-6 |
+
+With the default $\sigma_\mathrm{vc}$ the periodic images, 2.5 mm or more apart (10ℓ), no
+longer reach the cell, and the error is that of the comparison.
 
 ## Closure error
 
 The errors above are those of the numerical solve. The BGK closure of the model
 ({doc}`../explanation/nonlocal`) has its own error, measured once against "tier 2.5", test
 atoms that carry tier 2's pumping with tier 2's collision model and differ from tier 2 only
-by the closure. At −2.5 GHz from F = 2 → F′ = 3, 5 W, $w$ = 2.23 mm, 150 °C, one slab
+by the closure. With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the default until
+2026-12-04; not repeated with the new default), at −2.5 GHz from F = 2 → F′ = 3, 5 W,
+$w$ = 2.23 mm, 150 °C, one slab
 from a thermal start, ratios of $\operatorname{Re}\chi - \operatorname{Re}\chi(0)$ in bins
 of 0.558 mm (1σ on the last digits). Tier 3 ran with its default hard-sphere collisions
 and with tier 2's collisions ($v_\perp$ redrawn, $v_z$ kept), each with 1e5 atoms, 40 µs
