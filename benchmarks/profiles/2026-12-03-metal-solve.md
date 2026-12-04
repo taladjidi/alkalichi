@@ -562,3 +562,83 @@ within noise, so the wake-up latency is not the shared queue's ordering.
 Not measured: a timeline after the change; 1 mW; a float64 state. Left: the χ readout after the
 lanes (0.3, 0.9 and 4.3 ms) and the 0.5 ms GPU wake-up of the dwell-time trip are still serial;
 `stage_ms[4]` (setup) now sums work that overlaps the device, so it is no longer wall time.
+
+## Round trips ended on a shared event (2026-12-04)
+
+Timeline at b2038e3 (tracer build, 6 quadratic solves per window, medians, load 2.7–3.9; M3 Max,
+16 threads, 2 lanes, tolerance 1e-5, 5 W, −2.5 GHz, 150 °C):
+
+| ms | 128² | 256² | 512² |
+|---|---|---|---|
+| solve, wall | 10.55 | 21.24 | 88.42 |
+| lanes phase | 9.61 | 18.90 | 81.64 |
+| GPU busy in it | 5.66 | 13.91 | 73.82 |
+| GPU idle in it | 3.97 (41 %) | 4.73 (25 %) | 7.29 (9 %) |
+| of which no command buffer in flight | 0.41 | 0.83 | 2.15 |
+| round trips | 57–59 | 55–57 | 53–59 |
+| GPU time per trip | 0.11 | 0.37 | 2.21 |
+| per trip, wake − commit − GPU time | 0.15–0.16 | 0.19–0.23 | 0.28–0.33 |
+| of which GPU end → `waitUntilCompleted` returns (upper bound) | 0.11–0.12 | 0.14–0.16 | 0.24–0.26 |
+
+At 128² a round trip's overhead exceeds its GPU time, and the idle GPU almost always has a command
+buffer in flight: the idle is the host's wake-up after completion, not host work.
+
+How the host learns that a command buffer is done (tracer build, interleaved, 9 quadratic solves
+per variant and window, median `s + start_s` in ms, load 2.6–4.3):
+
+| wait | 128² | 256² | 512² |
+|---|---|---|---|
+| `waitUntilCompleted` | 11.71 | 20.73 | 89.49 |
+| spin on `status()` | 11.53 (−1.6 %) | 20.33 (−1.9 %) | 87.18 (−2.6 %) |
+| completion handler, spin on an atomic | 11.83 (+1.0 %) | 20.32 (−2.0 %) | 87.49 (−2.2 %) |
+| `encodeSignalEvent`, spin on `signaledValue` | 9.59 (−18.1 %) | 19.37 (−6.6 %) | 84.98 (−5.0 %) |
+
+Only the shared event arrives sooner; the status and the completion handler come through the same
+late path as `waitUntilCompleted`.
+
+Change (native/metal/slab.h, slab.cpp, solve.cpp, no ABI change): each lane owns an
+`MTLSharedEvent`; a round trip encodes a signal of the lane's next value after its work, commits,
+and polls `signaledValue` with `std::this_thread::yield` until it shows, then an acquire fence. The
+command buffers are kept and their GPU times read after the lanes. The event is per lane: with one
+event for both, a lane saw the other's higher value and read its results early (71 operator calls
+against 40 in one solve).
+
+Apple documents that "Metal updates the event after the GPU finishes the buffer's prior commands"
+([encodeSignalEvent](https://developer.apple.com/documentation/metal/mtlcommandbuffer/encodesignalevent(_:value:))).
+It does not document that the CPU may read a shared buffer's results at that moment, before the
+command buffer's status is Completed, nor polling `signaledValue` (the documented way is
+`notify(_:atValue:block:)`): the change rests on that inference. Checked: χ bitwise that of b2038e3
+(cold, warm and fine, 128² to 512²), same operator calls, round trips and checked classes solve by
+solve; float32 error against float64 unchanged, 2.1–5.0 × 10⁻⁷.
+
+Before (b2038e3) and after, interleaved, 5 runs per tree and window, 15 quadratic solves each,
+median of `s + start_s`, load 3.0–4.5 (before the fence was added):
+
+| window | before ms | after ms | change | device MB |
+|---|---|---|---|---|
+| 128² | 12.38 | 10.19 | −17.7 % | 82.68 both |
+| 256² | 21.57 | 19.59 | −9.2 % | 325.6 both |
+| 512² | 88.99 | 85.91 | −3.5 % | 1297 both |
+
+With `--host-check`: 16.90 → 17.08 ms (+1.1 %) at 128², 45.64 → 45.32 ms (−0.7 %, 30 solves) at
+256², 192.7 → 193.7 ms (+0.5 %) at 512²: no gain and no loss.
+
+A second reading on the repo tree with the fence (cc16577 plus the change, medians of 9, load
+2.8–7.3, not interleaved: against the reading of the section above): 10.38, 19.56 and 85.72 ms
+(−11.5 %, −8.9 %, −3.7 %); 15.84, 45.35 and 193.4 ms with `--host-check` (−1.8 %, −1.2 %, +2.5 %).
+
+Cost: the two lane threads poll instead of sleeping. CPU seconds (user + sys) of one whole
+`bench_slab_march.py --method metal --power 5` process, one run each: 3.34 → 3.83 s at 128²
+(+15 %), 10.97 → 14.96 s at 512² (+36 %), for 1.81 → 1.71 s and 4.47 → 4.41 s of wall time. A
+solve also keeps its command buffers (one per round trip, 53–59 per quadratic solve) until its
+lanes end.
+
+Not measured: 1 mW; a float64 state; one lane; an x86_64 Mac (build not tried); the timeline after
+the change itself. No test fails if the wait returns early: the bitwise comparison above is not in
+the suite. The poll has no timeout of its own (it ends on the event or on the command buffer's
+Error status, as `waitUntilCompleted` did, but now burns a core per lane meanwhile).
+
+Left out: 3 lanes with the event wait, 7.85 ms against 9.44 at 128² (−16.9 %) and 18.29 against
+19.24 at 256² (−5.0 %) on the tracer build, for +45 % device memory (124.6 against 86.0 MB) and an
+ABI change; the start merged into the first step's command buffer (estimated −10 % at 128², not
+built).

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <map>
 #include <string>
+#include <thread>
 
 #include "checks.h"
 #include "export.h"
@@ -332,15 +333,36 @@ Batch::~Batch() {
     pool_->release();
 }
 
+double gpu_ms(MTL::CommandBuffer* buffer) {
+    buffer->waitUntilCompleted();
+    if (buffer->status() != MTL::CommandBufferStatusCompleted) {
+        throw Failure{AK_E_DEVICE};
+    } else {
+        return (buffer->GPUEndTime() - buffer->GPUStartTime()) * MS_PER_S;
+    }
+}
+
 double Batch::run() {
     encoder_->endEncoding();
     ended_ = true;
     buffer_->commit();
-    buffer_->waitUntilCompleted();
-    if (buffer_->status() != MTL::CommandBufferStatusCompleted) {
+    return gpu_ms(buffer_);
+}
+
+Owned<MTL::CommandBuffer> Batch::run(MTL::SharedEvent* event, uint64_t value) {
+    encoder_->endEncoding();
+    ended_ = true;
+    buffer_->encodeSignalEvent(event, value);
+    buffer_->commit();
+    while (event->signaledValue() < value && buffer_->status() != MTL::CommandBufferStatusError) {
+        std::this_thread::yield();
+    }
+    // the caller's loads of the results come after the load of the signal
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (buffer_->status() == MTL::CommandBufferStatusError) {
         throw Failure{AK_E_DEVICE};
     } else {
-        return (buffer_->GPUEndTime() - buffer_->GPUStartTime()) * MS_PER_S;
+        return Owned(buffer_->retain());
     }
 }
 

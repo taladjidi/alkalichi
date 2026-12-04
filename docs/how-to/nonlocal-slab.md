@@ -207,8 +207,8 @@ three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4
 one: at 512² a slab takes 89 ms at 0.05 W and at 0.01 W (91 ms at 5 W), where a drive formed in
 float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (134 and
 256 ms); at 256² 25 and 24 ms (35 and 69 ms) (`bench_slab_march.py --power`, quadratic start,
-medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 11.7, 21.5 and
-89.0 ms at 128², 256² and 512², its start included (16.1, 45.9 and 189 ms with `host_check`),
+medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 10.4, 19.6 and
+85.7 ms at 128², 256² and 512², its start included (15.8, 45.4 and 193 ms with `host_check`),
 against 17.1, 64.4 and 271 ms with `"native"` before its start pass (4 and 16 ms at 256² and
 512²); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
 are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default

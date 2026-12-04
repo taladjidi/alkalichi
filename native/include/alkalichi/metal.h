@@ -82,7 +82,7 @@ typedef struct {
   int32_t host_check;    /* 1: check every class in float64 (no device acceptance); 0 (default): accept on the device */
 } ak_metal_options;
 typedef struct {
-  int64_t round_trips;  /* command buffers committed and waited for */
+  int64_t round_trips;  /* command buffers committed and awaited */
   int64_t checks;       /* float64 CPU operator applications: one per class and per refinement */
   int64_t refinements;  /* correction solves */
   double gpu_ms;        /* GPU time, all command buffers */

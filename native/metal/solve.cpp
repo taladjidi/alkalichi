@@ -104,6 +104,9 @@ struct Vectors {
     Buffer host_c;              // [3][restart + 2] host coefficients: correct, formed, one
     Buffer drive;               // [V][n_nodes][g] D_k = (S_k - S0) p_th (drive_table)
     std::vector<double> u, out; // [n] the check's transport input and output (Checker)
+
+    Owned<MTL::SharedEvent> event; // signalled after each of the lane's command buffers
+    uint64_t signalled = 0;        // the event's last value
     Vectors(const MetalSlab& s, int32_t restart, int32_t lane_)
         : lane(lane_), n(s.n_ground * s.pixels), groups((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK),
           stride(restart + 2), u(static_cast<std::size_t>(n)), out(u.size()) {
@@ -128,6 +131,12 @@ struct Vectors {
         drive = shared_buffer(s.device, static_cast<std::size_t>(s.n_velocity * s.n_nodes) *
                                             static_cast<std::size_t>(s.n_ground) * f);
         host<float>(host_c)[C_ONE * stride] = 1.0f;
+        event = Owned(s.device->newSharedEvent());
+        if (event.get() == nullptr) {
+            throw Failure{AK_E_DEVICE};
+        } else {
+            // the device made the event: the lane's command buffers signal it
+        }
     }
     double bytes() const {
         double total = 0.0;
@@ -140,17 +149,26 @@ struct Vectors {
     }
 };
 
-// Counters of one solve's device work.
+// Counters of one solve's device work; its command buffers' GPU ms are read after the lanes
+// (harvest), off the round trips.
 struct Tally {
     int64_t calls = 0, trips = 0, moved = 0; // moved: float vectors of n read or written by sweeps
     double gpu_ms = 0.0;
+    std::vector<Owned<MTL::CommandBuffer>> committed; // GPU ms not yet in gpu_ms
 };
 
-double run(Batch& batch, Tally& tally) {
-    const double ms = batch.run();
+// One round trip on the lane of `vec`.
+void run(Batch& batch, Vectors& vec, Tally& tally) {
+    tally.committed.push_back(batch.run(vec.event.get(), ++vec.signalled));
     ++tally.trips;
-    tally.gpu_ms += ms;
-    return ms;
+}
+
+// Adds the GPU ms of the tally's command buffers to gpu_ms.
+void harvest(Tally& tally) {
+    for (const Owned<MTL::CommandBuffer>& buffer : tally.committed) {
+        tally.gpu_ms += gpu_ms(buffer.get());
+    }
+    tally.committed.clear();
 }
 
 double sum_column(const Buffer& b, int64_t groups, int64_t stride, int64_t column) {
@@ -294,7 +312,7 @@ class DeviceClass {
             encode_fill(batch, s_, delta(), vec_.n);
             encode_copy(batch, s_, b, vec_.basis.get(), vec_.n);
         }
-        run(batch, tally_);
+        run(batch, vec_, tally_);
         tally_.moved += warm ? MOVED_WARM_START : MOVED_COLD_START;
         return std::sqrt(sum_column(warm ? vec_.norms : vec_.b_norms, vec_.groups, 1, 0));
     }
@@ -302,7 +320,7 @@ class DeviceClass {
     void zero_delta() {
         Batch batch(s_);
         encode_fill(batch, s_, delta(), vec_.n);
-        run(batch, tally_);
+        run(batch, vec_, tally_);
     }
 
     GmresStep step(int64_t k, double* scale, double* h) {
@@ -318,7 +336,7 @@ class DeviceClass {
         encode_dots(batch, s_, vec_, k + 1, w_at);
         encode_update(batch, s_, vec_, vec_.basis.get(), vec_.coeffs.get(), 0, vec_.basis.get(),
                       w_at, k + 1, false, vec_.norms.get());
-        run(batch, tally_);
+        run(batch, vec_, tally_);
         ++tally_.calls;
         tally_.moved += 2 * (k + 1) + MOVED_STEP_W;
         for (int64_t i = 0; i <= k; ++i) {
@@ -344,7 +362,7 @@ class DeviceClass {
         } else {
             // the caller recomputes the true residual
         }
-        run(batch, tally_);
+        run(batch, vec_, tally_);
         tally_.moved +=
             count + MOVED_CORRECT_Y + (formed != nullptr ? count + 1 + MOVED_FORMED_FIXED : 0);
         if (formed == nullptr) {
@@ -357,7 +375,7 @@ class DeviceClass {
     double residual() {
         Batch batch(s_);
         encode_residual(batch);
-        run(batch, tally_);
+        run(batch, vec_, tally_);
         tally_.moved += MOVED_RESIDUAL;
         return std::sqrt(sum_column(vec_.norms, vec_.groups, 1, 0));
     }
@@ -1037,8 +1055,12 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     for (Failed& f : checker.failed) {
         refine(s, *vectors[0], work[0].tally, checker, f, p, tau, refinements);
     }
+    const double refined_ms = now_ms() - refining;
+    for (Lane<T>& lane : work) {
+        harvest(lane.tally);
+    }
     const Totals t = lane_totals(work);
-    const double exposed_ms = waited_ms + (now_ms() - refining) + t.exposed_ms;
+    const double exposed_ms = waited_ms + refined_ms + t.exposed_ms;
     const double convert_ms = checker.convert_ms + t.convert_ms;
     const int64_t worst = worst_class(checker.residual);
     report.residual = checker.residual[static_cast<std::size_t>(worst)];

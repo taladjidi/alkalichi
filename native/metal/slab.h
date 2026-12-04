@@ -109,6 +109,17 @@ class Batch {
     // Ends the encoding, commits and waits; returns the GPU ms. Throws Failure(AK_E_DEVICE) if the
     // command buffer failed.
     double run();
+    // Ends the encoding, commits with `event` signalled to `value` after the work, and spins until
+    // the event shows it, which wakes the host sooner than waitUntilCompleted; returns the command
+    // buffer, whose GPU ms gpu_ms reads later. The caller then reads the buffer's results in
+    // shared-storage buffers before the buffer's status is Completed. Apple documents that "Metal
+    // updates the event after the GPU finishes the buffer's prior commands"
+    // (https://developer.apple.com/documentation/metal/mtlcommandbuffer/encodesignalevent(_:value:));
+    // that the CPU may read them at the signal is our inference, not a documented guarantee (chi
+    // is bitwise that of the blocking wait: benchmarks/profiles/2026-12-03-metal-solve.md).
+    // `value` exceeds every earlier one of `event`, which no other thread signals meanwhile.
+    // Throws Failure(AK_E_DEVICE) if the command buffer failed.
+    Owned<MTL::CommandBuffer> run(MTL::SharedEvent* event, uint64_t value);
 
   private:
     NS::AutoreleasePool* pool_;
@@ -116,6 +127,10 @@ class Batch {
     MTL::ComputeCommandEncoder* encoder_;
     bool ended_ = false;
 };
+
+// Waits until a committed command buffer completes; returns its GPU ms. Throws
+// Failure(AK_E_DEVICE) if it failed.
+double gpu_ms(MTL::CommandBuffer* buffer);
 
 // Shared by slab.cpp and solve.cpp; defined in slab.cpp.
 std::shared_ptr<MetalSlab> find_slab(ak_slab id);
