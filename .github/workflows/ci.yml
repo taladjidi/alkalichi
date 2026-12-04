@@ -1,9 +1,33 @@
 name: CI
 
+# Runs only when code, tests or the build change, on one Python; all three Pythons weekly or by hand.
 on:
     push:
         branches: [main]
+        paths:
+            - alkalichi/**
+            - native/**
+            - tests/**
+            - benchmarks/**
+            - docs/**/*.py
+            - CMakeLists.txt
+            - pyproject.toml
+            - uv.lock
+            - .github/workflows/ci.yml
     pull_request:
+        paths:
+            - alkalichi/**
+            - native/**
+            - tests/**
+            - benchmarks/**
+            - docs/**/*.py
+            - CMakeLists.txt
+            - pyproject.toml
+            - uv.lock
+            - .github/workflows/ci.yml
+    schedule:
+        - cron: "0 3 * * 1"  # Monday 03:00 UTC
+    workflow_dispatch:
 
 permissions:
     contents: read
@@ -30,7 +54,8 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                python: ["3.12", "3.13", "3.14"]  # oldest supported, development, newest
+                # oldest supported, development, newest on the weekly or manual run; development otherwise
+                python: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["3.12", "3.13", "3.14"]' || '["3.13"]') }}
         steps:
             - uses: actions/checkout@v5
             - uses: astral-sh/setup-uv@v6
