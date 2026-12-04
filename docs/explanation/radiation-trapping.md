@@ -766,10 +766,21 @@ The model leaves out, by choice or because the needed data are missing:
   −4.80 and −0.69 to −0.80 with all of it), which removes 83 to 93 % of the bracket there. On
   the axis the bracket is narrow and the statistical window of the run covers half or more of
   it (23 to 49 % removed). The windows are statistical only: the run keeps the uniform
-  bleaching of each bound and does not iterate it, and it has not been repeated with the
-  local $b(r)$, under which the two bounds differ much more off the axis (table above). So
-  the model keeps CFR with the Voigt emission as the closer bound; whether the phase windows
-  carry over to the local bleaching is open.
+  bleaching of each bound and does not iterate it. Repeated with the local $b(r)$ of each
+  bound, held on 64 annuli
+  ([`photon_mc.py`](https://github.com/taladjidi/alkalichi/blob/9faf8bf33e47ea8e1509b39b4a433690cf74f76e/docs/research/checks/photon_mc.py),
+  10000 histories), under which the two bounds differ much more off the axis (table above),
+  the trapped excitation stays near the Voigt bound: 9 to 20 % of the way to the
+  Doppler-core value at 2 mm, 5 to 16 % at 6 mm and 5 to 28 % on the axis, on the same
+  logarithmic scale (statistical errors up to 2, 2 and 8 points: the axis is the least
+  constrained). Carried to the local phase rates, again linearly in $\ln R_\mathrm{trap}$,
+  this gives −7.90 to −8.02 rad/mm
+  on the axis, −6.62 to −6.85 at 2 mm and −1.36 to −2.07 at 6 mm without the re-absorbed
+  Rayleigh light (−8.10 to −8.24, −7.17 to −7.29 and −1.80 to −2.46 with all of it), which
+  removes 87 to 91 % of the bracket at 2 and 6 mm and 68 to 80 % on the axis. At 6 mm the
+  bracket is about six times wider than with one $b$, so the window left there is wider too (0.7
+  rad/mm). These windows are again statistical only, and the run takes the $b(r)$ of each
+  bound as given. So the model keeps CFR with the Voigt emission as the closer bound.
 - **Polarisation of the trapped light.** The kernel treats photons as unpolarised and
   isotropic. The first generation carries some of the laser's alignment; after many
   scatterings it is lost.
