@@ -342,13 +342,13 @@ On 12 threads of an M3 Max (commit f143dff with this mode), a warm call at 1024�
 and 91 ms, of warm calls of 5.3, 1.5 and 0.44 s
 (`benchmarks/profiles/2026-12-03-coarse-readout.md`).
 
-On an RTX 3050 with `method="cuda"` (−2.5 GHz, tolerance 1e-5, 2026-12-04, measured on commit
-7c1d3d5 with this readout, before later changes to the CUDA solve), a warm call at
-1024² × 12.5 µm takes 0.79 s and 0.26 s at f = 2 and 4, against 5.1 s and 1.2 s with
-`method="native"` on the 8 threads of its Ryzen 3 4100; at 2048² × 6.25 µm, 1.1 s and 0.60 s at
-f = 4 and 8, against 5.3 s and 1.5 s. The GPU readout takes 57, 51, 209 and 189 ms of these,
-1.7 to 1.9 times faster than the CPU's on 8 threads. An intensity already on the device saves the copies:
-0.77, 0.23, 0.90 and 0.34 s. The readout adds 64 MiB of device memory to the solve's (and the
+On an RTX 3050 with `method="cuda"` (−2.5 GHz, tolerance 1e-5, commit bf10c9a, one call each), a
+warm call at 1024² × 12.5 µm takes 0.53 s and 0.18 s at f = 2 and 4, against 5.1 s and 1.2 s with
+`method="native"` on the 8 threads of its Ryzen 3 4100 (measured on 7c1d3d5; the CPU solve has
+not changed since); at 2048² × 6.25 µm, 0.73 s and 0.36 s at
+f = 4 and 8, against 5.3 s and 1.5 s. The GPU readout takes 57, 52, 212 and 193 ms of these,
+1.6 to 1.9 times faster than the CPU's on 8 threads. An intensity already on the device saves the copies:
+0.51, 0.16, 0.64 and 0.28 s. The readout adds 64 MiB of device memory to the solve's (and the
 χ it returns on the device), so the solve sets the limit: at 2048² with f = 2 the cold call fits
 in the 8 GB, and the warm one does not (`benchmarks/profiles/2026-12-03-coarse-readout.md`,
 section "CUDA readout").

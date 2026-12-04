@@ -149,7 +149,7 @@ With `"metal"`, a $\chi$ readout on a finer intensity also runs on the GPU, in f
 of max |χ − χ(0)| from the CPU's at worst): 5.6 ms against 23 ms on the 16 CPU threads at
 1024², f = 4, and 10 ms against 25 ms at f = 2 (warm calls 86 and 302 ms, against 99 and 317 ms
 with the CPU readout; `benchmarks/profiles/2026-12-03-metal-solve.md`, "Fine readout").
-With `"cuda"` it runs on the GPU in float64, within 2 × 10⁻¹⁵ of the CPU's: 57 ms against 106 ms
+With `"cuda"` it runs on the GPU in float64, within 2 × 10⁻¹⁵ of the CPU's: 57 ms against 93 ms
 on the 8 CPU threads at 1024², f = 2, on the RTX 3050 (51 ms for an intensity on the device)
 (`benchmarks/profiles/2026-12-03-coarse-readout.md`, "CUDA readout").
 

@@ -163,6 +163,20 @@ bytes / 206 GB/s), the flops in every row. Error of the GPU readout against the 
 run: 1.5e-15 (1024²) and 2.0e-15 (2048²). The warm host call is one call: a second measurement
 at 2048² f = 8 gave 0.436–0.438 s (below).
 
+Again at bf10c9a (the CUDA solve with its device acceptance; same command, `--method cuda` only,
+one call each, load 2.1–4.9, 2026-12-04):
+
+| fine window | f | window | GPU readout ms host / device | CPU readout ms, 8 threads | warm call s: cuda host / device |
+|---|---|---|---|---|---|
+| 1024² × 12.5 µm | 2 | 512² | 56.7 / 51.3 | 92.5 | 0.530 / 0.505 |
+| 1024² × 12.5 µm | 4 | 256² | 52.1 / 46.7 | 89.4 | 0.184 / 0.164 |
+| 2048² × 6.25 µm | 4 | 512² | 212 / 182 | 397 | 0.727 / 0.637 |
+| 2048² × 6.25 µm | 8 | 256² | 193 / 164 | 364 | 0.362 / 0.281 |
+
+The readout is unchanged and the warm call is 1.4 to 1.7 times faster than at 7c1d3d5: the gain is
+the solve's. The readout is now 11 to 53 % of the warm host call (57 of 530 ms, 193 of 362 ms).
+The native warm call was not re-run (the CPU solve is unchanged since 7c1d3d5).
+
 The readout is bound by the f64 flops on the GPU (nominal flops of `_nominal`, 3.2–12.9 GFLOP,
 against 0.18–0.72 GB moved); it runs at 61–75 GFLOP/s, 48–59 % of the 128 GFLOP/s ceiling, against
 32–37 GFLOP/s (13–31 % of 243) for the CPU pass on 8 threads: 1.7–1.9× faster host to host,
