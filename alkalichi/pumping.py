@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from threadpoolctl import threadpool_limits
 
 from alkalichi import native
 from alkalichi.basis import Basis, build_basis
@@ -55,6 +56,7 @@ from alkalichi.table import (
 
 PUMPING_POINTS_PER_DECADE = 64  # log-I nodes per decade; the interpolation error scales as h^2 and was measured at 1e-4 relative chi with 64 per decade (150 C, -2 GHz, w 2.23 mm chi(I) map)
 WAIST_FOR_RATES = 1.0  # m; collision_rates needs a waist for Gamma_t, which tier 2 replaces by local_rate
+PUMPING_BLAS_THREADS = 1  # BLAS threads per LAPACK call while the chunks run; OpenBLAS's own pool (Linux scipy) stalls under the PUMPING_CHUNKS concurrent dgetrf calls: two-beam table (4/decade, 150 C) > 16 min against 110.8 s at 1 (Ryzen 3 4100, CPU JAX, threadpoolctl 3.8 sees libscipy_openblas; 2026-12-04)
 PUMPING_CHUNKS = 8  # node chunks solved on concurrent threads; 70 ms against 321 ms in one call, bit-identical (385 nodes, 23 classes, M3 Max; benchmarks/profiles/2026-12-03-setup-cost.md)
 TWO_BEAM_LINES = (
     "D2",
@@ -352,7 +354,10 @@ def _concurrent_nodes(rabi, node_map=_node_map, **kwargs):
     size = -(-n_nodes // PUMPING_CHUNKS)
     pad = ((0, size * PUMPING_CHUNKS - n_nodes),) + ((0, 0),) * (rabi.ndim - 1)
     padded = jnp.pad(rabi, pad, mode="edge")
-    with concurrent.futures.ThreadPoolExecutor(PUMPING_CHUNKS) as pool:
+    with (
+        threadpool_limits(PUMPING_BLAS_THREADS, user_api="blas"),
+        concurrent.futures.ThreadPoolExecutor(PUMPING_CHUNKS) as pool,
+    ):
         chunks = pool.map(
             functools.partial(_node_chunk, node_map=node_map, **kwargs),
             padded.reshape(PUMPING_CHUNKS, size, *rabi.shape[1:]),
