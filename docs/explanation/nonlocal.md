@@ -4,7 +4,7 @@ kernelspec:
   name: python3
 ---
 
-# Tier 2: nonlocal χ(x, y) from ballistic transport
+# Nonlocal χ(x, y) from ballistic transport
 
 ```{code-cell} python
 :tags: [remove-cell]

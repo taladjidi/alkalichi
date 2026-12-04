@@ -260,6 +260,21 @@ OPERATOR_NEAR_ANGLE = np.deg2rad(60.0)  # atom of ring a hit by a short flight
 OPERATOR_ESCAPE_ANGLE = np.deg2rad(8.0)  # point where a flight hits the wall
 OPERATOR_FLIGHT_LABEL_AT = 0.65  # share of its flight before the P_ab label
 
+# Tiers: one beam section per tier, in units of the waist w; atoms and paths are schematic.
+TIERS_SIZE = (6.4, 2.5)  # in
+TIERS_EXTENT = 1.9  # half width of each drawn section, in w
+TIERS_TEXT_Y = -2.15  # top of the text under each section, in w
+TIERS_TEXT_SIZE = 9  # pt; four panels share the page width
+TIERS_TEXT_ROOM = 0.6  # height of the text under each section, in w
+TIERS_LOCAL_ATOMS = ((0.0, 0.0), (0.8, 0.5), (-0.6, 0.9), (-1.0, -0.6), (0.9, -1.0))
+TIERS_FLOW_ANGLES = np.deg2rad(np.arange(0.0, 360.0, 60.0))  # outward population flow
+TIERS_FLOW_SPAN = (0.55, 1.6)  # radii of the start and end of each flow arrow, in w
+# Test atoms: free flights between collisions (the corners), first point on the left.
+TIERS_PATHS = (
+    ((-1.7, 0.4), (-0.4, 0.2), (0.3, 1.1), (1.5, 1.4)),
+    ((-1.2, -1.6), (-0.3, -0.5), (0.9, -0.9), (1.6, 0.1)),
+)
+
 
 def exact_fraction(value):
     """The fraction that a computed ratio or rate is, checked to rounding.
@@ -1925,4 +1940,68 @@ def operator_figure(bounds, nodes, pair, ring_names, flight_names):
         bounds[-1],
         flight_names,
     )
+    return fig
+
+
+def draw_tier_text(ax, title, lines):
+    """Writes a tier's name above its section and its ingredients below.
+
+    Args:
+        ax: Matplotlib axes of one tier.
+        title: Panel title.
+        lines: Text under the section, one string (may hold newlines).
+    """
+    ax.set_title(title, fontsize=LABEL_SIZE)
+    ax.text(0.0, TIERS_TEXT_Y, lines, ha="center", va="top", fontsize=TIERS_TEXT_SIZE)
+
+
+def draw_local_atoms(ax):
+    """Tier 1: atoms that each answer to the intensity where they sit."""
+    for atom in TIERS_LOCAL_ATOMS:
+        draw_atom(ax, atom, ATOM_COLOUR)
+
+
+def draw_population_flow(ax):
+    """Tier 2: pumped ground populations flowing out of the beam."""
+    for angle in TIERS_FLOW_ANGLES:
+        start, end = (polar(radius, angle) for radius in TIERS_FLOW_SPAN)
+        draw_arrow(ax, start, end, ATOM_COLOUR)
+
+
+def draw_test_atoms(ax):
+    """Tier 3: test atoms on free flights broken by collisions."""
+    for path in TIERS_PATHS:
+        corners = np.asarray(path)
+        ax.plot(*corners.T, color=ATOM_COLOUR, ls="--", lw=GUIDE_LW, zorder=GUIDE_Z)
+        ax.plot(
+            *corners[1:-1].T,
+            "o",
+            color=COLLISION_COLOUR,
+            ms=MARKER_SIZE,
+            zorder=ARROW_Z,
+        )
+        draw_atom(ax, corners[-1], ATOM_COLOUR)
+
+
+def tiers_figure(panels):
+    """The tiers: what each medium model puts in a beam cross-section.
+
+    Args:
+        panels: (title, text) of tiers 0 to 3, the text under each section.
+
+    Returns:
+        The figure.
+    """
+    fig, axes = plt.subplots(1, len(panels), figsize=TIERS_SIZE, layout="constrained")
+    drawers = (None, draw_local_atoms, draw_population_flow, draw_test_atoms)
+    for ax, (title, text), drawer in zip(axes, panels, drawers, strict=True):
+        new_cartoon(
+            ax,
+            (-TIERS_EXTENT, TIERS_EXTENT),
+            (TIERS_TEXT_Y - TIERS_TEXT_ROOM, TIERS_EXTENT),
+        )
+        draw_beam_section(ax, UNIT_WAIST, TIERS_EXTENT)
+        draw_tier_text(ax, title, text)
+        if drawer is not None:  # tier 0 is the beam alone: its medium is three numbers
+            drawer(ax)
     return fig

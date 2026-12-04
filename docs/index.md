@@ -66,12 +66,12 @@ how-to/performance
 :caption: Explanation
 
 explanation/physical-system
+explanation/tiers
 explanation/saturated-absorption
 explanation/obe
 explanation/doppler
 explanation/susceptibility
 explanation/poles
-explanation/tiers
 explanation/nonlocal
 explanation/dense-vapour
 explanation/radiation-trapping
