@@ -25,7 +25,7 @@ import numpy as np
 from jax import Array
 from threadpoolctl import threadpool_limits
 
-from alkalichi import native
+from alkalichi import elimination, native
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
@@ -33,7 +33,6 @@ from alkalichi.liouvillian import (
     SuperOperators,
     _superoperators,
     build_superoperators,
-    polarisation_sector,
 )
 from alkalichi.rates import most_probable_speed
 from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
@@ -366,6 +365,49 @@ def _concurrent_nodes(rabi, node_map=_node_map, **kwargs):
         return jax.tree.map(lambda *c: jnp.concatenate(c)[:n_nodes], *chunks)
 
 
+def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Array, Array]:
+    """elimination.node_map at each node (rabi (n_nodes, n_lines)), in _concurrent_nodes chunks.
+
+    Args:
+        rabi: Rabi frequencies per node and line, rad/s.
+        split: elimination.fast_split of the table.
+        factors: elimination.all_class_factors of the split and the class detunings.
+        edge: Whether a node may have a line at Omega = 0.
+
+    Returns:
+        Generator (n_nodes, n_velocity, n_s, n_s) and rows (n_nodes, n_velocity, n_lines + 1, n_s).
+    """
+    return _concurrent_nodes(
+        rabi, elimination.node_map, factors=factors, split=split, edge=edge
+    )
+
+
+def _local_nodes(rabi, split, **kwargs) -> tuple[LocalPumping, LocalPumping]:
+    """Pumping at zero intensity and at each Rabi frequency (n_nodes,), per class.
+
+    Through elimination.node_map when split is not None, else through _eliminate.
+
+    Args:
+        rabi: Rabi frequencies of the positive nodes, rad/s.
+        split: elimination.fast_split of the table, or None.
+        **kwargs: The arguments of _node_map but rabi.
+
+    Returns:
+        The pumping at zero intensity and at the nodes, readouts per unit Omega.
+    """
+    if split is None:
+        return _zero_nodes(**kwargs), _concurrent_nodes(rabi, **kwargs)
+    else:
+        factors = elimination.all_class_factors(split, kwargs["detunings"][:, None])
+        zero, nodes = (
+            _split_nodes(r, split, factors, edge=edge)
+            for r, edge in ((jnp.zeros((1, 1)), True), (rabi[:, None], False))
+        )
+        return LocalPumping(zero[0][0], zero[1][0, :, 0], zero[1][0, :, 1].real), (
+            LocalPumping(nodes[0], nodes[1][..., 0, :], nodes[1][..., 1, :].real)
+        )
+
+
 def _stack_nodes(
     zero: LocalPumping, nodes: LocalPumping, scale: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -606,8 +648,11 @@ def _pumping_table(
         "detunings": _class_detunings(delta, rates, velocities),
     }
     rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
-    nodes = _concurrent_nodes(rabi, **kwargs)
-    zero = _zero_nodes(**kwargs)
+    drive = Drive(line, 0.0, 0.0, rates.self_broadening, rates.trapping)
+    split = elimination.fast_split(
+        basis, sup, slow, fast, (drive,), rates.transit, rates.ground_relaxation
+    )
+    zero, nodes = _local_nodes(rabi, split, **kwargs)
     scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
     generator, readout, trace = _stack_nodes(zero, nodes, scale)
     thermal = np.asarray(sup.thermal[slow])
@@ -729,8 +774,7 @@ def ground_block_indices(
         ValueError: If the thermal source has a fast component.
     """
     n = basis.energy.size
-    full = sup.thermal.size == n * n
-    keep = np.arange(n * n) if full else polarisation_sector(basis, dict(sup.axes))
+    keep = elimination.sector(basis, sup)
     position = {int(x): k for k, x in enumerate(keep)}
     ground = [int(g) for g in basis.ground]
     slow = list(ground)
@@ -861,6 +905,30 @@ def _two_beam_map(
         edge=edge,
     )
     return jax.lax.map(node, rabi)
+
+
+def _two_beam_nodes(rabi, split, factors, *, edge: bool, **kwargs) -> TwoBeamPumping:
+    """_two_beam_class of every class at each Rabi pair (n_nodes, 2).
+
+    Through elimination.node_map when split is not None, else through _eliminate.
+
+    Args:
+        rabi: Rabi pairs of the nodes, rad/s, ordered as TWO_BEAM_LINES.
+        split: elimination.fast_split of the table, or None.
+        factors: elimination.all_class_factors of the split, or None when split is None.
+        edge: Whether a node may have a line at Omega = 0.
+        **kwargs: The arguments of _two_beam_map but rabi and edge.
+
+    Returns:
+        The pumping per node and class, readouts per unit Omega of their line.
+    """
+    if split is None:
+        return _concurrent_nodes(rabi, _two_beam_map, edge=edge, **kwargs)
+    else:
+        generator, rows = _split_nodes(rabi, split, factors, edge=edge)
+        return TwoBeamPumping(
+            generator, rows[..., 0, :], rows[..., 1, :], rows[..., 2, :].real
+        )
 
 
 def _node_axis(intensity_min: float, intensity_max: float, points_per_decade: int):
@@ -1012,11 +1080,29 @@ def build_two_beam_table(
         "slow": tuple(slow.tolist()),
         "fast": tuple(fast.tolist()),
     }
-    edge = _concurrent_nodes(
-        jnp.asarray(edge_pairs), _two_beam_map, edge=True, **kwargs
+    drives = _two_beam_drives(
+        jnp.zeros(len(TWO_BEAM_LINES)),
+        jnp.zeros(len(TWO_BEAM_LINES)),
+        kwargs["self_broadening"],
+        kwargs["trapping"],
     )
-    interior = _concurrent_nodes(
-        jnp.asarray(interior_pairs), _two_beam_map, edge=False, **kwargs
+    split = elimination.fast_split(
+        basis,
+        sup,
+        slow,
+        fast,
+        drives,
+        kwargs["transit"],
+        kwargs["ground_relaxation"],
+    )
+    factors = (
+        None
+        if split is None
+        else elimination.all_class_factors(split, kwargs["detunings"])
+    )
+    edge, interior = (
+        _two_beam_nodes(jnp.asarray(p), split, factors, edge=e, **kwargs)
+        for p, e in ((edge_pairs, True), (interior_pairs, False))
     )
     generator, fluid_readout, defect_readout, trace = _two_beam_grid(
         edge, interior, pairs.shape[:2]
