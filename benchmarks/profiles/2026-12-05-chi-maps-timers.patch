@@ -1,0 +1,271 @@
+diff --git a/native/cpu/prof.h b/native/cpu/prof.h
+new file mode 100644
+index 0000000..d2d5648
+--- /dev/null
++++ b/native/cpu/prof.h
+@@ -0,0 +1,55 @@
++// Profiling counters of the chi_maps profile (benchmarks/profiles/2026-12-05-chi-maps.md): not
++// part of the library. Thread-summed ns of the convolution kernels, wall ns of the solve's other
++// parts; prof_dump prints them in ms on stderr as one "AKPROF" line and resets them.
++#ifndef ALKALICHI_CPU_PROF_H
++#define ALKALICHI_CPU_PROF_H
++
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++
++enum ProfKey {
++    P_FILL_OP, P_FILL_RES, P_FILL_DWELL, P_R2C, P_GATHER, P_BAND_FWD, P_MULTIPLY, P_BAND_INV,
++    P_SCATTER, P_C2R, P_DRAIN_OP, P_DRAIN_RES, P_DRAIN_DWELL, P_LOOKUP, P_STRENGTH, P_DWELL,
++    P_INVERT, P_RHS, P_WARM, P_DOTS, P_UPDATE, P_SCALE, P_CORRECT, P_FORM, P_STORE, P_TRUE_RES,
++    P_ARNOLDI_OP, P_READOUT, P_CONV_OP, P_CONV_RES, P_COUNT
++};
++
++inline const char* const PROF_NAMES[P_COUNT] = {
++    "fill_op", "fill_res", "fill_dwell", "r2c", "gather", "band_fwd", "multiply", "band_inv",
++    "scatter", "c2r", "drain_op", "drain_res", "drain_dwell", "lookup", "strength", "dwell",
++    "invert", "rhs", "warm", "dots", "update", "scale", "correct", "form", "store", "true_res",
++    "arnoldi_op", "readout", "conv_op_n", "conv_res_n"};
++
++inline std::atomic<long long> g_prof[P_COUNT];
++
++inline long long prof_now() {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(
++               std::chrono::steady_clock::now().time_since_epoch())
++        .count();
++}
++
++struct ProfScope {
++    int key;
++    long long start;
++    explicit ProfScope(int k) : key(k), start(prof_now()) {}
++    ~ProfScope() { g_prof[key].fetch_add(prof_now() - start, std::memory_order_relaxed); }
++};
++
++inline void prof_count(int key) { g_prof[key].fetch_add(1, std::memory_order_relaxed); }
++
++inline void prof_dump() {
++    std::fprintf(stderr, "AKPROF");
++    for (int k = 0; k < P_COUNT; ++k) {
++        const long long v = g_prof[k].exchange(0);
++        if (k >= P_CONV_OP) {
++            std::fprintf(stderr, " %s=%lld", PROF_NAMES[k], v);
++        } else {
++            std::fprintf(stderr, " %s=%.3f", PROF_NAMES[k], v * 1e-6);
++        }
++    }
++    std::fprintf(stderr, "\n");
++    std::fflush(stderr);
++}
++
++#endif
+diff --git a/native/cpu/slab.cpp b/native/cpu/slab.cpp
+index 26961cd..07b0a26 100644
+--- a/native/cpu/slab.cpp
++++ b/native/cpu/slab.cpp
+@@ -12,6 +12,7 @@
+ #include "pool.h"
+ #include "slab_operator.h"
+ #include "slab_pixel.h"
++#include "prof.h"
+
+ namespace {
+
+@@ -128,6 +129,13 @@ struct Passes {
+     int64_t components;
+ };
+
++int work_kind(const RowWork& w, int base) {
++    if (dynamic_cast<const OperatorRows*>(&w) != nullptr) {
++        return base;
++    }
++    return dynamic_cast<const ResidualRows*>(&w) != nullptr ? base + 1 : base + 2;
++}
++
+ void forward_row(const Passes& a, int64_t x, int32_t thread) {
+     const Slab& s = a.slab;
+     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+@@ -138,7 +146,11 @@ void forward_row(const Passes& a, int64_t x, int32_t thread) {
+         return; // off the cell: a zero row
+     }
+     double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+-    a.work.fill(x, rows);
++    {
++        ProfScope p(work_kind(a.work, P_FILL_OP));
++        a.work.fill(x, rows);
++    }
++    ProfScope p(P_R2C);
+     for (int64_t c = 0; c < a.components; ++c) {
+         s.transforms->row_forward(rows + c * row_stride(s), spectrum_row(s, c, x));
+     }
+@@ -178,10 +190,23 @@ void column_band(const Slab& s, int64_t task, int32_t thread) {
+     const int64_t width = std::min<int64_t>(BAND_WIDTH, s.half - first);
+     fftw_complex* band = s.scratch[static_cast<std::size_t>(thread)].band.get();
+     fftw_complex* field = spectrum_row(s, component, 0);
+-    gather_band(s, field, first, width, band);
+-    s.transforms->band_forward(band, static_cast<int>(width));
+-    multiply_band(s, first, width, band);
+-    s.transforms->band_inverse(band, static_cast<int>(width));
++    {
++        ProfScope p(P_GATHER);
++        gather_band(s, field, first, width, band);
++    }
++    {
++        ProfScope p(P_BAND_FWD);
++        s.transforms->band_forward(band, static_cast<int>(width));
++    }
++    {
++        ProfScope p(P_MULTIPLY);
++        multiply_band(s, first, width, band);
++    }
++    {
++        ProfScope p(P_BAND_INV);
++        s.transforms->band_inverse(band, static_cast<int>(width));
++    }
++    ProfScope p(P_SCATTER);
+     scatter_band(s, band, first, width, field);
+ }
+
+@@ -192,9 +217,13 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
+         return; // no output pixel
+     }
+     double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+-    for (int64_t c = 0; c < a.components; ++c) {
+-        s.transforms->row_inverse(spectrum_row(s, c, x), rows + c * row_stride(s));
++    {
++        ProfScope p(P_C2R);
++        for (int64_t c = 0; c < a.components; ++c) {
++            s.transforms->row_inverse(spectrum_row(s, c, x), rows + c * row_stride(s));
++        }
+     }
++    ProfScope p(work_kind(a.work, P_DRAIN_OP));
+     a.work.drain(x, rows);
+ }
+
+@@ -203,6 +232,10 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
+ void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
+                   double* stage_ms) {
+     const Passes a{s, work, components};
++    const int kind = work_kind(work, 0);
++    if (kind < 2) {
++        prof_count(kind == 0 ? P_CONV_OP : P_CONV_RES);
++    }
+     double ms[AK_SLAB_STAGES];
+     Clock::time_point start = Clock::now();
+     parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) { forward_row(a, x, t); });
+diff --git a/native/cpu/slab_solve.cpp b/native/cpu/slab_solve.cpp
+index a798e88..34eb097 100644
+--- a/native/cpu/slab_solve.cpp
++++ b/native/cpu/slab_solve.cpp
+@@ -25,6 +25,7 @@
+ #include "pool.h"
+ #include "slab.h"
+ #include "slab_operator.h"
++#include "prof.h"
+
+ namespace {
+
+@@ -195,6 +196,7 @@ void scale_chunk(const Vectors& vec, double factor, double* w, int64_t c) {
+
+ // h[0..count) = <V_i, w>; returns |w|.
+ double gram_dots(Krylov& kr, int64_t count, const double* w, double* h) {
++    ProfScope prof(P_DOTS);
+     const Clock::time_point start = Clock::now();
+     parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                  [&](int64_t c, int32_t) { dots_chunk(kr.vec, count, w, c); });
+@@ -207,6 +209,7 @@ double gram_dots(Krylov& kr, int64_t count, const double* w, double* h) {
+
+ // w -= sum_i h_i V_i; returns |w|.
+ double gram_update(Krylov& kr, int64_t count, const double* h, double* w) {
++    ProfScope prof(P_UPDATE);
+     const Clock::time_point start = Clock::now();
+     parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                  [&](int64_t c, int32_t) { update_chunk(kr.vec, count, h, w, c); });
+@@ -218,6 +221,7 @@ double gram_update(Krylov& kr, int64_t count, const double* h, double* w) {
+ }
+
+ void correct_sweep(Krylov& kr, int64_t count, const double* z) {
++    ProfScope prof(P_CORRECT);
+     const Clock::time_point start = Clock::now();
+     parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                  [&](int64_t c, int32_t) { correct_chunk(kr.vec, count, z, c); });
+@@ -227,6 +231,7 @@ void correct_sweep(Krylov& kr, int64_t count, const double* z) {
+
+ // y += sum_i z_i V_i (i < count); returns |sum_i a_i V_i| (i <= count), r never stored.
+ double correct_form_sweep(Krylov& kr, int64_t count, const double* z, const double* a) {
++    ProfScope prof(P_FORM);
+     const Clock::time_point start = Clock::now();
+     parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                  [&](int64_t c, int32_t) { correct_form_chunk(kr.vec, count, z, a, c); });
+@@ -238,6 +243,7 @@ double correct_form_sweep(Krylov& kr, int64_t count, const double* z, const doub
+ }
+
+ void scale_sweep(Krylov& kr, double factor, double* w) {
++    ProfScope prof(P_SCALE);
+     const Clock::time_point start = Clock::now();
+     parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                  [&](int64_t c, int32_t) { scale_chunk(kr.vec, factor, w, c); });
+@@ -247,6 +253,7 @@ void scale_sweep(Krylov& kr, double factor, double* w) {
+
+ // out = A M y.
+ void apply_operator(Krylov& kr, const double* y, double* out) {
++    ProfScope prof(P_ARNOLDI_OP);
+     convolve_box(kr.s, OperatorRows(kr.s, kr.k, y, out), kr.s.n_ground, kr.threads, kr.stage_ms);
+     ++kr.calls;
+ }
+@@ -299,6 +306,7 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
+
+ // delta = M y, the solution, without the operator's convolution.
+ void store_solution(Krylov& kr) {
++    ProfScope prof(P_STORE);
+     const Clock::time_point start = Clock::now();
+     apply_preconditioner(kr.s, kr.k, kr.vec.y, kr.delta, kr.threads);
+     kr.moved += 2;
+@@ -314,6 +322,7 @@ struct Residual {
+ // r = b - A M y in one convolution (ResidualRows), delta = M y. y null is y = 0: r = b, the
+ // right-hand side, not counted as an operator call and timed in the setup stage.
+ Residual true_residual(Krylov& kr, const double* thermal, const double* y, double* r) {
++    ProfScope prof(y == nullptr ? P_RHS : P_TRUE_RES);
+     std::vector<double> sums(static_cast<std::size_t>(RESIDUAL_SUMS * kr.s.box_x), 0.0);
+     double ms[AK_SLAB_STAGES] = {};
+     convolve_box(kr.s, ResidualRows(kr.s, kr.k, thermal, y, r, kr.delta, sums.data()),
+@@ -340,6 +349,7 @@ Residual true_residual(Krylov& kr, const double* thermal, const double* y, doubl
+ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
+     if (initial != nullptr) {
+         const Clock::time_point start = Clock::now();
++        ProfScope prof(P_WARM);
+         warm_start(kr.s, kr.k, tau, initial, kr.vec.y, kr.threads);
+         kr.stage_ms[STAGE_SETUP] += elapsed_ms(start);
+     } else {
+@@ -379,8 +389,20 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const
+     const int32_t threads = apply_threads(s, ctx);
+     Clock::time_point start = Clock::now();
+     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
+-        lookup_nodes(s, p.intensity, threads);
+-        report.tau = dwell_time(s, drive_strength(s, p.thermal, threads).data(), threads, nullptr);
++        {
++            ProfScope prof(P_LOOKUP);
++            lookup_nodes(s, p.intensity, threads);
++        }
++        std::vector<double> strength;
++        {
++            ProfScope prof(P_STRENGTH);
++            strength = drive_strength(s, p.thermal, threads);
++        }
++        {
++            ProfScope prof(P_DWELL);
++            report.tau = dwell_time(s, strength.data(), threads, nullptr);
++        }
++        ProfScope prof(P_INVERT);
+         finish_prepare(s, report.tau, threads);
+     } else {
+         report.tau = dwell_time(s, p.intensity, threads, nullptr);
+@@ -424,6 +446,8 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const
+         chi_readout(s, tables, deviation, chi + 2 * r * s.window_x * s.window_y, threads);
+     }
+     report.stage_ms[STAGE_READOUT] += elapsed_ms(start);
++    g_prof[P_READOUT].fetch_add(static_cast<long long>(elapsed_ms(start) * 1e6));
++    prof_dump();
+     return AK_OK;
+ }
+
