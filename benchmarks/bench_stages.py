@@ -15,7 +15,6 @@ import argparse
 import json
 import os
 import platform
-import time
 
 import numpy as np
 from alkalichi import native
@@ -36,6 +35,7 @@ from alkalichi.table import (
     table_intensities,
     table_points,
 )
+from bench_slab_stages import best_seconds
 
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
@@ -135,17 +135,6 @@ def _inputs(detuning: float, points_per_decade: int) -> tuple:
     return plan_id, theta, np.asarray(weights), rabi, sizes
 
 
-def _best_ms(call, repeats: int) -> float:
-    """Best wall time in ms of repeats calls, after one warm-up call."""
-    call()
-    walls = []
-    for _ in range(repeats):
-        start = time.perf_counter()
-        call()
-        walls.append(time.perf_counter() - start)
-    return MS * min(walls)
-
-
 def main() -> None:
     """Time setup and table at the owner cell and print the configuration and figures."""
     args = _arguments()
@@ -153,11 +142,22 @@ def main() -> None:
         args.detuning, args.points_per_decade
     )
     native.N_THREADS = args.threads
-    setup = _best_ms(lambda: native.poles(plan_id, theta), args.repeats)
+    setup = MS * best_seconds(
+        native.poles, plan_id, theta, repeats=args.repeats, block=False
+    )
     table = (
         None
         if args.setup_only
-        else _best_ms(lambda: native.table(plan_id, theta, weights, rabi), args.repeats)
+        else MS
+        * best_seconds(
+            native.table,
+            plan_id,
+            theta,
+            weights,
+            rabi,
+            repeats=args.repeats,
+            block=False,
+        )
     )
     flops = setup_flops(*sizes) * theta.shape[0]
     gflops = flops / (setup / MS) / GIGA

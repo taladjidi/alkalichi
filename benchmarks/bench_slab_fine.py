@@ -28,10 +28,8 @@ warm) and reports its error against the fine readout.
 
 import argparse
 import json
-import math
 import os
 import platform
-import resource
 import subprocess
 import time
 
@@ -50,14 +48,19 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
+from bench_slab_stages import (
+    WARM_FACTOR,
+    _significant,
+    best_seconds,
+    chi_error,
+    gaussian_intensity,
+    peak_rss_bytes,
+)
 
 TEMPERATURE = 423.15  # K; owner regime, 150 C (benchmarks/bench_slab_stages.py)
 DETUNING = -2e9  # Hz from F=2 -> F'=3, default of --detuning: the point of benchmarks/profiles/2026-12-03-coarse-readout.md
 POWER = 5.0  # W; owner working point
 WAIST = 2.23e-3  # m; owner beam
-WARM_FACTOR = (
-    0.9  # power of the warm slab against the cold one (benchmarks/bench_slab_stages.py)
-)
 CPU_CEILINGS = {  # f64 FMA FLOP/s of one thread and of all, triad B/s (benchmarks/README.md:42-46, low ends)
     "Darwin": (52.8e9, 628e9, 172e9),  # Mac: 1 thread, 12, triad on 16
     "Linux": (65.1e9, 243e9, 21.4e9),  # box CPU: 1 thread, 4, triad on 8
@@ -75,7 +78,6 @@ FLOPS_PER_ELEMENT = 16  # chi_pixel per population of one fine pixel: 1 add + 3 
 FLOPS_PER_VELOCITY = 4  # chi_pixel per velocity class of one fine pixel: 2 divisions, 2 adds (native/cpu/slab_pixel.h:124-125)
 BYTES_PER_FINE_PIXEL = 24.0  # B; the intensity read (8) and chi written (complex, 16)
 BYTES_PER_DEVIATION = 8.0  # B; one float64 of the packed deviation, read once
-RSS_UNIT = {"Darwin": 1, "Linux": 1024}  # bytes per ru_maxrss unit (getrusage(2))
 DEVIATION_FILL = (
     1e-3  # constant deviation of --readout-only (any finite value costs the same)
 )
@@ -101,22 +103,15 @@ def _arguments():
         default="native",
         help='chi_map method of "call"',
     )
-    return parser.parse_args()
-
-
-def _significant(x: float) -> float:
-    return float(f"{x:.4g}")
-
-
-def _peak_rss() -> int:
-    return (
-        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * RSS_UNIT[platform.system()]
-    )
+    args = parser.parse_args()
+    if args.same_grid and args.readout_only:
+        parser.error("--same-grid needs a solve; drop --readout-only")
+    return args
 
 
 def _intensity(x: np.ndarray, power: float) -> np.ndarray:
     radius = np.hypot(x[:, None], x[None, :])
-    return 2 * power / (math.pi * WAIST**2) * np.exp(-2 * radius**2 / WAIST**2)
+    return gaussian_intensity(radius**2, power, WAIST)
 
 
 def _nominal(
@@ -147,11 +142,10 @@ def _readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
     result = {"gflop": _significant(flops / 1e9), "gbyte": _significant(nbytes / 1e9)}
     per_thread, all_threads, triad = CPU_CEILINGS[platform.system()]
     for n_threads in threads:
-        best = math.inf
-        for _ in range(repeats):
-            start = time.perf_counter()
-            native.slab_fine_chi(*arguments, table.trace, deviation, n_threads)
-            best = min(best, time.perf_counter() - start)
+        best = best_seconds(
+            native.slab_fine_chi, *arguments, table.trace, deviation, n_threads,
+            repeats=repeats, warmup=False, block=False,
+        )  # fmt: skip
         peak = min(all_threads, n_threads * per_thread)
         bound = max(flops / peak, nbytes / triad)
         result[str(n_threads)] = {
@@ -178,12 +172,12 @@ def _metal_readout(medium, intensity, factor, deviation, threads, repeats) -> di
     )  # fmt: skip
     result = {}
     for n_threads in threads:
-        best = math.inf
-        for _ in range(repeats):
-            start = time.perf_counter()
-            chi = metal.slab_fine_chi(_slab(medium, "metal"), *arguments, n_threads)
-            best = min(best, time.perf_counter() - start)
+        best = best_seconds(
+            metal.slab_fine_chi, _slab(medium, "metal"), *arguments, n_threads,
+            repeats=repeats, warmup=False, block=False,
+        )  # fmt: skip
         result[str(n_threads)] = {"s": _significant(best)}
+    chi = metal.slab_fine_chi(_slab(medium, "metal"), *arguments, threads[-1])
     result["error_vs_cpu"] = _error_vs_cpu(medium, chi, arguments)
     return result
 
@@ -205,14 +199,13 @@ def _cuda_readout(medium, intensity, factor, deviation, repeats, solver) -> dict
         ("host", intensity),
         ("device", cuda.DeviceArray.from_host(intensity)),
     ):
-        best = math.inf
-        for _ in range(repeats):
-            start = time.perf_counter()
-            cuda.slab_fine_chi(
+        best = best_seconds(
+            lambda source=source: cuda.slab_fine_chi(
                 _slab(medium, "cuda"), source, (factor, factor), runs,
                 table.thermal, table.readout, table.trace, packed, solver=solver,
-            )  # fmt: skip
-            best = min(best, time.perf_counter() - start)
+            ),
+            repeats=repeats, warmup=False, block=False,
+        )  # fmt: skip
         result[name] = {
             "s": _significant(best),
             "gflop_s": _significant(flops / best / 1e9),
@@ -248,8 +241,6 @@ def _call(medium, intensity, method, device=False) -> tuple[dict, np.ndarray]:
         cold_intensity, warm_intensity = (
             cuda.DeviceArray.from_host(a) for a in (cold_intensity, warm_intensity)
         )
-    else:
-        pass
     start = time.perf_counter()
     chi, state = chi_map(medium, cold_intensity, method=method)
     cold = time.perf_counter() - start
@@ -299,8 +290,6 @@ def main() -> None:
         case "cuda":
             if not args.readout_only:
                 record["call_device"], _ = _call(medium, intensity, "cuda", device=True)
-            else:
-                pass
             for key, solver in (
                 ("gpu_readout", "mixed"),
                 ("gpu_readout_float64", "float64"),
@@ -309,8 +298,6 @@ def main() -> None:
                     medium, intensity, args.factor, np.asarray(deviation), args.repeats,
                     solver,
                 )  # fmt: skip
-        case _:
-            pass
     record["readout"] = _readout(
         medium,
         intensity,
@@ -324,12 +311,11 @@ def main() -> None:
             plane_grid(fine_x, fine_x, CELL_RADIUS), table, default_transport(table)
         )
         record["same_grid"], reference = _call(fine, intensity, args.method)
-        error = np.abs(chi - reference).max() / np.abs(reference - fine.chi_zero).max()
-        record["same_grid"]["error"] = _significant(error)
+        record["same_grid"]["error"] = _significant(
+            chi_error(chi, reference, fine.chi_zero)
+        )
         record["same_grid"]["solve_cold"], _ = _solve(fine, intensity, None)
-    else:
-        pass
-    record["peak_rss"] = _peak_rss()
+    record["peak_rss"] = peak_rss_bytes()
     print(json.dumps(record), flush=True)
 
 

@@ -41,6 +41,7 @@ from bench_slab_stages import (
     _counted,
     _medium,
     _slab,
+    gaussian_intensity,
 )
 from jax import tree_util
 
@@ -84,7 +85,7 @@ def _beam(grid, power: float, waist: float) -> np.ndarray:
         radius_squared = np.asarray(grid.r) ** 2
     else:
         radius_squared = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
-    return 2 * power / (np.pi * waist**2) * np.exp(-2 * radius_squared / waist**2)
+    return gaussian_intensity(radius_squared, power, waist)
 
 
 def _class_calls(

@@ -8,7 +8,6 @@ Time: wall time of a second identical chi_map call after a warm-up call (jit/lib
 """
 
 # ruff: noqa: E402, I001
-import math
 import os
 import platform
 import sys
@@ -30,7 +29,7 @@ from alkalichi.nonlocal_chi import (
 from alkalichi.pumping import build_pumping_table
 import jax.numpy as jnp
 from bench_slab_gmres import _class_calls
-from bench_slab_stages import _drive_norms, _slab
+from bench_slab_stages import _drive_norms, _slab, gaussian_intensity
 
 T = 423.15  # K, 150 C
 POWER = 5.0  # W
@@ -64,7 +63,7 @@ def build(kind, waist, detuning, nodes, imax):
         x = (np.arange(nodes) - nodes / 2) * PIXEL
         grid = plane_grid(x, x, transport.cell_radius)
         r2 = x[:, None] ** 2 + x[None, :] ** 2
-    intensity = 2 * POWER / (math.pi * waist**2) * np.exp(-2 * r2 / waist**2)
+    intensity = gaussian_intensity(r2, POWER, waist)
     return nonlocal_medium(grid, table, transport), intensity
 
 
