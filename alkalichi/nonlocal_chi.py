@@ -67,12 +67,7 @@ SLAB_LIBRARIES = {
     "native": native,
     "cuda": cuda,
     "metal": metal,
-}  # the slab_* wrappers of each library method
-FINE_READOUT = {
-    "native": native,
-    "cuda": cuda,
-    "metal": metal,
-}  # the slab_fine_chi of each library method that reads chi out on a finer grid
+}  # the slab_* wrappers and slab_fine_chi of each library method
 LIBRARY_NEEDS = {
     "native": "the native extension",
     "cuda": "the CUDA extension and a CUDA device: build it with ALKALICHI_CUDA=1 uv sync (CUDACXX, "
@@ -139,8 +134,6 @@ class Transport:
                 "need rate > 0, speed >= 0 and cell_radius > 0, got "
                 f"{self.rate}, {self.speed}, {self.cell_radius}"
             )
-        else:
-            pass
 
 
 def default_transport(
@@ -325,8 +318,6 @@ def _check_grid(grid: PlaneGrid | RadialGrid, transport: Transport) -> None:
                 f"{transport.cell_radius:.4g} m by {RADIAL_WALL_MARGIN} mean free paths "
                 f"(to {reach:.4g} m)"
             )
-        else:
-            pass
     else:
         check_plane_box(grid, transport.cell_radius)
 
@@ -682,8 +673,6 @@ def _check_method(
             )
         case "native" | "cuda" | "metal" if not isinstance(grid, PlaneGrid):
             raise ValueError(f"method {method!r} needs a plane grid; use 'jax'")
-        case _:
-            pass
 
 
 def _default_method(
@@ -790,8 +779,6 @@ def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> i
         )
         medium.slabs[method] = slab_id
         weakref.finalize(medium, library.slab_destroy, slab_id)
-    else:
-        pass
     return medium.slabs[method]
 
 
@@ -1385,8 +1372,6 @@ def _fine_runs(medium: NonlocalMedium, factors: tuple[int, ...]) -> np.ndarray:
         start = np.where(lit, np.argmax(inside, axis=1), 0)
         end = np.where(lit, inside.shape[1] - np.argmax(inside[:, ::-1], axis=1), 0)
         medium.slabs[key] = np.stack([start, end], axis=1).astype(np.int32)
-    else:
-        pass
     return medium.slabs[key]
 
 
@@ -1470,7 +1455,7 @@ def _native_fine_chi_map(
     The slab is solved by method on the intensity at every f-th fine pixel (point restriction,
     on the device for a device intensity); its packed deviation (float32 with "metal" above a
     tolerance of 1e-6) is then interpolated to each fine pixel and chi read out there by the
-    method's library (FINE_READOUT): in one CPU pass that never stores the fine deviation
+    method's library (SLAB_LIBRARIES): in one CPU pass that never stores the fine deviation
     (native.slab_fine_chi), in float32 on the GPU (metal.slab_fine_chi), or on the GPU in bands
     of fine rows, in float32 (cuda.slab_fine_chi, whose float64 readout under solver="float64" this
     call never takes; a device intensity gives chi on the device, complex128).
@@ -1483,7 +1468,7 @@ def _native_fine_chi_map(
     )
     _, state = _native_chi_map(medium, coarse, initial, tolerance, method)
     table = medium.table
-    chi = FINE_READOUT[method].slab_fine_chi(
+    chi = SLAB_LIBRARIES[method].slab_fine_chi(
         _slab(medium, method),
         intensity,
         (fx, fy),
@@ -1986,8 +1971,6 @@ def chi_maps(
             f"both intensities must have the window's shape {window_shape}, got "
             f"{np.shape(fluid_intensity)} and {np.shape(defect_intensity)}"
         )
-    else:
-        pass
     match method:
         case None:
             traced = isinstance(defect_intensity, Tracer)  # either map traced: "jax"

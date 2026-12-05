@@ -93,7 +93,7 @@ MIN_CUBIC_NODES = (
 )
 CUBIC_STENCIL = 4  # nodes per axis of one cubic_stencil
 DIRECT_CHUNKS = 8  # node chunks of the direct solves on concurrent threads; Mac tier-1 table (150 C, -8e9, 2e9 Hz) "poles" 9.9 s against 13.5 s in one call, "direct" 18.3 s against 79 s (M3 Max, 2026-12-05; benchmarks/profiles/2026-12-05-pumping-native.md)
-DIRECT_BLAS_THREADS = 1  # BLAS threads per LAPACK call while the chunks run; OpenBLAS's own pool (Linux scipy) stalls under concurrent dgetrf calls (Ryzen 3 4100, 2026-12-04; was pumping.PUMPING_BLAS_THREADS)
+DIRECT_BLAS_THREADS = 1  # BLAS threads per LAPACK call while the chunks run; OpenBLAS's own pool (Linux scipy) stalls under concurrent dgetrf calls (Ryzen 3 4100, 2026-12-04)
 LATTICE_SLACK = 1e-9  # decades; a span of exactly K / points_per_decade decades ends on its node despite log10 rounding
 
 

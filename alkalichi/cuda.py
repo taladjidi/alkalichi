@@ -20,8 +20,6 @@ every other call is float64.
 
 import ctypes
 import functools
-import pathlib
-import warnings
 import weakref
 
 import jax.numpy as jnp
@@ -103,17 +101,6 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.ak_cuda_restrict.restype = ctypes.c_int
 
 
-def _warn_abi(path: pathlib.Path, found: int | None) -> None:
-    """Warn that the library at path is not used: it reports ABI version found, not ABI_VERSION."""
-    reported = "no ABI version" if found is None else f"ABI version {found}"
-    warnings.warn(
-        f"CUDA library {path} reports {reported}, alkalichi expects {native.ABI_VERSION}: "
-        "it is not used, so method 'cuda' is unavailable; rebuild it "
-        "(ALKALICHI_CUDA=1 uv sync --reinstall-package alkalichi)",
-        UserWarning,
-    )
-
-
 @functools.cache
 def _load() -> ctypes.CDLL | None:
     """The CUDA library, or None if it is not built, fails to load, has another ABI or sees no device."""
@@ -126,7 +113,13 @@ def _load() -> ctypes.CDLL | None:
         return None
     found = native._abi_version(lib, "ak_cuda_abi_version")
     if found != native.ABI_VERSION:
-        _warn_abi(path, found)
+        native._warn_abi(
+            "CUDA library",
+            path,
+            found,
+            "method 'cuda' is unavailable",
+            "ALKALICHI_CUDA=1 uv sync --reinstall-package alkalichi",
+        )
         return None  # stale build: its structs and symbols may not match alkalichi.native's
     else:
         _declare(lib)
@@ -367,17 +360,6 @@ def _solver_precision(solver: str | None) -> int:
         raise ValueError(f"unknown solver {name!r}; known: {tuple(SOLVER_PRECISIONS)}")
 
 
-def _check_even(multiplier: np.ndarray) -> None:
-    """Raise ValueError unless the rfft2 multiplier [Bx, By // 2 + 1] is even, m(-k) = m(k)."""
-    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
-    if not np.array_equal(multiplier, multiplier[mirror]):
-        raise ValueError(
-            "the CUDA slab needs an even multiplier, m(-kx, ky) = m(kx, ky), as kernel_multiplier's"
-        )
-    else:
-        pass
-
-
 def slab_create(
     mask,
     multiplier,
@@ -412,7 +394,7 @@ def slab_create(
             of device memory names the remedies).
     """
     even = np.asarray(multiplier, dtype=np.float64)
-    _check_even(even)
+    native._check_even(even, "CUDA")
     return native._create_slab(
         _library(),
         _SLABS,
@@ -571,8 +553,6 @@ def slab_solve(
     )  # a device intensity: an unread host stand-in checks the shape, its address is replaced
     if device:
         problem.struct.intensity = address
-    else:
-        pass
     start = (
         initial
         if initial is None or isinstance(initial, DeviceArray)
@@ -705,7 +685,7 @@ def slab_fine_chi(
         deviation: The slab's deviation packed [V, g, P]: a DeviceArray (`slab_solve`), or a
             host array (uploaded).
         n_threads: Unused (the device ignores ctx->n_threads, alkalichi/cuda.h); the parameter
-            of native's and metal's `slab_fine_chi`, so nonlocal_chi.FINE_READOUT calls all alike.
+            of native's and metal's `slab_fine_chi`, so nonlocal_chi.SLAB_LIBRARIES calls all alike.
         solver: The solve's precision, as `slab_solve`'s: "float64" reads out in float64,
             "mixed" and "float32" in float32; None follows the global precision ("mixed" or
             "float32": float32).
