@@ -44,7 +44,6 @@ REFLECTION_SIGNS = (
     1.0,
     -1.0,
 )  # candidate sign c of each excited manifold; the ground has c = +1, as u (x) u ignores a global sign
-COMPLEX_PARTS = 2  # real coordinates of an off-diagonal rho_ij: Re, then Im (liouvillian.hermitian_maps)
 MIRROR_WEIGHT = np.sqrt(
     0.5
 )  # entries of a normalised mirror-pair eigenvector (e_i +- e_j) / sqrt(2)
@@ -153,7 +152,7 @@ def _coordinate_table(n: int) -> np.ndarray:
     table = np.diag(np.arange(n))
     # row-major pairs, the order of x (liouvillian.hermitian_maps)
     i, j = np.triu_indices(n, 1)
-    table[i, j] = table[j, i] = n + COMPLEX_PARTS * np.arange(i.size)
+    table[i, j] = table[j, i] = n + native.COMPLEX_PARTS * np.arange(i.size)
     return table
 
 

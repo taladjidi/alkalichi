@@ -53,7 +53,6 @@ QUANTISATION_AXIS = (
     "z"  # atom axis: a field along it drives pi (Delta m = 0) transitions
 )
 ORTHOGONAL_AXIS = "x"  # atom axis of a polarisation orthogonal to the quantisation axis
-ATOM_AXES = ("x", "y", QUANTISATION_AXIS)  # Cartesian axes of the atom's dipoles
 LAB_POLARISATIONS = ("x", "y")  # lab axes of a linear polarisation; beams along lab z
 DEFAULT_POLARISATION = "x"  # lab polarisation when none is given
 
@@ -345,8 +344,6 @@ def _transverse_levels(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
     for line, axis in axes.items():
         if axis != QUANTISATION_AXIS:
             marks[basis.excited[line]] = 1
-        else:
-            pass
     return marks
 
 
@@ -367,8 +364,6 @@ def half_turn_sector(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
         for j in range(i + 1, n):
             if parity[i] == parity[j]:
                 indices.extend((k, k + 1))
-            else:
-                pass
             k += 2
     return np.array(indices, dtype=int)
 
@@ -397,8 +392,6 @@ def _dephasing_mask(basis: Basis, line: str) -> np.ndarray:
     for other in basis.lines:
         if other != line:
             mask = mask + coherence_mask(n, basis.excited[line], basis.excited[other])
-        else:
-            pass
     return mask
 
 
@@ -556,8 +549,6 @@ def build_full_superoperators(
     if basis.resolution == "hyperfine":
         # isotropic coupling (axis_dipole): no sector, so every line is stored along z
         axes = dict.fromkeys(basis.lines, QUANTISATION_AXIS)
-    else:
-        pass
     return _axis_superoperators(basis, factor, axes)
 
 

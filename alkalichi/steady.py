@@ -249,16 +249,15 @@ def steady_state(liouvillian, source, trace_row, solver: str | None = None) -> A
     matrix = jnp.asarray(liouvillian).at[..., 0, :].set(trace_row)
     rhs = (-jnp.asarray(source)).at[..., 0].set(1.0)
     if solver is None:
-        solver = "float32" if get_precision() == "float32" else "float64"
-    else:
-        pass
-    if solver == "float64":
-        return jnp.linalg.solve(matrix, rhs[..., None])[..., 0]
-    elif solver == "mixed":
-        return _mixed_solve(
-            matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]), REFINEMENT_STEPS
-        )
-    elif solver == "float32":
-        return _mixed_solve(matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]), 0)
-    else:
-        raise ValueError(f"unknown solver {solver!r}; known: {SOLVERS}")
+        solver = get_precision()
+    match solver:
+        case "float64":
+            return jnp.linalg.solve(matrix, rhs[..., None])[..., 0]
+        case "mixed":
+            return _mixed_solve(
+                matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]), REFINEMENT_STEPS
+            )
+        case "float32":
+            return _mixed_solve(matrix, jnp.broadcast_to(rhs, matrix.shape[:-1]), 0)
+        case _:
+            raise ValueError(f"unknown solver {solver!r}; known: {SOLVERS}")

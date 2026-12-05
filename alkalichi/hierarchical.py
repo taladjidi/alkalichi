@@ -20,6 +20,7 @@ from jax import Array, tree_util
 
 LEAF_SIZE = 512  # rows of the largest dense diagonal block; fastest of 128-2048 for the radial convolution of 8 fields at n = 1024, 2048, 4096 (Apple M3 Max CPU, float64, measured 2026-12-02)
 FIRST_SAMPLES = 64  # random columns of the first range sample of a block, doubled until it holds the block; off-diagonal ranks of the radial convolution are 28-33 at n = 1024-4096, rtol 1e-12 (measured)
+MATRIX_NDIM = 2  # a matrix is a 2D array
 SEED = 0  # seed of the range samples, so that the factors are reproducible
 RANGE_SHARE = 0.5  # fraction of a block's error allowed to its range sample; the truncated singular values get what the sample leaves
 
@@ -71,7 +72,7 @@ def compress(matrix: np.ndarray, rtol: float) -> HierarchicalMatrix:
         ValueError: If the matrix is not square or not finite, or rtol is not positive.
     """
     matrix = np.asarray(matrix, dtype=float)
-    square = matrix.ndim == 2 and matrix.shape[0] == matrix.shape[1]
+    square = matrix.ndim == MATRIX_NDIM and matrix.shape[0] == matrix.shape[1]
     if not (square and rtol > 0 and np.all(np.isfinite(matrix))):
         raise ValueError(
             f"need a square finite matrix and rtol > 0, got shape {matrix.shape}, rtol {rtol}"

@@ -83,6 +83,8 @@ ERROR_BATCHES = 16  # independent atom batches for the standard error; the error
 ANNULUS_MEAN_SQUARE = (
     0.5  # the area mean of r^2 over an annulus a < r < b is (a^2 + b^2) / 2
 )
+BEAM_MAPS_NDIM = 3  # (n_beams, n_x, n_y)
+SINGLE_MAP_NDIM = 2  # (n_x, n_y), one beam
 MIN_EDGES = 2  # one radial bin needs two edges
 PROBES = 32  # points per segment where each beam's intensity curvature is probed: spacing <= 1 us x 1000 m/s / 31 = 32 um (a fast atom, 3.7 u at 150 C, over one 1 us step), about the curvature length w / 2 of the narrowest defect, 60 um (HANDOFF two-beam goal)
 NO_PIECES = math.inf  # Sampling.field_tolerance of a one-beam medium by default: segments are never cut, one exact step each
@@ -446,9 +448,9 @@ def _beam_axis(maps, medium: ReferenceMedium) -> tuple[Array, bool]:
     """
     maps = jnp.asarray(maps)
     n_beams = len(medium.beams)
-    if maps.ndim == 3 and maps.shape[0] == n_beams:
+    if maps.ndim == BEAM_MAPS_NDIM and maps.shape[0] == n_beams:
         return maps, True
-    elif maps.ndim == 2 and n_beams == 1:
+    elif maps.ndim == SINGLE_MAP_NDIM and n_beams == 1:
         return maps[None], False
     else:
         raise ValueError(

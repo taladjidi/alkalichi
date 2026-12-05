@@ -519,7 +519,4 @@ def advance(
     if most > capacity:
         width = 1 << (most - 1).bit_length()  # next power of two >= most
         final, events = _advance(ensemble, key, jnp.asarray(step), kinetics, width)
-
-    else:
-        pass  # every event fits the record
     return final, events

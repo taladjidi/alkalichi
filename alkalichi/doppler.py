@@ -4,7 +4,9 @@ import math
 
 import numpy as np
 
-VELOCITY_CUTOFF = 6.0  # |v|/u; Gaussian weight exp(-36) = 2.3e-16 (derivations/doppler)
+VELOCITY_CUTOFF = (
+    6.0  # |v|/u; Gaussian weight exp(-36) = 2.3e-16 (docs/derivations/doppler.md)
+)
 MIN_POINTS = 3  # nodes; smallest odd mesh that is a trapezoid rule with a centre node
 MAX_POINTS = 40001  # nodes; search cap, 24x the 1689 of the Rb87 D2 resonance at 423 K
 
@@ -110,8 +112,6 @@ def velocity_points(
         )
         if error <= tolerance:
             return n_points
-        else:
-            pass
     raise ValueError(
         f"no mesh up to {MAX_POINTS} nodes meets tolerance {tolerance:.3g}"
     )

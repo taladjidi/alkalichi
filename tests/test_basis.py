@@ -5,8 +5,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from alkalichi.basis import build_basis
-from alkalichi.liouvillian import ATOM_AXES, axis_dipole
+from alkalichi.liouvillian import axis_dipole
 
+ATOM_AXES = ("x", "y", "z")  # Cartesian axes of the atom's dipoles
 CONFIGS = [
     (isotope, lines)
     for isotope in ("Rb87", "Rb85")

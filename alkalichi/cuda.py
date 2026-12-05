@@ -26,7 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from alkalichi import native
-from alkalichi.table import _default_solver
+from alkalichi.table import default_solver
 
 LIBRARY = "_alkalichi_cuda"  # CMake target of native/cuda, PREFIX ""
 AK_DEVICE = 3  # ak_memory AK_DEVICE in native/include/alkalichi/backend.h
@@ -353,7 +353,7 @@ def _solver_precision(solver: str | None) -> int:
     Raises:
         ValueError: If solver is not None and not in SOLVER_PRECISIONS.
     """
-    name = _default_solver("gpu") if solver is None else solver
+    name = default_solver("gpu") if solver is None else solver
     if name in SOLVER_PRECISIONS:
         return SOLVER_PRECISIONS[name]
     else:

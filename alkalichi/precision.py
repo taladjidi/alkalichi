@@ -25,8 +25,6 @@ def set_precision(precision: str) -> None:
     if precision in PRECISIONS:
         if precision != _precision:
             jax.clear_caches()  # traced computations baked the old precision in
-        else:
-            pass  # same precision, nothing to clear
         _precision = precision
     else:
         raise ValueError(f"unknown precision {precision!r}; known: {PRECISIONS}")
