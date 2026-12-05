@@ -8,17 +8,19 @@
 
 // The pixel work of the tier-2 plane slab on packed vectors [g][P] of one velocity class: the
 // operator A M y, its residual b - A M y, its preconditioner M y, the dwell time, the warm start
-// and the chi readout.
+// and the chi readout. A `stride` is the doubles between a vector's g components: P for the ABI's
+// vectors (ak_slab_apply's y and out, delta, the initial state), ak_slab_solve's padded stride for
+// its own (slab_solve.cpp), whose entries past P the pixel work neither reads nor writes.
 
 ClassTables class_tables(const Slab& s, int64_t v);
 
-// out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); pass 1 stores
-// M y in out and pass 3 subtracts the convolution from it in place (out == y or disjoint: each
-// pixel's y is read before its M y is stored).
+// out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components), y and out of
+// one stride; pass 1 stores M y in out and pass 3 subtracts the convolution from it in place (out
+// == y or disjoint: each pixel's y is read before its M y is stored).
 class OperatorRows : public RowWork {
   public:
-    OperatorRows(const Slab& s, ClassTables k, const double* y, double* out)
-        : s_(s), k_(k), y_(y), out_(out) {}
+    OperatorRows(const Slab& s, ClassTables k, const double* y, double* out, int64_t stride)
+        : s_(s), k_(k), y_(y), out_(out), stride_(stride) {}
     void fill(int64_t x, double* rows) const override;
     void drain(int64_t x, const double* rows) const override;
 
@@ -27,18 +29,20 @@ class OperatorRows : public RowWork {
     ClassTables k_;
     const double* y_;
     double* out_;
+    int64_t stride_;
 };
 
 // r = b - A M y = m G * [m (S - S0) p_th + (gamma_c + S) M y] - M y in one convolution
 // (convolve_box with g components): the right-hand side b = m G * [m (S - S0) p_th] is never
-// formed. y null is y = 0 (then r = b). Stores x = M y in `stored` unless it is null; per box row
-// x, sums[2 x] = |r|^2 over the row's mask segment and sums[2 x + 1] = |m (S - S0) p_th|^2 over
-// its window part.
+// formed. y null is y = 0 (then r = b). y and out have `stride`; stores x = M y in `stored`
+// ([g][P]) unless it is null; per box row x, sums[2 x] = |r|^2 over the row's mask segment and
+// sums[2 x + 1] = |m (S - S0) p_th|^2 over its window part.
 class ResidualRows : public RowWork {
   public:
     ResidualRows(const Slab& s, ClassTables k, const double* thermal, const double* y, double* out,
-                 double* stored, double* sums)
-        : s_(s), k_(k), thermal_(thermal), y_(y), out_(out), stored_(stored), sums_(sums) {}
+                 int64_t stride, double* stored, double* sums)
+        : s_(s), k_(k), thermal_(thermal), y_(y), out_(out), stride_(stride), stored_(stored),
+          sums_(sums) {}
     void fill(int64_t x, double* rows) const override;
     void drain(int64_t x, const double* rows) const override;
 
@@ -48,6 +52,7 @@ class ResidualRows : public RowWork {
     const double* thermal_;
     const double* y_;
     double* out_;
+    int64_t stride_;
     double* stored_;
     double* sums_;
 };
@@ -60,15 +65,16 @@ double dwell_time(const Slab& s, const double* intensity, int32_t threads, doubl
 // Needs lookup_nodes.
 std::vector<double> drive_strength(const Slab& s, const double* thermal, int32_t threads);
 
-// delta = M y of one class: the interpolated M per window pixel, M0 off the window (the x = M y
-// that OperatorRows stores, without the pump and the convolution). Needs the slab prepared.
-void apply_preconditioner(const Slab& s, ClassTables k, const double* y, double* delta,
-                          int32_t threads);
+// delta ([g][P]) = M y (y of `stride`) of one class: the interpolated M per window pixel, M0 off
+// the window (the x = M y that OperatorRows stores, without the pump and the convolution). Needs
+// the slab prepared.
+void apply_preconditioner(const Slab& s, ClassTables k, const double* y, int64_t stride,
+                          double* delta, int32_t threads);
 
-// y = M^-1 delta of one class: the interpolated M solved by LU per window pixel, (1 - tau S0)
-// delta off the window. Needs the slab prepared with tau.
+// y (of `stride`) = M^-1 delta ([g][P]) of one class: the interpolated M solved by LU per window
+// pixel, (1 - tau S0) delta off the window. Needs the slab prepared with tau.
 void warm_start(const Slab& s, ClassTables k, double tau, const double* delta, double* y,
-                int32_t threads);
+                int64_t stride, int32_t threads);
 
 // chi [Wx][Wy] complex interleaved of the deviation [V][g][P] (delta = 0 off the mask), from one
 // readout table.

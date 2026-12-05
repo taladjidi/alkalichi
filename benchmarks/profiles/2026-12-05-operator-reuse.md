@@ -45,3 +45,22 @@ call, cold solves, median of 4 (2 runs x cold_1, cold_2):
 | 512² | 11.26 | 1.88 | 2.82 | 36.4 ns (5.87 s, 615 calls) |
 
 So a padded stride is worth about 3.5 % at 256² and 7.7 % at 512² of a solve.
+
+## Padded component stride (second half of lever 2)
+
+The solve's own vectors (Krylov basis, y) put their g components at a padded stride: P rounded
+up to 128 B lines, plus one line if the count is even (65552 at 256², 262160 at 512²). The ABI
+layout [V][g][P] is unchanged; warm_start, the residual pass and apply_preconditioner convert as
+they run. Same configuration and runs as above, against the reuse build (b1bfd48):
+
+| | reuse | padded | change |
+|---|---|---|---|
+| 256² cold solve | 1.330 [1.312-1.355] | 1.257 [1.242-1.279] | -5.5 % |
+| 256² warm slab | 0.188 [0.154-0.196] | 0.174 [0.143-0.182] | -7.1 % |
+| 512² cold solve | 5.859 [5.829-5.912] | 5.385 [5.350-5.425] | -8.1 % |
+| 512² warm slab | 0.902 [0.768-1.112] | 0.807 [0.693-0.980] | -10.5 % |
+
+Pass-1 rows stage -17 % (256²) and -25 % (512²) cold; sweeps -0.4 to -0.9 % cold. Operator
+calls identical; chi within 2.9e-15 of max|chi| of b1bfd48 (base run to run: 1.5e-15).
+Both halves together against df08772: 256² cold 1.470 → 1.257 s (-14.5 %), warm 0.211 → 0.174 s
+(-17.5 %); 512² cold 6.492 → 5.385 s (-17.1 %), warm 0.998 → 0.807 s (-19.1 %).

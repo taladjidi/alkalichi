@@ -9,8 +9,11 @@
 // residual from its basis (A M V = V Hbar holds to rounding with or without orthogonality): if
 // that meets the tolerance too, the class ends with delta = M y and no operator call; else, and
 // after a breakdown, a NaN or a cycle that ran out, the true residual is recomputed and the next
-// cycle restarts from it. A NaN residual ends the class and is reported as NaN. Also ak_combine,
-// the linear combination that forms a march start, in chunks of one huge page's size.
+// cycle restarts from it. A NaN residual ends the class and is reported as NaN. The solve's own
+// vectors (basis, y) put their g components padded_stride(P) doubles apart, the initial state and
+// delta keep the ABI's P: warm_start, ResidualRows and apply_preconditioner convert as they go.
+// Also ak_combine, the linear combination that forms a march start, in chunks of one huge page's
+// size.
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +32,10 @@
 namespace {
 
 constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep (64 KiB, in L1/L2)
-constexpr int64_t EXTRA_VECTORS = 1;  // y next to the restart + 1 basis vectors
+// Doubles per cache line: 128 B on Apple M (sysctl hw.cachelinesize = 128 on the M3 Max), two lines
+// of x86-64's 64 B.
+constexpr int64_t CACHE_LINE = 16;
+constexpr int64_t EXTRA_VECTORS = 1; // y next to the restart + 1 basis vectors
 constexpr int64_t LANES =
     8; // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 // Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1. 256,
@@ -50,9 +56,12 @@ constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
 constexpr int STAGE_READOUT = STAGE_SETUP + 1;
 static_assert(STAGE_READOUT + 1 == AK_SLAB_SOLVE_STAGES, "stage_ms layout of ak_slab_report");
 
-// What the sweep chunks read and write: vectors of n = g P doubles and the per-chunk sums.
+// What the sweep chunks read and write: vectors of n = g stride doubles, component c at c stride
+// with its P pixels first and zeros up to stride, and the per-chunk sums.
 struct Vectors {
     int64_t n;
+    int64_t stride; // padded_stride(pixels)
+    int64_t pixels; // P
     int32_t restart;
     double* basis; // [restart + 1][n]
     double* y;
@@ -73,6 +82,32 @@ struct Krylov {
 };
 
 double* column(const Vectors& vec, int64_t i) { return vec.basis + i * vec.n; }
+
+// Doubles between the g components of the solve's vectors: P rounded up to an odd number of cache
+// lines, so that a pixel's components fall in distinct sets of a cache of any power-of-two set
+// count. At P a power of two they shared sets: pass 1 took 10.92 ns per pixel at 256^2 against 9.60
+// at 250^2 (benchmarks/profiles/2026-12-05-operator-reuse.md).
+int64_t padded_stride(int64_t pixels) {
+    const int64_t lines = (pixels + CACHE_LINE - 1) / CACHE_LINE;
+    return (lines % 2 == 0 ? lines + 1 : lines) * CACHE_LINE;
+}
+
+// Zeroes the entries [P, stride) of each component of v, which no row function writes.
+void zero_padding(const Vectors& vec, double* v) {
+    for (int64_t c = 0; c < vec.n; c += vec.stride) {
+        std::fill(v + c + vec.pixels, v + c + vec.stride, 0.0);
+    }
+}
+
+// zero_padding of the basis and y. The sweeps' norms and dots run over the padding: a NaN that a
+// sweep left there in an earlier class or solve (a NaN coefficient times 0) would enter every one
+// of the next class.
+void clear_padding(const Vectors& vec) {
+    for (int64_t i = 0; i <= vec.restart; ++i) {
+        zero_padding(vec, column(vec, i));
+    }
+    zero_padding(vec, vec.y);
+}
 
 int64_t chunk_count(const Vectors& vec) { return (vec.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK; }
 
@@ -247,7 +282,8 @@ void scale_sweep(Krylov& kr, double factor, double* w) {
 
 // out = A M y.
 void apply_operator(Krylov& kr, const double* y, double* out) {
-    convolve_box(kr.s, OperatorRows(kr.s, kr.k, y, out), kr.s.n_ground, kr.threads, kr.stage_ms);
+    convolve_box(kr.s, OperatorRows(kr.s, kr.k, y, out, kr.vec.stride), kr.s.n_ground, kr.threads,
+                 kr.stage_ms);
     ++kr.calls;
 }
 
@@ -300,7 +336,7 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
 // delta = M y, the solution, without the operator's convolution.
 void store_solution(Krylov& kr) {
     const Clock::time_point start = Clock::now();
-    apply_preconditioner(kr.s, kr.k, kr.vec.y, kr.delta, kr.threads);
+    apply_preconditioner(kr.s, kr.k, kr.vec.y, kr.vec.stride, kr.delta, kr.threads);
     kr.moved += 2;
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
@@ -316,7 +352,8 @@ struct Residual {
 Residual true_residual(Krylov& kr, const double* thermal, const double* y, double* r) {
     std::vector<double> sums(static_cast<std::size_t>(RESIDUAL_SUMS * kr.s.box_x), 0.0);
     double ms[AK_SLAB_STAGES] = {};
-    convolve_box(kr.s, ResidualRows(kr.s, kr.k, thermal, y, r, kr.delta, sums.data()),
+    convolve_box(kr.s,
+                 ResidualRows(kr.s, kr.k, thermal, y, r, kr.vec.stride, kr.delta, sums.data()),
                  kr.s.n_ground, kr.threads, ms);
     if (y != nullptr) {
         ++kr.calls;
@@ -338,9 +375,10 @@ Residual true_residual(Krylov& kr, const double* thermal, const double* y, doubl
 // without drive): b - A M y from the operator, or formed from the last cycle's basis when that met
 // the tolerance.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
+    clear_padding(kr.vec);
     if (initial != nullptr) {
         const Clock::time_point start = Clock::now();
-        warm_start(kr.s, kr.k, tau, initial, kr.vec.y, kr.threads);
+        warm_start(kr.s, kr.k, tau, initial, kr.vec.y, kr.vec.stride, kr.threads);
         kr.stage_ms[STAGE_SETUP] += elapsed_ms(start);
     } else {
         std::fill(kr.vec.y, kr.vec.y + kr.vec.n, 0.0);
@@ -350,7 +388,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
         true_residual(kr, problem.thermal, initial != nullptr ? kr.vec.y : nullptr, r);
     const double reference = tau * first.drive; // the deviation the drive builds in one dwell
     if (reference == 0.0) {
-        std::fill(kr.delta, kr.delta + kr.vec.n, 0.0);
+        std::fill(kr.delta, kr.delta + kr.s.n_ground * kr.s.pixels, 0.0);
         return 0.0;
     }
     const double atol = problem.tolerance * reference;
@@ -387,8 +425,10 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         prepare(s, ctx, report.tau, p.intensity);
     }
     report.stage_ms[STAGE_SETUP] += elapsed_ms(start);
-    const int64_t n = s.n_ground * s.pixels;
-    const int64_t restart = p.restart; // int64 before the arithmetic below
+    const int64_t stride = padded_stride(s.pixels);
+    const int64_t n = s.n_ground * stride;        // doubles of one of the solve's vectors
+    const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
+    const int64_t restart = p.restart;            // int64 before the arithmetic below
     const int64_t count = (restart + 1 + EXTRA_VECTORS) * n;
     // else: the last solve's vectors: their pages are already faulted in
     if (s.vectors == nullptr ||
@@ -407,11 +447,11 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         Krylov kr{s,
                   class_tables(s, v),
                   threads,
-                  {n, p.restart, basis, basis + (restart + 1) * n, partial},
-                  deviation + v * n,
+                  {n, stride, s.pixels, p.restart, basis, basis + (restart + 1) * n, partial},
+                  deviation + v * packed,
                   report.stage_ms};
         const double residual =
-            solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau);
+            solve_class(kr, p, initial != nullptr ? initial + v * packed : nullptr, report.tau);
         report.residual = worst(report.residual, residual);
         report.operator_calls += kr.calls;
         report.formed_classes += kr.formed ? 1 : 0;

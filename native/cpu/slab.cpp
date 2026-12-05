@@ -314,7 +314,7 @@ extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx
         if (status != AK_OK) {
             return status;
         }
-        const OperatorRows rows(*found, class_tables(*found, velocity), y, out);
+        const OperatorRows rows(*found, class_tables(*found, velocity), y, out, found->pixels);
         if (stage_ms != nullptr) {
             std::fill(stage_ms, stage_ms + AK_SLAB_STAGES, 0.0);
         }
