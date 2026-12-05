@@ -28,10 +28,12 @@ from alkalichi.two_beam_chi import (
     interpolate_two_beam_chi,
     lattice_axis,
 )
-from conftest import GAMMA_SELF_RATIO
+from conftest import (
+    GAMMA_SELF_RATIO,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as FLUID_WAIST,
+)
 
-TEMPERATURE = 423.15  # K; 150 C, owner (swimmer experiment, arXiv 2512.09028)
-FLUID_WAIST = 2.23e-3  # m; owner fluid waist
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_DETUNING = 2e9  # Hz from D1 F=2 -> F'=2, as tests/test_two_beam.py
 N_VELOCITY = 17  # default_velocity_points of both lines at this cell (measured)

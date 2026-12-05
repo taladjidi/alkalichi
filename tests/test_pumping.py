@@ -33,11 +33,16 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import production_basis
+from conftest import (
+    CHI_SLACK,
+    OWNER_DETUNING as DETUNING,
+    OWNER_POWER as POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
+)
 from test_nonlocal_chi import _gaussian
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C
-DETUNING = -2e9  # Hz from F=2 -> F'=3
-WAIST = 2.23e-3  # m; owner beam
 NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 ISOTOPE_RTOL = (
     1e-14  # relative; readout ratio measured 3.3e-16 (5 classes, 3 nodes, -2 GHz)
@@ -48,13 +53,10 @@ N_KEPT = 5  # one per m -> -m orbit: F = 1 m = -1, 0 and F = 2 m = -2, -1, 0
 MULTIPLICITY = (2, 1, 2, 2, 1)  # sublevels per kept population: +-m, or m = 0
 THERMAL_SUBLEVEL = 1 / 8  # 1/(2(2I + 1)) per ground sublevel (docs/explanation/obe.md)
 ASYMMETRY = 1e-10  # relative to max |S|: 100 x native.REFLECTION_RTOL; measured symmetry residual 1.1e-15
-POWER = 5.0  # W; owner working point
 WINDOW = 32  # pixels per side of the plane window
 WINDOW_CENTRE = (WINDOW - 1) / 2  # pixel index of the window centre
-WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_slab_solve_native.py
 RADIAL_NODES, RADIAL_EXTENT = 256, 25e-3  # radial grid of tests/test_nonlocal_chi.py, m
 TIGHT_TOLERANCE = 1e-10  # relative residual of the reduced-against-full solves
-CHI_SLACK = 10.0  # max |d chi| / max |chi - chi_zero| over tolerance (tests/test_slab_solve_native.py); measured 0.51 radial, 0.023 native, 0.008 jax
 DEVIATION_SLACK = 100.0  # max |d delta| / max |delta| over tolerance; measured 25 radial, 6.9 native, 0.77 jax
 REDUCTION_CASES = [
     pytest.param(

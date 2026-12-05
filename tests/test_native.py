@@ -33,6 +33,8 @@ from alkalichi.table import table_intensities
 from conftest import (
     ATOM_RESONANCE,
     COMPILER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
     STATUS_FALLBACK,
     STATUS_POLES,
     TWO_LEVEL_RANK,
@@ -47,8 +49,6 @@ ZEEMAN_ORDER = (
     11, 5, 23, 25, 24, 26, 41, 10, 42, 12, 27, 29, 50, 28, 30, 8, 49, 37, 39, 48, 14, 38, 40, 7, 47, 13,
     35, 46, 19, 17, 33, 31, 52, 22, 2, 1, 4, 20, 18, 0, 6, 3, 9, 15, 16, 21, 32, 34, 36, 43, 44, 45, 51,
 )  # fmt: skip
-TEMPERATURE = 423.15  # K; owner table (Note 5)
-WAIST = 2.23e-3  # m; owner table (Note 5)
 DELTA_LAB = -2e9  # Hz, lab detuning from F2_F3p
 OMEGAS = (1e7, 1e9)  # rad/s
 AK_PLAN_ERROR = 5  # ak_status AK_E_PLAN in backend.h

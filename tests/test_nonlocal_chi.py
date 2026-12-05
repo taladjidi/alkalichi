@@ -52,11 +52,16 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import production_basis
-from conftest import D2_WAVELENGTH
+from conftest import (
+    D2_WAVELENGTH,
+    OWNER_DETUNING as DETUNING,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH,
+)
 from jax import tree_util
 from scipy import integrate, special
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C
 PLANE_METHODS = [
     pytest.param(
         "native",
@@ -72,8 +77,6 @@ PLANE_METHODS = [
     ),
     "jax",
 ]  # chi_map solvers of a plane grid
-DETUNING = -2e9  # Hz from F=2 -> F'=3
-WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
 SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
@@ -671,7 +674,7 @@ def test_plane_window_matches_radial_grid_in_production(method):
     # (1.6e-4 and 2.2e-4 at sigma_vc = sigma_SE).
     table = build_pumping_table(TEMPERATURE, DETUNING)
     transport = default_transport(table)
-    x = (np.arange(64) - 31.5) * (12e-3 / 64)
+    x = (np.arange(64) - 31.5) * (OWNER_WINDOW_WIDTH / 64)
     plane = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)
     radial_nodes = radial_grid(1024, 25e-3)
     radial = nonlocal_medium(radial_nodes, table, transport)

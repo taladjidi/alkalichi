@@ -22,9 +22,9 @@ from alkalichi.pumping import (
 from alkalichi.steady import Drive
 from alkalichi.susceptibility import collision_rates
 from alkalichi.table import production_basis
+from conftest import OWNER_TEMPERATURE as TEMPERATURE
 from jax import Array
 
-TEMPERATURE = 423.15  # K; 150 C, owner
 LOCAL_RATE = 1e4  # s^-1; Gamma_loc, nonzero so the transit term enters
 CLASS_DETUNINGS = (
     -2e10,

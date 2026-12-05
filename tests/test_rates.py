@@ -13,9 +13,8 @@ from alkalichi.rates import (
     transit_rate,
     vapour_pressure,
 )
+from conftest import OWNER_TEMPERATURE as T_OWNER, OWNER_WAIST as WAIST
 
-T_OWNER = 423.15  # K
-WAIST = 2.23e-3  # m
 T_ROOM = 298.15  # K
 VAPOUR_PRESSURE_TORR_EXPECTED = 3.92e-7  # torr; Steck Table 2
 VAPOUR_PRESSURE_REL = 0.051  # relative tolerance, 3.92(20)e-7

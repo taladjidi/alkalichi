@@ -33,6 +33,12 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import build_pumping_table
 from conftest import (
+    DARK_CHI_RTOL,
+    OWNER_DETUNING as DETUNING,
+    OWNER_POWER as POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
     SYNTHETIC_GROUND,
     class_reference,
@@ -45,11 +51,6 @@ from conftest import (
 from jax import tree_util
 from test_nonlocal_chi import TRANSIT_TABLE, _tier1
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
-DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
-WAIST = 2.23e-3  # m; owner beam
-POWER = 5.0  # W; owner working point
-WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_slab_cuda.py
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 FEW_CLASSES = 3  # velocity classes of the few-classes test: fewer than metal.LANES
 GRID_LANES_AT = (
@@ -84,7 +85,6 @@ FORCING_SCALE = (
     1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
 )
 HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start or another stopping step, as device acceptance's (tests/test_slab_cuda.py CHI_SLACK; 1.8 measured, 128^2 to 512^2 vortex march)
-DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_cuda.py)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
 DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
 WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")

@@ -43,12 +43,11 @@ from alkalichi.susceptibility import (
     trapping_fixed_point,
 )
 from alkalichi.table import build_chi_table
+from conftest import OWNER_TEMPERATURE as T_OWNER, OWNER_WAIST as WAIST
 from pytest import approx
 from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
 
-T_OWNER = 423.15  # K; owner cell temperature
-WAIST = 2.23e-3  # m; owner beam waist
 WAISTS = (1.115e-3, 2.23e-3, 4.46e-3)  # m; owner waist halved and doubled
 FAR_DETUNINGS = (-5e9, -10e9, -20e9)  # Hz from F2_F3p; owner far-detuning set
 ZEEMAN_DETUNINGS = (0.0, -2e9, -5e9, -20e9, -300e9)  # Hz from F2_F3p; resonance to tail

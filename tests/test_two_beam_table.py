@@ -33,9 +33,13 @@ from alkalichi.pumping import (
     two_beam_pumping,
 )
 from alkalichi.susceptibility import collision_rates, core_detuning
+from conftest import (
+    CHI_SLACK,
+    OWNER_TEMPERATURE as GROWTH_TEMPERATURE,
+    OWNER_TEMPERATURE as TEMPERATURE,
+)
 from test_nonlocal_chi import _gaussian
 
-TEMPERATURE = 423.15  # K; 150 C, owner
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
 NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
@@ -85,7 +89,6 @@ NATIVE_DEFECT = (
     0.4e-3,
 )  # W/m^2, m, m; peak, 1/e^2 radius and x offset of the defect map, inside MIXED_DEFECT
 NATIVE_WARM = 0.98  # power of the warm slab, as after 2 % absorption
-CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over the tolerance (chi_map's contract)
 ZEEMAN_SLOW = 18  # 8 populations + Re, Im of 5 Delta m = 2, 4 same-F coherences
 ZEEMAN_KEPT = 10  # one per mirror orbit: 5 populations, Re of the 3 self-mirrored coherences, Re, Im of the (-2, 0) ~ (0, 2) pair
 HYPERFINE_SLOW = 2  # F = 1 and F = 2 populations
@@ -591,7 +594,6 @@ def test_native_defect_above_the_last_node_is_the_jax_clamp():
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
 
 
-GROWTH_TEMPERATURE = 423.15  # K; 150 C, owner
 GROWTH_FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-05
 GROWTH_DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-05
 DEFECT_FLUID_INTENSITY = 1e6  # W/m^2; uniform fluid, the table's FLUID_INTENSITY_MAX

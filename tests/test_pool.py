@@ -17,7 +17,12 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
 from alkalichi.table import table_intensities
-from conftest import COMPILER
+from conftest import (
+    COMPILER,
+    OWNER_DETUNING as FORK_DETUNING,
+    OWNER_TEMPERATURE as FORK_TEMPERATURE,
+    OWNER_WAIST as FORK_WAIST,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "tests" / "native" / "pool_stress.cpp"
@@ -25,9 +30,6 @@ SOURCES = (ROOT / "native" / "cpu" / "pool.cpp",)
 COMPILE_FLAGS = ("-std=c++20", "-O1", "-pthread")
 SKIP_EXIT = 77  # exit status of a case that cannot run here (pool_stress.cpp)
 CASE_TIMEOUT = 60.0  # s; every case finishes in under 2 s on the M3 Max and the x86 box
-FORK_TEMPERATURE = 423.15  # K; owner table (Note 5)
-FORK_WAIST = 2.23e-3  # m; owner table (Note 5)
-FORK_DETUNING = -2e9  # Hz from F2_F3p
 FORK_CLASSES = 41  # velocity nodes: classes split over the pool threads
 FORK_NODES = 49  # intensity nodes over 1-1e6 W/m^2
 AFFINITY_CPUS = 2  # CPUs of the affinity mask the max_threads case runs under

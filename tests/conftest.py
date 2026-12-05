@@ -44,6 +44,15 @@ COMPILER = os.environ.get("CXX") or shutil.which(
 D2_DECAY_RATE = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3
 D2_REDUCED_DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3
 D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
+OWNER_TEMPERATURE = 423.15  # K; owner regime, 150 C
+OWNER_WAIST = 2.23e-3  # m; owner beam waist
+OWNER_DETUNING = -2e9  # Hz from F=2 -> F'=3
+OWNER_POWER = 5.0  # W; owner working point
+OWNER_WINDOW_WIDTH = (
+    12e-3  # m; plane window of the slab tests, box 150^2 at 64, 300^2 at 128
+)
+CHI_SLACK = 10.0  # max |d chi| / max |chi - chi_zero| over the tolerance of the slab tests; measured 0.51 radial, 0.023 native, 0.008 jax
+DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly
 NUMBER_DENSITY = 1e19  # m^-3; test atomic density of the steady and trajectory tests
 RB87_MASS = 1.44316089500e-25  # kg; Steck Rb87 Table 1
 SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class

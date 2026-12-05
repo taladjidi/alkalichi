@@ -24,9 +24,14 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import build_pumping_table, interpolation_weights
 from conftest import (
+    DARK_CHI_RTOL,
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
     LOOKUP_NODE_COUNTS,
+    OWNER_DETUNING as DETUNING,
+    OWNER_POWER as POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SLAB_MAX_RESTART,
@@ -40,10 +45,6 @@ from conftest import (
 )
 from jax import tree_util
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
-DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
-WAIST = 2.23e-3  # m; owner beam
-POWER = 5.0  # W; owner working point
 WINDOW_WIDTH = (
     12e-3  # m; plane window of tests/test_slab_solve_native.py, box 150^2 at 64
 )
@@ -56,7 +57,6 @@ OPERATOR_RTOL = (
     1e-12  # relative L2 of A M y = A y at tau = 0, as tests/test_slab_native.py RTOL
 )
 SEED = 20261202  # random y
-DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_solve_native.py)
 COMBINE_SHAPE = (
     3,
     5,

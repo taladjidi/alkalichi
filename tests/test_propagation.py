@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from alkalichi.ballistic import plane_grid
 from alkalichi.propagation import field_intensity, gaussian_field, propagate_slab
-from conftest import D2_WAVELENGTH
+from conftest import D2_WAVELENGTH, OWNER_WAIST as WAIST
 
 WAVENUMBER = 2 * math.pi / D2_WAVELENGTH  # rad/m
 POWER = 1.0  # W; owner regime
@@ -38,7 +38,6 @@ WEAK_LENGTH = (
 )
 
 # V7b: owner beam over a thin slab (L / z_R = 1e-3), alpha L = 1 so that L_eff = 0.63 L.
-WAIST = 2.23e-3  # m; owner beam
 HALF_WINDOW = 8e-3  # m; |E| at the edge 2.6e-6 of the peak
 KERR_LENGTH = 0.02  # m
 KERR_ALPHA = 50.0  # m^-1; chi_0 = i alpha / k (Re chi(0) subtracted upstream)

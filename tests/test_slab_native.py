@@ -30,6 +30,11 @@ from conftest import (
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
     LOOKUP_NODE_COUNTS,
+    OWNER_DETUNING as DETUNING,
+    OWNER_POWER as POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     SYNTHETIC_BOX,
     SYNTHETIC_CLASSES,
     SYNTHETIC_GROUND,
@@ -44,11 +49,6 @@ pytestmark = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
 )
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
-DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
-WAIST = 2.23e-3  # m; owner beam
-POWER = 5.0  # W; owner working point
-WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_nonlocal_chi.py:335, box 150^2 at 64, 300^2 at 128
 ODD_WIDTH = (
     14.5e-3  # m; window 64 in an odd box, 125^2: By // 2 + 1 = 63, last band 7 wide
 )

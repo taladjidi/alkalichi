@@ -38,6 +38,12 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import build_pumping_table
 from conftest import (
+    CHI_SLACK,
+    OWNER_DETUNING as DETUNING,
+    OWNER_POWER as POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SLAB_MAX_RESTART,
@@ -48,14 +54,8 @@ pytestmark = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
 )
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
-DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
-WAIST = 2.23e-3  # m; owner beam
-POWER = 5.0  # W; owner working point
-WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_nonlocal_chi.py, box 150^2 at 64, 300^2 at 128
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (benchmarks/bench_slab_stages.py)
-CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over tolerance
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
 POWER_DRIFT = (
     0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption

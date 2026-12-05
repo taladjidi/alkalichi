@@ -34,6 +34,9 @@ from conftest import (
     D2_DECAY_RATE as GAMMA,
     D2_REDUCED_DIPOLE as DIPOLE,
     NUMBER_DENSITY,
+    OWNER_DETUNING as LAB_DETUNING,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
     chi_from_readout,
 )
 
@@ -68,9 +71,6 @@ LAGUERRE_ORDER = (
 )
 EXIT_RTOL = 1e-11  # relative chi, absolute x; measured 1.0e-13, 4.7e-14
 # Production basis, 150 C, w = 2.23 mm, -2 GHz (reference_model.md section 1).
-TEMPERATURE = 423.15  # K
-WAIST = 2.23e-3  # m
-LAB_DETUNING = -2e9  # Hz from F=2 -> F'=3
 # rad/s; 7.46e9 is the 5 W peak, 64 W/cm^2 (reference_model.md section 2):
 # rabi_frequency(6.4e5 W/m^2, DIPOLE) = 7.4635e9
 PRODUCTION_RABI = (3e8, 1e9, 7.46e9)
