@@ -220,11 +220,12 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, co
 }
 
 // Pass 3 of a true residual on the mask: r = conv - x + rhs (x: stored, or none for a null
-// stored; rhs: none for null), computed in T and written in O; partial[block][RESIDUAL_NORM] = the
-// block's |r|^2 in float64 of the values before their rounding to O.
+// stored; rhs: none for null), computed in T, negated with `negate` (exactly) and written in O;
+// partial[block][RESIDUAL_NORM] = the block's |r|^2 in float64 of the values before their rounding
+// to O.
 template <class T, class O>
 __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, const Complex<T>* box,
-                                O* r, double* partial, int64_t slots) {
+                                bool negate, O* r, double* partial, int64_t slots) {
     const int64_t i = thread_index();
     double sums[1] = {0.0};
     const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
@@ -234,7 +235,7 @@ __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, con
             T value = component<T>(geo, box, c, i);
             value -= stored != nullptr ? stored[e] : T(0);
             value += rhs != nullptr ? static_cast<T>(rhs[e]) : T(0);
-            r[e] = static_cast<O>(value);
+            r[e] = static_cast<O>(negate ? -value : value);
             sums[0] += static_cast<double>(value) * value;
         }
     }
@@ -430,8 +431,8 @@ Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock
     convolve<T>(s, geo, stream);
     clock.mark(terms.call ? STAGE_DRAIN : STAGE_SETUP);
     const T* subtract = y == nullptr ? nullptr : terms.direct ? y : stored;
-    residual_kernel<T, O><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, subtract, terms.rhs, box,
-                                                                     r, sw.partial.get(), sw.slots);
+    residual_kernel<T, O><<<blocks(geo.plane), THREADS, 0, stream>>>(
+        geo, subtract, terms.rhs, box, terms.negate, r, sw.partial.get(), sw.slots);
     check_launch();
     reduce(sw, stream, blocks(geo.plane), RESIDUAL_SUMS);
     return {std::sqrt(sw.host[RESIDUAL_NORM]), std::sqrt(sw.host[RESIDUAL_DRIVE])};

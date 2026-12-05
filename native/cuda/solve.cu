@@ -1,13 +1,14 @@
 // Tier-2 plane slab solve on the GPU (ak_slab_solve of alkalichi/cuda.h): per velocity class,
 // right-preconditioned restarted GMRES with the semantics of the CPU solver
 // (native/cpu/slab_solve.cpp, jax.scipy.sparse.linalg.gmres): the vectors and their sweeps on the
-// device, the Hessenberg on the host (native/cpu/hessenberg.h). The basis is kept unnormalised,
-// V_i = scale_i U_i: the operator takes scale_i, the dots and the updates take it in their
-// coefficients, so no sweep rescales a vector. As on the CPU, a cycle whose estimate meets the
-// tolerance forms its residual from its basis; if that meets it too, the class ends with
-// delta = M y and no operator call, else the operator recomputes the true residual. Every true
-// residual b - A M y is one convolution of the drive plus the pump of M y (true_residual): b is
-// never formed, and the stopping reference tau |m (S - S0) p_th| comes from the drive it forms.
+// device, the control on the host (native/cpu/gmres_control.h gmres_class, as the Metal solve). The
+// basis is kept unnormalised, V_i = scale_i U_i: the operator takes scale_i, the dots and the
+// updates take it in their coefficients, so no sweep rescales a vector. As on the CPU, a cycle
+// whose estimate meets the tolerance forms its residual from its basis; if that meets it too, the
+// class ends with delta = M y and no operator call, else the operator recomputes the true residual.
+// Every true residual b - A M y is one convolution of the drive plus the pump of M y
+// (true_residual): b is never formed, and the stopping reference tau |m (S - S0) p_th| comes from
+// the drive it forms.
 //
 // AK_F32 and AK_MIXED run the GMRES in float32 (vectors, operator, transforms; dots summed in
 // float32 per thread, float64 beyond; Givens rotations on the host in float64), then delta = M y in
@@ -30,7 +31,7 @@
 #include "alkalichi/cuda.h"
 #include "checks.h"
 #include "export.h"
-#include "hessenberg.h"
+#include "gmres_control.h"
 #include "slab.h"
 #include "sweeps.h"
 
@@ -75,8 +76,11 @@ ak_cuda_options options() {
     return g_options;
 }
 
-// One class's GMRES in T: the slab, the stream, the vectors, the scales of the basis and the
-// counters.
+// One class's GMRES in T: the slab, the stream, the vectors and the counters; the device side of
+// gmres_class (native/cpu/gmres_control.h, as native/metal/solve.cpp DeviceClass). U_0 holds the
+// residual its caller formed (true_residual_of, or a correction's right-hand side) and r0 its
+// norm, which start returns. A formed residual also gives delta = M y for double; float widens y
+// after the GMRES (solve_class).
 template <class T> struct Krylov {
     const CudaSlab& s;
     cudaStream_t stream;
@@ -93,145 +97,75 @@ template <class T> struct Krylov {
     T* stored; // M y of the operator calls; the formed residual
     T* x;      // M y of a true residual: delta for double, stored for float
     double* delta;
-    std::vector<double> scale; // [restart + 1] V_i = scale_i U_i
-    double* stage_ms;          // report->stage_ms
+    double* stage_ms; // report->stage_ms
+    double r0 = 0.0;  // |U_0| as the caller formed it
     int64_t calls = 0;
     int64_t moved = 0;   // vectors of n reals read or written by the sweeps
     bool formed = false; // the class ended on its formed residual
+
+    T* column(int64_t i) const { return basis + i * n; }
+
+    // U_0 = A M from - b (gmres_control.h's sign) and x = M from; from null: U_0 = b, timed as
+    // setup and not counted as a call.
+    Residual true_residual_of(const T* from) {
+        const bool call = from != nullptr;
+        calls += call ? 1 : 0;
+        const ResidualTerms<T, T> terms{thermal, table, rhs, false, call, call};
+        return true_residual<T, T>(s, stream, clock, sweeps, v, terms, from, x, column(0));
+    }
+
+    double start(bool) const { return r0; }
+
+    void zero_delta() {
+        check(cudaMemsetAsync(delta, 0, static_cast<std::size_t>(n) * sizeof(double), stream));
+    }
+
+    GmresStep step(int64_t k, double* scale, double* h) {
+        const int64_t count = k + 1;
+        T* w = column(count);
+        apply_operator<T>(s, stream, clock, v, column(k), scale[k], stored, w);
+        ++calls;
+        clock.mark(STAGE_SWEEPS);
+        dots(sweeps, stream, basis, count, n, w, h);
+        moved += dots_moved(count);
+        std::vector<double> c(static_cast<std::size_t>(count));
+        for (int64_t i = 0; i < count; ++i) {
+            h[i] *= scale[i];
+            c[static_cast<std::size_t>(i)] = h[i] * scale[i];
+        }
+        const double before = std::sqrt(h[count]);
+        clock.mark(STAGE_SWEEPS);
+        moved += update_moved(count);
+        const double after = update(sweeps, stream, basis, count, n, c.data(), w);
+        clock.add_to(stage_ms); // the stream is idle: recycle the events of this iteration
+        return {before, after};
+    }
+
+    // `form`: the formed residual's coefficients, or null.
+    std::optional<double> finish(int64_t count, const double* correct, const double* form) {
+        clock.mark(STAGE_SWEEPS);
+        update(sweeps, stream, basis, count, n, correct, y);
+        moved += update_moved(count);
+        if (form == nullptr) {
+            return std::nullopt;
+        }
+        check(cudaMemsetAsync(stored, 0, static_cast<std::size_t>(n) * sizeof(T), stream));
+        moved += 1 + update_moved(count + 1);
+        const double norm = update(sweeps, stream, basis, count + 1, n, form, stored);
+        if constexpr (std::is_same_v<T, double>) {
+            apply_preconditioner<double>(s, stream, v, y, delta, false);
+            moved += 2;
+        }
+        return norm;
+    }
+
+    double residual() { return true_residual_of(y).norm; }
 };
-
-template <class T> T* column(const Krylov<T>& kr, int64_t i) { return kr.basis + i * kr.n; }
-
-// out = A M (scale y); stores M y in `stored`.
-template <class T> void apply(Krylov<T>& kr, const T* y, double scale, T* stored, T* out) {
-    apply_operator<T>(kr.s, kr.stream, kr.clock, kr.v, y, scale, stored, out);
-    ++kr.calls;
-}
-
-// h_i = V_i . w for i < count; returns |w|.
-template <class T> double gram_dots(Krylov<T>& kr, int64_t count, const T* w, double* h) {
-    kr.clock.mark(STAGE_SWEEPS);
-    dots(kr.sweeps, kr.stream, kr.basis, count, kr.n, w, h);
-    for (int64_t i = 0; i < count; ++i) {
-        h[i] *= kr.scale[static_cast<std::size_t>(i)];
-    }
-    kr.moved += dots_moved(count);
-    return std::sqrt(h[count]);
-}
-
-// w -= sum_i h_i V_i (i < count); returns |w|.
-template <class T> double gram_update(Krylov<T>& kr, int64_t count, const double* h, T* w) {
-    std::vector<double> c(static_cast<std::size_t>(count));
-    for (int64_t i = 0; i < count; ++i) {
-        c[static_cast<std::size_t>(i)] = h[i] * kr.scale[static_cast<std::size_t>(i)];
-    }
-    kr.clock.mark(STAGE_SWEEPS);
-    kr.moved += update_moved(count);
-    const double norm = update(kr.sweeps, kr.stream, kr.basis, count, kr.n, c.data(), w);
-    kr.clock.add_to(kr.stage_ms); // the stream is idle: recycle the events of this iteration
-    return norm;
-}
-
-// y += sum_i z_i V_i (i < count).
-template <class T> void correct(Krylov<T>& kr, int64_t count, const double* z) {
-    std::vector<double> c(static_cast<std::size_t>(count));
-    for (int64_t i = 0; i < count; ++i) {
-        c[static_cast<std::size_t>(i)] = -z[i] * kr.scale[static_cast<std::size_t>(i)];
-    }
-    kr.clock.mark(STAGE_SWEEPS);
-    update(kr.sweeps, kr.stream, kr.basis, count, kr.n, c.data(), kr.y);
-    kr.moved += update_moved(count);
-}
-
-// U_0 = r = b - A M y and x = M y (y null: r = b, timed as setup and not counted as a call).
-template <class T> Residual residual(Krylov<T>& kr, const T* y) {
-    kr.calls += y != nullptr ? 1 : 0;
-    const ResidualTerms<T, T> terms{kr.thermal, kr.table, kr.rhs, false, y != nullptr};
-    return true_residual<T, T>(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, terms, y, kr.x,
-                               column(kr, 0));
-}
-
-// One Arnoldi cycle from V_0 = U_0 / r_norm: the basis and the small problem. Returns how it
-// ended; update_solution then moves y.
-template <class T> Cycle arnoldi_cycle(Krylov<T>& kr, Hessenberg& hs, double r_norm, double atol) {
-    const int64_t ld = kr.restart + 1;
-    std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
-    hs.beta[0] = r_norm;
-    kr.scale[0] = 1.0 / r_norm;
-    std::vector<double> h(static_cast<std::size_t>(ld) + 1);
-    Cycle cycle{0, false};
-    for (int64_t k = 0; k < kr.restart; ++k) {
-        T* w = column(kr, k + 1);
-        apply(kr, column(kr, k), kr.scale[static_cast<std::size_t>(k)], kr.stored, w);
-        const double before = gram_dots(kr, k + 1, w, h.data());
-        const double after = gram_update(kr, k + 1, h.data(), w);
-        const bool breakdown = !(after > BREAKDOWN * before);
-        if (!breakdown) {
-            kr.scale[static_cast<std::size_t>(k + 1)] = 1.0 / after;
-            h[static_cast<std::size_t>(k + 1)] = after;
-        } else {
-            h[static_cast<std::size_t>(k + 1)] = 0.0; // jax _safe_normalize: no new direction
-        }
-        triangularise(hs, k, h.data());
-        std::copy(h.begin(), h.begin() + k + 1, hs.r.begin() + k * ld);
-        cycle = {k + 1, breakdown};
-        if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
-            break;
-        }
-    }
-    return cycle;
-}
-
-// y += V z, z = R^-1 g of the cycle. When its estimate meets atol, also forms the residual
-// r = sum_i a_i V_i (residual_coefficients) in `stored` and returns |r|; else nothing.
-template <class T>
-std::optional<double> update_solution(Krylov<T>& kr, const Hessenberg& hs, const Cycle& cycle,
-                                      double atol) {
-    std::vector<double> z(static_cast<std::size_t>(cycle.used));
-    back_substitute(hs, cycle.used, kr.restart, z.data());
-    correct(kr, cycle.used, z.data());
-    if (!estimate_met(hs, cycle, atol)) {
-        return std::nullopt;
-    }
-    const int64_t count = cycle.used + 1;
-    std::vector<double> c(static_cast<std::size_t>(count));
-    residual_coefficients(hs, cycle.used, c.data());
-    for (int64_t i = 0; i < count; ++i) { // stored -= c_i U_i from 0: c_i = -a_i scale_i
-        c[static_cast<std::size_t>(i)] *= -kr.scale[static_cast<std::size_t>(i)];
-    }
-    const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(T);
-    check(cudaMemsetAsync(kr.stored, 0, bytes, kr.stream));
-    kr.moved += 1 + update_moved(count);
-    return update(kr.sweeps, kr.stream, kr.basis, count, kr.n, c.data(), kr.stored);
-}
-
-// The restarted GMRES from y and its residual r_norm (in U_0) to the absolute tolerance atol;
-// returns the last residual norm, formed (kr.formed) or by the operator. For double, delta = M y
-// on return; for float, x = M y of the last true residual only.
-template <class T>
-double gmres(Krylov<T>& kr, const ak_slab_problem& problem, double r_norm, double atol) {
-    Hessenberg hs(kr.restart);
-    for (int32_t outer = 0; outer < problem.max_restarts && r_norm > atol; ++outer) {
-        const Cycle cycle = arnoldi_cycle(kr, hs, r_norm, atol);
-        const std::optional<double> formed = update_solution(kr, hs, cycle, atol);
-        if (formed.has_value() && *formed <= atol) {
-            if constexpr (std::is_same_v<T, double>) {
-                apply_preconditioner<double>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
-                kr.moved += 2;
-            }
-            kr.formed = true;
-            r_norm = *formed;
-        } else {
-            r_norm = residual(kr, kr.y).norm; // the true residual, the next cycle's r0
-        }
-    }
-    return r_norm;
-}
 
 // r = b - A delta in float64 (one convolution, timed as setup, not an operator call), written
 // in float32 as the next correction's right-hand side.
 Residual certify(Krylov<float>& kr, const double* thermal, float* rhs) {
-    const ResidualTerms<double, float> terms{thermal, nullptr, nullptr, true, false};
+    const ResidualTerms<double, float> terms{thermal, nullptr, nullptr, true, false, false};
     return true_residual<double, float>(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, terms, kr.delta,
                                         nullptr, rhs);
 }
@@ -256,16 +190,16 @@ std::optional<double> device_margin(bool device, double tolerance) {
     }
 }
 
-// The bound r_norm / reference + margin of a class the float32 GMRES left at r_norm, when it is
-// at most the tolerance (tested on the sum itself: what is reported is what was tested); none
-// without a margin, for a drive that is 0 in float32 (a residual relative to nothing) or for a
-// NaN: the float64 residual decides.
-std::optional<double> device_bound(double r_norm, double reference, std::optional<double> margin,
+// The bound residual + margin of a class the float32 GMRES left at `residual` (relative to
+// `reference`), when it is at most the tolerance (tested on the sum itself: what is reported is
+// what was tested); none without a margin, for a drive that is 0 in float32 (a residual relative
+// to nothing) or for a NaN: the float64 residual decides.
+std::optional<double> device_bound(double residual, double reference, std::optional<double> margin,
                                    double tolerance) {
     if (!margin.has_value() || reference == 0.0) {
         return std::nullopt;
     } else {
-        const double bound = r_norm / reference + *margin;
+        const double bound = residual + *margin;
         return bound <= tolerance ? std::optional<double>(bound) : std::nullopt;
     }
 }
@@ -283,18 +217,20 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
     }
     const double wide_atol = problem.tolerance * wide_reference;
     for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
-        Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, r0 = r
+        Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, U_0 = r
         fix.thermal = nullptr;
         fix.table = nullptr;
         fix.rhs = rhs;
-        fix.formed = false;
+        fix.r0 = wide_norm;
         check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
-        check(cudaMemcpyAsync(column(fix, 0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
-        gmres(fix, problem, wide_norm, std::max(wide_atol, STOP_FLOOR<float> * wide_norm));
+        check(cudaMemcpyAsync(fix.column(0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
+        const GmresResult fixed = // reference 1: an absolute tolerance
+            gmres_class(fix, std::max(wide_atol, STOP_FLOOR<float> * wide_norm), 1.0, fix.restart,
+                        problem.max_restarts, false);
         apply_preconditioner<float>(fix.s, fix.stream, fix.v, fix.y, fix.delta, true);
         kr.calls = fix.calls;
         kr.moved = fix.moved;
-        kr.formed = fix.formed;
+        kr.formed = fixed.formed;
         wide_norm = certify(kr, wide_thermal, rhs).norm;
     }
     return {wide_norm / wide_reference, !(wide_norm > wide_atol), true};
@@ -317,29 +253,24 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
         check(cudaMemsetAsync(kr.y, 0, bytes, kr.stream));
         check(cudaMemsetAsync(kr.x, 0, bytes, kr.stream)); // x = M 0
     }
-    const Residual first = residual(kr, initial != nullptr ? kr.y : nullptr);
+    const Residual first = kr.true_residual_of(initial != nullptr ? kr.y : nullptr);
+    kr.r0 = first.norm;
     const double reference = tau * first.drive; // the deviation the drive builds in tau
-    const std::size_t wide_bytes = static_cast<std::size_t>(kr.n) * sizeof(double);
-    if (reference == 0.0) {
-        check(cudaMemsetAsync(kr.delta, 0, wide_bytes, kr.stream));
-        if (wide_thermal == nullptr) {
-            return {0.0, true, false};
-        }
-    }
     const double aim = problem.tolerance - margin.value_or(0.0);
-    const double atol = std::max(aim, STOP_FLOOR<T>) * reference;
-    const double r_norm = reference == 0.0 ? 0.0 : gmres(kr, problem, first.norm, atol);
+    const GmresResult result = gmres_class(kr, std::max(aim, STOP_FLOOR<T>), reference, kr.restart,
+                                           problem.max_restarts, initial != nullptr);
+    kr.formed = result.formed;
     if constexpr (std::is_same_v<T, double>) {
-        return {r_norm / reference, true, false};
+        return {result.residual, true, false};
     } else {
         if (reference != 0.0) {
             apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
         }
         if (wide_thermal == nullptr) { // AK_F32: the float32 GMRES's own residual
-            return {r_norm / reference, true, false};
+            return {result.residual, true, false};
         }
         const std::optional<double> bound =
-            device_bound(r_norm, reference, margin, problem.tolerance);
+            device_bound(result.residual, reference, margin, problem.tolerance);
         if (bound.has_value()) {
             return {*bound, true, false};
         } else {
@@ -440,7 +371,6 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
                      stored,
                      x,
                      delta,
-                     std::vector<double>(static_cast<std::size_t>(restart) + 1),
                      report.stage_ms};
         const ClassResult result =
             solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau,

@@ -9,14 +9,13 @@
 #include "hessenberg.h"
 
 // The host control of one velocity class's right-preconditioned restarted GMRES on a device that
-// holds the vectors (native/metal/solve.cpp; native/cuda/solve.cu's solve_class has the same
-// steps): the restarts, the Arnoldi cycle and its Givens rotations (hessenberg.h), the stopping
-// rule and the coefficients of every sweep, in float64. The basis is kept unnormalised, V_i =
-// scale_i U_i, so no sweep rescales a vector: the operator takes scale_k, the sweeps take scale_i
-// in their coefficients. native/cpu/slab_solve.cpp keeps its own control: its basis is orthonormal
-// (a scale sweep per Arnoldi step) and its reference comes from its first residual pass, so it
-// would round differently through this one. The device side is the template argument Ops, with
-// these members:
+// holds the vectors (native/metal/solve.cpp, native/cuda/solve.cu): the restarts, the Arnoldi cycle
+// and its Givens rotations (hessenberg.h), the stopping rule and the coefficients of every sweep,
+// in float64. The basis is kept unnormalised, V_i = scale_i U_i, so no sweep rescales a vector: the
+// operator takes scale_k, the sweeps take scale_i in their coefficients. native/cpu/slab_solve.cpp
+// keeps its own control: its basis is orthonormal (a scale sweep per Arnoldi step) and its
+// reference comes from its first residual pass, so it would round differently through this one. The
+// device side is the template argument Ops, with these members:
 //   double start(bool warm): b, then the cold start (y = 0, delta = M y = 0, U_0 = b) or the warm
 //     one (y from the caller's delta0, U_0 = A M y - b, delta = M y); returns r_norm = |U_0|.
 //   void zero_delta(): delta = 0 (a class without drive).
@@ -42,7 +41,7 @@ struct GmresResult {
     bool formed;
 };
 
-// One Arnoldi cycle from V_0 = sign U_0 / r_norm (as solve.cu arnoldi_cycle).
+// One Arnoldi cycle from V_0 = sign U_0 / r_norm.
 template <class Ops>
 Cycle gmres_cycle(Ops& ops, Hessenberg& hs, std::vector<double>& scale, int32_t restart,
                   double r_norm, double sign, double atol) {
@@ -72,7 +71,7 @@ Cycle gmres_cycle(Ops& ops, Hessenberg& hs, std::vector<double>& scale, int32_t 
 }
 
 // y += V z (z = R^-1 g); when the cycle's estimate meets atol, also the formed residual
-// r = sum_i a_i V_i (residual_coefficients) and its norm (as solve.cu update_solution).
+// r = sum_i a_i V_i (residual_coefficients) and its norm.
 template <class Ops>
 std::optional<double> gmres_update(Ops& ops, const Hessenberg& hs, const std::vector<double>& scale,
                                    const Cycle& cycle, int32_t restart, double atol) {
@@ -94,10 +93,10 @@ std::optional<double> gmres_update(Ops& ops, const Hessenberg& hs, const std::ve
 }
 
 // GMRES for one class to |b - A M y| <= tolerance reference, at most max_restarts cycles of
-// `restart` steps (as solve.cu solve_class): a cycle whose formed residual meets the tolerance ends
-// the class with no operator call, else the operator recomputes the true residual. The reference
-// is the caller's: tau |m (S - S0) p_th| for a class (native/cpu/slab_solve.cpp), |b| for a
-// correction solve; 0 (no drive) gives delta = 0.
+// `restart` steps: a cycle whose formed residual meets the tolerance ends the class with no
+// operator call, else the operator recomputes the true residual. The reference is the caller's:
+// tau |m (S - S0) p_th| for a class (native/cpu/slab_solve.cpp), |b| for a correction solve; 0 (no
+// drive) gives delta = 0.
 template <class Ops>
 GmresResult gmres_class(Ops& ops, double tolerance, double reference, int32_t restart,
                         int32_t max_restarts, bool warm) {

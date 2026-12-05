@@ -139,12 +139,13 @@ template <class T, class O> struct ResidualTerms {
     const O* rhs;     // a right-hand side added to r (the float32 corrections), or null
     bool direct;      // y is x itself: not preconditioned, nothing stored
     bool call;        // an operator call: timed as its passes, else as STAGE_SETUP
+    bool negate;      // r = A M y - b (- rhs) instead (native/cpu/gmres_control.h's U_0)
 };
 // r = b - A M y of class v in one convolution in T, b = m G * [m (S - S0) p_th] never formed (as
 // native/cpu/slab_operator.h ResidualRows): the drive plus the pump of x = M y (stored, unless
-// direct), r = conv - x (+ rhs), written in O. y null is y = 0: r = b, stored untouched. The
-// norms are float64 sums of the values before their rounding to O; the block sums go through sw
-// (rows >= blocks of the box); waits for them.
+// direct), r = conv - x (+ rhs), negated with terms.negate, written in O. y null is y = 0: r = b,
+// stored untouched. The norms are float64 sums of the values before their rounding to O; the
+// block sums go through sw (rows >= blocks of the box); waits for them.
 template <class T, class O>
 Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
                        int64_t v, const ResidualTerms<T, O>& terms, const T* y, T* stored, O* r);
