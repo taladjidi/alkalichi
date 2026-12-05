@@ -174,20 +174,16 @@ void pump_row(const Slab& s, const ClassTables& k, const double* y, double* stor
     }
 }
 
-// Pass 3 of A M y on the mask segment of row x: out = M y - rows (the convolution).
-template <int G>
-void update_row(const Slab& s, const ClassTables& k, const double* y, double* out, int64_t x,
-                const double* rows) {
+// Pass 3 of A M y on the mask segment of row x: out = M y - rows (the convolution), with M y the
+// x that pass 1 stored in out.
+void update_row(const Slab& s, double* out, int64_t x, const double* rows) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-    const Run run = window_run(s, x);
-    const int64_t stride = row_stride(s), g = width<G>(s.n_ground);
-    double yv[MAX_GROUND], xv[MAX_GROUND];
-    for (int64_t j = span.start; j < span.end; ++j) {
-        const int64_t packed = span.packed + j - span.start;
-        gather<G>(s, y, packed, yv);
-        precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv, xv);
-        for (int64_t c = 0; c < g; ++c) {
-            out[c * s.pixels + packed] = xv[c] - rows[c * stride + j];
+    const int64_t stride = row_stride(s), width = span.end - span.start;
+    for (int64_t c = 0; c < s.n_ground; ++c) {
+        double* o = out + c * s.pixels + span.packed;
+        const double* r = rows + c * stride + span.start;
+        for (int64_t i = 0; i < width; ++i) {
+            o[i] -= r[i];
         }
     }
 }
@@ -365,15 +361,11 @@ ClassTables class_tables(const Slab& s, int64_t v) {
 void OperatorRows::fill(int64_t x, double* rows) const {
     zero_off_segment(s_, x, s_.n_ground, rows);
     with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        pump_row<G>(s_, k_, y_, nullptr, x, rows);
+        pump_row<G>(s_, k_, y_, out_, x, rows);
     });
 }
 
-void OperatorRows::drain(int64_t x, const double* rows) const {
-    with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        update_row<G>(s_, k_, y_, out_, x, rows);
-    });
-}
+void OperatorRows::drain(int64_t x, const double* rows) const { update_row(s_, out_, x, rows); }
 
 void ResidualRows::fill(int64_t x, double* rows) const {
     zero_off_segment(s_, x, s_.n_ground, rows);

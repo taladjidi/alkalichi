@@ -12,8 +12,9 @@
 
 ClassTables class_tables(const Slab& s, int64_t v);
 
-// out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); pass 3
-// recomputes M y.
+// out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); pass 1 stores
+// M y in out and pass 3 subtracts the convolution from it in place (out == y or disjoint: each
+// pixel's y is read before its M y is stored).
 class OperatorRows : public RowWork {
   public:
     OperatorRows(const Slab& s, ClassTables k, const double* y, double* out)
