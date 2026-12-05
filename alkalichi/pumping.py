@@ -103,7 +103,7 @@ class LocalPumping(NamedTuple):
     trace: Array
 
 
-class PumpingSettings(NamedTuple):
+class _PumpingSettings(NamedTuple):
     """The build_pumping_table arguments other than the cell and basis; hashable, so the cache key."""
 
     detuning_reference: str
@@ -591,7 +591,7 @@ def build_pumping_table(
             arguments or a thermal source off the ground populations.
     """
     check_cell(temperature, detuning)
-    settings = PumpingSettings(
+    settings = _PumpingSettings(
         detuning_reference,
         float(local_rate),
         float(intensity_min),
@@ -609,7 +609,7 @@ def build_pumping_table(
 
 @functools.lru_cache(maxsize=PUMPING_CACHE_SIZE)
 def _production_table(
-    temperature: float, detuning: float, settings: PumpingSettings
+    temperature: float, detuning: float, settings: _PumpingSettings
 ) -> PumpingTable:
     """_pumping_table on the production basis with collision_rates, memoised; its arrays are read-only."""
     table = _pumping_table(temperature, detuning, production_basis(), None, settings)
@@ -624,7 +624,7 @@ def _pumping_table(
     detuning: float,
     basis: Basis,
     rates: Rates | None,
-    settings: PumpingSettings,
+    settings: _PumpingSettings,
 ) -> PumpingTable:
     """build_pumping_table on a given basis, after check_cell (see there)."""
     (

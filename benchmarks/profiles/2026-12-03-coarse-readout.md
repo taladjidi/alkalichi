@@ -14,7 +14,7 @@ the solve on the fine grid, and what it costs against that solve.
   `CMakeLists.txt:28-39` (`cmake -DCMAKE_BUILD_TYPE=Release`).
 - Cost: `benchmarks/bench_slab_fine.py`, 150 °C, −2 GHz (V = 23 velocity classes, g = 5,
   n_e = 115), 5 W Gaussian beam of waist 2.23 mm, tolerance 1e-5 (`SOLVE_TOLERANCE`), cold
-  solve then a warm one on the intensity ×0.9 (`WARM_FACTOR`). Readout: best of 3. Since the debloat pass the script's warm start uses `WARM_FACTOR` 0.99 from `bench_slab_stages.py`; the numbers in this profile were taken at 0.9. Load average (1 min)
+  solve then a warm one on the intensity ×0.9 (`WARM_FACTOR`; 0.99 since the debloat pass, imported from `bench_slab_stages.py`). Readout: best of 3. Load average (1 min)
   4.4–13.3 at 0ec07e7 and 4.1–12.1 at f143dff: other sessions' jobs ran outside the task-spooler
   queue, so the wall times carry about ±5 %.
 - Accuracy: 150 °C, −2.5 GHz, 512² × 25 µm fine window (12.8 mm), tolerance 1e-5; the reference is
@@ -148,7 +148,7 @@ of fine rows (64 MiB of scratch, `FINE_BAND_BYTES`).
   average 1.0–3.3 at the start).
 - `benchmarks/bench_slab_fine.py --threads 8 --detuning=-2.5e9 --method cuda` (and `native`):
   150 °C, −2.5 GHz (V = 19, g = 5, n_e = 95), 5 W Gaussian of waist 2.23 mm, tolerance 1e-5,
-  warm call on the intensity ×0.9 from the cold state, one call each; readout best of 3. "host":
+  warm call on the intensity ×0.9 (0.99 since the debloat pass) from the cold state, one call each; readout best of 3. "host":
   NumPy intensity in, host χ out; "device": a `DeviceArray` intensity in, a `DeviceArray` χ out.
 
 | fine window | f | window | GPU readout ms host / device (bound) | CPU readout ms, 8 threads | warm call s: cuda host / device | warm call s: native | speed-up warm, host / device |
