@@ -18,27 +18,29 @@ from alkalichi.constants import DETUNING_REFERENCES
 figstyle.apply()
 
 GHZ = 1e9  # Hz per GHz
-TRANSITION_STYLE = {"color": "0.25", "ls": "--", "lw": 0.7}  # hyperfine transitions
-REFERENCE_STYLES = {"F2_F3p": ("C0", "-"), "D2_centroid": ("C1", "--"), "Rb85_co": ("C4", ":")}  # colour, style
-LABEL_SIZE = 7  # pt; transition labels on the top axis
+REFERENCE_STYLES = {  # DETUNING_REFERENCES key: legend name, line style
+    "F2_F3p": ("⁸⁷Rb F = 2 → F′ = 3", "-"),
+    "D2_centroid": ("⁸⁷Rb D2 centroid", "-."),
+    "Rb85_co": ("⁸⁵Rb F = 3 → F′ = 2, 3 crossover", ":"),
+}
 REFERENCE_LW = 1.2  # pt; DETUNING_REFERENCES lines
 
 
-def mark_transitions(ax, positions, labels, styles):
-    """Draws dashed vertical lines at positions, labelled on a top axis."""
-    for x, style in zip(positions, styles, strict=True):
-        ax.axvline(x, **style)
+def label_transitions(ax, positions, labels, title):
+    """Writes labels at positions on a top axis named title."""
     top = ax.secondary_xaxis("top")
-    top.set_xticks(positions, labels, rotation=90, fontsize=LABEL_SIZE)
+    top.set_xticks(positions, labels, fontsize=figstyle.LEGEND_SIZE)
+    top.set_xlabel(title, fontsize=figstyle.LEGEND_SIZE)
     top.tick_params(length=0, pad=1)
 
 
 def mark_references(ax, origin, window):
-    """Draws every DETUNING_REFERENCES entry inside window (Hz from origin), at GHz from origin."""
-    for name, (colour, ls) in REFERENCE_STYLES.items():
-        position = DETUNING_REFERENCES[name].frequency - origin
-        if window[0] < position < window[1]:
-            ax.axvline(position / GHZ, color=colour, ls=ls, lw=REFERENCE_LW, label=f"{name} ({position / GHZ:+.3f} GHz)")
+    """Draws every DETUNING_REFERENCES entry inside window (Hz from origin) but the origin, at GHz from origin."""
+    for key, (name, ls) in REFERENCE_STYLES.items():
+        position = DETUNING_REFERENCES[key].frequency - origin
+        if window[0] < position < window[1] and position != 0.0:  # the origin is named by the x label
+            ax.axvline(position / GHZ, color=figstyle.GUIDE_COLOUR, ls=ls, lw=REFERENCE_LW,
+                       label=f"{name} ({position / GHZ:+.3f} GHz)".replace("-", "−"))
 ```
 
 A continuous laser beam crosses a glass cell filled with an isotopically pure ⁸⁷Rb
@@ -90,10 +92,12 @@ MIN_LABEL_GAP = 0.45  # diagram y; a splitting label goes below the pair when th
 LABEL_DROP = 0.3  # diagram y below the lower level for such a label
 CENTROID_LW, FAN_LW, LEVEL_LW, SPLIT_LW, OPTICAL_LW = 1.0, 0.6, 1.8, 0.7, 1.4  # pt
 FAN_COLOUR = "0.6"  # grey of the centroid-to-level fan
-TERM_SIZE, LEVEL_LABEL_SIZE, SPLIT_LABEL_SIZE = 11, 9, 8  # pt
+TERM_SIZE, LEVEL_LABEL_SIZE, SPLIT_LABEL_SIZE = 11, 10, 9  # pt
 TERMS = {"D2": "5²P₃/₂", "D1": "5²P₁/₂"}
 ISOTOPE_LABELS = {"Rb87": "⁸⁷Rb", "Rb85": "⁸⁵Rb"}
-LINE_COLOURS = {"D2": "C5", "D1": "C0"}
+LINE_COLOURS = {"D2": figstyle.D2_COLOUR, "D1": figstyle.D1_COLOUR}
+# in; three level diagrams side by side: the width of PAIR_FIGSIZE, the height of the manifolds
+LEVELS_FIGSIZE = (figstyle.PAIR_FIGSIZE[0], 4.4)
 LEVEL_PANELS = (("Rb87", "D2"), ("Rb85", "D2"), ("Rb87", "D1"))  # (isotope, line) per panel
 
 
@@ -144,7 +148,7 @@ def draw_line(ax, isotope_name, name):
     ax.axis("off")
 
 
-fig, axes = plt.subplots(1, 3, figsize=(10.0, 4.8), layout="constrained")
+fig, axes = plt.subplots(1, 3, figsize=LEVELS_FIGSIZE, layout="constrained")
 for ax, (isotope_name, name) in zip(axes, LEVEL_PANELS, strict=True):
     draw_line(ax, isotope_name, name)
 plt.show()
@@ -388,9 +392,10 @@ CHI_MESH_POINTS = 801  # Doppler nodes
 CHI_WINDOWS = {2: (-2.8e9, 1.1e9), 1: (5.95e9, 7.0e9)}  # Hz from F2_F3p, per ground F: laser and F = 2 group, F = 1 group
 CHI_POINTS = {2: 196, 1: 106}  # frequency nodes per window, 20 MHz and 10 MHz apart; the Voigt width is 0.5 GHz
 CHI_REST_POINTS = {2: 7801, 1: 2101}  # nodes of the v = 0 curve, 0.5 MHz apart, well inside gamma_perp/2pi = 8 MHz
-REST_COLOUR = "C1"  # atoms at rest; C0 is the F2_F3p reference
-LASER_COLOUR = "C3"  # dark grey, apart from the orange rest curve
+REST_LW = 0.7  # pt; thin curve of the atoms at rest
+LASER_LW = 1.2  # pt
 LASER_DETUNING = -2.0e9  # Hz from F2_F3p; reference regime
+ALPHA_UNIT, INDEX_UNIT = 1e5, 1e-3  # m^-1 and 1 per axis unit: O(1) ticks
 
 hyperfine = build_basis("Rb87", ("D2",), "hyperfine")
 sup = build_superoperators(hyperfine)
@@ -419,30 +424,31 @@ rest_peak = float(np.max(at_rest[rest_ends[-1] :].imag))  # v = 0 peak, at the t
 rescale = max(c.imag.max() for c in chi.values()) / rest_peak
 delta = {f: jnp.asarray(core_detuning(hyperfine, lab[f], "F2_F3p")) for f in CHI_WINDOWS}  # for the checks below
 
-fig, axes = plt.subplots(2, 2, figsize=(8.0, 5.6), sharex="col", sharey="row", width_ratios=(2.0, 1.0), layout="constrained")
+fig = plt.figure(figsize=figstyle.TALL_FIGSIZE, layout="constrained")
+panels = fig.subfigures()  # its supxlabel sits above the legend outside the figure bottom
+axes = panels.subplots(2, 2, sharex="col", sharey="row", width_ratios=(2.0, 1.0))
 for col, f in enumerate(CHI_WINDOWS):
     x, x_rest = lab[f] / GHZ, lab_rest[f] / GHZ
     ax_a, ax_n = axes[0, col], axes[1, col]
-    ax_a.plot(x, k * chi[f].imag, color="k", label="Doppler-averaged")
-    ax_a.plot(x_rest, k * chi_rest[f].imag * rescale, color=REST_COLOUR, lw=0.7, label=f"atoms at rest, ×{rescale:.3f}")
-    ax_n.plot(x, 0.5 * chi[f].real, color="k")
-    ax_n.plot(x_rest, 0.5 * chi_rest[f].real * rescale, color=REST_COLOUR, lw=0.7)
+    ax_a.plot(x, k * chi[f].imag / ALPHA_UNIT, color=figstyle.DOPPLER_COLOUR, label="Doppler-averaged")
+    ax_a.plot(x_rest, k * chi_rest[f].imag * rescale / ALPHA_UNIT, color=figstyle.AT_REST_COLOUR, lw=REST_LW,
+              label=f"atoms at rest, ×{rescale:.3f} (same peak)")
+    ax_n.plot(x, 0.5 * chi[f].real / INDEX_UNIT, color=figstyle.DOPPLER_COLOUR)
+    ax_n.plot(x_rest, 0.5 * chi_rest[f].real * rescale / INDEX_UNIT, color=figstyle.AT_REST_COLOUR, lw=REST_LW)
     group = [(position, fp) for fg, fp, position in rb87_rows if fg == f]
     positions = [position / GHZ for position, _ in group]
-    labels = [f"F={f}→F′={fp}" for _, fp in group]
     for ax in (ax_a, ax_n):
         mark_references(ax, origin, CHI_WINDOWS[f])
         for xp in positions:
-            ax.axvline(xp, **TRANSITION_STYLE)
-    mark_transitions(ax_a, positions, labels, [TRANSITION_STYLE] * len(positions))
-    ax_n.set_xlabel("detuning from F2_F3p (GHz)")
+            ax.axvline(xp, **figstyle.TRANSITION_STYLE)
+    label_transitions(ax_a, positions, [f"{fp}" for _, fp in group], f"F = {f} → F′")
 for ax in axes[:, 0]:
-    ax.axvline(LASER_DETUNING / GHZ, color=LASER_COLOUR, ls="-.", lw=1.2,
-               label=f"laser, reference regime: α = {k * chi_laser.imag:.2f} m⁻¹, n − 1 = {0.5 * chi_laser.real:.2e}")
-axes[0, 0].set_ylabel(r"$\alpha = k\,\mathrm{Im}\,\chi$ (m$^{-1}$)")
-axes[1, 0].set_ylabel(r"$n - 1 = \mathrm{Re}\,\chi/2$")
+    ax.axvline(LASER_DETUNING / GHZ, color=figstyle.PUMP_COLOUR, lw=LASER_LW, label="laser, reference regime")
+axes[0, 0].set_ylabel(r"absorption $\alpha$ ($10^5$ m$^{-1}$)")
+axes[1, 0].set_ylabel(r"index $n - 1$ ($10^{-3}$)")
+panels.supxlabel(figstyle.DETUNING_LABEL, fontsize=plt.rcParams["axes.labelsize"])
 handles, labels = axes[0, 0].get_legend_handles_labels()
-fig.legend(handles, labels, loc="outside lower center", ncols=2, fontsize="small")
+fig.legend(handles, labels, loc="outside lower center", ncols=2)
 plt.show()
 ```
 

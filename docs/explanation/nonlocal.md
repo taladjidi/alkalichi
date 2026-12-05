@@ -72,15 +72,15 @@ tier1 = np.asarray(jax.jit(jax.vmap(lambda i: susceptibility(i, **local)))(jnp.a
 delta_n1 = (tier1 - complex(linear_susceptibility(**local))).real / 2
 delta_n2 = np.asarray(chi - chi_dark)[:, CUT].real / 2
 
-fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+SCALE = 1e-4  # index unit of the axes
+fig, axes = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="constrained")
 for ax in axes:
-    ax.plot(1e3 * x, -delta_n2, "o-", ms=3, label="tier 2 (transport)")
-    ax.plot(1e3 * x, -delta_n1, "s--", ms=3, label=r"tier 1 (local, $\Gamma_t$ of the waist)")
-    ax.plot(1e3 * x, -delta_n1[CUT] * cut / cut.max(), ":", color="C5", label="beam profile")
-    ax.set(xlabel="$x$ (mm)")
+    ax.plot(1e3 * x, -delta_n2 / SCALE, color=figstyle.ATOM_COLOUR, label="tier 2 (transport)")
+    ax.plot(1e3 * x, -delta_n1 / SCALE, "--", color=figstyle.ATOM_COLOUR, label=r"tier 1 (local, $\Gamma_t$ of the waist)")
+    ax.plot(1e3 * x, -delta_n1[CUT] * cut / cut.max() / SCALE, ":", color=figstyle.PUMP_COLOUR, label="beam profile")
+    ax.set(xlabel=r"position $x$ at $y \approx 0$ (mm)", ylabel=r"index change $-\Delta n$ ($10^{-4}$)")
 axes[1].set_yscale("log")
-axes[0].set(ylabel=r"$-\Delta n$ along $y \approx 0$")
-axes[0].legend(fontsize="small")
+fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=3)
 plt.show()
 
 print(f"on axis: tier 2 / tier 1 = {delta_n2[CUT] / delta_n1[CUT]:.3f}")

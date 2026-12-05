@@ -69,6 +69,8 @@ INDEX_CLIP = 12.0  # 1e-3; the at-rest index reaches 1e-1 and would hide the ave
 REFERENCE_NODES = 401  # Doppler nodes of the converged reference chi(0)
 FINE_NODES = 4801  # x samples of the drawn integrand, spacing 2.5e-3 < gamma_perp / ku
 MAX_DRAWN_NODES = 100  # above, the nodes would hide the integrand curve
+REST_LW = 0.8  # pt; thin curve of the atoms at rest
+NODE_SIZE = 4  # pt; markers of the mesh nodes
 SIZES = np.arange(5, 46, 2)  # mesh sizes of the convergence figure, odd
 
 
@@ -84,11 +86,11 @@ def weak_field(delta, sup, rates, prefactor):
 
 
 def hyperfine_transitions():
-    """Transition frequencies in GHz from F = 2 -> F' = 3, pi light (|F' - F| <= 1)."""
+    """(F, F') mapped to the transition frequency in GHz from F = 2 -> F' = 3, pi light (|F' - F| <= 1)."""
     ground, excited = RB87.ground_shift, RB87.lines["D2"].excited_shift
     offset = RB87.lines["D2"].frequency - DETUNING_REFERENCES["F2_F3p"].frequency
-    return [(offset + HZ_PER_MHZ * (excited[fp] - ground[f])) / 1e9
-            for f in ground for fp in excited if abs(fp - f) <= 1]
+    return {(f, fp): (offset + HZ_PER_MHZ * (excited[fp] - ground[f])) / 1e9
+            for f in ground for fp in excited if abs(fp - f) <= 1}
 
 
 basis = production_basis()
@@ -112,17 +114,23 @@ reference = complex(linear_susceptibility(
     mesh=tuple(jnp.asarray(a) for a in doppler_mesh(REFERENCE_NODES))))
 transitions = hyperfine_transitions()
 
-fig, (ax_n, ax_a) = plt.subplots(2, 1, figsize=(6.4, 5.2), sharex=True, layout="constrained")
-ax_n.plot(laser / 1e9, 0.5e3 * at_rest.real, color="C0", lw=0.8, label="at rest")
-ax_n.plot(laser / 1e9, 0.5e3 * averaged.real, color="C1", label="Doppler averaged")
-ax_a.semilogy(laser / 1e9, k * at_rest.imag, color="C0", lw=0.8)
-ax_a.semilogy(laser / 1e9, k * averaged.imag, color="C1")
+fig, (ax_n, ax_a) = plt.subplots(2, 1, figsize=figstyle.TALL_FIGSIZE, sharex=True, layout="constrained")
+ax_n.plot(laser / 1e9, 0.5e3 * at_rest.real, color=figstyle.AT_REST_COLOUR, lw=REST_LW,
+          label=f"atoms at rest (beyond ±{INDEX_CLIP:g} near the lines)")
+ax_n.plot(laser / 1e9, 0.5e3 * averaged.real, color=figstyle.DOPPLER_COLOUR, label="Doppler-averaged")
+ax_a.semilogy(laser / 1e9, k * at_rest.imag, color=figstyle.AT_REST_COLOUR, lw=REST_LW)
+ax_a.semilogy(laser / 1e9, k * averaged.imag, color=figstyle.DOPPLER_COLOUR)
 for ax in (ax_n, ax_a):
-    for at in transitions:
-        ax.axvline(at, color="0.5", ls="--", lw=0.8)
-ax_n.set(ylabel=r"$n - 1$ ($10^{-3}$)", ylim=(-INDEX_CLIP, INDEX_CLIP))
-ax_a.set(ylabel=r"$\alpha$ (m$^{-1}$)", xlabel="laser detuning from F = 2 → F′ = 3 (GHz)")
-ax_n.legend(fontsize="small")
+    for at in transitions.values():
+        ax.axvline(at, **figstyle.TRANSITION_STYLE)
+top = ax_n.secondary_xaxis("top")
+grounds = sorted({f for f, _ in transitions}, reverse=True)
+top.set_xticks([np.mean([at for (f, _), at in transitions.items() if f == g]) for g in grounds],
+               [f"from F = {g}" for g in grounds], fontsize=figstyle.LEGEND_SIZE)
+top.tick_params(length=0, pad=1)
+ax_n.set(ylabel=r"index $n - 1$ ($10^{-3}$)", ylim=(-INDEX_CLIP, INDEX_CLIP))
+ax_a.set(ylabel=r"absorption $\alpha$ (m$^{-1}$)", xlabel=figstyle.DETUNING_LABEL)
+ax_n.legend(loc="upper left")
 plt.show()
 print(f"at {laser[check] / 1e9:.3f} GHz: at rest {at_rest[check]:.4e}, averaged {averaged[check]:.4e}, "
       f"linear_susceptibility {reference:.4e}")
@@ -170,16 +178,19 @@ def per_class(x, delta, basis, sup, rates):
 
 weighted = jax.jit(jax.vmap(functools.partial(per_class, basis=basis, sup=sup, rates=rates), in_axes=(0, None)))
 x_fine = np.linspace(-VELOCITY_CUTOFF, VELOCITY_CUTOFF, FINE_NODES)
-fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), sharey=True, layout="constrained")
+fig, axes = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, sharey=True, layout="constrained")
 for ax, lab in zip(axes, (REFERENCE_DETUNING, 0.0), strict=True):
     delta = core_detuning(basis, lab, "F2_F3p")
     n_nodes = default_velocity_points(basis, "D2", rates, delta, tolerance)
-    ax.semilogy(x_fine, np.asarray(weighted(jnp.asarray(x_fine), delta)).imag, color="C0")
+    ax.semilogy(x_fine, np.asarray(weighted(jnp.asarray(x_fine), delta)).imag, color="C0", label="integrand")
     if n_nodes < MAX_DRAWN_NODES:
         x_nodes = doppler_mesh(n_nodes)[0]
-        ax.semilogy(x_nodes, np.asarray(weighted(jnp.asarray(x_nodes), delta)).imag, "o", color="C1", ms=4)
-    ax.set_title(f"{lab / 1e9:g} GHz from F = 2 → F′ = 3: {n_nodes} nodes", fontsize="small")
+        ax.semilogy(x_nodes, np.asarray(weighted(jnp.asarray(x_nodes), delta)).imag, "o", color="C3", ms=NODE_SIZE,
+                    label=f"{n_nodes} nodes")
+    else:
+        ax.plot([], [], ls="none", label=f"{n_nodes} nodes, not drawn")
     ax.set(xlabel="velocity class $x = v/u$")
+    ax.legend(loc="upper left", title=f"laser at {lab / 1e9:g} GHz".replace("-", "−"))
 axes[0].set(ylabel=r"Im $\chi_{ux}\,e^{-x^2}/\sqrt{\pi}$")
 plt.show()
 ```
@@ -237,11 +248,11 @@ sizes = SIZES
 error = np.abs(np.array(chi_n) - reference)
 
 fig, ax = plt.subplots(layout="constrained")
-ax.semilogy(sizes, error, "o-", ms=4, label=r"$|\chi_n(0) - \chi_{401}(0)|$")
-ax.axhline(tolerance, color="C1", ls="--", label="tolerance")
-ax.axvline(n_chosen, color="C2", ls=":", label=f"chosen: {n_chosen} nodes")
+ax.semilogy(sizes, error, "o-", color="C0", ms=NODE_SIZE, label=r"$|\chi_n(0) - \chi_{401}(0)|$")
+ax.axhline(tolerance, color=figstyle.GUIDE_COLOUR, ls="--", label="tolerance")
+ax.axvline(n_chosen, color=figstyle.GUIDE_COLOUR, ls=":", label=f"chosen: {n_chosen} nodes")
 ax.set(xlabel="number of nodes $n$", ylabel=r"error on $\chi(0)$")
-ax.legend()
+ax.legend(loc="upper right")
 plt.show()
 print(f"tolerance |delta chi| = {tolerance:.2e}")
 ```

@@ -20,28 +20,32 @@ figstyle.apply()
 
 ZERO_CELSIUS = 273.15  # K
 GHZ = 1e9  # Hz per GHz
-TRANSITION_STYLE = {"color": "0.25", "ls": "--", "lw": 0.7}  # hyperfine transitions
-CROSSOVER_STYLE = {"color": "0.6", "ls": "--", "lw": 0.7}  # saturated-absorption crossovers
-REFERENCE_STYLES = {"F2_F3p": ("C0", "-"), "D2_centroid": ("C1", "--"), "Rb85_co": ("C4", ":")}  # colour, style
-LABEL_SIZE = 7  # pt; transition labels on the top axis
+CROSSOVER_STYLE = {**figstyle.TRANSITION_STYLE, "linestyle": ":"}  # saturated-absorption crossovers
+REFERENCE_STYLES = {  # DETUNING_REFERENCES key: legend name, line style
+    "F2_F3p": ("⁸⁷Rb F = 2 → F′ = 3", "-"),
+    "D2_centroid": ("⁸⁷Rb D2 centroid", "-."),
+    "Rb85_co": ("⁸⁵Rb F = 3 → F′ = 2, 3 crossover", ":"),
+}
 REFERENCE_LW = 1.2  # pt; DETUNING_REFERENCES lines
 
 
-def mark_transitions(ax, positions, labels, styles):
-    """Draws dashed vertical lines at positions, labelled on a top axis."""
+def mark_transitions(ax, positions, labels, styles, title):
+    """Draws vertical lines at positions, labelled on a top axis named title."""
     for x, style in zip(positions, styles, strict=True):
         ax.axvline(x, **style)
     top = ax.secondary_xaxis("top")
-    top.set_xticks(positions, labels, rotation=90, fontsize=LABEL_SIZE)
+    top.set_xticks(positions, labels, rotation=90, fontsize=figstyle.LEGEND_SIZE)
+    top.set_xlabel(title, fontsize=figstyle.LEGEND_SIZE)
     top.tick_params(length=0, pad=1)
 
 
 def mark_references(ax, origin, window):
-    """Draws every DETUNING_REFERENCES entry inside window (Hz from origin), at GHz from origin."""
-    for name, (colour, ls) in REFERENCE_STYLES.items():
-        position = DETUNING_REFERENCES[name].frequency - origin
-        if window[0] < position < window[1]:
-            ax.axvline(position / GHZ, color=colour, ls=ls, lw=REFERENCE_LW, label=f"{name} ({position / GHZ:+.3f} GHz)")
+    """Draws every DETUNING_REFERENCES entry inside window (Hz from origin) but the origin, at GHz from origin."""
+    for key, (name, ls) in REFERENCE_STYLES.items():
+        position = DETUNING_REFERENCES[key].frequency - origin
+        if window[0] < position < window[1] and position != 0.0:  # the origin is named by the x label
+            ax.axvline(position / GHZ, color=figstyle.GUIDE_COLOUR, ls=ls, lw=REFERENCE_LW,
+                       label=f"{name} ({position / GHZ:+.3f} GHz)".replace("-", "−"))
 ```
 
 In the lab, the laser frequency is locked or calibrated on the saturated-absorption
@@ -428,9 +432,9 @@ mystnb:
   figure:
     name: fig-sas-holes
     caption: |
-      Hole $1 - D_i$ of the class $v = 0$ against the pump saturation $s$, ⁸⁷Rb F = 2: open atom
-      (solid), closed V atom (dashed) and rate equations (dots); the grey line is the $s$ of the
-      spectrum.
+      Hole $1 - D_i$ of the class $v = 0$ against the pump saturation $s$, ⁸⁷Rb F = 2, one curve
+      per F′: open atom (solid), closed V atom (dashed) and rate equations (circles); the grey
+      line is the $s$ of the spectrum.
 ---
 HOLE_GROUP = ("Rb87", 2)  # ground level of the hole curves
 HOLE_SATURATIONS = np.geomspace(1e-4, 1.0, 25)  # s of the hole curves
@@ -445,17 +449,23 @@ drawn = HOLE_SATURATIONS <= RATE_EQUATION_MAX_S
 rate_holes = np.array([[rate_equation_holes(hole_rows, s, hole_rates, nu)[k] for k, nu in enumerate(hole_resonances)]
                        for s in HOLE_SATURATIONS[drawn]])
 
-fig, ax = plt.subplots(figsize=(6.4, 3.4))
+END_LABEL_ROOM = 4.0  # x span beyond the largest s, for the F' labels at the curve ends
+
+fig, ax = plt.subplots(layout="constrained")
 for k, row in enumerate(hole_rows):
-    colour = f"C{k}"
-    ax.semilogx(HOLE_SATURATIONS, open_holes[:, k], color=colour, label=f"F′ = {row[2]}, open atom")
-    ax.semilogx(HOLE_SATURATIONS, closed_holes[:, k], color=colour, ls="--", label=f"F′ = {row[2]}, closed V atom")
-    ax.semilogx(HOLE_SATURATIONS[drawn], rate_holes[:, k], color=colour, ls="none", marker="o", ms=3)
-ax.plot([], [], color="0.4", ls="none", marker="o", ms=3, label="rate equations")
-ax.axvline(SAS_SATURATION, color="0.6", lw=0.7)
+    first = k == 0  # one legend entry per model
+    ax.semilogx(HOLE_SATURATIONS, open_holes[:, k], color=figstyle.ATOM_COLOUR, label="open atom" if first else None)
+    ax.semilogx(HOLE_SATURATIONS, closed_holes[:, k], color=figstyle.ATOM_COLOUR, ls="--",
+                label="closed V atom" if first else None)
+    ax.semilogx(HOLE_SATURATIONS[drawn], rate_holes[:, k], color=figstyle.ATOM_COLOUR, ls="none", marker="o",
+                mfc="none", ms=4, label="rate equations" if first else None)
+    for end in {round(open_holes[-1, k], 2), round(closed_holes[-1, k], 2)}:  # one label where the models meet
+        ax.annotate(f"F′ = {row[2]}", (HOLE_SATURATIONS[-1], end), xytext=(4, 0), textcoords="offset points",
+                    va="center", fontsize=figstyle.LEGEND_SIZE)
+ax.axvline(SAS_SATURATION, color=figstyle.GUIDE_COLOUR, lw=0.7, label="$s$ of the spectrum")
 ax.set(xlabel="pump saturation $s$", ylabel="hole $1 - D_i$ at $v = 0$", ylim=(0, 1),
-       title=f"{GROUP_LABELS[HOLE_GROUP]}, $w$ = {SAS_WAIST * 1e3:.0f} mm")
-ax.legend(fontsize="x-small", ncols=2)
+       xlim=(HOLE_SATURATIONS[0], END_LABEL_ROOM * HOLE_SATURATIONS[-1]))
+ax.legend(loc="upper left", title=f"{GROUP_LABELS[HOLE_GROUP]}, $w$ = {SAS_WAIST * 1e3:.0f} mm")
 plt.show()
 ```
 
@@ -491,54 +501,64 @@ mystnb:
   figure:
     name: fig-sas-spectrum
     caption: |
-      Probe transmission of the illustrative SAS model of natural Rb: the four Doppler groups
-      for the open atom with the pump on (top), and each group zoomed (bottom) with the pump off
-      and on, for the closed V atom and the open atom.
+      Probe transmission of the illustrative SAS model of natural Rb with the pump on, open
+      atom: the four Doppler groups, a dashed line at each F → F′ transition and the named
+      references. {numref}`fig-sas-zooms` zooms on each group.
 ---
-FAN_SPACING = 0.17e9  # Hz between the fanned F' labels of one group on the full span
-LEADER_TOP, LABEL_Y, GROUP_Y = 1.1, 1.22, 1.62  # transmission axis: dashed line top, F' label, group label
-LEADER_LW = 0.5  # pt; line from a dashed line to its fanned label
+SAS_LINE_LW = 0.8  # pt; transmission curves, thin enough for the narrow peaks
+TRANSMISSION_YLIM = (0.0, 1.05)  # the transmission is at most 1
 
 scale = full_profile.max()
-fig = plt.figure(figsize=(7.2, 8.4), layout="constrained")
-top, bottom = fig.subfigures(2, 1, height_ratios=(1.0, 1.6))
-ax = top.subplots()
-ax.plot(full / GHZ, probe_transmission(full_profile - open_change, scale), color="k", lw=0.8)
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(full / GHZ, probe_transmission(full_profile - open_change, scale), color=figstyle.PROBE_COLOUR,
+        lw=SAS_LINE_LW, label="pump on, open atom")
 mark_references(ax, SAS_ORIGIN, SAS_FULL_SPAN)
-for key, feats in sas_feats.items():
-    dips = [(p, label) for p, label, crossover in feats if not crossover]
-    centre = np.mean([p for p, _ in dips])
-    for n, (p, label) in enumerate(dips):
-        ax.vlines(p / GHZ, 0.0, LEADER_TOP, **TRANSITION_STYLE)
-        ax.annotate(label, (p / GHZ, LEADER_TOP), ((centre + (n - (len(dips) - 1) / 2) * FAN_SPACING) / GHZ, LABEL_Y),
-                    ha="center", va="bottom", rotation=90, fontsize=LABEL_SIZE,
-                    arrowprops={"arrowstyle": "-", "lw": LEADER_LW, "color": TRANSITION_STYLE["color"],
-                                "shrinkA": 0, "shrinkB": 0})
-    ax.text(centre / GHZ, GROUP_Y, GROUP_LABELS[key], ha="center", fontsize=8)
-ax.set(xlabel="detuning from F2_F3p (GHz)", ylabel="probe transmission", ylim=(0, GROUP_Y + 0.15))
-top.legend(loc="outside lower center", ncols=3, fontsize="x-small")
-axes = bottom.subplots(2, 2).ravel()
-for ax_z, key in zip(axes, GROUP_LABELS, strict=True):
+for feats in sas_feats.values():
+    for p, _, crossover in feats:
+        if not crossover:
+            ax.axvline(p / GHZ, **figstyle.TRANSITION_STYLE)
+top = ax.secondary_xaxis("top")
+top.set_xticks([np.mean([p for p, _, _ in sas_feats[key]]) / GHZ for key in GROUP_LABELS], list(GROUP_LABELS.values()),
+               fontsize=figstyle.LEGEND_SIZE)
+top.tick_params(length=0, pad=1)
+ax.set(xlabel=figstyle.DETUNING_LABEL, ylabel="probe transmission $T$", ylim=TRANSMISSION_YLIM)
+fig.legend(loc="outside lower center", ncols=2)
+plt.show()
+```
+
+```{code-cell} python
+---
+tags: [remove-input]
+mystnb:
+  figure:
+    name: fig-sas-zooms
+    caption: |
+      Each Doppler group of {numref}`fig-sas-spectrum` zoomed, with the pump off and on, for
+      the closed V atom and the open atom: dashed lines are the F → F′ dips, dotted lines the
+      crossovers (co).
+---
+fig = plt.figure(figsize=figstyle.TALL_FIGSIZE, layout="constrained")
+panels = fig.subfigures()  # its supxlabel sits above the legend outside the figure bottom
+axes = panels.subplots(2, 2, sharey=True)
+for ax_z, key in zip(axes.ravel(), GROUP_LABELS, strict=True):
     feats = sas_feats[key]
     window = (feats[0][0] - SAS_ZOOM_MARGIN, feats[-1][0] + SAS_ZOOM_MARGIN)
     zoom = (window[0] <= full) & (full <= window[1])
-    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom], scale), color="0.6", lw=0.8,
-              label="pump off (Doppler profile)")
-    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom] - closed_change[zoom], scale), color="C0",
-              ls="--", lw=0.8, label="pump on, closed V atom")
-    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom] - open_change[zoom], scale), color="k",
-              lw=0.8, label="pump on, open atom")
+    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom], scale), color=figstyle.GUIDE_COLOUR,
+              lw=SAS_LINE_LW, label="pump off (Doppler profile)")
+    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom] - closed_change[zoom], scale),
+              color=figstyle.PROBE_COLOUR, ls="--", lw=SAS_LINE_LW, label="pump on, closed V atom")
+    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom] - open_change[zoom], scale),
+              color=figstyle.PROBE_COLOUR, lw=SAS_LINE_LW, label="pump on, open atom")
     mark_transitions(ax_z, [p / GHZ for p, _, _ in feats], [label for _, label, _ in feats],
-                     [CROSSOVER_STYLE if crossover else TRANSITION_STYLE for _, _, crossover in feats])
+                     [CROSSOVER_STYLE if crossover else figstyle.TRANSITION_STYLE for _, _, crossover in feats],
+                     GROUP_LABELS[key])
     mark_references(ax_z, SAS_ORIGIN, window)
-    ax_z.set_title(GROUP_LABELS[key], fontsize=9, loc="left")
-    ax_z.tick_params(labelsize=7)
-for ax_z in axes[2:]:
-    ax_z.set_xlabel("detuning from F2_F3p (GHz)", fontsize=8)
-for ax_z in axes[::2]:
-    ax_z.set_ylabel("probe transmission", fontsize=8)
-handles, labels = axes[0].get_legend_handles_labels()
-bottom.legend(handles[:3], labels[:3], loc="outside lower center", ncols=3, fontsize="x-small")
+for ax_z in axes[:, 0]:
+    ax_z.set_ylabel("probe transmission $T$")
+panels.supxlabel(figstyle.DETUNING_LABEL, fontsize=plt.rcParams["axes.labelsize"])
+handles, labels = axes[0, 0].get_legend_handles_labels()
+fig.legend(handles[:3], labels[:3], loc="outside lower center", ncols=3)
 plt.show()
 ```
 
@@ -561,10 +581,10 @@ sas_params = [
 Markdown("| SAS model parameter | value |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in sas_params))
 ```
 
-The top panel spans the four Doppler-broadened groups of natural Rb, one per ground
+{numref}`fig-sas-spectrum` spans the four Doppler-broadened groups of natural Rb, one per ground
 hyperfine level, with the named references and a dashed line at each F → F′ transition;
-the bottom panels zoom on each group, with the pump off (grey, the Doppler profile) and on,
-for the closed V atom (dashed) and the open atom (black). Each dashed line is a
+{numref}`fig-sas-zooms` zooms on each group, with the pump off (grey, the Doppler profile) and on,
+for the closed V atom (dashed) and the open atom (solid). Each dashed or dotted line is a
 Doppler-free transmission peak, the dip of an F → F′ transition (F′) or a crossover (co),
 at the frequency given by the constants: within 0.1 MHz in the closed V atom, while in the
 open atom the broader features pull each other by up to 0.93 MHz (⁸⁵Rb F = 2, where

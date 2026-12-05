@@ -15,6 +15,7 @@ from IPython.display import Markdown
 
 %config InlineBackend.figure_formats = ["svg"]
 figstyle.apply()
+EMISSION_STYLE = {"Voigt": "-", "Doppler core": "--"}  # linestyle of each emission case, in every plot
 ```
 
 At 150 °C the cell holds $N$ = 1.0e20 m⁻³ ⁸⁷Rb atoms, about 48 per cubic wavelength of
@@ -109,7 +110,7 @@ mystnb:
       Where the laser's excitations go, levels not to scale. The laser at $\omega_L$ (orange)
       drives the atom $\Delta$ below its line, to the dashed virtual level. A share $1 - p$ is
       scattered at the laser frequency (Rayleigh, orange). In the share $p$ a self-broadening
-      collision (grey) moves the excitation onto the line, and the atom emits there (blue): this
+      collision (grey) moves the excitation onto the line, and the atom emits there (green): this
       is the light that is trapped.
 ---
 from cartoons import source_figure
@@ -188,14 +189,17 @@ density, gamma = float(rates.density), basis.decay_rate["D2"]
 alpha = float(np.interp(DETUNING, spectrum.detuning, spectrum.absorption))
 mean_k = {name: phi @ spectrum.absorption for name, phi in emissions.items()}
 
+ABSORPTION_LW = 2.8  # pt, k drawn wide under the Voigt phi that follows it
 fig, ax = plt.subplots(layout="constrained")
-ax.semilogy(spectrum.detuning / 1e9, spectrum.absorption, label="$k(\\nu)$")
+ax.semilogy(spectrum.detuning / 1e9, spectrum.absorption, color=figstyle.DOPPLER_COLOUR, lw=ABSORPTION_LW, label="$k(\\nu)$")
 for name, phi in emissions.items():
     profile = phi / spectrum.weight
-    ax.semilogy(spectrum.detuning / 1e9, profile * spectrum.absorption.max() / profile.max(), "--", label=f"$\\phi$, {name} (scaled to peak $k$)")
-ax.axvline(DETUNING / 1e9, color="0.5", lw=0.8)
-ax.set(xlim=(-8, 15), ylim=(1e-1, 1e6), xlabel="detuning from F = 2 → F′ = 3 (GHz)", ylabel="m⁻¹")
-ax.legend(fontsize=8)
+    ax.semilogy(spectrum.detuning / 1e9, profile * spectrum.absorption.max() / profile.max(), EMISSION_STYLE[name],
+                color=figstyle.FLUORESCENCE_COLOUR, label=f"$\\phi$, {name} (scaled to peak $k$)")
+ax.axvline(DETUNING / 1e9, color=figstyle.PUMP_COLOUR, lw=1.0, label="laser")
+ax.set(xlim=(-8, 15), ylim=(1e-1, 1e6), xlabel=f"detuning $\\nu$ from F = 2 → F{figstyle.PRIME} = 3 (GHz)",
+       ylabel="absorption $k$ (m$^{-1}$)")
+fig.legend(loc="outside lower center", ncols=2)
 plt.show()
 
 Markdown(
@@ -207,7 +211,7 @@ Markdown(
 )
 ```
 
-The grey line marks the laser. The F = 2 lines (left group) are stronger than the F = 1
+The orange line marks the laser. The F = 2 lines (left group) are stronger than the F = 1
 lines by the thermal populations 5/8 against 3/8.
 
 ## The kernel and its heavy tail
@@ -291,13 +295,13 @@ fig, ax = plt.subplots(layout="constrained")
 shares = {}
 for name, phi in emissions.items():
     t = trapping.transverse_transmission(grid, spectrum.absorption, phi)
-    ax.loglog(1e3 * grid, t, label=f"photons, {name}")
+    ax.loglog(1e3 * grid, t, EMISSION_STYLE[name], color=figstyle.FLUORESCENCE_COLOUR, label=f"photons, {name}")
     shares[name] = trapping.transverse_transmission(np.array(RANGES), spectrum.absorption, phi)
     shares[name + " median (µm)"] = 1e6 * np.interp(0.5, t[::-1], grid[::-1])
-ax.loglog(1e3 * grid, ballistic_share(grid, collision), "--", label=f"atoms, ballistic ($\\ell$ = {1e3 * SPEED / collision:.2f} mm)")
-ax.loglog(1e3 * grid, azam_share(grid), ":", label="Azam et al., $\\sigma$ = 70 µm")
+ax.loglog(1e3 * grid, ballistic_share(grid, collision), color=figstyle.ATOM_COLOUR, label=f"atoms, ballistic ($\\ell$ = {1e3 * SPEED / collision:.2f} mm)")
+ax.loglog(1e3 * grid, azam_share(grid), ":", color=figstyle.GUIDE_COLOUR, label="Azam et al., $\\sigma$ = 70 µm")
 ax.set(ylim=(1e-4, 1.1), xlabel="transverse distance $s$ (mm)", ylabel="share beyond $s$")
-ax.legend(fontsize=8)
+ax.legend(loc="lower left")
 plt.show()
 
 rows = [(name, shares[name], f"{shares[name + ' median (µm)']:.2f}") for name in emissions]
@@ -328,7 +332,7 @@ mystnb:
     caption: |
       One photon path from the axis to the wall for each emission spectrum, in the cell section
       (beam shaded, $w$ dashed): the emitter (disc, a marker, not to scale) and the flights
-      (blue), to scale. Each flight has the transverse length distribution $T_\perp(s)$ above
+      (green), to scale. Each flight has the transverse length distribution $T_\perp(s)$ above
       and a random direction, as in the transverse problem below. Each panel draws one random
       path, not a typical one: its number of absorptions is not the mean scattering count of
       the next section. Most flights are a few µm long and merge into small tangles; a few long
@@ -398,7 +402,7 @@ mystnb:
       The collision probabilities in a quarter of the cell section: the axis is the lower left
       corner, the wall the thick arc. The annulus boundaries (dashed) are to scale for a few
       nodes of {func}`~alkalichi.ballistic.radial_grid` (dots) instead of 128 or 256; the atoms
-      and the photon flights (blue) are schematic. A photon emitted in annulus $a$ (light blue)
+      and the photon flights (green) are schematic. A photon emitted in annulus $a$ (light blue)
       is absorbed in annulus $b$ (light grey) with probability $P_{ab}$, or in another annulus
       (here $a$ itself), or reaches the wall, which absorbs it: it escapes with probability
       $1 - \sum_b P_{ab}$. With $A_a$ the area of annulus $a$, reciprocity reads
@@ -530,16 +534,21 @@ emission cases are bounds, not regimes:
 ```{code-cell} python
 :tags: [remove-input]
 transit, spin_exchange = float(rates.transit), float(rates.ground_relaxation)
+FIRST_ALPHA = 0.5  # the first reabsorption is drawn lighter than the whole R_trap
+RATE_LIMITS = (1e2, 1e10)  # s^-1, y range; the highest rate, R_trap on the axis (Doppler core, table below), is 2.05e9
 fig, ax = plt.subplots(layout="constrained")
 for name in emissions:
     row = results[name, NODES[1]]
-    ax.semilogy(1e3 * row["radius"], row["total"], label=f"$R_\\mathrm{{trap}}$, {name}")
-    ax.semilogy(1e3 * row["radius"], row["first"], "--", label=f"first reabsorption, {name}")
-ax.semilogy(1e3 * row["radius"], excite0 * np.exp(-2 * row["radius"]**2 / WAIST**2), ":", color="0.3", label="laser, $R_L$")
-ax.axhline(transit, color="0.6", lw=0.8)
-ax.axhline(spin_exchange, color="0.6", lw=0.8, ls="--")
-ax.set(xlabel="$r$ (mm)", ylabel="s⁻¹ per atom", ylim=(1e2, None))
-ax.legend(fontsize=7)
+    ax.semilogy(1e3 * row["radius"], row["total"], EMISSION_STYLE[name], color=figstyle.FLUORESCENCE_COLOUR,
+                label=f"$R_\\mathrm{{trap}}$, {name}")
+    ax.semilogy(1e3 * row["radius"], row["first"], EMISSION_STYLE[name], color=figstyle.FLUORESCENCE_COLOUR,
+                alpha=FIRST_ALPHA, label=f"first reabsorption, {name}")
+ax.semilogy(1e3 * row["radius"], excite0 * np.exp(-2 * row["radius"]**2 / WAIST**2), ":", color=figstyle.PUMP_COLOUR,
+            label="laser, $R_L$")
+ax.axhline(transit, color=figstyle.GUIDE_COLOUR, lw=0.8, label="transit, $\\Gamma_t$")
+ax.axhline(spin_exchange, color=figstyle.GUIDE_COLOUR, lw=0.8, ls="--", label="spin exchange, $R_\\mathrm{SE}$")
+ax.set(xlabel="radius $r$ (mm)", ylabel="rate per atom (s$^{-1}$)", ylim=RATE_LIMITS)
+fig.legend(loc="outside lower center", ncols=3)
 plt.show()
 
 Markdown(

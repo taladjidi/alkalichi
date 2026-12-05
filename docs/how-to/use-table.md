@@ -16,6 +16,7 @@ the scheme).
 import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.ticker import LogLocator
 
 from alkalichi.table import build_chi_table, interpolate_chi
 
@@ -108,10 +109,11 @@ transmission = i / input_intensity
 beer_lambert = np.exp(-k * table.chi_zero.imag * length)
 
 fig, ax = plt.subplots(layout="constrained")
-ax.loglog(input_intensity, transmission, label=r"nonlinear $\chi(I)$")
-ax.axhline(beer_lambert, color="C1", ls="--", label=r"Beer–Lambert, $\chi(0)$")
-ax.set(xlabel="input intensity (W/m$^2$)", ylabel="transmission $I(L)/I(0)$")
-ax.legend()
+ax.loglog(input_intensity, transmission * 1e8, color=figstyle.PUMP_COLOUR, label=r"nonlinear $\chi(I)$")
+ax.axhline(beer_lambert * 1e8, color=figstyle.GUIDE_COLOUR, ls="--", zorder=3, label=r"Beer–Lambert, $\chi(0)$")
+ax.yaxis.set(major_locator=LogLocator(subs=(1, 2, 5)), major_formatter="{x:g}")  # ticks 1, 2, 5, 10, 20
+ax.set(xlabel="input intensity $I(0)$ (W/m$^2$)", ylabel="transmission $I(L)/I(0)$ ($10^{-8}$)")
+ax.legend(loc="upper left")
 plt.show()
 print(f"Beer-Lambert transmission exp(-k Im chi(0) L) = {beer_lambert:.2e}")
 print(f"transmission gain at 1e6 W/m^2: {transmission[-1] / beer_lambert:.0f}x")

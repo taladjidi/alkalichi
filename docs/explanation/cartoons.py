@@ -15,8 +15,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from figstyle import (
     ATOM_COLOUR,
+    DETUNING_LABEL,
+    FIGSIZE,
     FLUORESCENCE_COLOUR,
     GUIDE_COLOUR,
+    PRIME,
     PROBE_COLOUR,
     PUMP_COLOUR,
     SECOND_ATOM_COLOUR,
@@ -41,7 +44,6 @@ NUCLEUS_COLOUR = "C2"  # light grey: nucleus of a spin cartoon
 BAND_COLOURS = ("C7", "C8", "C9")
 LEVEL_COLOUR = "k"
 BACKGROUND = "white"
-PRIME = "\u2032"  # prime of F', escaped for ruff RUF001
 
 # Exact fractions printed on the figures.
 MAX_DENOMINATOR = (
@@ -76,9 +78,11 @@ GAUSSIAN_EXPONENT = 2.0  # I = I0 exp(-2 r^2 / w^2): w is the 1/e^2 intensity ra
 UNIT_WAIST = 1.0  # beam sections drawn in units of the waist w
 TIME_SPAN = 1.0  # sketched time axes run from 0 to this, arbitrary units
 TWO_PANELS = (1.0, 1.5)  # width ratios of a cartoon next to a plot or a level scheme
+# in; every one-row cartoon, so that the cartoons of a page share one height
+CARTOON_SIZE = (6.4, 3.0)
+TITLE_PAD = 10  # pt between an equation written above a plot and its frame
 
 # Light: a beam seen from the side, an atom moving along it, and its two levels.
-LIGHT_SIZE = (6.4, 2.6)  # in
 LIGHT_XLIM, LIGHT_YLIM = (-0.2, 7.4), (-1.75, 1.1)
 LIGHT_BEAM = (0.0, 3.6, 0.0, 0.32)  # x start, x end, y centre, half width
 LIGHT_ATOM_X, LIGHT_VELOCITY = 1.4, 0.9  # atom position and velocity arrow length
@@ -91,7 +95,6 @@ LIGHT_EQUATION_Y = -1.3  # top of the equation line, below the ground level
 # Spontaneous emission: hyperfine ladder of the D2 line, evenly spaced (not to scale).
 # Each excited bar starts right of the decays of the levels above it, so that no photon
 # seems to leave a level it only crosses.
-DECAY_SIZE = (6.4, 3.4)  # in
 DECAY_XLIM, DECAY_YLIM = (-0.3, 9.6), (-0.3, 4.4)
 DECAY_LEVEL_END = 6.3  # right end of every level
 DECAY_GROUND_Y = {1: 0.0, 2: 0.7}  # y of F = 1, 2
@@ -108,7 +111,6 @@ DECAY_LABEL_FRACTION = (
 )
 
 # Self-broadening: two colliding atoms, and one atom's optical coherence with phase jumps.
-SELF_SIZE = (6.4, 2.6)  # in
 SELF_XLIM, SELF_YLIM = (-1.2, 1.2), (-0.9, 0.9)
 SELF_ATOMS = ((-0.7, 0.0), (0.7, 0.0))  # excited and ground atom
 SELF_PERIODS = 6.0  # oscillations of the sketched coherence over TIME_SPAN
@@ -116,17 +118,17 @@ SELF_COLLISIONS = (0.27, 0.48, 0.79)  # times of the sketched collisions, in TIM
 SELF_PHASES = (2.3, -1.9, 2.6)  # phase jump at each sketched collision, rad
 SELF_DECAY = 2.2  # decay constant of the sketched average, per TIME_SPAN
 SELF_SAMPLES = 1500  # time samples of the sketch
-SELF_COHERENCE_LIMIT = 1.6  # half height of the coherence axis, room for the legend
+SELF_COHERENCE_LIMIT = (
+    2.0  # half height of the coherence axis: the legend sits above the peaks
+)
 SELF_LEGEND_COLUMNS = 2
 
 # Transit: beam section in units of the waist w.
-TRANSIT_SIZE = (6.4, 3.0)  # in
 TRANSIT_ANGLES = (np.deg2rad(25.0), np.deg2rad(-40.0))  # direction of each atom's path
 VELOCITY_ARROW_PER_U = 1.0  # velocity arrow length per unit of speed u, in w
 TRANSIT_THERMAL_STYLE = {"color": GUIDE_COLOUR, "ls": "--", "lw": GUIDE_LW}
 
 # Spin exchange: an electron-spin swap, and the ground Zeeman ladder.
-SPIN_SIZE = (6.4, 2.9)  # in
 SPIN_PAIR_XLIM, SPIN_PAIR_YLIM = (-0.5, 1.9), (-0.55, 1.75)
 NUCLEUS_RADIUS, ELECTRON_RADIUS = 0.2, 0.08  # spin cartoon discs
 NUCLEAR_ARROW, ELECTRON_ARROW = 0.28, 0.2  # half lengths of the spin arrows
@@ -141,14 +143,15 @@ SPIN_SAME_F_BEND = 0.6  # arc3 curvature of the arrow between neighbours of one 
 SPIN_M_LABEL_Y = -0.45  # y of the m labels
 
 # Radiation trapping: beam section and a chain of re-absorbed photons, in units of w.
-TRAP_SIZE = (6.4, 2.8)  # in
 TRAP_EXTENT = 2.3  # half width of the drawn section, in w
 TRAP_CHAIN = ((0.15, -0.1), (1.6, 0.9), (0.6, 1.9), (-1.5, 1.2), (-1.0, -1.6))  # atoms
 TRAP_TEXT_X = 3.0  # room right of the section for the equations, in w
 TRAP_TEXT_Y = (0.25, -0.35)  # y of the two text lines, in w
 
 # Rate scales: one logarithmic axis of rates, with the time scale on top.
-SCALE_SIZE = (6.4, 2.8)  # in
+SCALE_BAND = BAND_COLOURS[
+    2
+]  # light grey: the groups are named, a hue would read as a role
 SCALE_LIMITS = (1e4, 1e10)  # s^-1
 SCALE_LABEL_HEIGHTS = (0.25, 0.45)  # label heights of alternate rates, axes fraction
 SCALE_LABEL_SIDES = ("right", "left")  # alignment of alternate rate labels
@@ -180,7 +183,6 @@ PUMP_LW = 2.6  # strong pump beam or arrow
 PROBE_LW = GUIDE_LW  # weak probe beam or arrow
 
 # SAS setup, seen from above: laser, splitter, mirrors, cell and photodiode.
-SETUP_SIZE = (6.4, 2.5)  # in
 SETUP_XLIM, SETUP_YLIM = (-0.2, 7.0), (-0.95, 1.8)
 SETUP_LASER = (0.0, 1.0, 0.0, 0.2)  # x start, x end, y centre, half height of the laser
 SETUP_SPLITTER_X = 1.6  # x of the beam splitter, on the laser axis y = 0
@@ -197,7 +199,6 @@ SETUP_EQUATION_Y = -0.55  # y of the equation line
 RISING, FALLING = 1.0, -1.0  # slope of a mirror bar: rising or falling to the right
 
 # Velocity classes: one ground level, two excited levels (spacing not to scale).
-CLASSES_SIZE = (6.4, 3.0)  # in
 CLASSES_XLIM, CLASSES_YLIM = (-0.3, 3.3), (-0.6, 4.1)
 CLASSES_LEVEL_X = (0.0, 2.6)  # x span of the levels
 CLASSES_GROUND_Y = 0.0
@@ -207,7 +208,10 @@ CLASSES_DIP_X = 1.1  # x of the pump arrow of the class v = 0
 CLASSES_CROSS_X = (0.5, 1.7)  # x of the pump arrows of the classes +v and -v
 
 # Hyperfine pumping: the decay ladder with the pump on F' = 3 and F' = 2.
-PUMPING_SIZE = (6.4, 3.9)  # in
+PUMPING_SIZE = (
+    6.4,
+    3.9,
+)  # in; taller than CARTOON_SIZE: two equation lines under the ladder
 PUMPING_YLIM = (-1.5, 4.4)
 # x of the middle of the decays of each pumped F'
 PUMPING_COLUMN_X = {3: DECAY_COLUMN_X[3], 2: 3.05}
@@ -221,7 +225,10 @@ PUMPING_EQUATION_Y = (-0.75, -1.2)  # y of the two equation lines
 LENGTH_LIMITS = (2e-8, 1.0)  # m
 
 # Dense vapour: a slice of the gas one mean spacing thick, in units of the wavelength lambda.
-DENSE_SIZE = (4.8, 3.6)  # in
+DENSE_SIZE = (
+    4.8,
+    3.6,
+)  # in; narrower than CARTOON_SIZE: a square slice with its scale bars
 DENSE_XLIM, DENSE_YLIM = (-0.1, 3.9), (-1.12, 2.5)
 DENSE_SPAN = 2.0  # side of the drawn slice, in lambda
 DENSE_ATOM_RADIUS = 0.03  # atom marker, in lambda; not to scale
@@ -233,11 +240,13 @@ DENSE_BAR_Y = (-0.25, -0.55, -0.85)  # y of the scale bars under the slice, in l
 DENSE_BAR_STYLE = "|-|,widthA=0.4,widthB=0.4"
 DENSE_TEXT_X = 2.3  # x of the text lines, in lambda
 DENSE_TEXT_Y = (1.4, 0.9)  # y of the text lines, in lambda
+# Scale bars lambda, N^-1/3, 1/k: the colour of the wave, of the atoms, of the near-field circle.
+DENSE_BAR_COLOURS = (PUMP_COLOUR, ATOM_COLOUR, GUIDE_COLOUR)
 
 # Self-broadened wing: absorption against detuning, the impact limit shaded.
-WING_SIZE = (6.4, 3.2)  # in
 WING_BAND = BAND_COLOURS[2]  # light grey: detunings outside the impact regime
 WING_BAND_LABEL_Y = 0.95  # top of the band label, axes fraction
+WING_LEGEND_COLUMNS = 3  # one row under the axes
 WING_NATURAL_STYLE = {"color": GUIDE_COLOUR, "ls": "--", "lw": ARROW_LW}
 
 # Where the laser's excitation goes: the two levels, the laser's virtual level, two branches.
@@ -521,7 +530,7 @@ def light_figure(rabi_text):
     Returns:
         The figure.
     """
-    fig, ax = plt.subplots(figsize=LIGHT_SIZE, layout="constrained")
+    fig, ax = plt.subplots(figsize=CARTOON_SIZE, layout="constrained")
     new_cartoon(ax, LIGHT_XLIM, LIGHT_YLIM)
     x0, x1, y, half = LIGHT_BEAM
     draw_beam_side(ax, (x0, x1), y, half)
@@ -678,7 +687,7 @@ def decay_figure(branching, gamma_text):
     Returns:
         The figure.
     """
-    fig, ax = plt.subplots(figsize=DECAY_SIZE, layout="constrained")
+    fig, ax = plt.subplots(figsize=CARTOON_SIZE, layout="constrained")
     new_cartoon(ax, DECAY_XLIM, DECAY_YLIM)
     draw_hyperfine_ladder(ax, "laser")
     for fp, x in DECAY_COLUMN_X.items():
@@ -721,7 +730,7 @@ def self_broadening_figure(rate_text):
         The figure.
     """
     fig, (ax_pair, ax_phase) = plt.subplots(
-        1, 2, figsize=SELF_SIZE, width_ratios=TWO_PANELS, layout="constrained"
+        1, 2, figsize=CARTOON_SIZE, width_ratios=TWO_PANELS, layout="constrained"
     )
     new_cartoon(ax_pair, SELF_XLIM, SELF_YLIM)
     for (x, y), colour, name in zip(
@@ -778,10 +787,11 @@ def self_broadening_figure(rate_text):
         xlabel="time: collisions dotted",
         ylabel=r"Re $\rho_{ge}$",
     )
-    ax_phase.legend(fontsize="small", loc="upper right", ncols=SELF_LEGEND_COLUMNS)
+    ax_phase.legend(loc="upper center", ncols=SELF_LEGEND_COLUMNS)
     ax_phase.set_title(
         r"$\dot\rho_{ge} = -(\Gamma_\mathrm{self}/2)\,\rho_{ge}$",
         fontsize=EQUATION_SIZE,
+        pad=TITLE_PAD,
     )
     return fig
 
@@ -801,7 +811,7 @@ def transit_figure(times, populations, speeds, thermal, transit_factor, half_len
         The figure.
     """
     fig, (ax_beam, ax_pop) = plt.subplots(
-        1, 2, figsize=TRANSIT_SIZE, layout="constrained"
+        1, 2, figsize=CARTOON_SIZE, layout="constrained"
     )
     new_cartoon(ax_beam, (-half_length, half_length), (-half_length, half_length))
     draw_beam_section(ax_beam, UNIT_WAIST, half_length)
@@ -847,8 +857,7 @@ def transit_figure(times, populations, speeds, thermal, transit_factor, half_len
         thermal, **TRANSIT_THERMAL_STYLE, label=r"thermal, $\rho_\mathrm{th}$"
     )
     ax_pop.set(xlabel="time (µs)", ylabel="population of F = 2")
-    ax_pop.set_title("while crossing the beam", fontsize=LABEL_SIZE)
-    ax_pop.legend(fontsize="small", loc="lower left")
+    ax_pop.legend(loc="lower left")
     return fig
 
 
@@ -934,7 +943,7 @@ def spin_exchange_figure(rates, rate_text):
         The figure.
     """
     fig, (ax_pair, ax_ladder) = plt.subplots(
-        1, 2, figsize=SPIN_SIZE, width_ratios=TWO_PANELS, layout="constrained"
+        1, 2, figsize=CARTOON_SIZE, width_ratios=TWO_PANELS, layout="constrained"
     )
     draw_spin_collision(ax_pair)
     new_cartoon(ax_ladder, SPIN_LADDER_XLIM, SPIN_LADDER_YLIM)
@@ -989,7 +998,7 @@ def trapping_figure(closure_text, light_text):
     Returns:
         The figure.
     """
-    fig, ax = plt.subplots(figsize=TRAP_SIZE, layout="constrained")
+    fig, ax = plt.subplots(figsize=CARTOON_SIZE, layout="constrained")
     new_cartoon(
         ax, (-TRAP_EXTENT, TRAP_EXTENT + TRAP_TEXT_X), (-TRAP_EXTENT, TRAP_EXTENT)
     )
@@ -1042,32 +1051,24 @@ def draw_scale_stems(ax, values):
             label,
             ha=SCALE_LABEL_SIDES[index % len(SCALE_LABEL_SIDES)],
             va="bottom",
-            fontsize=LABEL_SIZE,
         )
 
 
 def draw_scale_groups(ax, values, groups):
-    """Shades each group of values with a light band, named at the top.
+    """Shades each group of values with a light grey band, named at the top.
 
     Args:
         ax: Matplotlib axes, log x.
         values: Mathtext label of each quantity mapped to its value.
         groups: Name of each group mapped to the labels of its values, in increasing order.
     """
-    for (name, members), shade in zip(groups.items(), itertools.cycle(BAND_COLOURS)):
+    for name, members in groups.items():
         low, high = (
             values[members[0]] / SCALE_GROUP_WIDTH,
             values[members[-1]] * SCALE_GROUP_WIDTH,
         )
-        ax.axvspan(low, high, color=shade, zorder=BEAM_Z)
-        ax.text(
-            np.sqrt(low * high),
-            SCALE_GROUP_Y,
-            name,
-            ha="center",
-            va="top",
-            fontsize=LABEL_SIZE,
-        )
+        ax.axvspan(low, high, color=SCALE_BAND, zorder=BEAM_Z)
+        ax.text(np.sqrt(low * high), SCALE_GROUP_Y, name, ha="center", va="top")
 
 
 def draw_scale_ratio(ax, low, high):
@@ -1092,7 +1093,6 @@ def draw_scale_ratio(ax, low, high):
         rf"$\times\,{high / low:.0f}$",
         ha="center",
         va="bottom",
-        fontsize=LABEL_SIZE,
     )
 
 
@@ -1111,7 +1111,7 @@ def scales_figure(values, groups, limits, xlabel):
     Returns:
         The figure and its axes.
     """
-    fig, ax = plt.subplots(figsize=SCALE_SIZE, layout="constrained")
+    fig, ax = plt.subplots(figsize=CARTOON_SIZE, layout="constrained")
     draw_scale_stems(ax, values)
     draw_scale_groups(ax, values, groups)
     members = list(groups.values())
@@ -1141,20 +1141,18 @@ def rate_scales_figure(rates, groups):
     return fig
 
 
-def length_scales_figure(lengths, groups, title):
+def length_scales_figure(lengths, groups):
     """Length scales: the lengths on one logarithmic axis, grouped, with a ratio arrow.
 
     Args:
         lengths: Mathtext label of each length mapped to its value, m, in increasing order.
         groups: Name of each group mapped to the labels of its lengths, in increasing order;
             the arrow runs from the longest of the first group to the shortest of the second.
-        title: Mathtext above the axis.
 
     Returns:
         The figure.
     """
-    fig, ax = scales_figure(lengths, groups, LENGTH_LIMITS, "length (m)")
-    ax.set_title(title, fontsize=EQUATION_SIZE)
+    fig, _ = scales_figure(lengths, groups, LENGTH_LIMITS, "length (m)")
     return fig
 
 
@@ -1173,7 +1171,7 @@ def draw_wall(ax, radius):
     return wall
 
 
-def draw_scale_bar(ax, start, length, label, pad, style="|-|"):
+def draw_scale_bar(ax, start, length, label, pad, style="|-|", colour=LEVEL_COLOUR):
     """Draws a horizontal scale bar from start, labelled on its right.
 
     Args:
@@ -1183,10 +1181,11 @@ def draw_scale_bar(ax, start, length, label, pad, style="|-|"):
         label: Text right of the bar.
         pad: Gap between the bar and its label, data units.
         style: Matplotlib arrow style of the bar and its end caps.
+        colour: Colour of the bar and its label.
     """
     x, y = start
-    draw_arrow(ax, (x, y), (x + length, y), LEVEL_COLOUR, style=style, lw=GUIDE_LW)
-    ax.text(x + length + pad, y, label, va="center", fontsize=LABEL_SIZE)
+    draw_arrow(ax, (x, y), (x + length, y), colour, style=style, lw=GUIDE_LW)
+    ax.text(x + length + pad, y, label, va="center", fontsize=LABEL_SIZE, color=colour)
 
 
 def zoom_window(path, free_path):
@@ -1456,7 +1455,7 @@ def setup_figure(equation):
     Returns:
         The figure.
     """
-    fig, ax = plt.subplots(figsize=SETUP_SIZE, layout="constrained")
+    fig, ax = plt.subplots(figsize=CARTOON_SIZE, layout="constrained")
     new_cartoon(ax, SETUP_XLIM, SETUP_YLIM)
     setup_hardware(ax)
     laser_end, axis = SETUP_LASER[1], SETUP_LASER[2]
@@ -1558,7 +1557,7 @@ def classes_figure(equations):
         The figure.
     """
     fig, (ax_dip, ax_cross) = plt.subplots(
-        1, 2, figsize=CLASSES_SIZE, layout="constrained"
+        1, 2, figsize=CARTOON_SIZE, layout="constrained"
     )
     low, high = CLASSES_EXCITED_Y
     class_levels(ax_dip, r"Lamb dip, $\nu = \nu_1$")
@@ -1667,7 +1666,8 @@ def dense_atoms_figure(atoms, near_field, bars, lines):
     Args:
         atoms: Atom positions in the slice, (n, 2), within [0, DENSE_SPAN] on both axes.
         near_field: Radius 1/k of the circle around the atom nearest the middle, in lambda.
-        bars: Label of each scale bar under the slice mapped to its length, in lambda.
+        bars: Label of each scale bar under the slice mapped to its length, in lambda, in
+            the order lambda, N^-1/3, 1/k (coloured by DENSE_BAR_COLOURS).
         lines: Text lines right of the slice.
 
     Returns:
@@ -1708,8 +1708,10 @@ def dense_atoms_figure(atoms, near_field, bars, lines):
         fontsize=LABEL_SIZE,
         color=PUMP_COLOUR,
     )
-    for y, (label, length) in zip(DENSE_BAR_Y, bars.items(), strict=True):
-        draw_scale_bar(ax, (0.0, y), length, label, LABEL_PAD, DENSE_BAR_STYLE)
+    for y, (label, length), colour in zip(
+        DENSE_BAR_Y, bars.items(), DENSE_BAR_COLOURS, strict=True
+    ):
+        draw_scale_bar(ax, (0.0, y), length, label, LABEL_PAD, DENSE_BAR_STYLE, colour)
     for y, line in zip(DENSE_TEXT_Y, lines, strict=True):
         ax.text(DENSE_TEXT_X, y, line, va="center", fontsize=EQUATION_SIZE)
     return fig
@@ -1729,7 +1731,7 @@ def wing_figure(detuning, absorption, natural, laser, impact_edge, share_text):
     Returns:
         The figure.
     """
-    fig, ax = plt.subplots(figsize=WING_SIZE, layout="constrained")
+    fig, ax = plt.subplots(figsize=FIGSIZE, layout="constrained")
     ax.axvspan(detuning[0], impact_edge, color=WING_BAND, zorder=BEAM_Z)
     ax.text(
         np.mean([detuning[0], impact_edge]),
@@ -1738,7 +1740,6 @@ def wing_figure(detuning, absorption, natural, laser, impact_edge, share_text):
         transform=ax.get_xaxis_transform(),
         ha="center",
         va="top",
-        fontsize=LABEL_SIZE,
     )
     ax.semilogy(
         detuning,
@@ -1756,20 +1757,13 @@ def wing_figure(detuning, absorption, natural, laser, impact_edge, share_text):
         np.interp(laser, detuning, absorption),
     )
     draw_arrow(ax, (laser, low), (laser, high), COLLISION_COLOUR, style="<|-|>")
-    ax.text(
-        laser + LABEL_PAD,
-        low,
-        share_text,
-        va="top",
-        fontsize=LABEL_SIZE,
-        color=COLLISION_COLOUR,
-    )
+    ax.text(laser + LABEL_PAD, low, share_text, va="top", color=COLLISION_COLOUR)
     ax.set(
         xlim=(detuning[0], detuning[-1]),
-        xlabel=f"detuning from F = 2 → F{PRIME} = 3 (GHz)",
-        ylabel=r"$\alpha$ (m⁻¹)",
+        xlabel=DETUNING_LABEL,
+        ylabel=r"absorption $\alpha$ (m$^{-1}$)",
     )
-    ax.legend(fontsize="small", loc="lower right")
+    fig.legend(loc="outside lower center", ncols=WING_LEGEND_COLUMNS)
     return fig
 
 

@@ -147,6 +147,7 @@ REFERENCE_DETUNING = -2.0e9  # Hz, the reference regime of these pages
 POINTS_PER_LINEWIDTH = 4  # class-grid nodes per homogeneous FWHM
 TABLE_POINTS_PER_DECADE = 32  # intensity nodes of the table used for the I_s inversion
 INVERSION_FLOOR = 10.0  # W/m^2; below, both I_s inversions are ratios of tiny differences
+SATURATION_UNIT = 1e5  # W/m^2 per axis unit of the I_s figure: O(1) ticks
 
 
 def homogeneous_fwhm_hz(basis, rates):
@@ -178,14 +179,19 @@ def hyperfine_transitions():
     }
 
 
-def mark_transitions(ax, transitions, lo, hi, label):
-    """Dashed vertical line at each transition inside [lo, hi] GHz, with F' written above if label."""
-    for (_, fp), at in transitions.items():
+def mark_transitions(ax, transitions, lo, hi):
+    """Dashed vertical line at each transition inside [lo, hi] GHz."""
+    for at in transitions.values():
         if lo <= at <= hi:
-            ax.axvline(at, color="0.5", ls="--", lw=0.8)
-            if label:
-                ax.text(at, 1.01, f"{fp}", ha="center", va="bottom", fontsize="small",
-                        transform=ax.get_xaxis_transform())
+            ax.axvline(at, **figstyle.TRANSITION_STYLE)
+
+
+def label_top(ax, positions, labels, title):
+    """Writes labels at positions on a top axis named title."""
+    top = ax.secondary_xaxis("top")
+    top.set_xticks(positions, labels, fontsize=figstyle.LEGEND_SIZE)
+    top.set_xlabel(title, fontsize=figstyle.LEGEND_SIZE)
+    top.tick_params(length=0, pad=1)
 
 
 basis = production_basis()
@@ -214,24 +220,25 @@ print(f"at {laser[check] / 1e9:.3f} GHz, {INTENSITIES[1]:.0e} W/m^2: relative di
       f"{abs(spectra[INTENSITIES[1]][check] / reference - 1):.1e}")
 
 transitions = hyperfine_transitions()
-fig, axes = plt.subplots(2, 2, figsize=(9, 5.8), sharex="col", width_ratios=(1.7, 1), layout="constrained")
+fig = plt.figure(figsize=figstyle.TALL_FIGSIZE, layout="constrained")
+panels = fig.subfigures()  # its supxlabel sits above the legend outside the figure bottom
+axes = panels.subplots(2, 2, sharex="col", width_ratios=(1.7, 1))
 for col, (lo, hi) in enumerate([(SPAN[0] / 1e9, SPAN[1] / 1e9), ZOOM]):
     keep = (laser / 1e9 >= lo) & (laser / 1e9 <= hi)
-    for (key, chi), color in zip(spectra.items(), ["C0", "C4", "C1", "C5"], strict=True):
+    for (key, chi), color in zip(spectra.items(), figstyle.intensity_shades(len(spectra)), strict=True):
         label = key if isinstance(key, str) else f"$10^{{{np.log10(key):.0f}}}$ W/m$^2$"
         axes[0, col].plot(laser[keep] / 1e9, 0.5 * chi[keep].real * 1e3, color=color, label=label)
         axes[1, col].semilogy(laser[keep] / 1e9, k * chi[keep].imag, color=color)
     for row in range(2):
-        mark_transitions(axes[row, col], transitions, lo, hi, label=(row == 0 and col == 1))
-for f, at in ((2, 0.0), (1, 6.5)):
-    axes[0, 0].text(at, 1.01, f"from F = {f}", ha="center", va="bottom", fontsize="small",
-                    transform=axes[0, 0].get_xaxis_transform())
-axes[0, 1].text(ZOOM[0] + 0.05, 1.01, "F = 2 → F′ =", va="bottom", fontsize="small",
-                transform=axes[0, 1].get_xaxis_transform())
-axes[0, 0].set(ylabel=r"$n - 1$ ($10^{-3}$)")
-axes[1, 0].set(ylabel=r"$\alpha$ (m$^{-1}$)", xlabel="laser detuning from F = 2 → F′ = 3 (GHz)")
-axes[1, 1].set(xlabel="laser detuning (GHz)")
-axes[0, 0].legend(fontsize="small", loc="lower left")
+        mark_transitions(axes[row, col], transitions, lo, hi)
+centres = [np.mean([at for (f, _), at in transitions.items() if f == g]) for g in (2, 1)]
+label_top(axes[0, 0], centres, ["from F = 2", "from F = 1"], "")
+zoomed = {fp: at for (f, fp), at in transitions.items() if f == 2 and ZOOM[0] <= at <= ZOOM[1]}
+label_top(axes[0, 1], list(zoomed.values()), [f"{fp}" for fp in zoomed], "F = 2 → F′")
+axes[0, 0].set(ylabel=r"index $n - 1$ ($10^{-3}$)")
+axes[1, 0].set(ylabel=r"absorption $\alpha$ (m$^{-1}$)")
+panels.supxlabel(figstyle.DETUNING_LABEL, fontsize=plt.rcParams["axes.labelsize"])
+fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=len(spectra))
 plt.show()
 for intensity in INTENSITIES:
     rabi_mhz = float(rabi_frequency(intensity, dipole)) / (2 * np.pi * 1e6)
@@ -323,10 +330,12 @@ saturation_absorption = intensity / (table.chi_zero.imag / table.chi.imag - 1)
 keep = intensity >= INVERSION_FLOOR
 
 fig, ax = plt.subplots(layout="constrained")
-ax.loglog(intensity[keep], saturation_index[keep], label=r"from the index, $\Delta n(I)$")
-ax.loglog(intensity[keep], saturation_absorption[keep], "--", label=r"from the absorption, $\alpha(I)$")
-ax.set(xlabel="intensity $I$ (W/m$^2$)", ylabel="effective $I_s$ (W/m$^2$)")
-ax.legend()
+ax.semilogx(intensity[keep], saturation_index[keep] / SATURATION_UNIT, color="C0",
+            label=r"from the index, $\Delta n(I)$")
+ax.semilogx(intensity[keep], saturation_absorption[keep] / SATURATION_UNIT, color="C3", ls="--",
+            label=r"from the absorption, $\alpha(I)$")
+ax.set(xlabel="intensity $I$ (W/m$^2$)", ylabel="effective saturation intensity $I_s$ ($10^5$ W/m$^2$)")
+ax.legend(loc="upper left")
 plt.show()
 print(f"n2 = {n2:.3e} m^2/W, alpha_0 = {k * table.chi_zero.imag:.1f} m^-1")
 ratio = saturation_absorption[keep] / saturation_index[keep]

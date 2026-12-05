@@ -139,7 +139,7 @@ times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier
 | `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it), but for Metal's boxes on a Mac; the two-beam default |
 | `"cuda"` | the same solve on an NVIDIA GPU in float32, each class accepted there by a measured margin or checked in float64, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
 | `"metal"` | GMRES in float32 on the Mac GPU, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box at a tolerance above 10⁻⁶ (built by default there, {doc}`nonlocal-slab`) |
-| `"jax"` | JAX on the CPU | fallback; the only one on a radial grid or without the extension; `chi_map` cannot be called under `jax.jit` (it sums the intensity with NumPy) |
+| `"jax"` | JAX on the CPU | fallback; the only one on a radial grid, with `axial_redistribution` or without the extension; `chi_map` cannot be called under `jax.jit` (it sums the intensity with NumPy) |
 
 One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax"` at
 128², and 5.0 s against 47 s at 512² (8 populations, tolerance 10⁻⁶). At 512² × 25 µm a march slab
@@ -214,8 +214,6 @@ $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$.
 | 1e-5 (default) | 4.1e-6 to 2.0e-5 | 78–81 | 0.15–0.16 | 228 s |
 | 2e-6 (rejected) | 7.0e-7 to 3.2e-6 | not measured | not measured | not measured |
 | 1e-6 | 3.2e-7 to 2.1e-6 | 90–121 | 0.18–0.26 | 293 s |
-
-The error at $10^{-5}$ depends on the grid: $3.6\times10^{-6}$ of the contrast at 128² × 100 µm (Gaussian, 5 W, a same-grid solve at $10^{-5}$ against one at $10^{-8}$), and $3.7\times10^{-5}$ at 1024² × 12.5 µm, where the f = 2 fine readout differs from the same-grid χ by that much with both solves at $10^{-5}$ (not re-probed; [coarse-readout record](https://github.com/taladjidi/alkalichi/blob/e355126/benchmarks/profiles/2026-12-03-coarse-readout.md#L59)).
 
 These errors are of one cold solve. Along a warm march each slab stops just under the
 tolerance from a start already close to it: on NLSE's 200-slab march at

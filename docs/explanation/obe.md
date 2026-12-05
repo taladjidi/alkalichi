@@ -366,6 +366,7 @@ TEMPERATURE = 273.15 + 150.0  # K, reference cell
 WAIST = 2.23e-3  # m, 1/e^2 radius of the reference beam
 SCAN = (-0.6e9, 0.2e9)  # Hz from F = 2 -> F' = 3: the three lines from F = 2
 SCAN_STEP = 1e6  # Hz, well below the homogeneous FWHM
+CASE_STYLES = ("-", "--", "-.", ":")  # one per case, all terms first
 
 basis = production_basis()
 sup = build_superoperators(basis)
@@ -395,19 +396,21 @@ cases = {
 excited = RB87.lines["D2"].excited_shift
 transitions = {fp: HZ_PER_MHZ * (excited[fp] - excited[3]) / 1e9 for fp in (1, 2, 3)}
 
-fig, (ax_chi, ax_pop) = plt.subplots(2, 1, figsize=(6.4, 5.4), sharex=True, layout="constrained")
-for (label, r), color, ls in zip(cases.items(), ["C0", "C1", "C4", "C5"], ["-", "--", "-.", ":"], strict=True):
+fig, (ax_chi, ax_pop) = plt.subplots(2, 1, figsize=figstyle.TALL_FIGSIZE, sharex=True, layout="constrained")
+for (label, r), ls in zip(cases.items(), CASE_STYLES, strict=True):
     chi, population = jax.jit(jax.vmap(lambda d, r=r: at_rest(d, r, sup, rabi, prefactor, f2)))(delta)
-    ax_chi.semilogy(laser / 1e9, np.asarray(chi).imag, color=color, ls=ls, label=label)
-    ax_pop.plot(laser / 1e9, np.asarray(population), color=color, ls=ls)
-for fp, at in transitions.items():
+    ax_chi.semilogy(laser / 1e9, np.asarray(chi).imag, color=figstyle.ATOM_COLOUR, ls=ls, label=label)
+    ax_pop.plot(laser / 1e9, np.asarray(population), color=figstyle.ATOM_COLOUR, ls=ls)
+for at in transitions.values():
     for ax in (ax_chi, ax_pop):
-        ax.axvline(at, color="0.5", ls="--", lw=0.8)
-    ax_chi.text(at, 1.01, f"F′ = {fp}", ha="center", va="bottom", fontsize="small",
-                transform=ax_chi.get_xaxis_transform())
-ax_chi.set(ylabel=r"Im $\chi$, atoms at rest")
-ax_pop.set(ylabel="population of F = 2", xlabel="laser detuning from F = 2 → F′ = 3 (GHz)")
-ax_chi.legend(fontsize="small", loc="upper left")
+        ax.axvline(at, **figstyle.TRANSITION_STYLE)
+top = ax_chi.secondary_xaxis("top")
+top.set_xticks(list(transitions.values()), [f"{fp}" for fp in transitions], fontsize=figstyle.LEGEND_SIZE)
+top.set_xlabel("F = 2 → F′", fontsize=figstyle.LEGEND_SIZE)
+top.tick_params(length=0, pad=1)
+ax_chi.set(ylabel=r"absorption Im $\chi$ at $v = 0$")
+ax_pop.set(ylabel="population of F = 2", xlabel=figstyle.DETUNING_LABEL)
+fig.legend(loc="outside lower center", ncols=2)
 plt.show()
 ```
 

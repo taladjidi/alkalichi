@@ -73,14 +73,14 @@ intensity = table_intensities(tables[0].intensity_min, tables[0].intensity_max, 
 delta_n = np.array([0.5 * (t.chi.real - t.chi_zero.real) for t in tables])  # (detuning, intensity)
 alpha_zero = np.array([2 * np.pi / t.wavelength * t.chi_zero.imag for t in tables])
 
-fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=(9, 3.6), layout="constrained")
-for j, color in zip(range(intensity.size), ["C0", "C1", "C5"], strict=True):
+fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="constrained")
+for j, color in enumerate(figstyle.intensity_shades(intensity.size)):
     label = f"$I = 10^{{{np.log10(intensity[j]):.0f}}}$ W/m$^2$"
     ax_n.semilogy(detunings / 1e9, -delta_n[:, j], "o-", ms=3, color=color, label=label)
-ax_a.semilogy(detunings / 1e9, alpha_zero, "o-", ms=3, color="C4")
-ax_n.set(xlabel="detuning from F = 2 → F′ = 3 (GHz)", ylabel=r"$-\Delta n$")
-ax_a.set(xlabel="detuning from F = 2 → F′ = 3 (GHz)", ylabel=r"linear absorption $\alpha_0$ (m$^{-1}$)")
-ax_n.legend(fontsize="small")
+ax_a.semilogy(detunings / 1e9, alpha_zero, "o-", ms=3, color="C3")
+ax_n.set(xlabel=figstyle.DETUNING_LABEL, ylabel=r"index change $-\Delta n$")
+ax_a.set(xlabel=figstyle.DETUNING_LABEL, ylabel=r"linear absorption $\alpha_0$ (m$^{-1}$)")
+ax_n.legend(loc="upper left")
 plt.show()
 far, near = (np.argmin(abs(detunings - d)) for d in WING)
 ratio = detunings[far] / detunings[near]

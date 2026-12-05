@@ -85,6 +85,14 @@ for power in (1.0, 0.99):  # W; the second slab has lost 1 % of the power
           f"relative residual {float(state.residual):.1e}")
 ```
 
+```{code-cell} python
+fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")  # square map and its colorbar
+image = ax.pcolormesh(x * 1e3, x * 1e3, -delta_n * 1e4, shading="nearest", cmap="viridis", vmin=0, rasterized=True)
+ax.set(xlabel="$x$ (mm)", ylabel="$y$ (mm)", aspect="equal")
+fig.colorbar(image, label=r"index change $-\Delta n$ ($10^{-4}$)")
+plt.show()
+```
+
 `state.residual` is the residual $|b - AMy|/(\tau|m(S - S_0)p_\mathrm{th}|)$ of the linear solve,
 relative to the deviation the drive builds in one dwell time $\tau$, the
 largest over the velocity classes (the native libraries may form it from the last Krylov
@@ -137,7 +145,8 @@ separate: about five.
 
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
-only method on a radial grid or when the extension is not built); both agree to the
+only method on a radial grid, with `axial_redistribution` or when the extension is
+not built); both agree to the
 tolerance, and a state from one method starts the other. Treat the state as opaque (cut
 its history with `state.restart()` as above): with `method="native"` its `deviation` is a
 NumPy array packed on the cell's pixels, not a box.
@@ -236,14 +245,6 @@ same per-pixel count gives about 5 GB (a closed form, not measured).
 once, each lane holding 40, 161 and 617 MB at 128², 256² and 512²; one lane is 1.9 and 1.3 times
 slower than the default at 128² and 256² (14.3 against 7.5 ms and 24.9 against 18.6 ms),
 `overlap=False` checks each class after its solve, `check_threads` sizes the float64 check.
-
-```{code-cell} python
-fig, ax = plt.subplots(figsize=(4.8, 3.8), layout="constrained")
-image = ax.pcolormesh(x * 1e3, x * 1e3, -delta_n * 1e4, shading="nearest")
-ax.set(xlabel="$x$ (mm)", ylabel="$y$ (mm)", aspect="equal")
-fig.colorbar(image, label=r"$-\Delta n$ ($10^{-4}$)")
-plt.show()
-```
 
 ## Read the ground populations
 

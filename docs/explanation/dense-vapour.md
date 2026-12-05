@@ -143,6 +143,7 @@ mystnb:
       $\lambda$ and the resonant absorption length $1/\alpha_0$ on F = 2 → F′ = 3, then the
       waist $w$, the absorption length $1/\alpha$ at −2.5 GHz and the cell length $L$. The arrow
       gives the ratio $\alpha_0 w$: a photon emitted on resonance is absorbed deep inside the beam.
+      At −2.5 GHz the optical depth of the cell is $\alpha L = 11.5$.
 ---
 from cartoons import length_scales_figure
 
@@ -161,7 +162,7 @@ groups = {
     "light and atoms": [r"$1/k$", r"$N^{-1/3}$", r"$\lambda$", r"$1/\alpha_0$"],
     "beam and cell": [r"$w$", r"$1/\alpha$", r"$L$"],
 }
-length_scales_figure(lengths, groups, rf"optical depth at {LASER_DETUNING / GHZ:+.1f} GHz: $\alpha L$ = {alpha_laser * CELL_LENGTH:.1f}")
+length_scales_figure(lengths, groups)
 plt.show()
 ```
 

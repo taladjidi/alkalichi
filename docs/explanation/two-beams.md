@@ -12,8 +12,6 @@ import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
-FLUID_COLOUR, DEFECT_COLOUR = "C5", "C0"  # D2 fluid and D1 defect, as in physical-system
-
 %config InlineBackend.figure_formats = ["svg"]
 figstyle.apply()
 ```
@@ -231,14 +229,16 @@ mystnb:
       line is the thermal population, 3/8; the shaded window is where the defect intensity is above
       $1/e^2$ of its peak.
 ---
-fig, ax = plt.subplots(figsize=(6.4, 3.6), layout="constrained")
-ax.plot(NS * (times - times[0]) , history[:, 0], color=DEFECT_COLOUR, label="full Liouvillian")
-ax.plot(NS * (times - times[0]), history[:, 1], color=DEFECT_COLOUR, ls="--", label="plain slaving")
-ax.plot(NS * (times - times[0]), history[:, 2], color=DEFECT_COLOUR, ls=":", label=r"$\sigma$ transport")
-ax.axhline(THERMAL_F1, color="0.45", lw=0.8, label="thermal, 3/8")
-ax.axvspan(NS * (HALF_SPAN - 1) * crossing, NS * (HALF_SPAN + 1) * crossing, color="0.45", alpha=0.15, lw=0)
-ax.set(xlabel="time (ns)", ylabel="F = 1 population")
-ax.legend(fontsize="small")
+REFERENCE_LW, REFERENCE_ALPHA = 4.0, 0.35  # pt; the full Liouvillian is a wide pale band under the two models
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(NS * (times - times[0]), history[:, 0], color=figstyle.ATOM_COLOUR, lw=REFERENCE_LW, alpha=REFERENCE_ALPHA,
+        label="full Liouvillian")
+ax.plot(NS * (times - times[0]), history[:, 1], color=figstyle.ATOM_COLOUR, ls="--", label="plain slaving")
+ax.plot(NS * (times - times[0]), history[:, 2], color=figstyle.ATOM_COLOUR, ls=":", label=r"$\sigma$ transport")
+ax.axhline(THERMAL_F1, color=figstyle.GUIDE_COLOUR, lw=0.8, label="thermal, 3/8")
+ax.axvspan(NS * (HALF_SPAN - 1) * crossing, NS * (HALF_SPAN + 1) * crossing, color=figstyle.GUIDE_COLOUR, alpha=0.15, lw=0)
+ax.set(xlabel="time $t$ (ns)", ylabel="F = 1 population")
+ax.legend(loc="upper left")
 plt.show()
 
 pumped = (history[-1, 1:] - THERMAL_F1) / (history[-1, 0] - THERMAL_F1)
@@ -373,14 +373,16 @@ def half(x):
 
 d2 = {"fluid alone": half(chi["fluid"]["D2"] - c0["D2"]), "added by the defect": half(chi["both"]["D2"] - chi["fluid"]["D2"])}
 d1 = {"defect alone": half(chi["defect"]["D1"] - c0["D1"]), "added by the fluid": half(chi["both"]["D1"] - chi["defect"]["D1"])}
-fig, (left, right) = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
-for ax, curves, colours, sign in ((left, d2, (FLUID_COLOUR, DEFECT_COLOUR), -1), (right, d1, (DEFECT_COLOUR, FLUID_COLOUR), 1)):
-    for (label, y), colour in zip(curves.items(), colours, strict=True):
-        ax.plot(UM * r[near], sign * y[near] / SCALE, "o-", ms=3, color=colour, label=label)
-    ax.set(xlabel=r"$r$ (µm)")
-    ax.legend(fontsize="small")
-left.set(ylabel=r"D2 $-\Delta n$ ($10^{-5}$)")
-right.set(ylabel=r"D1 $\Delta n$ ($10^{-5}$)")
+CURVE_STYLES = ("-", "--")  # a beam alone, then what the other beam adds
+fig, (left, right) = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="constrained")
+for ax, curves, colours, sign in ((left, d2, (figstyle.D2_COLOUR, figstyle.D1_COLOUR), -1),
+                                  (right, d1, (figstyle.D1_COLOUR, figstyle.D2_COLOUR), 1)):
+    for (label, y), colour, style in zip(curves.items(), colours, CURVE_STYLES, strict=True):
+        ax.plot(UM * r[near], sign * y[near] / SCALE, style, color=colour, label=label)
+    ax.set(xlabel=r"radius $r$ (µm)")
+    ax.legend(loc="upper right")
+left.set(ylabel=r"D2 index change $-\Delta n$ ($10^{-5}$)")
+right.set(ylabel=r"D1 index change $\Delta n$ ($10^{-5}$)")
 plt.show()
 
 TABLE_AXIS = {"fluid alone": -1.752e-5, "added by the defect": -7.353e-5, "defect alone": 3.306e-4, "added by the fluid": 2.57e-5}  # table of the page, default sigma_vc
@@ -438,19 +440,19 @@ NORMALISE_AT = FIT_RANGE[0]  # m, radius where the straightened curves are set t
 halo = {s: solutions[s]["both"][1] - solutions[s]["fluid"][1] for s in SIGMAS}
 far = r <= WINDOW_B
 ref = np.argmin(np.abs(r - NORMALISE_AT))
-fig, (left, right) = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+fig, (left, right) = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="constrained")
 fit = (r >= FIT_RANGE[0]) & (r <= FIT_RANGE[1])
 for s, style, label in ((SIGMA_DEFAULT, "-", "default"), (SIGMA_SE, "--", r"$\sigma_\mathrm{SE}$")):
-    left.plot(MM * r[far], np.abs(halo[s][far]), style, color=DEFECT_COLOUR, label=label)
+    left.plot(MM * r[far], np.abs(halo[s][far]), style, color=figstyle.ATOM_COLOUR, label=label)
 weights = ((SIGMA_DEFAULT, 0.5, "-", r"$\sqrt{r}\,|\Delta|$, default"), (SIGMA_SE, 1.0, "--", r"$r\,|\Delta|$, $\sigma_\mathrm{SE}$"))
 for s, weight, style, label in weights:
     y = r**weight * np.abs(halo[s])
-    right.plot(MM * r[fit], y[fit] / y[ref], style, color=DEFECT_COLOUR, label=label)
+    right.plot(MM * r[fit], y[fit] / y[ref], style, color=figstyle.ATOM_COLOUR, label=label)
 for ax in (left, right):
-    ax.set(xlabel=r"$r$ (mm)", yscale="log")
-    ax.legend(fontsize="small")
-left.set(ylabel=r"$|\Delta|$ of the F = 1 population")
-right.set(ylabel=r"weighted $|\Delta|$, 1 at 0.5 mm (decay)")
+    ax.set(xlabel=r"radius $r$ (mm)", yscale="log")
+    ax.legend(loc="upper right")
+left.set(ylabel=r"F = 1 population change $|\Delta|$")
+right.set(ylabel=r"weighted $|\Delta|$, normalised")
 plt.show()
 
 for s, name in ((SIGMA_DEFAULT, "default"), (SIGMA_SE, "sigma_SE")):
