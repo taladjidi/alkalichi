@@ -95,8 +95,6 @@ def schur_binary(tmp_path_factory):
     """The schur_check driver, built once."""
     if COMPILER is None:
         pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
     binary = tmp_path_factory.mktemp("schur") / "schur_check"
     _build(binary, SCHUR_CHECK, SCHUR_SOURCE)
     return binary
@@ -107,8 +105,6 @@ def pole_binary(tmp_path_factory):
     """The pole_check driver, built once."""
     if COMPILER is None:
         pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
     binary = tmp_path_factory.mktemp("poles") / "pole_check"
     _build(binary, POLE_CHECK, *POLE_SOURCES, SCHUR_SOURCE, "-pthread")
     return binary
@@ -119,8 +115,6 @@ def nonconvergent_binary(tmp_path_factory):
     """pole_check linked with tests/native/schur_nonconvergent.cpp instead of schur.cpp."""
     if COMPILER is None:
         pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
     binary = tmp_path_factory.mktemp("nonconvergent") / "pole_check"
     _build(binary, POLE_CHECK, *POLE_SOURCES, NONCONVERGENT_SCHUR, "-pthread")
     return binary
@@ -209,8 +203,6 @@ def _standard_form(t, wr, wi):
         )
         if not block_ok:
             return False
-        else:
-            pass  # a complex pair in standard form
     real = [j for j in range(n) if wi[j] == 0.0]
     return (
         not np.any(below)
@@ -454,6 +446,7 @@ def test_pole_kernels_at_low_rank(pole_binary, m):
         pole_binary, [(m, q, t, COND_MAX_DEFAULT)]
     )
     mu_closed, gamma_closed = _closed_form_poles(m, q, t)
+    # k = 3 has no closed form: numpy eigenvectors only
     if k in LOW_RANKS:
         mu_analytic, gamma_analytic = _two_by_two_poles(m, q, t)
         assert np.max(np.abs(mu_analytic - mu_closed)) <= POLE_RTOL * np.max(np.abs(m))
@@ -461,8 +454,6 @@ def test_pole_kernels_at_low_rank(pole_binary, m):
             np.abs(gamma_closed)
         )
         mu_closed, gamma_closed = mu_analytic, gamma_analytic
-    else:
-        pass  # k = 3: no closed form, numpy eigenvectors only
     order = np.argsort(mu)
     assert run == AK_OK and status == STATUS_POLES
     assert np.max(np.abs(mu[order] - mu_closed)) <= POLE_RTOL * np.max(np.abs(m))

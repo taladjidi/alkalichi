@@ -26,21 +26,19 @@ from alkalichi.ballistic import RadialGrid
 from alkalichi.nonlocal_chi import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
-    SOLVE_TOLERANCE,
     _drive_norms,
     _solve as solve_classes,
 )
 from bench_slab_stages import (
     _CALLS,
     DETUNING,
-    PIXEL,
     POWER,
     T_OWNER,
     WAIST,
-    WINDOW,
     _counted,
     _medium,
     _slab,
+    add_medium_arguments,
     gaussian_intensity,
 )
 from jax import tree_util
@@ -54,27 +52,10 @@ PRECONDITIONERS = (
 def _arguments() -> argparse.Namespace:
     """Command-line arguments of the benchmark."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--window", type=int, default=WINDOW, help="pixels per side of a plane window"
-    )
-    parser.add_argument("--pixel", type=float, default=PIXEL, help="plane pixel, m")
-    parser.add_argument(
-        "--radial",
-        type=int,
-        default=0,
-        help="nodes of a radial grid instead of a plane window",
-    )
+    add_medium_arguments(parser)
     parser.add_argument("--power", type=float, default=POWER, help="beam power, W")
     parser.add_argument(
         "--waist", type=float, default=WAIST, help="1/e^2 intensity radius, m"
-    )
-    parser.add_argument(
-        "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
-    )
-    parser.add_argument(
-        "--full-table",
-        action="store_true",
-        help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
     )
     return parser.parse_args()
 

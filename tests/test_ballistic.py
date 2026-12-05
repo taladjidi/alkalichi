@@ -14,6 +14,7 @@ from alkalichi.ballistic import (
     plane_grid,
     radial_grid,
 )
+from conftest import OWNER_WAIST as BEAM_WAIST
 from scipy import integrate, special
 
 SPEED = 284.5  # m/s; most probable Rb87 speed at 150 C
@@ -39,7 +40,6 @@ NEAR_TIE_BOX = (
 BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
 HIERARCHICAL_NODES = 2048  # radial nodes: 4 leaves of 512, two hierarchical levels
 RADIAL_REACH = 26e-3  # m; radial grid radius of the slab benchmark (cell 12.7 mm + 4 mean free paths)
-BEAM_WAIST = 2.23e-3  # m; Gaussian beam exp(-r^2 / w^2) of the closed-form radial tests
 SPREAD = 1e-3  # m; Gaussian multiplier exp(-k^2 b^2 / 4) of width b
 CLOSED_FORM_TOLERANCE = (
     1e-12  # of the peak; measured 8.9e-14 (Gaussian pair), 1.9e-14 (u = 0)
@@ -251,11 +251,10 @@ def test_centred_offset_rounds_non_ties_as_before():
                     position = (
                         float(axis[0]) / float(axis[1] - axis[0]) + (size - 1) / 2
                     )
+                    # ties are covered by test_centred_offset_tie_ignores_axis_rounding
                     if abs(position % 1 - 0.5) > NON_TIE_BAND:
                         assert _centred_offset(axis, size) == round(position)
                         checked += 1
-                    else:  # a tie: test_centred_offset_tie_ignores_axis_rounding
-                        pass
     assert checked > 0
 
 
@@ -309,7 +308,6 @@ FLOAT32_WINDOWS = (
     (-15e-3, 15e-3),
     (0.1, 0.13),
 )  # m; centred, and far off-centre (worst rounding)
-CELL = 12.7e-3  # m; cell radius
 CHIRP = 5e-2  # relative step drift that must be rejected; the bound 4 eps max|x| / dx is 1e-3 centred, 8.5e-3 at [0.1, 0.13] m
 
 

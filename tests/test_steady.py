@@ -16,10 +16,13 @@ from alkalichi.steady import (
     assemble_liouvillian,
     steady_state,
 )
+from conftest import (
+    D2_DECAY_RATE as GAMMA,
+    D2_REDUCED_DIPOLE as DIPOLE,
+    NUMBER_DENSITY,
+    chi_from_readout,
+)
 
-GAMMA = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3, D2 natural decay rate
-DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3, reduced dipole of D2
-NUMBER_DENSITY = 1e19  # m^-3; test atomic density
 OPEN_LAMBDA_FACTOR = (
     5 / 8
 )  # dimensionless; thermal weight of the open-Lambda ground state
@@ -58,18 +61,6 @@ TAYLOR_CUBIC = (
 )
 
 
-def _chi(sup, readout_x, omega):
-    """Susceptibility chi = 2 N d^2 / (eps0 hbar) * (readout @ x) / Omega."""
-    return (
-        2
-        * NUMBER_DENSITY
-        * DIPOLE**2
-        / (VACUUM_PERMITTIVITY * HBAR)
-        * readout_x
-        / omega
-    )
-
-
 @pytest.mark.parametrize("solver", DOUBLE_SOLVERS)
 @pytest.mark.parametrize("saturation", TWO_LEVEL_SATURATION)
 @pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
@@ -83,7 +74,7 @@ def test_two_level(two_level, saturation, ratio, solver):
     sup = build_superoperators(two_level)
     liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, gamma_self, 0.0, 0.0)
     x = steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row, solver)
-    chi = _chi(sup, np.asarray(sup.readout["D2"] @ x), rabi)
+    chi = chi_from_readout(np.asarray(sup.readout["D2"] @ x), rabi)
     expected = (
         NUMBER_DENSITY
         * DIPOLE**2
@@ -109,7 +100,7 @@ def test_open_lambda(open_lambda, rate_ratio, detuning_ratio, saturation, solver
     sup = build_superoperators(open_lambda)
     liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, 0.0, transit, 0.0)
     x = steady_state(liouvillian, transit * sup.thermal, sup.trace_row, solver)
-    chi = _chi(sup, np.asarray(sup.readout["D2"] @ x), rabi)
+    chi = chi_from_readout(np.asarray(sup.readout["D2"] @ x), rabi)
     delta = detuning / gamma
     expected = (
         OPEN_LAMBDA_FACTOR
@@ -310,7 +301,7 @@ def test_two_level_trapping(two_level, ratio, saturation, detuning_ratio):
         sup, "D2", detuning, rabi, gamma_self, 0.0, 0.0, trapping
     )
     x = np.asarray(steady_state(liouvillian, 0.0 * sup.thermal, sup.trace_row))
-    chi = _chi(sup, sup.readout["D2"] @ x, rabi)
+    chi = chi_from_readout(sup.readout["D2"] @ x, rabi)
     lorentz = gamma**2 + detuning**2
     expected = (
         NUMBER_DENSITY

@@ -25,7 +25,6 @@ import time
 
 import jax
 import numpy as np
-from alkalichi.ballistic import plane_grid
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import chi_maps, default_transport, two_beam_medium
@@ -44,10 +43,17 @@ from alkalichi.reference import (
 )
 from alkalichi.susceptibility import collision_rates, core_detuning
 from bench_reference import COLLISIONS, _bin_means, _kinetics
+from reference_common import (
+    SEED,
+    STEP,
+    T_OWNER,
+    TRANSPORT_SEED,
+    make_grid,
+    timing_record,
+)
 
 jax.config.update("jax_enable_x64", True)
 
-T_OWNER = 423.15  # K; owner 2026-12-01, 150 C
 BEAMS = {  # line: (Hz from the reference transition, reference, W, waist m); owner 2026-12-04
     "D2": (-8e9, "F2_F3p", 5.0, 2.3e-3),  # fluid
     "D1": (2e9, "D1_F2_F2p", 90e-3, 80e-6),  # defect
@@ -56,15 +62,11 @@ CELL_RADIUS = 0.5e-3  # m; small cell: the bins inside the defect's 80 um hold (
 PIXEL = 8e-6  # m; a tenth of the defect waist
 WINDOW = 128  # pixels per side: 1.02 mm, the whole cell
 ATOMS = 4096  # test atoms of the default run
-STEP = 1e-6  # s; transport step, >> 1 / Gamma = 26 ns
 BURN_IN = 10  # steps; 10 us, about 6 wall-to-wall flights of 2 R / u = 3.4 us
 SAMPLES = 20  # estimator steps
 FIELD_TOLERANCE = 0.5  # Sampling.field_tolerance; the default with two beams; an atom crossing an 80 um beam lands within 9.1e-4 of the pumping closed form at 0.5, 8.6e-2 at 1 (tests/test_reference_beams.py case)
 BINS = 20  # radial bins of chi(r), 25 um each
-SEED = 0  # thermal_atoms key
-TRANSPORT_SEED = 1  # relax_slab key
 UM_PER_M = 1e6
-TIME_DIGITS = 2  # decimals of the printed wall times, s
 
 
 def _arguments() -> argparse.Namespace:
@@ -154,8 +156,7 @@ def _tier2(grid, intensity):
 def main() -> None:
     """Relax one two-beam slab from cold and print chi(r) of each beam beside tier 2."""
     args = _arguments()
-    x = (np.arange(WINDOW) - WINDOW / 2) * PIXEL
-    grid = plane_grid(x, x, CELL_RADIUS)
+    x, grid = make_grid(WINDOW, PIXEL, CELL_RADIUS)
     intensity = np.stack(
         [
             np.asarray(field_intensity(gaussian_field(grid, power, waist)))
@@ -167,11 +168,7 @@ def main() -> None:
     print(json.dumps(config))
     result, tier3_seconds = _tier3(args, grid, intensity, edges)
     tier2, tier2_seconds = _tier2(grid, intensity)
-    timing = {
-        "tier3_wall_s": round(tier3_seconds, TIME_DIGITS),
-        "tier3_atom_steps_per_s": round(config["atom_steps"] / tier3_seconds),
-        "tier2_wall_s": round(tier2_seconds, TIME_DIGITS),
-    }
+    timing = timing_record(config, tier3_seconds, tier2_seconds)
     print(json.dumps(config | timing))
     radius = np.hypot(x[:, None], x[None, :])
     print("line r_in_um r_out_um Re_chi3 sRe Im_chi3 sIm Re_chi2 Im_chi2")

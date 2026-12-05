@@ -28,10 +28,12 @@ from alkalichi.two_beam_chi import (
     interpolate_two_beam_chi,
     lattice_axis,
 )
-from conftest import GAMMA_SELF_RATIO
+from conftest import (
+    GAMMA_SELF_RATIO,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as FLUID_WAIST,
+)
 
-TEMPERATURE = 423.15  # K; 150 C, owner (swimmer experiment, arXiv 2512.09028)
-FLUID_WAIST = 2.23e-3  # m; owner fluid waist
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_DETUNING = 2e9  # Hz from D1 F=2 -> F'=2, as tests/test_two_beam.py
 N_VELOCITY = 17  # default_velocity_points of both lines at this cell (measured)
@@ -296,6 +298,14 @@ def _quadratic_table() -> TwoBeamChiTable:
     )
 
 
+def _real_chi(table, nodes, defect, intensity):
+    stencils = (
+        cubic_stencil(nodes[0], POINTS_PER_DECADE, intensity),
+        cubic_stencil(nodes[1], POINTS_PER_DECADE, defect),
+    )
+    return bicubic(table.chi["D2"], *stencils).real
+
+
 def test_bicubic_closed_form_between_nodes_below_and_above():
     """A table quadratic in log I on each axis is reproduced off the nodes, in all three branches.
 
@@ -336,19 +346,14 @@ def test_bicubic_closed_form_between_nodes_below_and_above():
         assert error <= QUADRATIC_RTOL * np.max(np.abs(expected[line]))
     fluid, defect = probes[0][2], probes[1][2]
 
-    def real_chi(intensity):
-        stencils = (
-            cubic_stencil(nodes[0], POINTS_PER_DECADE, intensity),
-            cubic_stencil(nodes[1], POINTS_PER_DECADE, defect),
-        )
-        return bicubic(table.chi["D2"], *stencils).real
-
     # d/dI of c0 + c1 u + c2 u^2 with u = p log10(I / I_min)
     _, _, c1, c2 = first
     u = POINTS_PER_DECADE * np.log10(fluid / nodes[0][1])
     slope = (c1 + 2 * c2 * u) * POINTS_PER_DECADE / (fluid * np.log(10.0))
     exact = (slope * _quadratic(defect, nodes[1], second)).real
-    assert abs(float(jax.grad(real_chi)(fluid)) - exact) <= GRADIENT_RTOL * abs(exact)
+    assert abs(
+        float(jax.grad(lambda x: _real_chi(table, nodes, defect, x))(fluid)) - exact
+    ) <= GRADIENT_RTOL * abs(exact)
 
 
 def _stencil_value(intensity, nodes, p, v):

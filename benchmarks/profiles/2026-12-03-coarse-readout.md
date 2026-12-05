@@ -14,7 +14,7 @@ the solve on the fine grid, and what it costs against that solve.
   `CMakeLists.txt:28-39` (`cmake -DCMAKE_BUILD_TYPE=Release`).
 - Cost: `benchmarks/bench_slab_fine.py`, 150 °C, −2 GHz (V = 23 velocity classes, g = 5,
   n_e = 115), 5 W Gaussian beam of waist 2.23 mm, tolerance 1e-5 (`SOLVE_TOLERANCE`), cold
-  solve then a warm one on the intensity ×0.9 (`WARM_FACTOR`). Readout: best of 3. Load average (1 min)
+  solve then a warm one on the intensity ×0.9 (`WARM_FACTOR`). Readout: best of 3. Since the debloat pass the script's warm start uses `WARM_FACTOR` 0.99 from `bench_slab_stages.py`; the numbers in this profile were taken at 0.9. Load average (1 min)
   4.4–13.3 at 0ec07e7 and 4.1–12.1 at f143dff: other sessions' jobs ran outside the task-spooler
   queue, so the wall times carry about ±5 %.
 - Accuracy: 150 °C, −2.5 GHz, 512² × 25 µm fine window (12.8 mm), tolerance 1e-5; the reference is

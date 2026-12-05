@@ -33,9 +33,17 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import build_pumping_table
 from conftest import (
+    DARK_CHI_RTOL,
+    OWNER_DETUNING as DETUNING,
+    OWNER_POWER as POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
     SYNTHETIC_GROUND,
+    chi_error,
     class_reference,
+    gaussian,
     operator_residuals,
     probe_classes,
     synthetic_case,
@@ -45,11 +53,6 @@ from conftest import (
 from jax import tree_util
 from test_nonlocal_chi import TRANSIT_TABLE, _tier1
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C (tests/test_nonlocal_chi.py)
-DETUNING = -2e9  # Hz from F=2 -> F'=3 (tests/test_nonlocal_chi.py)
-WAIST = 2.23e-3  # m; owner beam
-POWER = 5.0  # W; owner working point
-WINDOW_WIDTH = 12e-3  # m; plane window of tests/test_slab_cuda.py
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 FEW_CLASSES = 3  # velocity classes of the few-classes test: fewer than metal.LANES
 GRID_LANES_AT = (
@@ -84,7 +87,6 @@ FORCING_SCALE = (
     1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
 )
 HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start or another stopping step, as device acceptance's (tests/test_slab_cuda.py CHI_SLACK; 1.8 measured, 128^2 to 512^2 vortex march)
-DARK_CHI_RTOL = 1e-14  # chi of a dark slab against chi_zero: delta = 0 exactly (tests/test_slab_cuda.py)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
 DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
 WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")
@@ -112,10 +114,6 @@ needs_device = pytest.mark.skipif(
 )
 
 
-def _gaussian(radius, power, waist):
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
-
-
 def _beam(name, window, power, waist):
     """Gaussian, vortex or speckled beam on _medium(window)'s window, W/m^2 (_profile)."""
     x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
@@ -128,16 +126,16 @@ def _profile(name, x, y, power, waist):
     The charge-1 vortex is 2 r^2 / w^2 times the Gaussian (the same power).
     """
     radius = np.hypot(x[:, None], y[None, :])
-    gaussian = _gaussian(radius, power, waist)
+    beam = gaussian(radius, power, waist)
     match name:
         case "gaussian":
-            return gaussian
+            return beam
         case "vortex":
-            return gaussian * 2 * radius**2 / waist**2
+            return beam * 2 * radius**2 / waist**2
         case "speckled":
             angle = np.arctan2(y[None, :], x[:, None])
             modulation = np.cos(SPECKLE_ORDER * angle) * np.sin(radius / SPECKLE_SCALE)
-            return gaussian * (1 + SPECKLE_DEPTH * modulation)
+            return beam * (1 + SPECKLE_DEPTH * modulation)
         case _:
             raise ValueError(f"unknown beam {name!r}")
 
@@ -169,13 +167,6 @@ def _medium(window, n_velocity=None, cross_section=VELOCITY_CHANGING_CROSS_SECTI
     return medium, np.hypot(x[:, None], x[None, :])
 
 
-def _chi_error(chi, reference, chi_zero):
-    reference = np.asarray(reference)
-    return (
-        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
-    )
-
-
 def _library_solve(library, medium, intensity, initial=None, tolerance=SOLVE_TOLERANCE):
     """library.slab_solve of chi_map's problem on the medium's slab of that library."""
     table = medium.table
@@ -199,7 +190,7 @@ def forced_refinements():
 def test_slab_apply_matches_native(prepared):
     """The float32 A M y within APPLY_RTOL of the float64 one, M = 1 at tau = 0."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     tau = _library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
     metal.slab_prepare(_slab(medium, "metal"), tau, intensity)
     native.slab_prepare(_slab(medium, "native"), tau, intensity)
@@ -254,7 +245,7 @@ def test_cold_and_warm_are_certified_and_match_native():
     of the float32 state.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     cpu, cpu_state = chi_map(medium, intensity, method="native")
     cpu_warm, _ = chi_map(medium, WARM_FACTOR * intensity, cpu_state, method="native")
     cold, state = chi_map(medium, intensity, method="metal")
@@ -270,7 +261,7 @@ def test_cold_and_warm_are_certified_and_match_native():
             isinstance(solved.deviation, np.ndarray)
             and solved.deviation.dtype == np.float32
         )
-        error = _chi_error(chi, reference, medium.chi_zero)
+        error = chi_error(chi, reference, medium.chi_zero)
         assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
 
 
@@ -278,7 +269,7 @@ def test_cold_and_warm_are_certified_and_match_native():
 def test_dwell_time_matches_native():
     """The device's float32 tau, which scales the residual's reference, is the CPU's within TAU_RTOL."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     gpu = _library_solve(metal, medium, intensity)
     cpu = _library_solve(native, medium, intensity)
     assert gpu.tau == pytest.approx(cpu.tau, rel=TAU_RTOL)
@@ -310,7 +301,7 @@ def test_device_acceptance_bounds_every_class(beam):
         assert residuals.max() <= SOLVE_TOLERANCE
         _assert_bound(states["metal"].residual, residuals.max(), 2 * DEVICE_MARGIN)
         assert states["metal"].residual >= residuals.max() + DEVICE_MARGIN / 2
-        error = _chi_error(chis["metal"], chis["native"], medium.chi_zero)
+        error = chi_error(chis["metal"], chis["native"], medium.chi_zero)
         assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
     assert len(states["metal"].history) == EXTRAPOLATION_HISTORY
 
@@ -325,7 +316,7 @@ def test_weak_beam_classes_are_device_accepted():
     the reported one exceeds them by at least half of DEVICE_MARGIN.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, WEAK_POWER, WAIST)
+    intensity = gaussian(radius, WEAK_POWER, WAIST)
     solved = _library_solve(metal, medium, intensity)
     assert metal.slab_stats(_slab(medium, "metal")).host_checked == 0
     residuals = operator_residuals(medium, intensity, solved.deviation)
@@ -347,7 +338,7 @@ def test_device_acceptance_takes_no_device_application():
     sigma_vc every class misses tolerance - DEVICE_MARGIN and none is accepted on the device.
     """
     medium, radius = _medium(SMALL_WINDOW, cross_section=SPIN_EXCHANGE_CROSS_SECTION)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     solved, checked = {}, {}
     try:
         for name, options in (
@@ -387,7 +378,7 @@ def test_host_check_checks_every_class(options, tolerance, state):
     checked again), float64 at the margin. chi is native's to float32.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     try:
         metal.configure(**options)
         solved = _library_solve(metal, medium, intensity, tolerance=tolerance)
@@ -400,14 +391,14 @@ def test_host_check_checks_every_class(options, tolerance, state):
     assert residuals.max() <= tolerance
     _assert_bound(solved.residual, residuals.max())
     cpu = _library_solve(native, medium, intensity, tolerance=tolerance)
-    assert _chi_error(solved.chi, cpu.chi, medium.chi_zero) <= CHI_RTOL
+    assert chi_error(solved.chi, cpu.chi, medium.chi_zero) <= CHI_RTOL
 
 
 @needs_device
 def test_float32_floor_at_tolerance_1e6():
     """A cold 128^2 solve at 1e-6: true residual <= 1.1e-6 within 1.3x the float64 calls (catches TF32, long float32 sums)."""
     medium, radius = _medium(FLOOR_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     cpu = _library_solve(native, medium, intensity, tolerance=FLOOR_TOLERANCE)
     gpu = _library_solve(metal, medium, intensity, tolerance=FLOOR_TOLERANCE)
     true = operator_residuals(medium, intensity, gpu.deviation).max()
@@ -449,7 +440,7 @@ def test_states_hand_over_between_methods():
     or rebuilt from its deviation, and is left as it was.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     _, cpu_state = chi_map(medium, intensity, method="native")
     _, gpu_state = chi_map(medium, intensity, method="metal")
     _, jax_state = chi_map(medium, intensity, method="jax")
@@ -465,7 +456,7 @@ def test_states_hand_over_between_methods():
         via_jax,
     ):  # other starts: chi agree to the tolerance, not to float32
         assert (
-            _chi_error(chi, reference, medium.chi_zero)
+            chi_error(chi, reference, medium.chi_zero)
             <= HANDOVER_SLACK * SOLVE_TOLERANCE
         )
     again = _library_solve(metal, medium, intensity, gpu_state.deviation)
@@ -491,7 +482,7 @@ def test_states_hand_over_between_methods():
     ):
         chi, _ = chi_map(medium, next_intensity, state, method=method)
         assert (
-            _chi_error(chi, reference, medium.chi_zero)
+            chi_error(chi, reference, medium.chi_zero)
             <= HANDOVER_SLACK * SOLVE_TOLERANCE
         )
     for kept, now in zip(alive, (march.deviation, *march.history), strict=True):
@@ -509,7 +500,7 @@ def test_start_is_its_sum_rounded_to_the_state(tolerance):
     """
     medium, radius = _medium(SMALL_WINDOW)
     intensities = [
-        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST)
+        gaussian(radius, POWER * POWER_DRIFT**k, WAIST)
         for k in range(len(QUADRATIC) + 1)
     ]
     *earlier, last = intensities
@@ -546,7 +537,7 @@ def test_start_rejects_bad_terms():
         metal.combine((1.0, 1.0), (packed, packed[:, :, :-1])),
     ):
         with pytest.raises(ValueError, match=r"need 1 to|of one shape"):
-            _library_solve(metal, medium, _gaussian(radius, POWER, WAIST), start)
+            _library_solve(metal, medium, gaussian(radius, POWER, WAIST), start)
 
 
 @needs_device
@@ -554,7 +545,7 @@ def test_start_rejects_bad_terms():
 def test_refinement_certifies_a_failing_check():
     """With the float32 solve stopped at 1e-2, each class fails its check and is refined to the tolerance."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     solved = _library_solve(metal, medium, intensity)
     stats = metal.slab_stats(_slab(medium, "metal"))
     n_velocity = solved.deviation.shape[0]
@@ -577,7 +568,7 @@ def test_exhausted_refinements_raise():
         RuntimeError, match=r"class \d+ keeps a float64 residual .* after 3 refinements"
     ):
         metal.slab_solve(
-            slab_id, _gaussian(radius, POWER, WAIST), table.thermal, table.readout,
+            slab_id, gaussian(radius, POWER, WAIST), table.thermal, table.readout,
             table.trace, SOLVE_TOLERANCE, KRYLOV_DIMENSION, 0,
         )  # fmt: skip
     n_velocity = metal.slab_shape(slab_id).n_velocity
@@ -589,7 +580,7 @@ def test_exhausted_refinements_name_the_worst_class():
     """Of a certified solution with one class zeroed, started with no GMRES cycle, the error names that class."""
     medium, radius = _medium(SMALL_WINDOW)
     table = medium.table
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     start = np.array(_library_solve(metal, medium, intensity).deviation)
     start[WORST_CLASS] = 0.0
     with pytest.raises(
@@ -604,7 +595,7 @@ def test_exhausted_refinements_name_the_worst_class():
 def test_default_method_picks_metal_from_its_box(monkeypatch):
     """method=None: metal from METAL_MIN_BOX_PIXELS box pixels above DEVICE_MARGIN, else native, else jax."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     box = math.prod(medium.grid.box_shape)
     assert (
         box < nonlocal_chi.METAL_MIN_BOX_PIXELS
@@ -638,7 +629,7 @@ def test_default_method_picks_metal_from_its_box(monkeypatch):
 def test_schedule_does_not_change_the_result(options):
     """Lanes, overlap and the check's threads change timings only: bitwise the same deviation and chi."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     reference = _library_solve(metal, medium, intensity)
     try:
         metal.configure(**options)
@@ -654,7 +645,7 @@ def test_fewer_classes_than_lanes_solve_as_one_lane():
     """Lanes past the velocity classes stay idle: bitwise the one-lane deviation and chi, and one lane's vectors and box per class."""
     medium, radius = _medium(SMALL_WINDOW, FEW_CLASSES)
     assert medium.table.n_velocity == FEW_CLASSES < metal.LANES
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     solved, device_mb = {}, {}
     try:
         for lanes in (1, FEW_CLASSES, metal.LANES, metal.GRID_LANES):
@@ -681,7 +672,7 @@ def _device_mb(medium, intensity, lanes):
 def test_each_lane_holds_its_own_device_memory():
     """Device memory grows with every lane from 1 to metal.LANES: no lane count runs as another."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     try:
         device_mb = [
             _device_mb(medium, intensity, lanes) for lanes in range(1, metal.LANES + 1)
@@ -696,7 +687,7 @@ def test_each_lane_holds_its_own_device_memory():
 def test_default_lanes_follow_the_grid(window, lanes):
     """The default takes the lanes of the grid's size: that count's device memory, not one lane less."""
     medium, radius = _medium(window)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     try:
         by_grid = _device_mb(medium, intensity, metal.GRID_LANES)
         chosen = _device_mb(medium, intensity, lanes)
@@ -727,7 +718,7 @@ def test_metal_without_library_raises(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
     monkeypatch.setattr(metal, "_load", lambda: None)
     with pytest.raises(ValueError, match="needs the Metal extension"):
-        chi_map(medium, _gaussian(radius, POWER, WAIST), method="metal")
+        chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
     with pytest.raises(RuntimeError, match="Metal extension not built"):
         metal.slab_stats(0)
 
@@ -768,7 +759,7 @@ def _no_memory(*_arguments, **_keywords):
 def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     """method=None picks "metal" on a >= 288^2 box; its create failing for memory gives the "native" result."""
     medium, radius = _medium(MEMORY_WINDOW)
-    intensity = np.asarray(_gaussian(radius, POWER, WAIST))
+    intensity = np.asarray(gaussian(radius, POWER, WAIST))
     assert math.prod(medium.grid.box_shape) >= nonlocal_chi.METAL_MIN_BOX_PIXELS
     assert SOLVE_TOLERANCE > DEVICE_MARGIN
     monkeypatch.setattr(metal, "available", lambda: True)

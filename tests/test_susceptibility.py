@@ -31,10 +31,9 @@ from alkalichi.susceptibility import (
     trapping_fixed_point,
 )
 from alkalichi.table import doppler_tolerance
+from conftest import OWNER_TEMPERATURE as T_OWNER, OWNER_WAIST as WAIST
 from scipy.special import wofz
 
-T_OWNER = 423.15  # K; owner cell temperature
-WAIST = 2.23e-3  # m; owner beam waist
 LENGTH = 0.2  # m; cell length, used for phase errors
 RB87_D2 = build_basis("Rb87", ("D2",), "hyperfine")
 RB85_D2 = build_basis("Rb85", ("D2",), "hyperfine")

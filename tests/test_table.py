@@ -34,11 +34,17 @@ from alkalichi.table import (
     table_intensities,
     table_points,
 )
-from conftest import ATOM_RESONANCE, STATUS_POLES, UNCOUPLED_RANK, lab_detuning
+from conftest import (
+    ATOM_RESONANCE,
+    OWNER_DETUNING as DETUNING,
+    OWNER_TEMPERATURE as T_OWNER,
+    OWNER_WAIST as WAIST,
+    STATUS_POLES,
+    TEST_CPU_DEVICES as CPU_DEVICES,
+    UNCOUPLED_RANK,
+    lab_detuning,
+)
 
-T_OWNER = 423.15  # K; owner 2026-12-01
-WAIST = 2.23e-3  # m; owner 2026-12-01
-DETUNING = -2e9  # Hz from F2_F3p; worst owner detuning for the grid error
 LENGTH = 0.2  # m
 PHASE_TARGET = math.pi / 5000  # rad; 1/100 of the owner's pi/50 lab accuracy
 N_VELOCITY = 41  # mesh converged to 3e-12 rad in the regime (test_susceptibility)
@@ -60,7 +66,6 @@ DEFAULT_VELOCITY = {
 }  # measured, Zeeman; doppler_tolerance 6.78e-11 (DOPPLER_SAFETY 1.15)
 # Every build is pinned to the CPU devices, so the results do not depend on the machine.
 CPU = jax.devices("cpu")
-CPU_DEVICES = 4  # conftest.py TEST_CPU_DEVICES
 SMALL_DENSITY = 8  # points per decade of the quick tables; 49 nodes over 1-1e6 W/m^2
 MIXED_BATCH = (
     5  # intensities per lax.map step; 49 is not a multiple, so the tail is padded

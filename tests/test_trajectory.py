@@ -30,10 +30,16 @@ from alkalichi.trajectory import (
     reset,
     thermal_states,
 )
+from conftest import (
+    D2_DECAY_RATE as GAMMA,
+    D2_REDUCED_DIPOLE as DIPOLE,
+    NUMBER_DENSITY,
+    OWNER_DETUNING as LAB_DETUNING,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+    chi_from_readout,
+)
 
-GAMMA = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3, D2 natural decay rate
-DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3, reduced dipole of D2
-NUMBER_DENSITY = 1e19  # m^-3; test atomic density
 NO_RATES = Rates(0.0, 0.0, 0.0, 0.0, 0.0)  # bare atom: no collisions, no transit
 # Torrey solution, resonant two-level atom with gamma = Gamma / 2 (Torrey 1949,
 # https://doi.org/10.1103/PhysRev.76.1059): Omega / Gamma below 1/4 is overdamped.
@@ -65,9 +71,6 @@ LAGUERRE_ORDER = (
 )
 EXIT_RTOL = 1e-11  # relative chi, absolute x; measured 1.0e-13, 4.7e-14
 # Production basis, 150 C, w = 2.23 mm, -2 GHz (reference_model.md section 1).
-TEMPERATURE = 423.15  # K
-WAIST = 2.23e-3  # m
-LAB_DETUNING = -2e9  # Hz from F=2 -> F'=3
 # rad/s; 7.46e9 is the 5 W peak, 64 W/cm^2 (reference_model.md section 2):
 # rabi_frequency(6.4e5 W/m^2, DIPOLE) = 7.4635e9
 PRODUCTION_RABI = (3e8, 1e9, 7.46e9)
@@ -109,13 +112,6 @@ ROTATION_DAMPING = 1.0  # a t
 ROTATION_ANGLE = (0.0, 0.5, 1e3, 1e6)  # w t; 1e6 needs 18 squarings
 ROTATION_ATOL = 1e-10  # absolute; measured 5.3e-12 at w t = 1e6
 TIER3_TRAPPING = 1e6  # s^-1; R_trap, about the closure at f = 0.9; within TIER1_RTOL measured 4.7e-10, 3.7e-2 without R_trap in the tier-3 generator
-
-
-def _chi(readout_x, rabi):
-    """Susceptibility chi = 2 N d^2 / (eps0 hbar) * readout / Omega."""
-    return (
-        2 * NUMBER_DENSITY * DIPOLE**2 / (VACUUM_PERMITTIVITY * HBAR) * readout_x / rabi
-    )
 
 
 def _evolve(sup, rabi, durations, detuning, rates):
@@ -173,7 +169,7 @@ def test_two_level_long_time(two_level, saturation, ratio):
     rates = NO_RATES._replace(self_broadening=gamma_self)
     sup = build_superoperators(two_level)
     x = _evolve(sup, rabi, [LONG_TIME_GAMMA / GAMMA], ratio * gamma, rates)
-    chi = _chi(complex(readout(x, sup, "D2")[0]), rabi)
+    chi = chi_from_readout(complex(readout(x, sup, "D2")[0]), rabi)
     expected = (
         NUMBER_DENSITY
         * DIPOLE**2
@@ -233,7 +229,7 @@ def test_exit_time_average(open_lambda, detuning_ratio, saturation):
     liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, 0.0, transit, 0.0)
     steady = np.asarray(steady_state(liouvillian, transit * sup.thermal, sup.trace_row))
     np.testing.assert_allclose(x, steady, rtol=0, atol=EXIT_RTOL)
-    chi = _chi(complex(x @ sup.readout["D2"]), rabi)
+    chi = chi_from_readout(complex(x @ sup.readout["D2"]), rabi)
     delta = detuning / gamma
     expected = (
         OPEN_LAMBDA_FACTOR
@@ -330,8 +326,6 @@ def test_long_run_trace_and_positivity():
         if k == RESET_STEP:
             x = reset(x, np.arange(count) == 0, sup)
             np.testing.assert_array_equal(x[0], sup.thermal)
-        else:
-            pass
         rho = _density_matrices(x, keep, size)
         trace_error = max(
             trace_error, np.abs(np.trace(rho, axis1=1, axis2=2) - 1).max()

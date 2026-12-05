@@ -28,10 +28,10 @@ from alkalichi.susceptibility import (
     core_detuning,
     linear_susceptibility,
 )
+from conftest import OWNER_WAIST as WAIST
 from scipy import integrate, special
 
 TEMPERATURE = 273.15 + 150.0  # K; the working cell
-WAIST = 2.23e-3  # m; beam waist of the working point (sets the transit rate)
 WORKING_DETUNING = -2.5e9  # Hz from F = 2 -> F' = 3
 WING_DETUNING = -20e9  # Hz; a point of the log-spaced wing grid
 REFERENCE_NODES = 401  # Doppler nodes of the converged linear_susceptibility reference
@@ -178,18 +178,6 @@ def _bickley_quad(order, x):
         epsrel=QUAD_RTOL,
         limit=200,
     )[0]
-
-
-def _emission(vapour, kind):
-    """CFR emission weights of the working spectrum, full Voigt or Doppler core."""
-    basis, _, rates, spectrum = vapour
-    match kind:
-        case "voigt":
-            return trapping.voigt_emission(spectrum)
-        case "doppler":
-            return trapping.doppler_emission(spectrum, basis, "D2", rates)
-        case _:
-            raise ValueError(kind)
 
 
 def _ring_average(radius, cell_radius):

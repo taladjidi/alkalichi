@@ -34,11 +34,13 @@ from alkalichi.susceptibility import (
     rabi_frequency,
     velocity_class_drives,
 )
-from conftest import GAMMA_SELF_RATIO
+from conftest import (
+    GAMMA_SELF_RATIO,
+    OWNER_POWER as FLUID_POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+)
 
 ISOTOPE = "Rb87"
-TEMPERATURE = 423.15  # K; 150 C, owner (swimmer experiment, arXiv 2512.09028)
-FLUID_POWER = 5.0  # W; owner 2026-12-04
 FLUID_WAIST = 2.3e-3  # m; owner 2026-12-04
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_POWER = 90e-3  # W; inside the owner's 60-140 mW

@@ -64,11 +64,16 @@ from alkalichi.transport import (
     default_kinetics,
     thermal_ensemble,
 )
-from conftest import D2_DECAY_RATE, D2_REDUCED_DIPOLE, D2_WAVELENGTH
+from conftest import (
+    D2_DECAY_RATE,
+    D2_REDUCED_DIPOLE,
+    D2_WAVELENGTH,
+    OWNER_DETUNING as PRODUCTION_DETUNING,
+    OWNER_TEMPERATURE as TEMPERATURE,
+)
 from scipy.special import lambertw, wofz
 
 WAVENUMBER = 2 * math.pi / D2_WAVELENGTH  # rad/m
-TEMPERATURE = 423.15  # K; owner cell, 150 C
 SELF_BROADENING = (
     2 * math.pi * 100e6
 )  # rad/s; test choice: gamma = 3.3e8 s^-1 >> event rates
@@ -181,7 +186,6 @@ PRODUCTION_RADIUS = 2e-3  # m
 PRODUCTION_HALF_WINDOW = 2.2e-3  # m
 PRODUCTION_PIXELS = 44
 PRODUCTION_POWER = 1.0  # W
-PRODUCTION_DETUNING = -2e9  # Hz from F=2 -> F'=3
 SPIN_ATOL = 1e-11  # absolute on <S_z>; zero by the mirror y -> -y, measured 5.7e-13
 PRODUCTION_STEPS = (
     3  # steps of STEP: enough for optical pumping to move the ground state
@@ -449,8 +453,6 @@ def _by_hand(medium, start, events, atom):
         x = step(x, rabi, doppler, end - begin)
         if k < count and int(events.kind[atom, k]) == EventKind.WALL:
             x = thermal_states(medium.sup, 1)
-        else:
-            pass
     return x[0], midpoint
 
 

@@ -32,9 +32,9 @@ from alkalichi.transport import (
     wall_emission,
     wall_time,
 )
+from conftest import OWNER_TEMPERATURE as TEMPERATURE
 from scipy import integrate, special, stats
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C
 SLAB_LENGTH = 1e-3  # m; any period works, z does not enter the kinematics
 N_SIGMA = 5.0  # standard errors allowed on every statistic
 P_MIN = math.erfc(N_SIGMA / math.sqrt(2.0))  # two-sided tail beyond N_SIGMA, 5.7e-7
