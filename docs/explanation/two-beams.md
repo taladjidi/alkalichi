@@ -42,7 +42,9 @@ The beams co-propagate with crossed linear polarisations. About the quantisation
 defect is $\pi$ and the fluid is polarised along $x$, so the fluid also creates
 $\Delta m = \pm 2$ ground coherences. The slow block therefore holds the 8 populations and
 the 5 same-$F$ coherences of the half-turn sector, 18 real coordinates
-({func}`~alkalichi.pumping.ground_block_indices`). Coherences are transported like
+({func}`~alkalichi.pumping.ground_block_indices`). The reflection $m \to -m$ leaves the
+transport of a symmetric state in 10 combinations of them, so the table keeps 10
+(`TwoBeamTable.orbit` maps them back to the 18). Coherences are transported like
 populations, which is exact at $B = 0$: each beam alone gives the one-beam map to 1.5e-14.
 Everything else (excited populations, optical and Zeeman-split coherences between levels
 of different $F$) is a fast variable $f$.
@@ -54,8 +56,8 @@ $(I_f, I_d)$ and interpolated bilinearly in the logarithms of the intensities
 ({func}`~alkalichi.pumping.build_two_beam_table`). One slab solve transports the ground
 block once and gives both maps ({func}`~alkalichi.nonlocal_chi.chi_maps`). With `"jax"`
 the solve holds $S$ and its preconditioner for every pixel and class,
-$n_v \times 18^2 \times 8$ B each per pixel: 2.9 GB each on a 256 × 256 window with
-17 classes, 90 MB on a 2048-node radial grid. `"native"`, the default on a plane grid, keeps
+$n_v \times 10^2 \times 8$ B each per pixel: 0.89 GB each on a 256 × 256 window with
+17 classes, 28 MB on a 2048-node radial grid. `"native"`, the default on a plane grid, keeps
 the tables at the $(I_f, I_d)$ nodes and interpolates the four nodes around each pixel as it
 applies them, as the one-beam slab does with two.
 
@@ -309,7 +311,7 @@ def solve(medium, f1, n, fluid, defect):
     for name, a, b in (("fluid", fluid, 0 * defect), ("defect", 0 * fluid, defect), ("both", fluid, defect)):
         chi, state = chi_maps(medium, a, b)
         dev = np.asarray(state.deviation)[..., :n]
-        out[name] = ({k: np.asarray(v) for k, v in chi.items()}, dev[:, f1].sum(axis=(0, 1)))
+        out[name] = ({k: np.asarray(v) for k, v in chi.items()}, np.einsum("s,vs...->...", f1, dev))
     return out
 
 
@@ -319,7 +321,7 @@ n = grid.window_shape()[0]
 r = np.asarray(grid.radius())[:n]
 fluid, defect = gauss(r, *FLUID), gauss(r, *DEFECT)
 labels = build_basis("Rb87", ("D1", "D2"), "zeeman").labels
-f1 = [k for k, (i, _, part) in enumerate(table.coordinates) if part == "population" and labels[i].f == 1]
+f1 = table.orbit[[k for k, (i, _, part) in enumerate(table.coordinates) if part == "population" and labels[i].f == 1]].sum(axis=0)  # F = 1 weight per kept coordinate
 solutions, dark = {}, {}
 for sigma in SIGMAS:
     medium = two_beam_medium(grid, table, default_transport(table, velocity_changing_cross_section=sigma))

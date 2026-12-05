@@ -12,12 +12,14 @@ exact structures make most of that work redundant
 - Reflection. In a basis with magnetic sublevels, m -> -m with level signs (-1)^F c_manifold
   commutes with every term for one choice of the signs c of the excited manifolds (it depends
   on the polarisations). In its +-1 eigenbases L is block diagonal, and each block is
-  eliminated alone.
+  eliminated alone. When the -1 block carries no row and no thermal part, a symmetric state
+  never enters it: fast_split(reduce=True) drops it, and the table keeps one representative
+  slow coordinate per mirror pair (Split.orbit maps them back).
 
 Per block, with D_EE factored once per class, a node factors only the optical Schur complement
 S_O = D_OO - sum_ab Omega_a Omega_b R^a_OE D_EE^-1 R^b_EO; D^-1 C, B D^-1 and the rows follow
 from it and from per-class products. node_pumping returns what pumping._eliminate returns, to
-rounding.
+rounding; native_nodes runs the per-item stage in the CPU library (native/cpu/pumping.cpp).
 """
 
 import dataclasses
@@ -42,6 +44,10 @@ REFLECTION_SIGNS = (
     1.0,
     -1.0,
 )  # candidate sign c of each excited manifold; the ground has c = +1, as u (x) u ignores a global sign
+COMPLEX_PARTS = 2  # real coordinates of an off-diagonal rho_ij: Re, then Im (liouvillian.hermitian_maps)
+MIRROR_WEIGHT = np.sqrt(
+    0.5
+)  # entries of a normalised mirror-pair eigenvector (e_i +- e_j) / sqrt(2)
 
 
 class Blocks(NamedTuple):
@@ -52,8 +58,9 @@ class Blocks(NamedTuple):
     per rad/s of Omega. Rows are the readout of each line, then the trace row.
 
     Attributes:
-        slow: Orthonormal columns mapping the block's slow coordinates into the slow block of
-            the table, (n_s, k).
+        embed: The block's slow coordinates into the table's kept slow coordinates, (n_out, k).
+        project: The table's kept slow coordinates onto the block's, (k, n_out): a generator g
+            of the block enters the table as embed g project, rows r as r project.
         a: Omega-free slow-slow terms, (1 + n_lines, k, k).
         b_e: Omega-free slow-E terms, (1 + n_lines, k, n_e).
         c_e: Omega-free E-slow terms, (1 + n_lines, n_e, k).
@@ -68,7 +75,8 @@ class Blocks(NamedTuple):
         rows_o: Rows on O, complex (n_lines + 1, n_o).
     """
 
-    slow: Array
+    embed: Array
+    project: Array
     a: Array
     b_e: Array
     c_e: Array
@@ -81,6 +89,23 @@ class Blocks(NamedTuple):
     rows_s: Array
     rows_e: Array
     rows_o: Array
+
+
+class Split(NamedTuple):
+    """fast_split: the blocks and the table's kept slow coordinates.
+
+    Attributes:
+        blocks: One Blocks per eliminated reflection block.
+        reps: Indices among the slow coordinates of the kept ones, (n_out,).
+        orbit: (n_s, n_out) map from the kept coordinates to every slow coordinate: the
+            identity, or native.orbit_basis of the reflection when the -1 block is dropped
+            (a kept coordinate holds its representative's value; the generator, rows and
+            thermal state act on the slow vector orbit @ kept).
+    """
+
+    blocks: tuple[Blocks, ...]
+    reps: np.ndarray
+    orbit: np.ndarray
 
 
 class ClassFactors(NamedTuple):
@@ -128,7 +153,7 @@ def _coordinate_table(n: int) -> np.ndarray:
     table = np.diag(np.arange(n))
     # row-major pairs, the order of x (liouvillian.hermitian_maps)
     i, j = np.triu_indices(n, 1)
-    table[i, j] = table[j, i] = n + 2 * np.arange(i.size)
+    table[i, j] = table[j, i] = n + COMPLEX_PARTS * np.arange(i.size)
     return table
 
 
@@ -210,8 +235,8 @@ def _eigenbases(
         elif j == i:
             (plus if sign > 0 else minus).append(([i], [1.0]))
         else:
-            plus.append(([i, j], [np.sqrt(0.5), sign * np.sqrt(0.5)]))
-            minus.append(([i, j], [np.sqrt(0.5), -sign * np.sqrt(0.5)]))
+            plus.append(([i, j], [MIRROR_WEIGHT, sign * MIRROR_WEIGHT]))
+            minus.append(([i, j], [MIRROR_WEIGHT, -sign * MIRROR_WEIGHT]))
         done.update((i, j))
     return _columns(plus, p.shape[0]), _columns(minus, p.shape[0])
 
@@ -224,21 +249,59 @@ def _columns(vectors: list[tuple[list[int], list[float]]], n: int) -> sparse.csc
     return sparse.csc_array((values, (rows, columns)), shape=(n, len(vectors)))
 
 
-def _transforms(
+def _reflection_blocks(
+    p: sparse.csr_array, slow: np.ndarray, even: np.ndarray, odd: np.ndarray
+) -> tuple[tuple[sparse.csc_array, ...], tuple[sparse.csc_array, ...]]:
+    """Columns (slow, E, O) on x of the +1 and of the -1 block of the reflection p."""
+    bases = [_eigenbases(p, index) for index in (slow, even, odd)]
+    return tuple(plus for plus, _ in bases), tuple(minus for _, minus in bases)
+
+
+def _is_dark(
+    transform: tuple[sparse.csc_array, ...], vectors: Sequence[np.ndarray]
+) -> bool:
+    """True if every vector (rows, thermal state) has no component on the block's columns."""
+    columns = sparse.hstack(transform)
+    return all(native.within_reflection_rtol(columns.T @ v, v) for v in vectors)
+
+
+def _kept_blocks(
     p: sparse.csr_array | None,
     n: int,
     slow: np.ndarray,
     even: np.ndarray,
     odd: np.ndarray,
-) -> list[tuple[sparse.csc_array, ...]]:
-    """Columns (slow, E, O) on x of each block with slow coordinates: one block without p, else its +-1 blocks."""
+    reduce: bool,
+    vectors: Sequence[np.ndarray],
+) -> tuple[list[tuple[sparse.csc_array, ...]], np.ndarray, np.ndarray]:
+    """Columns (slow, E, O) of the eliminated blocks, and the kept slow coordinates and orbit.
+
+    Args:
+        p: Reflection on x, or None.
+        n: Size of x.
+        slow: Indices of the slow coordinates in x.
+        even: Indices of E in x.
+        odd: Indices of O in x.
+        reduce: Whether to drop the -1 block when it is dark.
+        vectors: The rows and the thermal state on x: the -1 block is dark when none of them
+            has a component on it.
+
+    Returns:
+        One block without p; the +1 block alone, with the representatives and
+        native.orbit_basis of p on the slow coordinates, when reduce and the -1 block is dark;
+        else both blocks with slow coordinates, every slow coordinate kept.
+    """
+    reps, orbit = np.arange(slow.size), np.eye(slow.size)
     if p is None:
         eye = sparse.eye_array(n, format="csc")
-        return [(eye[:, slow], eye[:, even], eye[:, odd])]
+        return [(eye[:, slow], eye[:, even], eye[:, odd])], reps, orbit
     else:
-        bases = [_eigenbases(p, index) for index in (slow, even, odd)]
-        blocks = [tuple(basis[sign] for basis in bases) for sign in range(2)]
-        return [block for block in blocks if block[0].shape[1] > 0]
+        plus, minus = _reflection_blocks(p, slow, even, odd)
+        if reduce and _is_dark(minus, vectors):
+            reps, orbit = native.orbit_basis(p[slow][:, slow].toarray())
+            return [plus], reps, orbit
+        else:
+            return [t for t in (plus, minus) if t[0].shape[1] > 0], reps, orbit
 
 
 def _stack(
@@ -251,14 +314,18 @@ def _stack(
 def _project(
     transform: tuple[sparse.csc_array, ...],
     slow: np.ndarray,
+    kept: tuple[np.ndarray, np.ndarray],
     free: Sequence[np.ndarray],
     rabi: Sequence[np.ndarray],
     rows: Sequence[np.ndarray],
 ) -> Blocks:
-    """Blocks of one transform (columns on x) from the Omega-free terms, the Rabi terms and the rows."""
+    """Blocks of one transform (columns on x) from the kept (reps, orbit), the terms and the rows."""
     t_s, t_e, t_o = transform
+    reps, orbit = kept
+    on_slow = t_s[slow].toarray()
     return Blocks(
-        slow=jnp.asarray(t_s[slow].toarray()),
+        embed=jnp.asarray(on_slow[reps]),
+        project=jnp.asarray(on_slow.T @ orbit),
         a=_stack(free, t_s, t_s),
         b_e=_stack(free, t_s, t_e),
         c_e=_stack(free, t_e, t_s),
@@ -294,7 +361,9 @@ def fast_split(
     drives: Sequence[Drive],
     transit,
     ground_relaxation,
-) -> tuple[Blocks, ...] | None:
+    *,
+    reduce: bool,
+) -> Split | None:
     """Blocks of the structured elimination for these drives, or None if L lacks the optical split.
 
     Args:
@@ -305,9 +374,11 @@ def fast_split(
         drives: One Drive per driven line; only line, self_broadening and trapping are read.
         transit: Gamma_t, rad/s.
         ground_relaxation: R_SE, rad/s.
+        reduce: Drop the -1 block of the reflection when no row and no thermal part lies on
+            it, keeping one slow coordinate per mirror pair (_kept_blocks).
 
     Returns:
-        One Blocks per reflection block with slow coordinates (one block when no reflection
+        The Split: one Blocks per eliminated reflection block (one block when no reflection
         commutes with L), or None when a slow coordinate is optical or a term breaks the
         optical split: pumping._eliminate then applies.
     """
@@ -329,8 +400,14 @@ def fast_split(
         return None
     else:
         p = _reflection(basis, sector(basis, sup), [*free, *rabi])
-        transforms = _transforms(p, sup.thermal.size, slow, even, odd)
-        return tuple(_project(t, slow, free, rabi, rows) for t in transforms)
+        thermal = np.asarray(sup.thermal)
+        transforms, reps, orbit = _kept_blocks(
+            p, thermal.size, slow, even, odd, reduce, [*rows, thermal]
+        )
+        blocks = (
+            _project(t, slow, (reps, orbit), free, rabi, rows) for t in transforms
+        )
+        return Split(tuple(blocks), reps, orbit)
 
 
 def _pairs(n_lines: int) -> list[tuple[int, int]]:
@@ -454,17 +531,20 @@ def _block_pumping(
 def node_pumping(
     rabi, factors: Sequence[ClassFactors], split: Sequence[Blocks], edge: bool
 ) -> tuple[Array, Array]:
-    """Generator (n_s, n_s) and rows (n_lines + 1, n_s) of one class at Rabi frequencies (n_lines,), rad/s.
+    """Generator (n_out, n_out) and rows (n_lines + 1, n_out) of one class at Rabi frequencies (n_lines,), rad/s.
 
-    The rows are the readout of each line per unit Omega of that line (with edge, its slope
-    where its Omega = 0), then the trace row; they act on sigma as in pumping._eliminate.
+    On the kept slow coordinates of the split (Split.orbit). The rows are the readout of each
+    line per unit Omega of that line (with edge, its slope where its Omega = 0), then the trace
+    row; they act on sigma as in pumping._eliminate.
     """
     blocks = [
-        (b.slow, *_block_pumping(rabi, f, b.rows_o, edge))
+        (b, *_block_pumping(rabi, f, b.rows_o, edge))
         for f, b in zip(factors, split, strict=True)
     ]
-    generator = sum((t @ g @ t.T for t, g, _ in blocks), start=jnp.zeros(()))
-    rows = sum((r @ t.T for t, _, r in blocks), start=jnp.zeros(()))
+    generator = sum(
+        (b.embed @ g @ b.project for b, g, _ in blocks), start=jnp.zeros(())
+    )
+    rows = sum((r @ b.project for b, _, r in blocks), start=jnp.zeros(()))
     return generator, rows
 
 
@@ -480,11 +560,74 @@ def node_map(rabi, *, factors, split, edge: bool) -> tuple[Array, Array]:
     Args:
         rabi: Rabi frequencies per node and line, rad/s.
         factors: all_class_factors of split.
-        split: fast_split.
+        split: Split.blocks of fast_split.
         edge: Whether a node may have a line at Omega = 0 (node_pumping).
 
     Returns:
-        Generator (n_nodes, n_velocity, n_s, n_s) and rows (n_nodes, n_velocity, n_lines + 1, n_s).
+        Generator (n_nodes, n_velocity, n_out, n_out) and rows (n_nodes, n_velocity,
+        n_lines + 1, n_out).
     """
     node = functools.partial(_node_classes, factors=factors, split=split, edge=edge)
     return jax.lax.map(node, rabi)
+
+
+def _column_major(m: np.ndarray) -> np.ndarray:
+    """The matrices of m (..., rows, columns), each flattened column-major, the leading axes kept."""
+    return np.swapaxes(m, -1, -2).reshape(*m.shape[:-2], -1)
+
+
+def _real_rows(rows: np.ndarray, axis: int) -> np.ndarray:
+    """Complex rows as real ones along axis: Re of every row, then Im."""
+    return np.concatenate([rows.real, rows.imag], axis=axis)
+
+
+def _packed_factors(factors: ClassFactors) -> np.ndarray:
+    """ClassFactors with a leading class axis as the kernel's [V, F] (native/cpu/pumping.h)."""
+    f = jax.tree.map(np.asarray, factors)
+    n_velocity = f.d_oo.shape[0]
+    rex = np.swapaxes(
+        _real_rows(f.rex, axis=1), 1, 2
+    )  # (V, n_lines, 2 (n_lines + 1), n_o)
+    fields = (
+        f.d_oo,
+        f.n,
+        f.q,
+        f.g,
+        f.h,
+        f.a_bu,
+        f.vu,
+        f.vx,
+        f.zu,
+        _real_rows(f.rows_s, axis=1),
+        rex,
+    )
+    return np.concatenate(
+        [_column_major(m).reshape(n_velocity, -1) for m in fields], axis=1
+    )
+
+
+def native_nodes(
+    rabi, factors: Sequence[ClassFactors], split: Sequence[Blocks]
+) -> tuple[Array, Array]:
+    """node_map through native.pumping_nodes: a line whose Omega is exactly 0 takes its slope.
+
+    Args:
+        rabi: Rabi frequencies per node and line, rad/s, (n_nodes, n_lines).
+        factors: all_class_factors of split.
+        split: Split.blocks of fast_split.
+
+    Returns:
+        Generator (n_nodes, n_velocity, n_out, n_out) and complex rows (n_nodes, n_velocity,
+        n_lines + 1, n_out), as node_map.
+    """
+    rabi = np.asarray(rabi, dtype=float)
+    n_rows = rabi.shape[1] + 1
+    generator, rows = 0.0, 0.0
+    for f, b in zip(factors, split, strict=True):
+        k = b.a.shape[-1]
+        rows_o = np.ascontiguousarray(_real_rows(np.asarray(b.rows_o), axis=0).T)
+        g, r = native.pumping_nodes(_packed_factors(f), rows_o, rabi, k)
+        embed, project = np.asarray(b.embed), np.asarray(b.project)
+        generator = generator + embed @ g @ project
+        rows = rows + (r[..., :n_rows, :] + 1j * r[..., n_rows:, :]) @ project
+    return jnp.asarray(generator), jnp.asarray(rows)

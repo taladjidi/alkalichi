@@ -1,10 +1,11 @@
 // XLA FFI handlers alkalichi_cpu_table (N4) and alkalichi_cpu_table_jvp (N5): ak_table as one
-// jax.ffi.ffi_call on the CPU platform.
+// jax.ffi.ffi_call on the CPU platform; alkalichi_cpu_pumping: pumping_nodes (pumping.h).
 #include <cstdint>
 #include <string>
 
 #include "alkalichi/backend.h"
 #include "pool.h"
+#include "pumping.h"
 #include "xla/ffi/api/ffi.h"
 
 namespace ffi = xla::ffi;
@@ -110,6 +111,60 @@ ffi::Error table_jvp_impl(ffi::Buffer<ffi::F64> theta, ffi::Buffer<ffi::F64> wei
         cubic->typed_data(), dslope->typed_data(), dcubic->typed_data(), status->typed_data()));
 }
 
+// factors [V, F], rows_o [n_o, R] (the column-major R x n_o rows), rabi [N, L], generator
+// [N, V, k, k], rows [N, V, R, k] with R = 2 (L + 1) and F = pumping_factor_size(n_o, k, L): the
+// shape of pumping_nodes, or an error.
+ffi::Error pumping_shape(const ffi::Buffer<ffi::F64>& factors, const ffi::Buffer<ffi::F64>& rows_o,
+                         const ffi::Buffer<ffi::F64>& rabi, ffi::ResultBuffer<ffi::F64> generator,
+                         ffi::ResultBuffer<ffi::F64> rows, PumpingShape& shape) {
+    const auto f = factors.dimensions();
+    const auto o = rows_o.dimensions();
+    const auto r = rabi.dimensions();
+    const auto g = generator->dimensions();
+    const auto w = rows->dimensions();
+    const bool ranks = f.size() == 2 && o.size() == 2 && r.size() == 2 && g.size() == 4 &&
+                       w.size() == 4 && r[1] > 0;
+    if (ranks) {
+        shape = PumpingShape{static_cast<int32_t>(o[0]), static_cast<int32_t>(g[2]),
+                             static_cast<int32_t>(r[1]), f[0], r[0]};
+    } else {
+        shape = PumpingShape{};
+    }
+    const int64_t n_rows = 2 * (shape.n_lines + 1);
+    if (!ranks || o[1] != n_rows ||
+        f[1] != pumping_factor_size(shape.n_o, shape.k, shape.n_lines) || g[0] != r[0] ||
+        g[1] != f[0] || g[3] != g[2] || w[0] != r[0] || w[1] != f[0] || w[2] != n_rows ||
+        w[3] != g[2]) {
+        return ffi::Error(ffi::ErrorCode::kInvalidArgument,
+                          "alkalichi_cpu_pumping: expected factors [V,F], rows_o [n_o,2(L+1)], "
+                          "rabi [N,L], generator [N,V,k,k], rows [N,V,2(L+1),k]");
+    } else {
+        return ffi::Error::Success();
+    }
+}
+
+// pumping_nodes on one thread per physical core.
+ffi::Error pumping_impl(ffi::Buffer<ffi::F64> factors, ffi::Buffer<ffi::F64> rows_o,
+                        ffi::Buffer<ffi::F64> rabi, ffi::ResultBuffer<ffi::F64> generator,
+                        ffi::ResultBuffer<ffi::F64> rows) {
+    PumpingShape shape;
+    ffi::Error error = pumping_shape(factors, rows_o, rabi, generator, rows, shape);
+    if (error.failure()) {
+        return error;
+    } else {
+        const int64_t item =
+            pumping_nodes(shape, factors.typed_data(), rows_o.typed_data(), rabi.typed_data(),
+                          generator->typed_data(), rows->typed_data(), Pool::physical_cores());
+        if (item >= 0) {
+            return ffi::Error(ffi::ErrorCode::kInvalidArgument,
+                              "alkalichi_cpu_pumping: zero pivot in S_O or K at item " +
+                                  std::to_string(item));
+        } else {
+            return ffi::Error::Success();
+        }
+    }
+}
+
 } // namespace
 
 // The macro declares the extern "C" function itself and takes no attribute, so AK_EXPORT
@@ -141,4 +196,11 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(alkalichi_cpu_table_jvp, table_jvp_impl,
                                   .Ret<ffi::Buffer<ffi::F64>>()
                                   .Attr<int64_t>("plan")
                                   .Attr<int32_t>("precision"));
+XLA_FFI_DEFINE_HANDLER_SYMBOL(alkalichi_cpu_pumping, pumping_impl,
+                              ffi::Ffi::Bind()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Arg<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::F64>>());
 #pragma GCC visibility pop

@@ -86,6 +86,7 @@ NATIVE_DEFECT = (
 NATIVE_WARM = 0.98  # power of the warm slab, as after 2 % absorption
 CHI_SLACK = 10.0  # max |chi_native - chi_jax| / max |chi_jax - chi_zero| over the tolerance (chi_map's contract)
 ZEEMAN_SLOW = 18  # 8 populations + Re, Im of 5 Delta m = 2, 4 same-F coherences
+ZEEMAN_KEPT = 10  # one per mirror orbit: 5 populations, Re of the 3 self-mirrored coherences, Re, Im of the (-2, 0) ~ (0, 2) pair
 HYPERFINE_SLOW = 2  # F = 1 and F = 2 populations
 
 TABLE = build_two_beam_table(
@@ -274,7 +275,12 @@ def test_weak_hyperfine_pumping_is_the_rate_equations(rabi):
 
 
 def test_slow_block_holds_the_crossed_coherences():
-    assert TABLE.generator.shape[-1] == ZEEMAN_SLOW
+    assert TABLE.generator.shape[-1] == ZEEMAN_KEPT
+    assert (
+        TABLE.orbit.shape
+        == (len(TABLE.coordinates), ZEEMAN_KEPT)
+        == (ZEEMAN_SLOW, ZEEMAN_KEPT)
+    )
     assert {part for _, _, part in TABLE.coordinates} == {"population", "re", "im"}
     basis = build_basis("Rb87", ("D1", "D2"), "hyperfine")
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
@@ -473,7 +479,7 @@ def test_weak_defect_cross_term_is_linear():
 
 def test_trace_is_one_on_populations_and_zero_on_coherences_at_zero_local_rate():
     parts = np.array([c[2] for c in TABLE.coordinates])
-    expected = (parts == "population").astype(float)
+    expected = (parts == "population").astype(float) @ TABLE.orbit
     np.testing.assert_allclose(
         np.asarray(TABLE.trace),
         np.broadcast_to(expected, np.shape(TABLE.trace)),
@@ -513,7 +519,7 @@ def test_native_chi_maps_is_the_jax_solve():
     """The CPU library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
     medium, fluid, defect = _two_beam_plane()
     cold = {m: chi_maps(medium, fluid, defect, method=m) for m in ("native", "jax")}
-    assert cold["native"][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_SLOW)
+    assert cold["native"][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_KEPT)
     errors = _contrast_error(cold["native"][0], cold["jax"][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
     warm = {

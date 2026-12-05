@@ -36,6 +36,7 @@ The default density meets 1e-3 of max |chi - chi(0)| on both lines
 (TWO_BEAM_CHI_POINTS_PER_DECADE).
 """
 
+import concurrent.futures
 import functools
 import math
 from collections.abc import Mapping
@@ -45,6 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from threadpoolctl import threadpool_limits
 
 from alkalichi import native
 from alkalichi.basis import Basis
@@ -57,7 +59,6 @@ from alkalichi.pumping import (
     FLUID_INTENSITY_MIN,
     TWO_BEAM_LINES,
     TWO_BEAM_POLARISATION,
-    _concurrent_nodes,
     _two_beam_basis,
     _two_beam_detunings,
     _two_beam_velocity_points,
@@ -91,6 +92,8 @@ MIN_CUBIC_NODES = (
     3  # positive nodes per axis: the end ghosts extrapolate the three end nodes
 )
 CUBIC_STENCIL = 4  # nodes per axis of one cubic_stencil
+DIRECT_CHUNKS = 8  # node chunks of the direct solves on concurrent threads; Mac tier-1 table (150 C, -8e9, 2e9 Hz) "poles" 9.9 s against 13.5 s in one call, "direct" 18.3 s against 79 s (M3 Max, 2026-12-05; benchmarks/profiles/2026-12-05-pumping-native.md)
+DIRECT_BLAS_THREADS = 1  # BLAS threads per LAPACK call while the chunks run; OpenBLAS's own pool (Linux scipy) stalls under concurrent dgetrf calls (Ryzen 3 4100, 2026-12-04; was pumping.PUMPING_BLAS_THREADS)
 LATTICE_SLACK = 1e-9  # decades; a span of exactly K / points_per_decade decades ends on its node despite log10 rounding
 
 
@@ -196,6 +199,38 @@ def _direct_nodes(rabi, *, sup: SuperOperators, delta, rates, mesh, solver):
         _node_sums, mesh=mesh, sup=sup, delta=delta, rates=rates, solver=solver
     )
     return jax.lax.map(node, rabi)
+
+
+def _direct_chunk(rabi, **kwargs):
+    """_direct_nodes on one chunk, waited for: XLA runs a device's calls one at a time."""
+    return jax.block_until_ready(_direct_nodes(rabi, **kwargs))
+
+
+def _concurrent_direct(rabi, **kwargs):
+    """_direct_nodes in DIRECT_CHUNKS equal chunks on as many threads, the last padded with its edge node.
+
+    The worker threads do not inherit thread-local JAX contexts (jax.default_device,
+    jax.default_matmul_precision) of the caller: they run on the process defaults.
+
+    Args:
+        rabi: Rabi pairs of the nodes, rad/s, (n_nodes, 2).
+        **kwargs: The other arguments of _direct_nodes.
+
+    Returns:
+        The sums per node, as _direct_nodes(rabi, **kwargs).
+    """
+    n_nodes = rabi.shape[0]
+    size = -(-n_nodes // DIRECT_CHUNKS)
+    padded = jnp.pad(rabi, ((0, size * DIRECT_CHUNKS - n_nodes), (0, 0)), mode="edge")
+    with (
+        threadpool_limits(DIRECT_BLAS_THREADS, user_api="blas"),
+        concurrent.futures.ThreadPoolExecutor(DIRECT_CHUNKS) as pool,
+    ):
+        chunks = pool.map(
+            functools.partial(_direct_chunk, **kwargs),
+            padded.reshape(DIRECT_CHUNKS, size, *rabi.shape[1:]),
+        )
+        return jnp.concatenate(list(chunks))[:n_nodes]
 
 
 def _pole_interior(
@@ -339,8 +374,7 @@ def build_two_beam_chi_table(
     ]
     pairs = np.stack(np.meshgrid(*rabi, indexing="ij"), axis=-1)
     direct = functools.partial(
-        _concurrent_nodes,
-        node_map=_direct_nodes,
+        _concurrent_direct,
         sup=sup,
         delta=delta,
         rates=rates,

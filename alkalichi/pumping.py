@@ -13,7 +13,6 @@ production basis), build_pumping_table keeps one population per mirror pair (5 o
 PumpingTable.orbit maps them back to every sublevel.
 """
 
-import concurrent.futures
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -23,7 +22,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
-from threadpoolctl import threadpool_limits
 
 from alkalichi import elimination, native
 from alkalichi.basis import Basis, build_basis
@@ -56,8 +54,6 @@ from alkalichi.table import (
 
 PUMPING_POINTS_PER_DECADE = 64  # log-I nodes per decade; the interpolation error scales as h^2 and was measured at 1e-4 relative chi with 64 per decade (150 C, -2 GHz, w 2.23 mm chi(I) map)
 WAIST_FOR_RATES = 1.0  # m; collision_rates needs a waist for Gamma_t, which tier 2 replaces by local_rate
-PUMPING_BLAS_THREADS = 1  # BLAS threads per LAPACK call while the chunks run; OpenBLAS's own pool (Linux scipy) stalls under the PUMPING_CHUNKS concurrent dgetrf calls: two-beam table (4/decade, 150 C) > 16 min against 110.8 s at 1 (Ryzen 3 4100, CPU JAX, threadpoolctl 3.8 sees libscipy_openblas; 2026-12-04)
-PUMPING_CHUNKS = 8  # node chunks solved on concurrent threads; 70 ms against 321 ms in one call, bit-identical (385 nodes, 23 classes, M3 Max; benchmarks/profiles/2026-12-03-setup-cost.md)
 TWO_BEAM_LINES = (
     "D2",
     "D1",
@@ -330,56 +326,26 @@ def _zero_nodes(
     return _zero_node_pumping(slow=np.asarray(slow), fast=np.asarray(fast), **kwargs)
 
 
-def _node_chunk(rabi, *, node_map, **kwargs):
-    """node_map on one chunk, waited for: XLA runs a device's calls one at a time."""
-    return jax.block_until_ready(node_map(rabi, **kwargs))
-
-
-def _concurrent_nodes(rabi, node_map=_node_map, **kwargs):
-    """node_map in PUMPING_CHUNKS equal chunks on as many threads, the last padded with its edge node.
-
-    The worker threads do not inherit thread-local JAX contexts (jax.default_device,
-    jax.default_matmul_precision) of the caller: they run on the process defaults.
-
-    Args:
-        rabi: Rabi frequencies of the nodes, rad/s, (n_nodes, ...): one per drive after the
-            node axis.
-        node_map: Jitted map over the node axis: _node_map or _two_beam_map.
-        **kwargs: The other arguments of node_map.
-
-    Returns:
-        The pumping per node and class, as node_map(rabi, **kwargs).
-    """
-    n_nodes = rabi.shape[0]
-    size = -(-n_nodes // PUMPING_CHUNKS)
-    pad = ((0, size * PUMPING_CHUNKS - n_nodes),) + ((0, 0),) * (rabi.ndim - 1)
-    padded = jnp.pad(rabi, pad, mode="edge")
-    with (
-        threadpool_limits(PUMPING_BLAS_THREADS, user_api="blas"),
-        concurrent.futures.ThreadPoolExecutor(PUMPING_CHUNKS) as pool,
-    ):
-        chunks = pool.map(
-            functools.partial(_node_chunk, node_map=node_map, **kwargs),
-            padded.reshape(PUMPING_CHUNKS, size, *rabi.shape[1:]),
-        )
-        return jax.tree.map(lambda *c: jnp.concatenate(c)[:n_nodes], *chunks)
-
-
 def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Array, Array]:
-    """elimination.node_map at each node (rabi (n_nodes, n_lines)), in _concurrent_nodes chunks.
+    """elimination.native_nodes at each node (rabi (n_nodes, n_lines)); node_map without the library.
 
     Args:
         rabi: Rabi frequencies per node and line, rad/s.
         split: elimination.fast_split of the table.
-        factors: elimination.all_class_factors of the split and the class detunings.
-        edge: Whether a node may have a line at Omega = 0.
+        factors: elimination.all_class_factors of the split's blocks and the class detunings.
+        edge: Whether a node may have a line at Omega = 0 (node_map; the native kernel takes
+            the slope wherever an Omega is exactly 0).
 
     Returns:
-        Generator (n_nodes, n_velocity, n_s, n_s) and rows (n_nodes, n_velocity, n_lines + 1, n_s).
+        Generator (n_nodes, n_velocity, n_out, n_out) and rows (n_nodes, n_velocity,
+        n_lines + 1, n_out), on the split's kept slow coordinates.
     """
-    return _concurrent_nodes(
-        rabi, elimination.node_map, factors=factors, split=split, edge=edge
-    )
+    if native.available():
+        return elimination.native_nodes(rabi, factors, split.blocks)
+    else:
+        return elimination.node_map(
+            rabi, factors=factors, split=split.blocks, edge=edge
+        )
 
 
 def _local_nodes(rabi, split, **kwargs) -> tuple[LocalPumping, LocalPumping]:
@@ -396,9 +362,11 @@ def _local_nodes(rabi, split, **kwargs) -> tuple[LocalPumping, LocalPumping]:
         The pumping at zero intensity and at the nodes, readouts per unit Omega.
     """
     if split is None:
-        return _zero_nodes(**kwargs), _concurrent_nodes(rabi, **kwargs)
+        return _zero_nodes(**kwargs), _node_map(rabi, **kwargs)
     else:
-        factors = elimination.all_class_factors(split, kwargs["detunings"][:, None])
+        factors = elimination.all_class_factors(
+            split.blocks, kwargs["detunings"][:, None]
+        )
         zero, nodes = (
             _split_nodes(r, split, factors, edge=edge)
             for r, edge in ((jnp.zeros((1, 1)), True), (rabi[:, None], False))
@@ -650,19 +618,31 @@ def _pumping_table(
     rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
     drive = Drive(line, 0.0, 0.0, rates.self_broadening, rates.trapping)
     split = elimination.fast_split(
-        basis, sup, slow, fast, (drive,), rates.transit, rates.ground_relaxation
+        basis,
+        sup,
+        slow,
+        fast,
+        (drive,),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=use_reflection,
     )
     zero, nodes = _local_nodes(rabi, split, **kwargs)
     scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
     generator, readout, trace = _stack_nodes(zero, nodes, scale)
     thermal = np.asarray(sup.thermal[slow])
-    p = _ground_reflection(basis, slow) if use_reflection else None
-    reps, orbit = _reflection_orbit(p, generator, readout, trace, thermal)
+    if split is None:
+        p = _ground_reflection(basis, slow) if use_reflection else None
+        reps, orbit = _reflection_orbit(p, generator, readout, trace, thermal)
+        generator = generator[..., reps, :] @ orbit
+        readout, trace = readout @ orbit, trace @ orbit
+    else:
+        reps, orbit = split.reps, split.orbit  # the split's nodes are already reduced
     return PumpingTable(
         intensities=np.concatenate([[0.0], positive]),
-        generator=generator[..., reps, :] @ orbit,
-        readout=readout @ orbit,
-        trace=trace @ orbit,
+        generator=generator,
+        readout=readout,
+        trace=trace,
         thermal=thermal[reps],
         source=local_rate * thermal[reps],
         orbit=orbit,
@@ -711,6 +691,15 @@ class TwoBeamTable:
     coordinates sigma = s - B D^-1 f (_eliminate), not on the slaved s: chi of line l at a pixel
     whose class-j coordinates are sigma_j is sum_j (readout[l]_j . sigma_j) / (trace_j . sigma_j).
 
+    The reflection m -> -m (elimination.fast_split) maps each slow coordinate to a signed
+    mirror, and its antisymmetric combinations carry no row and no thermal part: the table keeps
+    one representative per mirror pair (the first of the pair in coordinates order) and drops
+    the coordinates the reflection maps to minus themselves, n_s = 10 of the 18 of the Zeeman
+    basis. As PumpingTable: a kept component is the value of its representative coordinate, its
+    mirror holds sign times it, ``orbit @ s`` gives every coordinate, and the columns of
+    generator, readout and trace act with the pair's two columns summed (signed). Without a
+    reflection, or on the _eliminate fallback, orbit is the identity.
+
     Attributes:
         fluid_intensities: Fluid nodes, W/m^2: 0 then logspace; (n_f,).
         defect_intensities: Defect nodes, W/m^2: 0 then logspace; (n_d,).
@@ -721,8 +710,10 @@ class TwoBeamTable:
         trace: Trace row per node and class, real (n_f, n_d, n_velocity, n_s).
         thermal: Thermal slow coordinates s_th, (n_s,): populations, coherences 0.
         source: Gamma_loc s_th, s^-1 (n_s,).
-        coordinates: Per slow coordinate, (i, j, part): levels i <= j of basis.labels and
-            "population", "re" or "im" (Re or Im of rho_ij).
+        orbit: Map from the kept coordinates to every slow coordinate, (n_coordinates, n_s):
+            1 at a representative, the reflection's sign (+-1) at its mirror, 0 elsewhere.
+        coordinates: Per slow coordinate (rows of orbit), (i, j, part): levels i <= j of
+            basis.labels and "population", "re" or "im" (Re or Im of rho_ij).
         local_rate: Gamma_loc, s^-1; 0 when transport replaces transit.
         speed: Most probable speed u = sqrt(2 k_B T / m), m/s.
         spin_exchange_rate: R_SE in the generator, s^-1.
@@ -741,6 +732,7 @@ class TwoBeamTable:
     trace: np.ndarray
     thermal: np.ndarray
     source: np.ndarray
+    orbit: np.ndarray
     coordinates: tuple[tuple[int, int, str], ...]
     local_rate: float
     speed: float
@@ -915,7 +907,8 @@ def _two_beam_nodes(rabi, split, factors, *, edge: bool, **kwargs) -> TwoBeamPum
     Args:
         rabi: Rabi pairs of the nodes, rad/s, ordered as TWO_BEAM_LINES.
         split: elimination.fast_split of the table, or None.
-        factors: elimination.all_class_factors of the split, or None when split is None.
+        factors: elimination.all_class_factors of the split's blocks, or None when split is
+            None.
         edge: Whether a node may have a line at Omega = 0.
         **kwargs: The arguments of _two_beam_map but rabi and edge.
 
@@ -923,7 +916,7 @@ def _two_beam_nodes(rabi, split, factors, *, edge: bool, **kwargs) -> TwoBeamPum
         The pumping per node and class, readouts per unit Omega of their line.
     """
     if split is None:
-        return _concurrent_nodes(rabi, _two_beam_map, edge=edge, **kwargs)
+        return _two_beam_map(rabi, edge=edge, **kwargs)
     else:
         generator, rows = _split_nodes(rabi, split, factors, edge=edge)
         return TwoBeamPumping(
@@ -1094,11 +1087,12 @@ def build_two_beam_table(
         drives,
         kwargs["transit"],
         kwargs["ground_relaxation"],
+        reduce=True,
     )
     factors = (
         None
         if split is None
-        else elimination.all_class_factors(split, kwargs["detunings"])
+        else elimination.all_class_factors(split.blocks, kwargs["detunings"])
     )
     edge, interior = (
         _two_beam_nodes(jnp.asarray(p), split, factors, edge=e, **kwargs)
@@ -1113,6 +1107,13 @@ def build_two_beam_table(
         for line in TWO_BEAM_LINES
     }
     thermal = np.asarray(sup.thermal[slow])
+    if split is None:
+        reps, orbit = (
+            np.arange(slow.size),
+            np.eye(slow.size),
+        )  # _eliminate keeps every one
+    else:
+        reps, orbit = split.reps, split.orbit
     return TwoBeamTable(
         fluid_intensities=nodes[0],
         defect_intensities=nodes[1],
@@ -1124,8 +1125,9 @@ def build_two_beam_table(
             )
         },
         trace=trace,
-        thermal=thermal,
-        source=local_rate * thermal,
+        thermal=thermal[reps],
+        source=local_rate * thermal[reps],
+        orbit=orbit,
         coordinates=coordinates,
         local_rate=local_rate,
         speed=float(most_probable_speed(temperature, basis.mass)),

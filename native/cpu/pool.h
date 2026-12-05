@@ -27,6 +27,11 @@ class Pool {
     // the library loads (its affinity mask on Linux, as os.process_cpu_count; every hardware thread
     // on macOS).
     static int32_t max_threads();
+    // Physical cores among those CPUs, at most max_threads(): SMT siblings share a core's FMA
+    // units, so a compute-bound job runs one thread per core (sysctl hw.physicalcpu on macOS;
+    // distinct (package, core) ids of the affinity mask on Linux; max_threads() if the topology is
+    // unread).
+    static int32_t physical_cores();
 };
 
 // Runs f(item, thread_index) for item in [0, n_items). Threads take chunks of `chunk` items from an

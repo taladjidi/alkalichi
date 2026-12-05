@@ -1,6 +1,7 @@
 """Structured elimination (reflection blocks, optical Schur complement) against the dense _eliminate."""
 
 import dataclasses
+import itertools
 
 import jax
 import jax.numpy as jnp
@@ -21,6 +22,7 @@ from alkalichi.pumping import (
 from alkalichi.steady import Drive
 from alkalichi.susceptibility import collision_rates
 from alkalichi.table import production_basis
+from jax import Array
 
 TEMPERATURE = 423.15  # K; 150 C, owner
 LOCAL_RATE = 1e4  # s^-1; Gamma_loc, nonzero so the transit term enters
@@ -39,6 +41,13 @@ SPLIT_RTOL = 1e-11  # of max |dense|; measured worst 1.5e-13 (generator), 1.2e-1
 TABLE_RTOL = (
     1e-11  # of max |dense| per item; the same items as SPLIT_RTOL, through the builders
 )
+SLOPE_RABI = (
+    1e4,
+    1e5,
+)  # rad/s; small Omega of the line whose readout / Omega approaches its Omega = 0 slope
+SLOPE_ORDER = 2  # readout / Omega - slope = O(Omega^2): the coherence is odd in Omega
+SLOPE_RATIO_RTOL = 1e-2  # of the ratio 10^SLOPE_ORDER; measured 100.0 (M3 Max)
+REDUCED_SLOW = 10  # two-beam slow coordinates kept: one per mirror orbit (test_two_beam_table.ZEEMAN_KEPT)
 TABLE_KWARGS = {
     "points_per_decade": 1,
     "n_velocity": 3,
@@ -77,6 +86,39 @@ def _one_beam_setup():
     return basis, sup, rates, slow, fast
 
 
+def _two_beam_split(basis, kwargs, *, reduce: bool):
+    """fast_split of the two-beam setup."""
+    drives = pumping._two_beam_drives(
+        jnp.zeros(2), jnp.zeros(2), kwargs["self_broadening"], kwargs["trapping"]
+    )
+    return elimination.fast_split(
+        basis,
+        kwargs["sup"],
+        kwargs["slow"],
+        kwargs["fast"],
+        drives,
+        kwargs["transit"],
+        kwargs["ground_relaxation"],
+        reduce=reduce,
+    )
+
+
+def _class_detunings(n_lines: int) -> Array:
+    """CLASS_DETUNINGS on every line, (n_classes, n_lines)."""
+    return jnp.stack([jnp.asarray(CLASS_DETUNINGS)] * n_lines, axis=-1)
+
+
+def _rabi_pairs() -> np.ndarray:
+    """Every (Omega_f, Omega_d) of RABI, (n_pairs, 2)."""
+    return np.array([(f, d) for f in RABI for d in RABI])
+
+
+def _projected(dense, reps: np.ndarray, orbit: np.ndarray):
+    """A dense (generator, *rows) on every slow coordinate, on the kept ones of (reps, orbit)."""
+    generator, *rows = (np.asarray(m) for m in dense)
+    return ((generator @ orbit)[reps], *(r @ orbit for r in rows))
+
+
 def _deviation(new, dense) -> float:
     """Relative deviation max |new - dense| / max |dense|."""
     new, dense = np.asarray(new), np.asarray(dense)
@@ -91,28 +133,17 @@ def _class(factors, k):
 def test_two_beam_split_is_the_dense_elimination():
     """Every (Omega_f, Omega_d) of RABI, edges included (slope against the jvp), every class."""
     basis, kwargs = _two_beam_setup()
-    drives = pumping._two_beam_drives(
-        jnp.zeros(2), jnp.zeros(2), kwargs["self_broadening"], kwargs["trapping"]
-    )
-    split = elimination.fast_split(
-        basis,
-        kwargs["sup"],
-        kwargs["slow"],
-        kwargs["fast"],
-        drives,
-        kwargs["transit"],
-        kwargs["ground_relaxation"],
-    )
-    assert split is not None and len(split) == 2
-    detunings = jnp.stack([jnp.asarray(CLASS_DETUNINGS)] * 2, axis=-1)
-    factors = elimination.all_class_factors(split, detunings)
+    split = _two_beam_split(basis, kwargs, reduce=False)
+    assert split is not None and len(split.blocks) == 2
+    detunings = _class_detunings(2)
+    factors = elimination.all_class_factors(split.blocks, detunings)
     for fluid in RABI:
         for defect in RABI:
             rabi = jnp.asarray([fluid, defect])
             for k, detuning in enumerate(detunings):
                 dense = pumping._two_beam_class(rabi, detuning, edge=True, **kwargs)
                 generator, rows = elimination.node_pumping(
-                    rabi, _class(factors, k), split, True
+                    rabi, _class(factors, k), split.blocks, True
                 )
                 new = (generator, rows[0], rows[1], rows[2].real)
                 for a, b in zip(new, dense, strict=True):
@@ -124,11 +155,18 @@ def test_one_beam_split_is_the_dense_elimination():
     basis, sup, rates, slow, fast = _one_beam_setup()
     drive = Drive("D2", 0.0, 0.0, rates.self_broadening, rates.trapping)
     split = elimination.fast_split(
-        basis, sup, slow, fast, (drive,), rates.transit, rates.ground_relaxation
+        basis,
+        sup,
+        slow,
+        fast,
+        (drive,),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=False,
     )
     assert split is not None
     detunings = jnp.asarray(CLASS_DETUNINGS)
-    factors = elimination.all_class_factors(split, detunings[:, None])
+    factors = elimination.all_class_factors(split.blocks, detunings[:, None])
     kwargs = {"sup": sup, "line": "D2", "rates": rates, "slow": slow, "fast": fast}
     for rabi in RABI:
         for k, detuning in enumerate(detunings):
@@ -139,7 +177,112 @@ def test_one_beam_split_is_the_dense_elimination():
                     jnp.asarray(rabi), detuning=detuning, **kwargs
                 )
             generator, rows = elimination.node_pumping(
-                jnp.asarray([rabi]), _class(factors, k), split, rabi == 0
+                jnp.asarray([rabi]), _class(factors, k), split.blocks, rabi == 0
+            )
+            for a, b in zip((generator, rows[0], rows[1].real), dense, strict=True):
+                assert _deviation(a, b) < SPLIT_RTOL
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "jax",
+        pytest.param(
+            "native",
+            marks=pytest.mark.skipif(
+                not native.available(), reason="native extension not built"
+            ),
+        ),
+    ],
+)
+def test_reduced_two_beam_split_is_the_projected_dense_elimination(path):
+    """The +1 block alone, by node_map or the native kernel, is the dense elimination on the kept coordinates."""
+    basis, kwargs = _two_beam_setup()
+    split = _two_beam_split(basis, kwargs, reduce=True)
+    assert len(split.blocks) == 1
+    assert split.orbit.shape == (kwargs["slow"].size, REDUCED_SLOW)
+    detunings = _class_detunings(2)
+    factors = elimination.all_class_factors(split.blocks, detunings)
+    rabi = _rabi_pairs()
+    match path:
+        case "jax":
+            generator, rows = elimination.node_map(
+                jnp.asarray(rabi), factors=factors, split=split.blocks, edge=True
+            )
+        case "native":
+            generator, rows = elimination.native_nodes(rabi, factors, split.blocks)
+        case _:
+            raise ValueError(path)
+    for n, pair in enumerate(rabi):
+        for k, detuning in enumerate(detunings):
+            dense = pumping._two_beam_class(
+                jnp.asarray(pair), detuning, edge=True, **kwargs
+            )
+            row = rows[n, k]
+            new = (generator[n, k], row[0], row[1], row[2].real)
+            for a, b in zip(
+                new, _projected(dense, split.reps, split.orbit), strict=True
+            ):
+                assert _deviation(a, b) < SPLIT_RTOL
+
+
+def test_readout_per_omega_tends_to_its_omega_zero_slope():
+    """Readout / Omega at small Omega approaches the Omega = 0 slope as Omega^2, every line and class."""
+    basis, kwargs = _two_beam_setup()
+    split = _two_beam_split(basis, kwargs, reduce=True)
+    factors = elimination.all_class_factors(split.blocks, _class_detunings(2))
+    deviations = []
+    for small in SLOPE_RABI:
+        worst = 0.0
+        for line, other in itertools.product(range(2), RABI):
+            at_zero = np.zeros((1, 2))
+            at_zero[0, 1 - line] = other
+            near = at_zero.copy()
+            near[0, line] = small
+            _, slope = pumping._split_nodes(at_zero, split, factors, edge=True)
+            _, ratio = pumping._split_nodes(near, split, factors, edge=True)
+            worst = max(worst, _deviation(ratio[:, :, line], slope[:, :, line]))
+        deviations.append(worst)
+    expected = (SLOPE_RABI[1] / SLOPE_RABI[0]) ** SLOPE_ORDER
+    assert deviations[1] / deviations[0] == pytest.approx(
+        expected, rel=SLOPE_RATIO_RTOL
+    )
+
+
+def test_hyperfine_split_is_the_dense_elimination():
+    """No reflection: one block, every slow coordinate kept, the Schur path against _per_rabi and the jvp."""
+    basis = build_basis("Rb87", ("D2",), "hyperfine")
+    sup = build_superoperators(basis)
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST_FOR_RATES)._replace(
+        transit=jnp.asarray(LOCAL_RATE)
+    )
+    slow, fast = slow_fast_indices(basis, sup)
+    drive = Drive("D2", 0.0, 0.0, rates.self_broadening, rates.trapping)
+    split = elimination.fast_split(
+        basis,
+        sup,
+        slow,
+        fast,
+        (drive,),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=True,
+    )
+    assert split is not None and len(split.blocks) == 1
+    np.testing.assert_array_equal(split.orbit, np.eye(slow.size))
+    detunings = jnp.asarray(CLASS_DETUNINGS)
+    factors = elimination.all_class_factors(split.blocks, detunings[:, None])
+    kwargs = {"sup": sup, "line": "D2", "rates": rates, "slow": slow, "fast": fast}
+    for rabi in RABI:
+        for k, detuning in enumerate(detunings):
+            if rabi == 0:
+                dense = pumping.zero_field_pumping(detuning=detuning, **kwargs)
+            else:
+                dense = pumping._per_rabi(
+                    jnp.asarray(rabi), detuning=detuning, **kwargs
+                )
+            generator, rows = elimination.node_pumping(
+                jnp.asarray([rabi]), _class(factors, k), split.blocks, rabi == 0
             )
             for a, b in zip((generator, rows[0], rows[1].real), dense, strict=True):
                 assert _deviation(a, b) < SPLIT_RTOL
@@ -172,10 +315,71 @@ def test_optical_coupling_in_an_omega_free_term_has_no_split():
     drive = Drive("D2", 0.0, 0.0, rates.self_broadening, rates.trapping)
     assert (
         elimination.fast_split(
-            basis, broken, slow, fast, (drive,), rates.transit, rates.ground_relaxation
+            basis,
+            broken,
+            slow,
+            fast,
+            (drive,),
+            rates.transit,
+            rates.ground_relaxation,
+            reduce=True,
         )
         is None
     )
+
+
+def test_rabi_term_within_the_optical_block_has_no_split():
+    """A Rabi term coupling two optical coherences breaks the split: None."""
+    basis, sup, rates, slow, fast = _one_beam_setup()
+    optical = elimination._optical(basis, elimination.sector(basis, sup))
+    odd = fast[optical[fast]]
+    rabi = np.array(sup.rabi["D2"])
+    rabi[odd[0], odd[1]] = 1.0
+    broken = dataclasses.replace(sup, rabi={**sup.rabi, "D2": jnp.asarray(rabi)})
+    drive = Drive("D2", 0.0, 0.0, rates.self_broadening, rates.trapping)
+    split = elimination.fast_split(
+        basis,
+        broken,
+        slow,
+        fast,
+        (drive,),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=True,
+    )
+    assert split is None
+
+
+def test_optical_slow_coordinate_has_no_split():
+    """An optical coherence among the slow coordinates: None."""
+    basis, sup, rates, slow, fast = _one_beam_setup()
+    optical = elimination._optical(basis, elimination.sector(basis, sup))
+    moved = fast[optical[fast]][0]
+    drive = Drive("D2", 0.0, 0.0, rates.self_broadening, rates.trapping)
+    split = elimination.fast_split(
+        basis,
+        sup,
+        np.append(slow, moved),
+        fast[fast != moved],
+        (drive,),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=True,
+    )
+    assert split is None
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_native_kernel_reports_a_zero_pivot():
+    """All-zero class factors make S_O singular: the call fails, naming the first item."""
+    basis, kwargs = _two_beam_setup()
+    split = _two_beam_split(basis, kwargs, reduce=True)
+    block = split.blocks[0]
+    factors = elimination.all_class_factors(split.blocks, _class_detunings(2))[0]
+    packed = np.zeros_like(elimination._packed_factors(factors))
+    rows_o = np.zeros((block.d_oo.shape[-1], 2 * (len(TWO_BEAM_LINES) + 1)))
+    with pytest.raises(ValueError, match="zero pivot in S_O or K at item 0"):
+        native.pumping_nodes(packed, rows_o, _rabi_pairs(), block.a.shape[-1])
 
 
 def _no_split(*args, **kwargs):
@@ -183,34 +387,55 @@ def _no_split(*args, **kwargs):
     return None
 
 
+def _kept(table, orbit: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Generator, readouts and trace of a table on the coordinates kept by orbit (n_s, n_out).
+
+    A table already on them (its own orbit is orbit) is returned as is; one on every slow
+    coordinate (the fallback's identity orbit) is projected: rows act on orbit @ kept, the
+    generator's rows are those of the representatives (orbit.argmax: each column's first 1).
+    """
+    readouts = (
+        table.readout.values() if isinstance(table.readout, dict) else [table.readout]
+    )
+    rows = (*readouts, table.trace)
+    if table.orbit.shape == orbit.shape:
+        return (table.generator, *rows)
+    else:
+        reps = orbit.argmax(axis=0)
+        return (table.generator[..., reps, :] @ orbit, *(r @ orbit for r in rows))
+
+
 @pytest.mark.parametrize("build", ["one", "two"])
 def test_builders_fall_back_to_the_dense_elimination(build, monkeypatch):
-    """Without a split the builders take _eliminate and give the same table."""
+    """Without a split the builders take _eliminate and give the same table on the same coordinates."""
     tables = []
     for split in (elimination.fast_split, _no_split):
         monkeypatch.setattr(elimination, "fast_split", split)
         if build == "one":
-            table = build_pumping_table(
-                TEMPERATURE,
-                -2e9,
-                basis=production_basis(),
-                intensity_min=1e3,
-                intensity_max=1e5,
-                **TABLE_KWARGS,
+            tables.append(
+                build_pumping_table(
+                    TEMPERATURE,
+                    -2e9,
+                    basis=production_basis(),
+                    intensity_min=1e3,
+                    intensity_max=1e5,
+                    **TABLE_KWARGS,
+                )
             )
-            tables.append((table.generator, table.readout, table.trace))
         else:
-            table = build_two_beam_table(
-                TEMPERATURE,
-                -8e9,
-                2e9,
-                fluid_range=(1e3, 1e5),
-                defect_range=(1e3, 1e4),
-                **TABLE_KWARGS,
+            tables.append(
+                build_two_beam_table(
+                    TEMPERATURE,
+                    -8e9,
+                    2e9,
+                    fluid_range=(1e3, 1e5),
+                    defect_range=(1e3, 1e4),
+                    **TABLE_KWARGS,
+                )
             )
-            tables.append((table.generator, *table.readout.values(), table.trace))
-    for new, dense in zip(*tables, strict=True):
-        leading = 3 if build == "two" else 2
+    orbit = tables[0].orbit
+    leading = 3 if build == "two" else 2
+    for new, dense in zip(*(_kept(t, orbit) for t in tables), strict=True):
         axes = tuple(range(leading, new.ndim))
         scale = np.abs(dense).max(axis=axes, keepdims=True)
         assert (np.abs(new - dense) / scale).max() < TABLE_RTOL

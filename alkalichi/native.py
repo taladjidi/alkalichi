@@ -48,6 +48,7 @@ ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
 LIBRARY = "_alkalichi_cpu"  # CMake target, PREFIX ""
 FFI_TABLE = "alkalichi_cpu_table"  # XLA FFI handler symbol in native/cpu/ffi.cpp
 FFI_TABLE_JVP = "alkalichi_cpu_table_jvp"  # its tangent variant (N5), same file
+FFI_PUMPING = "alkalichi_cpu_pumping"  # batched pumping elimination (native/cpu/pumping.cpp), same file
 LIBRARY_SUFFIXES = (".so", ".dylib")  # Linux, macOS
 REFLECTION_RTOL = 1e-12  # relative; commutation measured 4.3e-17 (cpu.md rev4)
 LAPACK_ROUTINES = (
@@ -60,7 +61,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 21  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 22  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -515,9 +516,11 @@ def _load() -> ctypes.CDLL | None:
 
 
 def _register_ffi(lib: ctypes.CDLL) -> bool:
-    """Register the XLA FFI table handlers; False if the library predates them (stale build)."""
+    """Register the XLA FFI handlers; False if the library predates them (stale build)."""
     try:
-        handlers = {name: getattr(lib, name) for name in (FFI_TABLE, FFI_TABLE_JVP)}
+        handlers = {
+            name: getattr(lib, name) for name in (FFI_TABLE, FFI_TABLE_JVP, FFI_PUMPING)
+        }
     except AttributeError:
         return False
     else:
@@ -1434,6 +1437,43 @@ def pole_sums_jvp(
             precision=np.int32(code),
         )
     )
+
+
+def pumping_nodes(
+    factors: np.ndarray, rows_o: np.ndarray, rabi: np.ndarray, k: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-item stage of elimination._block_pumping on one block, every class and node, one FFI call.
+
+    The kernel (native/cpu/pumping.cpp) runs one thread per physical core, classes outermost,
+    on the CPU device whatever JAX's default device is.
+
+    Args:
+        factors: Packed class factors [V, F] (elimination._packed_factors).
+        rows_o: Real rows on the optical coherences, Re then Im, transposed: [n_o, 2 (L + 1)].
+        rabi: Rabi frequencies per node and line, rad/s, [N, L].
+        k: Slow coordinates of the block.
+
+    Returns:
+        Generator [N, V, k, k] and real rows [N, V, 2 (L + 1), k]: each readout per unit Omega
+        of its line, or its slope where that Omega is 0.
+
+    Raises:
+        RuntimeError: If the library is not available.
+        ValueError: On a shape mismatch, or an exactly zero pivot of S_O or K (XLA INVALID_ARGUMENT).
+    """
+    _library()  # loaded, FFI target registered
+    shapes = (
+        jax.ShapeDtypeStruct((rabi.shape[0], factors.shape[0], k, k), jnp.float64),
+        jax.ShapeDtypeStruct(
+            (rabi.shape[0], factors.shape[0], rows_o.shape[1], k), jnp.float64
+        ),
+    )
+    call = jax.ffi.ffi_call(FFI_PUMPING, shapes, vmap_method="sequential")
+    with jax.default_device(jax.devices("cpu")[0]):
+        generator, rows = call(
+            jnp.asarray(factors), jnp.asarray(rows_o), jnp.asarray(rabi)
+        )
+    return np.asarray(generator), np.asarray(rows)
 
 
 def _without_trapping(theta: jax.Array, trapping) -> jax.Array:

@@ -91,7 +91,7 @@ def solve(medium, f1, n, fluid, defect):
     for name, a, b in (("fluid", fluid, 0 * defect), ("defect", 0 * fluid, defect), ("both", fluid, defect)):
         chi, state = chi_maps(medium, a, b)
         dev = np.asarray(state.deviation)[..., :n]
-        out[name] = ({k: np.asarray(v) for k, v in chi.items()}, dev[:, f1].sum(axis=(0, 1)))
+        out[name] = ({k: np.asarray(v) for k, v in chi.items()}, np.einsum("s,vs...->...", f1, dev))
     return out
 
 
@@ -143,7 +143,7 @@ def main():
     r = np.asarray(grid.radius())[:n]
     fluid, defect = gauss(r, *FLUID), gauss(r, *DEFECT)
     labels = build_basis("Rb87", ("D1", "D2"), "zeeman").labels
-    f1 = [k for k, (i, _, part) in enumerate(table.coordinates) if part == "population" and labels[i].f == 1]
+    f1 = table.orbit[[k for k, (i, _, part) in enumerate(table.coordinates) if part == "population" and labels[i].f == 1]].sum(axis=0)  # F = 1 weight per kept coordinate
     for sigma in SIGMAS:
         transport = default_transport(table, velocity_changing_cross_section=sigma)
         medium = two_beam_medium(grid, table, transport)

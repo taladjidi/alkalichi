@@ -15,6 +15,13 @@
 #include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+#include <fstream>
+#include <set>
+#include <string>
+#include <utility>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 
 namespace {
@@ -31,14 +38,63 @@ int32_t usable_cpus() {
         return static_cast<int32_t>(std::thread::hardware_concurrency());
     }
 }
+
+// One topology id of cpu (core_id, physical_package_id), or -1 if it cannot be read.
+long topology_id(int cpu, const char* name) {
+    std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/" + name);
+    long id = -1;
+    if (file >> id) {
+        return id;
+    } else {
+        return -1;
+    }
+}
+
+// Distinct (package, core) of the CPUs in the affinity mask; usable_cpus() if one is unread.
+int32_t usable_cores() {
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) {
+        return usable_cpus();
+    } else {
+        std::set<std::pair<long, long>> cores;
+        for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+            if (!CPU_ISSET(cpu, &mask)) {
+                continue;
+            } else {
+                const long package = topology_id(cpu, "physical_package_id");
+                const long core = topology_id(cpu, "core_id");
+                if (package < 0 || core < 0) {
+                    return usable_cpus();
+                } else {
+                    cores.emplace(package, core);
+                }
+            }
+        }
+        return static_cast<int32_t>(cores.size());
+    }
+}
 #else
 // Every hardware thread: macOS has no CPU affinity mask.
 int32_t usable_cpus() { return static_cast<int32_t>(std::thread::hardware_concurrency()); }
+
+// sysctl hw.physicalcpu (Apple silicon has no SMT: every hardware thread); usable_cpus() if unread.
+int32_t usable_cores() {
+    int count = 0;
+    std::size_t size = sizeof(count);
+    if (sysctlbyname("hw.physicalcpu", &count, &size, nullptr, 0) == 0 && count > 0) {
+        return count;
+    } else {
+        return usable_cpus();
+    }
+}
 #endif
 
 // Pool workers at most, one per usable CPU; larger requests spawn and join their own threads (no
 // idle surplus kept).
 const int32_t MAX_THREADS = std::max(1, usable_cpus());
+
+// Pool::physical_cores, read once with MAX_THREADS.
+const int32_t PHYSICAL_CORES = std::clamp(usable_cores(), 1, MAX_THREADS);
 
 // How long a thread polls a word before it sleeps on it: jobs called back to back skip the wake.
 // NLSE native/cpu/pool.cpp:30 (9981ca3), timed: 2000 pauses took 32 us on Zen 2, 0.6 us on M3 Max.
@@ -275,3 +331,5 @@ bool Pool::try_run(int32_t n_threads, Body body, void* job) {
 }
 
 int32_t Pool::max_threads() { return MAX_THREADS; }
+
+int32_t Pool::physical_cores() { return PHYSICAL_CORES; }

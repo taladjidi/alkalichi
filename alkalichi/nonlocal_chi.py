@@ -220,9 +220,10 @@ class SlabState(NamedTuple):
             (alkalichi.native.pack), from method "native" and, in float32 above a tolerance of
             1e-6, from method "metal"; the same on the GPU (alkalichi.cuda.DeviceArray) from
             method "cuda". Every method takes every form.
-            n_g counts the table's kept populations: on a reflection-reduced table each is one
-            representative sublevel; ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives
-            every sublevel on the box (PumpingTable).
+            n_g counts the table's kept slow coordinates (populations; on a TwoBeamTable also
+            ground Zeeman coherences): on a reflection-reduced table each is one representative;
+            ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives every one on the box
+            (PumpingTable, TwoBeamTable).
         residual: Residual |b - A M y| / (tau |m (S - S0) p_th|) of the linear solve (relative
             to the deviation the drive builds in one dwell time tau), the largest over the
             velocity classes; "native" and "cuda" may form it from the last Krylov basis, the
@@ -1949,8 +1950,8 @@ def chi_maps(
     to the same tolerance.
 
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
-    and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 18 on the Zeeman basis): 2.9 GB
-    each on a 256 x 256 window with 17 classes, 90 MB each on a 2048-node radial grid.
+    and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 10 on the Zeeman basis): 0.89 GB
+    each on a 256 x 256 window with 17 classes, 28 MB each on a 2048-node radial grid.
     "native" holds the preconditioner per table node, n_velocity n_f n_d n_s^2 x 8 B, the
     state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
     one class, (KRYLOV_DIMENSION + 2) n_s P float64.

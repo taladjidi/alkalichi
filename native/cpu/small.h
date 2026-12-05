@@ -79,6 +79,45 @@ AK_HOST_DEVICE inline void small_getrs(int n, int nrhs, const double* a, const i
     }
 }
 
+// Solves A^T X = B with the factors of small_getrf (LAPACK dgetrs 'T'): U^T, then the unit L^T,
+// then the row interchanges in reverse order. B is n x nrhs stored by rows, B(i, c) at
+// b[c + i * nrhs] (the column-major B^T), overwritten by X: the right-hand sides of a row are
+// contiguous, so each elimination step is an axpy over them.
+inline void small_getrs_t(int n, int nrhs, const double* a, const int* piv, double* b) {
+    for (int j = 0; j < n; ++j) {
+        const double* aj = a + j * n;
+        double* bj = b + j * nrhs;
+        for (int i = 0; i < j; ++i) {
+            const double u = aj[i];
+            const double* bi = b + i * nrhs;
+            for (int c = 0; c < nrhs; ++c) {
+                bj[c] -= u * bi[c];
+            }
+        }
+        for (int c = 0; c < nrhs; ++c) {
+            bj[c] /= aj[j];
+        }
+    }
+    for (int j = n - 1; j >= 0; --j) {
+        const double* aj = a + j * n;
+        double* bj = b + j * nrhs;
+        for (int i = j + 1; i < n; ++i) {
+            const double l = aj[i];
+            const double* bi = b + i * nrhs;
+            for (int c = 0; c < nrhs; ++c) {
+                bj[c] -= l * bi[c];
+            }
+        }
+    }
+    for (int k = n - 1; k >= 0; --k) {
+        if (piv[k] != k) {
+            for (int c = 0; c < nrhs; ++c) {
+                std::swap(b[c + k * nrhs], b[c + piv[k] * nrhs]);
+            }
+        }
+    }
+}
+
 // C = A B with A m x k, B k x n, C m x n (column-major, leading dimensions m, k, m).
 inline void small_gemm(int m, int n, int k, const double* a, const double* b, double* c) {
     for (int j = 0; j < n; ++j) {
