@@ -160,8 +160,7 @@ def _readout(medium, intensity, factor, deviation, threads, repeats) -> dict:
 def _error_vs_cpu(medium, chi, arguments) -> float:
     """The error of a GPU chi: max |chi - chi_cpu| / max |chi_cpu - chi_zero| (native.slab_fine_chi)."""
     reference = native.slab_fine_chi(_slab(medium), *arguments)
-    error = np.abs(chi - reference).max() / np.abs(reference - medium.chi_zero).max()
-    return _significant(error)
+    return _significant(chi_error(chi, reference, medium.chi_zero))
 
 
 def _metal_readout(medium, intensity, factor, deviation, threads, repeats) -> dict:

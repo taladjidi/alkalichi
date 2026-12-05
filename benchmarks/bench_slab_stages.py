@@ -144,9 +144,8 @@ MIB = 2**20  # bytes per MiB, for the device memory
 _CALLS = [0]  # convolutions run by the counting solve
 
 
-def _arguments() -> argparse.Namespace:
-    """Command-line arguments of the benchmark."""
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_medium_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the grid, table and solver options shared by the slab benchmarks."""
     parser.add_argument(
         "--window", type=int, default=WINDOW, help="pixels per side of a plane window"
     )
@@ -157,6 +156,20 @@ def _arguments() -> argparse.Namespace:
         default=0,
         help="nodes of a radial grid instead of a plane window",
     )
+    parser.add_argument(
+        "--full-table",
+        action="store_true",
+        help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
+    )
+    parser.add_argument(
+        "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
+    )
+
+
+def _arguments() -> argparse.Namespace:
+    """Command-line arguments of the benchmark."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_medium_arguments(parser)
     parser.add_argument(
         "--backend", default="cpu", choices=sorted(PLATFORMS), help="JAX platform"
     )
@@ -178,14 +191,6 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
     parser.add_argument(
         "--ceiling", type=float, default=CEILING, help="memory bandwidth, GB/s"
-    )
-    parser.add_argument(
-        "--full-table",
-        action="store_true",
-        help="keep all 8 ground populations (build_pumping_table use_reflection=False)",
-    )
-    parser.add_argument(
-        "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
     )
     return parser.parse_args()
 

@@ -18,7 +18,6 @@ import time
 
 import jax
 import numpy as np
-from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
 from alkalichi.propagation import field_intensity, gaussian_field
@@ -27,8 +26,15 @@ from alkalichi.reference import Sampling, reference_medium, relax_slab, thermal_
 from alkalichi.susceptibility import collision_rates, core_detuning
 from alkalichi.table import production_basis
 from alkalichi.transport import CollisionModel, default_kinetics
+from reference_common import (
+    SEED,
+    STEP,
+    T_OWNER,
+    TRANSPORT_SEED,
+    make_grid,
+    timing_record,
+)
 
-T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02 (~150 rad at 5 W)
 POWER = 5.0  # W; owner working point 2026-12-02
@@ -36,16 +42,12 @@ PIXEL = 100e-6  # m; window pixel, 22 per waist (benchmarks/bench_slab_stages.py
 WINDOW = 128  # pixels per side: 12.8 mm, inside the 25.4 mm cell; edge I = 7e-8 I_0
 LINE = "D2"  # driven line
 ATOMS = 100_000  # test atoms of the default run
-STEP = 1e-6  # s; transport step, >> 1 / Gamma = 26 ns
 BURN_IN = 40  # steps; 40 us from cold (NOTES)
 SAMPLES = 20  # estimator steps
 LENGTH = 0.2  # m; owner cell length, the z period of the test atoms
 BINS = 12  # radial bins of chi(r)
 BIN_RANGE = 3.0  # outer edge / waist: I = 1.5e-8 I_0 beyond
-SEED = 0  # thermal_atoms key
-TRANSPORT_SEED = 1  # relax_slab key
 MM_PER_M = 1e3
-TIME_DIGITS = 2  # decimals of the printed wall times, s
 NO_COLLISIONS = "none"  # --collisions value for sigma_vc = 0
 COLLISIONS = (*(model.value for model in CollisionModel), NO_COLLISIONS)
 
@@ -155,19 +157,14 @@ def _tier2(full_table: bool, grid, intensity):
 def main() -> None:
     """Relax one slab from cold under the owner beam and print chi(r) beside tier 2."""
     args = _arguments()
-    x = (np.arange(WINDOW) - WINDOW / 2) * PIXEL
-    grid = plane_grid(x, x, CELL_RADIUS)
+    x, grid = make_grid(WINDOW, PIXEL, CELL_RADIUS)
     intensity = field_intensity(gaussian_field(grid, POWER, WAIST))
     edges = np.linspace(0.0, BIN_RANGE * WAIST, BINS + 1)
     config = _configuration(args)
     print(json.dumps(config))
     result, tier3_seconds = _tier3(args, grid, intensity, edges)
     tier2, tier2_seconds = _tier2(args.full_table, grid, intensity)
-    timing = {
-        "tier3_wall_s": round(tier3_seconds, TIME_DIGITS),
-        "tier3_atom_steps_per_s": round(config["atom_steps"] / tier3_seconds),
-        "tier2_wall_s": round(tier2_seconds, TIME_DIGITS),
-    }
+    timing = timing_record(config, tier3_seconds, tier2_seconds)
     print(json.dumps(config | timing))
     radius = np.hypot(x[:, None], x[None, :])
     tier2_bins = _bin_means(np.asarray(tier2), radius, edges)
