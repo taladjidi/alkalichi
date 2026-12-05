@@ -1479,11 +1479,17 @@ def pumping_nodes(
         ),
     )
     call = jax.ffi.ffi_call(FFI_PUMPING, shapes, vmap_method="sequential")
-    with jax.default_device(jax.devices("cpu")[0]):
-        generator, rows = call(
-            jnp.asarray(factors), jnp.asarray(rows_o), jnp.asarray(rabi)
-        )
-    return np.asarray(generator), np.asarray(rows)
+    try:
+        with jax.default_device(jax.devices("cpu")[0]):
+            generator, rows = call(
+                jnp.asarray(factors), jnp.asarray(rows_o), jnp.asarray(rabi)
+            )
+        return np.asarray(generator), np.asarray(rows)
+    except jax.errors.JaxRuntimeError as error:
+        # eager dispatch raises the kernel's InvalidArgument as JaxRuntimeError, not ValueError
+        if "INVALID_ARGUMENT" in str(error):
+            raise ValueError(str(error)) from error
+        raise
 
 
 def _without_trapping(theta: jax.Array, trapping) -> jax.Array:
