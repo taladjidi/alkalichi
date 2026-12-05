@@ -140,16 +140,17 @@ __global__ void fine_chi_kernel(FineBand b, ChiTables tables, const double* node
         for (int64_t e = 0; e < n_e; ++e) {
             double sum = 0.0;
             for (int k = 0; k < FINE_TAPS; ++k) {
+                // else: no tap of this column on the mask, or a zero weight: adds nothing
                 if (wy[k] != 0.0) {
+                    sum += wy[k] * row[e * b.columns + k];
                 }
             }
+            delta[e * b.stride + i] = sum;
         }
-        delta[e * b.stride + i] = sum;
     }
-}
-chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal,
-          tables.readout + PARTS * node * n_e, tables.trace + node * n_e, t,
-          on_mask ? delta + i : nullptr, chi + PARTS * i);
+    chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal,
+              tables.readout + AK_COMPLEX_PARTS * node * n_e, tables.trace + node * n_e, t,
+              on_mask ? delta + i : nullptr, chi + AK_COMPLEX_PARTS * i);
 }
 
 // The x pass of tile_kernel in float32: tile[r][e][jj] = sum_k w_k delta_e(tap k), the weights
@@ -248,8 +249,8 @@ __global__ void chi32_kernel(FineBand b, NarrowTables tables, const double* inte
         sum.x += (dn_re * n0.z - n0.x * dd) * scale;
         sum.y += (dn_im * n0.z - n0.y * dd) * scale;
     }
-    chi[PARTS * i] = tables.reference.x + static_cast<double>(sum.x);
-    chi[PARTS * i + 1] = tables.reference.y + static_cast<double>(sum.y);
+    chi[AK_COMPLEX_PARTS * i] = tables.reference.x + static_cast<double>(sum.x);
+    chi[AK_COMPLEX_PARTS * i + 1] = tables.reference.y + static_cast<double>(sum.y);
 }
 
 // coarse[x][y] = fine[fx x][fy y].
@@ -287,8 +288,8 @@ std::vector<float4> entry_table(const SlabTables& s, const ak_slab_fine& fine) {
     std::vector<float4> entry(static_cast<std::size_t>(count));
     for (int64_t e = 0; e < count; ++e) {
         entry[static_cast<std::size_t>(e)] =
-            make_float4(static_cast<float>(fine.readout[PARTS * e]),
-                        static_cast<float>(fine.readout[PARTS * e + 1]),
+            make_float4(static_cast<float>(fine.readout[AK_COMPLEX_PARTS * e]),
+                        static_cast<float>(fine.readout[AK_COMPLEX_PARTS * e + 1]),
                         static_cast<float>(fine.trace[e]), 0.0f);
     }
     return entry;
@@ -369,8 +370,9 @@ void load_band(const FineBand& b, const ak_slab_fine& fine, double* intensity,
 
 // Band b's chi from the device scratch `band_chi` into chi, on `stream`.
 void store_band(const FineBand& b, const double* band_chi, double* chi, cudaStream_t stream) {
-    check(cudaMemcpyAsync(chi + PARTS * b.first * b.fine_y, band_chi,
-                          PARTS * b.rows * b.fine_y * sizeof(double), cudaMemcpyDefault, stream));
+    check(cudaMemcpyAsync(chi + AK_COMPLEX_PARTS * b.first * b.fine_y, band_chi,
+                          AK_COMPLEX_PARTS * b.rows * b.fine_y * sizeof(double), cudaMemcpyDefault,
+                          stream));
 }
 
 // The float64 fine readout on `stream`, band by band; waits for it.
@@ -379,20 +381,22 @@ void fine_readout(const CudaSlab& s, cudaStream_t stream, const ak_slab_fine& fi
     const int64_t n_e = s.n_velocity * s.n_ground;
     const int64_t fine_x = fine.factor_x * s.window_x, fine_y = fine.factor_y * s.window_y;
     const int64_t columns = s.window_y + FINE_TAPS - 1;
-    const int64_t rows = band_rows(static_cast<int64_t>(sizeof(double)) *
-                                           (n_e * (columns + fine_y) + (1 + PARTS) * fine_y) +
-                                       columns,
-                                   fine_x);
-    const Device<int32_t> runs = device_copy(fine.runs, PARTS * fine_x, stream);
+    const int64_t rows =
+        band_rows(static_cast<int64_t>(sizeof(double)) *
+                          (n_e * (columns + fine_y) + (1 + AK_COMPLEX_PARTS) * fine_y) +
+                      columns,
+                  fine_x);
+    const Device<int32_t> runs = device_copy(fine.runs, AK_COMPLEX_PARTS * fine_x, stream);
     const Device<double> thermal = device_copy(fine.thermal, s.n_ground, stream);
-    const Device<double> readout = device_copy(fine.readout, PARTS * s.n_nodes * n_e, stream);
+    const Device<double> readout =
+        device_copy(fine.readout, AK_COMPLEX_PARTS * s.n_nodes * n_e, stream);
     const Device<double> trace = device_copy(fine.trace, s.n_nodes * n_e, stream);
     FineBand b = fine_band(s, fine, rows, runs.get());
     const Device<double> tile = device<double>(rows * n_e * columns);
     const Device<unsigned char> valid = device<unsigned char>(rows * columns);
     const Device<double> delta = device<double>(n_e * b.stride);
     const Device<double> intensity = device<double>(b.stride);
-    const Device<double> band_chi = device<double>(PARTS * b.stride);
+    const Device<double> band_chi = device<double>(AK_COMPLEX_PARTS * b.stride);
     const ChiTables tables{thermal.get(), readout.get(), trace.get()};
     for (int64_t first = 0; first < fine_x; first += rows) {
         b.first = first;
@@ -416,10 +420,11 @@ void fine_readout32(const CudaSlab& s, cudaStream_t stream, const ak_slab_fine& 
     const int64_t n_e = s.n_velocity * s.n_ground;
     const int64_t fine_x = fine.factor_x * s.window_x, fine_y = fine.factor_y * s.window_y;
     const int64_t columns = s.window_y + FINE_TAPS - 1;
-    const int64_t rows = band_rows(static_cast<int64_t>(sizeof(float)) * n_e * columns + columns +
-                                       static_cast<int64_t>(sizeof(double)) * (1 + PARTS) * fine_y,
-                                   fine_x);
-    const Device<int32_t> runs = device_copy(fine.runs, PARTS * fine_x, stream);
+    const int64_t rows =
+        band_rows(static_cast<int64_t>(sizeof(float)) * n_e * columns + columns +
+                      static_cast<int64_t>(sizeof(double)) * (1 + AK_COMPLEX_PARTS) * fine_y,
+                  fine_x);
+    const Device<int32_t> runs = device_copy(fine.runs, AK_COMPLEX_PARTS * fine_x, stream);
     const HostTables host = host_tables(s, fine);
     const DeviceTables32 copies = device_tables(host, stream);
     const NarrowTables tables{copies.entry.get(),    copies.klass.get(), copies.step.get(),
@@ -429,7 +434,7 @@ void fine_readout32(const CudaSlab& s, cudaStream_t stream, const ak_slab_fine& 
     const Device<float> tile = device<float>(rows * n_e * columns);
     const Device<unsigned char> valid = device<unsigned char>(rows * columns);
     const Device<double> intensity = device<double>(b.stride);
-    const Device<double> band_chi = device<double>(PARTS * b.stride);
+    const Device<double> band_chi = device<double>(AK_COMPLEX_PARTS * b.stride);
     for (int64_t first = 0; first < fine_x; first += rows) {
         b.first = first;
         b.rows = std::min(rows, fine_x - first);

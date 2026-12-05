@@ -12,6 +12,7 @@
 // LAPACK dlamch of IEEE f64, shared by the Schur step and the residues of poles.cpp.
 constexpr double SAFE_MIN = std::numeric_limits<double>::min(); // dlamch('S'): 2^-1022
 constexpr double ULP = std::numeric_limits<double>::epsilon();  // dlamch('P') = eps base: 2^-52
+constexpr int SCRATCH_PER_ORDER = 2; // hessenberg_reduce scratch: 2 n entries
 
 // Upper Hessenberg form Q^T a Q of the n x n a (leading dimension n), in place, zero below the
 // subdiagonal (dgehd2 followed by dormhr). The nz x n block r (leading dimension nz) becomes r Q.

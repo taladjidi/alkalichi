@@ -18,7 +18,6 @@
 // field f: the multiplier is real and even, so one complex transform convolves two real
 // components.
 
-constexpr int64_t PARTS = 2; // reals of a complex value (re, im): the components of a box field
 // stage_ms of ak_slab_apply: the operator's passes, in order (backend.h AK_SLAB_STAGES).
 constexpr int STAGE_PUMP = 0, STAGE_CONVOLVE = 1, STAGE_DRAIN = 2;
 constexpr int STAGE_SETUP =

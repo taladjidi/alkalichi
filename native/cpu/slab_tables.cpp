@@ -220,6 +220,23 @@ std::vector<int32_t> packed_indices(const SlabTables& s) {
     return packed;
 }
 
+void drive_table(const SlabTables& s, const double* thermal, float* out) {
+    const int64_t g = s.n_ground, gg = g * g;
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        const double* outside = s.outside.data() + v * gg;
+        for (int64_t k = 0; k < s.n_nodes; ++k) {
+            const double* a = s.generator.data() + (v * s.n_nodes + k) * gg;
+            double d[MAX_GROUND] = {};
+            for (int64_t h = 0; h < g; ++h) {
+                for (int64_t c = 0; c < g; ++c) {
+                    d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
+                }
+            }
+            std::copy(d, d + g, out + (v * s.n_nodes + k) * g);
+        }
+    }
+}
+
 ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,
                       const double* stage_ms) {
     if (y == nullptr || out == nullptr) {

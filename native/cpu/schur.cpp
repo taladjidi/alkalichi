@@ -336,18 +336,17 @@ void qr_sweep(int n, double* h, int nz, double* r, int l, int m, int i, double* 
             at(h, n, k, k - 1) = v[0];
             at(h, n, k + 1, k - 1) = 0.0;
             if (k < i - 1) {
+                at(h, n, k + 2, k - 1) = 0.0;
             }
+        } else if (m > l) {
+            at(h, n, k, k - 1) *= 1.0 - t1; // dlahqr: not -h(k, k - 1), for underflowing v2, v3
+        }
+        if (nr == BULGE_ROWS) {
+            reflect3(n, h, nz, r, k, i, v[1], v[2], t1);
+        } else {
+            reflect2(n, h, nz, r, k, i, v[1], t1);
         }
     }
-    else if (m > l) {
-        at(h, n, k, k - 1) *= 1.0 - t1; // dlahqr: not -h(k, k - 1), for underflowing v2, v3
-    }
-    if (nr == BULGE_ROWS) {
-        reflect3(n, h, nz, r, k, i, v[1], v[2], t1);
-    } else {
-        reflect2(n, h, nz, r, k, i, v[1], t1);
-    }
-}
 }
 
 // Sweeps on the active block ending at row i until a 1 x 1 or 2 x 2 block splits off at its

@@ -2,8 +2,8 @@
 
 namespace {
 
-// Systems per SIMD block. arm64 (NEON) measured fastest at 4 f64 and 16 f32 lanes
-// (R4/lu/times_quiet.txt); the x86_64 baseline (SSE2) takes 2 f64 and 4 f32 lanes.
+// Systems per SIMD block. arm64 (NEON) measured fastest at 4 f64 and 16 f32 lanes;
+// the x86_64 baseline (SSE2) takes 2 f64 and 4 f32 lanes.
 #if defined(__aarch64__)
 constexpr int F64_LANES = 4;
 constexpr int F32_LANES = 16;

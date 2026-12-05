@@ -44,8 +44,7 @@ template <class T> constexpr int64_t EXTRA_VECTORS = std::is_same_v<T, float> ? 
 constexpr int MAX_CORRECTIONS = 3;
 // Least relative residual a float32 GMRES is asked for (none in float64): below it the float32
 // operator stagnates on its rounding (value borrowed from native/metal/solve.cpp INNER_FLOOR, not
-// measured with cuFFT); AK_MIXED reaches a
-// smaller tolerance through its corrections.
+// measured with cuFFT); AK_MIXED reaches a smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
 // The device margin, a bound on |r32 - r64|, r32 the float32 GMRES's last residual of an AK_MIXED
 // class (formed from its basis or by the float32 operator) and r64 the float64 true residual of
@@ -349,26 +348,10 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
     }
 }
 
-// D_k = (S_k - S0) p_th of every class v and node k ([V][n_nodes][g]), formed in float64 (as
-// slab_pixel.h drive at t = 0) and narrowed: the float32 drive interpolates these, so its rounding
-// is relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam).
-std::vector<float> drive_table(const CudaSlab& s, const double* thermal) {
-    const int64_t g = s.n_ground, gg = g * g;
-    std::vector<float> table(static_cast<std::size_t>(s.n_velocity * s.n_nodes * g));
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        const double* outside = s.outside.data() + v * gg; // column-major: S0[c][h] at h g + c
-        for (int64_t k = 0; k < s.n_nodes; ++k) {
-            const double* a = s.generator.data() + (v * s.n_nodes + k) * gg;
-            for (int64_t c = 0; c < g; ++c) {
-                double d = 0.0;
-                for (int64_t h = 0; h < g; ++h) {
-                    d += (a[h * g + c] - outside[h * g + c]) * thermal[h];
-                }
-                table[static_cast<std::size_t>((v * s.n_nodes + k) * g + c)] =
-                    static_cast<float>(d);
-            }
-        }
-    }
+// The float32 drive table of the problem's thermal populations (drive_table).
+std::vector<float> drive_table_of(const CudaSlab& s, const double* thermal) {
+    std::vector<float> table(static_cast<std::size_t>(s.n_velocity * s.n_nodes * s.n_ground));
+    drive_table(s, thermal, table.data());
     return table;
 }
 
@@ -379,10 +362,11 @@ struct ProblemTables {
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
         : intensity(device_copy(p.intensity, s.window_x * s.window_y, stream)),
           thermal(device_copy(p.thermal, s.n_ground, stream)),
-          readout(device_copy(p.readout, PARTS * s.n_nodes * s.n_velocity * s.n_ground, stream)),
+          readout(device_copy(p.readout, AK_COMPLEX_PARTS * s.n_nodes * s.n_velocity * s.n_ground,
+                              stream)),
           trace(device_copy(p.trace, s.n_nodes * s.n_velocity * s.n_ground, stream)),
-          drive(device_copy(drive_table(s, p.thermal).data(), s.n_velocity * s.n_nodes * s.n_ground,
-                            stream)) {}
+          drive(device_copy(drive_table_of(s, p.thermal).data(),
+                            s.n_velocity * s.n_nodes * s.n_ground, stream)) {}
 };
 
 // The device thermal populations of the drive in T: float64's; none in float32 (its table).
@@ -406,7 +390,7 @@ template <class T> const T* table_of(const CudaSlab& s, const ProblemTables& tab
 // chi of the deviation into chi, host or device memory.
 void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& tables,
               const double* deviation, double* chi) {
-    const int64_t count = PARTS * s.window_x * s.window_y;
+    const int64_t count = AK_COMPLEX_PARTS * s.window_x * s.window_y;
     Device<double> device_chi = device<double>(count);
     chi_readout(s, stream, {tables.thermal.get(), tables.readout.get(), tables.trace.get()},
                 deviation, device_chi.get());

@@ -19,8 +19,8 @@
 #define LU_TARGET
 #endif
 
-// No-pivot LU over SIMD lanes of systems; port of SCRATCH/ncpu/md/interp.cpp lines 25-37.
-constexpr int64_t BLOCKS_PER_CHUNK = 8; // blocks handed to one worker at a time; interp.cpp
+// No-pivot LU over SIMD lanes of systems, one system per lane.
+constexpr int64_t BLOCKS_PER_CHUNK = 8; // blocks handed to one worker at a time
 
 // One direct solve: every system shares the plan and the precision of the context.
 struct DirectBatch {

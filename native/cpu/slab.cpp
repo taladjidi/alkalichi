@@ -2,6 +2,7 @@
 // blocked passes (layout b): rows, column bands, rows. Pass structure adapted from NLSE_tangui
 // native/cpu/blocked.cpp at 8d79b46 (GPL-3.0).
 #include "slab.h"
+#include "slab_registry.h"
 
 #include <algorithm>
 #include <cstring>
@@ -18,8 +19,7 @@ constexpr int64_t ROW_ALIGN = 4; // doubles; scratch rows start on 32 B, FFTW's 
 constexpr int64_t LOOKUP_ROWS =
     4; // window rows per pool task of the node lookup: 2048 pixels at Wy = 512
 
-std::mutex g_registry;
-std::vector<std::shared_ptr<Slab>> g_slabs;
+SlabRegistry<Slab> g_slabs;
 
 } // namespace
 
@@ -53,11 +53,7 @@ void finish_prepare(Slab& s, double tau, int32_t threads) {
     s.prepared = true;
 }
 
-std::shared_ptr<Slab> find_slab(ak_slab id) {
-    std::lock_guard<std::mutex> lock(g_registry);
-    const bool known = id >= 0 && static_cast<std::size_t>(id) < g_slabs.size();
-    return known ? g_slabs[static_cast<std::size_t>(id)] : nullptr;
-}
+std::shared_ptr<Slab> find_slab(ak_slab id) { return g_slabs.find(id); }
 
 int64_t row_stride(const Slab& s) { return (s.box_y + ROW_ALIGN - 1) / ROW_ALIGN * ROW_ALIGN; }
 
@@ -235,9 +231,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
         if (status != AK_OK) {
             return status;
         }
-        std::lock_guard<std::mutex> lock(g_registry);
-        g_slabs.push_back(std::move(slab));
-        *out = static_cast<ak_slab>(g_slabs.size() - 1);
+        *out = g_slabs.add(std::move(slab));
         return AK_OK;
     } catch (...) { // std::bad_alloc
         return AK_E_MEMORY;
@@ -246,14 +240,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
 
 extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
     try {
-        std::lock_guard<std::mutex> lock(g_registry);
-        const bool known = slab >= 0 && static_cast<std::size_t>(slab) < g_slabs.size() &&
-                           g_slabs[static_cast<std::size_t>(slab)] != nullptr;
-        if (!known) {
-            return AK_E_PLAN;
-        }
-        g_slabs[static_cast<std::size_t>(slab)].reset(); // freed once no call holds it
-        return AK_OK;
+        return g_slabs.remove(slab) ? AK_OK : AK_E_PLAN;
     } catch (...) { // std::system_error from the lock
         return AK_E_MEMORY;
     }

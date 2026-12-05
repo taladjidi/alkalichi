@@ -317,7 +317,6 @@ void append_pivot(const std::vector<uint8_t>& f, const std::vector<int64_t>& pos
     for (const std::size_t i : rows) {
         plan.ops.push_back(static_cast<int32_t>(pos[i * n + kk]));
         plan.ops.push_back(static_cast<int32_t>(cols.size()));
-        plan.flops += 1 + 2 * static_cast<int64_t>(cols.size());
         for (const std::size_t j : cols) {
             plan.ops.push_back(static_cast<int32_t>(pos[i * n + j]));
             plan.ops.push_back(static_cast<int32_t>(pos[kk * n + j]));
@@ -410,7 +409,6 @@ void fill_schedule(const ak_system& s, Plan& plan) {
     fill_ops_and_solves(f, pos, plan);
     fill_entries(s, inv, pos, plan);
     fill_rhs_and_readout(s, plan);
-    plan.flops += 2 * plan.n_packed;
 }
 
 void fill_plan(const ak_system& s, const Layout& lay, Plan& plan) {
@@ -482,11 +480,6 @@ const Plan* find_plan(ak_plan id) {
 }
 
 extern "C" AK_EXPORT int32_t ak_cpu_abi_version() { return AK_ABI_VERSION; }
-
-extern "C" AK_EXPORT int64_t ak_cpu_plan_flops(ak_plan plan) {
-    const Plan* found = find_plan(plan);
-    return found != nullptr ? found->flops : -1;
-}
 
 extern "C" AK_EXPORT int64_t ak_cpu_plan_rank_oe(ak_plan plan) {
     const Plan* found = find_plan(plan);

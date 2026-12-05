@@ -176,10 +176,9 @@ void widen_chunk(const float* in, std::complex<double> base, int64_t n, int64_t 
     }
 }
 
-// fine_rows then fine_chi per band of band_rows fine rows, in one command buffer; returns its GPU
-// ms.
-double run_bands(const MetalSlab& s, const FineBuffers& b, FineGeo fg, int64_t fine_x,
-                 int64_t band_rows) {
+// fine_rows then fine_chi per band of band_rows fine rows, in one command buffer.
+void run_bands(const MetalSlab& s, const FineBuffers& b, FineGeo fg, int64_t fine_x,
+               int64_t band_rows) {
     const TableLayout at(s);
     Batch batch(s);
     MTL::ComputeCommandEncoder* e = batch.encoder();
@@ -205,7 +204,7 @@ double run_bands(const MetalSlab& s, const FineBuffers& b, FineGeo fg, int64_t f
         e->setBuffer(b.chi.get(), 0, 10);
         e->dispatchThreads(MTL::Size(fg.fine_y, fg.band_rows, 1), group);
     }
-    return batch.run();
+    batch.run();
 }
 
 template <typename T>

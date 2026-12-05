@@ -7,11 +7,12 @@
 
 #include "alkalichi/backend.h"
 
-// The host side of a tier-2 plane slab (ak_slab_* in backend.h) that the CPU slab (slab.h) and the
-// CUDA slab (native/cuda/slab.h) share: argument checks, the mask's row segments and the tables.
-// Matrices are stored column-major per g x g block, class-major: [V][n_nodes][n_defect][g][g], so
-// that a class's table is contiguous and A y is a sum of contiguous columns. One intensity axis is
-// n_defect = 1; with two, node (i, k) of I_f node i and I_d node k is block i n_defect + k.
+// The host side of a tier-2 plane slab (ak_slab_* in backend.h) that the CPU slab (slab.h), the
+// CUDA slab (native/cuda/slab.h) and the Metal slab (native/metal/slab.h) share: argument checks,
+// the mask's row segments and the tables. Matrices are stored column-major per g x g block,
+// class-major: [V][n_nodes][n_defect][g][g], so that a class's table is contiguous and A y is a sum
+// of contiguous columns. One intensity axis is n_defect = 1; with two, node (i, k) of I_f node i
+// and I_d node k is block i n_defect + k.
 
 constexpr int32_t MAX_GROUND = 32; // ground states per class at most: the pixel kernels' stack
 constexpr int64_t ROW_CHUNK = 1;   // box rows per pool task: the work per row varies with the mask
@@ -24,6 +25,14 @@ using Clock = std::chrono::steady_clock;
 inline double elapsed_ms(Clock::time_point start) {
     return MS * std::chrono::duration<double>(Clock::now() - start).count();
 }
+
+// The terms of one ak_combine, copied (CPU: out may alias an array, never the copies) or passed by
+// value (CUDA).
+struct Terms {
+    const double* arrays[AK_COMBINE_MAX_TERMS];
+    double coefficients[AK_COMBINE_MAX_TERMS];
+    int32_t count;
+};
 
 // Mask segment [start, end) of one box row and the packed index of its first pixel.
 struct RowSpan {
@@ -51,6 +60,11 @@ struct SlabTables {
 
 // packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
 std::vector<int32_t> packed_indices(const SlabTables& s);
+
+// D_k = (S_k - S0) p_th of every class v and node k into out ([V][n_nodes][g]), formed in float64
+// (as slab_pixel.h drive at t = 0) and narrowed: a float32 drive interpolates these, so its
+// rounding is relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam).
+void drive_table(const SlabTables& s, const double* thermal, float* out);
 
 // One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
 struct ClassTables {

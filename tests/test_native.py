@@ -63,7 +63,7 @@ TABLE_INDICES = (
     3072,
 )  # intensity nodes of table_intensities(1, 1e6, 3073)
 DOPPLER_POINTS = 21  # velocity nodes of doppler_mesh(21): 4 x 21 = 84 systems
-DIRECT_RTOL = 1e-11  # relative; measured 3.18e-12 (R4/lu/out_redlive_double_4_16.c128)
+DIRECT_RTOL = 1e-11  # relative; measured 3.18e-12
 FLOAT32_BAND = (5e-7, 5e-5)  # relative; measured 5.19e-6 on these 84 systems
 INTENSITY_MIN = (
     1.0  # W/m^2; table_intensities lower edge, as alkalichi/table.py INTENSITY_MIN

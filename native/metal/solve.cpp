@@ -532,26 +532,6 @@ double drive_row_squares(const MetalSlab& s, const double* thermal, int64_t v, i
     return sum;
 }
 
-// D_k = (S_k - S0) p_th of every class v and node k into out ([V][n_nodes][g]), formed in float64
-// (as slab_pixel.h drive at t = 0) and narrowed: the device's drive interpolates these, so its
-// float32 error is relative to D, not to S0 p_th.
-void drive_table(const MetalSlab& s, const double* thermal, float* out) {
-    const int64_t g = s.n_ground, gg = g * g;
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        const double* outside = s.outside.data() + v * gg;
-        for (int64_t k = 0; k < s.n_nodes; ++k) {
-            const double* a = s.generator.data() + (v * s.n_nodes + k) * gg;
-            double d[MAX_GROUND] = {};
-            for (int64_t h = 0; h < g; ++h) {
-                for (int64_t c = 0; c < g; ++c) {
-                    d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
-                }
-            }
-            std::copy(d, d + g, out + (v * s.n_nodes + k) * g);
-        }
-    }
-}
-
 // Chunk c of r = out - u - delta into out; returns its sum of r^2.
 template <typename T>
 double residual_chunk(double* out, const double* u, const T* delta, int64_t n, int64_t c) {

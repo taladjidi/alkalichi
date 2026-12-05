@@ -5,6 +5,7 @@
 
 #include "alkalichi/cuda.h"
 #include "export.h"
+#include "slab_tables.h"
 
 ak_status status_of(cudaError_t result) {
     if (result == cudaSuccess) {
@@ -92,13 +93,6 @@ void StageClock::add_to(double* stage_ms) {
 }
 
 namespace {
-
-// The terms of one ak_cuda_combine, passed by value.
-struct Terms {
-    const double* arrays[AK_COMBINE_MAX_TERMS];
-    double coefficients[AK_COMBINE_MAX_TERMS];
-    int32_t count;
-};
 
 __global__ void combine_kernel(Terms terms, int64_t n, double* out) {
     const int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x;

@@ -9,14 +9,14 @@
 #include "slab_tables.h"
 #include "small.h"
 
-// The per-pixel arithmetic of the tier-2 plane slab, shared by the CPU passes (slab_operator.cpp)
-// and the CUDA kernels (native/cuda): g x g products with column-major blocks, the drive, the warm
-// start, the chi readout and the node lookup. Templated on the number of ground states G so that
-// the products unroll at G = 8 and G = 5; G = 0 takes g at run time. The products and the drive
-// also take the real type T (double on the CPU; float in the CUDA float32 solve).// The overloads
-// on Corners interpolate bilinearly between the four table nodes of a slab of two intensity axes;
-// the one-axis functions are the one-beam path, untouched so that it stays bit for bit what it was
-// (floating-point contraction follows the expression's form).
+// The per-pixel arithmetic of the tier-2 plane slab, shared by the CPU passes (slab_operator.cpp),
+// the CUDA kernels (native/cuda) and the Metal slab (native/metal): g x g products with
+// column-major blocks, the drive, the warm start, the chi readout and the node lookup. Templated on
+// the number of ground states G so that the products unroll at G = 8 and G = 5; G = 0 takes g at
+// run time. The products and the drive also take the real type T (double on the CPU; float in the
+// CUDA float32 solve). The overloads on Corners interpolate bilinearly between the four table nodes
+// of a slab of two intensity axes; the one-axis functions are the one-beam path, untouched so that
+// it stays bit for bit what it was (floating-point contraction follows the expression's form).
 
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {

@@ -28,8 +28,9 @@ __device__ int64_t window_of(const Geometry& geo, int64_t i) {
 template <class T>
 __device__ void store_pairs(const Geometry& geo, const T* values, int64_t i, Complex<T>* box) {
     for (int64_t f = 0; f < geo.fields; ++f) {
-        const T im = PARTS * f + 1 < geo.n_ground ? values[PARTS * f + 1] : T(0);
-        box[f * geo.plane + i] = {values[PARTS * f], im};
+        const T im =
+            AK_COMPLEX_PARTS * f + 1 < geo.n_ground ? values[AK_COMPLEX_PARTS * f + 1] : T(0);
+        box[f * geo.plane + i] = {values[AK_COMPLEX_PARTS * f], im};
     }
 }
 
@@ -42,8 +43,8 @@ template <class T> __device__ void store_zero(const Geometry& geo, int64_t i, Co
 // Component c of box pixel i: the real or the imaginary part of its field.
 template <class T>
 __device__ T component(const Geometry& geo, const Complex<T>* box, int64_t c, int64_t i) {
-    const Complex<T> z = box[c / PARTS * geo.plane + i];
-    return c % PARTS == 0 ? z.x : z.y;
+    const Complex<T> z = box[c / AK_COMPLEX_PARTS * geo.plane + i];
+    return c % AK_COMPLEX_PARTS == 0 ? z.x : z.y;
 }
 
 // xv = M yv at box pixel i of window index w (-1 off the window): interpolated M, or M0.
@@ -311,8 +312,8 @@ __global__ void chi_kernel(Geometry geo, ChiTables tables, const double* deviati
     const int64_t p = geo.packed_of[x * geo.box_y + j];
     const int64_t node = geo.node_index[w] * geo.n_velocity * geo.n_ground;
     chi_pixel(geo.n_ground, geo.n_velocity, geo.pixels, tables.thermal,
-              tables.readout + PARTS * node, tables.trace + node, geo.node_weight[w],
-              p >= 0 ? deviation + p : nullptr, chi + PARTS * w);
+              tables.readout + AK_COMPLEX_PARTS * node, tables.trace + node, geo.node_weight[w],
+              p >= 0 ? deviation + p : nullptr, chi + AK_COMPLEX_PARTS * w);
 }
 
 // node_index and node_weight of window pixel w from the intensity (node_lookup).

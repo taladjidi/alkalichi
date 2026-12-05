@@ -31,7 +31,6 @@
 
 namespace {
 
-constexpr int SCRATCH_PER_ORDER = 2;      // hessenberg_reduce scratch: 2 n entries (schur.h)
 constexpr int SCHUR_ROWS = 1;             // rows carried by the Schur check of M: q alone
 constexpr int MEMORY_CLASSES = 8;         // velocity classes of the memory mode
 constexpr int MEMORY_THREADS[] = {1, 2};  // inline, then through the pool

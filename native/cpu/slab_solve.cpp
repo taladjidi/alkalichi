@@ -427,13 +427,6 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     return AK_OK;
 }
 
-// The terms of one ak_combine, copied: out may alias an array, never the copies.
-struct Terms {
-    const double* arrays[AK_COMBINE_MAX_TERMS];
-    double coefficients[AK_COMBINE_MAX_TERMS];
-    int32_t count;
-};
-
 // The terms of an ak_combine call with count in [1, AK_COMBINE_MAX_TERMS]: AK_E_ARG for a null
 // array, AK_E_ALIGN for one off the ABI alignment.
 ak_status combine_terms(const double* const* arrays, const double* coefficients, int32_t count,

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 22 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid, 20: the CUDA library's ak_slab_fine_chi takes AK_F32 and AK_MIXED, 21: two intensity axes (ak_slab_medium.n_defect_nodes and defect_nodes) and ak_slab_problem.n_readouts, 22: the alkalichi_cpu_pumping FFI handler); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 23 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid, 20: the CUDA library's ak_slab_fine_chi takes AK_F32 and AK_MIXED, 21: two intensity axes (ak_slab_medium.n_defect_nodes and defect_nodes) and ak_slab_problem.n_readouts, 22: the alkalichi_cpu_pumping FFI handler, 23: ak_cpu_plan_flops removed); ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -25,7 +25,7 @@ typedef struct {
   const double *p_e, *q_e;         /* [n_even][rank_eo], [rank_eo][n_odd]: R[even][odd] = p_e q_e (row-major) */
   const double *p_o, *q_o;         /* [n_odd][rank_oe], [rank_oe][n_even]: R[odd][even] = p_o q_o */
 } ak_system;
-typedef enum { AK_HOST = 0, AK_HOST_PINNED = 1, AK_UNIFIED = 2, AK_DEVICE = 3 } ak_memory;
+typedef enum { AK_HOST = 0, AK_DEVICE = 3 /* 1 and 2 are retired */ } ak_memory;
 typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, each class accepted on a measured margin or certified in float64: the CUDA slab solve; its fine readout runs in float32 under it */ } ak_precision;
 typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6, AK_E_ARG = 7, AK_E_CONVERGE = 8 /* AK_MIXED: above tolerance after its corrections */ } ak_status;
 typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision precision; double cond_max; } ak_context;
@@ -102,7 +102,7 @@ ak_status ak_slab_destroy(ak_slab slab);
    X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1]) of S, of the node inverses and of the readout tables
    (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1, bit for bit as ABI 20. */
 ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[axes][Wx][Wy] W/m^2*/);
-/* The interpolation of the last prepare or solve, for tests: node index i n_defect_nodes + k and weights t (then u
+/* The interpolation of the last prepare or solve, as the pixel kernels read it: node index i n_defect_nodes + k and weights t (then u
    with two axes) per window pixel. AK_E_PLAN unknown slab or none prepared, AK_E_ARG null pointer, AK_E_ALIGN pointer
    off the ABI alignment. */
 ak_status ak_slab_interpolation(ak_slab slab, int32_t *node_index /*[Wx][Wy]*/, double *node_weight /*[axes][Wx][Wy]*/);

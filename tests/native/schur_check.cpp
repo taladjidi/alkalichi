@@ -10,8 +10,6 @@
 
 namespace {
 
-constexpr int SCRATCH_PER_ORDER = 2; // hessenberg_reduce scratch: 2 n entries (schur.h)
-
 void print_values(const std::vector<double>& values) {
     for (const double value : values) {
         std::printf("%.17g\n", value);
