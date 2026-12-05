@@ -499,18 +499,22 @@ def _readout_slope(
 
 
 def _block_pumping(
-    rabi, factors: ClassFactors, rows_o, edge: bool
+    rabi, factors: ClassFactors, rows_o, edge: bool, slaving_correction: bool
 ) -> tuple[Array, Array]:
     """Generator (k, k) and rows (n_lines + 1, k) of one block; each readout per unit Omega of its line.
 
     With edge, a line with Omega = 0 takes the slope d readout / d Omega there instead.
+    With slaving_correction False, K = 1 (the plain Schur complement A + BY).
     """
     quad = _quadratic(rabi, _pairs(rabi.shape[0]))
     lu = jsl.lu_factor(factors.d_oo - jnp.tensordot(quad, factors.n, 1))
     y_o = jsl.lu_solve(lu, jnp.tensordot(rabi, factors.g, 1))
     h = jnp.tensordot(rabi, factors.h, 1)
     w_o = jsl.lu_solve(lu, h.T, trans=1).T
-    k_t = _k_transposed(rabi, quad, factors, y_o, w_o)
+    if slaving_correction:
+        k_t = _k_transposed(rabi, quad, factors, y_o, w_o)
+    else:
+        k_t = jnp.eye(factors.a_bu.shape[0])
     generator = jnp.linalg.solve(k_t, (factors.a_bu - h @ y_o).T).T
     rows_o = rows_o - jnp.einsum("l,rlo->ro", rabi, factors.rex)
     rows = jnp.linalg.solve(k_t, (factors.rows_s - rows_o @ y_o).T).T
@@ -529,16 +533,22 @@ def _block_pumping(
 
 
 def node_pumping(
-    rabi, factors: Sequence[ClassFactors], split: Sequence[Blocks], edge: bool
+    rabi,
+    factors: Sequence[ClassFactors],
+    split: Sequence[Blocks],
+    edge: bool,
+    slaving_correction: bool = True,
 ) -> tuple[Array, Array]:
     """Generator (n_out, n_out) and rows (n_lines + 1, n_out) of one class at Rabi frequencies (n_lines,), rad/s.
 
     On the kept slow coordinates of the split (Split.orbit). The rows are the readout of each
     line per unit Omega of that line (with edge, its slope where its Omega = 0), then the trace
     row; they act on sigma as in pumping._eliminate.
+    slaving_correction False: K = 1, the plain Schur complement A + BY (pumping._split_nodes
+    uses it where (A + BY)K^-1 grows).
     """
     blocks = [
-        (b, *_block_pumping(rabi, f, b.rows_o, edge))
+        (b, *_block_pumping(rabi, f, b.rows_o, edge, slaving_correction))
         for f, b in zip(factors, split, strict=True)
     ]
     generator = sum(
@@ -548,13 +558,19 @@ def node_pumping(
     return generator, rows
 
 
-def _node_classes(rabi, *, factors, split, edge: bool) -> tuple[Array, Array]:
+def _node_classes(
+    rabi, *, factors, split, edge: bool, slaving_correction: bool = True
+) -> tuple[Array, Array]:
     """node_pumping of every class (factors with a leading class axis) at one node."""
-    return jax.vmap(lambda f: node_pumping(rabi, f, split, edge))(factors)
+    return jax.vmap(lambda f: node_pumping(rabi, f, split, edge, slaving_correction))(
+        factors
+    )
 
 
-@functools.partial(jax.jit, static_argnames=("edge",))
-def node_map(rabi, *, factors, split, edge: bool) -> tuple[Array, Array]:
+@functools.partial(jax.jit, static_argnames=("edge", "slaving_correction"))
+def node_map(
+    rabi, *, factors, split, edge: bool, slaving_correction: bool = True
+) -> tuple[Array, Array]:
     """_node_classes at each node, rabi (n_nodes, n_lines); compiled once per shape.
 
     Args:
@@ -562,12 +578,20 @@ def node_map(rabi, *, factors, split, edge: bool) -> tuple[Array, Array]:
         factors: all_class_factors of split.
         split: Split.blocks of fast_split.
         edge: Whether a node may have a line at Omega = 0 (node_pumping).
+        slaving_correction: False: K = 1, the plain Schur complement A + BY
+            (pumping._split_nodes uses it where (A + BY)K^-1 grows).
 
     Returns:
         Generator (n_nodes, n_velocity, n_out, n_out) and rows (n_nodes, n_velocity,
         n_lines + 1, n_out).
     """
-    node = functools.partial(_node_classes, factors=factors, split=split, edge=edge)
+    node = functools.partial(
+        _node_classes,
+        factors=factors,
+        split=split,
+        edge=edge,
+        slaving_correction=slaving_correction,
+    )
     return jax.lax.map(node, rabi)
 
 

@@ -145,6 +145,12 @@ def test_two_beam_split_is_the_dense_elimination():
                 generator, rows = elimination.node_pumping(
                     rabi, _class(factors, k), split.blocks, True
                 )
+                if pumping._growing(
+                    generator
+                ):  # _eliminate takes the plain Schur there
+                    generator, rows = elimination.node_pumping(
+                        rabi, _class(factors, k), split.blocks, True, False
+                    )
                 new = (generator, rows[0], rows[1], rows[2].real)
                 for a, b in zip(new, dense, strict=True):
                     assert _deviation(a, b) < SPLIT_RTOL
@@ -213,6 +219,9 @@ def test_reduced_two_beam_split_is_the_projected_dense_elimination(path):
             generator, rows = elimination.native_nodes(rabi, factors, split.blocks)
         case _:
             raise ValueError(path)
+    generator, rows = pumping._plain_schur_where_growing(
+        generator, rows, jnp.asarray(rabi), split, factors, True
+    )  # as _eliminate
     for n, pair in enumerate(rabi):
         for k, detuning in enumerate(detunings):
             dense = pumping._two_beam_class(

@@ -6,7 +6,8 @@ fast and local. In steady state the fast block f of L x + Gamma_loc x_th = 0 fol
 f = Y p with Y = -D^-1 C, for L = [[A, B], [C, D]] (slow rows and columns first). The transported
 variable is sigma = s - B D^-1 f = K s with K = 1 + B D^-2 C: it obeys dsigma/dt = S K^-1 sigma
 + Gamma_loc sigma_th with S = A + B Y, and the readout sum_ge mu_ge rho_eg and the trace of the
-full state are rows r K^-1 acting on sigma.
+full state are rows r K^-1 acting on sigma. Where S K^-1 has a growing mode (GROWTH_RATE_LIMIT) the
+generator and rows use the plain Schur complement S (K = 1) instead.
 
 When the basis has magnetic sublevels and the tabulated pumping is symmetric under m -> -m (the
 production basis), build_pumping_table keeps one population per mirror pair (5 of the 8 of Rb87):
@@ -77,12 +78,22 @@ DEFECT_INTENSITY_MAX = 3e7  # W/m^2; above the 2.5e7 W/m^2 peak of 140 mW at 60 
 TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
 PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
 
+GROWTH_RATE_LIMIT = 1.0  # s^-1; an item grows when its generator has an eigenvalue with real part above this; stable items reach 2.2e-7 (float64 roundoff of the trace mode), growing ones 1.76e4 and up (150 C, -8 / +2 GHz two-beam table, measured 2026-12-05)
+
+
+def _growing(generator) -> np.ndarray:
+    """Whether each generator (..., n, n) has an eigenvalue with real part above GROWTH_RATE_LIMIT."""
+    return (
+        np.linalg.eigvals(np.asarray(generator)).real.max(axis=-1) > GROWTH_RATE_LIMIT
+    )
+
 
 class LocalPumping(NamedTuple):
     """Ground-population dynamics of one velocity class at one intensity, on every ground sublevel.
 
     Attributes:
         generator: S K^-1, real (n_g, n_g); dsigma/dt = S K^-1 sigma + Gamma_loc sigma_th.
+            S K^-1, or plain Schur S where S K^-1 has a growing mode (GROWTH_RATE_LIMIT).
         readout: Complex (n_g,); sum_ge mu_ge rho_eg of the full steady state per sigma component.
         trace: Real (n_g,); trace of the full state per sigma component (ones on the populations
             at Gamma_loc = 0).
@@ -119,6 +130,7 @@ class PumpingTable:
     Attributes:
         intensities: Nodes, W/m^2: 0 then logspace(I_min, I_max); (n_nodes,).
         generator: S K^-1 per node and class, real (n_nodes, n_velocity, n_g, n_g), s^-1.
+            S K^-1, or plain Schur S where S K^-1 has a growing mode (GROWTH_RATE_LIMIT).
         readout: chi per population, including chi_prefactor, the Doppler weight and 1/Omega;
             at the I = 0 node it is the exact Omega -> 0 limit. Complex (n_nodes, n_velocity, n_g).
         trace: Trace row per node and class, real (n_nodes, n_velocity, n_g).
@@ -237,7 +249,9 @@ def _eliminate(
         fast: Indices of the other coordinates in x.
 
     Returns:
-        The generator (A + B Y) K^-1 and, per row, (r_slow + r_fast Y) K^-1. A trace row of the
+        The generator (A + B Y) K^-1 and, per row, (r_slow + r_fast Y) K^-1; where that generator
+        has an eigenvalue with real part above GROWTH_RATE_LIMIT, the plain Schur A + B Y and
+        r_slow + r_fast Y (K = 1) instead. A trace row of the
         full state becomes ones on the slow populations and zeros on the slow coherences, and
         that trace row annihilates the generator, when Gamma_loc = 0.
     """
@@ -248,9 +262,15 @@ def _eliminate(
     lu = jax.scipy.linalg.lu_factor(d)
     slaved = -jax.scipy.linalg.lu_solve(lu, c)
     k_t = (jnp.eye(len(slow)) - b @ jax.scipy.linalg.lu_solve(lu, slaved)).T
-    generator = jnp.linalg.solve(k_t, (a + b @ slaved).T).T
-    return generator, tuple(
-        jnp.linalg.solve(k_t, row[slow] + row[fast] @ slaved) for row in rows
+    plain = a + b @ slaved
+    plain_rows = tuple(row[slow] + row[fast] @ slaved for row in rows)
+    corrected = jnp.linalg.solve(k_t, plain.T).T
+    grows = (
+        jnp.max(jnp.linalg.eigvals(jax.lax.stop_gradient(corrected)).real)
+        > GROWTH_RATE_LIMIT
+    )
+    return jnp.where(grows, plain, corrected), tuple(
+        jnp.where(grows, p, jnp.linalg.solve(k_t, p)) for p in plain_rows
     )
 
 
@@ -341,11 +361,46 @@ def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Array, Array]:
         n_lines + 1, n_out), on the split's kept slow coordinates.
     """
     if native.available():
-        return elimination.native_nodes(rabi, factors, split.blocks)
+        generator, rows = elimination.native_nodes(rabi, factors, split.blocks)
     else:
-        return elimination.node_map(
+        generator, rows = elimination.node_map(
             rabi, factors=factors, split=split.blocks, edge=edge
         )
+    return _plain_schur_where_growing(generator, rows, rabi, split, factors, edge)
+
+
+def _plain_schur_where_growing(
+    generator, rows, rabi, split, factors, edge: bool
+) -> tuple[Array, Array]:
+    """Generator and rows with the plain Schur complement (K = 1) on the items whose generator grows.
+
+    Raises:
+        RuntimeError: If a generator still has an eigenvalue above GROWTH_RATE_LIMIT.
+    """
+    bad = _growing(generator)
+    if bad.any():
+        nodes = np.flatnonzero(bad.any(axis=1))
+        plain, plain_rows = elimination.node_map(
+            rabi[nodes],
+            factors=factors,
+            split=split.blocks,
+            edge=edge,
+            slaving_correction=False,
+        )
+        mask = bad[nodes]
+        generator = np.array(generator)
+        rows = np.array(rows)
+        generator[nodes] = np.where(
+            mask[..., None, None], np.asarray(plain), generator[nodes]
+        )
+        rows[nodes] = np.where(
+            mask[..., None, None], np.asarray(plain_rows), rows[nodes]
+        )
+    if (still := _growing(generator).sum()) > 0:
+        raise RuntimeError(
+            f"{still} items still have a generator eigenvalue above GROWTH_RATE_LIMIT = {GROWTH_RATE_LIMIT} s^-1"
+        )
+    return jnp.asarray(generator), jnp.asarray(rows)
 
 
 def _local_nodes(rabi, split, **kwargs) -> tuple[LocalPumping, LocalPumping]:
@@ -665,6 +720,7 @@ class TwoBeamPumping(NamedTuple):
 
     Attributes:
         generator: S K^-1, real (n_s, n_s); dsigma/dt = S K^-1 sigma + Gamma_loc sigma_th.
+            S K^-1, or plain Schur S where S K^-1 has a growing mode (GROWTH_RATE_LIMIT).
         fluid_readout: Complex (n_s,); the fluid line's sum_ge mu_ge rho_eg per slow coordinate.
         defect_readout: Complex (n_s,); the same for the defect line.
         trace: Real (n_s,); trace of the full state per sigma coordinate (ones on the populations,
@@ -704,6 +760,7 @@ class TwoBeamTable:
         fluid_intensities: Fluid nodes, W/m^2: 0 then logspace; (n_f,).
         defect_intensities: Defect nodes, W/m^2: 0 then logspace; (n_d,).
         generator: S K^-1 per node and class, real (n_f, n_d, n_velocity, n_s, n_s), s^-1.
+            S K^-1, or plain Schur S where S K^-1 has a growing mode (GROWTH_RATE_LIMIT).
         readout: Line name mapped to its chi per slow coordinate, including chi_prefactor, the
             Doppler weight and 1/Omega of that line; where that line's intensity is 0 it is
             the exact Omega -> 0 limit. Complex (n_f, n_d, n_velocity, n_s).
