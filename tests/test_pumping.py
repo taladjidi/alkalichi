@@ -57,7 +57,8 @@ WINDOW = 32  # pixels per side of the plane window
 WINDOW_CENTRE = (WINDOW - 1) / 2  # pixel index of the window centre
 RADIAL_NODES, RADIAL_EXTENT = 256, 25e-3  # radial grid of tests/test_nonlocal_chi.py, m
 TIGHT_TOLERANCE = 1e-10  # relative residual of the reduced-against-full solves
-DEVIATION_SLACK = 100.0  # max |d delta| / max |delta| over tolerance; measured 25 radial, 6.9 native, 0.77 jax
+DEVIATION_SLACK = 100.0  # max |d delta| / max |delta| over tolerance; measured 25 radial, 0.77 jax (6.9 native with a float64 basis, ac65898)
+NATIVE_DEVIATION_FLOOR = 2e-6  # max |d delta| / max |delta| at any tolerance: the float32 Krylov basis (native/cpu/slab_solve.cpp) leaves 2-3e-7 of max |delta| in the population mode, which the exact solution lacks (sum over g 1e-13) and the residual barely sees (2.4e-7 reduced against full at 1e-10, 82-88 % of the error in that mode; 2.5e-7 against a 1e-13 solve at 1e-5, 1e-7 and 1e-10; M3 Max)
 REDUCTION_CASES = [
     pytest.param(
         "native",
@@ -349,7 +350,10 @@ def test_reduced_table_gives_the_full_chi_and_populations(case):
     deviation_error = (
         np.abs(sublevels - full_deviation).max() / np.abs(full_deviation).max()
     )
-    assert deviation_error <= DEVIATION_SLACK * TIGHT_TOLERANCE
+    assert deviation_error <= max(
+        DEVIATION_SLACK * TIGHT_TOLERANCE,
+        NATIVE_DEVIATION_FLOOR if case == "native" else 0.0,
+    )
 
 
 def test_conserving_trace_is_one_per_population_summed_over_mirror_pairs():

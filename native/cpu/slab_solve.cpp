@@ -12,7 +12,10 @@
 // after a breakdown, a NaN or a cycle that ran out, the true residual is recomputed and the next
 // cycle restarts from it. A NaN residual ends the class and is reported as NaN. The Krylov basis
 // is float32, so that the sweeps read half the bytes; the solution y, the new vector w = A M V_k
-// before it is rounded into the basis and every true residual are float64. The solve's own
+// before it is rounded into the basis and every true residual are float64. Its rounding reaches y
+// in every direction, also in a mode the operator barely damps and float64 never excites (the
+// population of a conserving table: 2-3e-7 of max |delta| at any tolerance, tests/test_pumping.py
+// NATIVE_DEVIATION_FLOOR), which the residual cannot see. The solve's own
 // vectors (basis, y, w) put their g components padded_stride(P) entries apart, the initial state
 // and delta keep the ABI's P: warm_start, ResidualRows and apply_preconditioner convert as they go.
 // Also ak_combine, the linear combination that forms a march start, in chunks of one huge page's
