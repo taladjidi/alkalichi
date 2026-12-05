@@ -377,7 +377,7 @@ def test_float32_floor_at_tolerance_1e6():
 
 
 @needs_metal
-def test_uniform_beam_with_transport_istier1():
+def test_uniform_beam_with_transport_is_tier1():
     """Closed-form limit: a uniform beam on an infinite cell is tier 1 at every pixel."""
     x = np.linspace(-1e-3, 1e-3, 8)
     transport = Transport(

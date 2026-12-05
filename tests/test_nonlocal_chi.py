@@ -173,7 +173,7 @@ def test_no_transport_is_tier1_per_pixel(method):
 
 
 @pytest.mark.parametrize("method", PLANE_METHODS)
-def test_uniform_beam_with_transport_istier1(method):
+def test_uniform_beam_with_transport_is_tier1(method):
     x = np.linspace(-1e-3, 1e-3, 8)
     grid = plane_grid(x, x, math.inf)
     transport = Transport(
@@ -756,7 +756,7 @@ def test_velocity_changing_default_is_skupins_cross_section():
         default_transport(CONSERVING_TABLE, velocity_changing_cross_section=0.0)
 
 
-def _redistributedtier1(table, node, rate):
+def _redistributed_tier1(table, node, rate):
     """Uniform beam, infinite cell: gamma_c (delta_j - sum_k w_k delta_k) - S_j delta_j = (S_j - S0_j) p_th."""
     generator = np.asarray(table.generator[node])
     n_velocity, n_g = generator.shape[:2]
@@ -803,7 +803,7 @@ def test_axial_redistribution_of_a_uniform_beam_is_the_coupled_local_solve():
     chi, _ = _uniform_chi(AXIAL_TABLE, axial=True)
     pumped = np.abs(per_class - chi_zero).max()
     assert np.abs(chi - per_class).max() > AXIAL_MIN_SHIFT * pumped
-    expected = _redistributedtier1(
+    expected = _redistributed_tier1(
         AXIAL_TABLE, AXIAL_NODE, AXIAL_TABLE.spin_exchange_rate
     )
     np.testing.assert_allclose(chi, expected, rtol=0, atol=1e-10 * pumped)
