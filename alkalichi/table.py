@@ -215,6 +215,12 @@ def doppler_tolerance(wavelength: float) -> float:
     )
 
 
+def default_n_velocity(basis: Basis, line: str, rates: Rates, delta: float) -> int:
+    """default_velocity_points of the line at its doppler_tolerance."""
+    tolerance = doppler_tolerance(basis.wavelength[line])
+    return default_velocity_points(basis, line, rates, delta, tolerance)
+
+
 def _default_batch_size(platform: str, n_velocity: int) -> int | None:
     """Intensities per lax.map step: one at a time on CPU, GPU_MATRICES_PER_STEP matrices on GPU."""
     if platform == "gpu":
@@ -223,7 +229,7 @@ def _default_batch_size(platform: str, n_velocity: int) -> int | None:
         return None
 
 
-def _default_solver(platform: str) -> str:
+def default_solver(platform: str) -> str:
     """Solver of the global precision: "float32", or the fastest float64 one ("mixed" on GPU)."""
     if get_precision() == "float32":
         return "float32"
@@ -531,30 +537,19 @@ def build_chi_table(
         _check_method(method)
     if basis is None:
         basis = production_basis()
-    else:
-        pass
     delta = core_detuning(basis, detuning, detuning_reference)
     line = DETUNING_REFERENCES[detuning_reference].line
     if rates is None:
         rates = collision_rates(basis, line, temperature, waist)
-    else:
-        pass
     _check_trapping(rates, trapping_factor)
     if n_velocity is None:
-        tolerance = doppler_tolerance(basis.wavelength[line])
-        n_velocity = default_velocity_points(basis, line, rates, delta, tolerance)
-    else:
-        pass
+        n_velocity = default_n_velocity(basis, line, rates, delta)
     if devices is None:
         devices = jax.devices()
-    else:
-        pass
     _check_devices(devices)
     platform = devices[0].platform
     if solver is None:
-        solver = _default_solver(platform)
-    else:
-        pass
+        solver = default_solver(platform)
     mesh = _mesh_arrays(n_velocity)
     sup = _superoperators(basis)
     method = _trapping_fallback(method, rates, trapping_factor)
@@ -575,8 +570,6 @@ def build_chi_table(
     else:
         if batch_size is None:
             batch_size = _default_batch_size(platform, n_velocity)
-        else:
-            pass
         chi, chi_zero = _direct_chi(
             intensities,
             devices,

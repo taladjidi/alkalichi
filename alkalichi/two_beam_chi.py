@@ -77,8 +77,8 @@ from alkalichi.table import (
     _check_method,
     _check_pole_status,
     _default_method,
-    _default_solver,
     check_cell,
+    default_solver,
     table_points,
 )
 
@@ -355,7 +355,7 @@ def build_two_beam_chi_table(
     check_cell(temperature, defect_detuning)
     method = _default_method() if method is None else method
     _check_method(method)
-    solver = _default_solver(jax.devices()[0].platform) if solver is None else solver
+    solver = default_solver(jax.devices()[0].platform) if solver is None else solver
     precision = solver_precision(solver)
     basis = _two_beam_basis(basis)
     rates = _two_beam_rates(basis, temperature, fluid_waist, rates)

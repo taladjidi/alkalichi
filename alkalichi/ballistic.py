@@ -25,6 +25,8 @@ from scipy import fft, special
 from alkalichi import hierarchical
 
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
+AXIS_NDIM = 1  # a grid axis is a 1D array
+MIN_AXIS_POINTS = 2  # points; a uniform step needs two
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
 TIE_ULPS = 16.0  # tie band of _centred_offset, in eps (first^2 + |position|) pixels: x[0] / dx of an arange or linspace axis rounds by <= 2 eps first^2 (measured, |first| 0.5 to 1e6 pixels), adding (size - 1) / 2 by eps |position| / 2
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
@@ -307,8 +309,8 @@ def _uniform_axis(axis: np.ndarray) -> np.ndarray:
     else:
         pass
     coords = axis.astype(float)
-    steps = np.diff(coords) if axis.ndim == 1 else np.zeros(0)
-    if axis.ndim != 1 or axis.size < 2 or np.any(steps <= 0):
+    steps = np.diff(coords) if axis.ndim == AXIS_NDIM else np.zeros(0)
+    if axis.ndim != AXIS_NDIM or axis.size < MIN_AXIS_POINTS or np.any(steps <= 0):
         raise ValueError(
             "grid axes must be uniform, increasing, with at least 2 points"
         )

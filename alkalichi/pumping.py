@@ -40,14 +40,13 @@ from alkalichi.susceptibility import (
     chi_prefactor,
     collision_rates,
     core_detuning,
-    default_velocity_points,
     rabi_frequency,
 )
 from alkalichi.table import (
     INTENSITY_MAX,
     INTENSITY_MIN,
     check_cell,
-    doppler_tolerance,
+    default_n_velocity,
     production_basis,
     table_intensities,
     table_points,
@@ -102,6 +101,18 @@ class LocalPumping(NamedTuple):
     generator: Array
     readout: Array
     trace: Array
+
+
+class PumpingSettings(NamedTuple):
+    """The build_pumping_table arguments other than the cell and basis; hashable, so the cache key."""
+
+    detuning_reference: str
+    local_rate: float
+    intensity_min: float
+    intensity_max: float
+    points_per_decade: int
+    n_velocity: int | None
+    use_reflection: bool
 
 
 @dataclass(frozen=True)
@@ -580,7 +591,7 @@ def build_pumping_table(
             arguments or a thermal source off the ground populations.
     """
     check_cell(temperature, detuning)
-    settings = (
+    settings = PumpingSettings(
         detuning_reference,
         float(local_rate),
         float(intensity_min),
@@ -590,43 +601,21 @@ def build_pumping_table(
         use_reflection,
     )
     if basis is None and rates is None:
-        return _production_table(float(temperature), float(detuning), *settings)
+        return _production_table(float(temperature), float(detuning), settings)
     else:
         default = production_basis() if basis is None else basis
-        return _pumping_table(temperature, detuning, default, rates, *settings)
+        return _pumping_table(temperature, detuning, default, rates, settings)
 
 
 @functools.lru_cache(maxsize=PUMPING_CACHE_SIZE)
 def _production_table(
-    temperature: float,
-    detuning: float,
-    detuning_reference: str,
-    local_rate: float,
-    intensity_min: float,
-    intensity_max: float,
-    points_per_decade: int,
-    n_velocity: int | None,
-    use_reflection: bool,
+    temperature: float, detuning: float, settings: PumpingSettings
 ) -> PumpingTable:
     """_pumping_table on the production basis with collision_rates, memoised; its arrays are read-only."""
-    table = _pumping_table(
-        temperature,
-        detuning,
-        production_basis(),
-        None,
-        detuning_reference,
-        local_rate,
-        intensity_min,
-        intensity_max,
-        points_per_decade,
-        n_velocity,
-        use_reflection,
-    )
+    table = _pumping_table(temperature, detuning, production_basis(), None, settings)
     for value in vars(table).values():
         if isinstance(value, np.ndarray):
             value.flags.writeable = False
-        else:
-            pass  # scalars and names are immutable
     return table
 
 
@@ -635,29 +624,26 @@ def _pumping_table(
     detuning: float,
     basis: Basis,
     rates: Rates | None,
-    detuning_reference: str,
-    local_rate: float,
-    intensity_min: float,
-    intensity_max: float,
-    points_per_decade: int,
-    n_velocity: int | None,
-    use_reflection: bool,
+    settings: PumpingSettings,
 ) -> PumpingTable:
     """build_pumping_table on a given basis, after check_cell (see there)."""
+    (
+        detuning_reference,
+        local_rate,
+        intensity_min,
+        intensity_max,
+        points_per_decade,
+        n_velocity,
+        use_reflection,
+    ) = settings
     n_points = table_points(intensity_min, intensity_max, points_per_decade)
     line = DETUNING_REFERENCES[detuning_reference].line
     delta = core_detuning(basis, detuning, detuning_reference)
     if rates is None:
         rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
-    else:
-        pass
     rates = rates._replace(transit=jnp.asarray(local_rate))
     if n_velocity is None:
-        n_velocity = default_velocity_points(
-            basis, line, rates, delta, doppler_tolerance(basis.wavelength[line])
-        )
-    else:
-        pass
+        n_velocity = default_n_velocity(basis, line, rates, delta)
     sup = _superoperators(basis)
     slow, fast = slow_fast_indices(basis, sup)
     velocities, weights = doppler_mesh(n_velocity)
@@ -833,11 +819,10 @@ def ground_block_indices(
         for j in range(i + 1, n):
             same_f = i in ground and j in ground
             same_f = same_f and basis.labels[i].f == basis.labels[j].f
+            # optical, excited, F = 1 / F = 2 or outside the sector: not a slow coordinate
             if same_f and k in position:
                 slow.extend((position[k], position[k + 1]))
                 labels.extend(((i, j, "re"), (i, j, "im")))
-            else:
-                pass  # optical, excited, F = 1 / F = 2 or outside the sector
             k += 2
     slow_index = np.array(slow, dtype=int)
     fast = np.setdiff1d(np.arange(sup.thermal.size), slow_index)
@@ -1034,13 +1019,7 @@ def _two_beam_detunings(
 def _two_beam_velocity_points(basis: Basis, rates: Mapping, delta: Mapping) -> int:
     """The larger default_velocity_points of TWO_BEAM_LINES at the tier-1 doppler_tolerance."""
     return max(
-        default_velocity_points(
-            basis,
-            line,
-            rates[line],
-            delta[line],
-            doppler_tolerance(basis.wavelength[line]),
-        )
+        default_n_velocity(basis, line, rates[line], delta[line])
         for line in TWO_BEAM_LINES
     )
 

@@ -139,8 +139,6 @@ def _warn_gain(alpha: float) -> None:
             RuntimeWarning,
             stacklevel=GAIN_STACKLEVEL,
         )
-    else:
-        pass  # absorption, NLSE's usual sign
 
 
 def fit_saturable(table: ChiTable) -> SaturableFit:

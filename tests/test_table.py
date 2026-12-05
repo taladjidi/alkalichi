@@ -217,7 +217,7 @@ def test_poles_float32_error_band(direct):
 def test_platform_defaults(precision, platform, solver, batch_size):
     """The default solver follows the precision, then the platform; GPUs batch 1344 matrices."""
     with using_precision(precision):
-        assert table_module._default_solver(platform) == solver
+        assert table_module.default_solver(platform) == solver
     assert table_module._default_batch_size(platform, GPU_VELOCITY) == batch_size
 
 
