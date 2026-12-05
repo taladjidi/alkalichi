@@ -7,7 +7,6 @@ import dataclasses
 import functools
 import pathlib
 import platform
-import subprocess
 
 import jax
 import jax.numpy as jnp
@@ -32,13 +31,14 @@ from alkalichi.susceptibility import (
 from alkalichi.table import table_intensities
 from conftest import (
     ATOM_RESONANCE,
-    COMPILER,
+    OWNER_DETUNING as DELTA_LAB,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     STATUS_FALLBACK,
     STATUS_POLES,
     TWO_LEVEL_RANK,
     UNCOUPLED_RANK,
+    build_driver,
     destroy,
     direct,
     lab_detuning,
@@ -49,7 +49,6 @@ ZEEMAN_ORDER = (
     11, 5, 23, 25, 24, 26, 41, 10, 42, 12, 27, 29, 50, 28, 30, 8, 49, 37, 39, 48, 14, 38, 40, 7, 47, 13,
     35, 46, 19, 17, 33, 31, 52, 22, 2, 1, 4, 20, 18, 0, 6, 3, 9, 15, 16, 21, 32, 34, 36, 43, 44, 45, 51,
 )  # fmt: skip
-DELTA_LAB = -2e9  # Hz, lab detuning from F2_F3p
 OMEGAS = (1e7, 1e9)  # rad/s
 AK_PLAN_ERROR = 5  # ak_status AK_E_PLAN in backend.h
 AK_SHAPE_ERROR = 1  # ak_status AK_E_SHAPE in backend.h
@@ -1362,22 +1361,13 @@ def test_abi_mismatch_disables_library(monkeypatch):
 @pytest.fixture
 def stale_library(tmp_path):
     """Path of a library that reports ABI version STALE_ABI_VERSION and lacks ak_cpu_min_rank."""
-    if COMPILER is None:
-        pytest.skip("no C++ compiler")
-    path = tmp_path / f"{native.LIBRARY}.so"
-    subprocess.run(
-        [
-            COMPILER,
-            "-std=c++20",
-            "-shared",
-            "-fPIC",
-            str(STALE_ABI_SOURCE),
-            "-o",
-            str(path),
-        ],
-        check=True,
+    return build_driver(
+        tmp_path / f"{native.LIBRARY}.so",
+        "-std=c++20",
+        "-shared",
+        "-fPIC",
+        str(STALE_ABI_SOURCE),
     )
-    return path
 
 
 def test_stale_abi_disables_library(stale_library, monkeypatch):

@@ -9,29 +9,53 @@ destroy, the library's ak_direct and ak_plan_destroy, which only the tests call.
 import ctypes
 import dataclasses
 import functools
-import math
 import os
+import pathlib
 import shutil
+import subprocess
 from math import pi
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native
-from alkalichi.ballistic import _rfft_convolve
+from alkalichi import cuda, metal, native
+from alkalichi.ballistic import _rfft_convolve, plane_grid
 from alkalichi.basis import Basis, Level, build_basis
-from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
+from alkalichi.constants import (
+    HBAR,
+    VACUUM_PERMITTIVITY,
+    VELOCITY_CHANGING_CROSS_SECTION,
+)
+from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
+    CELL_RADIUS,
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    SOLVE_TOLERANCE,
     _drive_norms,
     _move_grid_last,
     _operator,
     _pixel_inverse,
     _preconditioned,
+    _slab,
     _slab_data,
+    default_transport,
+    nonlocal_medium,
 )
-from alkalichi.pumping import interpolate_rows, interpolation_weights
-from alkalichi.susceptibility import core_detuning
+from alkalichi.pumping import (
+    build_pumping_table,
+    interpolate_rows,
+    interpolation_weights,
+)
+from alkalichi.susceptibility import (
+    collision_rates,
+    core_detuning,
+    linear_susceptibility,
+    susceptibility,
+)
+from alkalichi.table import production_basis
 from jax import tree_util
 
 TEST_CPU_DEVICES = (
@@ -42,6 +66,7 @@ jax.config.update("jax_num_cpu_devices", TEST_CPU_DEVICES)
 COMPILER = os.environ.get("CXX") or shutil.which(
     "c++"
 )  # builds the tests/native drivers
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 D2_DECAY_RATE = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3
 D2_REDUCED_DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3
 D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
@@ -102,6 +127,119 @@ LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measur
 GAMMA_SELF_RATIO = 0.5  # Gamma_self / Gamma of each line in the v_basis V system
 
 
+needs_cuda = pytest.mark.skipif(
+    not (cuda.available() and native.available()),
+    reason="CUDA extension, CUDA device or native extension missing; build with "
+    "ALKALICHI_CUDA=1 uv sync (CUDACXX, CUDAHOSTCXX exported) and keep them exported for every "
+    "uv run, or use uv run --no-sync",
+)
+needs_metal = pytest.mark.skipif(
+    not (metal.available() and native.available()),
+    reason="Metal extension, Metal device or native extension missing (built by default on Apple)",
+)
+TRANSIT_NODES = (
+    1e3,
+    1e5,
+)  # W/m^2; intensity range of the tier-1 comparison table, 1 node per decade
+TRANSIT_N_VELOCITY = (
+    3  # Doppler nodes of the tier-1 comparison; the limits hold at any count
+)
+
+
+def build_driver(binary, *arguments):
+    """Compile arguments (flags, includes, sources, in that order) into binary; skip without a C++ compiler."""
+    if COMPILER is None:
+        pytest.skip("no C++ compiler")
+    subprocess.run([COMPILER, *arguments, "-o", str(binary)], check=True)
+    return binary
+
+
+@functools.cache
+def slab_table(n_velocity=None, use_reflection=True):
+    """Production pumping table at the owner regime (n_velocity classes, the default's if None)."""
+    return build_pumping_table(
+        OWNER_TEMPERATURE,
+        OWNER_DETUNING,
+        n_velocity=n_velocity,
+        use_reflection=use_reflection,
+    )
+
+
+def plane_medium(
+    window,
+    n_velocity=None,
+    cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+    use_reflection=True,
+):
+    """Plane medium of a window of OWNER_WINDOW_WIDTH at sigma_vc = cross_section (m^2), and the window's radius."""
+    table = slab_table(n_velocity, use_reflection)
+    x = (np.arange(window) - (window - 1) / 2) * (OWNER_WINDOW_WIDTH / window)
+    transport = default_transport(table, velocity_changing_cross_section=cross_section)
+    medium = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)
+    return medium, np.hypot(x[:, None], x[None, :])
+
+
+def library_solve(
+    library, medium, intensity, initial=None, restart=KRYLOV_DIMENSION, **options
+):
+    """library.slab_solve of chi_map's problem on the medium's slab of that library.
+
+    options: keywords of cuda.slab_solve (solver); max_restarts, else MAX_RESTARTS; tolerance,
+    else SOLVE_TOLERANCE.
+    """
+    table = medium.table
+    method = {cuda: "cuda", metal: "metal"}.get(library, "native")
+    max_restarts = options.pop("max_restarts", MAX_RESTARTS)
+    tolerance = options.pop("tolerance", SOLVE_TOLERANCE)
+    return library.slab_solve(
+        _slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, restart,
+        max_restarts, initial, **options,
+    )  # fmt: skip
+
+
+@functools.cache
+def _tier1_inputs() -> dict:
+    """Production basis, superoperators, rates, mesh and detuning of tier-1 chi(I) at the owner's waist."""
+    basis = production_basis()
+    rates = collision_rates(basis, "D2", OWNER_TEMPERATURE, OWNER_WAIST)
+    return {
+        "basis": basis,
+        "sup": build_superoperators(basis),
+        "line": "D2",
+        "delta": core_detuning(basis, OWNER_DETUNING),
+        "rates": rates,
+        "mesh": tuple(jnp.asarray(a) for a in doppler_mesh(TRANSIT_N_VELOCITY)),
+    }
+
+
+def transit_rate() -> float:
+    """Transit rate (1/s) of the owner's waist."""
+    return float(_tier1_inputs()["rates"].transit)
+
+
+@functools.cache
+def transit_table():
+    """Pumping table with the transit rate of the owner's waist: a nonlocal medium without transport is tier 1 on it."""
+    return build_pumping_table(
+        OWNER_TEMPERATURE,
+        OWNER_DETUNING,
+        local_rate=transit_rate(),
+        intensity_min=TRANSIT_NODES[0],
+        intensity_max=TRANSIT_NODES[1],
+        points_per_decade=1,
+        n_velocity=TRANSIT_N_VELOCITY,
+    )
+
+
+def tier1(intensity):
+    """Tier-1 chi(I) at the owner's waist; chi(0) is the exact linear limit."""
+    kwargs = _tier1_inputs()
+    if intensity == 0.0:
+        return complex(linear_susceptibility(**kwargs))
+    else:
+        return complex(susceptibility(intensity, **kwargs))
+
+
 def chi_from_readout(readout_x, rabi):
     """Susceptibility chi = 2 N d^2 / (eps0 hbar) * readout / Omega of a D2 readout."""
     return (
@@ -116,7 +254,7 @@ def chi_from_readout(readout_x, rabi):
 
 def gaussian(radius, power, waist):
     """Intensity (W/m^2) of a Gaussian beam of power (W) and waist (m) at radius (m)."""
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
+    return 2 * power / (pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
 
 
 def chi_error(chi, reference, chi_zero):

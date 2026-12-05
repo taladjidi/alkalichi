@@ -8,7 +8,6 @@ fallbacks no physical system reaches, the ranks 1 and 2 of the 2 x 2 closed form
 std::bad_alloc. Both drivers are built with the flags of the library (CMakeLists.txt).
 """
 
-import pathlib
 import platform
 import subprocess
 import sys
@@ -17,20 +16,22 @@ import numpy as np
 import pytest
 import scipy.linalg
 from alkalichi.native import AK_OK, AK_STATUS_NAMES
-from conftest import COMPILER, STATUS_FALLBACK, STATUS_POLES
+from conftest import REPO_ROOT, STATUS_FALLBACK, STATUS_POLES, build_driver
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCHUR_CHECK = ROOT / "tests" / "native" / "schur_check.cpp"
-POLE_CHECK = ROOT / "tests" / "native" / "pole_check.cpp"
-CPU = ROOT / "native" / "cpu"
+SCHUR_CHECK = REPO_ROOT / "tests" / "native" / "schur_check.cpp"
+POLE_CHECK = REPO_ROOT / "tests" / "native" / "pole_check.cpp"
+CPU = REPO_ROOT / "native" / "cpu"
 SCHUR_SOURCE = CPU / "schur.cpp"
 NONCONVERGENT_SCHUR = (
-    ROOT / "tests" / "native" / "schur_nonconvergent.cpp"
+    REPO_ROOT / "tests" / "native" / "schur_nonconvergent.cpp"
 )  # info = n always
 POLE_SOURCES = tuple(
     CPU / f"{name}.cpp" for name in ("poles", "checks", "pool", "lapack")
 )
-INCLUDES = (CPU, ROOT / "native" / "include")  # schur.h, poles.h; alkalichi/backend.h
+INCLUDES = (
+    CPU,
+    REPO_ROOT / "native" / "include",
+)  # schur.h, poles.h; alkalichi/backend.h
 LIBRARY_FLAGS = (
     "-std=c++20",
     "-O3",
@@ -93,31 +94,33 @@ CYCLIC_SCALES = (
 @pytest.fixture(scope="module")
 def schur_binary(tmp_path_factory):
     """The schur_check driver, built once."""
-    if COMPILER is None:
-        pytest.skip("no C++ compiler")
-    binary = tmp_path_factory.mktemp("schur") / "schur_check"
-    _build(binary, SCHUR_CHECK, SCHUR_SOURCE)
-    return binary
+    return _build(
+        tmp_path_factory.mktemp("schur") / "schur_check", SCHUR_CHECK, SCHUR_SOURCE
+    )
 
 
 @pytest.fixture(scope="module")
 def pole_binary(tmp_path_factory):
     """The pole_check driver, built once."""
-    if COMPILER is None:
-        pytest.skip("no C++ compiler")
-    binary = tmp_path_factory.mktemp("poles") / "pole_check"
-    _build(binary, POLE_CHECK, *POLE_SOURCES, SCHUR_SOURCE, "-pthread")
-    return binary
+    return _build(
+        tmp_path_factory.mktemp("poles") / "pole_check",
+        POLE_CHECK,
+        *POLE_SOURCES,
+        SCHUR_SOURCE,
+        "-pthread",
+    )
 
 
 @pytest.fixture(scope="module")
 def nonconvergent_binary(tmp_path_factory):
     """pole_check linked with tests/native/schur_nonconvergent.cpp instead of schur.cpp."""
-    if COMPILER is None:
-        pytest.skip("no C++ compiler")
-    binary = tmp_path_factory.mktemp("nonconvergent") / "pole_check"
-    _build(binary, POLE_CHECK, *POLE_SOURCES, NONCONVERGENT_SCHUR, "-pthread")
-    return binary
+    return _build(
+        tmp_path_factory.mktemp("nonconvergent") / "pole_check",
+        POLE_CHECK,
+        *POLE_SOURCES,
+        NONCONVERGENT_SCHUR,
+        "-pthread",
+    )
 
 
 def _isa_flags():
@@ -134,10 +137,9 @@ def _isa_flags():
 def _build(binary, *sources):
     """Compiles the sources (and extra flags) into binary with the flags of the library."""
     includes = [f"-I{path}" for path in INCLUDES]
-    subprocess.run(
-        [COMPILER, *LIBRARY_FLAGS, *_isa_flags(), *includes, *map(str, sources), "-o", str(binary)],
-        check=True,
-    )  # fmt: skip
+    return build_driver(
+        binary, *LIBRARY_FLAGS, *_isa_flags(), *includes, *map(str, sources)
+    )
 
 
 def _schur(binary, matrices, rows=None):

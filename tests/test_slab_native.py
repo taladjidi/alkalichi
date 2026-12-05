@@ -22,7 +22,6 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import (
-    build_pumping_table,
     interpolate_grid,
     interpolation_weights,
 )
@@ -30,9 +29,7 @@ from conftest import (
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
     LOOKUP_NODE_COUNTS,
-    OWNER_DETUNING as DETUNING,
     OWNER_POWER as POWER,
-    OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     SYNTHETIC_BOX,
@@ -43,6 +40,7 @@ from conftest import (
     gaussian,
     node_preconditioner,
     probe_classes,
+    slab_table,
     synthetic_case,
 )
 
@@ -77,17 +75,12 @@ def _status(name: str) -> int:
 
 
 @functools.cache
-def _table():
-    return build_pumping_table(TEMPERATURE, DETUNING)
-
-
-@functools.cache
 def _plane_case(window: int, width: float, outside_node: int | None = None) -> dict:
     """Production table, plane grid and 5 W Gaussian beam, as test_nonlocal_chi.py:335.
 
     outside_node replaces S0 (the dark node) by the table's S at that node.
     """
-    table = _table()
+    table = slab_table()
     transport = default_transport(table)
     x = (np.arange(window) - (window - 1) / 2) * (width / window)
     medium = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)

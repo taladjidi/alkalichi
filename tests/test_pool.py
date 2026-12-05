@@ -6,7 +6,6 @@ the test instead of hanging the suite. The fork test does the same through the P
 
 import multiprocessing
 import os
-import pathlib
 import subprocess
 
 import numpy as np
@@ -18,15 +17,15 @@ from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
 from alkalichi.table import table_intensities
 from conftest import (
-    COMPILER,
     OWNER_DETUNING as FORK_DETUNING,
     OWNER_TEMPERATURE as FORK_TEMPERATURE,
     OWNER_WAIST as FORK_WAIST,
+    REPO_ROOT,
+    build_driver,
 )
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-DRIVER = ROOT / "tests" / "native" / "pool_stress.cpp"
-SOURCES = (ROOT / "native" / "cpu" / "pool.cpp",)
+DRIVER = REPO_ROOT / "tests" / "native" / "pool_stress.cpp"
+SOURCES = (REPO_ROOT / "native" / "cpu" / "pool.cpp",)
 COMPILE_FLAGS = ("-std=c++20", "-O1", "-pthread")
 SKIP_EXIT = 77  # exit status of a case that cannot run here (pool_stress.cpp)
 CASE_TIMEOUT = 60.0  # s; every case finishes in under 2 s on the M3 Max and the x86 box
@@ -53,22 +52,13 @@ CASES = (
 @pytest.fixture(scope="module")
 def driver(tmp_path_factory):
     """The stress driver, compiled once per session."""
-    if COMPILER is None:
-        pytest.skip("no C++ compiler")
-    binary = tmp_path_factory.mktemp("pool") / "pool_stress"
-    subprocess.run(
-        [
-            COMPILER,
-            *COMPILE_FLAGS,
-            f"-I{ROOT / 'native' / 'cpu'}",
-            str(DRIVER),
-            *map(str, SOURCES),
-            "-o",
-            str(binary),
-        ],
-        check=True,
+    return build_driver(
+        tmp_path_factory.mktemp("pool") / "pool_stress",
+        *COMPILE_FLAGS,
+        f"-I{REPO_ROOT / 'native' / 'cpu'}",
+        str(DRIVER),
+        *map(str, SOURCES),
     )
-    return binary
 
 
 @pytest.mark.parametrize("case", CASES)

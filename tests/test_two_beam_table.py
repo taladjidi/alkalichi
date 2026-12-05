@@ -35,7 +35,6 @@ from alkalichi.pumping import (
 from alkalichi.susceptibility import collision_rates, core_detuning
 from conftest import (
     CHI_SLACK,
-    OWNER_TEMPERATURE as GROWTH_TEMPERATURE,
     OWNER_TEMPERATURE as TEMPERATURE,
     gaussian,
 )
@@ -608,7 +607,7 @@ DEFECT_SPAN = 1.9125e-3 / 512  # m; pixel pitch of the 512^2 / 1.9125 mm NLSE ru
 @pytest.fixture(scope="module")
 def growth_table():
     return build_two_beam_table(
-        GROWTH_TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING
+        TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING
     )
 
 
@@ -621,7 +620,7 @@ def test_table_has_no_growing_mode(native_available, monkeypatch):
         monkeypatch.setattr(native, "available", lambda: False)
     # 547 items grew before the fallback (measured 2026-12-05)
     table = build_two_beam_table(
-        GROWTH_TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING
+        TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING
     )
     assert not pumping._growing(table.generator).any()
 

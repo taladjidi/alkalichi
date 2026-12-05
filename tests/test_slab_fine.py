@@ -1,6 +1,5 @@
 """chi_map on an intensity finer than the window: the coarse solve and the fine readout."""
 
-import functools
 import math
 import re
 
@@ -25,16 +24,16 @@ from alkalichi.nonlocal_chi import (
     fine_mask,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table
 from conftest import (
     CHI_SLACK,
     DARK_CHI_RTOL,
-    OWNER_DETUNING as DETUNING,
     OWNER_POWER as POWER,
-    OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
+    OWNER_WINDOW_WIDTH as WIDTH,
     chi_error,
     gaussian,
+    needs_cuda,
+    slab_table,
 )
 from test_slab_metal import BEAMS, WEAK_POWER, _profile
 
@@ -42,7 +41,6 @@ NEEDS_NATIVE = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
 )
 WINDOW = 16  # window pixels per side of the cheap tests
-WIDTH = 12e-3  # m; window width, as tests/test_slab_solve_native.py
 EDGE_START = 6e-3  # m; first x of the window that crosses the wall (to 6 + 16 x 0.5 mm = 13.5 mm)
 EDGE_SPACING = 0.5e-3  # m
 EDGE_BEAM = 8e-3  # m; x and y of the beam centre on that window, 1.4 mm inside the wall
@@ -58,11 +56,7 @@ NEEDS_METAL = pytest.mark.skipif(
     reason="Metal extension, Metal device or native extension missing",
 )
 METAL = pytest.param("metal", marks=NEEDS_METAL)
-NEEDS_CUDA = pytest.mark.skipif(
-    not (cuda.available() and native.available()),
-    reason="CUDA extension, CUDA device or native extension missing",
-)
-CUDA = pytest.param("cuda", marks=NEEDS_CUDA)
+CUDA = pytest.param("cuda", marks=needs_cuda)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
 FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.SLAB_LIBRARIES)
     pytest.param("native", marks=NEEDS_NATIVE),
@@ -123,18 +117,13 @@ CUDA_SOLVER_BOUNDS = [
 ]  # (solver, bound) of the CUDA readout tests
 
 
-@functools.cache
-def _table():
-    return build_pumping_table(TEMPERATURE, DETUNING)
-
-
 def _fine(axis, factor):
     """Fine axis whose every factor-th point is axis."""
     return axis[0] + np.arange(axis.size * factor) * ((axis[1] - axis[0]) / factor)
 
 
 def _medium(x, y, cell_radius=CELL_RADIUS):
-    table = _table()
+    table = slab_table()
     transport = default_transport(table)
     if math.isinf(cell_radius):
         transport = Transport(transport.speed, transport.rate, math.inf)
@@ -171,7 +160,7 @@ def _fine_chi(
     ("method", "options"),
     [
         pytest.param("native", {}, marks=NEEDS_NATIVE),
-        pytest.param("cuda", {"solver": "float64"}, marks=NEEDS_CUDA),
+        pytest.param("cuda", {"solver": "float64"}, marks=needs_cuda),
     ],
 )  # the float64 readouts ("metal" and the default "cuda" read out in float32)
 def test_factor_one_is_the_window_readout_bit_for_bit(method, options):
@@ -206,7 +195,7 @@ def test_fine_mask_is_the_cell_on_the_fine_pixels():
 def test_uniform_beam_gives_uniform_chi(method, factors):
     x = _centred(WINDOW)
     medium = _medium(x, x, math.inf)
-    level = float(_table().intensities[100])
+    level = float(slab_table().intensities[100])
     coarse, _ = chi_map(medium, np.full((WINDOW, WINDOW), level), method=method)
     shape = (factors[0] * WINDOW, factors[1] * WINDOW)
     chi, _ = chi_map(medium, np.full(shape, level), method=method)
@@ -554,7 +543,7 @@ def test_rejects_other_shapes_and_radial_grids():
         with pytest.raises(ValueError, match=re.escape(expected) + ".*whole multiple"):
             chi_map(medium, np.zeros(shape), method="jax")
     radial = nonlocal_medium(
-        radial_grid(256, 25e-3), _table(), default_transport(_table())
+        radial_grid(256, 25e-3), slab_table(), default_transport(slab_table())
     )
     with pytest.raises(ValueError, match="needs a plane grid"):
         chi_map(radial, np.zeros(512))
@@ -586,7 +575,7 @@ def test_fine_readout_rejects_bad_arrays(method):
             readout(slab, intensity, (2, 2), wrong, *arguments)
 
 
-@NEEDS_CUDA
+@needs_cuda
 @pytest.mark.parametrize(("solver", "bound"), CUDA_SOLVER_BOUNDS)
 @pytest.mark.parametrize("factors", [*FACTORS, CUDA_BAND_FACTORS])
 @pytest.mark.parametrize(("beam", "power", "window"), CUDA_CASES)
@@ -609,7 +598,7 @@ def test_cuda_readout_is_the_cpu_readout_of_the_same_deviation(
     assert chi_error(chi, expected, medium.chi_zero) <= bound
 
 
-@NEEDS_CUDA
+@needs_cuda
 def test_cuda_readout_follows_the_solver():
     """None reads out as "mixed" (the global precision float64), "float32" alike; "float64" not."""
     x = _edge()
@@ -632,7 +621,7 @@ def test_cuda_readout_follows_the_solver():
     assert np.any(chi["float64"] != chi["mixed"])
 
 
-@NEEDS_CUDA
+@needs_cuda
 def test_device_fine_intensity_gives_the_host_chi_on_the_device():
     # Same solve on the restricted intensity, same readout: the host path's chi to the bit.
     x = _edge()
@@ -651,7 +640,7 @@ def test_device_fine_intensity_gives_the_host_chi_on_the_device():
     assert state.residual == host_state.residual
 
 
-@NEEDS_CUDA
+@needs_cuda
 def test_restrict_takes_every_fth_pixel_on_the_device():
     values = np.arange(6 * 12, dtype=float).reshape(6, 12)
     coarse = cuda.restrict(cuda.DeviceArray.from_host(values), (2, 3))

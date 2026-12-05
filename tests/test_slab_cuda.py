@@ -2,7 +2,6 @@
 
 import copy
 import ctypes
-import functools
 import math
 import pickle
 
@@ -10,27 +9,23 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import cuda, native
-from alkalichi.ballistic import _rfft_convolve, plane_grid
+from alkalichi.ballistic import _rfft_convolve
 from alkalichi.nonlocal_chi import (
-    CELL_RADIUS,
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     SOLVE_TOLERANCE,
     _slab,
     chi_map,
-    default_transport,
-    nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table, interpolation_weights
+from alkalichi.pumping import interpolation_weights
 from conftest import (
+    CHI_SLACK,
     DARK_CHI_RTOL,
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
     LOOKUP_NODE_COUNTS,
-    OWNER_DETUNING as DETUNING,
     OWNER_POWER as POWER,
-    OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     RESIDUAL_ATOL,
     SHORT_RESTART,
@@ -39,7 +34,10 @@ from conftest import (
     chi_error,
     class_reference,
     gaussian,
+    library_solve,
+    needs_cuda,
     operator_residuals,
+    plane_medium,
     probe_classes,
     synthetic_case,
     two_axis_create_status,
@@ -47,14 +45,8 @@ from conftest import (
 )
 from jax import tree_util
 
-WINDOW_WIDTH = (
-    12e-3  # m; plane window of tests/test_slab_solve_native.py, box 150^2 at 64
-)
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_solve_native.py)
-CHI_SLACK = (
-    10.0  # max |chi_cuda - chi_native| / max |chi_native - chi_zero| over tolerance
-)
 OPERATOR_RTOL = (
     1e-12  # relative L2 of A M y = A y at tau = 0, as tests/test_slab_native.py RTOL
 )
@@ -105,28 +97,6 @@ AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.
 AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
-needs_device = pytest.mark.skipif(
-    not (cuda.available() and native.available()),
-    reason="CUDA extension, CUDA device or native extension missing; build with "
-    "ALKALICHI_CUDA=1 uv sync (CUDACXX, CUDAHOSTCXX exported) and keep them exported for every "
-    "uv run, or use uv run --no-sync",
-)
-
-
-@functools.cache
-def _table(*, use_reflection=True):
-    return build_pumping_table(TEMPERATURE, DETUNING, use_reflection=use_reflection)
-
-
-def _medium(window, *, use_reflection=True):
-    """Plane medium of a window of WINDOW_WIDTH, and the window's radius."""
-    table = _table(use_reflection=use_reflection)
-    x = (np.arange(window) - (window - 1) / 2) * (WINDOW_WIDTH / window)
-    medium = nonlocal_medium(
-        plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
-    )
-    return medium, np.hypot(x[:, None], x[None, :])
-
 
 def _drive(table, weight: float, dtype) -> np.ndarray:
     """Drive of every class at a table weight between the first two nodes, as native/cpu/slab_pixel.h forms it."""
@@ -151,10 +121,10 @@ def _even_case() -> dict:
     return {**case, "multiplier": even, "convolve": convolve}
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize("window", [64, 128])
 def test_cuda_matches_native_cold_and_warm(window):
-    medium, radius = _medium(window)
+    medium, radius = plane_medium(window)
     intensity = gaussian(radius, POWER, WAIST)
     cpu_cold, cpu_state = chi_map(medium, intensity, method="native")
     cpu_warm, _ = chi_map(medium, WARM_FACTOR * intensity, cpu_state, method="native")
@@ -170,53 +140,24 @@ def test_cuda_matches_native_cold_and_warm(window):
         assert np.asarray(chi).shape == (window, window)
 
 
-@needs_device
-def test_dark_slab_is_chi_zero():
-    medium, _ = _medium(SMALL_WINDOW)
-    chi, state = chi_map(medium, np.zeros((SMALL_WINDOW, SMALL_WINDOW)), method="cuda")
-    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
-    np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
-    assert state.residual == 0.0
-
-
-def _library_solve(
-    library, medium, intensity, initial=None, restart=KRYLOV_DIMENSION, **options
-):
-    """library.slab_solve of chi_map's problem on the medium's slab of that library.
-
-    options: keywords of cuda.slab_solve (solver); max_restarts, else MAX_RESTARTS; tolerance,
-    else SOLVE_TOLERANCE.
-    """
-    table = medium.table
-    method = "cuda" if library is cuda else "native"
-    max_restarts = options.pop("max_restarts", MAX_RESTARTS)
-    tolerance = options.pop("tolerance", SOLVE_TOLERANCE)
-    return library.slab_solve(
-        _slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, restart,
-        max_restarts, initial, **options,
-    )  # fmt: skip
-
-
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize("use_reflection", [True, False], ids=["reduced", "full"])
 def test_slab_solve_matches_native(use_reflection):
     """Same GMRES in float64: same calls, tau and chi; the residual the operator's; warm wins.
 
     Cold, warm and cold at SHORT_RESTART, where the classes restart.
     """
-    medium, radius = _medium(SMALL_WINDOW, use_reflection=use_reflection)
+    medium, radius = plane_medium(SMALL_WINDOW, use_reflection=use_reflection)
     intensity = gaussian(radius, POWER, WAIST)
-    gpu = _library_solve(cuda, medium, intensity, solver="float64")
-    cpu = _library_solve(native, medium, intensity)
-    gpu_warm = _library_solve(
+    gpu = library_solve(cuda, medium, intensity, solver="float64")
+    cpu = library_solve(native, medium, intensity)
+    gpu_warm = library_solve(
         cuda, medium, WARM_FACTOR * intensity, gpu.deviation, solver="float64"
     )
-    cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
+    cpu_warm = library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
     short = (
-        _library_solve(
-            cuda, medium, intensity, restart=SHORT_RESTART, solver="float64"
-        ),
-        _library_solve(native, medium, intensity, restart=SHORT_RESTART),
+        library_solve(cuda, medium, intensity, restart=SHORT_RESTART, solver="float64"),
+        library_solve(native, medium, intensity, restart=SHORT_RESTART),
     )
     for solved, reference, drive in (
         (gpu, cpu, intensity),
@@ -239,7 +180,7 @@ def test_slab_solve_matches_native(use_reflection):
     assert gpu_warm.operator_calls < gpu.operator_calls
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize(
     ("solver", "certify"),
     [("mixed", False), ("mixed", True), ("float32", False)],
@@ -253,15 +194,15 @@ def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
     error the margin covers (at least half of it). Certified, it checks every class in
     float64 and reports the jax residual; "float32" lands within its rounding of it.
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     n_velocity = medium.table.n_velocity
-    cpu = _library_solve(native, medium, intensity)
-    cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
+    cpu = library_solve(native, medium, intensity)
+    cpu_warm = library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
     try:
         cuda.configure(certify=certify)
-        gpu = _library_solve(cuda, medium, intensity, solver=solver)
-        gpu_warm = _library_solve(
+        gpu = library_solve(cuda, medium, intensity, solver=solver)
+        gpu_warm = library_solve(
             cuda, medium, WARM_FACTOR * intensity, gpu.deviation, solver=solver
         )
     finally:
@@ -296,38 +237,38 @@ def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
         )
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize("solver", ["mixed", "float64"])
 def test_mixed_raises_where_float64_reports_a_miss(solver):
     """No restart: "mixed" stays above the tolerance after its corrections and raises.
 
     "float64" reports the residual of its start instead, b itself, without an operator call.
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     if solver == "mixed":
         with pytest.raises(
             RuntimeError, match=r"did not converge.*float32 corrections"
         ):
-            _library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
+            library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
     else:
-        solved = _library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
+        solved = library_solve(cuda, medium, intensity, solver=solver, max_restarts=0)
         assert solved.residual > SOLVE_TOLERANCE
         assert solved.operator_calls == 0
 
 
-@needs_device
+@needs_cuda
 def test_mixed_corrections_reach_a_tolerance_below_float32():
     """At TIGHT_TOLERANCE the float32 GMRES alone stops short; "mixed" gets there by corrections."""
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
-    alone = _library_solve(
+    alone = library_solve(
         cuda, medium, intensity, solver="float32", tolerance=TIGHT_TOLERANCE
     )
     assert (
         operator_residuals(medium, intensity, alone.deviation).max() > TIGHT_TOLERANCE
     )
-    mixed = _library_solve(
+    mixed = library_solve(
         cuda, medium, intensity, solver="mixed", tolerance=TIGHT_TOLERANCE
     )
     true_residual = operator_residuals(medium, intensity, mixed.deviation).max()
@@ -336,7 +277,7 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
     assert (
         mixed.checked_classes == medium.table.n_velocity
     )  # no margin leaves the GMRES an aim above STOP_FLOOR
-    exact = _library_solve(
+    exact = library_solve(
         cuda, medium, intensity, solver="float64", tolerance=TIGHT_TOLERANCE
     )
     assert (
@@ -344,14 +285,14 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
     )
 
 
-@needs_device
+@needs_cuda
 def test_mixed_accepts_a_drive_that_cancels_in_float32():
     """A uniform beam of FAINT x the first table node: formed in float32 from S and S0, its drive is wrong.
 
     The device interpolates (S_k - S0) p_th formed in float64 (native/cuda/solve.cu drive_table):
     every class is accepted on the device and the deviation is the float64 solve's.
     """
-    medium, _ = _medium(SMALL_WINDOW)
+    medium, _ = plane_medium(SMALL_WINDOW)
     intensity = np.full(
         medium.grid.window_shape(), FAINT * float(medium.table.intensities[1])
     )
@@ -360,8 +301,8 @@ def test_mixed_accepts_a_drive_that_cancels_in_float32():
     assert (
         np.linalg.norm(narrow - wide, axis=1) / np.linalg.norm(wide, axis=1)
     ).max() > 1.0
-    exact = _library_solve(cuda, medium, intensity, solver="float64")
-    mixed = _library_solve(cuda, medium, intensity, solver="mixed")
+    exact = library_solve(cuda, medium, intensity, solver="float64")
+    mixed = library_solve(cuda, medium, intensity, solver="mixed")
     assert np.abs(np.asarray(exact.deviation)).max() > 0.0
     assert mixed.checked_classes == 0
     assert (
@@ -375,19 +316,19 @@ def test_mixed_accepts_a_drive_that_cancels_in_float32():
     )
 
 
-@needs_device
+@needs_cuda
 def test_mixed_deviation_is_linear_in_a_very_faint_beam():
     """Closed form, weak-pumping limit: the deviation is linear in the intensity (alkalichi/nonlocal_chi.py).
 
     Below ~1e-5 of the first node the float64 drive formed from S and S0 cancels, so no float64
     reference exists there; the device's table drive must still give delta(I) / I constant.
     """
-    medium, _ = _medium(SMALL_WINDOW)
+    medium, _ = plane_medium(SMALL_WINDOW)
     node = float(medium.table.intensities[1])
     slopes = []
     for weight in (VERY_FAINT, LINEAR_FAINT):
         intensity = np.full(medium.grid.window_shape(), weight * node)
-        solved = _library_solve(cuda, medium, intensity, solver="mixed")
+        solved = library_solve(cuda, medium, intensity, solver="mixed")
         assert solved.checked_classes == 0
         slopes.append(np.asarray(solved.deviation) / weight)
     np.testing.assert_allclose(
@@ -398,7 +339,7 @@ def test_mixed_deviation_is_linear_in_a_very_faint_beam():
     )
 
 
-@needs_device
+@needs_cuda
 def test_mixed_accepts_the_weak_classes_of_a_faint_beam():
     """At FAINT_POWER, where S ~ S0, every class is accepted on the device within DEVICE_MARGIN.
 
@@ -406,15 +347,15 @@ def test_mixed_accepts_the_weak_classes_of_a_faint_beam():
     drive_table), so it does not cancel: no class is certified, the jax residual meets the
     tolerance and the reported one exceeds it by at least half of DEVICE_MARGIN.
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, FAINT_POWER, WAIST)
-    solved = _library_solve(cuda, medium, intensity, solver="mixed")
+    solved = library_solve(cuda, medium, intensity, solver="mixed")
     true_residual = operator_residuals(medium, intensity, solved.deviation).max()
     assert solved.checked_classes == 0
     assert true_residual + DEVICE_MARGIN / 2 <= solved.residual <= SOLVE_TOLERANCE
 
 
-@needs_device
+@needs_cuda
 def test_configure_rejects_bad_options():
     """ak_cuda_configure takes certify 0 or 1 only, and no NULL; configure() restores the default."""
     lib = cuda._library()
@@ -431,11 +372,11 @@ def test_unknown_solver_raises():
         )
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize("power", [POWER, 0.0], ids=["lit", "dark"])
 def test_device_intensity_gives_the_host_chi_on_the_device(power):
     # Same solve, same inputs: the chi of a device intensity is the host path's to the bit.
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, power, WAIST)
     host, host_state = chi_map(medium, intensity, method="cuda")
     chi, state = chi_map(medium, cuda.DeviceArray.from_host(intensity), method="cuda")
@@ -470,17 +411,17 @@ def test_device_intensity_outside_the_contract_raises(interface):
         cuda._device_window(array, window)
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize("prepared", ["tau", "tau=0"])
 def test_slab_apply_matches_native(prepared):
     """A M y on the GPU and the CPU, prepared on a Gaussian's node weights; at tau = 0, M = 1."""
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
-    tau = _library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
+    tau = library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
     table = medium.table
     _, weight = interpolation_weights(table.intensities, intensity)
     assert 0 < np.min(weight) < np.max(weight) < 1
-    _library_solve(cuda, medium, intensity)  # creates the GPU slab
+    library_solve(cuda, medium, intensity)  # creates the GPU slab
     cuda.slab_prepare(_slab(medium, "cuda"), tau, intensity)
     native.slab_prepare(_slab(medium, "native"), tau, intensity)
     n_velocity, n_ground = table.generator.shape[1:3]
@@ -496,7 +437,7 @@ def test_slab_apply_matches_native(prepared):
         assert stage_ms.shape == (native.SLAB_STAGES,) and np.all(stage_ms >= 0)
 
 
-@needs_device
+@needs_cuda
 def test_node_lookup_matches_interpolation_weights():
     """The device lookup of ak_slab_prepare is pumping.interpolation_weights, as the CPU one."""
     case = _even_case()
@@ -525,9 +466,9 @@ def test_node_lookup_matches_interpolation_weights():
             cuda.slab_destroy(slab_id)
 
 
-@needs_device
+@needs_cuda
 def test_non_finite_residual_raises():
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     holed = intensity.copy()
     holed[3, 3] = np.nan
@@ -535,18 +476,18 @@ def test_non_finite_residual_raises():
         chi_map(medium, holed, method="cuda")
     _, state = chi_map(medium, intensity, method="cuda")
     poisoned = np.full(state.deviation.shape, np.nan)
-    assert math.isnan(_library_solve(cuda, medium, intensity, poisoned).residual)
+    assert math.isnan(library_solve(cuda, medium, intensity, poisoned).residual)
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize("restart", [0, SLAB_MAX_RESTART + 1])
 def test_restart_outside_its_bound_raises(restart):
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
-        _library_solve(cuda, medium, gaussian(radius, POWER, WAIST), restart=restart)
+        library_solve(cuda, medium, gaussian(radius, POWER, WAIST), restart=restart)
 
 
-@needs_device
+@needs_cuda
 def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     rng = np.random.default_rng(SEED)
     hosts = [rng.standard_normal(COMBINE_SHAPE) for _ in COMBINE_COEFFICIENTS]
@@ -562,7 +503,7 @@ def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     )
     with pytest.raises(ValueError, match="one coefficient each"):
         cuda.combine((1.0,), (combined, combined))
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     _, state = chi_map(medium, intensity, method="cuda")
     start = cuda.combine((1.0,), (state.deviation,))
@@ -575,7 +516,7 @@ def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     assert solved.residual <= SOLVE_TOLERANCE
 
 
-@needs_device
+@needs_cuda
 def test_out_of_memory_names_the_remedies_and_leaves_no_pending_error():
     with pytest.raises(
         RuntimeError, match=r"out of GPU memory.*history=.*smaller window"
@@ -586,7 +527,7 @@ def test_out_of_memory_names_the_remedies_and_leaves_no_pending_error():
     np.testing.assert_array_equal(np.asarray(survivor), host)
 
 
-@needs_device
+@needs_cuda
 @pytest.mark.parametrize(
     "duplicate",
     [copy.copy, copy.deepcopy, pickle.dumps],
@@ -598,7 +539,7 @@ def test_device_array_refuses_copies(duplicate):
         duplicate(device)
 
 
-@needs_device
+@needs_cuda
 def test_states_hand_over_between_methods():
     """Each method's state starts the others; the GPU state is a converged native state.
 
@@ -611,7 +552,7 @@ def test_states_hand_over_between_methods():
     one operator call per class, as from its own state (tests/test_slab_solve_native.py
     test_own_state_costs_one_call_per_class).
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     _, cpu_state = chi_map(medium, intensity, method="native")
     _, gpu_state = chi_map(medium, intensity, method="cuda")
@@ -621,12 +562,12 @@ def test_states_hand_over_between_methods():
     via_jax, _ = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="jax")
     for chi in (from_cpu, from_gpu, via_jax):
         assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-    handed = _library_solve(native, medium, intensity, np.asarray(gpu_state.deviation))
+    handed = library_solve(native, medium, intensity, np.asarray(gpu_state.deviation))
     assert handed.operator_calls <= medium.table.n_velocity
     assert handed.formed_classes == 0
 
 
-@needs_device
+@needs_cuda
 def test_device_array_round_trip():
     host = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
     device = cuda.DeviceArray.from_host(host)
@@ -639,7 +580,7 @@ def test_device_array_round_trip():
 
 
 def test_cuda_without_library_raises(monkeypatch):
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     monkeypatch.setattr(cuda, "_load", lambda: None)
     with pytest.raises(ValueError, match="needs the CUDA extension"):
         chi_map(medium, gaussian(radius, POWER, WAIST), method="cuda")
@@ -647,7 +588,7 @@ def test_cuda_without_library_raises(monkeypatch):
 
 def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
     # Pure NumPy, and slab_create checks before it loads the library: runs without CUDA.
-    medium, _ = _medium(SMALL_WINDOW)
+    medium, _ = plane_medium(SMALL_WINDOW)
     multiplier = np.asarray(medium.convolve.keywords["multiplier"])
     native._check_even(multiplier, "CUDA")
     native._check_even(_even_case()["multiplier"], "CUDA")
@@ -695,7 +636,7 @@ def test_slab_calls_name_the_remedies_when_out_of_memory(monkeypatch):
         cuda.slab_prepare(FAKE_SLAB, case["tau"], case["intensity"])
 
 
-@needs_device
+@needs_cuda
 def test_generic_ground_count_matches_jax():
     """A M y at g = SYNTHETIC_GROUND, the kernels' generic path (G = 0), against the JAX operator."""
     case = _even_case()
@@ -717,14 +658,14 @@ def test_generic_ground_count_matches_jax():
         cuda.slab_destroy(slab_id)
 
 
-@needs_device
+@needs_cuda
 def test_cuda_march_keeps_the_callers_states():
     """chi_map writes each slab's solution over the start it formed, never over a state.
 
     The first warm slab starts from the state's own deviation, the later ones from new
     extrapolated starts (cuda.combine): no state's deviation or history changes afterwards.
     """
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     state, states, kept = None, [], []
     for k in range(MARCH_SLABS):
         intensity = gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
@@ -739,16 +680,16 @@ def test_cuda_march_keeps_the_callers_states():
             np.testing.assert_array_equal(np.asarray(array), copied)
 
 
-@needs_device
+@needs_cuda
 def test_cuda_create_rejects_two_intensity_axes():
     """The shared tables are built with one axis only: a medium with n_defect_nodes = 2 is AK_E_SHAPE."""
     assert two_axis_create_status(cuda._library()) == AK_E_SHAPE
 
 
-@needs_device
+@needs_cuda
 def test_cuda_solve_rejects_two_readouts():
     """n_readouts = 2 is the CPU library's two-beam solve only: AK_E_SHAPE here."""
-    medium, radius = _medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW)
     chi_map(medium, np.zeros_like(radius), method="cuda")
     status = two_readout_solve_status(
         cuda._library(), medium.slabs["cuda"], cuda._context()

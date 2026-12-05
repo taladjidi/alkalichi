@@ -17,7 +17,6 @@ from alkalichi.constants import (
     VELOCITY_CHANGING_CROSS_SECTION,
 )
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     EXTRAPOLATION_HISTORY,
@@ -45,20 +44,18 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
-from alkalichi.susceptibility import (
-    collision_rates,
-    core_detuning,
-    linear_susceptibility,
-    susceptibility,
-)
-from alkalichi.table import production_basis
 from conftest import (
     D2_WAVELENGTH,
     OWNER_DETUNING as DETUNING,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH,
+    TRANSIT_N_VELOCITY as N_VELOCITY,
+    TRANSIT_NODES as NODES,
     gaussian,
+    tier1,
+    transit_rate,
+    transit_table,
 )
 from jax import tree_util
 from scipy import integrate, special
@@ -78,8 +75,6 @@ PLANE_METHODS = [
     ),
     "jax",
 ]  # chi_map solvers of a plane grid
-N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
-NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
 SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
 AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
@@ -87,20 +82,6 @@ AXIAL_MIN_SHIFT = (
     1e-3  # redrawing v_z moves chi by more than this of |chi - chi(0)|; measured 5.9e-3
 )
 
-BASIS = production_basis()
-SUP = build_superoperators(BASIS)
-RATES = collision_rates(BASIS, "D2", TEMPERATURE, WAIST)
-MESH = tuple(jnp.asarray(a) for a in doppler_mesh(N_VELOCITY))
-DELTA = core_detuning(BASIS, DETUNING)
-TRANSIT_TABLE = build_pumping_table(
-    TEMPERATURE,
-    DETUNING,
-    local_rate=float(RATES.transit),
-    intensity_min=NODES[0],
-    intensity_max=NODES[1],
-    points_per_decade=1,
-    n_velocity=N_VELOCITY,
-)
 CONSERVING_TABLE = build_pumping_table(
     TEMPERATURE,
     DETUNING,
@@ -112,7 +93,7 @@ CONSERVING_TABLE = build_pumping_table(
 AXIAL_TABLE = build_pumping_table(
     TEMPERATURE,
     DETUNING,
-    local_rate=float(RATES.transit),
+    local_rate=transit_rate(),
     intensity_min=NODES[0],
     intensity_max=NODES[1],
     points_per_decade=1,
@@ -175,30 +156,16 @@ def _method_array(values: np.ndarray, method: str):
             return values
 
 
-def _tier1(intensity):
-    """Tier-1 chi(I) at the owner's waist; chi(0) is the exact linear limit."""
-    kwargs = {
-        "basis": BASIS,
-        "sup": SUP,
-        "line": "D2",
-        "delta": DELTA,
-        "rates": RATES,
-        "mesh": MESH,
-    }
-    if intensity == 0.0:
-        return complex(linear_susceptibility(**kwargs))
-    else:
-        return complex(susceptibility(intensity, **kwargs))
-
-
 @pytest.mark.parametrize("method", PLANE_METHODS)
 def test_no_transport_is_tier1_per_pixel(method):
     x = np.linspace(-1e-3, 1e-3, 4)
     grid = plane_grid(x, x, math.inf)
-    medium = nonlocal_medium(grid, TRANSIT_TABLE, Transport(0.0, 1e5, math.inf))
-    intensity = np.array(TRANSIT_TABLE.intensities)[[0, 1, 2, 3]][:, None] * np.ones(4)
+    medium = nonlocal_medium(grid, transit_table(), Transport(0.0, 1e5, math.inf))
+    intensity = np.array(transit_table().intensities)[[0, 1, 2, 3]][:, None] * np.ones(
+        4
+    )
     chi, state = chi_map(medium, intensity, tolerance=1e-12, method=method)
-    expected = [_tier1(float(i)) for i in intensity[:, 0]]
+    expected = [tier1(float(i)) for i in intensity[:, 0]]
     np.testing.assert_allclose(
         np.asarray(chi), np.array(expected)[:, None] * np.ones(4), rtol=1e-10
     )
@@ -206,22 +173,24 @@ def test_no_transport_is_tier1_per_pixel(method):
 
 
 @pytest.mark.parametrize("method", PLANE_METHODS)
-def test_uniform_beam_with_transport_is_tier1(method):
+def test_uniform_beam_with_transport_istier1(method):
     x = np.linspace(-1e-3, 1e-3, 8)
     grid = plane_grid(x, x, math.inf)
     transport = Transport(
-        TRANSIT_TABLE.speed, TRANSIT_TABLE.spin_exchange_rate, math.inf
+        transit_table().speed, transit_table().spin_exchange_rate, math.inf
     )
-    medium = nonlocal_medium(grid, TRANSIT_TABLE, transport)
-    intensity = float(TRANSIT_TABLE.intensities[2])
+    medium = nonlocal_medium(grid, transit_table(), transport)
+    intensity = float(transit_table().intensities[2])
     chi, _ = chi_map(medium, np.full((8, 8), intensity), tolerance=1e-12, method=method)
-    np.testing.assert_allclose(np.asarray(chi), _tier1(intensity), rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(chi), tier1(intensity), rtol=1e-10)
 
 
 def test_dark_cell_is_linear_chi():
-    medium = nonlocal_medium(RADIAL, TRANSIT_TABLE, default_transport(TRANSIT_TABLE))
+    medium = nonlocal_medium(
+        RADIAL, transit_table(), default_transport(transit_table())
+    )
     chi, _ = chi_map(medium, np.zeros(RADIAL.r.size))
-    np.testing.assert_allclose(np.asarray(chi), _tier1(0.0), rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(chi), tier1(0.0), rtol=1e-12)
     no_light = nonlocal_medium(
         RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
     )
@@ -231,9 +200,11 @@ def test_dark_cell_is_linear_chi():
 
 
 def test_medium_exposes_chi_zero_and_wavelength():
-    medium = nonlocal_medium(RADIAL, TRANSIT_TABLE, default_transport(TRANSIT_TABLE))
+    medium = nonlocal_medium(
+        RADIAL, transit_table(), default_transport(transit_table())
+    )
     assert isinstance(medium.chi_zero, complex)
-    np.testing.assert_allclose(medium.chi_zero, _tier1(0.0), rtol=1e-12)
+    np.testing.assert_allclose(medium.chi_zero, tier1(0.0), rtol=1e-12)
     assert medium.wavelength == pytest.approx(D2_WAVELENGTH, rel=1e-9)
 
 
@@ -609,10 +580,10 @@ def test_wrong_shape_state_raises_one_message_for_every_method(method):
     # A deviation of neither the box's nor the packed shape, in the method's own array type.
     x = np.linspace(-WRONG_STATE_HALF_WIDTH, WRONG_STATE_HALF_WIDTH, WRONG_STATE_WINDOW)
     transport = Transport(
-        TRANSIT_TABLE.speed, TRANSIT_TABLE.spin_exchange_rate, math.inf
+        transit_table().speed, transit_table().spin_exchange_rate, math.inf
     )
-    medium = nonlocal_medium(plane_grid(x, x, math.inf), TRANSIT_TABLE, transport)
-    box = (*TRANSIT_TABLE.generator.shape[1:3], *medium.grid.box_shape)
+    medium = nonlocal_medium(plane_grid(x, x, math.inf), transit_table(), transport)
+    box = (*transit_table().generator.shape[1:3], *medium.grid.box_shape)
     short = (*box[:-1], box[-1] - CUT_PIXELS)
     wrong = SlabState(_method_array(np.zeros(short), method), SOLVE_TOLERANCE, ())
     expected = (
@@ -785,7 +756,7 @@ def test_velocity_changing_default_is_skupins_cross_section():
         default_transport(CONSERVING_TABLE, velocity_changing_cross_section=0.0)
 
 
-def _redistributed_tier1(table, node, rate):
+def _redistributedtier1(table, node, rate):
     """Uniform beam, infinite cell: gamma_c (delta_j - sum_k w_k delta_k) - S_j delta_j = (S_j - S0_j) p_th."""
     generator = np.asarray(table.generator[node])
     n_velocity, n_g = generator.shape[:2]
@@ -832,7 +803,7 @@ def test_axial_redistribution_of_a_uniform_beam_is_the_coupled_local_solve():
     chi, _ = _uniform_chi(AXIAL_TABLE, axial=True)
     pumped = np.abs(per_class - chi_zero).max()
     assert np.abs(chi - per_class).max() > AXIAL_MIN_SHIFT * pumped
-    expected = _redistributed_tier1(
+    expected = _redistributedtier1(
         AXIAL_TABLE, AXIAL_NODE, AXIAL_TABLE.spin_exchange_rate
     )
     np.testing.assert_allclose(chi, expected, rtol=0, atol=1e-10 * pumped)

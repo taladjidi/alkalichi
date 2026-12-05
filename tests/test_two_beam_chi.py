@@ -299,6 +299,7 @@ def _quadratic_table() -> TwoBeamChiTable:
 
 
 def _real_chi(table, nodes, defect, intensity):
+    """Real part of the table's D2 chi, bicubic in log I on the nodes' two axes, at (intensity, defect)."""
     stencils = (
         cubic_stencil(nodes[0], POINTS_PER_DECADE, intensity),
         cubic_stencil(nodes[1], POINTS_PER_DECADE, defect),

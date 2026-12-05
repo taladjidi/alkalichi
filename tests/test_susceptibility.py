@@ -31,7 +31,11 @@ from alkalichi.susceptibility import (
     trapping_fixed_point,
 )
 from alkalichi.table import doppler_tolerance
-from conftest import OWNER_TEMPERATURE as T_OWNER, OWNER_WAIST as WAIST
+from conftest import (
+    OWNER_DETUNING,
+    OWNER_TEMPERATURE as T_OWNER,
+    OWNER_WAIST as WAIST,
+)
 from scipy.special import wofz
 
 LENGTH = 0.2  # m; cell length, used for phase errors
@@ -296,7 +300,7 @@ def test_hyperfine_matches_zeeman_weak_field(detuning_lab, speed):
     np.testing.assert_allclose(complex(hyperfine), complex(zeeman_slope), rtol=1e-12)
 
 
-BASE_POINT = (-2e9, 1e4, 423.15, 2.23e-3)  # Hz, W/m^2, K, m
+BASE_POINT = (OWNER_DETUNING, 1e4, T_OWNER, WAIST)  # Hz, W/m^2, K, m
 STEPS = (1e3, 1.0, 1e-3, 1e-7)  # matching units of BASE_POINT
 
 
