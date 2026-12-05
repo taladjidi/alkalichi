@@ -8,13 +8,13 @@ kernelspec:
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 from IPython.display import Markdown
 
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 At 150 °C the cell holds $N$ = 1.0e20 m⁻³ ⁸⁷Rb atoms, about 48 per cubic wavelength of

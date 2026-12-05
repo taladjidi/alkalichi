@@ -11,6 +11,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# The notebook kernels import docs/figstyle.py.
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    filter(None, [str(ROOT / "docs"), os.environ.get("PYTHONPATH")])
+)
+
 project = "alkalichi"
 author = "Tangui Aladjidi"
 copyright = "2026, Tangui Aladjidi"

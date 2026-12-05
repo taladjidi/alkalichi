@@ -81,7 +81,7 @@ table with a larger `intensity_max` in that case. What NLSE does with the table
 ## Tier 2: χ(x, y) per slab
 
 1. Build the pumping table with {func}`~alkalichi.pumping.build_pumping_table` (a
-   natural-abundance or enriched cell takes `rates=` as in tier 1).
+   natural-abundance or enriched cell takes `rates=` as in tier 1). Without `basis=` and `rates=` an equal call returns the same memoised table (the 8 latest are kept), so rebuilding it costs nothing; its arrays are read-only, so copy one before writing to it. The table's intensity range is a limit: `chi_map` and `chi_maps` clamp any intensity above the table's top node to that node, without a warning (`intensity_max`, $10^6$ W/m² by default; for two beams $10^6$ W/m² on the fluid axis and $3\times10^7$ W/m² on the defect axis). Compare `intensity.max()` with the table before a run and rebuild with a larger `intensity_max` (`fluid_range`, `defect_range`).
 2. Build the same bare `NLSE` at the table's wavelength.
 3. Build alkalichi's medium on the solver's own axes
    ({doc}`nonlocal-slab` details these calls).

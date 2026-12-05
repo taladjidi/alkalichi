@@ -8,12 +8,12 @@ kernelspec:
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 ## Susceptibility

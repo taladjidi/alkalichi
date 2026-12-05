@@ -8,11 +8,11 @@ kernelspec:
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
 import matplotlib.pyplot as plt
 
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 ## A ladder of medium models
@@ -86,6 +86,36 @@ there:
 
 All tiers share the single-atom picture of the vapour, which is at its limit at 150 °C:
 {doc}`dense-vapour` sizes what it leaves out.
+
+## Radiation trapping
+
+Tiers 2 and 3 move the ground state with the atoms; tiers 0 and 1 do not move it at all.
+The fluorescence of the pumped atoms is a second transport, carried by photons: a photon
+absorbed again pumps the atom that absorbs it as the laser does, and the trapped light of
+the steady state fills the cell instead of following the beam ({doc}`radiation-trapping`).
+No tier solves this transport. Each takes its outcome as one input, the rate
+$R_\mathrm{trap}$ at which a ground-state atom absorbs isotropic, unpolarised light, flat
+across the line (`Rates.trapping`, 0 by default; {doc}`obe` gives the term):
+
+- tier 0 is fitted to a tier-1 table and keeps the rate that table was built with;
+- tier 1 takes a fixed rate, or closes it on the local fluorescence,
+  $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$ at each intensity
+  (`build_chi_table(trapping_factor=f)`, {doc}`../how-to/physics-terms`); the pole method
+  has no trapping term, so the table is then built with the direct solver;
+- tier 2 takes a fixed rate only, the same at every pixel and every intensity of the slab
+  ({doc}`nonlocal`, radiation trapping);
+- tier 3 takes the rate of each beam's line, the same for every test atom.
+
+Every one of these is a local rate. [The local limit](radiation-trapping.md#the-local-limit)
+explains why such a rate has to come from a solve of the photon transport and not from the
+local intensity, and [Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1)
+does that once: tier 1 evaluated, radius by radius, at the laser intensity and at the
+trapped rate $R_\mathrm{trap}(r)$ of a photon-transport solve. Near the entrance window at
+5 W and −2.5 GHz the rate on the axis is then 1290 to 3550 transit rates, and the trapped
+light removes 87 to 95 % of the vapour's index there, against 36 % for the laser alone: on
+the axis the trapped light, not the laser, sets $\chi$. These numbers bracket a model with
+stated omissions ([What is left out](radiation-trapping.md#what-is-left-out)), and they
+hold only near the entrance.
 
 ## The propagation problem
 

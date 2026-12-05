@@ -1619,9 +1619,9 @@ def chi_map(
             (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
             its history may mix methods.
         tolerance: Relative residual of the linear solve.
-        method: "native", "cuda", "metal" or "jax"; None picks, on a plane grid with v_z kept
-            and an intensity that is not a JAX tracer, "metal" when its library is built, the
-            box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
+        method: "native", "cuda", "metal" or "jax"; None picks, on a plane grid with v_z kept, "metal"
+            when its library is built, the box has METAL_MIN_BOX_PIXELS pixels or more and
+            tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
 
     Returns:

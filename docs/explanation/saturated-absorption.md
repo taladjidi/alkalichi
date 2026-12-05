@@ -8,6 +8,7 @@ kernelspec:
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 from IPython.display import Markdown
@@ -15,8 +16,7 @@ from IPython.display import Markdown
 from alkalichi.constants import DETUNING_REFERENCES, SPEED_OF_LIGHT
 
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 
 ZERO_CELSIUS = 273.15  # K
 GHZ = 1e9  # Hz per GHz

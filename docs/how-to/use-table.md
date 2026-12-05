@@ -13,6 +13,7 @@ the transmission of a plane wave through the cell ({doc}`../explanation/tiers` e
 the scheme).
 
 ```{code-cell} python
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -25,8 +26,7 @@ k = 2 * np.pi / table.wavelength
 ```{code-cell} python
 :tags: [remove-cell]
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 ## Evaluate χ at any intensity

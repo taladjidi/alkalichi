@@ -8,12 +8,12 @@ kernelspec:
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 Tier 1 gives a local $\chi(I)$, with the transit rate $\Gamma_t$ of the beam waist as a
@@ -410,6 +410,48 @@ and the wing is fed mostly by fast atoms, which are less pumped than the average
 gives them. Only the radial profile was tested, not this velocity correlation.
 The closure error is a property of the BGK model, not of how tier 2 solves it, and
 {doc}`../reference/tier2-accuracy` lists it with the other errors.
+
+## Radiation trapping
+
+Tier 2 transports the ground state with the atoms. The fluorescence of the pumped atoms is a
+second transport, carried by photons, whose kernel has no single length and reaches the wall
+({doc}`radiation-trapping`). Tier 2 does not solve it.
+`build_pumping_table(..., rates=rates._replace(trapping=R))` adds a fixed trapping rate
+$R_\mathrm{trap}$ ({doc}`obe`) to the local generator $S$ at every node, so the same rate
+acts at every pixel and every intensity of the slab, and nothing ties it to the
+fluorescence: the closure $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$ exists for the
+tier-1 tables only ({doc}`tiers`). A model that carries both transports needs a photon
+kernel next to $G$, with an absorption $k(\nu)$ set by the transported populations
+([Dependence on the populations](radiation-trapping.md#dependence-on-the-populations)).
+
+The two transports compete. Trapped light alone, with the laser off and without spin
+exchange, relaxes the internal state of an atom to its steady state; its slowest mode sets
+how long a pumped ground state survives. Near the entrance window at 5 W and −2.5 GHz, the
+first iteration of [Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1) puts
+$R_\mathrm{trap}$ on the axis at 1.6e8 s⁻¹ (Voigt emission) to 4.3e8 s⁻¹ (Doppler core):
+
+```{code-cell} python
+:tags: [remove-input]
+from alkalichi.steady import assemble_liouvillian
+
+TRAPPED_ON_AXIS = (1.6e8, 4.3e8)  # s^-1, R_trap on the axis near the entrance, 5 W, -2.5 GHz: lowest Voigt and highest Doppler-core values, radiation-trapping.md "Fed back into tier 1"
+UM_PER_M = 1e6
+
+for trapped in TRAPPED_ON_AXIS:
+    dark = np.asarray(assemble_liouvillian(build_superoperators(basis), "D2", 0.0, 0.0, 0.0, 0.0, 0.0, trapped))
+    slowest = np.sort(-np.linalg.eigvals(dark).real)[1]  # [0] = 0 is the steady state
+    print(f"R_trap = {trapped:.2g} s^-1: slowest mode {slowest / trapped:.3f} R_trap = {slowest / transport.rate:.0f} gamma_c;"
+          f" flight u / rate = {UM_PER_M * transport.speed / slowest:.1f} um")
+```
+
+The slowest mode is 0.094 to 0.111 $R_\mathrm{trap}$, 16 to 35 times $\gamma_c$: a pumped
+atom loses its ground state within 7 to 16 µm of flight, long before its next
+velocity-changing collision ($\ell$ = 0.248 mm). There the ground state follows the local
+light, laser and trapped, the atoms carry little of it, and the nonlocality of the pumping
+is the photons'. Tier 2 with a fixed $R_\mathrm{trap}$ keeps the short ground-state memory but
+not the photons' nonlocality; with the default $R_\mathrm{trap} = 0$ it has neither. Off the axis and deeper
+in the cell the rate is lower and not settled
+([Coupling of slabs along $z$](radiation-trapping.md#coupling-of-slabs-along-z)).
 
 ## Two beams
 

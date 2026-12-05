@@ -180,7 +180,7 @@ the margin goes through the float64 check and its refinements as before.
   the FFT convolution's (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed.,
   Thm 24.2, forward and inverse transform of 1152² points, log2 = 20.3 stages, η ≈ 6.7u):
   with |u|, |m G*(λu)| and |δ| each at most 0.82 of the reference (diagnostic build), about
-  1.2e-5 of the reference: above the 1e-5 tolerance and 450 times the measured error, so it
+  1.2e-5 of the reference: above the 1e-5 tolerance and 91 times the measured error (1.32e-7), so it
   would accept no class. `metal.configure(host_check=True)` is the certified mode.
 
 Timed in one queue session on the M3 Max (16 threads, 19 classes × 5 populations, tolerance

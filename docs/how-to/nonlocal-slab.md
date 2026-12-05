@@ -15,6 +15,7 @@ per slab of the cell. This page builds the medium for the reference regime (150 
 ```{code-cell} python
 import math
 
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -26,8 +27,7 @@ from alkalichi.pumping import build_pumping_table
 ```{code-cell} python
 :tags: [remove-cell]
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 ## Build the medium
@@ -36,7 +36,7 @@ plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
    {func}`~alkalichi.pumping.build_pumping_table`: temperature in K, detuning in Hz from
    the default reference. It picks the Doppler mesh and the intensity nodes itself. For a
    natural-abundance or enriched cell, pass `rates=collision_rates(..., isotope_fraction=eta)`
-   ({doc}`cell-parameters`).
+   ({doc}`cell-parameters`). The table's intensity range is a limit: `chi_map` and `chi_maps` clamp any intensity above the table's top node to that node, without a warning (`intensity_max`, $10^6$ W/m² by default; for two beams $10^6$ W/m² on the fluid axis and $3\times10^7$ W/m² on the defect axis). Compare `intensity.max()` with the table before a run and rebuild with a larger `intensity_max` (`fluid_range`, `defect_range`).
 2. Get the transport of the cell with {func}`~alkalichi.nonlocal_chi.default_transport`;
    build a {class}`~alkalichi.nonlocal_chi.Transport` yourself to change the speed, the
    collision rate or the cell radius.
@@ -137,7 +137,7 @@ separate: about five.
 
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
 built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
-only method on a radial grid or for a traced intensity under `jax.jit`); both agree to the
+only method on a radial grid or when the extension is not built); both agree to the
 tolerance, and a state from one method starts the other. Treat the state as opaque (cut
 its history with `state.restart()` as above): with `method="native"` its `deviation` is a
 NumPy array packed on the cell's pixels, not a box.
@@ -212,9 +212,8 @@ float64. A state of either dtype, or of another method, starts any method. Its $
 `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
 three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
 `host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
-one: at 512² a slab takes 89 ms at 0.05 W and at 0.01 W (91 ms at 5 W), where a drive formed in
-float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (134 and
-256 ms); at 256² 25 and 24 ms (35 and 69 ms) (`bench_slab_march.py --power`, quadratic start,
+one (measured at the drive-table commit: 89 ms at 0.05 W and 0.01 W against 91 ms at 5 W at 512²; not re-timed after the later lanes and merged-start changes), where a drive formed in
+float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (`bench_slab_march.py --power`, quadratic start,
 medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 7.4, 18.3 and
 84.5 ms at 128², 256² and 512², its start included (16.1, 46.3 and 198 ms with `host_check`),
 against 17.1, 64.4 and 271 ms with `"native"` before its start pass (4 and 16 ms at 256² and

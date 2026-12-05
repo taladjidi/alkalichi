@@ -8,14 +8,14 @@ kernelspec:
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
 FLUID_COLOUR, DEFECT_COLOUR = "C5", "C0"  # D2 fluid and D1 defect, as in physical-system
 
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 A weak wide beam on the D2 line (the fluid) and a strong narrow beam on the D1 line (the
@@ -460,3 +460,29 @@ for s, name in ((SIGMA_DEFAULT, "default"), (SIGMA_SE, "sigma_SE")):
 
 The slaving of the fast variables sets the limit of these numbers for the strong defect:
 what remains after the correction is listed under Accuracy above.
+
+## Radiation trapping
+
+Each line has its own trapped light: a D2 photon is absorbed again only on D2, a D1 photon
+only on D1. The generator of a Doppler class therefore takes one trapping rate per line,
+$(R_{\mathrm{trap},f}, R_{\mathrm{trap},d})$ on (D2, D1), each with the term of {doc}`obe`
+built on the decay of that line (argument `trapping` of
+{func}`~alkalichi.pumping.two_beam_pumping`). The lines share the ground state, so the
+trapped light of either one pumps the populations that both beams read. The trapped D2 light
+is absorbed on all the hyperfine lines of D2, so it repumps F = 1 as well as depumping
+F = 2 ([The local limit](radiation-trapping.md#the-local-limit)) and moves the populations
+the defect reads. Fine-structure mixing, which would turn D2 light into D1 light, is left out
+([What is left out](radiation-trapping.md#what-is-left-out)).
+
+The tables and the results of this page have no trapped light.
+{func}`~alkalichi.pumping.build_two_beam_table` takes the
+{func}`~alkalichi.susceptibility.collision_rates` of each line, whose trapping rate is 0,
+and has no argument to change it; the slaving check under **Accuracy** passes
+`trapping=jnp.zeros(2)` because the full Liouvillian it is compared with is built without
+trapping. Setting both rates in {func}`~alkalichi.pumping.two_beam_pumping` gives the slow
+generator, readouts and trace of one class in the trapped light of both lines, at fixed
+rates as tier 2 has for one beam ({doc}`nonlocal`, radiation trapping): nothing ties them to
+the fluorescence of either beam. {doc}`radiation-trapping` computes the rate for one D2 beam,
+5 W at −2.5 GHz, where it is at least a hundred transit rates on the axis near the entrance.
+The fluid here is farther from resonance (−8 GHz), and neither its trapped rate nor that of
+the defect on D1 is computed.

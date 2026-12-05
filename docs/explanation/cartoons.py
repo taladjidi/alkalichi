@@ -4,7 +4,7 @@ The pages compute every number with alkalichi and pass it in; this module only d
 checks that a printed fraction is exact, exact_fraction). Executed MyST-NB pages run in
 their own directory, so a page of docs/explanation imports it with ``from cartoons import ...``.
 Within a figure each colour has one meaning (the role constants below), taken from the pages'
-tableau-colorblind10 cycle. Each figure function returns its figure; the page shows it with
+figstyle roles. Each figure function returns its figure; the page shows it with
 ``plt.show()``.
 """
 
@@ -13,6 +13,14 @@ from fractions import Fraction
 
 import matplotlib.pyplot as plt
 import numpy as np
+from figstyle import (
+    ATOM_COLOUR,
+    FLUORESCENCE_COLOUR,
+    GUIDE_COLOUR,
+    PROBE_COLOUR,
+    PUMP_COLOUR,
+    SECOND_ATOM_COLOUR,
+)
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.patches import (
@@ -24,22 +32,14 @@ from matplotlib.patches import (
     Wedge,
 )
 
-# Colour roles, tableau-colorblind10 cycle (matplotlib style of the pages).
-LASER_COLOUR = "C1"  # orange: the driving laser (the pump) and its absorption arrows
-# Mid blue: light that is not the drive, spontaneous photons (wavy) and the weak probe (thin).
-WEAK_LIGHT_COLOUR = "C4"
+# Colour roles shared with the pages are in figstyle; the rest are local to the cartoons.
 BEAM_FILL = "C8"  # light orange: peak of a beam's intensity
-ATOM_COLOUR = "C0"  # blue: an atom, its electron, its path and its curves
-# Mid blue as the weak light (the cycle has three hues): no figure has both a second atom and
-# weak light, and light blue is too faint on white for a label.
-SECOND_ATOM_COLOUR = "C4"
 COLLISION_COLOUR = "C3"  # dark grey: collisions between atoms and what they move
 NUCLEUS_COLOUR = "C2"  # light grey: nucleus of a spin cartoon
 # Light blue, light orange, light grey: one shade per group of rates, in the order of the
 # groups (atomic populations, optical coherences, motion); that figure has no atom or beam.
 BAND_COLOURS = ("C7", "C8", "C9")
 LEVEL_COLOUR = "k"
-GUIDE_COLOUR = "0.45"  # dashed paths, circles, virtual levels, axis labels
 BACKGROUND = "white"
 PRIME = "\u2032"  # prime of F', escaped for ruff RUF001
 
@@ -370,7 +370,7 @@ def draw_arrow(
     )
 
 
-def draw_wavy_arrow(ax, start, end, colour=WEAK_LIGHT_COLOUR):
+def draw_wavy_arrow(ax, start, end, colour=FLUORESCENCE_COLOUR):
     """Draws a photon: a sine wave from start that ends in a straight arrow head at end.
 
     The wave holds a whole number of periods, close to WAVE_PERIODS_PER_UNIT per unit of
@@ -525,7 +525,7 @@ def light_figure(rabi_text):
     new_cartoon(ax, LIGHT_XLIM, LIGHT_YLIM)
     x0, x1, y, half = LIGHT_BEAM
     draw_beam_side(ax, (x0, x1), y, half)
-    draw_arrow(ax, (LIGHT_K_ARROW[0], y), (LIGHT_K_ARROW[1], y), LASER_COLOUR)
+    draw_arrow(ax, (LIGHT_K_ARROW[0], y), (LIGHT_K_ARROW[1], y), PUMP_COLOUR)
     ax.text(
         LIGHT_K_ARROW[1],
         y + half + LABEL_PAD,
@@ -533,7 +533,7 @@ def light_figure(rabi_text):
         ha="right",
         va="bottom",
         fontsize=LABEL_SIZE,
-        color=LASER_COLOUR,
+        color=PUMP_COLOUR,
     )
     draw_atom(ax, (LIGHT_ATOM_X, y), ATOM_COLOUR)
     draw_arrow(
@@ -558,7 +558,7 @@ def light_figure(rabi_text):
         ax,
         (LIGHT_DRIVE_X, LIGHT_GROUND_Y),
         (LIGHT_DRIVE_X, LIGHT_VIRTUAL_Y),
-        LASER_COLOUR,
+        PUMP_COLOUR,
     )
     ax.text(
         LIGHT_DRIVE_X - LABEL_PAD,
@@ -567,7 +567,7 @@ def light_figure(rabi_text):
         ha="right",
         va="center",
         fontsize=LABEL_SIZE,
-        color=LASER_COLOUR,
+        color=PUMP_COLOUR,
     )
     draw_gap(ax, LIGHT_GAP_X, LIGHT_EXCITED_Y, LIGHT_VIRTUAL_Y, r"$\Delta - kv < 0$")
     ax.text(
@@ -602,7 +602,7 @@ def decay_arrows(ax, x, y_top, ends, labels, spread):
             ha="left",
             va="center",
             fontsize=LABEL_SIZE,
-            color=WEAK_LIGHT_COLOUR,
+            color=FLUORESCENCE_COLOUR,
         )
 
 
@@ -632,7 +632,7 @@ def draw_hyperfine_ladder(ax, laser_label):
         ha="right",
         va="bottom",
         fontsize=LABEL_SIZE,
-        color=LASER_COLOUR,
+        color=PUMP_COLOUR,
     )
 
 
@@ -653,7 +653,7 @@ def draw_drive(ax, fp, x, spread, branching, lw):
         ax,
         (laser_x, DECAY_GROUND_Y[2]),
         (laser_x, DECAY_EXCITED_Y[fp]),
-        LASER_COLOUR,
+        PUMP_COLOUR,
         lw=lw,
     )
     targets = sorted((f for f in DECAY_GROUND_Y if (fp, f) in branching), reverse=True)
@@ -1466,37 +1466,39 @@ def setup_figure(equation):
         (SETUP_MIRROR_X, SETUP_PUMP_Y),
         (SETUP_PUMP_END, SETUP_PUMP_Y),
     ]
-    draw_ray(ax, pump, LASER_COLOUR, PUMP_LW)
+    draw_ray(ax, pump, PUMP_COLOUR, PUMP_LW)
     probe = [
         (SETUP_SPLITTER_X, axis),
         (SETUP_SPLITTER_X, SETUP_PROBE_Y),
         (SETUP_DIODE[0], SETUP_PROBE_Y),
     ]
-    draw_ray(ax, probe, WEAK_LIGHT_COLOUR, PROBE_LW)
+    draw_ray(ax, probe, PROBE_COLOUR, PROBE_LW)
     draw_label(
         ax,
         (np.mean([SETUP_CELL[1], SETUP_MIRROR_X]), SETUP_PUMP_Y + LABEL_PAD),
         "pump",
-        LASER_COLOUR,
+        PUMP_COLOUR,
         "bottom",
     )
     draw_label(
         ax,
         (np.mean([SETUP_SPLITTER_X, SETUP_CELL[0]]), SETUP_PROBE_Y - LABEL_PAD),
         "probe",
-        WEAK_LIGHT_COLOUR,
+        PROBE_COLOUR,
         "top",
     )
-    draw_atom(ax, SETUP_ATOM, ATOM_COLOUR, SETUP_ATOM_RADIUS)
+    draw_atom(ax, SETUP_ATOM, LEVEL_COLOUR, SETUP_ATOM_RADIUS)
     tip = (SETUP_ATOM[0] + SETUP_VELOCITY, SETUP_ATOM[1])
-    draw_arrow(ax, (SETUP_ATOM[0] + SETUP_ATOM_RADIUS, SETUP_ATOM[1]), tip, ATOM_COLOUR)
+    draw_arrow(
+        ax, (SETUP_ATOM[0] + SETUP_ATOM_RADIUS, SETUP_ATOM[1]), tip, LEVEL_COLOUR
+    )
     ax.text(
         tip[0] + LABEL_PAD,
         tip[1],
         "$v$",
         va="center",
         fontsize=LABEL_SIZE,
-        color=ATOM_COLOUR,
+        color=LEVEL_COLOUR,
     )
     draw_label(ax, (np.mean(SETUP_XLIM), SETUP_EQUATION_Y), equation)
     return fig
@@ -1513,21 +1515,21 @@ def draw_class(ax, x, frequency, shift, label):
         label: Name of the class.
     """
     draw_arrow(
-        ax, (x, CLASSES_GROUND_Y), (x, frequency + shift), LASER_COLOUR, lw=PUMP_LW
+        ax, (x, CLASSES_GROUND_Y), (x, frequency + shift), PUMP_COLOUR, lw=PUMP_LW
     )
     probe_x = x + CLASSES_PAIR_GAP
     draw_arrow(
         ax,
         (probe_x, CLASSES_GROUND_Y),
         (probe_x, frequency - shift),
-        WEAK_LIGHT_COLOUR,
+        PROBE_COLOUR,
         lw=PROBE_LW,
     )
     draw_label(
         ax,
         (x + CLASSES_PAIR_GAP / 2, CLASSES_GROUND_Y - LABEL_PAD),
         label,
-        ATOM_COLOUR,
+        LEVEL_COLOUR,
         "top",
     )
 
@@ -1566,7 +1568,7 @@ def classes_figure(equations):
     draw_level(ax_cross, CLASSES_LEVEL_X, middle, r"$\nu$", GUIDE_COLOUR, "--")
     for x, sign, label in zip(CLASSES_CROSS_X, (1, -1), ("$+v$", "$-v$"), strict=True):
         draw_class(ax_cross, x, middle, sign * shift, label)
-    beams = ((LASER_COLOUR, PUMP_LW), (WEAK_LIGHT_COLOUR, PROBE_LW))
+    beams = ((PUMP_COLOUR, PUMP_LW), (PROBE_COLOUR, PROBE_LW))
     handles = [Line2D([], [], color=colour, lw=lw) for colour, lw in beams]
     fig.legend(
         handles,
@@ -1654,7 +1656,7 @@ def draw_wave(ax, x_span, y, amplitude):
         amplitude: Half height, data units.
     """
     x = np.linspace(*x_span, DENSE_WAVE_POINTS)
-    ax.plot(x, y + amplitude * np.sin(TURN * x), color=LASER_COLOUR, lw=ARROW_LW)
+    ax.plot(x, y + amplitude * np.sin(TURN * x), color=PUMP_COLOUR, lw=ARROW_LW)
 
 
 def dense_atoms_figure(atoms, near_field, bars, lines):
@@ -1704,7 +1706,7 @@ def dense_atoms_figure(atoms, near_field, bars, lines):
         r"light, $\lambda$",
         va="center",
         fontsize=LABEL_SIZE,
-        color=LASER_COLOUR,
+        color=PUMP_COLOUR,
     )
     for y, (label, length) in zip(DENSE_BAR_Y, bars.items(), strict=True):
         draw_scale_bar(ax, (0.0, y), length, label, LABEL_PAD, DENSE_BAR_STYLE)
@@ -1748,7 +1750,7 @@ def wing_figure(detuning, absorption, natural, laser, impact_edge, share_text):
     ax.semilogy(
         detuning, natural, **WING_NATURAL_STYLE, label=r"natural wing only, $\Gamma$"
     )
-    ax.axvline(laser, color=LASER_COLOUR, lw=ARROW_LW, label="laser")
+    ax.axvline(laser, color=PUMP_COLOUR, lw=ARROW_LW, label="laser")
     low, high = (
         np.interp(laser, detuning, natural),
         np.interp(laser, detuning, absorption),
@@ -1811,12 +1813,12 @@ def source_figure(rayleigh_text, line_text, equation):
     new_cartoon(ax, SOURCE_XLIM, SOURCE_YLIM)
     draw_level(ax, SOURCE_LEVEL_X, SOURCE_GROUND_Y, "$g$")
     draw_level(ax, SOURCE_LEVEL_X, SOURCE_EXCITED_Y, "$e$")
-    draw_level(ax, SOURCE_LEVEL_X, SOURCE_VIRTUAL_Y, colour=LASER_COLOUR, ls="--")
+    draw_level(ax, SOURCE_LEVEL_X, SOURCE_VIRTUAL_Y, colour=PUMP_COLOUR, ls="--")
     draw_arrow(
         ax,
         (SOURCE_LASER_X, SOURCE_GROUND_Y),
         (SOURCE_LASER_X, SOURCE_VIRTUAL_Y),
-        LASER_COLOUR,
+        PUMP_COLOUR,
     )
     ax.text(
         SOURCE_LASER_X - LABEL_PAD,
@@ -1826,17 +1828,17 @@ def source_figure(rayleigh_text, line_text, equation):
         ha="right",
         va="center",
         fontsize=LABEL_SIZE,
-        color=LASER_COLOUR,
+        color=PUMP_COLOUR,
     )
     draw_gap(
-        ax, SOURCE_GAP_X, SOURCE_EXCITED_Y, SOURCE_VIRTUAL_Y, r"$\Delta$", LASER_COLOUR
+        ax, SOURCE_GAP_X, SOURCE_EXCITED_Y, SOURCE_VIRTUAL_Y, r"$\Delta$", PUMP_COLOUR
     )
     draw_photon(
         ax,
         SOURCE_RAYLEIGH_X,
         SOURCE_VIRTUAL_Y,
         SOURCE_GROUND_Y,
-        LASER_COLOUR,
+        PUMP_COLOUR,
         rayleigh_text,
     )
     draw_arrow(
@@ -1859,7 +1861,7 @@ def source_figure(rayleigh_text, line_text, equation):
         SOURCE_COLLISION_X + SOURCE_PHOTON_DX,
         SOURCE_EXCITED_Y,
         SOURCE_GROUND_Y,
-        WEAK_LIGHT_COLOUR,
+        FLUORESCENCE_COLOUR,
         line_text,
     )
     for y, line in zip(SOURCE_TEXT_Y, equation, strict=True):
@@ -1882,7 +1884,9 @@ def draw_walk(ax, path, waist, cell_radius, title):
     new_cartoon(ax, (-extent, extent), (-extent, extent))
     draw_beam_section(ax, waist, cell_radius)
     wall = draw_wall(ax, cell_radius)
-    (line,) = ax.plot(*path.T, color=WEAK_LIGHT_COLOUR, lw=WALK_PATH_LW, zorder=ARROW_Z)
+    (line,) = ax.plot(
+        *path.T, color=FLUORESCENCE_COLOUR, lw=WALK_PATH_LW, zorder=ARROW_Z
+    )
     line.set_clip_path(wall)
     draw_atom(ax, path[0], ATOM_COLOUR, WALK_ATOM_RADIUS * cell_radius)
     ax.set_title(title, fontsize=LABEL_SIZE)
@@ -1992,7 +1996,9 @@ def draw_flight(ax, start, end, gap_start, gap_end):
         gap_end: Length left free at the end, data units.
     """
     along = (end - start) / np.hypot(*(end - start))
-    draw_arrow(ax, start + gap_start * along, end - gap_end * along, WEAK_LIGHT_COLOUR)
+    draw_arrow(
+        ax, start + gap_start * along, end - gap_end * along, FLUORESCENCE_COLOUR
+    )
 
 
 def label_flight(ax, start, end, text):
@@ -2013,7 +2019,7 @@ def label_flight(ax, start, end, text):
         ha="right" if normal[0] < 0 else "left",
         va="center",
         fontsize=LABEL_SIZE,
-        color=WEAK_LIGHT_COLOUR,
+        color=FLUORESCENCE_COLOUR,
     )
 
 
@@ -2039,7 +2045,7 @@ def draw_flights(ax, source, targets, wall, flight_names):
         flight_names[1],
         va="center",
         fontsize=LABEL_SIZE,
-        color=WEAK_LIGHT_COLOUR,
+        color=FLUORESCENCE_COLOUR,
     )
     draw_atom(ax, source, ATOM_COLOUR, OPERATOR_ATOM_RADIUS)
 

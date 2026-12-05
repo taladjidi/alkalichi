@@ -17,6 +17,7 @@ the clone (see {doc}`../index` for the install). Each step says what you should 
 ## Imports
 
 ```{code-cell} python
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -26,8 +27,7 @@ from alkalichi.table import build_chi_table, interpolate_chi, table_intensities
 ```{code-cell} python
 :tags: [remove-cell]
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 ## Build the table

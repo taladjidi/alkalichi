@@ -12,6 +12,7 @@ radius) in m, and `detuning` in Hz from `detuning_reference` (by default the ⁸
 F = 2 → F′ = 3 transition; {doc}`detuning` covers the others).
 
 ```{code-cell} python
+import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -24,8 +25,7 @@ from alkalichi.table import build_chi_table, production_basis, table_intensities
 ```{code-cell} python
 :tags: [remove-cell]
 %config InlineBackend.figure_formats = ["svg"]
-plt.style.use("tableau-colorblind10")
-plt.rcParams.update({"figure.facecolor": "white", "figure.figsize": (6.4, 3.6)})
+figstyle.apply()
 ```
 
 ## See the rates a cell gives
