@@ -5,7 +5,6 @@ import dataclasses
 import functools
 import gc
 import inspect
-import math
 import pickle
 import re
 from unittest import mock
@@ -47,6 +46,8 @@ from conftest import (
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SLAB_MAX_RESTART,
+    chi_error,
+    gaussian,
     operator_residuals,
 )
 
@@ -172,10 +173,6 @@ UNIT_SLAB_RTOL = (
 )
 
 
-def _gaussian(radius, power, waist):
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
-
-
 @functools.cache
 def _table():
     return build_pumping_table(TEMPERATURE, DETUNING)
@@ -211,17 +208,10 @@ def _solve(
     )  # fmt: skip
 
 
-def _chi_error(chi, reference, chi_zero):
-    reference = np.asarray(reference)
-    return (
-        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
-    )
-
-
 @pytest.mark.parametrize("window", [64, 128])
 def test_native_matches_jax_cold_and_warm(window):
     medium, radius = _medium(window)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     jax_cold, jax_state = chi_map(medium, intensity, method="jax")
     jax_warm, _ = chi_map(medium, WARM_FACTOR * intensity, jax_state, method="jax")
     cold, state = chi_map(medium, intensity, method="native")
@@ -230,16 +220,14 @@ def test_native_matches_jax_cold_and_warm(window):
         (cold, jax_cold, state),
         (warm, jax_warm, warm_state),
     ):
-        assert (
-            _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-        )
+        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
         assert solved.residual <= SOLVE_TOLERANCE
         assert np.asarray(chi).shape == (window, window)
 
 
 def test_dwell_time_matches_jax():
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     grid, table = medium.grid, medium.table
     *_, tau = _slab_data(
         intensity, table.intensities, table.generator, table.readout, table.trace,
@@ -266,7 +254,7 @@ def test_own_state_costs_one_call_per_class():
     first operator call meets the tolerance, so no class runs a cycle.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     n_velocity = medium.table.n_velocity
     cold = _solve(medium, intensity)
     again = _solve(medium, intensity, cold.deviation)
@@ -279,7 +267,7 @@ def test_own_state_costs_one_call_per_class():
 
 def test_states_hand_over_between_methods():
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     _, jax_state = chi_map(medium, intensity, method="jax")
     _, native_state = chi_map(medium, intensity, method="native")
     reference, _ = chi_map(medium, WARM_FACTOR * intensity, method="jax")
@@ -290,9 +278,7 @@ def test_states_hand_over_between_methods():
         medium, WARM_FACTOR * intensity, native_state, method="jax"
     )
     for chi in (from_jax, from_native):
-        assert (
-            _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-        )
+        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     assert packed.deviation.shape == native_state.deviation.shape
     assert box.deviation.shape == jax_state.deviation.shape
 
@@ -382,7 +368,7 @@ def test_march_extrapolates_the_initial_guess(methods):
     """
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
-        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
         for k in range(MARCH_SLABS)
     )
     state = None
@@ -404,7 +390,7 @@ def test_march_extrapolates_the_initial_guess(methods):
     previous, linear, quadratic = calls
     assert quadratic < linear < previous
     cold, _ = chi_map(medium, last, method=method)
-    assert _chi_error(chi, cold, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    assert chi_error(chi, cold, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     assert solved.residual <= SOLVE_TOLERANCE
     assert solved.history[0] is state.deviation
     assert solved.history[1] is state.history[0]
@@ -467,11 +453,11 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
     method, grid, factor = case
     medium, radius = _weak_medium(grid)
     *earlier, last = (
-        _gaussian(radius, POWER * WEAK_SCALE * ABSORBED_DRIFT**k, WAIST)
+        gaussian(radius, POWER * WEAK_SCALE * ABSORBED_DRIFT**k, WAIST)
         for k in range(MARCH_SLABS)
     )
     fine_radius = radius if factor == 1 else _fine_radius(factor)
-    passed = _gaussian(
+    passed = gaussian(
         fine_radius, POWER * WEAK_SCALE * ABSORBED_DRIFT ** (MARCH_SLABS - 1), WAIST
     )
     state = None
@@ -489,7 +475,7 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
 
 def test_default_method_and_fallback(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "native"
     traced = []
     jax.jit(lambda i: traced.append(_default_method(medium, i, SOLVE_TOLERANCE)) or i)(
@@ -505,7 +491,7 @@ def test_default_method_and_fallback(monkeypatch):
 
 def test_rejects_bad_methods_states_and_arrays(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     table = medium.table
     with pytest.raises(ValueError, match="unknown method"):
         chi_map(medium, intensity, method="fast")
@@ -529,7 +515,7 @@ def test_rejects_bad_methods_states_and_arrays(monkeypatch):
 
 def test_slab_lives_and_dies_with_its_medium():
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     chi_map(medium, intensity, method="native")
     slab_id = medium.slabs["native"]
     chi_map(medium, intensity, method="native")
@@ -546,7 +532,7 @@ def test_slab_lives_and_dies_with_its_medium():
 
 def test_non_finite_residual_raises():
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     holed = intensity.copy()
     holed[3, 3] = np.nan
     for method in ("native", "jax"):
@@ -563,7 +549,7 @@ def test_non_finite_residual_raises():
 
 def test_per_node_arrays_need_the_slab_nodes():
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     table = medium.table
     with pytest.raises(ValueError, match="the generator's nodes"):
         _solve(medium, intensity, readout=table.readout[:2])
@@ -578,7 +564,7 @@ def test_per_node_arrays_need_the_slab_nodes():
 )
 def test_copies_create_their_own_slab(duplicate):
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     chi, _ = chi_map(medium, intensity, method="native")
     original = medium.slabs["native"]
     twin = duplicate(medium)
@@ -593,7 +579,7 @@ def test_copies_create_their_own_slab(duplicate):
 def test_kept_basis_gives_a_fresh_slabs_answer():
     """The slab keeps its Krylov vectors between solves, remapped when restart changes."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     _solve(medium, intensity, restart=SHORT_RESTART)
     _solve(medium, intensity)
     kept = _solve(medium, intensity)
@@ -604,7 +590,7 @@ def test_kept_basis_gives_a_fresh_slabs_answer():
 
 def test_chi_and_state_are_bitwise_at_any_thread_count():
     medium, radius = _medium(64)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     reference = _solve(medium, intensity, n_threads=THREAD_COUNTS[0])
     for n_threads in THREAD_COUNTS[1:]:
         solution = _solve(medium, intensity, n_threads=n_threads)
@@ -616,7 +602,7 @@ def test_reported_residual_is_the_operators():
     """Cold and from a march's start, the reported residual is max_v operator_residuals."""
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
-        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
         for k in range(MARCH_SLABS)
     )
     state = None
@@ -632,7 +618,7 @@ def test_reported_residual_is_the_operators():
 
 def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     reference = _solve(medium, intensity)
     short = _solve(medium, intensity, restart=SHORT_RESTART)
     assert short.residual <= SOLVE_TOLERANCE
@@ -640,7 +626,7 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     assert short.residual == pytest.approx(
         operator_residuals(medium, intensity, short.deviation).max(), abs=RESIDUAL_ATOL
     )
-    error = _chi_error(short.chi, reference.chi, medium.chi_zero)
+    error = chi_error(short.chi, reference.chi, medium.chi_zero)
     assert error <= CHI_SLACK * SOLVE_TOLERANCE
     cut = _solve(medium, intensity, restart=SHORT_RESTART, max_restarts=1)
     n_velocity = medium.table.generator.shape[1]
@@ -676,7 +662,7 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
     basis before its estimate meets the tolerance.
     """
     medium, radius = _medium(SMALL_WINDOW, SPIN_EXCHANGE_CROSS_SECTION)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     solved = _solve(
         medium,
         intensity,
@@ -833,7 +819,7 @@ def test_combine_copies_a_misaligned_array():
 def test_overwrite_writes_the_solution_over_the_start():
     """ak_slab_solve may write over its initial: each class reads its slice before writing it."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     _, state = chi_map(medium, intensity, method="native")
     warm = WARM_FACTOR * intensity
     reference = _solve(medium, warm, state.deviation)
@@ -871,7 +857,7 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     """
     medium, radius = _medium(SMALL_WINDOW)
     *earlier, last = (
-        _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
         for k in range(MARCH_SLABS)
     )
     state, states, kept, calls = None, [], [], []
@@ -897,4 +883,4 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     )
     reference = _solve(medium, last, numpy_start)
     assert calls[-1][1].operator_calls == reference.operator_calls
-    assert _chi_error(chi, reference.chi, medium.chi_zero) <= START_CHI_RTOL
+    assert chi_error(chi, reference.chi, medium.chi_zero) <= START_CHI_RTOL

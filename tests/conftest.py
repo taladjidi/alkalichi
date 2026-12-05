@@ -9,6 +9,7 @@ destroy, the library's ak_direct and ak_plan_destroy, which only the tests call.
 import ctypes
 import dataclasses
 import functools
+import math
 import os
 import shutil
 from math import pi
@@ -110,6 +111,19 @@ def chi_from_readout(readout_x, rabi):
         / (VACUUM_PERMITTIVITY * HBAR)
         * readout_x
         / rabi
+    )
+
+
+def gaussian(radius, power, waist):
+    """Intensity (W/m^2) of a Gaussian beam of power (W) and waist (m) at radius (m)."""
+    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
+
+
+def chi_error(chi, reference, chi_zero):
+    """Largest |chi - reference| over the largest |reference - chi_zero|."""
+    reference = np.asarray(reference)
+    return (
+        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
     )
 
 

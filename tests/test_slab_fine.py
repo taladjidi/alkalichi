@@ -33,6 +33,8 @@ from conftest import (
     OWNER_POWER as POWER,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
+    chi_error,
+    gaussian,
 )
 from test_slab_metal import BEAMS, WEAK_POWER, _profile
 
@@ -126,10 +128,6 @@ def _table():
     return build_pumping_table(TEMPERATURE, DETUNING)
 
 
-def _gaussian(radius, power, waist):
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
-
-
 def _fine(axis, factor):
     """Fine axis whose every factor-th point is axis."""
     return axis[0] + np.arange(axis.size * factor) * ((axis[1] - axis[0]) / factor)
@@ -154,14 +152,7 @@ def _edge():
 def _fine_intensity(x, y, factors, power=POWER, centre=0.0):
     """The Gaussian beam on the fine window, centred at (centre, centre)."""
     fine_x, fine_y = _fine(x, factors[0]) - centre, _fine(y, factors[1]) - centre
-    return _gaussian(np.hypot(fine_x[:, None], fine_y[None, :]), power, WAIST)
-
-
-def _chi_error(chi, reference, chi_zero):
-    reference = np.asarray(reference)
-    return (
-        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
-    )
+    return gaussian(np.hypot(fine_x[:, None], fine_y[None, :]), power, WAIST)
 
 
 def _fine_chi(
@@ -274,7 +265,7 @@ def _native_error(medium, box, fine, factors, intensity, select):
     readout, trace = _fine_tables(table, jnp.asarray(intensity))
     reference = _chi(jnp.asarray(fine), jnp.asarray(table.thermal), readout, trace)
     chi = _fine_chi(medium, intensity, factors, native.pack(medium.mask, box))
-    return _chi_error(
+    return chi_error(
         np.asarray(chi)[select], np.asarray(reference)[select], medium.chi_zero
     )
 
@@ -404,7 +395,7 @@ def test_library_matches_the_jax_reference(method, window):
     intensity = _fine_intensity(x, x, (2, 3), centre=centre)
     reference, _ = chi_map(medium, intensity, method="jax")
     chi, state = chi_map(medium, intensity, method=method)
-    assert _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     # The method's own slab solved it (no fallback); "cuda" read chi out on the GPU (no CPU
     # slab exists) and keeps its state on the device, the others on the host.
     assert method in medium.slabs
@@ -433,7 +424,7 @@ def test_metal_readout_matches_native(beam, power, window, factors, state):
     chi = _fine_chi(medium, intensity, factors, deviation, method="metal")
     assert chi.dtype == np.complex128
     assert chi.shape == intensity.shape
-    assert _chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
+    assert chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
 
 
 @NEEDS_METAL
@@ -448,7 +439,7 @@ def test_metal_readout_spans_several_bands():
     intensity = _profile("gaussian", fine_x, fine_y, POWER, WAIST)
     reference = _fine_chi(medium, intensity, BAND_FACTORS, state.deviation)
     chi = _fine_chi(medium, intensity, BAND_FACTORS, state.deviation, method="metal")
-    assert _chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
+    assert chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
 
 
 @NEEDS_METAL
@@ -468,7 +459,7 @@ def test_fine_readout_approaches_the_fine_solve():
     intensity = _fine_intensity(x, x, (1, 1))
     reference, _ = chi_map(_medium(x, x), intensity, tolerance=FINE_SOLVE_TOLERANCE)
     chi, _ = chi_map(medium, intensity, tolerance=FINE_SOLVE_TOLERANCE)
-    assert _chi_error(chi, reference, medium.chi_zero) <= FINE_SOLVE_ERROR
+    assert chi_error(chi, reference, medium.chi_zero) <= FINE_SOLVE_ERROR
 
 
 @pytest.mark.parametrize("factors", FACTORS)
@@ -497,7 +488,7 @@ def test_uniform_deviation_is_read_out_up_to_the_wall(factors):
             jnp.asarray(expected), jnp.asarray(table.thermal), readout, trace
         )
         chi = _fine_chi(medium, intensity, factors, native.pack(medium.mask, box))
-        assert _chi_error(chi, reference, medium.chi_zero) <= POLYNOMIAL_RTOL
+        assert chi_error(chi, reference, medium.chi_zero) <= POLYNOMIAL_RTOL
 
 
 @NEEDS_NATIVE
@@ -525,11 +516,9 @@ def test_state_is_the_windows_and_starts_the_next_slab(method):
     )
     warm, warm_state = chi_map(medium, intensity, initial=state, method=method)
     assert warm_state.history[0] is state.deviation
-    assert _chi_error(warm, chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    assert chi_error(warm, chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     window, _ = chi_map(medium, intensity[::2, ::2], initial=warm_state, method="jax")
-    assert (
-        _chi_error(window, coarse_chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-    )
+    assert chi_error(window, coarse_chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
 
 
 @pytest.mark.parametrize("method", [*FINE_METHODS, METAL, CUDA])
@@ -544,9 +533,9 @@ def test_state_of_a_same_shape_call_starts_a_fine_call_and_back(method):
     chi, _ = chi_map(medium, intensity, method=method)
     warm, warm_state = chi_map(medium, intensity, initial=coarse_state, method=method)
     assert warm_state.history[0] is coarse_state.deviation
-    assert _chi_error(warm, chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    assert chi_error(warm, chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     back, _ = chi_map(medium, intensity[::2, ::2], initial=warm_state, method=method)
-    assert _chi_error(back, coarse_chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    assert chi_error(back, coarse_chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     other = _medium(x[::2], x[::2])
     with pytest.raises(ValueError, match="fits neither"):
         chi_map(other, intensity, initial=coarse_state, method=method)
@@ -617,7 +606,7 @@ def test_cuda_readout_is_the_cpu_readout_of_the_same_deviation(
     )
     assert isinstance(chi, np.ndarray)
     assert chi.dtype == np.complex128
-    assert _chi_error(chi, expected, medium.chi_zero) <= bound
+    assert chi_error(chi, expected, medium.chi_zero) <= bound
 
 
 @NEEDS_CUDA

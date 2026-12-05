@@ -40,8 +40,8 @@ from conftest import (
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
+    gaussian,
 )
-from test_nonlocal_chi import _gaussian
 
 NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 ISOTOPE_RTOL = (
@@ -324,10 +324,10 @@ def _reduction_grid(case):
     """Grid, intensity and chi_map method of a case: the plane window of a method, or "radial"."""
     if case == "radial":
         grid = radial_grid(RADIAL_NODES, RADIAL_EXTENT)
-        return grid, _gaussian(grid.r, POWER, WAIST), None
+        return grid, gaussian(grid.r, POWER, WAIST), None
     else:
         x = (np.arange(WINDOW) - WINDOW_CENTRE) * (WINDOW_WIDTH / WINDOW)
-        intensity = _gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST)
+        intensity = gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST)
         return plane_grid(x, x, CELL_RADIUS), intensity, case
 
 

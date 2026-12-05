@@ -58,6 +58,7 @@ from conftest import (
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH,
+    gaussian,
 )
 from jax import tree_util
 from scipy import integrate, special
@@ -190,10 +191,6 @@ def _tier1(intensity):
         return complex(susceptibility(intensity, **kwargs))
 
 
-def _gaussian(radius, power, waist):
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
-
-
 @pytest.mark.parametrize("method", PLANE_METHODS)
 def test_no_transport_is_tier1_per_pixel(method):
     x = np.linspace(-1e-3, 1e-3, 4)
@@ -244,7 +241,7 @@ def test_ground_population_is_conserved():
     medium = nonlocal_medium(
         RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
     )
-    _, state = chi_map(medium, _gaussian(RADIAL.r, 1.0, WAIST), tolerance=1e-10)
+    _, state = chi_map(medium, gaussian(RADIAL.r, 1.0, WAIST), tolerance=1e-10)
     deviation = np.asarray(state.deviation)
     # The total of every sublevel is 1^T orbit delta: weight each kept population by its multiplicity.
     total = np.einsum("g,vg...->v...", CONSERVING_TABLE.orbit.sum(axis=0), deviation)
@@ -281,7 +278,7 @@ def test_warm_start_and_nonconvergence():
         medium,
         convolve=tree_util.Partial(_counting_convolve, inner=medium.convolve),
     )
-    intensity = _gaussian(RADIAL.r, 1.0, WAIST)
+    intensity = gaussian(RADIAL.r, 1.0, WAIST)
     chi, state, cold = _convolutions(counting, intensity, None)
     # next slab: 1 % less power, as after absorption; the same slab again
     _, _, warm = _convolutions(counting, 0.99 * intensity, state)
@@ -467,7 +464,7 @@ def test_radial_march_extrapolates_the_initial_guess():
         convolve=tree_util.Partial(_counting_convolve, inner=medium.convolve),
     )
     *earlier, last = (
-        _gaussian(RADIAL.r, MARCH_DRIFT**k, WAIST) for k in range(MARCH_SLABS)
+        gaussian(RADIAL.r, MARCH_DRIFT**k, WAIST) for k in range(MARCH_SLABS)
     )
     intensity_sum = float(np.sum(np.asarray(last)))
     state = None
@@ -550,7 +547,7 @@ def test_weak_and_dark_classes_are_solved_per_class():
         CONSERVING_TABLE, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION
     )
     medium = nonlocal_medium(RADIAL, CONSERVING_TABLE, transport)
-    intensity = _gaussian(RADIAL.r, 1.0, WAIST)
+    intensity = gaussian(RADIAL.r, 1.0, WAIST)
     reference, _ = _solve_scaled(
         medium, intensity, (1.0, 1.0, 1.0), SOLVE_TOLERANCE, None
     )
@@ -572,7 +569,7 @@ def test_residual_is_the_worst_class():
     medium = nonlocal_medium(
         RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
     )
-    intensity = _gaussian(RADIAL.r, 1.0, WAIST)
+    intensity = gaussian(RADIAL.r, 1.0, WAIST)
     alone = [
         _solve_scaled(medium, intensity, only, LOOSE_TOLERANCE, None)[1]
         for only in np.eye(N_VELOCITY)
@@ -655,7 +652,7 @@ def test_off_centre_window_sees_the_wall_on_the_cell_axis(method):
         box_x, _ = grid.box_axes()
         assert box_x[0] <= -CELL_RADIUS and box_x[-1] >= CELL_RADIUS
         medium = nonlocal_medium(grid, CONSERVING_TABLE, transport)
-        intensity = _gaussian(np.hypot(x[:, None], x[None, :]), 0.05, 0.5e-3)
+        intensity = gaussian(np.hypot(x[:, None], x[None, :]), 0.05, 0.5e-3)
         chis.append(
             np.asarray(chi_map(medium, intensity, tolerance=1e-10, method=method)[0])
         )
@@ -683,10 +680,10 @@ def test_plane_window_matches_radial_grid_in_production(method):
     dark_radial = np.asarray(chi_map(radial, np.zeros(radial_nodes.r.size))[0])
     for power in (0.5, 5.0):
         plane_chi = np.asarray(
-            chi_map(plane, _gaussian(radius, power, WAIST), method=method)[0]
+            chi_map(plane, gaussian(radius, power, WAIST), method=method)[0]
         )
         radial_chi = np.asarray(
-            chi_map(radial, _gaussian(radial_nodes.r, power, WAIST))[0]
+            chi_map(radial, gaussian(radial_nodes.r, power, WAIST))[0]
         )
         reference = radial_chi - dark_radial
         on_window = np.interp(radius, radial_nodes.r, reference.real) + 1j * np.interp(

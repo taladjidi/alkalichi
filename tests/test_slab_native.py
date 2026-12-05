@@ -40,6 +40,7 @@ from conftest import (
     SYNTHETIC_GROUND,
     SYNTHETIC_NODES,
     class_reference,
+    gaussian,
     node_preconditioner,
     probe_classes,
     synthetic_case,
@@ -75,10 +76,6 @@ def _status(name: str) -> int:
     return native.AK_STATUS_NAMES.index(name)
 
 
-def _gaussian(radius, power, waist):
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
-
-
 @functools.cache
 def _table():
     return build_pumping_table(TEMPERATURE, DETUNING)
@@ -96,7 +93,7 @@ def _plane_case(window: int, width: float, outside_node: int | None = None) -> d
     medium = nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, transport)
     grid = medium.grid
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
-    intensity = jnp.asarray(_gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST))
+    intensity = jnp.asarray(gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST))
     nodes, generator = jnp.asarray(table.intensities), jnp.asarray(table.generator)
     pixel_generator, _, _, rhs, tau = _slab_data(
         intensity, nodes, generator, jnp.asarray(table.readout), jnp.asarray(table.trace),

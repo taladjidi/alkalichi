@@ -36,7 +36,9 @@ from conftest import (
     SHORT_RESTART,
     SLAB_MAX_RESTART,
     SYNTHETIC_GROUND,
+    chi_error,
     class_reference,
+    gaussian,
     operator_residuals,
     probe_classes,
     synthetic_case,
@@ -111,10 +113,6 @@ needs_device = pytest.mark.skipif(
 )
 
 
-def _gaussian(radius, power, waist):
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
-
-
 @functools.cache
 def _table(*, use_reflection=True):
     return build_pumping_table(TEMPERATURE, DETUNING, use_reflection=use_reflection)
@@ -153,18 +151,11 @@ def _even_case() -> dict:
     return {**case, "multiplier": even, "convolve": convolve}
 
 
-def _chi_error(chi, reference, chi_zero):
-    reference = np.asarray(reference)
-    return (
-        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
-    )
-
-
 @needs_device
 @pytest.mark.parametrize("window", [64, 128])
 def test_cuda_matches_native_cold_and_warm(window):
     medium, radius = _medium(window)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     cpu_cold, cpu_state = chi_map(medium, intensity, method="native")
     cpu_warm, _ = chi_map(medium, WARM_FACTOR * intensity, cpu_state, method="native")
     cold, state = chi_map(medium, intensity, method="cuda")
@@ -173,9 +164,7 @@ def test_cuda_matches_native_cold_and_warm(window):
         (cold, cpu_cold, state),
         (warm, cpu_warm, warm_state),
     ):
-        assert (
-            _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-        )
+        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
         assert solved.residual <= SOLVE_TOLERANCE
         assert isinstance(solved.deviation, cuda.DeviceArray)
         assert np.asarray(chi).shape == (window, window)
@@ -216,7 +205,7 @@ def test_slab_solve_matches_native(use_reflection):
     Cold, warm and cold at SHORT_RESTART, where the classes restart.
     """
     medium, radius = _medium(SMALL_WINDOW, use_reflection=use_reflection)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     gpu = _library_solve(cuda, medium, intensity, solver="float64")
     cpu = _library_solve(native, medium, intensity)
     gpu_warm = _library_solve(
@@ -265,7 +254,7 @@ def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
     float64 and reports the jax residual; "float32" lands within its rounding of it.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     n_velocity = medium.table.n_velocity
     cpu = _library_solve(native, medium, intensity)
     cpu_warm = _library_solve(native, medium, WARM_FACTOR * intensity, cpu.deviation)
@@ -302,7 +291,7 @@ def test_float32_solves_meet_the_tolerance_in_float64(solver, certify):
                 assert solved.checked_classes == 0
         assert solved.operator_calls <= FLOAT32_CALLS * reference.operator_calls
         assert (
-            _chi_error(solved.chi, reference.chi, medium.chi_zero)
+            chi_error(solved.chi, reference.chi, medium.chi_zero)
             <= CHI_SLACK * SOLVE_TOLERANCE
         )
 
@@ -315,7 +304,7 @@ def test_mixed_raises_where_float64_reports_a_miss(solver):
     "float64" reports the residual of its start instead, b itself, without an operator call.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     if solver == "mixed":
         with pytest.raises(
             RuntimeError, match=r"did not converge.*float32 corrections"
@@ -331,7 +320,7 @@ def test_mixed_raises_where_float64_reports_a_miss(solver):
 def test_mixed_corrections_reach_a_tolerance_below_float32():
     """At TIGHT_TOLERANCE the float32 GMRES alone stops short; "mixed" gets there by corrections."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     alone = _library_solve(
         cuda, medium, intensity, solver="float32", tolerance=TIGHT_TOLERANCE
     )
@@ -351,7 +340,7 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
         cuda, medium, intensity, solver="float64", tolerance=TIGHT_TOLERANCE
     )
     assert (
-        _chi_error(mixed.chi, exact.chi, medium.chi_zero) <= CHI_SLACK * TIGHT_TOLERANCE
+        chi_error(mixed.chi, exact.chi, medium.chi_zero) <= CHI_SLACK * TIGHT_TOLERANCE
     )
 
 
@@ -418,7 +407,7 @@ def test_mixed_accepts_the_weak_classes_of_a_faint_beam():
     tolerance and the reported one exceeds it by at least half of DEVICE_MARGIN.
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, FAINT_POWER, WAIST)
+    intensity = gaussian(radius, FAINT_POWER, WAIST)
     solved = _library_solve(cuda, medium, intensity, solver="mixed")
     true_residual = operator_residuals(medium, intensity, solved.deviation).max()
     assert solved.checked_classes == 0
@@ -447,7 +436,7 @@ def test_unknown_solver_raises():
 def test_device_intensity_gives_the_host_chi_on_the_device(power):
     # Same solve, same inputs: the chi of a device intensity is the host path's to the bit.
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, power, WAIST)
+    intensity = gaussian(radius, power, WAIST)
     host, host_state = chi_map(medium, intensity, method="cuda")
     chi, state = chi_map(medium, cuda.DeviceArray.from_host(intensity), method="cuda")
     assert isinstance(chi, cuda.DeviceArray)
@@ -486,7 +475,7 @@ def test_device_intensity_outside_the_contract_raises(interface):
 def test_slab_apply_matches_native(prepared):
     """A M y on the GPU and the CPU, prepared on a Gaussian's node weights; at tau = 0, M = 1."""
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     tau = _library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
     table = medium.table
     _, weight = interpolation_weights(table.intensities, intensity)
@@ -539,7 +528,7 @@ def test_node_lookup_matches_interpolation_weights():
 @needs_device
 def test_non_finite_residual_raises():
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     holed = intensity.copy()
     holed[3, 3] = np.nan
     with pytest.raises(RuntimeError, match="did not converge: relative residual nan"):
@@ -554,7 +543,7 @@ def test_non_finite_residual_raises():
 def test_restart_outside_its_bound_raises(restart):
     medium, radius = _medium(SMALL_WINDOW)
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
-        _library_solve(cuda, medium, _gaussian(radius, POWER, WAIST), restart=restart)
+        _library_solve(cuda, medium, gaussian(radius, POWER, WAIST), restart=restart)
 
 
 @needs_device
@@ -574,7 +563,7 @@ def test_combine_matches_numpy_and_overwrite_reuses_the_start():
     with pytest.raises(ValueError, match="one coefficient each"):
         cuda.combine((1.0,), (combined, combined))
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     _, state = chi_map(medium, intensity, method="cuda")
     start = cuda.combine((1.0,), (state.deviation,))
     table = medium.table
@@ -623,7 +612,7 @@ def test_states_hand_over_between_methods():
     test_own_state_costs_one_call_per_class).
     """
     medium, radius = _medium(SMALL_WINDOW)
-    intensity = _gaussian(radius, POWER, WAIST)
+    intensity = gaussian(radius, POWER, WAIST)
     _, cpu_state = chi_map(medium, intensity, method="native")
     _, gpu_state = chi_map(medium, intensity, method="cuda")
     reference, _ = chi_map(medium, WARM_FACTOR * intensity, method="native")
@@ -631,9 +620,7 @@ def test_states_hand_over_between_methods():
     from_gpu, _ = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="native")
     via_jax, _ = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="jax")
     for chi in (from_cpu, from_gpu, via_jax):
-        assert (
-            _chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-        )
+        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     handed = _library_solve(native, medium, intensity, np.asarray(gpu_state.deviation))
     assert handed.operator_calls <= medium.table.n_velocity
     assert handed.formed_classes == 0
@@ -655,7 +642,7 @@ def test_cuda_without_library_raises(monkeypatch):
     medium, radius = _medium(SMALL_WINDOW)
     monkeypatch.setattr(cuda, "_load", lambda: None)
     with pytest.raises(ValueError, match="needs the CUDA extension"):
-        chi_map(medium, _gaussian(radius, POWER, WAIST), method="cuda")
+        chi_map(medium, gaussian(radius, POWER, WAIST), method="cuda")
 
 
 def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
@@ -740,7 +727,7 @@ def test_cuda_march_keeps_the_callers_states():
     medium, radius = _medium(SMALL_WINDOW)
     state, states, kept = None, [], []
     for k in range(MARCH_SLABS):
-        intensity = _gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        intensity = gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
         _, solved = chi_map(medium, intensity, state, method="cuda")
         assert state is None or solved.deviation is not state.deviation
         state = solved

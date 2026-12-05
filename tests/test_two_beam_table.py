@@ -37,8 +37,8 @@ from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as GROWTH_TEMPERATURE,
     OWNER_TEMPERATURE as TEMPERATURE,
+    gaussian,
 )
-from test_nonlocal_chi import _gaussian
 
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
@@ -142,7 +142,7 @@ def _radius():
 def test_each_beam_alone_is_the_one_beam_map(line):
     """D2 along x drives populations and Delta m = 2, 4 coherences: the rotated one-beam map."""
     radius = _radius()
-    beam = _gaussian(radius, *(FLUID_BEAM if line == "D2" else DEFECT_BEAM))
+    beam = gaussian(radius, *(FLUID_BEAM if line == "D2" else DEFECT_BEAM))
     dark = np.zeros_like(beam)
     maps = (beam, dark) if line == "D2" else (dark, beam)
     transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
