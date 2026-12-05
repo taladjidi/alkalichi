@@ -518,12 +518,12 @@ mystnb:
 ---
 fig = plt.figure(figsize=figstyle.TALL_FIGSIZE, layout="constrained")
 panels = fig.subfigures()  # its supxlabel sits above the legend outside the figure bottom
-axes = panels.subplots(2, 2, sharey=True)
+axes = panels.subplots(2, 2)
 for ax_z, key in zip(axes.ravel(), GROUP_LABELS, strict=True):
     feats = sas_feats[key]
     window = (feats[0][0] - SAS_ZOOM_MARGIN, feats[-1][0] + SAS_ZOOM_MARGIN)
     zoom = (window[0] <= full) & (full <= window[1])
-    ax_z.plot(full[zoom] / figstyle.GHZ, probe_transmission(full_profile[zoom], scale), color=figstyle.GUIDE_COLOUR,
+    ax_z.plot(full[zoom] / figstyle.GHZ, probe_transmission(full_profile[zoom], scale), color=figstyle.DOPPLER_COLOUR,
               lw=SAS_LINE_LW, label="pump off (Doppler profile)")
     ax_z.plot(full[zoom] / figstyle.GHZ, probe_transmission(full_profile[zoom] - closed_change[zoom], scale),
               color=figstyle.PROBE_COLOUR, ls="--", lw=SAS_LINE_LW, label="pump on, closed V atom")
@@ -562,7 +562,7 @@ Markdown("| SAS model parameter | value |\n|---|---|\n" + "\n".join(f"| {a} | {b
 
 {numref}`fig-sas-spectrum` spans the four Doppler-broadened groups of natural Rb, one per ground
 hyperfine level, with the named references and a grey dashed vertical line at each F → F′ transition;
-{numref}`fig-sas-zooms` zooms on each group, with the pump off (grey, the Doppler profile) and on,
+{numref}`fig-sas-zooms` zooms on each group, with the pump off (black, the Doppler profile) and on,
 for the closed V atom (dashed) and the open atom (solid). Each grey dashed or dotted vertical line marks a
 Doppler-free transmission peak, the dip of an F → F′ transition (F′) or a crossover (co),
 at the frequency given by the constants: within 0.1 MHz in the closed V atom, while in the
