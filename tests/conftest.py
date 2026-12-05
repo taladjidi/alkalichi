@@ -20,6 +20,7 @@ import pytest
 from alkalichi import native
 from alkalichi.ballistic import _rfft_convolve
 from alkalichi.basis import Basis, Level, build_basis
+from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.nonlocal_chi import (
     _drive_norms,
     _move_grid_last,
@@ -43,6 +44,7 @@ COMPILER = os.environ.get("CXX") or shutil.which(
 D2_DECAY_RATE = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3
 D2_REDUCED_DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3
 D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
+NUMBER_DENSITY = 1e19  # m^-3; test atomic density of the steady and trajectory tests
 RB87_MASS = 1.44316089500e-25  # kg; Steck Rb87 Table 1
 SHORT_RESTART = 3  # Krylov dimension of a restart-cycle test: 264 calls cold at 32^2 (189 at KRYLOV_DIMENSION), about 3 cycles a class
 RESIDUAL_ATOL = 1e-14  # |reported - max_v operator_residuals|: 4.4e-17 measured (M3 Max, formed and operator ends), 230 x margin
@@ -88,6 +90,18 @@ LOOKUP_NODE_COUNTS = (
 )  # table sizes of the lookup tests: one linear interval, one log interval, all
 LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
 GAMMA_SELF_RATIO = 0.5  # Gamma_self / Gamma of each line in the v_basis V system
+
+
+def chi_from_readout(readout_x, rabi):
+    """Susceptibility chi = 2 N d^2 / (eps0 hbar) * readout / Omega of a D2 readout."""
+    return (
+        2
+        * NUMBER_DENSITY
+        * D2_REDUCED_DIPOLE**2
+        / (VACUUM_PERMITTIVITY * HBAR)
+        * readout_x
+        / rabi
+    )
 
 
 def direct(

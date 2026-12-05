@@ -42,7 +42,7 @@ from conftest import (
     lab_detuning,
 )
 
-# Rb87 D2 Zeeman live order; SCRATCH/ncpu/rev4/lu/perm_red_live.npy, reproduced from the 6-term reduced pattern.
+# Rb87 D2 Zeeman live order of the 6-term reduced pattern (53 live states), frozen from the reduction.
 ZEEMAN_ORDER = (
     11, 5, 23, 25, 24, 26, 41, 10, 42, 12, 27, 29, 50, 28, 30, 8, 49, 37, 39, 48, 14, 38, 40, 7, 47, 13,
     35, 46, 19, 17, 33, 31, 52, 22, 2, 1, 4, 20, 18, 0, 6, 3, 9, 15, 16, 21, 32, 34, 36, 43, 44, 45, 51,

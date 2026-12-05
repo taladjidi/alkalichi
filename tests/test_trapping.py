@@ -180,18 +180,6 @@ def _bickley_quad(order, x):
     )[0]
 
 
-def _emission(vapour, kind):
-    """CFR emission weights of the working spectrum, full Voigt or Doppler core."""
-    basis, _, rates, spectrum = vapour
-    match kind:
-        case "voigt":
-            return trapping.voigt_emission(spectrum)
-        case "doppler":
-            return trapping.doppler_emission(spectrum, basis, "D2", rates)
-        case _:
-            raise ValueError(kind)
-
-
 def _ring_average(radius, cell_radius):
     """Annulus averages of R E((r / R)^2), the thin-cylinder first flight per <k>."""
     bounds = _bounds(radius, cell_radius)

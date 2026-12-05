@@ -21,6 +21,7 @@ from alkalichi.table import (
     table_intensities,
     table_points,
 )
+from conftest import D2_WAVELENGTH as WAVELENGTH
 from scipy.optimize import OptimizeResult
 
 # Re chi change per n2 I s: NLSE steps dphi/dz = k n2 I s (docs/physics_problem.md:15-20 at
@@ -29,7 +30,6 @@ from scipy.optimize import OptimizeResult
 CHI_PER_N2 = 2.0
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
-WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
 CHI_ZERO_REAL = 2.7957626668106863e-3  # Re chi(0) of the -2 GHz production table (tests/test_table.py CHI_ZERO)
 # (n2 m^2/W, alpha 1/m, I_sat W/m^2): rounded fits of the production tables at -2, -5 and 0 GHz
 # (I_sat inside, above and well inside the grid), no index change, and no saturation

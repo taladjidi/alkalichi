@@ -308,7 +308,6 @@ FLOAT32_WINDOWS = (
     (-15e-3, 15e-3),
     (0.1, 0.13),
 )  # m; centred, and far off-centre (worst rounding)
-CELL = 12.7e-3  # m; cell radius
 CHIRP = 5e-2  # relative step drift that must be rejected; the bound 4 eps max|x| / dx is 1e-3 centred, 8.5e-3 at [0.1, 0.13] m
 
 

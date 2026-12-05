@@ -30,10 +30,13 @@ from alkalichi.trajectory import (
     reset,
     thermal_states,
 )
+from conftest import (
+    D2_DECAY_RATE as GAMMA,
+    D2_REDUCED_DIPOLE as DIPOLE,
+    NUMBER_DENSITY,
+    chi_from_readout,
+)
 
-GAMMA = 2 * pi * 6.0666e6  # rad/s; Steck Rb87 Table 3, D2 natural decay rate
-DIPOLE = 3.58424e-29  # C m; Steck Rb87 Table 3, reduced dipole of D2
-NUMBER_DENSITY = 1e19  # m^-3; test atomic density
 NO_RATES = Rates(0.0, 0.0, 0.0, 0.0, 0.0)  # bare atom: no collisions, no transit
 # Torrey solution, resonant two-level atom with gamma = Gamma / 2 (Torrey 1949,
 # https://doi.org/10.1103/PhysRev.76.1059): Omega / Gamma below 1/4 is overdamped.
@@ -111,13 +114,6 @@ ROTATION_ATOL = 1e-10  # absolute; measured 5.3e-12 at w t = 1e6
 TIER3_TRAPPING = 1e6  # s^-1; R_trap, about the closure at f = 0.9; within TIER1_RTOL measured 4.7e-10, 3.7e-2 without R_trap in the tier-3 generator
 
 
-def _chi(readout_x, rabi):
-    """Susceptibility chi = 2 N d^2 / (eps0 hbar) * readout / Omega."""
-    return (
-        2 * NUMBER_DENSITY * DIPOLE**2 / (VACUUM_PERMITTIVITY * HBAR) * readout_x / rabi
-    )
-
-
 def _evolve(sup, rabi, durations, detuning, rates):
     """States of atoms started thermal and held at rabi and detuning for their durations."""
     durations = jnp.asarray(durations)
@@ -173,7 +169,7 @@ def test_two_level_long_time(two_level, saturation, ratio):
     rates = NO_RATES._replace(self_broadening=gamma_self)
     sup = build_superoperators(two_level)
     x = _evolve(sup, rabi, [LONG_TIME_GAMMA / GAMMA], ratio * gamma, rates)
-    chi = _chi(complex(readout(x, sup, "D2")[0]), rabi)
+    chi = chi_from_readout(complex(readout(x, sup, "D2")[0]), rabi)
     expected = (
         NUMBER_DENSITY
         * DIPOLE**2
@@ -233,7 +229,7 @@ def test_exit_time_average(open_lambda, detuning_ratio, saturation):
     liouvillian = assemble_liouvillian(sup, "D2", detuning, rabi, 0.0, transit, 0.0)
     steady = np.asarray(steady_state(liouvillian, transit * sup.thermal, sup.trace_row))
     np.testing.assert_allclose(x, steady, rtol=0, atol=EXIT_RTOL)
-    chi = _chi(complex(x @ sup.readout["D2"]), rabi)
+    chi = chi_from_readout(complex(x @ sup.readout["D2"]), rabi)
     delta = detuning / gamma
     expected = (
         OPEN_LAMBDA_FACTOR

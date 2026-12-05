@@ -52,6 +52,7 @@ from alkalichi.susceptibility import (
     susceptibility,
 )
 from alkalichi.table import production_basis
+from conftest import D2_WAVELENGTH
 from jax import tree_util
 from scipy import integrate, special
 
@@ -74,7 +75,6 @@ PLANE_METHODS = [
 DETUNING = -2e9  # Hz from F=2 -> F'=3
 WAIST = 2.23e-3  # m; owner beam, sets the tier-1 transit rate
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
-D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 NODES = (1e3, 1e5)  # W/m^2; table intensity range, 1 node per decade
 SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing

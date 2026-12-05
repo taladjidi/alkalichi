@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from alkalichi.ballistic import plane_grid
 from alkalichi.propagation import field_intensity, gaussian_field, propagate_slab
+from conftest import D2_WAVELENGTH
 
-D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 WAVENUMBER = 2 * math.pi / D2_WAVELENGTH  # rad/m
 POWER = 1.0  # W; owner regime
 N_PIXELS = (
