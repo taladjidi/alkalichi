@@ -138,8 +138,6 @@ def _medium(x, y, cell_radius=CELL_RADIUS):
     transport = default_transport(table)
     if math.isinf(cell_radius):
         transport = Transport(transport.speed, transport.rate, math.inf)
-    else:
-        pass
     return nonlocal_medium(plane_grid(x, y, cell_radius), table, transport)
 
 
@@ -317,8 +315,6 @@ def test_quintic_deviation_is_interpolated_exactly(factors):
         intensity = _fine_intensity(x, x, factors)
         error = _native_error(medium, box, fine, factors, intensity, inside)
         assert error <= POLYNOMIAL_RTOL
-    else:
-        pass
 
 
 def _fewest_taps(medium, factors):
@@ -367,8 +363,6 @@ def test_n_taps_at_the_wall_reproduce_degree_n_minus_1(degree):
         intensity = _fine_intensity(x, x, WALL_FACTORS, centre=EDGE_BEAM)
         error = _native_error(medium, box, fine, WALL_FACTORS, intensity, select)
         assert error <= POLYNOMIAL_RTOL
-    else:
-        pass
 
 
 @pytest.mark.parametrize("method", FINE_METHODS)
@@ -502,8 +496,6 @@ def test_uniform_deviation_is_read_out_up_to_the_wall(factors):
         )
         chi = _fine_chi(medium, intensity, factors, native.pack(medium.mask, box))
         assert _chi_error(chi, reference, medium.chi_zero) <= POLYNOMIAL_RTOL
-    else:
-        pass
 
 
 @NEEDS_NATIVE

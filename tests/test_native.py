@@ -813,13 +813,9 @@ def _cpu_flags() -> set[str]:
     """Extensions of the first CPU in /proc/cpuinfo (empty without the file)."""
     if not CPUINFO.exists():
         return set()
-    else:
-        pass  # Linux
     for line in CPUINFO.read_text().splitlines():
         if line.startswith("flags"):
             return set(line.partition(":")[2].split())
-        else:
-            pass  # another field
     return set()
 
 
@@ -836,8 +832,6 @@ def test_avx2_runs_where_it_can(monkeypatch):
     monkeypatch.delenv(BASELINE_ENV, raising=False)
     if not AVX2_FLAGS <= _cpu_flags():
         pytest.skip("no AVX2 and FMA in /proc/cpuinfo (CPU without them, or not Linux)")
-    else:
-        pass  # the CPU has both
     assert native.avx2_selected()
 
 
@@ -1370,8 +1364,6 @@ def stale_library(tmp_path):
     """Path of a library that reports ABI version STALE_ABI_VERSION and lacks ak_cpu_min_rank."""
     if COMPILER is None:
         pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
     path = tmp_path / f"{native.LIBRARY}.so"
     subprocess.run(
         [

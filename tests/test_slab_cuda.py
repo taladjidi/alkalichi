@@ -457,8 +457,6 @@ def test_device_intensity_gives_the_host_chi_on_the_device(power):
     assert state.residual == host_state.residual
     if power == 0.0:
         np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
-    else:
-        pass
 
 
 @pytest.mark.parametrize(

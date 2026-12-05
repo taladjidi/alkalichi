@@ -330,8 +330,6 @@ def test_long_run_trace_and_positivity():
         if k == RESET_STEP:
             x = reset(x, np.arange(count) == 0, sup)
             np.testing.assert_array_equal(x[0], sup.thermal)
-        else:
-            pass
         rho = _density_matrices(x, keep, size)
         trace_error = max(
             trace_error, np.abs(np.trace(rho, axis1=1, axis2=2) - 1).max()

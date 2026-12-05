@@ -251,11 +251,10 @@ def test_centred_offset_rounds_non_ties_as_before():
                     position = (
                         float(axis[0]) / float(axis[1] - axis[0]) + (size - 1) / 2
                     )
+                    # ties are covered by test_centred_offset_tie_ignores_axis_rounding
                     if abs(position % 1 - 0.5) > NON_TIE_BAND:
                         assert _centred_offset(axis, size) == round(position)
                         checked += 1
-                    else:  # a tie: test_centred_offset_tie_ignores_axis_rounding
-                        pass
     assert checked > 0
 
 

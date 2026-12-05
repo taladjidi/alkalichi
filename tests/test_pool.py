@@ -53,8 +53,6 @@ def driver(tmp_path_factory):
     """The stress driver, compiled once per session."""
     if COMPILER is None:
         pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
     binary = tmp_path_factory.mktemp("pool") / "pool_stress"
     subprocess.run(
         [
@@ -80,8 +78,6 @@ def test_pool_case(driver, case):
         pytest.skip(
             f"{case}: threads still start under RLIMIT_NPROC = 0 (Linux, not root)"
         )
-    else:
-        pass  # the case ran
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -98,8 +94,6 @@ def test_max_threads_follows_the_affinity_mask(driver):
     mask = set(sorted(allowed)[:AFFINITY_CPUS])
     if len(mask) >= (os.cpu_count() or 1):
         pytest.skip("the mask must leave out a hardware thread")
-    else:
-        pass  # the mask is a strict subset
     os.sched_setaffinity(0, mask)
     try:
         result = subprocess.run(
@@ -152,7 +146,5 @@ def test_fork_after_pool_started():
     if exit_code is None:  # deadlocked
         child.kill()
         child.join()
-    else:
-        pass  # finished
     assert exit_code == 0
     np.testing.assert_array_equal(native.table(*table["args"])["chi"], table["chi"])

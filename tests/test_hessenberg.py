@@ -21,8 +21,6 @@ def test_residual_coefficients_match_the_hessenberg(tmp_path):
     """hessenberg.h residual_coefficients is beta_0 e_0 - Hbar z on random cycles of the small problem."""
     if COMPILER is None:
         pytest.skip("no C++ compiler")
-    else:
-        pass  # compiler found
     binary = tmp_path / "hessenberg_check"
     subprocess.run(
         [COMPILER, *COMPILE_FLAGS, f"-I{INCLUDE}", str(HESSENBERG_CHECK), "-o", str(binary)],

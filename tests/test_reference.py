@@ -449,8 +449,6 @@ def _by_hand(medium, start, events, atom):
         x = step(x, rabi, doppler, end - begin)
         if k < count and int(events.kind[atom, k]) == EventKind.WALL:
             x = thermal_states(medium.sup, 1)
-        else:
-            pass
     return x[0], midpoint
 
 
