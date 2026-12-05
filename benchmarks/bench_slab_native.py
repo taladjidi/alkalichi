@@ -37,10 +37,10 @@ from bench_slab_stages import (
     REPEATS,
     T_OWNER,
     WINDOW,
-    _best,
     _medium,
     _significant,
     _slab,
+    best_seconds,
     stage_bytes,
 )
 
@@ -104,18 +104,8 @@ def _jax_matvec_ms(
     )
     operator = {"convolve": medium.convolve, "mask": medium.mask, "generator": one, "outside": outside,
                 "rate": medium.transport.rate}  # fmt: skip
-    return MS * _best(functools.partial(matvec, **operator), field[None], _pixel_inverse(one, tau),
+    return MS * best_seconds(functools.partial(matvec, **operator), field[None], _pixel_inverse(one, tau),
                       _pixel_inverse(outside, tau), repeats=repeats)  # fmt: skip
-
-
-def _timed(function, *args, repeats: int) -> float:
-    """Best ms of a NumPy call."""
-    seconds = []
-    for _ in range(repeats):
-        start = time.perf_counter()
-        function(*args)
-        seconds.append(time.perf_counter() - start)
-    return MS * min(seconds)
 
 
 def main() -> None:
@@ -162,16 +152,14 @@ def main() -> None:
         "stage_gb_s": dict(zip(STAGES, (_significant(x) for x in rates), strict=True)),
         "apply_ms": _significant(total_ms), "apply_gb_s": _significant(total_rate),
         "ceiling_share": _significant(total_rate / args.ceiling),
-        "pack_ms": _significant(_timed(native.pack, mask, field, repeats=args.repeats)),
-        "unpack_ms": _significant(_timed(native.unpack, mask, packed, repeats=args.repeats)),
+        "pack_ms": _significant(MS * best_seconds(native.pack, mask, field, repeats=args.repeats, warmup=False, block=False)),
+        "unpack_ms": _significant(MS * best_seconds(native.unpack, mask, packed, repeats=args.repeats, warmup=False, block=False)),
     }  # fmt: skip
     if args.jax:
         jax_ms = _jax_matvec_ms(
             medium, intensity, shapes, jnp.asarray(field), velocity, args.repeats
         )
         result["jax_matvec_ms"] = _significant(jax_ms)
-    else:
-        pass  # --no-jax
     print(json.dumps(result))
 
 

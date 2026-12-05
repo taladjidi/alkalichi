@@ -1,6 +1,6 @@
 """Cold chi_map wall time (median), library report and delta-chi error per tolerance, one JSON line per case.
 
-Usage (from benchmarks/ of the checkout): python cold.py WINDOW PIXEL_M [--native] [--reference] TOL...
+Usage (from benchmarks/ of the checkout): python 2026-12-04-sigma-vc-cold.py WINDOW PIXEL_M [--native] [--reference] TOL...
 Medium, intensity and working point: bench_slab_stages._medium (-2.5 GHz, 5 W, w 2.23 mm, 150 C,
 reduced default table, default transport).
 """
@@ -12,18 +12,12 @@ import sys
 import time
 
 import jax
-import numpy as np
 from alkalichi import cuda, native
 from alkalichi.nonlocal_chi import chi_map
-from bench_slab_stages import _medium, _native_solve
+from bench_slab_stages import _medium, _native_solve, chi_error
 
 REPEATS = 7  # timed chi_map calls per point, after one warm-up
 TIGHT = 1e-10  # reference tolerance
-
-
-def chi_error(chi, ref, chi_zero):
-    ref = np.asarray(ref)
-    return float(np.abs(np.asarray(chi) - ref).max() / np.abs(ref - chi_zero).max())
 
 
 def timed(medium, intensity, tolerance, method):

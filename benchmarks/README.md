@@ -8,13 +8,14 @@ timing lock so two runs never share the cores.
 |---|---|
 | `bench_table.py` | wall time of `build_chi_table`, tracing and compilation included, as one JSON line |
 | `bench_stages.py` | native pole setup (`ak_poles`) and `ak_table` apart, setup GFLOP/s from a closed form, as one JSON line |
-| `bench_slab.py` | wall time and peak RSS of one tier-2 slab (`chi_map`), as one JSON line |
 | `bench_slab_stages.py` | one tier-2 slab cold and warm, its stages on one velocity class (ms, GFLOP/s, GB/s) and memory peaks, as one JSON line |
 | `bench_slab_march.py` | operator calls and wall time of tier-2 march slabs cold and from each initial guess `chi_map` builds, as one JSON line |
 | `bench_slab_gmres.py` | operator calls per velocity class of one cold tier-2 slab under the JAX GMRES, per preconditioner, as one JSON line |
 | `bench_slab_native.py` | native slab operator `ak_slab_apply` of one class, ms and GB/s per pass, against the JAX matvec, as one JSON line |
+| `bench_slab_fine.py` | cost of `chi_map` on an intensity finer than the window: the coarse solve and the fine readout, as one JSON line |
 | `bench_reference.py` | wall time and χ(r) of one tier-3 slab (`relax_slab`) beside tier 2's `chi_map`, configuration as JSON |
 | `bench_reference_beams.py` | wall time and χ(r) of both beams of one two-beam tier-3 slab (fluid D2 + defect D1, small cell) beside tier 2's `chi_maps`, configuration as JSON |
+| `bench_two_beam.py` | wall time of batched steady-state solves, one beam and two beams, by sector size N, one JSON line per configuration |
 | `bench_trajectory.py` | tier 3's internal evolution (`trajectory.advance`): atom-steps/s and step error, as one JSON line |
 | `bench_transport.py` | tier 3's atom transport (`transport.advance`): atom-steps/s, as one JSON line |
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
@@ -25,7 +26,6 @@ timing lock so two runs never share the cores.
 uv run python benchmarks/bench_table.py --devices 16
 uv run python benchmarks/bench_table.py --backend cuda
 uv run python benchmarks/precision.py --devices 16
-uv run python benchmarks/bench_slab.py --window 128
 uv run python benchmarks/bench_stages.py --detuning=0 --threads 16 --peak-gflops 700
 clang -O3 -march=native -pthread -o peak benchmarks/peak.c && ./peak 16
 nvcc -ccbin g++-15 -O3 -arch=sm_86 -o gpupeak benchmarks/gpupeak.cu && ./gpupeak  # CUDA 13.3 rejects gcc 16
@@ -169,26 +169,6 @@ done
 and 245121 at `--detuning=-2.5e9` (19 classes); two rounds of each agreed to 1e-9. The closed
 form before (QR_FLOP 10, 231214) was 4.9 % and 6.0 % low; the Hessenberg and Schur steps are
 iterative and QR_FLOP 12 absorbs their error: 0.3 % above and 0.7 % below.
-
-## Tier-2 slab, `bench_slab.py`
-
-One `chi_map` call at the owner cell (150 °C, −2 GHz, 5 W, waist 2.23 mm), 100 µm pixels,
-default pumping table (23 velocity classes of 8 ground populations: the table before it kept
-one per m → −m pair, `--full-table` today), padded box 288², GMRES tolerance 1e-6, float64,
-Mac CPU. "Joint" is one GMRES over all classes (before 2026-12-02), "per class" one GMRES
-per class under `jax.lax.map`. Seconds are the calls after the first (no compilation). The
-machine was loaded during both runs (load average 9–13), so the times are upper bounds;
-the memory is not affected. They predate the native solve (`chi_map`'s default on a plane
-window since 2026-12-02) and are not re-timed: "Tier-2 slab stages" has the current solves.
-
-| Window | Solve | s per slab | Peak RSS, GB | Residual |
-|---|---|---|---|---|
-| 128² | joint | 6.9 | 10.4 | 8.9e-7 |
-| 128² | per class | 4.2–5.1 | 2.1 | 6.1e-7 |
-| 192² | joint | 7.9 | 13.9 | 8.9e-7 |
-| 192² | per class | 4.9–6.2 | 3.2 | 6.1e-7 |
-
-χ at the window centre agrees between the two solves to 7e-7 relative, inside the tolerance.
 
 ## Tier-2 slab stages, `bench_slab_stages.py`
 

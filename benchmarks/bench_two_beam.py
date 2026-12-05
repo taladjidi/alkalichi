@@ -75,8 +75,6 @@ def _drives(basis):
             )
         )
         widths["D1"] = defect.doppler_width
-    else:
-        pass
     return tuple(drives), widths, fluid
 
 

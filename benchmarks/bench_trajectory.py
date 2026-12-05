@@ -17,7 +17,6 @@ import json
 import math
 import os
 import platform
-import time
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +26,7 @@ from alkalichi.liouvillian import build_full_superoperators, build_superoperator
 from alkalichi.steady import Drive
 from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
 from alkalichi.table import production_basis
+from bench_slab_stages import best_seconds
 
 T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
@@ -61,17 +61,6 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--step", type=float, default=STEP, help="step h, s")
     parser.add_argument("--repeats", type=int, default=REPEATS, help="timed calls")
     return parser.parse_args()
-
-
-def _best_seconds(function, arguments: tuple, repeats: int) -> float:
-    """Best wall time of repeats calls after a warm-up call, s."""
-    jax.block_until_ready(function(*arguments))
-    best = math.inf
-    for _ in range(repeats):
-        start = time.perf_counter()
-        jax.block_until_ready(function(*arguments))
-        best = min(best, time.perf_counter() - start)
-    return best
 
 
 def _eigen_reference(
@@ -136,7 +125,9 @@ def main() -> None:
             trajectory.advance, sup=sup, line=LINE, detuning=delta, rates=rates
         )
     )
-    seconds = _best_seconds(advance, (states, rabi, doppler, args.step), args.repeats)
+    seconds = best_seconds(
+        advance, states, rabi, doppler, args.step, repeats=args.repeats
+    )
     out = np.asarray(advance(states, rabi, doppler, args.step))
     model = {"sup": sup, "rates": rates, "delta": delta}
     error, squarings = _step_error(out, rabi, doppler, args.step, model)

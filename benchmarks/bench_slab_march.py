@@ -28,7 +28,6 @@ with --host-check, which turns the device acceptance off).
 import argparse
 import functools
 import json
-import math
 import os
 import platform
 import time
@@ -60,6 +59,7 @@ from bench_slab_stages import (
     _medium,
     _native_solve,
     _significant,
+    gaussian_intensity,
 )
 
 SLABS = 6  # intensities of the march: the last 3 hold a full history and are measured
@@ -109,7 +109,7 @@ def _arguments() -> argparse.Namespace:
 def _intensity(grid, power: float, waist: float) -> np.ndarray:
     """Gaussian beam 2 P / (pi w^2) exp(-2 r^2 / w^2) on the window, W/m^2."""
     radius_squared = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
-    return 2 * power / (math.pi * waist**2) * np.exp(-2 * radius_squared / waist**2)
+    return gaussian_intensity(radius_squared, power, waist)
 
 
 def _timed(
@@ -127,13 +127,12 @@ def _timed(
         "stage_ms": dict(zip(STAGE_NAMES[method], stages, strict=True)), "sweep_gb": _significant(solution.sweep_bytes / 1e9),
         "residual": solution.residual,
     }  # fmt: skip
+    # the CPU and CUDA libraries report no more than the base row
     if method == "metal":
         stats = metal.slab_stats(_slab(medium, "metal"))
         row["metal"] = {
             name: _significant(getattr(stats, name)) for name, _ in metal.Stats._fields_
         } | {"host_checked": stats.host_checked}
-    else:
-        pass  # the CPU and CUDA libraries report no more
     return row
 
 
@@ -171,12 +170,11 @@ def _step(
 def main() -> None:
     """March --slabs slabs, compare the starts of the measured ones, print one JSON line."""
     args = _arguments()
+    # host_check is the Metal solve's, certify the CUDA solve's
     if args.method == "metal":
         metal.configure(host_check=args.host_check)
     elif args.method == "cuda":
         cuda.configure(certify=args.certify)
-    else:
-        pass  # host_check is the Metal solve's, certify the CUDA solve's
     pixel = WINDOW * PIXEL / args.window
     medium, _ = _medium(
         argparse.Namespace(
@@ -196,19 +194,17 @@ def main() -> None:
         power = args.power * args.power_drift**slab
         waist = WAIST * args.waist_drift**slab
         intensity = _intensity(grid, power, waist)
+        # while the history is still filling, no guesses are measured
         if state is not None and len(state.history) == EXTRAPOLATION_HISTORY:
             rows.append({
                 "slab": slab, **_guesses(medium, intensity, state, args.method, args.threads, args.tolerance),
             })  # fmt: skip
-        else:
-            pass  # the history is still filling
         state, peak_mib = _step(
             medium, intensity, state, args.method, base, args.tolerance
         )
+        # a slab only marched, not measured, has no row
         if rows and rows[-1]["slab"] == slab:
             rows[-1]["chi_map_gpu_peak_mib"] = peak_mib
-        else:
-            pass  # a slab only marched, not measured
     n_velocity, n_ground, pixels = state.deviation.shape
     print(json.dumps({
         "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),

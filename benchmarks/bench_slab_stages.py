@@ -190,15 +190,26 @@ def _arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _best(function, *args, repeats: int) -> float:
-    """Shortest wall time of function(*args) in s, after one untimed call that compiles it."""
-    jax.block_until_ready(function(*args))
+def best_seconds(
+    function, *args, repeats: int, warmup: bool = True, block: bool = True
+) -> float:
+    """Shortest wall time of function(*args) in s over repeats calls.
+
+    warmup runs one untimed call first (it compiles); block waits for the JAX result inside the timing.
+    """
+    finish = jax.block_until_ready if block else _identity
+    if warmup:
+        finish(function(*args))
     seconds = []
     for _ in range(repeats):
         start = time.perf_counter()
-        jax.block_until_ready(function(*args))
+        finish(function(*args))
         seconds.append(time.perf_counter() - start)
     return min(seconds)
+
+
+def _identity(value):
+    return value
 
 
 def _tick(_) -> None:
@@ -286,11 +297,11 @@ def _stage_times(medium, slab, shapes, repeats: int) -> dict[str, float]:
     preconditioner, preconditioner_outside = inverse(one, tau), inverse(outside, tau)
     basis = jnp.broadcast_to(field[..., None], (*field.shape, KRYLOV_DIMENSION + 1)) + 0
     return {
-        "inverse": _best(inverse, one, tau, repeats=repeats),
-        "convolve": _best(jax.jit(medium.convolve), field, repeats=repeats),
-        "pixels": _best(pixels, one, outside, field, repeats=repeats),
-        "matvec": _best(functools.partial(matvec, **operator), field, preconditioner, preconditioner_outside, repeats=repeats),
-        "pass": _best(jax.jit(_project), basis, field, repeats=repeats),
+        "inverse": best_seconds(inverse, one, tau, repeats=repeats),
+        "convolve": best_seconds(jax.jit(medium.convolve), field, repeats=repeats),
+        "pixels": best_seconds(pixels, one, outside, field, repeats=repeats),
+        "matvec": best_seconds(functools.partial(matvec, **operator), field, preconditioner, preconditioner_outside, repeats=repeats),
+        "pass": best_seconds(jax.jit(_project), basis, field, repeats=repeats),
     }  # fmt: skip
 
 
@@ -339,14 +350,31 @@ def _significant(value: float) -> float:
     return float(f"{value:.4g}")
 
 
+def peak_rss_bytes() -> int:
+    """Peak resident set size of the process, bytes."""
+    return (
+        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * RSS_UNIT[platform.system()]
+    )
+
+
+def chi_error(chi, reference, chi_zero) -> float:
+    """Max |chi - reference| / max |reference - chi_zero|."""
+    reference = np.asarray(reference)
+    return float(
+        np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
+    )
+
+
+def gaussian_intensity(r_squared, power: float, waist: float):
+    """Gaussian beam intensity 2 P / (pi w^2) exp(-2 r^2 / w^2), W/m^2, at r^2 (m^2)."""
+    return 2 * power / (math.pi * waist**2) * np.exp(-2 * r_squared / waist**2)
+
+
 def _peak_bytes() -> dict[str, float | None]:
     """Peak host RSS and peak device memory in use since the process started, GiB (None: no device figure)."""
     stats = jax.local_devices()[0].memory_stats()
-    host = (
-        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * RSS_UNIT[platform.system()]
-    )
     device = None if stats is None else _significant(stats["peak_bytes_in_use"] / GIB)
-    return {"host_gib": _significant(host / GIB), "device_gib": device}
+    return {"host_gib": _significant(peak_rss_bytes() / GIB), "device_gib": device}
 
 
 def _rates(
@@ -368,7 +396,7 @@ def _timed_solve(
 ) -> dict[str, float]:
     """Wall time of the whole solve (best of args.repeats), its operator count and residual."""
     solve = (medium, slab, initial, medium.convolve, shapes, args.tolerance)
-    seconds = _best(_solve, *solve, repeats=args.repeats)
+    seconds = best_seconds(_solve, *solve, repeats=args.repeats)
     _, residual = _solve(*solve)
     return {"s": _significant(seconds), "operator_calls": _counted_calls(medium, slab, initial, shapes, args.tolerance),
             "residual": float(residual)}  # fmt: skip
@@ -670,7 +698,7 @@ def main() -> None:
         "dtype": str(slab[3].dtype), "window": list(shapes[0]), "box": list(shapes[1]), "pixel_m": None if args.radial else args.pixel,
         "n_velocity": n_velocity, "n_ground": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
         "power_w": POWER, "detuning_hz": DETUNING,
-        "slab_data_ms": _significant(MS * _best(_slab, medium, intensity, shapes, repeats=args.repeats)),
+        "slab_data_ms": _significant(MS * best_seconds(_slab, medium, intensity, shapes, repeats=args.repeats)),
         "cold": _split(cold, times, n_velocity), "warm": _split(warm, times, n_velocity),
         "stages_one_class": _rates(times, _counts(grid, n_ground, KRYLOV_DIMENSION + 1, medium.convolve), REAL_BYTES[args.dtype]),
         "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
