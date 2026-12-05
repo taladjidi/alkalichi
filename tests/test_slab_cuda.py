@@ -664,12 +664,12 @@ def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
     # Pure NumPy, and slab_create checks before it loads the library: runs without CUDA.
     medium, _ = _medium(SMALL_WINDOW)
     multiplier = np.asarray(medium.convolve.keywords["multiplier"])
-    cuda._check_even(multiplier)
-    cuda._check_even(_even_case()["multiplier"])
+    native._check_even(multiplier, "CUDA")
+    native._check_even(_even_case()["multiplier"], "CUDA")
     odd = multiplier.copy()
     odd[BROKEN_ENTRY] = np.nextafter(odd[BROKEN_ENTRY], np.inf)
     with pytest.raises(ValueError, match="needs an even multiplier"):
-        cuda._check_even(odd)
+        native._check_even(odd, "CUDA")
     with pytest.raises(ValueError, match="needs an even multiplier"):
         cuda.slab_create(
             medium.mask, odd, medium.transport.rate, medium.table.intensities,

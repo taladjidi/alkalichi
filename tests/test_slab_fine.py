@@ -58,7 +58,7 @@ NEEDS_CUDA = pytest.mark.skipif(
 )
 CUDA = pytest.param("cuda", marks=NEEDS_CUDA)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
-FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.FINE_READOUT)
+FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.SLAB_LIBRARIES)
     pytest.param("native", marks=NEEDS_NATIVE),
     METAL,
     CUDA,
@@ -170,7 +170,7 @@ def _fine_chi(
 ):  # fmt: skip
     """The method's slab_fine_chi of deviation; options go to it (cuda: solver)."""
     table = medium.table
-    return nonlocal_chi.FINE_READOUT[method].slab_fine_chi(
+    return nonlocal_chi.SLAB_LIBRARIES[method].slab_fine_chi(
         _slab(medium, method), intensity, factors, _fine_runs(medium, factors),
         table.thermal, table.readout, table.trace, deviation, n_threads, **options,
     )  # fmt: skip
@@ -589,7 +589,7 @@ def test_fine_readout_rejects_bad_arrays(method):
     runs = _fine_runs(medium, (2, 2))
     arguments = (table.thermal, table.readout, table.trace, state.deviation)
     readout, slab = (
-        nonlocal_chi.FINE_READOUT[method].slab_fine_chi,
+        nonlocal_chi.SLAB_LIBRARIES[method].slab_fine_chi,
         _slab(medium, method),
     )
     with pytest.raises(ValueError, match="factors must be >= 1"):

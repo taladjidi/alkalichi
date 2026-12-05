@@ -23,7 +23,6 @@ native.slab_fine_chi on the same deviation, as measured).
 
 import ctypes
 import functools
-import pathlib
 import warnings
 from typing import NamedTuple
 
@@ -138,17 +137,6 @@ def _bind_cpu(lib: ctypes.CDLL) -> bool:
         return lib.ak_metal_set_cpu(ctypes.pointer(_Cpu(*addresses))) == native.AK_OK
 
 
-def _warn_abi(path: pathlib.Path, found: int | None) -> None:
-    """Warn that the library at path is not used: it reports ABI version found, not ABI_VERSION."""
-    reported = "no ABI version" if found is None else f"ABI version {found}"
-    warnings.warn(
-        f"Metal library {path} reports {reported}, alkalichi expects {native.ABI_VERSION}: "
-        "it is not used, so method 'metal' is unavailable; rebuild it "
-        "(uv sync --reinstall-package alkalichi)",
-        UserWarning,
-    )
-
-
 @functools.cache
 def _load() -> ctypes.CDLL | None:
     """The Metal library with the CPU check bound, or None if it is not built, fails to load, has another ABI, lacks the CPU library or a device."""
@@ -165,7 +153,13 @@ def _load() -> ctypes.CDLL | None:
         return None
     found = native._abi_version(lib, "ak_metal_abi_version")
     if found != native.ABI_VERSION:
-        _warn_abi(path, found)
+        native._warn_abi(
+            "Metal library",
+            path,
+            found,
+            "method 'metal' is unavailable",
+            "uv sync --reinstall-package alkalichi",
+        )
         return None  # stale build: its structs and symbols may not match alkalichi.native's
     else:
         _declare(lib)
@@ -268,17 +262,6 @@ def slab_stats(slab_id: int) -> Stats:
     return stats
 
 
-def _check_even(multiplier: np.ndarray) -> None:
-    """Raise ValueError unless the rfft2 multiplier [Bx, By // 2 + 1] is even, m(-k) = m(k)."""
-    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
-    if not np.array_equal(multiplier, multiplier[mirror]):
-        raise ValueError(
-            "the Metal slab needs an even multiplier, m(-kx, ky) = m(kx, ky), as kernel_multiplier's"
-        )
-    else:
-        pass
-
-
 def slab_create(
     mask,
     multiplier,
@@ -302,7 +285,7 @@ def slab_create(
         RuntimeError: If the library is not available, or ak_slab_create fails (status named).
     """
     even = np.asarray(multiplier, dtype=np.float64)
-    _check_even(even)
+    native._check_even(even, "Metal")
     return native._create_slab(
         _library(),
         _SLABS,
@@ -327,9 +310,7 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
 
 def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
     """The window's interpolation of a Metal slab's last prepare or solve, as native.slab_interpolation."""
-    return native._slab_interpolation(
-        _library(), slab_shape(slab_id), slab_id, native._check_status
-    )
+    return native._slab_interpolation(_library(), slab_shape(slab_id), slab_id)
 
 
 def slab_apply(

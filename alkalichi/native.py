@@ -1,4 +1,4 @@
-"""Native CPU backend: ABI v3 system arrays of the reflection-reduced Liouvillian, and plans.
+"""Native CPU backend: ABI v22 system arrays of the reflection-reduced Liouvillian, and plans.
 
 The shared library is optional. It is built by scikit-build-core from native/ and loaded through ctypes;
 `available()` is False when it is missing or reports another ABI_VERSION (with a warning naming both). Every array is built here in
@@ -482,15 +482,25 @@ def _abi_version(lib: ctypes.CDLL, symbol: str = "ak_cpu_abi_version") -> int | 
         return int(version())
 
 
-def _warn_abi(path: pathlib.Path, found: int | None) -> None:
+def _warn_abi(
+    kind: str, path: pathlib.Path, found: int | None, consequence: str, rebuild: str
+) -> None:
     """Warn that the library at path is not used: it reports ABI version found, not ABI_VERSION."""
     reported = "no ABI version" if found is None else f"ABI version {found}"
     warnings.warn(
-        f"native library {path} reports {reported}, alkalichi expects {ABI_VERSION}: "
-        "it is not used, so build_chi_table falls back to method='direct'; rebuild it "
-        "(uv sync --reinstall-package alkalichi)",
+        f"{kind} {path} reports {reported}, alkalichi expects {ABI_VERSION}: "
+        f"it is not used, so {consequence}; rebuild it ({rebuild})",
         UserWarning,
     )
+
+
+def _check_even(multiplier: np.ndarray, backend: str) -> None:
+    """Raise ValueError unless the rfft2 multiplier [Bx, By // 2 + 1] is even, m(-k) = m(k)."""
+    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
+    if not np.array_equal(multiplier, multiplier[mirror]):
+        raise ValueError(
+            f"the {backend} slab needs an even multiplier, m(-kx, ky) = m(kx, ky), as kernel_multiplier's"
+        )
 
 
 @functools.cache
@@ -505,7 +515,13 @@ def _load() -> ctypes.CDLL | None:
         return None
     found = _abi_version(lib)
     if found != ABI_VERSION:
-        _warn_abi(path, found)
+        _warn_abi(
+            "native library",
+            path,
+            found,
+            "build_chi_table falls back to method='direct'",
+            "uv sync --reinstall-package alkalichi",
+        )
         return None  # stale build: its structs and symbols may not match _System, _Context, _declare
     else:
         _declare(lib)
@@ -555,8 +571,6 @@ def _check_status(function: str, status: int) -> None:
     """Raise _status_error(function, status) unless status is AK_OK."""
     if status != AK_OK:
         raise _status_error(function, status)
-    else:
-        pass
 
 
 def _precision_code(precision: str) -> int:
@@ -921,7 +935,7 @@ def _pack(
     even: np.ndarray,
     odd: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """ABI v3 arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
+    """ABI v22 arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
     row, col = np.nonzero(pattern)
     rabi = terms[RABI_TERM]
     p_e, q_e = interpolative(rabi[np.ix_(even, odd)])
@@ -970,7 +984,7 @@ def system_structure(terms: np.ndarray, rhs: np.ndarray) -> SystemStructure:
 def system_arrays(
     sup: SuperOperators, line: str, basis: Basis
 ) -> dict[str, np.ndarray]:
-    """ABI v3 arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
+    """ABI v22 arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
     terms = _term_matrices(sup, line)
     rhs = _term_rhs(np.asarray(sup.thermal, dtype=float))
     readout = np.asarray(sup.readout[line], dtype=complex)
@@ -1692,8 +1706,6 @@ def _check_slab_arrays(
         raise ValueError(
             f"need nodes of the generator's node axes {generator.shape}, got {[a.shape for a in node_axes]}"
         )
-    else:
-        pass
 
 
 def _create_slab(
@@ -1904,8 +1916,6 @@ def _check_packed(expected: tuple[int, int], packed_shape: tuple[int, ...]) -> N
     """Raise ValueError unless packed_shape is one class's [g, P], expected."""
     if packed_shape != expected:
         raise ValueError(f"packed must be {expected}, got {packed_shape}")
-    else:
-        pass
 
 
 def _apply_slab(
@@ -1965,8 +1975,6 @@ def _check_solve_arrays(
         )
     elif initial_shape is not None and initial_shape != packed:
         raise ValueError(f"initial must be {packed}, got {initial_shape}")
-    else:
-        pass
 
 
 def _check_readout(
@@ -2219,8 +2227,6 @@ def _check_fine_arrays(
         raise ValueError(
             f"need intensity, runs, thermal and deviation {expected}, got {got}"
         )
-    else:
-        pass
 
 
 def _slab_fine(
@@ -2332,8 +2338,6 @@ def _check_combine(n_coefficients: int, shapes: list[tuple[int, ...]]) -> None:
         )
     elif len(set(shapes)) != 1:
         raise ValueError(f"arrays of one shape needed, got {set(shapes)}")
-    else:
-        pass
 
 
 def _combine_terms(
