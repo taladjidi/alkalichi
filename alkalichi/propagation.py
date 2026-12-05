@@ -88,8 +88,6 @@ def propagate_slab(
             f"field {jnp.shape(field)} and chi {jnp.shape(chi)} must have the window "
             f"shape {window_shape}"
         )
-    else:
-        pass
     return _split_step(
         jnp.asarray(field, dtype=complex),
         jnp.asarray(chi, dtype=complex),

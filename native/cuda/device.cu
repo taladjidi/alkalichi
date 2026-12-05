@@ -21,8 +21,6 @@ void check(cudaError_t result) {
     const ak_status status = status_of(result);
     if (status != AK_OK) {
         throw Failure{status};
-    } else {
-        // success
     }
 }
 
@@ -31,8 +29,6 @@ void check(cufftResult result) {
         throw Failure{AK_E_MEMORY};
     } else if (result != CUFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
-    } else {
-        // success
     }
 }
 

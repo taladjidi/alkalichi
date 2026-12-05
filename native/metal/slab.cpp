@@ -29,7 +29,6 @@ constexpr int FFT_FORWARD = -1, FFT_INVERSE = 1; // VkFFTAppend directions
 constexpr uint64_t COALESCED_BYTES = 16;     // VkFFT coalescedMemory: 32 or 64 split an axis of the
                                              // 1125^2 box (2026-12-03-metal-kernels.md)
 constexpr int64_t LOOKUP_ROWS = 16;          // window rows per pool chunk of the node lookup
-constexpr double MS_PER_S = 1e3;             // GPUStartTime and GPUEndTime are in s
 constexpr std::size_t MIN_BUFFER_BYTES = 16; // least bytes of a buffer: none is made empty
 constexpr uint32_t MULTIPLY_GROUP_X = 64, MULTIPLY_GROUP_Y = 4; // threads of a multiply group
 
@@ -185,16 +184,12 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const ak_status made = c.create(&transport.medium, &s.transport);
     if (made != AK_OK) {
         throw Failure{made};
-    } else {
-        // prepared once: no intensity dependence
     }
     const std::vector<double> dark(static_cast<std::size_t>(s.window_x * s.window_y), 0.0);
     const ak_context ctx{nullptr, AK_HOST, 1, AK_F64, 0.0};
     const ak_status prepared = c.prepare(s.transport, &ctx, 0.0, dark.data());
     if (prepared != AK_OK) {
         throw Failure{prepared};
-    } else {
-        // M = 1
     }
 }
 
@@ -301,7 +296,7 @@ double gpu_ms(MTL::CommandBuffer* buffer) {
     if (buffer->status() != MTL::CommandBufferStatusCompleted) {
         throw Failure{AK_E_DEVICE};
     } else {
-        return (buffer->GPUEndTime() - buffer->GPUStartTime()) * MS_PER_S;
+        return (buffer->GPUEndTime() - buffer->GPUStartTime()) * MS;
     }
 }
 
@@ -420,8 +415,6 @@ void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
     launch.commandEncoder = batch.encoder();
     if (VkFFTAppend(&s.fft[lane]->app, FFT_FORWARD, &launch) != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
-    } else {
-        // the multiplier below
     }
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const Geo geo = geometry(s, 0);
@@ -436,8 +429,6 @@ void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
         MTL::Size(MULTIPLY_GROUP_X, MULTIPLY_GROUP_Y, 1));
     if (VkFFTAppend(&s.fft[lane]->app, FFT_INVERSE, &launch) != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
-    } else {
-        // the box holds the convolution
     }
 }
 

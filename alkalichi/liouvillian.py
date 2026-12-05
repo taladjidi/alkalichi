@@ -301,15 +301,11 @@ def quantisation_axes(
     unknown = sorted(set(given) - set(basis.lines))
     if unknown:
         raise ValueError(f"lines {unknown} are not in the basis lines {basis.lines}")
-    else:
-        pass
     for lab in given.values():
         if lab not in LAB_POLARISATIONS:
             raise ValueError(
                 f"unknown polarisation {lab!r}; allowed: {LAB_POLARISATIONS} (beams along z)"
             )
-        else:
-            pass
     first = [given[line] for line in basis.lines if line in given]
     reference = first[0] if first else DEFAULT_POLARISATION
     return {

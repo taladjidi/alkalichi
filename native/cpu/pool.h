@@ -63,10 +63,9 @@ template <class F> struct ChunkJob {
         try {
             run_chunks(j->next, j->n_items, j->chunk, j->f, thread);
         } catch (...) {
+            // only the first exception is kept; a later one is dropped
             if (!j->failed.exchange(true)) {
                 j->error = std::current_exception();
-            } else {
-                // a later exception: the first one is rethrown
             }
         }
     }
@@ -107,8 +106,6 @@ template <class F> void parallel_for(int64_t n_items, int32_t n_threads, int64_t
     }
     if (job.failed.load()) {
         std::rethrow_exception(job.error);
-    } else {
-        // every item ran
     }
 }
 

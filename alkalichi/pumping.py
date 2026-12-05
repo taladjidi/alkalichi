@@ -819,7 +819,7 @@ def ground_block_indices(
         for j in range(i + 1, n):
             same_f = i in ground and j in ground
             same_f = same_f and basis.labels[i].f == basis.labels[j].f
-            # optical, excited, F = 1 / F = 2 or outside the sector: not a slow coordinate
+            # only same-F ground coordinates in the sector are slow; optical, excited, F = 1 / F = 2 and out-of-sector ones are not
             if same_f and k in position:
                 slow.extend((position[k], position[k + 1]))
                 labels.extend(((i, j, "re"), (i, j, "im")))

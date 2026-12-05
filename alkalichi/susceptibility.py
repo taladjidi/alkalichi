@@ -174,8 +174,6 @@ def core_detuning(
         raise ValueError(
             f"reference {reference!r} sits on {ref.line}, which is not in basis lines {basis.lines}"
         )
-    else:
-        pass
     centroid = ISOTOPES[basis.isotope].lines[ref.line].frequency
     return 2 * math.pi * (detuning_lab + (ref.frequency - centroid))
 
@@ -602,8 +600,6 @@ def check_trapping_factor(factor: float) -> None:
             f"need a trapping factor 0 <= f < 1, got {factor}: at f >= 1 no fluorescence "
             "escapes and the photon balance has no steady state"
         )
-    else:
-        pass
 
 
 def _population_at_rate(rate, intensity, *, rates: Rates, **kwargs):

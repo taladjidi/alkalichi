@@ -112,8 +112,6 @@ class Kinetics:
             raise ValueError(
                 f"unknown collision model {self.model!r}; known: {tuple(CollisionModel)}"
             )
-        else:
-            pass
         if not (
             self.speed > 0
             and self.radius > 0
@@ -125,8 +123,6 @@ class Kinetics:
                 "need speed, radius, length > 0 and density, cross_section >= 0, got "
                 f"{self}"
             )
-        else:
-            pass
 
 
 def default_kinetics(temperature: float, length: float) -> Kinetics:
@@ -512,8 +508,6 @@ def advance(
     """
     if not step > 0:
         raise ValueError(f"need step > 0, got {step}")
-    else:
-        pass
     final, events = _advance(ensemble, key, jnp.asarray(step), kinetics, capacity)
     most = int(jnp.max(events.count))
     if most > capacity:

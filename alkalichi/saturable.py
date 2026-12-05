@@ -118,8 +118,6 @@ def _check_converged(result: OptimizeResult) -> None:
     """Raise RuntimeError if least_squares did not converge."""
     if not result.success:
         raise RuntimeError(f"the saturable fit did not converge: {result.message}")
-    else:
-        pass
 
 
 def _saturation_intensity(intensity_max: float, c: float) -> float:

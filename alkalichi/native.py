@@ -1,4 +1,4 @@
-"""Native CPU backend: ABI v22 system arrays of the reflection-reduced Liouvillian, and plans.
+"""Native CPU backend: ABI system arrays of the reflection-reduced Liouvillian, and plans.
 
 The shared library is optional. It is built by scikit-build-core from native/ and loaded through ctypes;
 `available()` is False when it is missing or reports another ABI_VERSION (with a warning naming both). Every array is built here in
@@ -935,7 +935,7 @@ def _pack(
     even: np.ndarray,
     odd: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """ABI v22 arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
+    """ABI arrays of a reduced system: union COO pattern, parity factors and readout (re, im)."""
     row, col = np.nonzero(pattern)
     rabi = terms[RABI_TERM]
     p_e, q_e = interpolative(rabi[np.ix_(even, odd)])
@@ -984,7 +984,7 @@ def system_structure(terms: np.ndarray, rhs: np.ndarray) -> SystemStructure:
 def system_arrays(
     sup: SuperOperators, line: str, basis: Basis
 ) -> dict[str, np.ndarray]:
-    """ABI v22 arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
+    """ABI arrays of the system for one driven line, reflection-reduced when the symmetry holds."""
     terms = _term_matrices(sup, line)
     rhs = _term_rhs(np.asarray(sup.thermal, dtype=float))
     readout = np.asarray(sup.readout[line], dtype=complex)
@@ -1253,8 +1253,6 @@ def poles(
         raise ValueError("theta needs at least one velocity class")
     elif not cond_max >= 0.0:
         raise ValueError(f"cond_max must be >= 0 (0 = ABI default), got {cond_max}")
-    else:
-        pass  # shapes and cond_max valid
     lib = _library()
     rank = check_pole_rank(plan_id)
     n_velocity = theta.shape[0]
@@ -1332,8 +1330,6 @@ def table(
         raise ValueError(f"rabi must be a non-empty [N] array, got shape {rabi.shape}")
     elif not cond_max >= 0.0:
         raise ValueError(f"cond_max must be >= 0 (0 = ABI default), got {cond_max}")
-    else:
-        pass  # shapes and cond_max valid
     precision_code = _precision_code(precision)
     lib = _library()
     check_pole_rank(plan_id)

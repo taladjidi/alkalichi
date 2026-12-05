@@ -93,8 +93,6 @@ def _check_rate(rate: float) -> None:
     """Raise ValueError unless the event rate gamma is positive (G~(0) = 1/gamma)."""
     if not rate > 0:
         raise ValueError(f"event rate must be positive, got {rate}")
-    else:
-        pass
 
 
 def _rfft_convolve(field, multiplier) -> Array:
@@ -278,8 +276,6 @@ def check_plane_box(grid: "PlaneGrid", cell_radius: float) -> None:
                 f"box [{box[0]:.4g}, {box[-1]:.4g}] m does not hold the cell of radius "
                 f"{cell_radius:.4g} m with margin {BOX_MARGIN}; build the grid with this radius"
             )
-        else:
-            pass
 
 
 def _uniform_axis(axis: np.ndarray) -> np.ndarray:
@@ -306,16 +302,12 @@ def _uniform_axis(axis: np.ndarray) -> np.ndarray:
         raise ValueError(
             f"grid axes must be float32, float64 or integer, not {axis.dtype}"
         )
-    else:
-        pass
     coords = axis.astype(float)
     steps = np.diff(coords) if axis.ndim == AXIS_NDIM else np.zeros(0)
     if axis.ndim != AXIS_NDIM or axis.size < MIN_AXIS_POINTS or np.any(steps <= 0):
         raise ValueError(
             "grid axes must be uniform, increasing, with at least 2 points"
         )
-    else:
-        pass
     rounding = (
         AXIS_ULPS * np.finfo(np.float32).eps * np.max(np.abs(coords))
         if axis.dtype == np.float32

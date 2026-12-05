@@ -150,8 +150,6 @@ def check_cell(temperature: float, detuning: float, waist: float = math.inf) -> 
             "need a finite temperature > 0, a finite detuning and a waist > 0, got "
             f"{temperature}, {detuning}, {waist}"
         )
-    else:
-        pass
 
 
 @functools.cache
@@ -166,8 +164,6 @@ def _check_method(method: str) -> None:
         raise ValueError(f"unknown method {method!r}; known: {METHODS}")
     elif method == "poles" and not native.available():
         raise ValueError("method 'poles' needs the native extension; use 'direct'")
-    else:
-        pass
 
 
 def _check_pole_status(status: np.ndarray) -> None:
@@ -176,24 +172,18 @@ def _check_pole_status(status: np.ndarray) -> None:
         raise ValueError(
             "singular velocity class in the pole setup; use method='direct'"
         )
-    else:
-        pass
 
 
 def _check_finite(chi: np.ndarray, chi_zero: complex) -> None:
     """Raise RuntimeError if the table holds a non-finite chi (it would corrupt a propagation silently)."""
     if not (np.all(np.isfinite(chi)) and np.isfinite(chi_zero)):
         raise RuntimeError("the chi table is not finite; check the cell parameters")
-    else:
-        pass
 
 
 def _check_devices(devices: Sequence[jax.Device]) -> None:
     """Raise ValueError if devices is empty."""
     if len(devices) == 0:
         raise ValueError("devices must name at least one device, got none")
-    else:
-        pass
 
 
 def doppler_tolerance(wavelength: float) -> float:
@@ -297,8 +287,6 @@ def _check_trapping(rates: Rates, trapping_factor: float) -> None:
             "set either rates.trapping (a fixed R_trap) or trapping_factor (R_trap from the "
             f"closure), not both; got {float(rates.trapping)} s^-1 and {trapping_factor}"
         )
-    else:
-        pass
 
 
 def _check_converged(converged: np.ndarray) -> None:
@@ -308,8 +296,6 @@ def _check_converged(converged: np.ndarray) -> None:
             f"the trapping fixed point did not converge at {np.sum(~converged)} intensities "
             "within TRAPPING_MAX_STEPS Newton steps"
         )
-    else:
-        pass
 
 
 def _closure_chi(intensity, *, factor: float, rates: Rates, **kwargs):
@@ -624,8 +610,6 @@ def interpolate_chi(table: ChiTable, intensity):
     intensity = np.asarray(intensity, dtype=float)
     if not np.all(intensity >= 0):
         raise ValueError("intensities must be >= 0")
-    else:
-        pass
     log_nodes = np.log10(
         table_intensities(table.intensity_min, table.intensity_max, table.n_points)
     )

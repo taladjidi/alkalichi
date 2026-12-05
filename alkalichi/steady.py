@@ -87,8 +87,6 @@ def check_drives(sup: SuperOperators, drives: Sequence[Drive]) -> None:
         )
     elif not set(lines) <= set(sup.rabi):
         raise ValueError(f"drives on {lines}, but the basis lines are {list(sup.rabi)}")
-    else:
-        pass
 
 
 def _add_fields(total, sup: SuperOperators, drives: Sequence[Drive]):

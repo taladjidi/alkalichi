@@ -47,8 +47,6 @@ int one_job(int n_threads, int n_items, bool nested) {
         if (thread < 0 || thread >= n_threads) {
             ++bad;
             return;
-        } else {
-            // valid index
         }
         bad += in_use[thread].fetch_add(1) != 0;
         ++runs[item];

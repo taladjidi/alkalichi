@@ -291,8 +291,6 @@ class Sampling:
             raise ValueError(f"edges must be 1D with at least 2 entries, got {edges}")
         elif edges[0] != 0 or not np.all(np.diff(edges) > 0):
             raise ValueError(f"edges must start at 0 and increase, got {edges}")
-        else:
-            pass
 
     @property
     def mean_squares(self) -> np.ndarray:
@@ -417,8 +415,6 @@ def _window(intensity, grid: PlaneGrid) -> _Window:
             f"intensity shape {jnp.shape(intensity)} differs from the window "
             f"{grid.window_shape()}"
         )
-    else:
-        pass
     return _Window(
         jnp.asarray(intensity, dtype=float),
         jnp.array([grid.x[0], grid.y[0]]),
@@ -754,8 +750,6 @@ def _check_atoms(atoms: Atoms) -> None:
             f"need at least {ERROR_BATCHES} atoms for the error batches, got "
             f"{atoms.states.shape[0]}"
         )
-    else:
-        pass
 
 
 def relax_slab(
@@ -828,8 +822,6 @@ def chi_on_grid(chi, sampling: Sampling, grid: PlaneGrid) -> Array:
     known = np.isfinite(values)
     if not np.any(known):
         raise ValueError("no radial bin holds a sample: no atom saw light")
-    else:
-        pass
     square = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
     mean_squares = sampling.mean_squares[known]
     real = np.interp(square, mean_squares, values.real[known])

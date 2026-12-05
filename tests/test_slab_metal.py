@@ -747,7 +747,7 @@ def test_check_even_rejects_one_odd_entry():
     native._check_even(multiplier, "Metal")
     odd = multiplier.copy()
     odd[BROKEN_ENTRY] = np.nextafter(odd[BROKEN_ENTRY], np.inf)
-    with pytest.raises(ValueError, match="needs an even multiplier"):
+    with pytest.raises(ValueError, match="the Metal slab needs an even multiplier"):
         metal.slab_create(
             medium.mask, odd, medium.transport.rate, medium.table.intensities,
             medium.table.generator, medium.outside, medium.grid.window_shape(), tuple(medium.grid.offset),

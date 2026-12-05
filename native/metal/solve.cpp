@@ -146,8 +146,6 @@ struct Vectors {
         event = Owned(s.device->newSharedEvent());
         if (event.get() == nullptr) {
             throw Failure{AK_E_DEVICE};
-        } else {
-            // the device made the event: the lane's command buffers signal it
         }
     }
     double bytes() const {
@@ -653,8 +651,6 @@ template <typename T> struct Checker {
         ++checks;
         if (status != AK_OK) {
             throw Failure{status};
-        } else {
-            // out = u + m G * (lambda u)
         }
         const T* delta = deviation + v * vec.n;
         const int64_t n = vec.n;
@@ -692,8 +688,6 @@ template <typename T> struct Checker {
         residual[static_cast<std::size_t>(v)] = relative;
         if (relative > tolerance && b > 0.0) {
             failed.push_back({v, out, b, r_norm});
-        } else {
-            // within the tolerance in float64, or NaN (reported as is)
         }
         check_ms += now_ms() - started;
     }
@@ -1138,8 +1132,6 @@ ak_status check_terms(const ak_slab_problem* problem, const double* const* terms
                                       : check_problem(problem, terms[k], deviation, chi, report);
         if (checked != AK_OK) {
             return checked;
-        } else {
-            // term k is usable
         }
     }
     return AK_OK;

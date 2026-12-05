@@ -133,16 +133,12 @@ def _check_choice(what: str, value: object, allowed: tuple[str, ...]) -> None:
     """Raises ValueError unless value is one of the allowed choices."""
     if value not in allowed:
         raise ValueError(f"unknown {what} {value!r}; allowed: {allowed}")
-    else:
-        pass
 
 
 def _validated_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
     """Checks the line names and returns them de-duplicated, in LINE_ORDER."""
     if not lines:
         raise ValueError(f"lines must be non-empty; allowed: {LINE_ORDER}")
-    else:
-        pass
     for line in lines:
         _check_choice("line", line, LINE_ORDER)
     return tuple(sorted(set(lines), key=LINE_ORDER.index))

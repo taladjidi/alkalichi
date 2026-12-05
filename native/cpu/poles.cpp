@@ -772,10 +772,9 @@ struct PoleJob {
     void operator()(int64_t v, int32_t /*thread*/) const {
         const ak_status s = setup_velocity(*plan, *lapack, theta + v * AK_TERMS, dirs, cond_max, v,
                                            thread_work(*plan), out);
+        // the per-class status is already in out; only the failure flag is set here
         if (s != AK_OK) {
             failed->store(true);
-        } else {
-            // per-class status is already in out; nothing else to do
         }
     }
 };

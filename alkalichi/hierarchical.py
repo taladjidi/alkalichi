@@ -77,8 +77,6 @@ def compress(matrix: np.ndarray, rtol: float) -> HierarchicalMatrix:
         raise ValueError(
             f"need a square finite matrix and rtol > 0, got shape {matrix.shape}, rtol {rtol}"
         )
-    else:
-        pass
     levels, leaf = _layout(matrix.shape[0])
     size = leaf * 2**levels
     padded = np.pad(matrix, (0, size - matrix.shape[0]))

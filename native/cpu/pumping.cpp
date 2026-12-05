@@ -262,8 +262,6 @@ int64_t pumping_nodes(const PumpingShape& shape, const double* factors, const do
             int64_t seen = failed.load();
             while ((seen < 0 || item < seen) && !failed.compare_exchange_weak(seen, item)) {
             }
-        } else {
-            // written
         }
     });
     return failed.load();
