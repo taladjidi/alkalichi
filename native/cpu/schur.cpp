@@ -44,10 +44,9 @@ double extended_norm(double alpha, int n, const double* x) {
         }
         return std::sqrt(sum);
     }
+    // else: outside Blue's range: scale by the largest entry (division keeps subnormals finite)
     if (big == 0.0) {
         return 0.0;
-    } else {
-        // outside Blue's range: scale by the largest entry (division keeps subnormals finite)
     }
     double sum = (alpha / big) * (alpha / big);
     for (int i = 0; i < n; ++i) {
@@ -96,8 +95,6 @@ double reflector(int n, double& alpha, double* x) {
     int count = 0;
     if (std::abs(beta) < REFLECTOR_SAFE_MIN) {
         count = rescale_tiny(n - 1, alpha, x, beta);
-    } else {
-        // beta in range: no rescaling
     }
     const double tau = (beta - alpha) / beta;
     scale(n - 1, 1.0 / (alpha - beta), x);
@@ -208,8 +205,6 @@ bool negligible(int n, const double* h, int k, double smlnum) {
     double tst = std::abs(at(h, n, k - 1, k - 1)) + std::abs(at(h, n, k, k));
     if (tst == 0.0) {
         tst = neighbours(n, h, k);
-    } else {
-        // the diagonal sets the scale
     }
     if (sub > ULP * tst) {
         return false;
@@ -331,31 +326,28 @@ void reflect2(int n, double* h, int nz, double* r, int k, int i, double v2, doub
 void qr_sweep(int n, double* h, int nz, double* r, int l, int m, int i, double* v) {
     for (int k = m; k < i; ++k) {
         const int nr = std::min(BULGE_ROWS, i - k + 1);
+        // else: the first reflector takes the bulge vector of sweep_row
         if (k > m) {
             std::copy(h + k + (k - 1) * n, h + k + nr + (k - 1) * n, v);
-        } else {
-            // the first reflector takes the bulge vector of sweep_row
         }
         const double t1 = reflector(nr, v[0], v + 1);
+        // else: the sweep starts at the top of the block: no entry left of it
         if (k > m) {
             at(h, n, k, k - 1) = v[0];
             at(h, n, k + 1, k - 1) = 0.0;
             if (k < i - 1) {
-                at(h, n, k + 2, k - 1) = 0.0;
-            } else {
-                // a 2-row reflector: no third row to clear
             }
-        } else if (m > l) {
-            at(h, n, k, k - 1) *= 1.0 - t1; // dlahqr: not -h(k, k - 1), for underflowing v2, v3
-        } else {
-            // the sweep starts at the top of the block: no entry left of it
-        }
-        if (nr == BULGE_ROWS) {
-            reflect3(n, h, nz, r, k, i, v[1], v[2], t1);
-        } else {
-            reflect2(n, h, nz, r, k, i, v[1], t1);
         }
     }
+    else if (m > l) {
+        at(h, n, k, k - 1) *= 1.0 - t1; // dlahqr: not -h(k, k - 1), for underflowing v2, v3
+    }
+    if (nr == BULGE_ROWS) {
+        reflect3(n, h, nz, r, k, i, v[1], v[2], t1);
+    } else {
+        reflect2(n, h, nz, r, k, i, v[1], t1);
+    }
+}
 }
 
 // Sweeps on the active block ending at row i until a 1 x 1 or 2 x 2 block splits off at its
@@ -368,8 +360,6 @@ int converge_block(int n, double* h, int nz, double* r, int i, double smlnum, in
         l = split_row(n, h, l, i, smlnum);
         if (l > 0) {
             at(h, n, l, l - 1) = 0.0;
-        } else {
-            // the block reaches row 0
         }
         if (l >= i - 1) {
             return l;
@@ -412,8 +402,6 @@ void rescale_pair(double& temp, double& sigma) {
         }
         if (count > RESCALE_MAX) {
             return;
-        } else {
-            // dlanv2 tests again
         }
     }
 }
@@ -530,8 +518,6 @@ void clear_below_bulge(int n, double* h) {
     }
     if (n >= BULGE_ROWS) {
         at(h, n, n - 1, n - BULGE_ROWS) = 0.0;
-    } else {
-        // no entry two rows below the diagonal
     }
 }
 
@@ -560,8 +546,6 @@ int schur_reduce(int n, double* h, double* wr, double* wi, int nz, double* r) {
         wr[0] = h[0];
         wi[0] = 0.0;
         return 0;
-    } else {
-        // n == 0 runs no sweep; n >= 2 iterates
     }
     clear_below_bulge(n, h);
     const double smlnum = SAFE_MIN * (static_cast<double>(n) / ULP);

@@ -4,7 +4,6 @@
 #include "slab.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 
 #include "checks.h"
@@ -16,12 +15,8 @@
 namespace {
 
 constexpr int64_t ROW_ALIGN = 4; // doubles; scratch rows start on 32 B, FFTW's SIMD alignment
-constexpr int64_t ROW_CHUNK = 1; // rows per pool task: the work per row varies with the mask
 constexpr int64_t LOOKUP_ROWS =
-    4;                     // window rows per pool task of the node lookup: 2048 pixels at Wy = 512
-constexpr double MS = 1e3; // ms per s
-
-using Clock = std::chrono::steady_clock;
+    4; // window rows per pool task of the node lookup: 2048 pixels at Wy = 512
 
 std::mutex g_registry;
 std::vector<std::shared_ptr<Slab>> g_slabs;
@@ -48,8 +43,6 @@ void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
                 int32_t k = 0;
                 node_lookup(defect_nodes, n_defect, intensity[pixels + w], k, defect_weight[w]);
                 index[w] = static_cast<int32_t>(index[w] * n_defect + k);
-            } else {
-                // one intensity axis
             }
         }
     });
@@ -209,24 +202,6 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
     a.work.drain(x, rows);
 }
 
-double elapsed_ms(Clock::time_point start) {
-    return MS * std::chrono::duration<double>(Clock::now() - start).count();
-}
-
-ak_status check_apply(const Slab& s, int32_t velocity, const double* y, const double* out,
-                      const double* stage_ms) {
-    if (y == nullptr || out == nullptr) {
-        return AK_E_ARG;
-    }
-    if (!aligned(y) || !aligned(out) || !aligned(stage_ms)) {
-        return AK_E_ALIGN;
-    }
-    if (velocity < 0 || velocity >= s.n_velocity) {
-        return AK_E_SHAPE;
-    }
-    return s.prepared ? AK_OK : AK_E_PLAN;
-}
-
 } // namespace
 
 void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
@@ -247,8 +222,6 @@ void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_
         for (int i = 0; i < AK_SLAB_STAGES; ++i) {
             stage_ms[i] += ms[i];
         }
-    } else {
-        // the caller does not want the stage times
     }
 }
 
@@ -357,8 +330,6 @@ extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx
         const OperatorRows rows(*found, class_tables(*found, velocity), y, out);
         if (stage_ms != nullptr) {
             std::fill(stage_ms, stage_ms + AK_SLAB_STAGES, 0.0);
-        } else {
-            // the caller does not want the stage times
         }
         convolve_box(*found, rows, found->n_ground, apply_threads(*found, *ctx), stage_ms);
         return AK_OK;

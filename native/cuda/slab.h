@@ -25,7 +25,7 @@ constexpr int STAGE_SETUP =
     AK_SLAB_STAGES + 1; // ak_slab_report.stage_ms: after the sweeps (backend.h)
 static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of ak_slab_apply");
 // Slots of a true residual's block sums (Sweeps.partial): |r|^2, then |drive|^2.
-constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1, RESIDUAL_SUMS = 2;
+constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1;
 
 // The complex type of a box in real type T: double2 (cufftDoubleComplex) or float2 (cufftComplex).
 template <class T> using Complex = std::conditional_t<std::is_same_v<T, float>, float2, double2>;

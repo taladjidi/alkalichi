@@ -489,12 +489,8 @@ inline void lagrange_weights(float t, uint valid, thread float* weight) {
             for (int r = 0; r < FINE_TAPS; ++r) {
                 if (r != k && (valid >> r & 1u) != 0u) {
                     w *= (t - float(r + FINE_FIRST)) / float(k - r);
-                } else {
-                    // the point itself, or off the mask: no factor
                 }
             }
-        } else {
-            // off the mask: no weight
         }
         weight[k] = w;
     }

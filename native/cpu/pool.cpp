@@ -193,10 +193,9 @@ std::uint32_t wait_change(Signal& signal, std::uint32_t seen) {
 
 // Call after a sequentially consistent change of `signal.word`.
 void wake_if_sleeping(Signal& signal) {
+    // else: the waiter polls the word, or reads it before it sleeps
     if (signal.sleeping.load()) {
         wake_one(signal.word);
-    } else {
-        // the waiter polls the word, or reads it before it sleeps
     }
 }
 
@@ -208,8 +207,6 @@ void raise(Signal& signal) {
 void finish_job(State& shared) {
     if (shared.done.word.fetch_sub(1) == 1) {
         wake_if_sleeping(shared.done);
-    } else {
-        // other workers of this job still running
     }
 }
 
@@ -279,8 +276,6 @@ void forget_workers() {
         shared->done.word.store(0, std::memory_order_relaxed);
         shared->busy.store(false, std::memory_order_relaxed);
         shared->epoch.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        // no pool built yet: the child builds its own
     }
 }
 

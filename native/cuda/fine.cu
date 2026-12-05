@@ -103,8 +103,6 @@ __global__ void tile_kernel(FineBand b, const double* deviation, double* tile,
         for (int k = 0; k < FINE_TAPS; ++k) {
             if (wx[k] != 0.0) {
                 sum += wx[k] * deviation[e * geo.pixels + tap[k]];
-            } else {
-                // off the mask or a zero weight: adds nothing
             }
         }
         out[e * b.columns] = sum;
@@ -128,6 +126,7 @@ __global__ void fine_chi_kernel(FineBand b, ChiTables tables, const double* node
     double t = 0.0;
     node_lookup(nodes, n_nodes, intensity[i], node, t);
     const bool on_mask = w >= b.runs[2 * u] && w < b.runs[2 * u + 1];
+    // else: off the fine mask: thermal populations, as chi_readout off the cell
     if (on_mask) {
         const int64_t column = w / b.factor_y;
         unsigned bits = 0U;
@@ -142,19 +141,15 @@ __global__ void fine_chi_kernel(FineBand b, ChiTables tables, const double* node
             double sum = 0.0;
             for (int k = 0; k < FINE_TAPS; ++k) {
                 if (wy[k] != 0.0) {
-                    sum += wy[k] * row[e * b.columns + k];
-                } else {
-                    // no tap of this column on the mask, or a zero weight: adds nothing
                 }
             }
-            delta[e * b.stride + i] = sum;
         }
-    } else {
-        // off the fine mask: thermal populations, as chi_readout off the cell
+        delta[e * b.stride + i] = sum;
     }
-    chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal,
-              tables.readout + PARTS * node * n_e, tables.trace + node * n_e, t,
-              on_mask ? delta + i : nullptr, chi + PARTS * i);
+}
+chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal,
+          tables.readout + PARTS * node * n_e, tables.trace + node * n_e, t,
+          on_mask ? delta + i : nullptr, chi + PARTS * i);
 }
 
 // The x pass of tile_kernel in float32: tile[r][e][jj] = sum_k w_k delta_e(tap k), the weights
@@ -190,8 +185,6 @@ __global__ void rows32_kernel(FineBand b, const float* weight_x, const double* d
         for (int k = 0; k < FINE_TAPS; ++k) {
             if (wx[k] != 0.0f) {
                 sum += wx[k] * static_cast<float>(deviation[e * geo.pixels + tap[k]]);
-            } else {
-                // off the mask or a zero weight: adds nothing
             }
         }
         out[e * b.columns] = sum;

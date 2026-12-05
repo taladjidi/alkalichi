@@ -17,19 +17,6 @@ constexpr int FFT_RANK = 2; // the box transforms are 2D
 std::mutex g_registry;
 std::vector<std::shared_ptr<CudaSlab>> g_slabs;
 
-// packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
-std::vector<int32_t> packed_indices(const SlabTables& s) {
-    std::vector<int32_t> packed(static_cast<std::size_t>(s.box_x * s.box_y), -1);
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        for (int64_t j = span.start; j < span.end; ++j) {
-            packed[static_cast<std::size_t>(x * s.box_y + j)] =
-                static_cast<int32_t>(span.packed + j - span.start);
-        }
-    }
-    return packed;
-}
-
 // The scaled rfft2 multiplier [Bx][half] on the full grid [Bx][By]: m(x, j) for j < half, else
 // the even extension m(-x mod Bx, By - j).
 std::vector<double> full_multiplier(const SlabTables& s) {
@@ -84,20 +71,6 @@ void build_device(CudaSlab& s) {
     make_plan(s, CUFFT_C2C, s.narrow.plan);
 }
 
-ak_status check_apply(const CudaSlab& s, int32_t velocity, const double* y, const double* out,
-                      const double* stage_ms) {
-    if (y == nullptr || out == nullptr) {
-        return AK_E_ARG;
-    }
-    if (!aligned(y) || !aligned(out) || !aligned(stage_ms)) {
-        return AK_E_ALIGN;
-    }
-    if (velocity < 0 || velocity >= s.n_velocity) {
-        return AK_E_SHAPE;
-    }
-    return s.prepared ? AK_OK : AK_E_PLAN;
-}
-
 // out = A M y on ctx's stream; the pass times into stage_ms unless it is null. A scratch vector
 // holds M y between the passes.
 void apply(const CudaSlab& s, const ak_context& ctx, int32_t velocity, const double* y, double* out,
@@ -111,8 +84,6 @@ void apply(const CudaSlab& s, const ak_context& ctx, int32_t velocity, const dou
     clock.add_to(ms);
     if (stage_ms != nullptr) {
         std::copy(ms, ms + AK_SLAB_STAGES, stage_ms);
-    } else {
-        // the caller does not want the stage times
     }
 }
 
@@ -121,8 +92,6 @@ void apply(const CudaSlab& s, const ak_context& ctx, int32_t velocity, const dou
 FftPlan::~FftPlan() {
     if (made) {
         cufftDestroy(handle);
-    } else {
-        // never planned
     }
 }
 

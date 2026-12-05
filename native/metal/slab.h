@@ -46,8 +46,6 @@ template <class T> struct Owned {
     ~Owned() {
         if (p != nullptr) {
             p->release();
-        } else {
-            // nothing held
         }
     }
     T* get() const { return p; }

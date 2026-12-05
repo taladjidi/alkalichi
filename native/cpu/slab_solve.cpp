@@ -13,7 +13,6 @@
 // the linear combination that forms a march start, in chunks of one huge page's size.
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -32,8 +31,7 @@ namespace {
 constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep (64 KiB, in L1/L2)
 constexpr int64_t EXTRA_VECTORS = 1;  // y next to the restart + 1 basis vectors
 constexpr int64_t LANES =
-    8;                     // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
-constexpr double MS = 1e3; // ms per s
+    8; // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 // Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1. 256,
 // 1024 and 4096 time alike: bench_slab_march.py --window 256 (V 19, g 5, 202 621 pixels, 16
 // threads, M3 Max, 1-min load 3.9-9.5 with the benchmark's own), median s of 18 solves each, cold
@@ -51,12 +49,6 @@ constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
 constexpr int STAGE_READOUT = STAGE_SETUP + 1;
 static_assert(STAGE_READOUT + 1 == AK_SLAB_SOLVE_STAGES, "stage_ms layout of ak_slab_report");
-
-using Clock = std::chrono::steady_clock;
-
-double elapsed_ms(Clock::time_point start) {
-    return MS * std::chrono::duration<double>(Clock::now() - start).count();
-}
 
 // What the sweep chunks read and write: vectors of n = g P doubles and the per-chunk sums.
 struct Vectors {
@@ -285,8 +277,6 @@ Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
         cycle = {k + 1, breakdown};
         if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
             break;
-        } else {
-            // keep extending the basis
         }
     }
     return cycle;
@@ -400,12 +390,11 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
     const int64_t count = (restart + 1 + EXTRA_VECTORS) * n;
+    // else: the last solve's vectors: their pages are already faulted in
     if (s.vectors == nullptr ||
         s.vectors->bytes() != static_cast<std::size_t>(count) * sizeof(double)) {
         s.vectors.reset(); // the old mapping goes first: one at the peak
         s.vectors = std::make_unique<Mapping>(count);
-    } else {
-        // the last solve's vectors: their pages are already faulted in
     }
     if (s.vectors->data() == nullptr) {
         s.vectors.reset();

@@ -12,8 +12,6 @@
 
 namespace {
 
-constexpr int DWELL_SUMS = 2; // I G * I and I^2 per block
-
 // Packed-vector stack of one thread: G components, or MAX_GROUND for a run-time g.
 template <int G> constexpr int stack_size() { return G > 0 ? G : MAX_GROUND; }
 
@@ -209,14 +207,10 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, co
             for (int64_t c = 0; c < g; ++c) {
                 values[c] += pv[c];
             }
-        } else {
-            // y = 0: the drive alone
         }
         store_pairs(geo, values, i, box);
     } else if (i < geo.plane) {
         store_zero<T>(geo, i, box);
-    } else {
-        // past the box: only the block sum
     }
     block_sums(sums);
     if (threadIdx.x == 0) {
@@ -242,8 +236,6 @@ __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, con
             r[e] = static_cast<O>(value);
             sums[0] += static_cast<double>(value) * value;
         }
-    } else {
-        // off the mask or past the box: only the block sum
     }
     block_sums(sums);
     if (threadIdx.x == 0) {

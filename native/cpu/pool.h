@@ -104,8 +104,6 @@ template <class F> void parallel_for(int64_t n_items, int32_t n_threads, int64_t
     ChunkJob<F> job{next, n_items, chunk, f};
     if (!Pool::try_run(n_spawn, &ChunkJob<F>::run, &job)) {
         run_spawned(job, n_spawn); // pool busy: this call's own threads
-    } else {
-        // run on the pool
     }
     if (job.failed.load()) {
         std::rethrow_exception(job.error);

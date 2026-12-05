@@ -56,8 +56,6 @@ void fill_tile(const Slab& s, const FineStencil& sx, const double* deviation, in
                 for (int64_t e = 0; e < n_e; ++e) {
                     row[e] += w * source[e * s.pixels];
                 }
-            } else {
-                // off the mask or a zero weight: adds nothing
             }
         }
         valid[jj] = bits != 0U ? 1 : 0;
@@ -78,12 +76,11 @@ void interpolate_column(const double* tile, const unsigned char* valid, int64_t 
     for (int k = 0; k < FINE_TAPS; ++k) {
         const double* row = tile + (column + k) * n_e;
         const double w = wy[k];
+        // else: no tap of this column on the mask, or a zero weight: adds nothing
         if (w != 0.0) {
             for (int64_t e = 0; e < n_e; ++e) {
                 delta[e] += w * row[e];
             }
-        } else {
-            // no tap of this column on the mask, or a zero weight: adds nothing
         }
     }
 }
@@ -99,11 +96,10 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
     double* tile = scratch;
     double* delta = scratch + (COLUMN_CHUNK + FINE_TAPS - 1) * n_e;
     unsigned char valid[COLUMN_CHUNK + FINE_TAPS - 1] = {};
+    // else: no pixel of the chunk on the fine mask: the tile is not read
     if (std::max(begin, run_start) < std::min(end, run_end)) {
         fill_tile(s, fine_stencil(u, f.fine.factor_x, s.offset_x, s.box_x), f.deviation, first,
                   last - first + FINE_TAPS - 1, tile, valid);
-    } else {
-        // no pixel of the chunk on the fine mask: the tile is not read
     }
     for (int64_t w = begin; w < end; ++w) {
         const int64_t pixel = u * f.fine_y + w;
@@ -111,11 +107,10 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
         double t = 0.0;
         node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], node, t);
         const bool on_mask = w >= run_start && w < run_end;
+        // else: off the fine mask: thermal populations, as chi_readout off the cell
         if (on_mask) {
             interpolate_column(tile, valid, n_e, w / fy - first,
                                static_cast<double>(w % fy) / static_cast<double>(fy), delta);
-        } else {
-            // off the fine mask: thermal populations, as chi_readout off the cell
         }
         chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal, f.fine.readout + 2 * node * n_e,
                   f.fine.trace + node * n_e, t, on_mask ? delta : nullptr, f.chi + 2 * pixel);

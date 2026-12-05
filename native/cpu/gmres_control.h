@@ -66,8 +66,6 @@ Cycle gmres_cycle(Ops& ops, Hessenberg& hs, std::vector<double>& scale, int32_t 
         cycle = {k + 1, breakdown};
         if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
             break;
-        } else {
-            // keep extending the basis
         }
     }
     return cycle;
@@ -106,8 +104,6 @@ GmresResult gmres_class(Ops& ops, double tolerance, double reference, int32_t re
     if (reference == 0.0) {
         ops.zero_delta();
         return {0.0, false};
-    } else {
-        // solve below
     }
     const double atol = tolerance * reference;
     double r_norm = ops.start(warm), sign = warm ? -1.0 : 1.0;

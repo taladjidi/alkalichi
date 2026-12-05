@@ -37,8 +37,6 @@ bool simd_aligned(const void* p) {
 void destroy(fftw_plan plan) {
     if (plan != nullptr) {
         fftw_destroy_plan(plan);
-    } else {
-        // never planned, or the plan failed
     }
 }
 
@@ -68,8 +66,6 @@ BoxTransforms::BoxTransforms(int box_x, int box_y, double* row, fftw_complex* sp
     if (rest_ > 0) {
         rest_forward_ = band_plan(box_x, rest_, band, FFTW_FORWARD, PLANNER);
         rest_inverse_ = band_plan(box_x, rest_, band, FFTW_BACKWARD, PLANNER);
-    } else {
-        // every band is BAND_WIDTH wide
     }
 }
 

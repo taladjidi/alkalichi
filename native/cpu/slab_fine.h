@@ -43,12 +43,8 @@ AK_HOST_DEVICE inline void lagrange_weights(double t, unsigned valid, double* we
             for (int r = 0; r < FINE_TAPS; ++r) {
                 if (r != k && (valid >> r & 1U) != 0U) {
                     w *= (t - static_cast<double>(r + FINE_FIRST)) / static_cast<double>(k - r);
-                } else {
-                    // the point itself, or off the mask: no factor
                 }
             }
-        } else {
-            // off the mask: no weight
         }
         weight[k] = w;
     }

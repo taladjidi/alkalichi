@@ -57,8 +57,6 @@ struct TableLayout {
 void fit(MTL::Device* device, Buffer& b, std::size_t bytes) {
     if (b.get() == nullptr || b.get()->length() < bytes) {
         b = shared_buffer(device, bytes);
-    } else {
-        // large enough: kept
     }
 }
 
@@ -145,8 +143,6 @@ void patch_row(const SlabTables& s, const T* deviation, const FineGeo& fg,
     std::fill_n(out, fg.patch_y, 0.0f);
     if (e == 0) {
         std::fill_n(mask, fg.patch_y, 0);
-    } else {
-        // the mask is the same for every entry: written once
     }
     for (const ColumnRun& run : runs) {
         const int64_t first = std::max(run.column0, span.start);
@@ -157,8 +153,6 @@ void patch_row(const SlabTables& s, const T* deviation, const FineGeo& fg,
         }
         if (e == 0 && first < last) {
             std::fill(mask + first + shift, mask + last + shift, 1);
-        } else {
-            // no column of the run on the mask, or not entry 0
         }
     }
 }
@@ -232,10 +226,9 @@ void fine_readout(MetalSlab& s, const ak_context& ctx, const ak_slab_fine& fine,
     const auto row_bytes = static_cast<std::size_t>(n_e) * fg.patch_y * sizeof(float);
     const int64_t band_rows =
         std::clamp<int64_t>(static_cast<int64_t>(TILE_BYTES / row_bytes), 1, fine_x);
+    // else: the last call's buffers, grown below if this one needs more
     if (s.fine == nullptr) {
         s.fine = std::make_shared<FineBuffers>();
-    } else {
-        // the last call's buffers, grown below if this one needs more
     }
     FineBuffers& b = *std::static_pointer_cast<FineBuffers>(s.fine);
     const std::size_t patch = static_cast<std::size_t>(fg.patch_x) * fg.patch_y;

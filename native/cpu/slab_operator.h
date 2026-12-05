@@ -12,8 +12,6 @@
 
 ClassTables class_tables(const Slab& s, int64_t v);
 
-constexpr int64_t RESIDUAL_SUMS = 2; // ResidualRows sums per box row: |r|^2, then |drive|^2
-
 // out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components); pass 3
 // recomputes M y.
 class OperatorRows : public RowWork {

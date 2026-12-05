@@ -14,9 +14,6 @@
 
 namespace {
 
-constexpr int64_t DWELL_SUMS = 2; // per box row: spread <I, G * I>, then norm <I, I>
-// Rows per pool task in apply_preconditioner, warm_start and chi_readout.
-constexpr int64_t ROW_CHUNK = 1;
 constexpr int64_t G5 = 5; // ground states of the vector kernels below (g of the Rb D lines)
 
 // Two doubles in one 128-bit register (GNU vector extension, clang and gcc: NEON on arm64, SSE2 on
@@ -173,8 +170,6 @@ void pump_row(const Slab& s, const ClassTables& k, const double* y, double* stor
             for (int64_t c = 0; c < g; ++c) {
                 stored[c * s.pixels + packed] = xv[c];
             }
-        } else {
-            // pass 3 recomputes M y
         }
     }
 }
@@ -206,8 +201,6 @@ void zero_segment(const Slab& s, int64_t x, double* rows, double* stored) {
         if (stored != nullptr) {
             std::fill(stored + c * s.pixels + span.packed,
                       stored + c * s.pixels + span.packed + width, 0.0);
-        } else {
-            // the caller does not keep M y
         }
     }
 }
@@ -254,8 +247,6 @@ double residual_row(const Slab& s, const ClassTables& k, const double* y, const 
             gather<G>(s, y, packed, yv);
             precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv,
                             xv);
-        } else {
-            // y = 0: M y = 0
         }
         for (int64_t c = 0; c < g; ++c) {
             const double convolved = rows[c * stride + j];

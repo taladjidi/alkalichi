@@ -60,8 +60,6 @@ MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, 
         library->newFunction(NS::String::string(name, NS::UTF8StringEncoding));
     if (function == nullptr) {
         throw Failure{AK_E_PLAN};
-    } else {
-        // compile its pipeline below
     }
     NS::Error* error = nullptr;
     MTL::ComputePipelineState* made = device->newComputePipelineState(function, &error);
@@ -96,8 +94,6 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
     if (library.get() == nullptr) {
         pool->release();
         throw Failure{AK_E_PLAN};
-    } else {
-        // make the pipelines below
     }
     auto k = std::make_shared<Kernels>();
     MTL::Library* l = library.get();
@@ -140,19 +136,6 @@ std::shared_ptr<const Kernels> kernels_for(MTL::Device* device, int64_t g) {
     } else {
         return compiled[g] = compile(device, g);
     }
-}
-
-// packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
-std::vector<int32_t> packed_indices(const SlabTables& s) {
-    std::vector<int32_t> packed(static_cast<std::size_t>(s.box_x * s.box_y), -1);
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        for (int64_t j = span.start; j < span.end; ++j) {
-            packed[static_cast<std::size_t>(x * s.box_y + j)] =
-                static_cast<int32_t>(span.packed + j - span.start);
-        }
-    }
-    return packed;
 }
 
 template <class T> Buffer float_copy(MTL::Device* device, const std::vector<T>& values) {
@@ -215,20 +198,6 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     }
 }
 
-ak_status check_apply(const MetalSlab& s, int32_t velocity, const double* y, const double* out,
-                      const double* stage_ms) {
-    if (y == nullptr || out == nullptr) {
-        return AK_E_ARG;
-    }
-    if (!aligned(y) || !aligned(out) || !aligned(stage_ms)) {
-        return AK_E_ALIGN;
-    }
-    if (velocity < 0 || velocity >= s.n_velocity) {
-        return AK_E_SHAPE;
-    }
-    return s.prepared ? AK_OK : AK_E_PLAN;
-}
-
 // out = A M y through float32: y narrowed, the operator, out widened.
 void apply(const MetalSlab& s, int32_t velocity, const double* y, double* out, double* stage_ms) {
     const auto n = static_cast<std::size_t>(s.n_ground * s.pixels);
@@ -243,8 +212,6 @@ void apply(const MetalSlab& s, int32_t velocity, const double* y, double* out, d
     if (stage_ms != nullptr) {
         stage_ms[0] = ms;
         std::fill(stage_ms + 1, stage_ms + AK_SLAB_STAGES, 0.0);
-    } else {
-        // the caller does not want the stage times
     }
 }
 
@@ -262,8 +229,6 @@ struct Transform {
     ~Transform() {
         if (made) {
             deleteVkFFT(&app);
-        } else {
-            // never initialised
         }
     }
 };
@@ -305,8 +270,6 @@ void make_lane(MetalSlab& s, int32_t lane) {
         s.box[lane] = shared_buffer(
             s.device, static_cast<std::size_t>(s.n_ground * s.box_x * 2 * s.half) * sizeof(float));
         make_transform(s, lane);
-    } else {
-        // made by an earlier solve
     }
 }
 
@@ -314,8 +277,6 @@ MetalSlab::~MetalSlab() {
     const ak_metal_cpu* c = g_cpu_set ? &g_cpu : nullptr;
     if (c != nullptr && transport >= 0) {
         c->destroy(transport); // a failure leaves only that CPU slab behind
-    } else {
-        // never made
     }
 }
 
@@ -325,16 +286,12 @@ Batch::Batch(const MetalSlab& s) : pool_(NS::AutoreleasePool::alloc()->init()) {
     if (encoder_ == nullptr) {
         pool_->release();
         throw Failure{AK_E_DEVICE};
-    } else {
-        // ready to encode
     }
 }
 
 Batch::~Batch() {
     if (!ended_) {
         encoder_->endEncoding();
-    } else {
-        // committed by run
     }
     pool_->release();
 }

@@ -755,8 +755,6 @@ Work& thread_work(const Plan& p) {
     thread_local std::optional<Work> work;
     if (!work || !work->fits(p)) {
         work.emplace(p);
-    } else {
-        // sized for this plan by an earlier class or call
     }
     return *work;
 }

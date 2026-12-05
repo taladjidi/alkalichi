@@ -178,8 +178,6 @@ template <class T> Cycle arnoldi_cycle(Krylov<T>& kr, Hessenberg& hs, double r_n
         cycle = {k + 1, breakdown};
         if (breakdown || !(std::abs(hs.beta[static_cast<std::size_t>(k + 1)]) > atol)) {
             break;
-        } else {
-            // keep extending the basis
         }
     }
     return cycle;
@@ -195,8 +193,6 @@ std::optional<double> update_solution(Krylov<T>& kr, const Hessenberg& hs, const
     correct(kr, cycle.used, z.data());
     if (!estimate_met(hs, cycle, atol)) {
         return std::nullopt;
-    } else {
-        // form the residual below
     }
     const int64_t count = cycle.used + 1;
     std::vector<double> c(static_cast<std::size_t>(count));
@@ -223,8 +219,6 @@ double gmres(Krylov<T>& kr, const ak_slab_problem& problem, double r_norm, doubl
             if constexpr (std::is_same_v<T, double>) {
                 apply_preconditioner<double>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
                 kr.moved += 2;
-            } else {
-                // delta = M y in float64 after the GMRES (solve_class)
             }
             kr.formed = true;
             r_norm = *formed;
@@ -287,8 +281,6 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
     const double wide_reference = tau * verdict.drive;
     if (wide_reference == 0.0) { // no drive in float64 either: delta = 0 is the solution
         return {0.0, true, true};
-    } else {
-        // judged against the float64 reference below
     }
     const double wide_atol = problem.tolerance * wide_reference;
     for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
@@ -333,8 +325,6 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
         check(cudaMemsetAsync(kr.delta, 0, wide_bytes, kr.stream));
         if (wide_thermal == nullptr) {
             return {0.0, true, false};
-        } else {
-            // AK_MIXED: delta = 0 goes to the float64 residual below
         }
     }
     const double aim = problem.tolerance - margin.value_or(0.0);
@@ -345,13 +335,9 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
     } else {
         if (reference != 0.0) {
             apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
-        } else {
-            // delta = 0 already
         }
         if (wide_thermal == nullptr) { // AK_F32: the float32 GMRES's own residual
             return {r_norm / reference, true, false};
-        } else {
-            // AK_MIXED below
         }
         const std::optional<double> bound =
             device_bound(r_norm, reference, margin, problem.tolerance);

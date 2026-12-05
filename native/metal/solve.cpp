@@ -326,8 +326,6 @@ class DeviceClass {
         Batch batch(s_);
         if (drive_) {
             encode_rhs(batch, s_, vec_, v_);
-        } else {
-            // the host wrote b
         }
         MTL::Buffer* b = vec_.b.get();
         if (warm) {
@@ -389,8 +387,6 @@ class DeviceClass {
                           C_FORMED * vec_.stride * f, vec_.stored.get(), 0, count + 1, true,
                           vec_.norms.get());
             encode_precondition(batch, s_, v_, vec_.y.get(), delta(), 0);
-        } else {
-            // the caller recomputes the true residual
         }
         run(batch, vec_, tally_);
         tally_.moved +=
@@ -710,8 +706,6 @@ template <typename T> struct Checker {
             residual[static_cast<std::size_t>(v)] = bound; // accepted on the device
             check_ms += now_ms() - started;
             return;
-        } else {
-            // checked in float64 below
         }
         const double b = reference[static_cast<std::size_t>(v)], r_norm = true_residual(v);
         const double relative = b > 0.0 ? r_norm / b : (r_norm > 0.0 ? INFINITY : 0.0);
@@ -734,8 +728,6 @@ template <typename T> struct Checker {
                                  [&] { return ready[static_cast<std::size_t>(v)] != 0 || stop; });
                     if (stop) {
                         return;
-                    } else {
-                        // class v is solved
                     }
                 }
                 check(v);
@@ -795,8 +787,6 @@ template <typename T> class CheckThread {
             }
             c_.changed.notify_all();
             thread_.join();
-        } else {
-            // joined
         }
     }
 
@@ -900,8 +890,6 @@ template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int32_t slot)
     const double converting = now_ms();
     if (lane.start.count > 0) {
         form_start(lane.start, v, host<float>(lane.vec.start[slot]), lane.vec.n, lane.threads);
-    } else {
-        // cold start
     }
     const double formed = now_ms();
     lane.convert_ms += formed - converting;
@@ -937,8 +925,6 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
             const auto slot = static_cast<int32_t>(turn % SLOTS);
             if (lane.overlap && turn >= SLOTS) {
                 lane.exposed_ms += lane.checker.wait_widened(v - SLOTS * lane.lanes);
-            } else {
-                // the slot is free
             }
             if (next.valid()) {
                 next.get();
@@ -948,8 +934,6 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
             if (v + lane.lanes < lane.s.n_velocity) {
                 next = std::async(std::launch::async, prepare_class<T>, std::ref(lane),
                                   v + lane.lanes, static_cast<int32_t>((turn + 1) % SLOTS));
-            } else {
-                // the lane's last class
             }
             const double solving = now_ms();
             DeviceClass ops(lane.s, lane.vec, lane.tally, v, slot, true, lane.tau);
@@ -978,8 +962,6 @@ Vectors& lane_vectors(MetalSlab& s, int32_t restart, int32_t lane) {
     if (kept == nullptr || static_cast<Vectors*>(kept.get())->stride != restart + 2) {
         kept = nullptr; // the old restart's memory first
         kept = std::make_shared<Vectors>(s, restart, lane);
-    } else {
-        // reused
     }
     return *static_cast<Vectors*>(kept.get());
 }
@@ -989,8 +971,6 @@ int32_t default_lanes(int64_t length) {
     for (const GridLanes& rule : GRID_LANES) {
         if (length <= rule.length) {
             return rule.lanes;
-        } else {
-            // a longer vector: fewer lanes
         }
     }
     return LARGE_GRID_LANES;
@@ -1016,8 +996,6 @@ double run_lanes(std::vector<Lane<T>>& work, Checker<T>& checker, bool overlap) 
     std::optional<CheckThread<T>> thread;
     if (overlap) {
         thread.emplace(checker);
-    } else {
-        // checked by the lane
     }
     std::vector<std::thread> others;
     for (std::size_t lane = 1; lane < work.size(); ++lane) {
@@ -1030,8 +1008,6 @@ double run_lanes(std::vector<Lane<T>>& work, Checker<T>& checker, bool overlap) 
     const double joining = now_ms();
     if (thread.has_value()) {
         thread->join();
-    } else {
-        // checked inline
     }
     if (checker.error != nullptr) {
         std::rethrow_exception(checker.error);

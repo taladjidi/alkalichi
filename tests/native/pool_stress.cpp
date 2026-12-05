@@ -59,8 +59,6 @@ int one_job(int n_threads, int n_items, bool nested) {
                 ++inner;
             });
             bad += inner != NESTED_ITEMS;
-        } else {
-            // flat job
         }
         --in_use[thread];
     });
@@ -102,8 +100,6 @@ int busy_case() {
         if (item == 0) {
             std::thread other([&] { bad += one_job(4, 32, false); });
             other.join();
-        } else {
-            // the other item keeps a worker in the job
         }
     });
     return bad;
@@ -137,8 +133,6 @@ int busy_spawn_failure_case() {
             } else {
                 bad += one_job(4, 32, false);
             }
-        } else {
-            // the other item keeps a worker in the job
         }
     });
     return skip ? SKIP_EXIT : bad.load();
@@ -181,8 +175,6 @@ int busy_exception_case() {
         if (item == 0) {
             std::thread other([&] { bad += exception_case(true); });
             other.join();
-        } else {
-            // the other item keeps a worker in the job
         }
     });
     return bad;
@@ -256,8 +248,6 @@ int fork_worker_body_case() {
                 } else {
                     child = pid; // the parent, or -1
                 }
-            } else {
-                // not the forking item
             }
             std::this_thread::sleep_for(FORK_ITEM_TIME);
         });
@@ -266,8 +256,6 @@ int fork_worker_body_case() {
         } else if (child < 0) {
             std::perror("fork");
             return 1;
-        } else {
-            // no worker drew an item: retry
         }
     }
     std::fprintf(stderr, "no worker drew an item\n");
@@ -284,8 +272,6 @@ int fork_caller_body_case() {
         parallel_for(FORK_ITEMS, FORK_THREADS, 1, [&](int64_t, int32_t thread) {
             if (thread == 0 && !forked.exchange(true)) {
                 child = fork();
-            } else {
-                // not the forking item
             }
             std::this_thread::sleep_for(FORK_ITEM_TIME);
         });
@@ -365,8 +351,6 @@ int main(int argc, char** argv) {
         bad = busy_spawn_failure_case();
         if (bad == SKIP_EXIT) {
             return SKIP_EXIT;
-        } else {
-            // the case ran
         }
     } else if (std::strcmp(name, "fork") == 0) {
         bad = fork_case();

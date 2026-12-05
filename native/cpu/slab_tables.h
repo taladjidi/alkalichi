@@ -1,6 +1,7 @@
 #ifndef ALKALICHI_CPU_SLAB_TABLES_H
 #define ALKALICHI_CPU_SLAB_TABLES_H
 
+#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -13,6 +14,16 @@
 // n_defect = 1; with two, node (i, k) of I_f node i and I_d node k is block i n_defect + k.
 
 constexpr int32_t MAX_GROUND = 32; // ground states per class at most: the pixel kernels' stack
+constexpr int64_t ROW_CHUNK = 1;   // box rows per pool task: the work per row varies with the mask
+constexpr int64_t DWELL_SUMS = 2;  // per box row (CUDA: per block): spread <I, G * I>, then <I, I>
+constexpr int64_t RESIDUAL_SUMS = 2; // ResidualRows sums per box row: |r|^2, then |drive|^2
+constexpr double MS = 1e3;           // ms per s
+
+using Clock = std::chrono::steady_clock;
+
+inline double elapsed_ms(Clock::time_point start) {
+    return MS * std::chrono::duration<double>(Clock::now() - start).count();
+}
 
 // Mask segment [start, end) of one box row and the packed index of its first pixel.
 struct RowSpan {
@@ -37,6 +48,9 @@ struct SlabTables {
     std::vector<double> inverse;         // [V][n_nodes][n_defect][g][g] (1 - tau S_k)^-1, as S
     std::vector<double> inverse_outside; // [V][g][g] (1 - tau S0)^-1
 };
+
+// packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
+std::vector<int32_t> packed_indices(const SlabTables& s);
 
 // One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
 struct ClassTables {
@@ -72,6 +86,10 @@ void invert_tables(SlabTables& s, double tau, int32_t threads);
 // off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
                         const double* chi, const ak_slab_report* report, bool readouts = false);
+// ak_slab_apply's checks: AK_E_ARG null y or out, AK_E_ALIGN a pointer (or stage_ms) off the ABI
+// alignment, AK_E_SHAPE velocity outside [0, V), AK_E_PLAN not prepared.
+ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,
+                      const double* stage_ms);
 // ak_slab_fine_chi's argument checks (runs on the host): AK_E_ARG null pointer or factor < 1,
 // AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a slab of two intensity axes or a
 // fine mask run outside [0, fy Wy] or reversed.

@@ -184,8 +184,6 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes) {
     s.nodes.assign(m.nodes, m.nodes + s.n_nodes);
     if (s.n_defect > 1) {
         s.defect_nodes.assign(m.defect_nodes, m.defect_nodes + s.n_defect);
-    } else {
-        // one intensity axis: defect_nodes is not read
     }
     return AK_OK;
 }
@@ -208,6 +206,32 @@ ak_status check_problem(const ak_slab_problem* p, const double* initial, const d
                              aligned(p->trace) && aligned(initial) && aligned(deviation) &&
                              aligned(chi) && aligned(report);
     return all_aligned ? AK_OK : AK_E_ALIGN;
+}
+
+std::vector<int32_t> packed_indices(const SlabTables& s) {
+    std::vector<int32_t> packed(static_cast<std::size_t>(s.box_x * s.box_y), -1);
+    for (int64_t x = 0; x < s.box_x; ++x) {
+        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+        for (int64_t j = span.start; j < span.end; ++j) {
+            packed[static_cast<std::size_t>(x * s.box_y + j)] =
+                static_cast<int32_t>(span.packed + j - span.start);
+        }
+    }
+    return packed;
+}
+
+ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,
+                      const double* stage_ms) {
+    if (y == nullptr || out == nullptr) {
+        return AK_E_ARG;
+    }
+    if (!aligned(y) || !aligned(out) || !aligned(stage_ms)) {
+        return AK_E_ALIGN;
+    }
+    if (velocity < 0 || velocity >= s.n_velocity) {
+        return AK_E_SHAPE;
+    }
+    return s.prepared ? AK_OK : AK_E_PLAN;
 }
 
 ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double* deviation,

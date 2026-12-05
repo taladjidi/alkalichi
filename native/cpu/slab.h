@@ -32,8 +32,6 @@ class Mapping {
     ~Mapping() {
         if (data_ != nullptr) {
             munmap(data_, bytes_);
-        } else {
-            // nothing mapped
         }
     }
     Mapping(const Mapping&) = delete;
