@@ -111,14 +111,16 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
    A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window; Krylov dimension `restart`, at most `max_restarts`
    restarts, stopped once |b - A M y| <= tolerance tau |m (S - S0) p_th| (the deviation the drive builds in one dwell
-   time; b is never formed, each true residual is one convolution of the drive and the pump). Classical Gram-Schmidt in one pass, Givens rotations. A cycle
-   whose Givens estimate meets the tolerance forms its residual from its basis (A M V = V Hbar to rounding); if that
-   meets it too, the class ends with delta = M y per pixel and no operator call. Else, and after a breakdown, the true
+   time; b is never formed, each true residual is one convolution of the drive and the pump). Classical Gram-Schmidt in one pass, Givens rotations;
+   the Krylov basis is float32, y, the new vector A M v_k and every true residual float64. A cycle whose Givens estimate
+   meets the tolerance forms its residual from its basis (A M V = V Hbar to the float32 rounding of the basis) and adds
+   a bound of that rounding; if the sum meets it too, the class ends with delta = M y per pixel, no operator call and
+   the sum as its residual (at least the true one). Else, and after a breakdown, the true
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
    ground states (nonlocal_chi._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
    first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class without drive gets delta = 0 and
-   residual 0. The Krylov basis lives in an anonymous private mmap kept with the slab for its next solve (remapped when restart
+   residual 0. The Krylov basis, y and A M v_k live in an anonymous private mmap kept with the slab for its next solve (remapped when restart
    or the shapes change, freed by ak_slab_destroy). deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART],
    max_restarts < 0 or n_readouts < 1. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
@@ -135,12 +137,12 @@ typedef struct {
   int32_t n_readouts;        /* >= 1 (1 only, from the CUDA and Metal libraries): chi of each readout table */
 } ak_slab_problem;
 typedef struct {
-  double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (formed or by the operator; CUDA AK_MIXED: its bound, cuda.h); NaN if any is NaN */
+  double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (by the operator, or formed plus its float32 rounding bound; CUDA AK_MIXED: its bound, cuda.h); NaN if any is NaN */
   double tau;             /* dwell time, s */
   int64_t operator_calls; /* A M y over all classes */
   int64_t formed_classes; /* classes that ended on their formed residual, without a closing operator call */
   int64_t checked_classes; /* classes whose residual was formed in float64 (CUDA AK_MIXED, cuda.h); 0 from the CPU and Metal libraries (Metal: ak_metal_stats) */
-  int64_t sweep_bytes;    /* compulsory bytes of the vector sweeps (Gram-Schmidt, residuals, updates) */
+  int64_t sweep_bytes;    /* bytes the vector sweeps (Gram-Schmidt, residuals, updates) read and write, padding of the component stride included: 4 per basis entry, 8 per float64 one */
   double stage_ms[AK_SLAB_SOLVE_STAGES];
 } ak_slab_report;
 ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,

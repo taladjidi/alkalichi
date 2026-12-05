@@ -22,12 +22,13 @@ struct ThreadScratch {
     ComplexBuffer band;
 };
 
-// Anonymous private mapping of `count` doubles, unmapped on destruction; data() is null on failure.
+// Anonymous private mapping of `bytes` bytes (page-aligned), unmapped on destruction; data() is
+// null on failure.
 class Mapping {
   public:
-    explicit Mapping(int64_t count) : bytes_(static_cast<std::size_t>(count) * sizeof(double)) {
+    explicit Mapping(std::size_t bytes) : bytes_(bytes) {
         void* p = mmap(nullptr, bytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        data_ = p == MAP_FAILED ? nullptr : static_cast<double*>(p);
+        data_ = p == MAP_FAILED ? nullptr : p;
     }
     ~Mapping() {
         if (data_ != nullptr) {
@@ -36,12 +37,12 @@ class Mapping {
     }
     Mapping(const Mapping&) = delete;
     Mapping& operator=(const Mapping&) = delete;
-    double* data() const { return data_; }
+    void* data() const { return data_; }
     std::size_t bytes() const { return bytes_; }
 
   private:
     std::size_t bytes_;
-    double* data_ = nullptr;
+    void* data_ = nullptr;
 };
 
 struct Slab : SlabTables {

@@ -128,12 +128,13 @@ ALIGN_OFFSET = (
 )
 TOO_MANY_TERMS = native.COMBINE_MAX_TERMS + 1  # arrays of a combine ak_combine refuses
 START_CHI_RTOL = 1e-12  # max |chi - chi from the NumPy start| / max |chi - chi_zero|: the starts differ by rounding (FMA on arm64); measured 9.7e-16 on an M3 Max, 0 on x86-64
-FLOOR_TOLERANCE = 1e-15  # relative residual under the rounding floor of the 32^2 problem at gamma_c = R_SE (5.9e-15 reached, M3 Max): every class's Givens estimate meets it, the formed residuals of 13 of its 23 classes miss it
+FLOOR_TOLERANCE = 1e-8  # relative residual under the float32-basis floor of the 32^2 problem at gamma_c = R_SE (3.6e-8 reached with 3633 calls, M3 Max): every class's Givens estimate meets it, every formed residual misses it (3.75e-8 reported)
+FORMED_RESIDUAL_RTOL = 0.1  # (reported - max_v operator_residuals) / the latter, a formed end reporting its float32 rounding bound on top: 1.2e-2 measured cold at 32^2 (M3 Max), 8 x margin
 UNREACHABLE_TOLERANCE = (
     1e-30  # relative residual far under the rounding floor: no class converges
 )
 RESOLVE_CHI_RTOL = 1e-12  # chi of a re-solve from the cold deviation against the cold chi: rounding of y0 = M^-1 delta0, 4.3e-16 measured (M3 Max)
-LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE and gamma_c = R_SE: 751 calls in all, at most 61 steps a class (M3 Max); at the default sigma_vc a class runs out of it (2140 calls)
+LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE and gamma_c = R_SE: 362 calls in all (M3 Max); at the default sigma_vc a class runs out of it
 UNIT_SLAB_PIXELS = (
     1  # pixels per side of the box, window and mask of the one-pixel slab
 )
@@ -587,8 +588,13 @@ def test_chi_and_state_are_bitwise_at_any_thread_count():
         np.testing.assert_array_equal(solution.deviation, reference.deviation)
 
 
+def _assert_bounds_true_residual(reported, true):
+    """A reported residual bounds the true one, within the float32 rounding bound a formed end adds."""
+    assert true - RESIDUAL_ATOL <= reported <= true * (1 + FORMED_RESIDUAL_RTOL)
+
+
 def test_reported_residual_is_the_operators():
-    """Cold and from a march's start, the reported residual is max_v operator_residuals."""
+    """Cold and from a march's start, the reported residual bounds max_v operator_residuals."""
     medium, radius = plane_medium(SMALL_WINDOW)
     *earlier, last = (
         gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
@@ -601,7 +607,7 @@ def test_reported_residual_is_the_operators():
     _, marched = chi_map(medium, last, state, method="native")
     for solved in (_solve(medium, last), marched):
         classes = operator_residuals(medium, last, solved.deviation)
-        assert solved.residual == pytest.approx(classes.max(), abs=RESIDUAL_ATOL)
+        _assert_bounds_true_residual(solved.residual, classes.max())
         assert classes.max() <= SOLVE_TOLERANCE
 
 
@@ -612,8 +618,8 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     short = _solve(medium, intensity, restart=SHORT_RESTART)
     assert short.residual <= SOLVE_TOLERANCE
     assert short.operator_calls > reference.operator_calls
-    assert short.residual == pytest.approx(
-        operator_residuals(medium, intensity, short.deviation).max(), abs=RESIDUAL_ATOL
+    _assert_bounds_true_residual(
+        short.residual, operator_residuals(medium, intensity, short.deviation).max()
     )
     error = chi_error(short.chi, reference.chi, medium.chi_zero)
     assert error <= CHI_SLACK * SOLVE_TOLERANCE
@@ -640,15 +646,15 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
 def test_met_estimate_under_the_rounding_floor_is_not_reported():
     """A class whose Givens estimate meets a tolerance its residual misses reports the residual.
 
-    Under the rounding floor the estimate keeps falling while the residual does not. With one
-    restart and a basis no class exhausts (one that did would cost LONG_RESTART + 1 calls
-    alone), every cycle ends on a met estimate, so a solver that trusted it would report at
-    most the tolerance. The classes whose formed residual meets the tolerance end on it
-    (formed_classes > 0); the others, the estimate met and the formed residual above the
-    tolerance, end on an operator call (formed_classes < V; a solver that ended them on their
-    formed residual reports V, mutation-checked). At gamma_c = R_SE (sigma_vc = sigma_SE), where
-    FLOOR_TOLERANCE and LONG_RESTART were measured: at the default sigma_vc a class exhausts the
-    basis before its estimate meets the tolerance.
+    Under the floor of the float32 basis the estimate keeps falling while the residual does
+    not. With one restart and a basis no class exhausts (one that did would cost LONG_RESTART
+    + 1 calls alone), every cycle ends on a met estimate, so a solver that trusted it would
+    report at most the tolerance. Every formed residual misses the tolerance, so every class
+    ends on an operator call (formed_classes = 0; a solver that ended them on their formed
+    residual reports V) and reports its true residual. At gamma_c = R_SE (sigma_vc =
+    sigma_SE), where FLOOR_TOLERANCE and LONG_RESTART were measured: at the default sigma_vc a
+    class exhausts the basis before its estimate meets the tolerance. Formed ends:
+    test_own_state_costs_one_call_per_class (formed_classes = V cold).
     """
     medium, radius = plane_medium(
         SMALL_WINDOW, cross_section=SPIN_EXCHANGE_CROSS_SECTION
@@ -662,7 +668,10 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
         max_restarts=1,
     )
     assert solved.operator_calls <= LONG_RESTART
-    assert 0 < solved.formed_classes < medium.table.n_velocity
+    assert solved.formed_classes == 0
+    assert solved.residual == pytest.approx(
+        operator_residuals(medium, intensity, solved.deviation).max(), abs=RESIDUAL_ATOL
+    )
     assert FLOOR_TOLERANCE < solved.residual < SOLVE_TOLERANCE
 
 

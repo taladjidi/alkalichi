@@ -33,9 +33,9 @@ import numpy as np
 from alkalichi import native, nonlocal_chi
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
-    KRYLOV_DIMENSION,
     MAX_RESTARTS,
     SOLVE_TOLERANCE,
+    TWO_BEAM_KRYLOV_DIMENSION,
     TWO_BEAM_LINES,
     chi_map,
     chi_maps,
@@ -59,6 +59,7 @@ COLD_SOLVES = 2  # solves from delta = 0 after the first call
 TABLE_BUILDS = 2  # the first is cold (compilation), the second warm
 RSS_UNIT = {"Darwin": 1, "Linux": 1024}  # bytes per ru_maxrss unit (getrusage(2))
 GIGA = 1e9  # bytes per GB
+BASIS_REAL = 4  # bytes per entry of the native solve's Krylov basis: float32 (native/cpu/slab_solve.cpp)
 MS = 1e3  # ms per s
 STAGES = (
     "rows",
@@ -81,7 +82,10 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--threads", default="", help="comma-separated thread counts")
     parser.add_argument("--repeats", type=int, default=2, help="calls per thread count")
     parser.add_argument(
-        "--restart", type=int, default=KRYLOV_DIMENSION, help="Krylov dimension"
+        "--restart",
+        type=int,
+        default=TWO_BEAM_KRYLOV_DIMENSION,
+        help="Krylov dimension",
     )
     return parser.parse_args()
 
@@ -207,6 +211,7 @@ def _shape_record(medium, table) -> dict:
     n_f, n_d = len(table.fluid_intensities), len(table.defect_intensities)
     g, v, p = shape.n_ground, shape.n_velocity, shape.pixels
     real = 8
+    basis = (TWO_BEAM_KRYLOV_DIMENSION + 1) * BASIS_REAL
     return {
         "call": "shape",
         "box": list(medium.grid.box_shape),
@@ -215,7 +220,7 @@ def _shape_record(medium, table) -> dict:
         "n_velocity": v,
         "nodes": [n_f, n_d],
         "tables_gb": 2 * n_f * n_d * v * g * g * real / GIGA,
-        "krylov_gb": (KRYLOV_DIMENSION + 2) * g * p * real / GIGA,
+        "krylov_gb": (basis + 2 * real) * g * p / GIGA,
         "deviation_gb": v * g * p * real / GIGA,
     }
 

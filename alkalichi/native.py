@@ -232,7 +232,8 @@ class SlabSolution(NamedTuple):
         deviation: delta = F - p_th packed on the mask [V, g, P]; on the GPU from alkalichi.cuda.
         residual: Largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (relative to the
             deviation the drive builds in one dwell time): by the operator, or formed from the
-            last cycle's basis (the same to rounding) when that met the tolerance; for a CUDA
+            last cycle's float32 basis plus a bound of its rounding (at least the true one) when
+            that met the tolerance; for a CUDA
             "mixed" class accepted on the device, its float32 residual plus the measured margin
             (alkalichi.cuda.configure).
         tau: Dwell time, s.
@@ -241,7 +242,8 @@ class SlabSolution(NamedTuple):
             operator call.
         checked_classes: Classes whose residual was formed in float64 (CUDA "mixed": those
             not accepted on the device); 0 from the CPU and Metal libraries.
-        sweep_bytes: Compulsory bytes of the vector sweeps, each vector read or written once.
+        sweep_bytes: Bytes the vector sweeps read and write, each vector once a sweep, padding
+            of the component stride included (4 per float32 basis entry, 8 per float64 one).
         stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h).
     """
 

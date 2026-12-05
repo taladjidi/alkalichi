@@ -93,11 +93,11 @@ Corners<double> corners(const Slab& s, const double* table, int64_t size, int64_
             s.defect_weight[w]};
 }
 
-// values = the components of packed pixel p of y, `stride` doubles apart.
-template <int G>
-void gather(const Slab& s, const double* y, int64_t stride, int64_t p, double* values) {
+// values = the components of packed pixel p of y, `stride` entries apart, widened to double.
+template <int G, class Y>
+void gather(const Slab& s, const Y* y, int64_t stride, int64_t p, double* values) {
     for (int64_t c = 0; c < width<G>(s.n_ground); ++c) {
-        values[c] = y[c * stride + p];
+        values[c] = static_cast<double>(y[c * stride + p]);
     }
 }
 
@@ -152,10 +152,10 @@ void zero_off_segment(const Slab& s, int64_t x, int64_t components, double* rows
 }
 
 // Pass 1 of A M y on the mask segment of row x: rows = (gamma_c + S) M y, stored = M y (unless
-// null); y_stride and stored_stride are the doubles between their components.
-template <int G>
-void pump_row(const Slab& s, const ClassTables& k, const double* y, int64_t y_stride,
-              double* stored, int64_t stored_stride, int64_t x, double* rows) {
+// null); y_stride and stored_stride are the entries between their components.
+template <int G, class Y>
+void pump_row(const Slab& s, const ClassTables& k, const Y* y, int64_t y_stride, double* stored,
+              int64_t stored_stride, int64_t x, double* rows) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const Run run = window_run(s, x);
     const int64_t stride = row_stride(s), g = width<G>(s.n_ground);
@@ -364,16 +364,19 @@ ClassTables class_tables(const Slab& s, int64_t v) {
         s, v, {s.generator.data(), s.inverse.data(), s.outside.data(), s.inverse_outside.data()});
 }
 
-void OperatorRows::fill(int64_t x, double* rows) const {
+template <class Y> void OperatorRows<Y>::fill(int64_t x, double* rows) const {
     zero_off_segment(s_, x, s_.n_ground, rows);
     with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         pump_row<G>(s_, k_, y_, stride_, out_, stride_, x, rows);
     });
 }
 
-void OperatorRows::drain(int64_t x, const double* rows) const {
+template <class Y> void OperatorRows<Y>::drain(int64_t x, const double* rows) const {
     update_row(s_, out_, stride_, x, rows);
 }
+
+template class OperatorRows<double>;
+template class OperatorRows<float>;
 
 void ResidualRows::fill(int64_t x, double* rows) const {
     zero_off_segment(s_, x, s_.n_ground, rows);

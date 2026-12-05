@@ -54,8 +54,9 @@ from alkalichi.pumping import (
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error of max |delta chi| at 5 W, cold, sigma_vc 2.5e-17 m^2: 2.0e-5 and 1.0e-5 radial, 4.7e-6 and 4.1e-6 plane at 2.23 mm, -2 and -2.5 GHz, 6.6e-6 radial at 0.1 mm (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md); not lower: below ~2e-6 the GPU float32 GMRES aims at its floor (STOP_FLOOR) where DEVICE_MARGIN does not hold (device-accepted classes with float64 residual above the tolerance, measured at 2e-6), and 1e-6 float64-checks every class (2.7x the median warm 256^2 CUDA march slab, benchmarks/profiles/2026-12-04-sigma-vc.md b, c); warm, on a 200-slab NLSE march at sigma_vc = sigma_SE, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
+TWO_BEAM_KRYLOV_DIMENSION = 15  # GMRES restart length of chi_maps's native solve: more restarts (cold 595 operator calls at 256^2 and 663 at 512^2, against 538 and 615 at KRYLOV_DIMENSION) but shorter Gram-Schmidt sweeps and half the float32 basis: cold -10 % and -8 % (20: -6 %), warm -5 % and +4 % (benchmarks/profiles/2026-12-05-krylov-f32.md, 2026-12-05-chi-maps.py march, M3 Max)
 MAX_RESTARTS = 40  # GMRES outer iterations
-RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the Arnoldi basis (the true one to rounding, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports, per class, its float32 residual plus the measured margin when that meets the tolerance, else the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
+RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the float32 Arnoldi basis plus a bound of its rounding (at least the true one, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports, per class, its float32 residual plus the measured margin when that meets the tolerance, else the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
 METHODS = (
     "native",
@@ -1636,11 +1637,12 @@ def chi_map(
         forms each class's guess as it solves the class, with no guess array, and writes a new
         one): during a call the caller's state (3) and the guess coexist, 4 deviations at peak
         (3 and the new float32 one with "metal"), beside the Krylov basis of one class at a
-        time, (KRYLOV_DIMENSION + 2) n_g P float64 with "native", kept with the medium (a state
-        of another method is converted for the call). With "jax" the guess and the new
-        deviation are separate: about 5 deviations at peak. Method "metal" keeps its states on
-        the host and adds, in shared GPU memory, per lane (classes solved at once: by default
-        4, 3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis and the start
+        time, (KRYLOV_DIMENSION + 1) n_g P float32 and 2 n_g P float64 with "native", kept
+        with the medium (a state of another method is converted for the call). With "jax" the
+        guess and the new deviation are separate: about 5 deviations at peak. Method "metal"
+        keeps its states on the host and adds, in shared GPU memory, per lane (classes solved
+        at once: by default 4,
+        3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis and the start
         of one class, (KRYLOV_DIMENSION + 7) n_g P float32, and a float32 transform box, beside
         its slab: 163, 486 and 1297 MB at 128^2, 256^2 and 512^2 (19 x 5, boxes 288^2, 576^2,
         1152^2; ak_metal_stats.device_mb); its float64 check holds one CPU
@@ -1869,7 +1871,7 @@ def _native_chi_maps(
         np.stack([table.readout[line] for line in TWO_BEAM_LINES]),
         table.trace,
         tolerance,
-        KRYLOV_DIMENSION,
+        TWO_BEAM_KRYLOV_DIMENSION,
         MAX_RESTARTS,
     )
     intensity_sum = float(np.sum(fluid) + np.sum(defect))
@@ -1939,7 +1941,7 @@ def chi_maps(
     each on a 256 x 256 window with 17 classes, 28 MB each on a 2048-node radial grid.
     "native" holds the preconditioner per table node, n_velocity n_f n_d n_s^2 x 8 B, the
     state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
-    one class, (KRYLOV_DIMENSION + 2) n_s P float64.
+    one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 2 n_s P float64.
 
     Args:
         medium: Precomputed two-beam medium.

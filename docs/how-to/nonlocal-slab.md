@@ -96,7 +96,7 @@ plt.show()
 `state.residual` is the residual $|b - AMy|/(\tau|m(S - S_0)p_\mathrm{th}|)$ of the linear solve,
 relative to the deviation the drive builds in one dwell time $\tau$, the
 largest over the velocity classes (the native libraries may form it from the last Krylov
-basis instead of applying the operator once more; the two agree to rounding); `chi_map` raises `RuntimeError` if it exceeds ten times
+basis instead of applying the operator once more; the CPU library adds a bound of its float32 basis's rounding, so it reports at least the true residual); `chi_map` raises `RuntimeError` if it exceeds ten times
 `tolerance` (`SOLVE_TOLERANCE` = 10⁻⁵ by default, in {mod}`alkalichi.nonlocal_chi`; what a
 tighter one costs and buys is in {doc}`performance`).
 `initial=` must come from a slab on the same medium: a state of another shape raises

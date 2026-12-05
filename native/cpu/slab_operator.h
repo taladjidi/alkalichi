@@ -16,10 +16,12 @@ ClassTables class_tables(const Slab& s, int64_t v);
 
 // out = A M y = M y - m G * [(gamma_c + S) M y] (convolve_box with g components), y and out of
 // one stride; pass 1 stores M y in out and pass 3 subtracts the convolution from it in place (out
-// == y or disjoint: each pixel's y is read before its M y is stored).
-class OperatorRows : public RowWork {
+// == y or disjoint: each pixel's y is read before its M y is stored). Y is double (ak_slab_apply)
+// or float (a vector of ak_slab_solve's float32 Krylov basis, widened as it is read); out is
+// double.
+template <class Y> class OperatorRows : public RowWork {
   public:
-    OperatorRows(const Slab& s, ClassTables k, const double* y, double* out, int64_t stride)
+    OperatorRows(const Slab& s, ClassTables k, const Y* y, double* out, int64_t stride)
         : s_(s), k_(k), y_(y), out_(out), stride_(stride) {}
     void fill(int64_t x, double* rows) const override;
     void drain(int64_t x, const double* rows) const override;
@@ -27,7 +29,7 @@ class OperatorRows : public RowWork {
   private:
     const Slab& s_;
     ClassTables k_;
-    const double* y_;
+    const Y* y_;
     double* out_;
     int64_t stride_;
 };

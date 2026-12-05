@@ -5,13 +5,16 @@
 // is never formed, so the stopping test |r| <= tolerance tau |m (S - S0) p_th| takes its
 // reference from the drive the residual pass forms: the deviation the drive alone builds in one
 // dwell time tau, |b| when G * keeps the drive's shape (<= |b| by Cauchy-Schwarz when the drive
-// is the intensity's). A cycle whose estimate meets the tolerance forms its
-// residual from its basis (A M V = V Hbar holds to rounding with or without orthogonality): if
-// that meets the tolerance too, the class ends with delta = M y and no operator call; else, and
+// is the intensity's). A cycle whose estimate meets the tolerance forms its residual from its
+// basis (A M V = V Hbar holds with or without orthogonality, to the float32 rounding of the basis,
+// whose bound rounding_bound adds): if that meets the tolerance too, the class ends with delta =
+// M y and no operator call, its residual reported as the formed one plus the bound; else, and
 // after a breakdown, a NaN or a cycle that ran out, the true residual is recomputed and the next
-// cycle restarts from it. A NaN residual ends the class and is reported as NaN. The solve's own
-// vectors (basis, y) put their g components padded_stride(P) doubles apart, the initial state and
-// delta keep the ABI's P: warm_start, ResidualRows and apply_preconditioner convert as they go.
+// cycle restarts from it. A NaN residual ends the class and is reported as NaN. The Krylov basis
+// is float32, so that the sweeps read half the bytes; the solution y, the new vector w = A M V_k
+// before it is rounded into the basis and every true residual are float64. The solve's own
+// vectors (basis, y, w) put their g components padded_stride(P) entries apart, the initial state
+// and delta keep the ABI's P: warm_start, ResidualRows and apply_preconditioner convert as they go.
 // Also ak_combine, the linear combination that forms a march start, in chunks of one huge page's
 // size.
 
@@ -35,7 +38,10 @@ constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep
 // Doubles per cache line: 128 B on Apple M (sysctl hw.cachelinesize = 128 on the M3 Max), two lines
 // of x86-64's 64 B.
 constexpr int64_t CACHE_LINE = 16;
-constexpr int64_t EXTRA_VECTORS = 1; // y next to the restart + 1 basis vectors
+constexpr int64_t WORK_VECTORS = 2; // float64 vectors next to the float32 basis: y and w
+// Unit roundoff of float32, 2^-24 (IEEE 754 binary32, round to nearest): a basis vector rounded to
+// float32 is within it of the unit vector it stores, in norm (subnormal entries add < 1e-38).
+constexpr double BASIS_ROUNDING = 0x1p-24;
 constexpr int64_t LANES =
     8; // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 // Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1. 256,
@@ -56,15 +62,16 @@ constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
 constexpr int STAGE_READOUT = STAGE_SETUP + 1;
 static_assert(STAGE_READOUT + 1 == AK_SLAB_SOLVE_STAGES, "stage_ms layout of ak_slab_report");
 
-// What the sweep chunks read and write: vectors of n = g stride doubles, component c at c stride
+// What the sweep chunks read and write: vectors of n = g stride entries, component c at c stride
 // with its P pixels first and zeros up to stride, and the per-chunk sums.
 struct Vectors {
     int64_t n;
     int64_t stride; // padded_stride(pixels)
     int64_t pixels; // P
     int32_t restart;
-    double* basis; // [restart + 1][n]
-    double* y;
+    float* basis; // [restart + 1][n], float32
+    double* y;    // the solution's coefficients
+    double* work; // w = A M V_k, or a true residual, before it is rounded into the basis
     std::vector<double>& partial; // [chunks][restart + 2] per-chunk sums
 };
 
@@ -77,11 +84,22 @@ struct Krylov {
     double* delta;
     double* stage_ms;
     int64_t calls = 0;
-    int64_t moved = 0;   // vectors of n doubles read or written by the sweeps
+    int64_t moved = 0;   // bytes read or written by the sweeps
     bool formed = false; // the class ended on its formed residual
 };
 
-double* column(const Vectors& vec, int64_t i) { return vec.basis + i * vec.n; }
+float* column(const Vectors& vec, int64_t i) { return vec.basis + i * vec.n; }
+
+// Bytes of one basis vector (float32) and of one float64 vector (y, w, delta).
+int64_t basis_bytes(const Vectors& vec) { return vec.n * static_cast<int64_t>(sizeof(float)); }
+int64_t work_bytes(const Vectors& vec) { return vec.n * static_cast<int64_t>(sizeof(double)); }
+
+// Bytes of the solve's vectors of n entries: y and w (float64) first, then the restart + 1 basis
+// vectors (float32).
+std::size_t vector_bytes(int64_t n, int64_t restart) {
+    return static_cast<std::size_t>(n) *
+           (WORK_VECTORS * sizeof(double) + static_cast<std::size_t>(restart + 1) * sizeof(float));
+}
 
 // Doubles between the g components of the solve's vectors: P rounded up to an odd number of cache
 // lines, so that a pixel's components fall in distinct sets of a cache of any power-of-two set
@@ -92,21 +110,14 @@ int64_t padded_stride(int64_t pixels) {
     return (lines % 2 == 0 ? lines + 1 : lines) * CACHE_LINE;
 }
 
-// Zeroes the entries [P, stride) of each component of v, which no row function writes.
-void zero_padding(const Vectors& vec, double* v) {
-    for (int64_t c = 0; c < vec.n; c += vec.stride) {
-        std::fill(v + c + vec.pixels, v + c + vec.stride, 0.0);
-    }
-}
-
-// zero_padding of the basis and y. The sweeps' norms and dots run over the padding: a NaN that a
-// sweep left there in an earlier class or solve (a NaN coefficient times 0) would enter every one
-// of the next class.
+// Zeroes the entries [P, stride) of each component of w, which no row function writes. The sweeps'
+// norms and dots run over the padding, and each basis vector takes its padding from w's: a NaN that
+// a sweep left there in an earlier class or solve (a NaN coefficient times 0) would enter every one
+// of the next class. y's padding is never read.
 void clear_padding(const Vectors& vec) {
-    for (int64_t i = 0; i <= vec.restart; ++i) {
-        zero_padding(vec, column(vec, i));
+    for (int64_t c = 0; c < vec.n; c += vec.stride) {
+        std::fill(vec.work + c + vec.pixels, vec.work + c + vec.stride, 0.0);
     }
-    zero_padding(vec, vec.y);
 }
 
 int64_t chunk_count(const Vectors& vec) { return (vec.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK; }
@@ -132,13 +143,14 @@ double* chunk_partial(const Vectors& vec, int64_t c) {
     return vec.partial.data() + c * (vec.restart + 2);
 }
 
-// sum a[e] b[e] over [begin, end) in LANES partial sums, added in a fixed order.
-double dot(const double* a, const double* b, int64_t begin, int64_t end) {
+// sum a[e] b[e] over [begin, end) in LANES partial sums, added in a fixed order; a float a (a basis
+// vector) is widened.
+template <class A> double dot(const A* a, const double* b, int64_t begin, int64_t end) {
     double lanes[LANES] = {};
     int64_t e = begin;
     for (; e + LANES <= end; e += LANES) {
         for (int64_t l = 0; l < LANES; ++l) {
-            lanes[l] += a[e + l] * b[e + l];
+            lanes[l] += static_cast<double>(a[e + l]) * b[e + l];
         }
     }
     double sum = 0.0;
@@ -146,7 +158,7 @@ double dot(const double* a, const double* b, int64_t begin, int64_t end) {
         sum += lanes[l];
     }
     for (; e < end; ++e) {
-        sum += a[e] * b[e];
+        sum += static_cast<double>(a[e]) * b[e];
     }
     return sum;
 }
@@ -167,10 +179,10 @@ void update_chunk(const Vectors& vec, int64_t count, const double* h, double* w,
     int64_t begin = 0, end = 0;
     chunk_range(vec, c, begin, end);
     for (int64_t i = 0; i < count; ++i) {
-        const double* v = column(vec, i);
+        const float* v = column(vec, i);
         const double hi = h[i];
         for (int64_t e = begin; e < end; ++e) {
-            w[e] -= hi * v[e];
+            w[e] -= hi * static_cast<double>(v[e]);
         }
     }
     chunk_partial(vec, c)[0] = dot(w, w, begin, end);
@@ -181,9 +193,9 @@ void correct_chunk(const Vectors& vec, int64_t count, const double* z, int64_t c
     int64_t begin = 0, end = 0;
     chunk_range(vec, c, begin, end);
     for (int64_t i = 0; i < count; ++i) {
-        const double* v = column(vec, i);
+        const float* v = column(vec, i);
         for (int64_t e = begin; e < end; ++e) {
-            vec.y[e] += z[i] * v[e];
+            vec.y[e] += z[i] * static_cast<double>(v[e]);
         }
     }
 }
@@ -195,15 +207,16 @@ double correct_form_block(const Vectors& vec, int64_t count, const double* z, co
     double r[FORM_BLOCK] = {};
     double* y = vec.y;
     for (int64_t i = 0; i < count; ++i) {
-        const double* v = column(vec, i);
+        const float* v = column(vec, i);
         for (int64_t e = first; e < last; ++e) {
-            y[e] += z[i] * v[e];
-            r[e - first] += a[i] * v[e];
+            const double ve = static_cast<double>(v[e]);
+            y[e] += z[i] * ve;
+            r[e - first] += a[i] * ve;
         }
     }
-    const double* v = column(vec, count);
+    const float* v = column(vec, count);
     for (int64_t e = first; e < last; ++e) {
-        r[e - first] += a[count] * v[e];
+        r[e - first] += a[count] * static_cast<double>(v[e]);
     }
     return dot(r, r, 0, last - first);
 }
@@ -220,11 +233,12 @@ void correct_form_chunk(const Vectors& vec, int64_t count, const double* z, cons
     chunk_partial(vec, c)[0] = sum;
 }
 
-void scale_chunk(const Vectors& vec, double factor, double* w, int64_t c) {
+// Chunk c of v = factor w, rounded to float32.
+void normalize_chunk(const Vectors& vec, double factor, const double* w, float* v, int64_t c) {
     int64_t begin = 0, end = 0;
     chunk_range(vec, c, begin, end);
     for (int64_t e = begin; e < end; ++e) {
-        w[e] *= factor;
+        v[e] = static_cast<float>(factor * w[e]);
     }
 }
 
@@ -235,7 +249,7 @@ double gram_dots(Krylov& kr, int64_t count, const double* w, double* h) {
                  [&](int64_t c, int32_t) { dots_chunk(kr.vec, count, w, c); });
     reduce_chunks(kr.vec, count + 1, h);
     const double norm = std::sqrt(h[count]);
-    kr.moved += count + 1;
+    kr.moved += count * basis_bytes(kr.vec) + work_bytes(kr.vec);
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
     return norm;
 }
@@ -247,7 +261,7 @@ double gram_update(Krylov& kr, int64_t count, const double* h, double* w) {
                  [&](int64_t c, int32_t) { update_chunk(kr.vec, count, h, w, c); });
     double sum = 0.0;
     reduce_chunks(kr.vec, 1, &sum);
-    kr.moved += count + 2;
+    kr.moved += count * basis_bytes(kr.vec) + 2 * work_bytes(kr.vec);
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
     return std::sqrt(sum);
 }
@@ -256,7 +270,7 @@ void correct_sweep(Krylov& kr, int64_t count, const double* z) {
     const Clock::time_point start = Clock::now();
     parallel_for(chunk_count(kr.vec), kr.threads, 1,
                  [&](int64_t c, int32_t) { correct_chunk(kr.vec, count, z, c); });
-    kr.moved += count + 2;
+    kr.moved += count * basis_bytes(kr.vec) + 2 * work_bytes(kr.vec);
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
@@ -267,43 +281,45 @@ double correct_form_sweep(Krylov& kr, int64_t count, const double* z, const doub
                  [&](int64_t c, int32_t) { correct_form_chunk(kr.vec, count, z, a, c); });
     double sum = 0.0;
     reduce_chunks(kr.vec, 1, &sum);
-    kr.moved += count + 3;
+    kr.moved += (count + 1) * basis_bytes(kr.vec) + 2 * work_bytes(kr.vec);
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
     return std::sqrt(sum);
 }
 
-void scale_sweep(Krylov& kr, double factor, double* w) {
+// v = factor w, rounded into the float32 basis.
+void normalize_sweep(Krylov& kr, double factor, const double* w, float* v) {
     const Clock::time_point start = Clock::now();
     parallel_for(chunk_count(kr.vec), kr.threads, 1,
-                 [&](int64_t c, int32_t) { scale_chunk(kr.vec, factor, w, c); });
-    kr.moved += 2;
+                 [&](int64_t c, int32_t) { normalize_chunk(kr.vec, factor, w, v, c); });
+    kr.moved += basis_bytes(kr.vec) + work_bytes(kr.vec);
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
-// out = A M y.
-void apply_operator(Krylov& kr, const double* y, double* out) {
-    convolve_box(kr.s, OperatorRows(kr.s, kr.k, y, out, kr.vec.stride), kr.s.n_ground, kr.threads,
-                 kr.stage_ms);
+// out = A M v, v a basis vector.
+void apply_operator(Krylov& kr, const float* v, double* out) {
+    convolve_box(kr.s, OperatorRows<float>(kr.s, kr.k, v, out, kr.vec.stride), kr.s.n_ground,
+                 kr.threads, kr.stage_ms);
     ++kr.calls;
 }
 
-// One Arnoldi cycle from V_0 = r / |r| (V_0 holds r on entry): the basis and the small problem.
-// Returns how it ended; update_solution then moves y.
+// One Arnoldi cycle from V_0 = r / |r| (w holds r on entry): the basis and the small problem. Each
+// w = A M V_k is orthogonalised in float64, then rounded into V_(k+1). Returns how it ended;
+// update_solution then moves y.
 Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
     const int64_t ld = kr.vec.restart + 1;
+    double* w = kr.vec.work;
     std::fill(hs.beta.begin(), hs.beta.end(), 0.0);
     hs.beta[0] = r_norm;
-    scale_sweep(kr, 1.0 / r_norm, column(kr.vec, 0));
+    normalize_sweep(kr, 1.0 / r_norm, w, column(kr.vec, 0));
     std::vector<double> h(static_cast<std::size_t>(ld) + 1);
     Cycle cycle{0, false};
     for (int64_t k = 0; k < kr.vec.restart; ++k) {
-        double* w = column(kr.vec, k + 1);
         apply_operator(kr, column(kr.vec, k), w);
         const double before = gram_dots(kr, k + 1, w, h.data());
         const double after = gram_update(kr, k + 1, h.data(), w);
         const bool breakdown = !(after > BREAKDOWN * before);
         if (!breakdown) {
-            scale_sweep(kr, 1.0 / after, w);
+            normalize_sweep(kr, 1.0 / after, w, column(kr.vec, k + 1));
             h[static_cast<std::size_t>(k + 1)] = after;
         } else {
             h[static_cast<std::size_t>(k + 1)] = 0.0; // jax _safe_normalize: no new direction
@@ -318,10 +334,26 @@ Cycle arnoldi_cycle(Krylov& kr, Hessenberg& hs, double r_norm, double atol) {
     return cycle;
 }
 
-// y += V z, z = R^-1 g of the cycle. When its estimate meets atol, the same sweep forms the
-// residual from the basis (residual_coefficients) and its norm is returned; else nothing.
+// Bound on |b - A M y| - |formed residual| after the cycle's update y += V z, from r0 = r_norm V_0
+// and A M V_k = V Hbar_k holding for the unrounded basis vectors: each stored V_i is off by e_i,
+// |e_i| <= BASIS_ROUNDING, so the true residual is the formed one plus sum_k z_k h_(k+1,k)
+// e_(k+1) - r_norm e_0. The Givens rotation of step k gives |h_(k+1,k)| = |sn_k R_kk|.
+double rounding_bound(const Hessenberg& hs, const Cycle& cycle, int32_t restart, double r_norm,
+                      const double* z) {
+    const int64_t ld = restart + 1;
+    double sum = r_norm;
+    for (int64_t k = 0; k < cycle.used; ++k) {
+        const double diagonal = hs.r[static_cast<std::size_t>(k * ld + k)];
+        sum += std::abs(z[k] * hs.sn[static_cast<std::size_t>(k)] * diagonal);
+    }
+    return BASIS_ROUNDING * sum;
+}
+
+// y += V z, z = R^-1 g of the cycle from a residual of norm r_norm. When its estimate meets atol,
+// the same sweep forms the residual from the basis (residual_coefficients) and the norm plus its
+// rounding_bound is returned, a bound of the true residual; else nothing.
 std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cycle& cycle,
-                                      double atol) {
+                                      double r_norm, double atol) {
     std::vector<double> z(static_cast<std::size_t>(cycle.used));
     back_substitute(hs, cycle.used, kr.vec.restart, z.data());
     if (!estimate_met(hs, cycle, atol)) {
@@ -330,14 +362,15 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
     }
     std::vector<double> a(static_cast<std::size_t>(cycle.used) + 1);
     residual_coefficients(hs, cycle.used, a.data());
-    return correct_form_sweep(kr, cycle.used, z.data(), a.data());
+    const double formed = correct_form_sweep(kr, cycle.used, z.data(), a.data());
+    return formed + rounding_bound(hs, cycle, kr.vec.restart, r_norm, z.data());
 }
 
 // delta = M y, the solution, without the operator's convolution.
 void store_solution(Krylov& kr) {
     const Clock::time_point start = Clock::now();
     apply_preconditioner(kr.s, kr.k, kr.vec.y, kr.vec.stride, kr.delta, kr.threads);
-    kr.moved += 2;
+    kr.moved += 2 * work_bytes(kr.vec);
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
@@ -383,7 +416,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     } else {
         std::fill(kr.vec.y, kr.vec.y + kr.vec.n, 0.0);
     }
-    double* r = column(kr.vec, 0);
+    double* r = kr.vec.work;
     const Residual first =
         true_residual(kr, problem.thermal, initial != nullptr ? kr.vec.y : nullptr, r);
     const double reference = tau * first.drive; // the deviation the drive builds in one dwell
@@ -398,7 +431,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     // restart
     for (int32_t outer = 0; outer < problem.max_restarts && r_norm > atol; ++outer) {
         const Cycle cycle = arnoldi_cycle(kr, hs, r_norm, atol);
-        const std::optional<double> formed = update_solution(kr, hs, cycle, atol);
+        const std::optional<double> formed = update_solution(kr, hs, cycle, r_norm, atol);
         if (formed.has_value() && *formed <= atol) {
             store_solution(kr); // the class ends without an operator call
             kr.formed = true;
@@ -426,15 +459,14 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     }
     report.stage_ms[STAGE_SETUP] += elapsed_ms(start);
     const int64_t stride = padded_stride(s.pixels);
-    const int64_t n = s.n_ground * stride;        // doubles of one of the solve's vectors
+    const int64_t n = s.n_ground * stride;        // entries of one of the solve's vectors
     const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
     const int64_t restart = p.restart;            // int64 before the arithmetic below
-    const int64_t count = (restart + 1 + EXTRA_VECTORS) * n;
+    const std::size_t bytes = vector_bytes(n, restart);
     // else: the last solve's vectors: their pages are already faulted in
-    if (s.vectors == nullptr ||
-        s.vectors->bytes() != static_cast<std::size_t>(count) * sizeof(double)) {
+    if (s.vectors == nullptr || s.vectors->bytes() != bytes) {
         s.vectors.reset(); // the old mapping goes first: one at the peak
-        s.vectors = std::make_unique<Mapping>(count);
+        s.vectors = std::make_unique<Mapping>(bytes);
     }
     if (s.vectors->data() == nullptr) {
         s.vectors.reset();
@@ -442,12 +474,13 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     }
     std::vector<double> partial(
         static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2)));
+    double* y = static_cast<double*>(s.vectors->data());
+    float* basis = reinterpret_cast<float*>(y + WORK_VECTORS * n);
     for (int64_t v = 0; v < s.n_velocity; ++v) {
-        double* basis = s.vectors->data();
         Krylov kr{s,
                   class_tables(s, v),
                   threads,
-                  {n, stride, s.pixels, p.restart, basis, basis + (restart + 1) * n, partial},
+                  {n, stride, s.pixels, p.restart, basis, y, y + n, partial},
                   deviation + v * packed,
                   report.stage_ms};
         const double residual =
@@ -455,7 +488,7 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         report.residual = worst(report.residual, residual);
         report.operator_calls += kr.calls;
         report.formed_classes += kr.formed ? 1 : 0;
-        report.sweep_bytes += kr.moved * n * static_cast<int64_t>(sizeof(double));
+        report.sweep_bytes += kr.moved;
     }
     start = Clock::now();
     const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // entries per readout
