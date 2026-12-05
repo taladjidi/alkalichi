@@ -19,33 +19,14 @@ from alkalichi.constants import DETUNING_REFERENCES, SPEED_OF_LIGHT
 figstyle.apply()
 
 ZERO_CELSIUS = 273.15  # K
-GHZ = 1e9  # Hz per GHz
 CROSSOVER_STYLE = {**figstyle.TRANSITION_STYLE, "linestyle": ":"}  # saturated-absorption crossovers
-REFERENCE_STYLES = {  # DETUNING_REFERENCES key: legend name, line style
-    "F2_F3p": ("⁸⁷Rb F = 2 → F′ = 3", "-"),
-    "D2_centroid": ("⁸⁷Rb D2 centroid", "-."),
-    "Rb85_co": ("⁸⁵Rb F = 3 → F′ = 2, 3 crossover", ":"),
-}
-REFERENCE_LW = 1.2  # pt; DETUNING_REFERENCES lines
 
 
 def mark_transitions(ax, positions, labels, styles, title):
     """Draws vertical lines at positions, labelled on a top axis named title."""
     for x, style in zip(positions, styles, strict=True):
         ax.axvline(x, **style)
-    top = ax.secondary_xaxis("top")
-    top.set_xticks(positions, labels, rotation=90, fontsize=figstyle.LEGEND_SIZE)
-    top.set_xlabel(title, fontsize=figstyle.LEGEND_SIZE)
-    top.tick_params(length=0, pad=1)
-
-
-def mark_references(ax, origin, window):
-    """Draws every DETUNING_REFERENCES entry inside window (Hz from origin) but the origin, at GHz from origin."""
-    for key, (name, ls) in REFERENCE_STYLES.items():
-        position = DETUNING_REFERENCES[key].frequency - origin
-        if window[0] < position < window[1] and position != 0.0:  # the origin is named by the x label
-            ax.axvline(position / GHZ, color=figstyle.GUIDE_COLOUR, ls=ls, lw=REFERENCE_LW,
-                       label=f"{name} ({position / GHZ:+.3f} GHz)".replace("-", "−"))
+    figstyle.label_top(ax, positions, labels, title, rotation=90)
 ```
 
 In the lab, the laser frequency is locked or calibrated on the saturated-absorption
@@ -502,7 +483,7 @@ mystnb:
     name: fig-sas-spectrum
     caption: |
       Probe transmission of the illustrative SAS model of natural Rb with the pump on, open
-      atom: the four Doppler groups, a dashed line at each F → F′ transition and the named
+      atom: the four Doppler groups, a grey dashed vertical line at each F → F′ transition and the named
       references. {numref}`fig-sas-zooms` zooms on each group.
 ---
 SAS_LINE_LW = 0.8  # pt; transmission curves, thin enough for the narrow peaks
@@ -510,17 +491,15 @@ TRANSMISSION_YLIM = (0.0, 1.05)  # the transmission is at most 1
 
 scale = full_profile.max()
 fig, ax = plt.subplots(layout="constrained")
-ax.plot(full / GHZ, probe_transmission(full_profile - open_change, scale), color=figstyle.PROBE_COLOUR,
+ax.plot(full / figstyle.GHZ, probe_transmission(full_profile - open_change, scale), color=figstyle.PROBE_COLOUR,
         lw=SAS_LINE_LW, label="pump on, open atom")
-mark_references(ax, SAS_ORIGIN, SAS_FULL_SPAN)
+figstyle.mark_references(ax, SAS_ORIGIN, SAS_FULL_SPAN)
 for feats in sas_feats.values():
     for p, _, crossover in feats:
         if not crossover:
-            ax.axvline(p / GHZ, **figstyle.TRANSITION_STYLE)
-top = ax.secondary_xaxis("top")
-top.set_xticks([np.mean([p for p, _, _ in sas_feats[key]]) / GHZ for key in GROUP_LABELS], list(GROUP_LABELS.values()),
-               fontsize=figstyle.LEGEND_SIZE)
-top.tick_params(length=0, pad=1)
+            ax.axvline(p / figstyle.GHZ, **figstyle.TRANSITION_STYLE)
+figstyle.label_top(ax, [np.mean([p for p, _, _ in sas_feats[key]]) / figstyle.GHZ for key in GROUP_LABELS],
+                   list(GROUP_LABELS.values()))
 ax.set(xlabel=figstyle.DETUNING_LABEL, ylabel="probe transmission $T$", ylim=TRANSMISSION_YLIM)
 fig.legend(loc="outside lower center", ncols=2)
 plt.show()
@@ -534,7 +513,7 @@ mystnb:
     name: fig-sas-zooms
     caption: |
       Each Doppler group of {numref}`fig-sas-spectrum` zoomed, with the pump off and on, for
-      the closed V atom and the open atom: dashed lines are the F → F′ dips, dotted lines the
+      the closed V atom and the open atom: grey dashed vertical lines are the F → F′ dips, grey dotted vertical lines the
       crossovers (co).
 ---
 fig = plt.figure(figsize=figstyle.TALL_FIGSIZE, layout="constrained")
@@ -544,16 +523,16 @@ for ax_z, key in zip(axes.ravel(), GROUP_LABELS, strict=True):
     feats = sas_feats[key]
     window = (feats[0][0] - SAS_ZOOM_MARGIN, feats[-1][0] + SAS_ZOOM_MARGIN)
     zoom = (window[0] <= full) & (full <= window[1])
-    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom], scale), color=figstyle.GUIDE_COLOUR,
+    ax_z.plot(full[zoom] / figstyle.GHZ, probe_transmission(full_profile[zoom], scale), color=figstyle.GUIDE_COLOUR,
               lw=SAS_LINE_LW, label="pump off (Doppler profile)")
-    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom] - closed_change[zoom], scale),
+    ax_z.plot(full[zoom] / figstyle.GHZ, probe_transmission(full_profile[zoom] - closed_change[zoom], scale),
               color=figstyle.PROBE_COLOUR, ls="--", lw=SAS_LINE_LW, label="pump on, closed V atom")
-    ax_z.plot(full[zoom] / GHZ, probe_transmission(full_profile[zoom] - open_change[zoom], scale),
+    ax_z.plot(full[zoom] / figstyle.GHZ, probe_transmission(full_profile[zoom] - open_change[zoom], scale),
               color=figstyle.PROBE_COLOUR, lw=SAS_LINE_LW, label="pump on, open atom")
-    mark_transitions(ax_z, [p / GHZ for p, _, _ in feats], [label for _, label, _ in feats],
+    mark_transitions(ax_z, [p / figstyle.GHZ for p, _, _ in feats], [label for _, label, _ in feats],
                      [CROSSOVER_STYLE if crossover else figstyle.TRANSITION_STYLE for _, _, crossover in feats],
                      GROUP_LABELS[key])
-    mark_references(ax_z, SAS_ORIGIN, window)
+    figstyle.mark_references(ax_z, SAS_ORIGIN, window)
 for ax_z in axes[:, 0]:
     ax_z.set_ylabel("probe transmission $T$")
 panels.supxlabel(figstyle.DETUNING_LABEL, fontsize=plt.rcParams["axes.labelsize"])
@@ -582,9 +561,9 @@ Markdown("| SAS model parameter | value |\n|---|---|\n" + "\n".join(f"| {a} | {b
 ```
 
 {numref}`fig-sas-spectrum` spans the four Doppler-broadened groups of natural Rb, one per ground
-hyperfine level, with the named references and a dashed line at each F → F′ transition;
+hyperfine level, with the named references and a grey dashed vertical line at each F → F′ transition;
 {numref}`fig-sas-zooms` zooms on each group, with the pump off (grey, the Doppler profile) and on,
-for the closed V atom (dashed) and the open atom (solid). Each dashed or dotted line is a
+for the closed V atom (dashed) and the open atom (solid). Each grey dashed or dotted vertical line marks a
 Doppler-free transmission peak, the dip of an F → F′ transition (F′) or a crossover (co),
 at the frequency given by the constants: within 0.1 MHz in the closed V atom, while in the
 open atom the broader features pull each other by up to 0.93 MHz (⁸⁵Rb F = 2, where

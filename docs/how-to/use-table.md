@@ -89,6 +89,7 @@ Integrate it over the 20 cm cell with fourth-order Runge–Kutta steps, and comp
 the Beer–Lambert law of the weak-field $\chi(0)$:
 
 ```{code-cell} python
+TRANSMISSION_SCALE = 1e-8  # plotted unit of the transmission
 length, steps = 0.2, 400  # m, RK4 steps
 dz = length / steps
 
@@ -109,8 +110,8 @@ transmission = i / input_intensity
 beer_lambert = np.exp(-k * table.chi_zero.imag * length)
 
 fig, ax = plt.subplots(layout="constrained")
-ax.loglog(input_intensity, transmission * 1e8, color=figstyle.PUMP_COLOUR, label=r"nonlinear $\chi(I)$")
-ax.axhline(beer_lambert * 1e8, color=figstyle.GUIDE_COLOUR, ls="--", zorder=3, label=r"Beer–Lambert, $\chi(0)$")
+ax.loglog(input_intensity, transmission / TRANSMISSION_SCALE, color=figstyle.PUMP_COLOUR, label=r"nonlinear $\chi(I)$")
+ax.axhline(beer_lambert / TRANSMISSION_SCALE, color=figstyle.GUIDE_COLOUR, ls="--", zorder=3, label=r"Beer–Lambert, $\chi(0)$")
 ax.yaxis.set(major_locator=LogLocator(subs=(1, 2, 5)), major_formatter="{x:g}")  # ticks 1, 2, 5, 10, 20
 ax.set(xlabel="input intensity $I(0)$ (W/m$^2$)", ylabel="transmission $I(L)/I(0)$ ($10^{-8}$)")
 ax.legend(loc="upper left")

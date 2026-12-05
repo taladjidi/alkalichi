@@ -144,7 +144,7 @@ mystnb:
   figure:
     name: fig-obe-self
     caption: |
-      Each resonant collision (dotted) kicks the phase of one atom's coherence (blue); averaged
+      Each resonant collision (dotted) kicks the phase of one atom's coherence (purple); averaged
       over the atoms, the kicks damp $\rho_{ge}$ at $\Gamma_\mathrm{self}/2$ (black). A sketch:
       the collision times and phase kicks are made up.
 ---
@@ -404,10 +404,7 @@ for (label, r), ls in zip(cases.items(), CASE_STYLES, strict=True):
 for at in transitions.values():
     for ax in (ax_chi, ax_pop):
         ax.axvline(at, **figstyle.TRANSITION_STYLE)
-top = ax_chi.secondary_xaxis("top")
-top.set_xticks(list(transitions.values()), [f"{fp}" for fp in transitions], fontsize=figstyle.LEGEND_SIZE)
-top.set_xlabel("F = 2 → F′", fontsize=figstyle.LEGEND_SIZE)
-top.tick_params(length=0, pad=1)
+figstyle.label_top(ax_chi, list(transitions.values()), [f"{fp}" for fp in transitions], "F = 2 → F′")
 ax_chi.set(ylabel=r"absorption Im $\chi$ at $v = 0$")
 ax_pop.set(ylabel="population of F = 2", xlabel=figstyle.DETUNING_LABEL)
 fig.legend(loc="outside lower center", ncols=2)

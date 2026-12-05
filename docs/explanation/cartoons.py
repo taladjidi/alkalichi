@@ -39,9 +39,10 @@ from matplotlib.patches import (
 BEAM_FILL = "C8"  # light orange: peak of a beam's intensity
 COLLISION_COLOUR = "C3"  # dark grey: collisions between atoms and what they move
 NUCLEUS_COLOUR = "C2"  # light grey: nucleus of a spin cartoon
-# Light blue, light orange, light grey: one shade per group of rates, in the order of the
-# groups (atomic populations, optical coherences, motion); that figure has no atom or beam.
-BAND_COLOURS = ("C7", "C8", "C9")
+# Bands of the rate scales and the rings: the figures have no atom or beam, so a pale
+# hue names a group, not a role.
+EMITTER_BAND = "C7"  # light blue
+LIGHT_GREY_BAND = "C9"  # light grey
 LEVEL_COLOUR = "k"
 BACKGROUND = "white"
 
@@ -149,9 +150,7 @@ TRAP_TEXT_X = 3.0  # room right of the section for the equations, in w
 TRAP_TEXT_Y = (0.25, -0.35)  # y of the two text lines, in w
 
 # Rate scales: one logarithmic axis of rates, with the time scale on top.
-SCALE_BAND = BAND_COLOURS[
-    2
-]  # light grey: the groups are named, a hue would read as a role
+SCALE_BAND = LIGHT_GREY_BAND  # the groups are named, a hue would read as a role
 SCALE_LIMITS = (1e4, 1e10)  # s^-1
 SCALE_LABEL_HEIGHTS = (0.25, 0.45)  # label heights of alternate rates, axes fraction
 SCALE_LABEL_SIDES = ("right", "left")  # alignment of alternate rate labels
@@ -244,7 +243,7 @@ DENSE_TEXT_Y = (1.4, 0.9)  # y of the text lines, in lambda
 DENSE_BAR_COLOURS = (PUMP_COLOUR, ATOM_COLOUR, GUIDE_COLOUR)
 
 # Self-broadened wing: absorption against detuning, the impact limit shaded.
-WING_BAND = BAND_COLOURS[2]  # light grey: detunings outside the impact regime
+WING_BAND = LIGHT_GREY_BAND  # light grey: detunings outside the impact regime
 WING_BAND_LABEL_Y = 0.95  # top of the band label, axes fraction
 WING_LEGEND_COLUMNS = 3  # one row under the axes
 WING_NATURAL_STYLE = {"color": GUIDE_COLOUR, "ls": "--", "lw": ARROW_LW}
@@ -1486,11 +1485,9 @@ def setup_figure(equation):
         PROBE_COLOUR,
         "top",
     )
-    draw_atom(ax, SETUP_ATOM, LEVEL_COLOUR, SETUP_ATOM_RADIUS)
+    draw_atom(ax, SETUP_ATOM, ATOM_COLOUR, SETUP_ATOM_RADIUS)
     tip = (SETUP_ATOM[0] + SETUP_VELOCITY, SETUP_ATOM[1])
-    draw_arrow(
-        ax, (SETUP_ATOM[0] + SETUP_ATOM_RADIUS, SETUP_ATOM[1]), tip, LEVEL_COLOUR
-    )
+    draw_arrow(ax, (SETUP_ATOM[0] + SETUP_ATOM_RADIUS, SETUP_ATOM[1]), tip, ATOM_COLOUR)
     ax.text(
         tip[0] + LABEL_PAD,
         tip[1],
@@ -2064,7 +2061,7 @@ def operator_figure(bounds, nodes, pair, ring_names, flight_names):
     fig, ax = plt.subplots(figsize=OPERATOR_SIZE, layout="constrained")
     new_cartoon(ax, OPERATOR_XLIM, OPERATOR_YLIM)
     emitter, absorber = pair
-    draw_rings(ax, bounds, {emitter: BAND_COLOURS[0], absorber: BAND_COLOURS[2]})
+    draw_rings(ax, bounds, {emitter: EMITTER_BAND, absorber: LIGHT_GREY_BAND})
     ax.plot(
         nodes,
         np.zeros_like(nodes),

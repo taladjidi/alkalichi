@@ -69,7 +69,6 @@ INDEX_CLIP = 12.0  # 1e-3; the at-rest index reaches 1e-1 and would hide the ave
 REFERENCE_NODES = 401  # Doppler nodes of the converged reference chi(0)
 FINE_NODES = 4801  # x samples of the drawn integrand, spacing 2.5e-3 < gamma_perp / ku
 MAX_DRAWN_NODES = 100  # above, the nodes would hide the integrand curve
-REST_LW = 0.8  # pt; thin curve of the atoms at rest
 NODE_SIZE = 4  # pt; markers of the mesh nodes
 SIZES = np.arange(5, 46, 2)  # mesh sizes of the convergence figure, odd
 
@@ -115,19 +114,17 @@ reference = complex(linear_susceptibility(
 transitions = hyperfine_transitions()
 
 fig, (ax_n, ax_a) = plt.subplots(2, 1, figsize=figstyle.TALL_FIGSIZE, sharex=True, layout="constrained")
-ax_n.plot(laser / 1e9, 0.5e3 * at_rest.real, color=figstyle.AT_REST_COLOUR, lw=REST_LW,
+ax_n.plot(laser / 1e9, 0.5e3 * at_rest.real, color=figstyle.AT_REST_COLOUR, lw=figstyle.AT_REST_LW,
           label=f"atoms at rest (beyond ±{INDEX_CLIP:g} near the lines)")
 ax_n.plot(laser / 1e9, 0.5e3 * averaged.real, color=figstyle.DOPPLER_COLOUR, label="Doppler-averaged")
-ax_a.semilogy(laser / 1e9, k * at_rest.imag, color=figstyle.AT_REST_COLOUR, lw=REST_LW)
+ax_a.semilogy(laser / 1e9, k * at_rest.imag, color=figstyle.AT_REST_COLOUR, lw=figstyle.AT_REST_LW)
 ax_a.semilogy(laser / 1e9, k * averaged.imag, color=figstyle.DOPPLER_COLOUR)
 for ax in (ax_n, ax_a):
     for at in transitions.values():
         ax.axvline(at, **figstyle.TRANSITION_STYLE)
-top = ax_n.secondary_xaxis("top")
 grounds = sorted({f for f, _ in transitions}, reverse=True)
-top.set_xticks([np.mean([at for (f, _), at in transitions.items() if f == g]) for g in grounds],
-               [f"from F = {g}" for g in grounds], fontsize=figstyle.LEGEND_SIZE)
-top.tick_params(length=0, pad=1)
+figstyle.label_top(ax_n, [np.mean([at for (f, _), at in transitions.items() if f == g]) for g in grounds],
+                   [f"from F = {g}" for g in grounds])
 ax_n.set(ylabel=r"index $n - 1$ ($10^{-3}$)", ylim=(-INDEX_CLIP, INDEX_CLIP))
 ax_a.set(ylabel=r"absorption $\alpha$ (m$^{-1}$)", xlabel=figstyle.DETUNING_LABEL)
 ax_n.legend(loc="upper left")
