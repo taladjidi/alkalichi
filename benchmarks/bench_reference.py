@@ -32,7 +32,7 @@ T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02 (~150 rad at 5 W)
 POWER = 5.0  # W; owner working point 2026-12-02
-PIXEL = 100e-6  # m; window pixel, 22 per waist (benchmarks/bench_slab.py)
+PIXEL = 100e-6  # m; window pixel, 22 per waist (benchmarks/bench_slab_stages.py)
 WINDOW = 128  # pixels per side: 12.8 mm, inside the 25.4 mm cell; edge I = 7e-8 I_0
 LINE = "D2"  # driven line
 ATOMS = 100_000  # test atoms of the default run
