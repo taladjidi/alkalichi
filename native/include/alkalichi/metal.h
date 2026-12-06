@@ -25,16 +25,16 @@ extern "C" {
    - ak_slab_solve: per class, float32 restarted GMRES on the device (the host control of native/cpu/gmres_control.h,
      Givens and the combination of the dots' float32 chunk sums in float64) to the float32 residual tolerance
      reference x max(accept x inner_scale, 1e-6) (the float32 floor), with the CPU's reference
-     tau |m (S - S0) p_th| (backend.h ak_slab_solve) formed in float64 on the host and accept = tolerance - 1e-6
+     tau |m (S - S0) p_th| (backend.h ak_slab_solve) formed in float64 on the host and accept = tolerance - 2e-6
      (the device margin), or the tolerance when the margin is off. Device acceptance (the default, while the
-     tolerance exceeds 1e-6): a class whose float32 residual r32 (reference units: the one its GMRES ended on,
-     formed from its last Krylov basis or by the operator, with no further device application) has r32 + 1e-6 at
-     most the tolerance is accepted with residual r32 + 1e-6. The device's drive interpolates (S_k - S0) p_th
+     tolerance exceeds 2e-6): a class whose float32 residual r32 (reference units: the one its GMRES ended on,
+     formed from its last Krylov basis or by the operator, with no further device application) has r32 + 2e-6 at
+     most the tolerance is accepted with residual r32 + 2e-6. The device's drive interpolates (S_k - S0) p_th
      formed in float64 per node, so a weak beam (S ~ S0) does not cancel it in float32. The margin is measured, not
-     rigorous: 9.8 times |r32 - r64| (r64 the float64 residual) at 128^2 to 512^2 and 1.5 times at 32^2 over
-     19206 classes, 5 W to 1e-4 W (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); nothing bounds r64
-     by r32 + 1e-6 outside the measured cases (another medium). A class that is not accepted (one without drive,
-     reference 0; all of them with ak_metal_options.host_check or a tolerance at or below 1e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
+     rigorous: 1.22 times the largest r64 - r32 (r64 the float64 residual), 1.64e-6, over 2280 one- and two-beam
+     classes at 10 ground states (benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"); nothing bounds r64
+     by r32 + 2e-6 outside the measured cases (another medium). A class that is not accepted (one without drive,
+     reference 0; all of them with ak_metal_options.host_check or a tolerance at or below 2e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
      CPU transport slab, delta the float32 solution, widened with AK_F64, that the call returns) while the device solves the next
      class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the
      preconditioner and the reference, which takes a 1e-5 relative margin off, so |r| / reference bounds the float64
@@ -42,7 +42,7 @@ extern "C" {
      up to AK_METAL_REFINEMENTS correction solves A M e = r / |r| (cold, float32, to the tolerance
      max(tolerance reference / |r|, 1e-6)), delta += |r| M e (in float64, then rounded to a float32 state), each
      checked again as stored. report->residual is the largest
-     class residual (float64 |r| / reference, or r32 + 1e-6 when accepted on the device): with host_check the solve
+     class residual (float64 |r| / reference, or r32 + 2e-6 when accepted on the device): with host_check the solve
      is certified in float64 when it is at most the tolerance. A class still above it after
      AK_METAL_REFINEMENTS is returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller
      raises (alkalichi.metal.slab_solve does, at any residual above the tolerance, with no slack).

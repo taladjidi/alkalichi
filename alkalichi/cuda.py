@@ -527,10 +527,10 @@ def slab_solve(
             array (uploaded), or None to start from 0.
         overwrite: Write the deviation over initial's device memory (one deviation less at the
             device peak); initial then holds the solution. Ignored without initial.
-        solver: "mixed" (float32 GMRES aiming a measured margin, 1e-6, below the tolerance; a
+        solver: "mixed" (float32 GMRES aiming a measured margin, 2e-6, below the tolerance; a
             class whose float32 residual plus that margin meets the tolerance is accepted on the
             device and reports that sum: measured, not rigorous (`configure`); any other class,
-            as every class at a tolerance under 2e-6, is certified by a float64 residual and
+            as every class at a tolerance under 3e-6, is certified by a float64 residual and
             corrected in float32 until it meets the tolerance), "float32" (float32 GMRES alone,
             its own residual reported) or "float64"; None follows the global precision:
             "float32" under set_precision("float32"), else "mixed".
@@ -598,7 +598,7 @@ def configure(certify: bool = False) -> None:
     Args:
         certify: Form every "mixed" class's residual in float64 and correct it in float32 until
             it meets the tolerance (the residual is then certified); False accepts a class on the
-            device when its float32 residual plus the measured margin (1e-6:
+            device when its float32 residual plus the measured margin (2e-6:
             native/cuda/solve.cu DEVICE_MARGIN; measured, not rigorous) is within the
             tolerance, and reports that sum as its residual.
 

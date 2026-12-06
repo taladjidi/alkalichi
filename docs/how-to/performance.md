@@ -138,7 +138,7 @@ times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier
 |---|---|---|
 | `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window when the extension is built (`uv sync` builds it), but for Metal's boxes on a Mac; the two-beam default |
 | `"cuda"` | the same solve on an NVIDIA GPU in float32, each class accepted there by a measured margin or checked in float64, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
-| `"metal"` | GMRES in float32 on the Mac GPU, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box at a tolerance above 10⁻⁶ (built by default there, {doc}`nonlocal-slab`) |
+| `"metal"` | GMRES in float32 on the Mac GPU, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box at a tolerance above 2·10⁻⁶ (built by default there, {doc}`nonlocal-slab`) |
 | `"jax"` | JAX on the CPU | fallback; the only one on a radial grid, with `axial_redistribution` or without the extension; `chi_map` cannot be called under `jax.jit` (it sums the intensity with NumPy) |
 
 One cold solve on an M3 Max took 0.35 s with `"native"` against 3.4 s with `"jax"` at
@@ -201,7 +201,7 @@ calls per slab at slabs 150–200 go from 112 to 64–65 at 1 W, −2 GHz and fr
 ### Loosen or tighten the tolerance
 
 `tolerance` is the relative residual at which each class stops; the default
-`SOLVE_TOLERANCE` is 10⁻⁵ (10⁻⁶ until 2026-12-03). 2·10⁻⁶ was measured and rejected on 2026-12-04: the GPU device acceptance breaks there ({doc}`../reference/tier2-accuracy`), and 10⁻⁶ float64-checks every class, a warm 256² CUDA march slab costing 0.22–0.26 s against 0.08–0.095 s at 10⁻⁵ (RTX 3050; [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md), sections b and c). The error on $\delta\chi$ is the range
+`SOLVE_TOLERANCE` is 10⁻⁵ (10⁻⁶ until 2026-12-03). 2·10⁻⁶ was measured and rejected on 2026-12-04 (with the margin then 10⁻⁶, the GPU device acceptance broke there, {doc}`../reference/tier2-accuracy`); below 3·10⁻⁶ (margin 2·10⁻⁶ + float32 floor 10⁻⁶) the device acceptance is off and every class is float64-checked, and 10⁻⁶ float64-checks every class, a warm 256² CUDA march slab costing 0.22–0.26 s against 0.08–0.095 s at 10⁻⁵ (RTX 3050; [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md), sections b and c). The error on $\delta\chi$ is the range
 over the five cases of {doc}`../reference/tier2-accuracy`, as a fraction of
 $\max|\delta\chi|$; the calls and seconds are the quadratic-start slab of the table above;
 the last column is a 200-slab march of a vortex pair over 20 cm at 512² on the same Mac

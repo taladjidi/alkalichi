@@ -132,7 +132,7 @@ The state holds the solutions of the last three slabs instead of one. Each is ve
 classes × ground states × pixels of the cell on the box with `method="native"`, `"cuda"` or
 `"metal"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
 default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`; half as
-much in float32 with `"metal"` at a tolerance above 10⁻⁶), and ×
+much in float32 with `"metal"` at a tolerance above 2·10⁻⁶), and ×
 pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more). With
 `method="native"` or `"cuda"` the extrapolated start is a new array, formed in one
 pass of the library, and the new solution is written over it, never over your state: four
@@ -152,13 +152,14 @@ its history with `state.restart()` as above): with `method="native"` its `deviat
 NumPy array packed on the cell's pixels, not a box.
 
 On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, aiming
-10⁻⁶ below `tolerance`. A velocity class whose float32 residual plus 10⁻⁶ meets `tolerance`
+2·10⁻⁶ below `tolerance`. A velocity class whose float32 residual plus 2·10⁻⁶ meets `tolerance`
 is accepted on the GPU, and that sum is its residual. As with `"metal"`, the GPU
 interpolates the drive between differences $(S_k - S_0) p_{th}$ formed in float64, so a weak
-beam does not cancel it in float32: 10⁻⁶ covers the float32 error of that residual 5.1 times
-(with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04) on 11250 classes of Gaussian, vortex and speckled beams from 5 W to 10⁻⁴ W at 32² to 512²:
+beam does not cancel it in float32: 2·10⁻⁶ covers the float32 error of that residual 1.32 times
+(largest r64 − r32 over 2280 one- and two-beam classes at 10 ground states, beam powers ×1 to ×10⁻⁵, 64² and 256²;
+`benchmarks/profiles/2026-12-05-chi-maps.md` "Device margin at g = 10"):
 measured, not a rigorous bound. Any other class (every class at a tolerance under
-2 × 10⁻⁶) has its residual formed again in float64 on the GPU and is corrected in float32
+3 × 10⁻⁶) has its residual formed again in float64 on the GPU and is corrected in float32
 until it meets `tolerance` (`RuntimeError` after three corrections). That float64 residual,
 like `"native"`'s, `"jax"`'s and `solver="float64"`, still forms the drive from $S$ and $S_0$,
 which cancels below about 10⁻⁵ of the table's first intensity node (relative error 2.7 × 10⁻⁵
@@ -205,21 +206,21 @@ remedies: start without the history (`state._replace(history=())`, 1.1 GiB less 
 default table), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
 
-On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 10⁻⁶ below
+On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 2·10⁻⁶ below
 `tolerance`. A velocity class whose float32 residual (the one its GMRES ended on, with no
-further GPU operator application) plus 10⁻⁶ meets `tolerance` is accepted on the GPU,
+further GPU operator application) plus 2·10⁻⁶ meets `tolerance` is accepted on the GPU,
 and that sum is its residual. The GPU interpolates the drive $m (S - S_0) p_{th}$ between
 differences $(S_k - S_0) p_{th}$ formed in float64 at the intensity nodes, so a weak beam,
-where $S \approx S_0$, does not cancel it in float32: 10⁻⁶ covers the float32 error of that
-residual 9.8 times at 128² to 512² (1.5 times at 32²) on 19206 classes of Gaussian, vortex
-and speckled beams from 5 W to 10⁻⁴ W: measured, not a rigorous bound. Any other class has its
+where $S \approx S_0$, does not cancel it in float32: 2·10⁻⁶ covers the float32 error of that
+residual 1.22 times (largest r64 − r32 over 2280 one- and two-beam classes at 10 ground states,
+`benchmarks/profiles/2026-12-05-chi-maps.md` "Device margin at g = 10"): measured, not a rigorous bound. Any other class has its
 residual formed again in float64 on the CPU from the float32 solution widened to float64
 (overlapped with the GPU's next class), and is refined if it misses `tolerance`.
 `alkalichi.metal.configure(host_check=True)` checks every class that way, so that
-`state.residual` is a float64 residual; at a tolerance of 10⁻⁶ or less every class is
+`state.residual` is a float64 residual; at a tolerance of 2·10⁻⁶ or less every class is
 checked anyway. The state is on the host as with `"native"`, in float32
 (`alkalichi.metal.state_dtype`; a refined class is rounded to float32, then checked again, so
-`state.residual` is that of the state returned); at a tolerance of 10⁻⁶ or less it is
+`state.residual` is that of the state returned); at a tolerance of 2·10⁻⁶ or less it is
 float64. A state of either dtype, or of another method, starts any method. Its $\chi$ differs from
 `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
 three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
@@ -233,7 +234,7 @@ against 17.1, 64.4 and 271 ms with `"native"` before its start pass (4 and 16 ms
 are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default
 reduced table (19 classes × 5 populations) (`benchmarks/profiles/2026-12-03-metal-solve.md`).
 `method=None` picks it from a box of 288² pixels (`METAL_MIN_BOX_PIXELS`, the smallest
-measured, where it is already the faster) at a tolerance above 10⁻⁶ (`metal.DEVICE_MARGIN`,
+measured, where it is already the faster) at a tolerance above 2·10⁻⁶ (`metal.DEVICE_MARGIN`,
 where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. Two
 beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it from a box of 80² pixels
 (`TWO_BEAM_METAL_MIN_BOX_PIXELS`): a march slab takes 16.2, 46 and 191 ms against 27.1, 170

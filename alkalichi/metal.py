@@ -3,7 +3,7 @@
 The library (native/metal) is built on Apple by default (``ALKALICHI_METAL=0 uv sync`` leaves it
 out). Each class is solved by restarted GMRES in float32 on the GPU. A class whose float32
 residual (the one GMRES ended on: formed from its Krylov basis, or the operator's) plus a measured
-margin (native/metal/solve.cpp DEVICE_MARGIN, 1e-6) is within the tolerance is accepted there and
+margin (native/metal/solve.cpp DEVICE_MARGIN, 2e-6) is within the tolerance is accepted there and
 reports that sum: a measured bound, not a rigorous one, which holds only as far as the measured
 cases reach (benchmarks/profiles/2026-12-03-metal-solve.md). Any other class, and
 every class with ``configure(host_check=True)``, has its residual b - A delta formed in float64
@@ -34,7 +34,7 @@ LIBRARY = "_alkalichi_metal"  # CMake target of native/metal, PREFIX ""
 REFINEMENTS = 3  # AK_METAL_REFINEMENTS in native/include/alkalichi/metal.h: correction solves per class
 LANES = 4  # AK_METAL_LANES in native/include/alkalichi/metal.h: classes solved at once at most
 GRID_LANES = 0  # ak_metal_options.lanes: the lanes by the grid (metal.h)
-DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: above it the 1.3e-7 at most the float32 rounding of a solution adds to its residual (9.8 times under it, benchmarks/profiles/2026-12-03-metal-solve.md "Drive"; two intensity axes: 1.65e-7 at most, 2026-12-05-chi-maps.md "Metal") leaves the tolerance reachable, so the state is float32
+DEVICE_MARGIN = 2e-6  # native/metal/solve.cpp DEVICE_MARGIN: above it the 1.64e-6 at most that r64 - r32 reaches at 10 ground states (1.22 times under it, 2280 one- and two-beam classes, 2026-12-05-chi-maps.md "Device margin at g = 10") leaves the tolerance reachable, so the state is float32
 CPU_ENTRIES = (
     "ak_slab_create",
     "ak_slab_destroy",
@@ -234,7 +234,7 @@ def configure(
             1. Each lane holds its own Krylov basis and transform box on the device.
         host_check: Check every class in float64 on the CPU (the residual is then certified); False
             accepts a class on the device when the float32 residual its GMRES ended on (formed
-            from its Krylov basis, or the operator's) plus the measured margin (1e-6;
+            from its Krylov basis, or the operator's) plus the measured margin (2e-6;
             native/metal/solve.cpp DEVICE_MARGIN; measured, not rigorous) is within the tolerance,
             and reports that sum as its residual.
 
@@ -426,7 +426,7 @@ def slab_solve(
     Returns:
         The SlabSolution: its residual is the largest class residual, at most the tolerance: the
         float64 |b - A delta| over the reference tau |m (S - S0) p_th| (as native's) of a class
-        checked on the CPU, the float32 one GMRES ended on plus the measured margin (1e-6; not
+        checked on the CPU, the float32 one GMRES ended on plus the measured margin (2e-6; not
         a rigorous bound) of a class accepted on the device (`configure`
         host_check=True checks every class);
         operator_calls the float32 GPU applications (the float64 ones are `slab_stats`.checks),

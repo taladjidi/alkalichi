@@ -53,7 +53,7 @@ from alkalichi.pumping import (
 )
 
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
-SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error of max |delta chi| at 5 W, cold, sigma_vc 2.5e-17 m^2: 2.0e-5 and 1.0e-5 radial, 4.7e-6 and 4.1e-6 plane at 2.23 mm, -2 and -2.5 GHz, 6.6e-6 radial at 0.1 mm (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md); not lower: below ~2e-6 the GPU float32 GMRES aims at its floor (STOP_FLOOR) where DEVICE_MARGIN does not hold (device-accepted classes with float64 residual above the tolerance, measured at 2e-6), and 1e-6 float64-checks every class (2.7x the median warm 256^2 CUDA march slab, benchmarks/profiles/2026-12-04-sigma-vc.md b, c); warm, on a 200-slab NLSE march at sigma_vc = sigma_SE, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
+SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error of max |delta chi| at 5 W, cold, sigma_vc 2.5e-17 m^2: 2.0e-5 and 1.0e-5 radial, 4.7e-6 and 4.1e-6 plane at 2.23 mm, -2 and -2.5 GHz, 6.6e-6 radial at 0.1 mm (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md); not lower: below 3e-6 (DEVICE_MARGIN 2e-6 + STOP_FLOOR 1e-6) the GPU device acceptance is off and every class is float64-checked (with the margin then 1e-6, 2e-6 aimed the GMRES at its floor where the margin did not hold, measured; 1e-6 costs 2.7x the median warm 256^2 CUDA march slab, benchmarks/profiles/2026-12-04-sigma-vc.md b, c); warm, on a 200-slab NLSE march at sigma_vc = sigma_SE, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
 TWO_BEAM_KRYLOV_DIMENSION = 15  # GMRES restart length of chi_maps's native solve: more restarts (cold 595 operator calls at 256^2 and 663 at 512^2, against 538 and 615 at KRYLOV_DIMENSION) but shorter Gram-Schmidt sweeps and half the float32 basis: cold -10 % and -8 % (20: -6 %), warm -5 % and +4 % (benchmarks/profiles/2026-12-05-krylov-f32.md, 2026-12-05-chi-maps.py march, M3 Max)
 MAX_RESTARTS = 40  # GMRES outer iterations
@@ -218,7 +218,7 @@ class SlabState(NamedTuple):
         deviation: delta = F - p_th: on the box, ``(n_velocity, n_g, *box_shape)``, from method
             "jax"; packed on the cell's pixels in row-major box order, ``(n_velocity, n_g, P)``
             (alkalichi.native.pack), from method "native" and, in float32 above a tolerance of
-            1e-6, from method "metal"; the same on the GPU (alkalichi.cuda.DeviceArray) from
+            2e-6, from method "metal"; the same on the GPU (alkalichi.cuda.DeviceArray) from
             method "cuda". Every method takes every form.
             n_g counts the table's kept slow coordinates (populations; on a TwoBeamTable also
             ground Zeeman coherences): on a reflection-reduced table each is one representative;
@@ -1465,7 +1465,7 @@ def _native_fine_chi_map(
 
     The slab is solved by method on the intensity at every f-th fine pixel (point restriction,
     on the device for a device intensity); its packed deviation (float32 with "metal" above a
-    tolerance of 1e-6) is then interpolated to each fine pixel and chi read out there by the
+    tolerance of 2e-6) is then interpolated to each fine pixel and chi read out there by the
     method's library (SLAB_LIBRARIES): in one CPU pass that never stores the fine deviation
     (native.slab_fine_chi), in float32 on the GPU (metal.slab_fine_chi), or on the GPU in bands
     of fine rows, in float32 (cuda.slab_fine_chi, whose float64 readout under solver="float64" this
@@ -1579,7 +1579,7 @@ def chi_map(
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
     refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class);
-    its state is on the host as "native"'s, float32 at a tolerance above 1e-6
+    its state is on the host as "native"'s, float32 at a tolerance above 2e-6
     (metal.state_dtype); "jax" is the jitted JAX
     GMRES. All solve the same system to the same tolerance: their chi agree to within
     10 x tolerance of the light-induced change.
@@ -1641,7 +1641,7 @@ def chi_map(
         SlabState (on the window, also for a finer intensity), which holds this
         slab's deviation and up to EXTRAPOLATION_HISTORY earlier ones: 3 deviations, each
         n_velocity x n_g x P float64 with a library method (P the cell's pixels on the box,
-        810 693 at 512^2 x 25 um; float32 with "metal" above 1e-6) and n_velocity x n_g x box
+        810 693 at 512^2 x 25 um; float32 with "metal" above 2e-6) and n_velocity x n_g x box
         with "jax". The library methods form the extrapolated guess in a new array (in one pass
         of their library) and write the solution over it, never over the caller's state ("metal"
         forms each class's guess as it solves the class, with no guess array, and writes a new

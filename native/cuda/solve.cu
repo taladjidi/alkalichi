@@ -53,15 +53,16 @@ template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6
 // the delta it returns, both relative to tau |m (S - S0) p_th|: a class with r32 + DEVICE_MARGIN
 // <= tolerance is accepted without the float64 residual and reports r32 + DEVICE_MARGIN.
 // Measured, not rigorous, with the drive formed from float64 differences (drive_table), on
-// RTX 3050, cuFFT 12.3, g = 5, 19 classes, tolerance 1e-5, the GMRES aiming 1e-6 below it:
-// max |r32 - r64| = 1.96e-7 (times 5.1) over 11250 classes of Gaussian, LG01 vortex and speckled
-// beams of 1e-4 to 5 W, 32^2 to 512^2 over a 12.8 mm window, cold and a 6-slab chi_map march;
-// 3.1e-7 for uniform beams of 1e-5 to 1 times the first table node (the tests' 23 classes, 32^2
-// and 128^2). Fainter, r64 carries the float64 drive's own cancellation (2.7e-5 of the drive
-// at 1e-6), not the device's error.
+// RTX 3050, cuFFT 12.3, tolerance 1e-5: 1e-6 was set at g = 5 ground states (max |r32 - r64|
+// 1.96e-7 over 11250 classes); at g = 10, 19 classes, one- and two-beam, 64^2 and 256^2, beam
+// powers x1 to x1e-5, cold + 4 march slabs (2280 classes), max (r64 - r32) is 1.51e-6, above
+// 1e-6 (5 classes accepted with r64 up to 1.0175e-5), and with 2e-6 it is 1.51e-6, 1.32 times
+// under it, no accepted class above the tolerance (max r64 9.21e-6); the gap is 1.2e-7 to 4e-7
+// at the owner's powers and 1.2e-6 to 1.64e-6 from x1e-2 down (benchmarks/profiles/
+// 2026-12-05-chi-maps.md, "Device margin at g = 10").
 // Same value as native/metal/solve.cpp DEVICE_MARGIN, measured apart (another FFT, another
 // summation order).
-constexpr double DEVICE_MARGIN = 1e-6;
+constexpr double DEVICE_MARGIN = 2e-6;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 static_assert(STAGE_SETUP == STAGE_SWEEPS + 1, "stage_ms layout of ak_slab_report");

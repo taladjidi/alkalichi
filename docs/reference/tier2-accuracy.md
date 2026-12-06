@@ -94,12 +94,8 @@ of the contrast at 1 W, −2 GHz and 1.4e-5 to 2.1e-5 at 5 W, −2.5 GHz (128² 
 `benchmarks/profiles/2026-12-03-march-growth.md`, with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$).
 
 The default is 1e-5. It was 1e-6 until 2026-12-03; the time each costs is in
-{doc}`../how-to/performance`. 2e-6 was measured and rejected on 2026-12-04: it is the
-smallest tolerance with room for the CUDA and Metal device acceptance (a class is accepted on
-the float32 residual when it plus `DEVICE_MARGIN` (1e-6, `native/cuda/solve.cu`) is under the
-tolerance, and the GMRES cannot aim below `STOP_FLOOR` = 1e-6), but there the float32 GMRES
-aims at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
-measured at 1e-5 only, does not hold: device-accepted classes had float64 residuals of
+{doc}`../how-to/performance`. Below 3e-6 (`DEVICE_MARGIN` 2e-6, `native/cuda/solve.cu`, plus `STOP_FLOOR` = 1e-6, under which the GMRES cannot aim) the CUDA and Metal device acceptance (a class is accepted on the float32 residual when it plus the margin is under the tolerance) is off and every class is float64-checked. 2e-6 was measured and rejected on 2026-12-04, with the margin then 1e-6: the float32 GMRES aimed at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
+measured at 1e-5 only, did not hold: device-accepted classes had float64 residuals of
 2.2–5.0e-6 on CUDA (RTX 3050) and up to 3.0e-6 on Metal. At 1e-6 every class is
 float64-checked and a warm 256² CUDA march slab costs 2.7× at the median (0.22–0.26 s against
 0.08–0.095 s at 1e-5, 0.10–0.12 s at 2e-6; sections b and c of the profile above).

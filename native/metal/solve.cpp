@@ -67,13 +67,16 @@ constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host
 // Margin (reference units) between a class's float32 residual r32, the one GMRES ended on (formed
 // from its Krylov basis, or the operator's), and its float64 residual r64: the float32 GMRES aims
 // at tolerance - this, and a class with r32 + DEVICE_MARGIN <= tolerance is accepted without the
-// float64 check and reports r32 + DEVICE_MARGIN. Measured, not rigorous: with the drive formed from
-// float64 differences (drive_table) max |r32 - r64| is 1.02e-7 at 128^2 to 512^2 and 6.5e-7 at
-// 32^2 over 19206 classes, 5 W to 1e-4 W, restarts included, 9.8 and 1.5 times below it
-// (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); on two intensity axes 1.07e-7 at
-// 256^2 and 1.65e-7 at 64^2 over 95 classes each (benchmarks/profiles/2026-12-05-chi-maps.md,
-// "Metal"); the rigorous float32 FFT bound (1.2e-5) is above the tolerance.
-constexpr double DEVICE_MARGIN = 1e-6;
+// float64 check and reports r32 + DEVICE_MARGIN. Measured, not rigorous: 1e-6 was set at g = 5
+// ground states (max |r32 - r64| 1.02e-7 at 128^2 to 512^2, 6.5e-7 at 32^2, 19206 classes,
+// benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); at g = 10, 19 classes, tolerance 1e-5,
+// one- and two-beam, 64^2 and 256^2, beam powers x1 to x1e-5, cold + 4 march slabs (2280 classes),
+// with the drive formed from float64 differences (drive_table), max (r64 - r32) is 1.38e-6 at
+// 1e-6 and 1.64e-6 at 2e-6 (1.22 times under it), no accepted class above the tolerance (max r64
+// 9.34e-6); the gap is 1.2e-7 to 4e-7 at the owner's powers and 1.2e-6 to 1.64e-6 from x1e-2 down
+// (benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"); the rigorous float32
+// FFT bound (1.2e-5) is above the tolerance.
+constexpr double DEVICE_MARGIN = 2e-6;
 // The lanes of ak_metal_options.lanes 0 (default_lanes): {largest g P, lanes}, then
 // LARGE_GRID_LANES. Of 2 to 4 lanes, 4, 3 and 2 were the fastest at g P = 253065, 1013105 and
 // 4053465 (warm 128^2, 256^2 and 512^2 march slabs, M3 Max; at 512^2 a third lane, 617 MB of
