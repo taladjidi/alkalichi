@@ -65,9 +65,7 @@ COMBINE_COEFFICIENTS = (
 COPY_SHAPE = (3,)  # device arrays of the copy and out-of-memory tests
 ROUND_TRIP_SHAPE = (3, 5)  # device array of the round-trip test
 TAU_RTOL = 1e-12  # dwell time, cuda against native (rounding of the sums, tests/test_slab_solve_native.py)
-SOLVE_CHI_RTOL = (
-    1e-10  # max |chi_cuda - chi_native| / max |chi_native| at one operator-call count
-)
+SOLVE_CHI_RTOL = 1e-7  # max |chi_cuda - chi_native| / max |chi_native| at one operator-call count: native's float32 Krylov basis (03ce25a) leaves 1.2e-8-2.0e-8 against the float64 CUDA solve (RTX 3050, 2026-12-06; 1e-10 passed before 03ce25a), as tests/test_pumping.py NATIVE_DEVIATION_FLOOR
 COMBINE_RTOL = (
     1e-15  # max |combine - numpy| / max |numpy|: one fused multiply-add per term
 )
