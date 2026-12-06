@@ -1390,6 +1390,8 @@ def pole_sums(
     asynchronous: block on its results before `ak_plan_destroy` frees the plan it reads.
     ValueError for an unknown precision or a plan rank r below `min_rank()` (checked at trace
     time, see `check_pole_rank`); RuntimeError for an unknown plan id.
+    The call runs on the CPU device whatever JAX's default device is (the FFI target is CPU
+    only); under a caller's jax.jit, commit the inputs to the CPU device (jax.device_put).
     """
     _library()  # loaded, FFI target registered
     code = _precision_code(precision)
@@ -1402,13 +1404,15 @@ def pole_sums(
         jax.ShapeDtypeStruct((n_velocity,), jnp.int32),
     )
     call = jax.ffi.ffi_call(FFI_TABLE, shapes, vmap_method="sequential")
-    chi, slope, cubic, status = call(
-        theta,
-        weight,
-        rabi,
-        plan=np.int64(plan_id),
-        precision=np.int32(code),
-    )
+    theta, weight, rabi = _on_cpu(theta, weight, rabi)
+    with jax.default_device(_cpu_device()):
+        chi, slope, cubic, status = call(
+            theta,
+            weight,
+            rabi,
+            plan=np.int64(plan_id),
+            precision=np.int32(code),
+        )
     return chi, slope, cubic, status
 
 
@@ -1424,6 +1428,8 @@ def pole_sums_jvp(
 
     Returns chi, slope, cubic, status as `pole_sums`, then dchi [D, N, 2], dslope and
     dcubic [D, 2] as (re, im) pairs (N5). Same asynchrony caveat and errors as `pole_sums`.
+    The call runs on the CPU device whatever JAX's default device is (the FFI target is CPU
+    only); under a caller's jax.jit, commit the inputs to the CPU device (jax.device_put).
     """
     _library()  # loaded, FFI targets registered
     code = _precision_code(precision)
@@ -1439,16 +1445,18 @@ def pole_sums_jvp(
         jax.ShapeDtypeStruct((n_dir, COMPLEX_PARTS), jnp.float64),
     )
     call = jax.ffi.ffi_call(FFI_TABLE_JVP, shapes, vmap_method="sequential")
-    return tuple(
-        call(
-            theta,
-            weight,
-            rabi,
-            dtheta,
-            plan=np.int64(plan_id),
-            precision=np.int32(code),
+    theta, weight, rabi, dtheta = _on_cpu(theta, weight, rabi, dtheta)
+    with jax.default_device(_cpu_device()):
+        return tuple(
+            call(
+                theta,
+                weight,
+                rabi,
+                dtheta,
+                plan=np.int64(plan_id),
+                precision=np.int32(code),
+            )
         )
-    )
 
 
 def pumping_nodes(
@@ -1482,7 +1490,7 @@ def pumping_nodes(
     )
     call = jax.ffi.ffi_call(FFI_PUMPING, shapes, vmap_method="sequential")
     try:
-        with jax.default_device(jax.devices("cpu")[0]):
+        with jax.default_device(_cpu_device()):
             generator, rows = call(
                 jnp.asarray(factors), jnp.asarray(rows_o), jnp.asarray(rabi)
             )
@@ -1540,6 +1548,18 @@ def velocity_theta(delta, rates: Rates, velocity) -> jax.Array:
         rates.ground_relaxation * one,
     )
     return _without_trapping(jnp.stack(columns, axis=1), rates.trapping)
+
+
+def _cpu_device() -> jax.Device:
+    """The CPU device: the FFI targets are registered for it only."""
+    return jax.devices("cpu")[0]
+
+
+def _on_cpu(*arrays):
+    """The arrays committed to the CPU device; a traced value's placement belongs to the caller's jit."""
+    return tuple(
+        a if isinstance(a, Tracer) else jax.device_put(a, _cpu_device()) for a in arrays
+    )
 
 
 def _complex(pairs: jax.Array) -> jax.Array:
@@ -1601,7 +1621,9 @@ def pole_susceptibility(
     """Doppler-averaged chi(I), chi(0) and d chi / dI at I = 0 from the native pole table.
 
     The same quantities as susceptibility, linear_susceptibility and intensity_slope, in one
-    XLA FFI call through the plan of (sup, line). Traceable under jit. Forward-mode
+    XLA FFI call through the plan of (sup, line). Runs on the CPU device whatever JAX's default
+    device is; traceable under jit if the jit compiles for the CPU (CPU default device or
+    CPU-committed inputs). Forward-mode
     differentiable (jax.jvp, jax.jacfwd) through theta, i.e. the detuning and the rates;
     not through the intensity or the mesh weights, and not in reverse mode. A singular
     velocity class (status 2) gives NaN, as there is no check in traced code.
@@ -1626,19 +1648,22 @@ def pole_susceptibility(
             not 0 (NaN if traced); use alkalichi.susceptibility instead.
         NotImplementedError: When differentiated through the intensity or the mesh weights.
     """
-    x, w = mesh
-    dipole = basis.reduced_dipole[line]
-    rabi = rabi_frequency(jnp.atleast_1d(jnp.asarray(intensity, jnp.float64)), dipole)
-    sums, slope, cubic = _pole_sums(
-        velocity_theta(delta, rates, x),
-        jnp.asarray(w, dtype=jnp.float64),
-        rabi,
-        plan(sup, line, basis),
-        solver_precision(solver),
-    )
-    prefactor = chi_prefactor(rates.density, dipole)
-    unit_rabi = rabi_frequency(UNIT_INTENSITY, dipole)
-    return prefactor * sums, prefactor * slope, prefactor * unit_rabi**2 * cubic
+    with jax.default_device(_cpu_device()):
+        x, w = mesh
+        dipole = basis.reduced_dipole[line]
+        rabi = rabi_frequency(
+            jnp.atleast_1d(jnp.asarray(intensity, jnp.float64)), dipole
+        )
+        sums, slope, cubic = _pole_sums(
+            velocity_theta(delta, rates, x),
+            jnp.asarray(w, dtype=jnp.float64),
+            rabi,
+            plan(sup, line, basis),
+            solver_precision(solver),
+        )
+        prefactor = chi_prefactor(rates.density, dipole)
+        unit_rabi = rabi_frequency(UNIT_INTENSITY, dipole)
+        return prefactor * sums, prefactor * slope, prefactor * unit_rabi**2 * cubic
 
 
 def pack(mask: np.ndarray, field: np.ndarray) -> np.ndarray:

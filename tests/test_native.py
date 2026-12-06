@@ -119,6 +119,11 @@ CLOSED_FORM_RTOL = (
 )
 TABLE_TANGENT_RTOL = 1e-11  # relative to max |dchi_ref| (N5 spec test 1); measured 1.50e-14 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
 TANGENT_FALLBACK_RTOL = 1e-11  # relative to max |dchi| (N5 spec test 2); measured 2.70e-13 Zeeman (23 classes, nodes 0/1536/3072, d/dT)
+# relative to max |reference|; pole_susceptibility and the FFI run on the CPU whatever the default
+# device, only collision_rates (in the test's triple) runs on the accelerator; measured 1.37e-15
+# max over chi, chi_zero, slope, jvp and jacfwd on the box (RTX 3050), margin 1e-12 kept
+ACCELERATOR_DEFAULT_RTOL = 1e-12
+ACCELERATOR_DEVICES = [d for d in jax.devices() if d.platform != "cpu"]
 POLE_JVP_RTOL = 1e-10  # relative to max |reference| (N6 spec); measured on chi, chi_zero, intensity_slope: values 1.30e-14, 9.3e-16, 8.6e-15, d/dT 1.52e-14, 7.8e-16, 8.9e-15 (Zeeman, 23 classes, nodes 0/1536/3072)
 LOW_RANK_JVP_RTOL = 1e-13  # same comparison at r = 1 and 2 (two_level, two_pairs, LOW_RANK_DETUNINGS); measured 1.9e-15 (two_level, Delta = 0, d intensity_slope / dT), 50x margin
 # Hz from F2_F3p; on a hand-built atom (energies 0) 0 Hz is Delta / 2 pi = -2.369 GHz (measured)
@@ -571,7 +576,7 @@ def test_pole_sums_matches_table():
     thetas = _class_thetas(rates, delta, nodes, 0.0)
     reference = native.table(plan_id, thetas, weights, rabi)
     call = jax.jit(lambda t, w, r: native.pole_sums(t, w, r, plan_id, "float64"))
-    chi, slope, cubic, status = call(thetas, weights, rabi)
+    chi, slope, cubic, status = call(*native._on_cpu(thetas, weights, rabi))
     np.testing.assert_array_equal(np.asarray(status), reference["status"])
     np.testing.assert_array_equal(
         np.asarray(chi).view(np.complex128)[:, 0], reference["chi"]
@@ -640,17 +645,19 @@ def test_pole_sums_destroyed_plan_raises(open_lambda):
     """A plan destroyed after compilation makes the FFI call fail with AK_E_PLAN."""
     plan_id = native.plan(build_superoperators(open_lambda), "D2", open_lambda)
     nodes, weights = doppler_mesh(TABLE_CLASSES)
-    thetas = np.zeros((nodes.shape[0], native.N_TERMS))
+    args = native._on_cpu(
+        np.zeros((nodes.shape[0], native.N_TERMS)), weights, np.ones(1)
+    )
     compiled = (
         jax.jit(
             functools.partial(native.pole_sums, plan_id=plan_id, precision="float64")
         )
-        .lower(thetas, weights, np.ones(1))
+        .lower(*args)
         .compile()
     )
     assert destroy(plan_id) == 0
     with pytest.raises(Exception, match=f"status {AK_PLAN_ERROR}"):
-        compiled(thetas, weights, np.ones(1))[0].block_until_ready()
+        compiled(*args)[0].block_until_ready()
 
 
 @skip_without_library
@@ -1012,6 +1019,41 @@ def test_pole_susceptibility_jacfwd_matches_jvp():
     jacobian = jax.jacfwd(triple)(TEMPERATURE)
     for column, reference in zip(jacobian, tangent, strict=True):
         assert np.array_equal(np.asarray(column), np.asarray(reference))
+
+
+@skip_without_library
+@pytest.mark.skipif(
+    not ACCELERATOR_DEVICES,
+    reason="needs a non-CPU JAX device (e.g. uv sync --extra cuda on the box)",
+)
+def test_pole_susceptibility_on_accelerator_default_device():
+    """The CPU pole table gives the same triple and tangent with a GPU as JAX's default device."""
+    basis, sup, plan_id, rates, delta, nodes, weights = _pole_case()
+    case = {
+        "basis": basis,
+        "sup": sup,
+        "delta": delta,
+        "mesh": (jnp.asarray(nodes), jnp.asarray(weights)),
+        "intensities": jnp.asarray([INTENSITY_MIN, INTENSITY_MAX]),
+    }
+    triple = functools.partial(_pole_triple, **case)
+    thetas = jnp.asarray(_class_thetas(rates, delta, nodes, 0.0))
+    weights, rabi = jnp.asarray(weights), jnp.asarray(OMEGAS)
+    cpu, accelerator = jax.devices("cpu")[0], ACCELERATOR_DEVICES[0]
+    results = []
+    for device in (cpu, accelerator):
+        with jax.default_device(device):
+            jvp = jax.jvp(triple, (TEMPERATURE,), (1.0,))
+            jacobian = jax.jacfwd(triple)(TEMPERATURE)
+        inputs = [jax.device_put(x, device) for x in (thetas, weights, rabi)]
+        results.append((jvp, jacobian, native.pole_sums(*inputs, plan_id, "float64")))
+    (jvp_ref, jac_ref, sums_ref), (jvp, jac, sums) = results
+    for part, expected in zip((*jvp, jac), (*jvp_ref, jac_ref), strict=True):
+        for value, ref in zip(part, expected, strict=True):
+            assert _max_relative(value, ref) <= ACCELERATOR_DEFAULT_RTOL
+    for value, ref in zip(sums[:3], sums_ref[:3], strict=True):
+        np.testing.assert_array_equal(np.asarray(value), np.asarray(ref))
+    assert np.all(np.asarray(sums[3]) == 0)
 
 
 @skip_without_library
