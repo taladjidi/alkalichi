@@ -20,6 +20,7 @@ every other call is float64.
 
 import ctypes
 import functools
+import math
 import weakref
 
 import jax.numpy as jnp
@@ -317,7 +318,7 @@ def on_device(array) -> bool:
     return hasattr(array, "__cuda_array_interface__")
 
 
-def _device_window(array, window_shape: tuple[int, int]) -> tuple[int, int | None]:
+def _device_window(array, window_shape: tuple[int, ...]) -> tuple[int, int | None]:
     """Address and stream of a device intensity (__cuda_array_interface__) of the window.
 
     The stream is the interface's: 1 the legacy default stream, 2 the per-thread one, else a
@@ -329,9 +330,9 @@ def _device_window(array, window_shape: tuple[int, int]) -> tuple[int, int | Non
     interface = array.__cuda_array_interface__
     shape = tuple(interface["shape"])
     strides = interface.get("strides")
-    contiguous = strides is None or tuple(strides) == (
-        window_shape[1] * DEVICE_INTENSITY.itemsize,
-        DEVICE_INTENSITY.itemsize,
+    contiguous = strides is None or tuple(strides) == tuple(
+        DEVICE_INTENSITY.itemsize * math.prod(window_shape[axis + 1 :])
+        for axis in range(len(window_shape))
     )
     if (
         np.dtype(interface["typestr"]) != DEVICE_INTENSITY
@@ -369,6 +370,8 @@ def slab_create(
     outside,
     window_shape: tuple[int, int],
     offset: tuple[int, int],
+    *,
+    defect_nodes=None,
 ) -> int:
     """Create the operator A M y of one plane slab medium on the GPU (ak_slab_create).
 
@@ -378,11 +381,14 @@ def slab_create(
             m(-k) = m(k), as kernel_multiplier's.
         rate: Velocity-randomising rate gamma_c, s^-1.
         nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
-            (PumpingTable.intensities).
-        generator: S at the table nodes [n_nodes, V, g, g].
+            (PumpingTable.intensities; TwoBeamTable.fluid_intensities).
+        generator: S at the table nodes [n_nodes, V, g, g], or [n_nodes, n_defect, V, g, g]
+            with defect_nodes.
         outside: S0 per class [V, g, g], applied off the window.
         window_shape: (Wx, Wy).
         offset: Box index of the window's first pixel.
+        defect_nodes: The second intensity axis I_d [n_defect], W/m^2, as nodes
+            (TwoBeamTable.defect_intensities); None for one axis (native.slab_create).
 
     Returns:
         The slab id of the CUDA library; free it with `slab_destroy`.
@@ -400,6 +406,7 @@ def slab_create(
         _SLABS,
         (mask, even, rate, nodes, generator, outside, window_shape, offset),
         _check,
+        defect_nodes=defect_nodes,
     )
 
 
@@ -424,8 +431,9 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
     Args:
         slab_id: From `slab_create`.
         tau: Dwell time, s (nonlocal_chi._dwell_time).
-        intensity: I on the window [Wx, Wy], W/m^2, on the host; the GPU interpolates it on
-            the slab's nodes as pumping.interpolation_weights.
+        intensity: I on the window [Wx, Wy], or [2, Wx, Wy] (I_f, I_d) for a slab of two
+            axes, W/m^2, on the host; the GPU interpolates it on the slab's nodes as
+            pumping.interpolation_weights.
 
     Raises:
         ValueError: If the slab is unknown or intensity is not [Wx, Wy].
@@ -434,7 +442,7 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
     """
     native._prepare_slab(
         native._SlabCall(_library(), _context(), slab_id, _check),
-        slab_shape(slab_id).window_shape,
+        slab_shape(slab_id).intensity_shape,
         tau,
         intensity,
     )
@@ -448,7 +456,8 @@ def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
 
     Returns:
         The lower table node of each window pixel [Wx, Wy] (int32) and the weight t of the
-        upper one [Wx, Wy], as native.slab_interpolation.
+        upper one [Wx, Wy]; with two intensity axes the flat node i n_defect + k and the
+        weights [2, Wx, Wy]; as native.slab_interpolation.
 
     Raises:
         ValueError: If the slab is unknown.
@@ -501,13 +510,16 @@ def slab_solve(
     Args:
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
             intensity, as `slab_prepare`).
-        intensity: I on the window [Wx, Wy], W/m^2: a host array, or a float64 C-contiguous
-            device array (__cuda_array_interface__). The solve runs on the stream that
+        intensity: I on the window [Wx, Wy], or [2, Wx, Wy] (I_f, I_d) for a slab of two
+            axes, W/m^2: a host array, or a float64 C-contiguous device array
+            (__cuda_array_interface__). The solve runs on the stream that
             interface reports and has finished on return (chi reports no stream): work that
             fills the intensity on another stream must have finished before the call.
         thermal: p_th [g].
-        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
-        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        readout: Readout vectors at the table nodes [node axes..., V, g], complex (node axes
+            (n_nodes,) or (n_nodes, n_defect)); or R tables [R, node axes..., V, g], whose chi
+            are [R, Wx, Wy] (native.slab_solve).
+        trace: Trace vectors at the table nodes [node axes..., V, g].
         tolerance: Relative residual of each class.
         restart: Krylov dimension, at most AK_SLAB_MAX_RESTART (backend.h).
         max_restarts: Restarts at most.
@@ -538,13 +550,13 @@ def slab_solve(
     shape = slab_shape(slab_id)
     device = on_device(intensity)
     address, stream = (
-        _device_window(intensity, shape.window_shape) if device else (None, None)
+        _device_window(intensity, shape.intensity_shape) if device else (None, None)
     )
     problem = native._slab_problem(
         shape,
         None if initial is None else tuple(np.shape(initial)),
         (
-            np.empty(shape.window_shape) if device else intensity,
+            np.empty(shape.intensity_shape) if device else intensity,
             thermal,
             readout,
             trace,
@@ -563,11 +575,12 @@ def slab_solve(
         if overwrite and start is not None
         else DeviceArray((shape.n_velocity, shape.n_ground, shape.pixels))
     )
+    readouts = problem.arrays[2].shape[: -len(shape.node_shape) - 2]  # () or (R,)
     if device:
-        chi = DeviceArray(shape.window_shape, np.complex128)
+        chi = DeviceArray((*readouts, *shape.window_shape), np.complex128)
         chi_address = chi.address
     else:
-        host_chi = np.empty(shape.window_shape, dtype=np.complex128)
+        host_chi = np.empty((*readouts, *shape.window_shape), dtype=np.complex128)
         chi, chi_address = host_chi, host_chi.ctypes.data
     report = native._solve_slab(
         native._SlabCall(_library(), _context(precision, stream), slab_id, _check),

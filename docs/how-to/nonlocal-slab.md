@@ -175,7 +175,10 @@ class checked (`benchmarks/README.md`, section "CUDA slab solve"). Its $\chi$ is
 a float64 solve at 10⁻⁸ as with every class checked: at most 1.5 × 10⁻⁵ of the light-induced
 change at 5 W, set by `tolerance`. With the earlier float64
 solver, at 512² × 25 µm, it ran 2.5 times faster than `"native"` on 8 CPU threads with the
-default table and 2.7 to 2.9 times with its 8 ground states. It is never picked by default and
+default table and 2.7 to 2.9 times with its 8 ground states. Two beams
+(`chi_maps(method="cuda")`) run the same scheme: a march slab takes 0.19 and 0.72 s at 256²
+and 512² against 0.93 and 5.6 s with `"native"`, a cold one 0.54 and 2.0 s against 4.6 and
+21 s (`benchmarks/profiles/2026-12-05-chi-maps.md`, "CUDA"). It is never picked by default and
 needs the CUDA library, built on request with the CUDA toolkit:
 
 ```bash

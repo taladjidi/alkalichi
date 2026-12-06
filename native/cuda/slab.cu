@@ -55,6 +55,10 @@ void build_device(CudaSlab& s) {
     s.device.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), stream);
     s.device.node_index = device<int32_t>(s.window_x * s.window_y);
     s.device.node_weight = device<double>(s.window_x * s.window_y);
+    if (s.n_defect > 1) {
+        s.device.defect_nodes = device_copy(s.defect_nodes.data(), s.n_defect, stream);
+        s.device.defect_weight = device<double>(s.window_x * s.window_y);
+    }
     const std::vector<double> full = full_multiplier(s);
     const int64_t plane = s.box_x * s.box_y;
     s.wide.spectrum_weight = device_copy(full.data(), plane, stream);
@@ -109,10 +113,14 @@ ak_status check_device_context(const ak_context* ctx, bool solve) {
 }
 
 void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity) {
+    lookup_nodes(s, static_cast<cudaStream_t>(ctx.stream), intensity); // asynchronous
+    finish_prepare(s, ctx, tau);
+}
+
+void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
     s.prepared = false; // until the interpolation and the inverses are on the device
-    lookup_nodes(s, stream, intensity); // asynchronous: runs beside the host inverses
     invert_tables(s, tau, threads);
     s.wide.blocks.inverse = device_copy(s.inverse.data(), std::ssize(s.inverse), stream);
     s.wide.blocks.inverse_outside =
@@ -130,7 +138,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<CudaSlab>();
-        const ak_status status = build_tables(*medium, *slab);
+        const ak_status status = build_tables(*medium, *slab, true);
         if (status != AK_OK) {
             return status;
         }
@@ -170,8 +178,10 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
             return AK_E_ALIGN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        const Device<double> on_device = device_copy(intensity, found->window_x * found->window_y,
-                                                     static_cast<cudaStream_t>(ctx->stream));
+        const int64_t axes = found->n_defect > 1 ? 2 : 1;
+        const Device<double> on_device =
+            device_copy(intensity, axes * found->window_x * found->window_y,
+                        static_cast<cudaStream_t>(ctx->stream));
         prepare(*found, *ctx, tau, on_device.get());
         return AK_OK;
     } catch (const Failure& failure) {
@@ -203,6 +213,10 @@ extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node
                          cudaMemcpyDeviceToHost));
         check(cudaMemcpy(node_weight, found->device.node_weight.get(), count * sizeof(double),
                          cudaMemcpyDeviceToHost));
+        if (found->n_defect > 1) { // u after t, as native/cpu/slab.cpp
+            check(cudaMemcpy(node_weight + count, found->device.defect_weight.get(),
+                             count * sizeof(double), cudaMemcpyDeviceToHost));
+        }
         return AK_OK;
     } catch (const Failure& failure) {
         return failure.status;

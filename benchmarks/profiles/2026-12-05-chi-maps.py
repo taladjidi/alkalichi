@@ -12,7 +12,7 @@ Usage (repo root, the package installed; one JSON line per measured call on stdo
 "march" times the fixed costs (table build, medium, slab creation; cold and warm), two
 solves from delta = 0, then a march of --slabs solves each started from the state
 before (as NonlocalChi calls chi_maps), both powers x MARCH_FACTOR per slab, with
-chi_maps' --method ("native" or "metal"). Each chi_maps call is split into the slab
+chi_maps' --method ("native", "cuda" or "metal"). Each chi_maps call is split into the slab
 creation, the start (extrapolation), the library call (its six stage_ms, named as the
 library's report; "metal"'s overlap, so their rest is no remainder), the next state and
 the Python around them. "threads" repeats the cold solve's library call at each thread count, with
@@ -32,7 +32,7 @@ import resource
 import time
 
 import numpy as np
-from alkalichi import metal, native, nonlocal_chi
+from alkalichi import cuda, metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     MAX_RESTARTS,
@@ -90,7 +90,10 @@ def _arguments() -> argparse.Namespace:
         "--slabs", type=int, default=4, help="march slabs after the cold ones"
     )
     parser.add_argument(
-        "--method", choices=("native", "metal"), default="native", help="march's method"
+        "--method",
+        choices=("native", "cuda", "metal"),
+        default="native",
+        help="march's method",
     )
     parser.add_argument("--threads", default="", help="comma-separated thread counts")
     parser.add_argument("--repeats", type=int, default=2, help="calls per thread count")
@@ -167,12 +170,12 @@ def _probe(probes: Probes, name: str, original):
 
 
 def _install_probes() -> Probes:
-    """Time slab_create, slab_solve (CPU and Metal) and the Python steps of _library_solve."""
+    """Time slab_create, slab_solve (each library) and the Python steps of _library_solve."""
     probes = Probes()
-    for library in (native, metal):
+    for library in (native, cuda, metal):
         probes.wrap(library, "slab_create")
         probes.wrap(library, "slab_solve")
-    for name in ("_native_initial", "_next_state", "_converged"):
+    for name in ("_native_initial", "_device_initial", "_next_state", "_converged"):
         probes.wrap(nonlocal_chi, name)
     return probes
 
@@ -189,7 +192,9 @@ def _call_record(
         "call": label,
         "wall_s": round(wall, 4),
         "slab_create_s": round(seconds.get("slab_create", 0.0), 4),
-        "start_s": round(seconds["_native_initial"], 4),
+        "start_s": round(
+            seconds.get("_native_initial", 0.0) + seconds.get("_device_initial", 0.0), 4
+        ),
         "solve_s": round(solve, 4),
         "stage_ms": {k: round(v, 2) for k, v in stage_ms.items()},
         "native_other_ms": round(solve * MS - sum(stage_ms.values()), 2),

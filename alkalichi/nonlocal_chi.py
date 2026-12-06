@@ -1885,9 +1885,8 @@ def _native_chi_maps(
     )
     intensity_sum = float(np.sum(fluid) + np.sum(defect))
     chi, state = _library_solve(medium, problem, initial, intensity_sum, method)
-    assert isinstance(
-        chi, np.ndarray
-    )  # the CPU and Metal libraries' chi is on the host
+    # chi_maps hands a host intensity, so every library's chi is on the host
+    assert isinstance(chi, np.ndarray)
     return {line: jnp.asarray(chi[r]) for r, line in enumerate(TWO_BEAM_LINES)}, state
 
 
@@ -1946,7 +1945,8 @@ def chi_maps(
     interpolates S, its preconditioner and the readout rows bilinearly in (I_f, I_d) per pixel
     as it goes; "metal" runs the same solve on the Mac GPU in float32 (alkalichi.metal.slab_solve,
     chi_map's "metal" scheme: each class accepted on the GPU or checked and corrected in
-    float64 on the host); "jax" is the jitted JAX GMRES (chi_map's "jax"). All solve the same
+    float64 on the host); "cuda" on an NVIDIA GPU (alkalichi.cuda.slab_solve, chi_map's "cuda"
+    scheme: each class accepted on the GPU or checked and corrected in float64 there); "jax" is the jitted JAX GMRES (chi_map's "jax"). All solve the same
     system to the same tolerance.
 
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
@@ -1956,7 +1956,8 @@ def chi_maps(
     state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
     one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 2 n_s P float64. "metal"
     holds the node tables in float32 on the GPU and, per class being solved, chi_map's
-    "metal" Krylov basis and transform box.
+    "metal" Krylov basis and transform box; "cuda" the node tables in float64 on the GPU, its
+    state there and, per class, chi_map's "cuda" Krylov basis and transform box.
 
     Args:
         medium: Precomputed two-beam medium.
@@ -1983,8 +1984,8 @@ def chi_maps(
         ValueError: If the two maps differ in shape or are not the window's shape; if the
             initial state does not fit the medium, or the method is unknown, or a library
             method without its library or on a radial grid or with axial redistribution.
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal": the
-            tolerance itself, after its float32 corrections).
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
+            the tolerance itself, after their float32 corrections).
     """
     window_shape = tuple(medium.grid.window_shape())
     if not np.shape(fluid_intensity) == np.shape(defect_intensity) == window_shape:

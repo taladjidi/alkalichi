@@ -90,14 +90,14 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
 
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier and the column-major tables. A medium of
-// two intensity axes is AK_E_SHAPE unless two_axes (the CPU library; CUDA and Metal: not ported).
+// two intensity axes is AK_E_SHAPE unless two_axes (every library passes true).
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false);
 // The node inverses (1 - tau S_k)^-1 and (1 - tau S0)^-1 of every class (on `threads` pool
 // threads); the caller keeps prepared false until its prepare is complete.
 void invert_tables(SlabTables& s, double tau, int32_t threads);
 // ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1, max_restarts < 0 or
-// n_readouts < 1; AK_E_SHAPE n_readouts > 1 unless readouts (the CPU library); AK_E_ALIGN pointer
-// off the ABI alignment.
+// n_readouts < 1; AK_E_SHAPE n_readouts > 1 unless readouts (every library passes true);
+// AK_E_ALIGN pointer off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
                         const double* chi, const ak_slab_report* report, bool readouts = false);
 // ak_slab_apply's checks: AK_E_ARG null y or out, AK_E_ALIGN a pointer (or stage_ms) off the ABI

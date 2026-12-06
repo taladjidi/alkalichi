@@ -47,11 +47,21 @@ __device__ T component(const Geometry& geo, const Complex<T>* box, int64_t c, in
     return c % AK_COMPLEX_PARTS == 0 ? z.x : z.y;
 }
 
+// Window pixel w's four table nodes on a slab of two axes, each node `size` entries of `table`
+// (as native/cpu/slab_operator.cpp corners).
+template <class T>
+__device__ Corners<T> corners(const Geometry& geo, const T* table, int64_t size, int64_t w) {
+    return {table + geo.node_index[w] * size, geo.n_defect * size, size,
+            static_cast<T>(geo.node_weight[w]), static_cast<T>(geo.defect_weight[w])};
+}
+
 // xv = M yv at box pixel i of window index w (-1 off the window): interpolated M, or M0.
 template <int G, class T>
 __device__ void precondition_pixel(const Geometry& geo, const ClassArrays<T>& k, int64_t g,
                                    int64_t w, const T* yv, T* xv) {
-    if (w >= 0) {
+    if (w >= 0 && geo.n_defect > 1) {
+        matvec_bilinear<G>(g, corners(geo, k.inverse, g * g, w), yv, xv);
+    } else if (w >= 0) {
         matvec_between<G>(g, k.inverse + geo.node_index[w] * g * g,
                           static_cast<T>(geo.node_weight[w]), yv, xv);
     } else {
@@ -63,7 +73,9 @@ __device__ void precondition_pixel(const Geometry& geo, const ClassArrays<T>& k,
 template <int G, class T>
 __device__ void pump_pixel(const Geometry& geo, const ClassArrays<T>& k, int64_t g, int64_t w,
                            const T* xv, T* pv) {
-    if (w >= 0) {
+    if (w >= 0 && geo.n_defect > 1) {
+        matvec_bilinear<G>(g, corners(geo, k.generator, g * g, w), xv, pv);
+    } else if (w >= 0) {
         matvec_between<G>(g, k.generator + geo.node_index[w] * g * g,
                           static_cast<T>(geo.node_weight[w]), xv, pv);
     } else {
@@ -157,8 +169,9 @@ template <class T> __global__ void multiply_kernel(Geometry geo, const T* weight
 }
 
 // Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive on the window
-// and the mask, (1 - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (solve.cu drive_table),
-// else (S - S0) p_th from thermal (slab_pixel.h drive), none for both null; plus (gamma_c + S) x
+// and the mask, (1 - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (solve.cu drive_table;
+// bilinear in the four nodes with two axes), else (S - S0) p_th from thermal (slab_pixel.h
+// drive), none for both null; plus (gamma_c + S) x
 // into the box, x = M y stored, or x = y with direct, or none for a null y;
 // partial[block][RESIDUAL_DRIVE] = the block's |drive|^2 in float64. Every thread reaches
 // block_sums.
@@ -172,12 +185,19 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, co
     if (p >= 0) {
         const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
         T values[stack_size<G>()];
-        if (w >= 0 && table != nullptr) {
+        if (w >= 0 && table != nullptr && geo.n_defect > 1) {
+            const Corners<T> d = corners(geo, table, g, w);
+            for (int64_t c = 0; c < g; ++c) {
+                values[c] = interpolate(d, c);
+            }
+        } else if (w >= 0 && table != nullptr) {
             const T* d0 = table + geo.node_index[w] * g;
             const T t = static_cast<T>(geo.node_weight[w]);
             for (int64_t c = 0; c < g; ++c) {
                 values[c] = (T(1) - t) * d0[c] + t * d0[g + c];
             }
+        } else if (w >= 0 && thermal != nullptr && geo.n_defect > 1) {
+            drive(g, corners(geo, k.generator, g * g, w), k.outside, thermal, values);
         } else if (w >= 0 && thermal != nullptr) {
             drive(g, k.generator + geo.node_index[w] * g * g, static_cast<T>(geo.node_weight[w]),
                   k.outside, thermal, values);
@@ -293,7 +313,9 @@ __global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, con
     for (int64_t c = 0; c < g; ++c) {
         values[c] = delta[c * geo.pixels + p];
     }
-    if (w >= 0) {
+    if (w >= 0 && geo.n_defect > 1) {
+        unprecondition<G>(g, corners(geo, k.inverse, g * g, w), values);
+    } else if (w >= 0) {
         unprecondition<G>(g, k.inverse + geo.node_index[w] * g * g, geo.node_weight[w], values);
     } else {
         unprecondition_outside(g, k.outside, tau, values);
@@ -311,20 +333,55 @@ __global__ void chi_kernel(Geometry geo, ChiTables tables, const double* deviati
     }
     const int64_t x = w / geo.window_y + geo.offset_x, j = w % geo.window_y + geo.offset_y;
     const int64_t p = geo.packed_of[x * geo.box_y + j];
-    const int64_t node = geo.node_index[w] * geo.n_velocity * geo.n_ground;
-    chi_pixel(geo.n_ground, geo.n_velocity, geo.pixels, tables.thermal,
-              tables.readout + AK_COMPLEX_PARTS * node, tables.trace + node, geo.node_weight[w],
-              p >= 0 ? deviation + p : nullptr, chi + AK_COMPLEX_PARTS * w);
+    const int64_t row = geo.n_velocity * geo.n_ground; // entries of one node's trace
+    if (geo.n_defect > 1) {
+        chi_pixel(geo.n_ground, geo.n_velocity, geo.pixels, tables.thermal,
+                  corners(geo, tables.readout, AK_COMPLEX_PARTS * row, w),
+                  corners(geo, tables.trace, row, w), p >= 0 ? deviation + p : nullptr,
+                  chi + AK_COMPLEX_PARTS * w);
+    } else {
+        const int64_t node = geo.node_index[w] * row;
+        chi_pixel(geo.n_ground, geo.n_velocity, geo.pixels, tables.thermal,
+                  tables.readout + AK_COMPLEX_PARTS * node, tables.trace + node, geo.node_weight[w],
+                  p >= 0 ? deviation + p : nullptr, chi + AK_COMPLEX_PARTS * w);
+    }
 }
 
-// node_index and node_weight of window pixel w from the intensity (node_lookup).
+// strength[w] = sqrt(sum_v |(S - S0) p_th|^2) of window pixel w, S interpolated on two axes
+// (native/cpu/slab_operator.cpp drive_strength); block = entries of one class's table.
+__global__ void strength_kernel(Geometry geo, const double* generator, const double* outside,
+                                int64_t block, const double* thermal, double* strength) {
+    const int64_t w = thread_index();
+    if (w >= geo.window_x * geo.window_y) {
+        return;
+    }
+    const int64_t g = geo.n_ground, gg = g * g;
+    double d[MAX_GROUND];
+    double squares = 0.0;
+    for (int64_t v = 0; v < geo.n_velocity; ++v) {
+        drive(g, corners(geo, generator + v * block, gg, w), outside + v * gg, thermal, d);
+        for (int64_t c = 0; c < g; ++c) {
+            squares += d[c] * d[c];
+        }
+    }
+    strength[w] = sqrt(squares);
+}
+
+// node_index and node_weight of window pixel w from the intensity (node_lookup); with two axes
+// (n_defect > 1) defect_weight from the second intensity map and the flat node i n_defect + k.
 __global__ void lookup_kernel(int64_t count, const double* nodes, int64_t n_nodes,
-                              const double* intensity, int32_t* node_index, double* node_weight) {
+                              const double* defect_nodes, int64_t n_defect, const double* intensity,
+                              int32_t* node_index, double* node_weight, double* defect_weight) {
     const int64_t w = thread_index();
     if (w >= count) {
         return;
     }
     node_lookup(nodes, n_nodes, intensity[w], node_index[w], node_weight[w]);
+    if (n_defect > 1) {
+        int32_t k = 0;
+        node_lookup(defect_nodes, n_defect, intensity[count + w], k, defect_weight[w]);
+        node_index[w] = static_cast<int32_t>(node_index[w] * n_defect + k);
+    }
 }
 
 // One in-place transform of every field of the box (Z2Z for double, C2C for float).
@@ -361,26 +418,38 @@ Geometry geometry(const CudaSlab& s) {
     geo.n_ground = s.n_ground;
     geo.n_velocity = s.n_velocity;
     geo.fields = s.fields;
+    geo.n_defect = s.n_defect;
     geo.rate = s.rate;
     geo.packed_of = s.packed_of.get();
     geo.node_index = s.device.node_index.get();
     geo.node_weight = s.device.node_weight.get();
+    geo.defect_weight = s.device.defect_weight.get();
     return geo;
 }
 
-void lookup_nodes(const CudaSlab& s, cudaStream_t stream, const double* intensity) {
+void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity) {
     const int64_t count = s.window_x * s.window_y;
-    lookup_kernel<<<blocks(count), THREADS, 0, stream>>>(count, s.device.nodes.get(), s.n_nodes,
-                                                         intensity, s.device.node_index.get(),
-                                                         s.device.node_weight.get());
+    s.prepared = false; // until finish_prepare
+    lookup_kernel<<<blocks(count), THREADS, 0, stream>>>(
+        count, s.device.nodes.get(), s.n_nodes, s.device.defect_nodes.get(), s.n_defect, intensity,
+        s.device.node_index.get(), s.device.node_weight.get(), s.device.defect_weight.get());
+    check_launch();
+}
+
+void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* thermal,
+                    double* strength) {
+    const Geometry geo = geometry(s);
+    const int64_t block = s.n_nodes * s.n_defect * s.n_ground * s.n_ground;
+    strength_kernel<<<blocks(geo.window_x * geo.window_y), THREADS, 0, stream>>>(
+        geo, s.wide.blocks.generator.get(), s.wide.blocks.outside.get(), block, thermal, strength);
     check_launch();
 }
 
 template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v) {
     const Blocks<T>& b = arithmetic<T>(s).blocks;
-    const int64_t gg = s.n_ground * s.n_ground;
-    return {b.generator.get() + v * s.n_nodes * gg, b.inverse.get() + v * s.n_nodes * gg,
-            b.outside.get() + v * gg, b.inverse_outside.get() + v * gg};
+    const int64_t gg = s.n_ground * s.n_ground, block = s.n_nodes * s.n_defect * gg;
+    return {b.generator.get() + v * block, b.inverse.get() + v * block, b.outside.get() + v * gg,
+            b.inverse_outside.get() + v * gg};
 }
 
 template <class T>

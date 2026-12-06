@@ -40,8 +40,6 @@ from conftest import (
     plane_medium,
     probe_classes,
     synthetic_case,
-    two_axis_create_status,
-    two_readout_solve_status,
 )
 from jax import tree_util
 
@@ -51,6 +49,8 @@ OPERATOR_RTOL = (
     1e-12  # relative L2 of A M y = A y at tau = 0, as tests/test_slab_native.py RTOL
 )
 SEED = 20261202  # random y
+DEFECT_NODES = (0.0, 5.0, 50.0)  # W/m^2; I_d nodes, as tests/test_slab_native.py
+DEFECT_OVERSHOOT = 1.3  # of the last defect node: the largest I_d, a clamped pixel
 COMBINE_SHAPE = (
     3,
     5,
@@ -681,17 +681,27 @@ def test_cuda_march_keeps_the_callers_states():
 
 
 @needs_cuda
-def test_cuda_create_rejects_two_intensity_axes():
-    """The shared tables are built with one axis only: a medium with n_defect_nodes = 2 is AK_E_SHAPE."""
-    assert two_axis_create_status(cuda._library()) == AK_E_SHAPE
-
-
-@needs_cuda
-def test_cuda_solve_rejects_two_readouts():
-    """n_readouts = 2 is the CPU library's two-beam solve only: AK_E_SHAPE here."""
-    medium, radius = plane_medium(SMALL_WINDOW)
-    chi_map(medium, np.zeros_like(radius), method="cuda")
-    status = two_readout_solve_status(
-        cuda._library(), medium.slabs["cuda"], cuda._context()
-    )
-    assert status == AK_E_SHAPE
+def test_two_axis_node_lookup_matches_interpolation_weights():
+    """With an I_d axis the device lookup gives the flat node i n_d + k and the weights [t, u] per axis."""
+    case = _even_case()
+    defect_nodes = np.array(DEFECT_NODES)
+    nodes = np.asarray(case["intensities"])
+    rng = np.random.default_rng(SEED)
+    defect = rng.uniform(0.0, DEFECT_OVERSHOOT * DEFECT_NODES[-1], case["window_shape"])
+    intensity = np.stack([np.asarray(case["intensity"]), defect])
+    generator = np.repeat(np.asarray(case["nodes"])[:, None], len(DEFECT_NODES), axis=1)
+    slab_id = cuda.slab_create(
+        np.asarray(case["mask"]), case["multiplier"], case["rate"], nodes, generator,
+        np.asarray(case["outside"]), case["window_shape"], case["offset"], defect_nodes=defect_nodes,
+    )  # fmt: skip
+    try:
+        cuda.slab_prepare(slab_id, float(case["tau"]), intensity)
+        flat, weight = cuda.slab_interpolation(slab_id)
+    finally:
+        cuda.slab_destroy(slab_id)
+    fluid = interpolation_weights(nodes, intensity[0])
+    lookup = interpolation_weights(defect_nodes, intensity[1])
+    assert (intensity[1] > defect_nodes[-1]).any()  # a clamped pixel is covered
+    np.testing.assert_array_equal(flat, fluid[0] * len(DEFECT_NODES) + lookup[0])
+    np.testing.assert_allclose(weight[0], fluid[1], rtol=0, atol=LOOKUP_ATOL)
+    np.testing.assert_allclose(weight[1], lookup[1], rtol=0, atol=LOOKUP_ATOL)

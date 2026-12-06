@@ -1727,7 +1727,7 @@ def _create_slab(
         arguments: `slab_create`'s arguments (mask, multiplier, rate, nodes, generator, outside,
             window_shape, offset).
         check: Raises on a bad status of the library.
-        defect_nodes: The I_d nodes of a slab of two intensity axes (CPU and Metal libraries), else None.
+        defect_nodes: The I_d nodes of a slab of two intensity axes (any library), else None.
 
     Returns:
         The slab id.
@@ -1990,7 +1990,7 @@ def _check_readout(
         shape: The slab's shapes.
         readout: [*node axes, V, g], or with readouts [R, *node axes, V, g].
         trace: [*node axes, V, g].
-        readouts: Accept R stacked readout tables (`slab_solve` of the CPU library).
+        readouts: Accept R stacked readout tables (`slab_solve` of any library).
 
     Returns:
         R, 1 for one table.
@@ -2027,7 +2027,7 @@ def _slab_problem(
         shape: The slab's shapes.
         initial_shape: Shape of the initial deviation, None to start from 0.
         problem_arrays: (intensity, thermal, readout, trace) as `slab_solve`; readout may stack
-            R tables (the CPU library alone reads R > 1: the others return AK_E_SHAPE).
+            R tables (every library's ak_slab_solve reads R >= 1).
         numbers: (tolerance, restart, max_restarts).
 
     Returns:

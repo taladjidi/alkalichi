@@ -34,17 +34,22 @@ struct Geometry {
     int64_t box_y = 0, plane = 0; // plane = Bx By
     int64_t window_x = 0, window_y = 0, offset_x = 0, offset_y = 0;
     int64_t pixels = 0, n_ground = 0, n_velocity = 0, fields = 0;
+    int64_t n_defect = 1; // I_d nodes; 1: one intensity axis
     double rate = 0.0;
-    const int32_t* packed_of = nullptr;  // [Bx][By] packed index of a box pixel, -1 off the mask
-    const int32_t* node_index = nullptr; // [Wx][Wy]
-    const double* node_weight = nullptr; // [Wx][Wy]
+    const int32_t* packed_of = nullptr;    // [Bx][By] packed index of a box pixel, -1 off the mask
+    const int32_t* node_index = nullptr;   // [Wx][Wy] flat node i n_defect + k
+    const double* node_weight = nullptr;   // [Wx][Wy] t, along the I_f nodes
+    const double* defect_weight = nullptr; // [Wx][Wy] u, along the I_d nodes; null with one axis
 };
 
-// Device copies of the nodes (SlabTables nodes) and the window's interpolation.
+// Device copies of the nodes (SlabTables nodes, defect_nodes) and the window's interpolation; the
+// defect arrays are allocated with two intensity axes only.
 struct DeviceTables {
     Device<double> nodes;
-    Device<int32_t> node_index; // [Wx][Wy] set by prepare (lookup_nodes)
-    Device<double> node_weight; // [Wx][Wy]
+    Device<double> defect_nodes;  // [n_defect]
+    Device<int32_t> node_index;   // [Wx][Wy] set by prepare (lookup_nodes)
+    Device<double> node_weight;   // [Wx][Wy]
+    Device<double> defect_weight; // [Wx][Wy]
 };
 
 // Device copies of the class blocks (SlabTables generator, outside, inverse, inverse_outside) in
@@ -55,8 +60,8 @@ template <class T> struct Blocks {
 
 // Class v's blocks on the device in T (as native/cpu/slab_tables.h class_at).
 template <class T> struct ClassArrays {
-    const T* generator; // [n_nodes][g][g]
-    const T* inverse;   // [n_nodes][g][g]
+    const T* generator; // [n_nodes][n_defect][g][g]
+    const T* inverse;   // [n_nodes][n_defect][g][g]
     const T* outside;
     const T* inverse_outside;
 };
@@ -103,17 +108,27 @@ std::shared_ptr<CudaSlab> find_slab(ak_slab id);
 // ctx non-null (else AK_E_ARG), memory AK_DEVICE (else AK_E_DEVICE), precision AK_F64 or, with
 // solve, AK_F32 or AK_MIXED too (else AK_E_SHAPE).
 ak_status check_device_context(const ak_context* ctx, bool solve);
-// The window's interpolation from the intensity [Wx][Wy] (device) on the GPU, the node inverses
-// (invert_tables) on min(ctx.n_threads, the pool's) host threads meanwhile, then their device
-// copies in both precisions; prepared is false until all are complete.
+// The window's interpolation from the intensity [axes][Wx][Wy] (device) on the GPU (lookup_nodes),
+// then finish_prepare, whose host inverses run beside it.
 void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity);
+// The node inverses (invert_tables) on min(ctx.n_threads, the pool's) host threads, then their
+// device copies in both precisions; prepared stays false until they and the stream's work (the
+// lookup) are complete.
+void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
 // arithmetic (double or float); every deviation delta is float64.
 Geometry geometry(const CudaSlab& s);
-// node_index and node_weight of every window pixel from the intensity [Wx][Wy] (device), as
-// native/cpu/slab_pixel.h node_lookup.
-void lookup_nodes(const CudaSlab& s, cudaStream_t stream, const double* intensity);
+// node_index and node_weight (and defect_weight with two axes) of every window pixel from the
+// intensity [axes][Wx][Wy] (device), as native/cpu/slab.cpp lookup_nodes; marks the slab
+// unprepared.
+void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
+// The drive strength sqrt(sum_v |(S - S0) p_th|^2) [Wx][Wy] of every window pixel of a slab of two
+// axes, in float64 with S interpolated at the pixel (as native/cpu/slab_operator.h drive_strength):
+// what tau weighs instead of the intensity; thermal [g] and strength on the device; after
+// lookup_nodes.
+void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* thermal,
+                    double* strength);
 // Class v's blocks in T on the device.
 template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v);
 // out = A M (scale y); stores x = M (scale y) in `stored` (not null). Marks the three passes on
@@ -150,7 +165,8 @@ template <class T, class O>
 Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
                        int64_t v, const ResidualTerms<T, O>& terms, const T* y, T* stored, O* r);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for
-// I = 0 (as native/cpu/slab_operator.h dwell_time); waits for it.
+// I = 0 (as native/cpu/slab_operator.h dwell_time; I the drive strength with two axes); waits for
+// it.
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity);
 // y = M^-1 delta of class v in float64, written in T (as native/cpu/slab_operator.h warm_start).
 template <class T>

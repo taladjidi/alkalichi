@@ -37,6 +37,7 @@ from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,
     gaussian,
+    needs_cuda,
     needs_metal,
 )
 
@@ -525,7 +526,11 @@ def _contrast_error(chi, reference, chi_zero):
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
 @pytest.mark.parametrize(
     ("method", "reference"),
-    [("native", "jax"), pytest.param("metal", "native", marks=needs_metal)],
+    [
+        ("native", "jax"),
+        pytest.param("cuda", "native", marks=needs_cuda),
+        pytest.param("metal", "native", marks=needs_metal),
+    ],
 )
 def test_library_chi_maps_is_the_reference_solve(method, reference):
     """A library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""

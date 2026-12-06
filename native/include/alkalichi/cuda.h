@@ -38,7 +38,8 @@ extern "C" {
      (drive_table in native/cuda/solve.cu). AK_MIXED aims its GMRES 1e-6 (DEVICE_MARGIN) below the tolerance and
      accepts a class when its last float32 residual (formed or by the operator) plus 1e-6 meets the tolerance,
      reporting that sum: accepted on a measured margin (at least 5.1 times |r32 - r64| on each of 11250 classes of
-     1e-4 to 5 W, benchmarks/README.md), not rigorous. The float64 drive (certificate, AK_F64) is still formed
+     1e-4 to 5 W, benchmarks/README.md; at least 7.7 times on each of 152 two-beam classes of the owner's beams, 256^2
+     and 512^2 windows), not rigorous. The float64 drive (certificate, AK_F64) is still formed
      from S and S0 and cancels below about 1e-5 of the first table node. Any other class
      (every class with ak_cuda_options.certify, a margin that would aim the GMRES below 1e-6, as at a tolerance under
      2e-6; the GMRES then aiming at the tolerance) is certified: one float64 true residual of delta; while it misses the
