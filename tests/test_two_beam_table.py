@@ -5,7 +5,7 @@ import math
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import metal, native, nonlocal_chi, pumping
+from alkalichi import cuda, metal, native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, RB87
@@ -37,6 +37,7 @@ from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,
     gaussian,
+    needs_metal,
 )
 
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
@@ -522,12 +523,16 @@ def _contrast_error(chi, reference, chi_zero):
 
 
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
-def test_native_chi_maps_is_the_jax_solve():
-    """The CPU library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
+@pytest.mark.parametrize(
+    ("method", "reference"),
+    [("native", "jax"), pytest.param("metal", "native", marks=needs_metal)],
+)
+def test_library_chi_maps_is_the_reference_solve(method, reference):
+    """A library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
     medium, fluid, defect = _two_beam_plane()
-    cold = {m: chi_maps(medium, fluid, defect, method=m) for m in ("native", "jax")}
-    assert cold["native"][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_KEPT)
-    errors = _contrast_error(cold["native"][0], cold["jax"][0], medium.chi_zero)
+    cold = {m: chi_maps(medium, fluid, defect, method=m) for m in (method, reference)}
+    assert cold[method][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_KEPT)
+    errors = _contrast_error(cold[method][0], cold[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
     warm = {
         m: chi_maps(
@@ -537,21 +542,63 @@ def test_native_chi_maps_is_the_jax_solve():
             initial=cold[other][1],
             method=m,
         )
-        for m, other in (("native", "jax"), ("jax", "native"))
+        for m, other in ((method, reference), (reference, method))
     }
-    errors = _contrast_error(warm["native"][0], warm["jax"][0], medium.chi_zero)
+    errors = _contrast_error(warm[method][0], warm[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
 
 
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
-def test_chi_maps_default_is_native_never_a_gpu(monkeypatch):
-    """method=None on a plane grid: native, even where chi_map would pick Metal; "cuda" is refused."""
+def test_chi_maps_default_picks_metal_from_its_box(monkeypatch):
+    """method=None: metal from TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels above DEVICE_MARGIN, else native; "cuda" needs its library."""
+    medium, fluid, defect = _two_beam_plane()
+    box = math.prod(medium.grid.box_shape)
+    monkeypatch.setattr(metal, "available", lambda: True)
+    monkeypatch.setattr(nonlocal_chi, "METAL_MIN_BOX_PIXELS", 0)  # one beam's: unused
+    for threshold, tolerance, expected in (
+        (box + 1, CHI_TOLERANCE, "native"),
+        (box, CHI_TOLERANCE, "metal"),
+        (box, metal.DEVICE_MARGIN, "native"),
+    ):
+        monkeypatch.setattr(nonlocal_chi, "TWO_BEAM_METAL_MIN_BOX_PIXELS", threshold)
+        assert _default_method(medium, fluid, tolerance) == expected
+    monkeypatch.setattr(metal, "available", lambda: False)
+    assert _default_method(medium, fluid, CHI_TOLERANCE) == "native"
+    monkeypatch.setattr(cuda, "available", lambda: False)
+    with pytest.raises(ValueError, match="method 'cuda' needs"):
+        chi_maps(medium, fluid, defect, method="cuda")
+
+
+MEMORY_ERROR = "ak_slab_create failed with status 8 (AK_E_MEMORY)"  # native._status_error's message for Metal out of device memory
+RETRY_RTOL = (
+    1e-12  # relative to max |chi - chi_0|; the retry is the "native" call itself
+)
+
+
+def _no_memory(*_arguments, **_keywords):
+    raise RuntimeError(MEMORY_ERROR)
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_chi_maps_default_metal_without_device_memory_retries_on_native(monkeypatch):
+    """A picked "metal" whose create fails for memory gives the "native" result; an explicit one raises."""
     medium, fluid, defect = _two_beam_plane()
     monkeypatch.setattr(metal, "available", lambda: True)
-    monkeypatch.setattr(nonlocal_chi, "METAL_MIN_BOX_PIXELS", 0)
-    assert _default_method(medium, fluid, CHI_TOLERANCE) == "native"
-    with pytest.raises(ValueError, match="unknown method 'cuda'"):
-        chi_maps(medium, fluid, defect, method="cuda")
+    monkeypatch.setattr(metal, "slab_create", _no_memory)
+    monkeypatch.setattr(nonlocal_chi, "TWO_BEAM_METAL_MIN_BOX_PIXELS", 0)
+    assert _default_method(medium, fluid, CHI_TOLERANCE) == "metal"
+    expected, _ = chi_maps(medium, fluid, defect, method="native")
+    chi, _ = chi_maps(medium, fluid, defect)
+    for line in TWO_BEAM_LINES:
+        np.testing.assert_allclose(
+            np.asarray(chi[line]),
+            np.asarray(expected[line]),
+            rtol=0,
+            atol=RETRY_RTOL
+            * np.abs(np.asarray(expected[line]) - medium.chi_zero[line]).max(),
+        )
+    with pytest.raises(RuntimeError, match="AK_E_MEMORY"):
+        chi_maps(medium, fluid, defect, method="metal")
 
 
 ZERO_DEFECT_RTOL = 1e-12  # relative to max |chi - chi_0|: the same equations, so rounding and the GMRES tolerance

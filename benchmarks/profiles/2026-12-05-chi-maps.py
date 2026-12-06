@@ -2,6 +2,7 @@
 
 Usage (repo root, the package installed; one JSON line per measured call on stdout):
     python benchmarks/profiles/2026-12-05-chi-maps.py march --window 256 --slabs 4
+    python benchmarks/profiles/2026-12-05-chi-maps.py march --window 256 --slabs 4 --method metal
     python benchmarks/profiles/2026-12-05-chi-maps.py threads --window 256 \
         --threads 1,2,4,8,16
     python benchmarks/profiles/2026-12-05-chi-maps.py threads --window 256 \
@@ -10,10 +11,11 @@ Usage (repo root, the package installed; one JSON line per measured call on stdo
 
 "march" times the fixed costs (table build, medium, slab creation; cold and warm), two
 solves from delta = 0, then a march of --slabs solves each started from the state
-before (as NonlocalChi calls chi_maps), both powers x MARCH_FACTOR per slab. Each
-chi_maps call is split into the slab creation, the start (extrapolation), the library
-call (its six stage_ms and the rest of the native call), the next state and the Python
-around them. "threads" repeats the cold solve's library call at each thread count, with
+before (as NonlocalChi calls chi_maps), both powers x MARCH_FACTOR per slab, with
+chi_maps' --method ("native" or "metal"). Each chi_maps call is split into the slab
+creation, the start (extrapolation), the library call (its six stage_ms, named as the
+library's report; "metal"'s overlap, so their rest is no remainder), the next state and
+the Python around them. "threads" repeats the cold solve's library call at each thread count, with
 the Krylov dimension --restart (the same operator calls at any thread count: the
 reductions are in a fixed order). "onebeam" runs chi_map ("native") of the fluid beam
 alone on the same grid, the reference of the two-beam cost. A build carrying the
@@ -30,7 +32,7 @@ import resource
 import time
 
 import numpy as np
-from alkalichi import native, nonlocal_chi
+from alkalichi import metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     MAX_RESTARTS,
@@ -69,6 +71,14 @@ STAGES = (
     "setup",
     "readout",
 )  # native.SLAB_SOLVE_STAGES
+METAL_STAGES = (
+    "gpu",
+    "host_solve",
+    "checks",
+    "checks_waited",
+    "setup",
+    "readout",
+)  # stage_ms of the Metal library's ak_slab_solve (native/include/alkalichi/metal.h)
 
 
 def _arguments() -> argparse.Namespace:
@@ -78,6 +88,9 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--window", type=int, default=256, help="pixels per side")
     parser.add_argument(
         "--slabs", type=int, default=4, help="march slabs after the cold ones"
+    )
+    parser.add_argument(
+        "--method", choices=("native", "metal"), default="native", help="march's method"
     )
     parser.add_argument("--threads", default="", help="comma-separated thread counts")
     parser.add_argument("--repeats", type=int, default=2, help="calls per thread count")
@@ -154,19 +167,22 @@ def _probe(probes: Probes, name: str, original):
 
 
 def _install_probes() -> Probes:
-    """Time slab_create, slab_solve and the Python steps of _library_solve."""
+    """Time slab_create, slab_solve (CPU and Metal) and the Python steps of _library_solve."""
     probes = Probes()
-    probes.wrap(native, "slab_create")
-    probes.wrap(native, "slab_solve")
+    for library in (native, metal):
+        probes.wrap(library, "slab_create")
+        probes.wrap(library, "slab_solve")
     for name in ("_native_initial", "_next_state", "_converged"):
         probes.wrap(nonlocal_chi, name)
     return probes
 
 
-def _call_record(label: str, wall: float, probes: Probes) -> dict:
-    """One chi_maps (or chi_map) call split into its parts, s and ms."""
+def _call_record(
+    label: str, wall: float, probes: Probes, stages: tuple[str, ...] = STAGES
+) -> dict:
+    """One chi_maps (or chi_map) call split into its parts, s and ms; stages names stage_ms."""
     seconds, solution = probes.take()
-    stage_ms = dict(zip(STAGES, map(float, solution.stage_ms), strict=True))
+    stage_ms = dict(zip(stages, map(float, solution.stage_ms), strict=True))
     solve = seconds["slab_solve"]
     accounted = sum(v for v in seconds.values())
     return {
@@ -205,9 +221,10 @@ def _two_beam_setup(window: int) -> tuple:
     return table, grid, medium, fluid, defect
 
 
-def _shape_record(medium, table) -> dict:
-    """Sizes of the slab: the closed forms of its memory use, GB."""
-    shape = native.slab_shape(nonlocal_chi._slab(medium))
+def _shape_record(medium, table, method: str) -> dict:
+    """Sizes of method's slab: the closed forms of the CPU library's memory use, GB."""
+    library = nonlocal_chi.SLAB_LIBRARIES[method]
+    shape = library.slab_shape(nonlocal_chi._slab(medium, method))
     n_f, n_d = len(table.fluid_intensities), len(table.defect_intensities)
     g, v, p = shape.n_ground, shape.n_velocity, shape.pixels
     real = 8
@@ -225,20 +242,26 @@ def _shape_record(medium, table) -> dict:
     }
 
 
-def _march(window: int, slabs: int, probes: Probes) -> None:
-    """Fixed costs, cold solves, then a warm march, one JSON line each."""
+def _march(window: int, slabs: int, method: str, probes: Probes) -> None:
+    """Fixed costs, cold solves, then a warm march of method, one JSON line each."""
     table, _, medium, fluid, defect = _two_beam_setup(window)
+    stages = METAL_STAGES if method == "metal" else STAGES
     state = None
     for solve in range(1 + COLD_SOLVES):
-        (_, state), wall = _timed(chi_maps, medium, fluid, defect)
-        _emit(_call_record(f"cold_{solve}", wall, probes))
-    _emit(_shape_record(medium, table))
+        (_, state), wall = _timed(chi_maps, medium, fluid, defect, method=method)
+        _emit(_call_record(f"cold_{solve}", wall, probes, stages))
+    _emit(_shape_record(medium, table, method))
     for slab in range(1, slabs + 1):
         scale = MARCH_FACTOR**slab
         (_, state), wall = _timed(
-            chi_maps, medium, scale * fluid, scale * defect, initial=state
+            chi_maps,
+            medium,
+            scale * fluid,
+            scale * defect,
+            initial=state,
+            method=method,
         )
-        _emit(_call_record(f"march_{slab}", wall, probes))
+        _emit(_call_record(f"march_{slab}", wall, probes, stages))
 
 
 def _threads(
@@ -246,7 +269,7 @@ def _threads(
 ) -> None:
     """The cold solve's library call at each thread count, Krylov dimension restart."""
     table, _, medium, fluid, defect = _two_beam_setup(window)
-    chi_maps(medium, fluid, defect)
+    chi_maps(medium, fluid, defect, method="native")
     probes.take()
     problem = (
         np.stack((fluid, defect)),
@@ -307,6 +330,7 @@ def main() -> None:
         {
             "call": "config",
             "mode": args.mode,
+            "method": args.method,
             "window": args.window,
             "pixel_um": WINDOW_SIDE / args.window * 1e6,
             "threads": native.N_THREADS,
@@ -315,7 +339,7 @@ def main() -> None:
     )
     match args.mode:
         case "march":
-            _march(args.window, args.slabs, probes)
+            _march(args.window, args.slabs, args.method, probes)
         case "threads":
             counts = [int(c) for c in args.threads.split(",")]
             _threads(args.window, counts, args.repeats, args.restart, probes)

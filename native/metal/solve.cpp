@@ -70,8 +70,9 @@ constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host
 // float64 check and reports r32 + DEVICE_MARGIN. Measured, not rigorous: with the drive formed from
 // float64 differences (drive_table) max |r32 - r64| is 1.02e-7 at 128^2 to 512^2 and 6.5e-7 at
 // 32^2 over 19206 classes, 5 W to 1e-4 W, restarts included, 9.8 and 1.5 times below it
-// (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); the rigorous float32 FFT bound
-// (1.2e-5) is above the tolerance.
+// (benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); on two intensity axes 1.07e-7 at
+// 256^2 and 1.65e-7 at 64^2 over 95 classes each (benchmarks/profiles/2026-12-05-chi-maps.md,
+// "Metal"); the rigorous float32 FFT bound (1.2e-5) is above the tolerance.
 constexpr double DEVICE_MARGIN = 1e-6;
 // The lanes of ak_metal_options.lanes 0 (default_lanes): {largest g P, lanes}, then
 // LARGE_GRID_LANES. Of 2 to 4 lanes, 4, 3 and 2 were the fastest at g P = 253065, 1013105 and
@@ -114,7 +115,7 @@ struct Vectors {
     Buffer scales;              // [restart + 1] scale_i
     Buffer coeffs;              // [restart + 1] device coefficients
     Buffer host_c;              // [3][restart + 2] host coefficients: correct, formed, one
-    Buffer drive;               // [V][n_nodes][g] D_k = (S_k - S0) p_th (drive_table)
+    Buffer drive;               // [V][n_nodes][n_defect][g] D_k = (S_k - S0) p_th (drive_table)
     std::vector<double> u, out; // [n] the check's transport input and output (Checker)
 
     Owned<MTL::SharedEvent> event; // signalled after each of the lane's command buffers
@@ -140,8 +141,9 @@ struct Vectors {
         scales = shared_buffer(s.device, us * f);
         coeffs = shared_buffer(s.device, us * f);
         host_c = shared_buffer(s.device, C_ROWS * us * f);
-        drive = shared_buffer(s.device, static_cast<std::size_t>(s.n_velocity * s.n_nodes) *
-                                            static_cast<std::size_t>(s.n_ground) * f);
+        drive = shared_buffer(s.device,
+                              static_cast<std::size_t>(s.n_velocity * s.n_nodes * s.n_defect) *
+                                  static_cast<std::size_t>(s.n_ground) * f);
         host<float>(host_c)[C_ONE * stride] = 1.0f;
         event = Owned(s.device->newSharedEvent());
         if (event.get() == nullptr) {
@@ -281,6 +283,7 @@ void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v)
     e->setBuffer(s.node_weight.get(), 0, 3);
     e->setBuffer(vec.drive.get(), 0, 4);
     e->setBuffer(s.box[vec.lane].get(), 0, 5);
+    e->setBuffer(s.defect_weight.get(), 0, 6);
     dispatch_pixels(batch, s, s.kernels->drive.get());
     encode_transform(batch, s, vec.lane);
     e->setBytes(&geo, sizeof(geo), 0);
@@ -306,6 +309,7 @@ void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v
     e->setBytes(&tau, sizeof(tau), 6);
     e->setBuffer(vec.start[slot].get(), 0, 7);
     e->setBuffer(vec.y.get(), 0, 8);
+    e->setBuffer(s.defect_weight.get(), 0, 9);
     dispatch_pixels(batch, s, s.kernels->warm.get());
 }
 
@@ -509,6 +513,49 @@ void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double
                  [=](int64_t c, int32_t) { widen_chunk(in, out, n, add, scale, c); });
 }
 
+// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
+// entries per node (slab_pixel.h Corners; native/cpu/slab_operator.cpp corners).
+Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w) {
+    return {table + s.host_index[w] * size, s.n_defect * size, size, s.host_weight[w],
+            s.host_defect_weight[w]};
+}
+
+// d = m (S - S0) p_th of window pixel w of the class whose S is at `generator` (slab_pixel.h
+// drive on one or two axes).
+void pixel_drive(const MetalSlab& s, const double* generator, const double* outside,
+                 const double* thermal, std::size_t w, double* d) {
+    const int64_t g = s.n_ground, gg = g * g;
+    if (s.n_defect > 1) {
+        drive(g, corners(s, generator, gg, w), outside, thermal, d);
+    } else {
+        drive(g, generator + s.host_index[w] * gg, s.host_weight[w], outside, thermal, d);
+    }
+}
+
+// The drive strength |(S - S0) p_th| per window pixel [Wx][Wy] over the classes and ground states,
+// float64: the map whose dwell time a slab of two intensity axes takes (as
+// native/cpu/slab_operator.cpp drive_strength). Needs lookup_nodes.
+std::vector<double> drive_strength(const MetalSlab& s, const double* thermal, int32_t threads) {
+    const int64_t g = s.n_ground, gg = g * g, wy = s.window_y;
+    const int64_t block = s.n_nodes * s.n_defect * gg;
+    std::vector<double> strength(static_cast<std::size_t>(s.window_x * wy));
+    parallel_for(s.window_x, threads, CHECK_ROWS, [&](int64_t wx, int32_t) {
+        double d[MAX_GROUND];
+        for (int64_t w = wx * wy; w < (wx + 1) * wy; ++w) {
+            double squares = 0.0;
+            for (int64_t v = 0; v < s.n_velocity; ++v) {
+                pixel_drive(s, s.generator.data() + v * block, s.outside.data() + v * gg, thermal,
+                            static_cast<std::size_t>(w), d);
+                for (int64_t c = 0; c < g; ++c) {
+                    squares += d[c] * d[c];
+                }
+            }
+            strength[static_cast<std::size_t>(w)] = std::sqrt(squares);
+        }
+    });
+    return strength;
+}
+
 // sum of d^2 over the window pixels of box row x on the mask, d = m (S - S0) p_th of class v (the
 // drive of slab_pixel.h, as the CPU's residual pass native/cpu/slab_operator.cpp add_drive).
 double drive_row_squares(const MetalSlab& s, const double* thermal, int64_t v, int64_t x) {
@@ -516,13 +563,13 @@ double drive_row_squares(const MetalSlab& s, const double* thermal, int64_t v, i
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const int64_t start = std::clamp(s.offset_y, span.start, span.end);
     const int64_t end = std::clamp(s.offset_y + s.window_y, span.start, span.end);
-    const double* generator = s.generator.data() + v * s.n_nodes * gg;
+    const double* generator = s.generator.data() + v * s.n_nodes * s.n_defect * gg;
     const double* outside = s.outside.data() + v * gg;
     double d[MAX_GROUND];
     double sum = 0.0;
     for (int64_t j = start; j < end; ++j) {
         const auto w = static_cast<std::size_t>((x - s.offset_x) * s.window_y + j - s.offset_y);
-        drive(g, generator + s.host_index[w] * gg, s.host_weight[w], outside, thermal, d);
+        pixel_drive(s, generator, outside, thermal, w, d);
         for (int64_t c = 0; c < g; ++c) {
             sum += d[c] * d[c];
         }
@@ -613,7 +660,7 @@ template <typename T> struct Checker {
     void transport_input(int64_t v, int64_t x) {
         const int64_t g = s.n_ground, gg = g * g, P = s.pixels;
         const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        const double* generator = s.generator.data() + v * s.n_nodes * gg;
+        const double* generator = s.generator.data() + v * s.n_nodes * s.n_defect * gg;
         const double* outside = s.outside.data() + v * gg;
         const T* delta = deviation + v * vec.n;
         const double scale = 1.0 / s.transport_scale; // a power of 2: exact
@@ -626,11 +673,14 @@ template <typename T> struct Checker {
                 y[c] = delta[c * P + packed];
             }
             if (in_window) {
-                const int64_t w = (x - s.offset_x) * s.window_y + j - s.offset_y;
-                const double* a0 = generator + s.host_index[static_cast<std::size_t>(w)] * gg;
-                const double t = s.host_weight[static_cast<std::size_t>(w)];
-                matvec_between<0>(g, a0, t, y, z);
-                drive(g, a0, t, outside, thermal, d);
+                const auto w =
+                    static_cast<std::size_t>((x - s.offset_x) * s.window_y + j - s.offset_y);
+                if (s.n_defect > 1) {
+                    matvec_bilinear<0>(g, corners(s, generator, gg, w), y, z);
+                } else {
+                    matvec_between<0>(g, generator + s.host_index[w] * gg, s.host_weight[w], y, z);
+                }
+                pixel_drive(s, generator, outside, thermal, w, d);
             } else {
                 matvec<0>(g, outside, y, z);
                 std::fill_n(d, g, 0.0);
@@ -809,10 +859,11 @@ const double* pixel_values(const float* deviation, int64_t at, int64_t pixels,
     return column.data();
 }
 
-// chi of window row wx of the deviation (as native/cpu/slab_operator.cpp chi_row), float64.
+// chi of window row wx of the deviation from one readout table (as native/cpu/slab_operator.cpp
+// chi_row), float64.
 template <typename T>
-void read_chi_row(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, double* chi,
-                  int64_t wx) {
+void read_chi_row(const MetalSlab& s, const ak_slab_problem& p, const double* readout,
+                  const T* deviation, double* chi, int64_t wx) {
     const int64_t g = s.n_ground, n_v = s.n_velocity, x = wx + s.offset_x;
     const int64_t stride = std::is_same_v<T, double> ? s.pixels : 1;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
@@ -820,22 +871,34 @@ void read_chi_row(const MetalSlab& s, const ak_slab_problem& p, const T* deviati
     for (int64_t wy = 0; wy < s.window_y; ++wy) {
         const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
         const bool on_mask = j >= span.start && j < span.end;
-        const int64_t node = s.host_index[static_cast<std::size_t>(w)] * n_v * g;
-        chi_pixel(g, n_v, stride, p.thermal, p.readout + 2 * node, p.trace + node,
-                  s.host_weight[static_cast<std::size_t>(w)],
-                  on_mask ? pixel_values(deviation, span.packed + j - span.start, s.pixels, column)
-                          : nullptr,
-                  chi + 2 * w);
+        const double* values =
+            on_mask ? pixel_values(deviation, span.packed + j - span.start, s.pixels, column)
+                    : nullptr;
+        const auto at = static_cast<std::size_t>(w);
+        if (s.n_defect > 1) {
+            chi_pixel(g, n_v, stride, p.thermal, corners(s, readout, 2 * n_v * g, at),
+                      corners(s, p.trace, n_v * g, at), values, chi + 2 * w);
+        } else {
+            const int64_t node = s.host_index[at] * n_v * g;
+            chi_pixel(g, n_v, stride, p.thermal, readout + 2 * node, p.trace + node,
+                      s.host_weight[at], values, chi + 2 * w);
+        }
     }
 }
 
-// chi [Wx][Wy] of the deviation.
+// chi [n_readouts][Wx][Wy] of the deviation, one map per readout table.
 template <typename T>
 void read_chi(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, double* chi,
               int32_t threads) {
-    parallel_for(s.window_x, threads, CHI_ROWS, [&s, &p, deviation, chi](int64_t wx, int32_t) {
-        read_chi_row(s, p, deviation, chi, wx);
-    });
+    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // per readout
+    for (int64_t r = 0; r < p.n_readouts; ++r) {
+        const double* readout = p.readout + 2 * r * table;
+        double* map = chi + 2 * r * s.window_x * s.window_y;
+        parallel_for(s.window_x, threads, CHI_ROWS,
+                     [&s, &p, readout, deviation, map](int64_t wx, int32_t) {
+                         read_chi_row(s, p, readout, deviation, map, wx);
+                     });
+    }
 }
 
 // One lane: classes v = index, index + lanes, ... solved in float32 on its Vectors, each then
@@ -1019,7 +1082,7 @@ double slab_buffer_bytes(const MetalSlab& s, int32_t lanes) {
     double bytes = 0.0;
     for (const Buffer* buffer :
          {&s.packed_of, &s.weight, &s.generator32, &s.outside32, &s.inverse32, &s.inverse_outside32,
-          &s.node_index, &s.node_weight}) {
+          &s.node_index, &s.node_weight, &s.defect_weight}) {
         bytes += static_cast<double>(buffer->get()->length());
     }
     for (int32_t lane = 0; lane < lanes; ++lane) {
@@ -1047,8 +1110,14 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int32_t check_threads = opt.check_threads > 0 ? opt.check_threads : threads;
     const bool overlap = opt.overlap != 0;
     const int32_t lanes = solve_lanes(s, opt);
-    report.tau = dwell_time(s, p.intensity);
-    prepare(s, ctx, report.tau, p.intensity);
+    if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
+        lookup_nodes(s, p.intensity, threads);
+        report.tau = dwell_time(s, drive_strength(s, p.thermal, threads).data());
+        finish_prepare(s, report.tau, threads);
+    } else {
+        report.tau = dwell_time(s, p.intensity);
+        prepare(s, ctx, report.tau, p.intensity);
+    }
     std::array<Vectors*, AK_METAL_LANES> vectors{};
     for (int32_t lane = 0; lane < lanes; ++lane) {
         vectors[lane] = &lane_vectors(s, p.restart, lane);
@@ -1127,9 +1196,9 @@ ak_status check_terms(const ak_slab_problem* problem, const double* const* terms
         return AK_E_ARG;
     }
     for (int32_t k = 0; k < count; ++k) {
-        const ak_status checked = terms[k] == nullptr
-                                      ? AK_E_ARG
-                                      : check_problem(problem, terms[k], deviation, chi, report);
+        const ak_status checked =
+            terms[k] == nullptr ? AK_E_ARG
+                                : check_problem(problem, terms[k], deviation, chi, report, true);
         if (checked != AK_OK) {
             return checked;
         }
@@ -1166,7 +1235,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (context != AK_OK) {
             return context;
         }
-        const ak_status checked = check_problem(problem, initial, deviation, chi, report);
+        const ak_status checked = check_problem(problem, initial, deviation, chi, report, true);
         if (checked != AK_OK) {
             return checked;
         }

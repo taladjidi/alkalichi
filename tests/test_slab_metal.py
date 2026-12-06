@@ -45,8 +45,6 @@ from conftest import (
     synthetic_case,
     tier1,
     transit_table,
-    two_axis_create_status,
-    two_readout_solve_status,
 )
 from jax import tree_util
 
@@ -739,22 +737,3 @@ def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="AK_E_MEMORY"):
         chi_map(medium, intensity, method="metal")
-
-
-@needs_metal
-def test_metal_create_rejects_two_intensity_axes():
-    """The shared tables are built with one axis only: a medium with n_defect_nodes = 2 is AK_E_SHAPE."""
-    assert two_axis_create_status(metal._library()) == native.AK_STATUS_NAMES.index(
-        "AK_E_SHAPE"
-    )
-
-
-@needs_metal
-def test_metal_solve_rejects_two_readouts():
-    """n_readouts = 2 is the CPU library's two-beam solve only: AK_E_SHAPE here."""
-    medium, radius = plane_medium(SMALL_WINDOW)
-    chi_map(medium, np.zeros_like(radius), method="metal")
-    status = two_readout_solve_status(
-        metal._library(), medium.slabs["metal"], metal._context()
-    )
-    assert status == native.AK_STATUS_NAMES.index("AK_E_SHAPE")

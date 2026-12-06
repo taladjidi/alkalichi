@@ -1727,7 +1727,7 @@ def _create_slab(
         arguments: `slab_create`'s arguments (mask, multiplier, rate, nodes, generator, outside,
             window_shape, offset).
         check: Raises on a bad status of the library.
-        defect_nodes: The I_d nodes of a slab of two intensity axes (CPU library only), else None.
+        defect_nodes: The I_d nodes of a slab of two intensity axes (CPU and Metal libraries), else None.
 
     Returns:
         The slab id.

@@ -34,7 +34,7 @@ LIBRARY = "_alkalichi_metal"  # CMake target of native/metal, PREFIX ""
 REFINEMENTS = 3  # AK_METAL_REFINEMENTS in native/include/alkalichi/metal.h: correction solves per class
 LANES = 4  # AK_METAL_LANES in native/include/alkalichi/metal.h: classes solved at once at most
 GRID_LANES = 0  # ak_metal_options.lanes: the lanes by the grid (metal.h)
-DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: above it the 1.3e-7 at most the float32 rounding of a solution adds to its residual (9.8 times under it, benchmarks/profiles/2026-12-03-metal-solve.md "Drive") leaves the tolerance reachable, so the state is float32
+DEVICE_MARGIN = 1e-6  # native/metal/solve.cpp DEVICE_MARGIN: above it the 1.3e-7 at most the float32 rounding of a solution adds to its residual (9.8 times under it, benchmarks/profiles/2026-12-03-metal-solve.md "Drive"; two intensity axes: 1.65e-7 at most, 2026-12-05-chi-maps.md "Metal") leaves the tolerance reachable, so the state is float32
 CPU_ENTRIES = (
     "ak_slab_create",
     "ak_slab_destroy",
@@ -271,6 +271,8 @@ def slab_create(
     outside,
     window_shape: tuple[int, int],
     offset: tuple[int, int],
+    *,
+    defect_nodes=None,
 ) -> int:
     """Create the operator A M y of one plane slab medium on the GPU (ak_slab_create).
 
@@ -290,6 +292,7 @@ def slab_create(
         _library(),
         _SLABS,
         (mask, even, rate, nodes, generator, outside, window_shape, offset),
+        defect_nodes=defect_nodes,
     )
 
 
@@ -445,7 +448,8 @@ def slab_solve(
         (tolerance, restart, max_restarts),
     )
     deviation = native._solution_buffer(shape, start, overwrite, state)
-    chi = np.empty(shape.window_shape, dtype=np.complex128)
+    readouts = problem.arrays[2].shape[: -len(shape.node_shape) - 2]  # () or (R,)
+    chi = np.empty((*readouts, *shape.window_shape), dtype=np.complex128)
     call = native._SlabCall(_library(), _context(n_threads, state), slab_id)
     if isinstance(initial, Start):
         report = _solve_from(

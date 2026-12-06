@@ -65,6 +65,7 @@ struct Geo {
     uint32_t window_x, window_y, offset_x, offset_y;
     uint32_t pixels, n_nodes, velocity;
     float rate;
+    uint32_t n_defect;
 };
 
 struct Transform; // a VkFFT application on the box (slab.cpp)
@@ -79,12 +80,14 @@ struct MetalSlab : SlabTables {
     Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
     Buffer node_index;                   // [Wx][Wy] int, set by prepare
     Buffer node_weight;                  // [Wx][Wy] float, set by prepare
+    Buffer defect_weight;                // [Wx][Wy] float u of two axes, set by prepare
     // per lane: [g][Bx][row] float, row = 2 half; lane 0's made with the slab, another's by
     // make_lane before its first solve, then kept
     Buffer box[AK_METAL_LANES];
     std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box
     std::vector<int32_t> host_index; // [Wx][Wy] the float64 interpolation of the last prepare
     std::vector<double> host_weight;
+    std::vector<double> host_defect_weight;        // empty with one axis
     ak_slab transport = -1;                        // CPU slab (ak_metal_set_cpu)
     double transport_scale = 1.0;                  // its lambda, s^-1
     ak_metal_stats stats{};                        // of the last solve
@@ -145,8 +148,13 @@ const ak_metal_cpu& cpu();
 Buffer shared_buffer(MTL::Device* device, std::size_t bytes);
 template <class T> T* host(const Buffer& b) { return static_cast<T*>(b.get()->contents()); }
 Geo geometry(const MetalSlab& s, int64_t v);
-// The window's interpolation (float64 on the host, float on the device), the node inverses
-// (invert_tables, on n_threads) and their float copies.
+// The window's interpolation (float64 on the host, float on the device) from the intensity
+// [axes][Wx][Wy] (node_lookup on each axis, node index i n_defect + k); clears prepared.
+void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads);
+// The node inverses at tau after lookup_nodes (invert_tables) and their float copies; sets
+// prepared.
+void finish_prepare(MetalSlab& s, double tau, int32_t threads);
+// lookup_nodes and finish_prepare on ctx.n_threads.
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);
 // The lane's box and its transform, unless made already. Throws Failure (AK_E_MEMORY, AK_E_PLAN).
 void make_lane(MetalSlab& s, int32_t lane);

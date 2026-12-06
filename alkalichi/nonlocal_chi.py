@@ -17,6 +17,7 @@ sum_j (readout_j . F_j) / (trace_j . F_j), as in tier 1.
 import functools
 import math
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -78,11 +79,16 @@ LIBRARY_NEEDS = {
 }  # what a library method needs, for its ValueError
 TWO_BEAM_METHODS = (
     "native",
+    "cuda",
+    "metal",
     "jax",
-)  # chi_maps solvers: the CPU library's two-axis slab (plane grids), or the jitted JAX GMRES; CUDA and Metal are not ported (.agent/twobeam/step3/CUDA.md, METAL.md)
+)  # chi_maps solvers: ak_slab_solve of a library's two-axis slab (plane grids), or the jitted JAX GMRES
 METAL_MIN_BOX_PIXELS = (
     288 * 288
 )  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2 (window 128^2 x 100 um), where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" and a cold one 41 against 73 ms (M3 Max, 19 classes x 5 populations, tolerance 1e-5; 3.1x and 3.5x at 576^2 and 1152^2, docs/how-to/nonlocal-slab.md "Metal", benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it, where the GPU's fixed costs (0.5 ms wake-up, per-class round trips) weigh more
+TWO_BEAM_METAL_MIN_BOX_PIXELS = (
+    80 * 80
+)  # box pixels from which method=None picks "metal" for chi_maps on the Mac: the smallest box measured where Metal is the faster both cold and in a march, 16.2 against 27.1 ms a march slab and 57 against 103 ms a cold one at 80^2 (64^2: 15.6 against 16.8 ms, a tie; M3 Max, benchmarks/profiles/2026-12-05-chi-maps.py's medium, wall-less, 19 classes, tolerance 1e-5, medians of 9 and 7; benchmarks/profiles/2026-12-05-chi-maps.md "Metal")
 METAL_RETRY_STATUSES = (
     "AK_E_MEMORY",
     "AK_E_DEVICE",
@@ -681,20 +687,24 @@ def _default_method(
 ) -> str:
     """The default solver of a concrete intensity on a plane grid with v_z kept, else "jax".
 
-    "metal" for one beam from METAL_MIN_BOX_PIXELS box pixels at a tolerance above
-    metal.DEVICE_MARGIN (where its state is float32 and classes are accepted on the GPU, the
-    regime its timings were measured in) when the Metal library is available; else "native"
-    with the extension.
+    "metal" from METAL_MIN_BOX_PIXELS box pixels for one beam (TWO_BEAM_METAL_MIN_BOX_PIXELS
+    for two) at a tolerance above metal.DEVICE_MARGIN (where its state is float32 and classes
+    are accepted on the GPU, the regime its timings were measured in) when the Metal library is
+    available; else "native" with the extension.
     """
     plane = (
         not isinstance(intensity, Tracer)
         and isinstance(medium.grid, PlaneGrid)
         and not medium.transport.axial_redistribution
     )
+    smallest = (
+        METAL_MIN_BOX_PIXELS
+        if isinstance(medium, NonlocalMedium)
+        else TWO_BEAM_METAL_MIN_BOX_PIXELS
+    )
     gpu = (
         plane
-        and isinstance(medium, NonlocalMedium)
-        and math.prod(medium.grid.box_shape) >= METAL_MIN_BOX_PIXELS
+        and math.prod(medium.grid.box_shape) >= smallest
         and tolerance > metal.DEVICE_MARGIN
         and metal.available()
     )
@@ -759,7 +769,7 @@ def _state_layout(
 def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:
     """The slab of library method of a plane medium: created on first use, destroyed with the medium.
 
-    A two-beam medium's slab has two intensity axes (I_f, I_d): the CPU library only.
+    A two-beam medium's slab has two intensity axes (I_f, I_d).
     """
     library = SLAB_LIBRARIES[method]
     if method not in medium.slabs:
@@ -1679,7 +1689,12 @@ def chi_map(
     match method:
         case None:
             method = _default_method(medium, intensity, tolerance)
-            return _defaulted_chi_map(medium, intensity, initial, tolerance, method)
+            return _defaulted(
+                functools.partial(
+                    _dispatch_chi_map, medium, intensity, initial, tolerance
+                ),
+                method,
+            )
         case _ if medium.transport.axial_redistribution and method != "jax":
             raise ValueError(
                 f"method {method!r} keeps v_z through collisions; axial_redistribution needs 'jax'"
@@ -1715,22 +1730,16 @@ def _lacks_device_memory(error: RuntimeError) -> bool:
     return any(f"({status})" in str(error) for status in METAL_RETRY_STATUSES)
 
 
-def _defaulted_chi_map(
-    medium: NonlocalMedium,
-    intensity,
-    initial: SlabState | None,
-    tolerance: float,
-    method: str,
-) -> tuple[Array | cuda.DeviceArray, SlabState]:
-    """chi_map of a method that _default_method picked: "metal" without device memory retries on "native".
+def _defaulted[T](solve: Callable[[str], T], method: str) -> T:
+    """solve(method) of a method that _default_method picked: "metal" without device memory retries on "native".
 
     An explicit method="metal" never comes here, so it still raises.
     """
     try:
-        return _dispatch_chi_map(medium, intensity, initial, tolerance, method)
+        return solve(method)
     except RuntimeError as error:
         if method == "metal" and native.available() and _lacks_device_memory(error):
-            return _dispatch_chi_map(medium, intensity, initial, tolerance, "native")
+            return solve("native")
         raise
 
 
@@ -1747,8 +1756,7 @@ class TwoBeamMedium:
         outside: S with both beams off per class, (n_velocity, n_s, n_s), applied off the window.
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Line name mapped to its total chi with both beams off (thermal state); complex.
-        slabs: Internal: the slab id of the CPU library, {"native": slab id}, as
-            NonlocalMedium.slabs.
+        slabs: Internal: method name mapped to its library's slab id, as NonlocalMedium.slabs.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -1859,8 +1867,9 @@ def _native_chi_maps(
     defect: np.ndarray,
     initial: SlabState | None,
     tolerance: float,
+    method: str,
 ) -> tuple[dict[str, Array], SlabState]:
-    """chi_maps by ak_slab_solve of the CPU library on its two-axis slab (_library_solve).
+    """chi_maps by ak_slab_solve of library method on its two-axis slab (_library_solve).
 
     Both chi maps come from one allocation [2, Wx, Wy] complex128, in TWO_BEAM_LINES order.
     """
@@ -1875,8 +1884,10 @@ def _native_chi_maps(
         MAX_RESTARTS,
     )
     intensity_sum = float(np.sum(fluid) + np.sum(defect))
-    chi, state = _library_solve(medium, problem, initial, intensity_sum, "native")
-    assert isinstance(chi, np.ndarray)  # the CPU library's chi is on the host
+    chi, state = _library_solve(medium, problem, initial, intensity_sum, method)
+    assert isinstance(
+        chi, np.ndarray
+    )  # the CPU and Metal libraries' chi is on the host
     return {line: jnp.asarray(chi[r]) for r, line in enumerate(TWO_BEAM_LINES)}, state
 
 
@@ -1933,15 +1944,19 @@ def chi_maps(
     readout). Method "native" runs the whole solve and both readouts in one call of the CPU
     library (alkalichi.native.slab_solve on a slab of two intensity axes, float64), which
     interpolates S, its preconditioner and the readout rows bilinearly in (I_f, I_d) per pixel
-    as it goes; "jax" is the jitted JAX GMRES (chi_map's "jax"). Both solve the same system
-    to the same tolerance.
+    as it goes; "metal" runs the same solve on the Mac GPU in float32 (alkalichi.metal.slab_solve,
+    chi_map's "metal" scheme: each class accepted on the GPU or checked and corrected in
+    float64 on the host); "jax" is the jitted JAX GMRES (chi_map's "jax"). All solve the same
+    system to the same tolerance.
 
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
     and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 10 on the Zeeman basis): 0.89 GB
     each on a 256 x 256 window with 17 classes, 28 MB each on a 2048-node radial grid.
     "native" holds the preconditioner per table node, n_velocity n_f n_d n_s^2 x 8 B, the
     state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
-    one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 2 n_s P float64.
+    one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 2 n_s P float64. "metal"
+    holds the node tables in float32 on the GPU and, per class being solved, chi_map's
+    "metal" Krylov basis and transform box.
 
     Args:
         medium: Precomputed two-beam medium.
@@ -1952,20 +1967,24 @@ def chi_maps(
             chi_map, with the intensity sum of both beams; a state of either method is
             accepted.
         tolerance: Relative residual of the linear solve.
-        method: "native" or "jax" (TWO_BEAM_METHODS); None picks "native" on a plane grid
-            when the extension is built (and the intensities are not JAX tracers), else "jax".
+        method: One of TWO_BEAM_METHODS; None picks "metal" from
+            TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels at a tolerance above metal.DEVICE_MARGIN
+            when the Metal library is built, else "native" on a plane grid when the extension
+            is built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
+            that finds no device memory (METAL_RETRY_STATUSES) retries on "native".
 
     Returns:
-        Line name ("D2", "D1") mapped to chi on the window, complex (with "native", views of
-        one [2, n_x, n_y] complex128 array in TWO_BEAM_LINES order); and the SlabState (box
-        deviation ``(n_velocity, n_s, *box_shape)`` with "jax", packed on the cell's pixels
-        ``(n_velocity, n_s, P)`` with "native").
+        Line name ("D2", "D1") mapped to chi on the window, complex (with a library method,
+        views of one [2, n_x, n_y] complex128 array in TWO_BEAM_LINES order); and the
+        SlabState (box deviation ``(n_velocity, n_s, *box_shape)`` with "jax", packed on the
+        cell's pixels ``(n_velocity, n_s, P)`` with a library method).
 
     Raises:
         ValueError: If the two maps differ in shape or are not the window's shape; if the
-            initial state does not fit the medium, or the method is unknown, or "native"
-            without its library or on a radial grid or with axial redistribution.
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+            initial state does not fit the medium, or the method is unknown, or a library
+            method without its library or on a radial grid or with axial redistribution.
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal": the
+            tolerance itself, after its float32 corrections).
     """
     window_shape = tuple(medium.grid.window_shape())
     if not np.shape(fluid_intensity) == np.shape(defect_intensity) == window_shape:
@@ -1973,6 +1992,7 @@ def chi_maps(
             f"both intensities must have the window's shape {window_shape}, got "
             f"{np.shape(fluid_intensity)} and {np.shape(defect_intensity)}"
         )
+    defaulted = method is None
     match method:
         case None:
             traced = isinstance(defect_intensity, Tracer)  # either map traced: "jax"
@@ -1985,14 +2005,16 @@ def chi_maps(
             )
         case _:
             _check_method(medium.grid, method, TWO_BEAM_METHODS)
-    if method == "native":
-        return _native_chi_maps(
+    if method in SLAB_LIBRARIES:
+        solve = functools.partial(
+            _native_chi_maps,
             medium,
             np.asarray(fluid_intensity, dtype=float),
             np.asarray(defect_intensity, dtype=float),
             initial,
             tolerance,
         )
+        return _defaulted(solve, method) if defaulted else solve(method)
     else:
         return _jax_chi_maps(
             medium,

@@ -61,8 +61,8 @@ struct SlabTables {
 // packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
 std::vector<int32_t> packed_indices(const SlabTables& s);
 
-// D_k = (S_k - S0) p_th of every class v and node k into out ([V][n_nodes][g]), formed in float64
-// (as slab_pixel.h drive at t = 0) and narrowed: a float32 drive interpolates these, so its
+// D_k = (S_k - S0) p_th of every class v and node k into out ([V][n_nodes][n_defect][g]), formed in
+// float64 (as slab_pixel.h drive at t = 0) and narrowed: a float32 drive interpolates these, so its
 // rounding is relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam).
 void drive_table(const SlabTables& s, const double* thermal, float* out);
 

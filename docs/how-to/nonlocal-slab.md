@@ -231,8 +231,11 @@ are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻�
 reduced table (19 classes × 5 populations) (`benchmarks/profiles/2026-12-03-metal-solve.md`).
 `method=None` picks it from a box of 288² pixels (`METAL_MIN_BOX_PIXELS`, the smallest
 measured, where it is already the faster) at a tolerance above 10⁻⁶ (`metal.DEVICE_MARGIN`,
-where its state is float32); smaller boxes, tighter tolerances and two beams
-({func}`~alkalichi.nonlocal_chi.chi_maps`) stay on `"native"`. The Metal library is built
+where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. Two
+beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it from a box of 80² pixels
+(`TWO_BEAM_METAL_MIN_BOX_PIXELS`): a march slab takes 16.2, 46 and 191 ms against 27.1, 170
+and 871 ms with `"native"` at 80², 256² and 512², a cold one 57, 171 and 742 ms against 103,
+855 and 3893 ms (`benchmarks/profiles/2026-12-05-chi-maps.md`, "Metal"). The Metal library is built
 by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then
 raises `ValueError`, as on a radial grid).
 

@@ -143,7 +143,8 @@ template <class T> Buffer float_copy(MTL::Device* device, const std::vector<T>& 
     return b;
 }
 
-// The transport slab's medium (slab.h): rate -lambda, S = S0 = 0.
+// The transport slab's medium (slab.h): rate -lambda, S = S0 = 0, one intensity axis (S = 0 needs
+// no second).
 struct TransportMedium {
     std::vector<double> zeros;
     ak_slab_medium medium;
@@ -151,6 +152,8 @@ struct TransportMedium {
         : zeros(static_cast<std::size_t>(m.n_nodes) * m.n_velocity * m.n_ground * m.n_ground, 0.0),
           medium(m) {
         medium.rate = -lambda;
+        medium.n_defect_nodes = 1;
+        medium.defect_nodes = nullptr;
         medium.generator = zeros.data();
         medium.outside = zeros.data(); // its first V g g entries
     }
@@ -175,6 +178,8 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const int64_t count = s.window_x * s.window_y;
     s.node_index = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(int32_t));
     s.node_weight = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(float));
+    s.defect_weight = shared_buffer(s.device, static_cast<std::size_t>(s.n_defect > 1 ? count : 0) *
+                                                  sizeof(float));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
     s.inverse_outside32 = shared_buffer(s.device, s.outside.size() * sizeof(float));
     make_lane(s, 0); // apply, dwell_time and a one-lane solve
@@ -372,29 +377,49 @@ Geo geometry(const MetalSlab& s, int64_t v) {
             static_cast<uint32_t>(s.window_x), static_cast<uint32_t>(s.window_y),
             static_cast<uint32_t>(s.offset_x), static_cast<uint32_t>(s.offset_y),
             static_cast<uint32_t>(s.pixels),   static_cast<uint32_t>(s.n_nodes),
-            static_cast<uint32_t>(v),          static_cast<float>(s.rate)};
+            static_cast<uint32_t>(v),          static_cast<float>(s.rate),
+            static_cast<uint32_t>(s.n_defect)};
 }
 
-// The node lookup of window row x: index and weight on the host (float64) and the device.
+// The node lookup of window row x: index and weights on the host (float64) and the device; two
+// axes read I_d at intensity[Wx Wy + w] (native/cpu/slab.cpp lookup_nodes).
 void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
     int32_t* device_index = host<int32_t>(s.node_index);
     float* device_weight = host<float>(s.node_weight);
+    float* device_defect = host<float>(s.defect_weight);
+    const int64_t pixels = s.window_x * s.window_y;
     for (int64_t w = x * s.window_y; w < (x + 1) * s.window_y; ++w) {
         const auto k = static_cast<std::size_t>(w);
         node_lookup(s.nodes.data(), s.n_nodes, intensity[w], s.host_index[k], s.host_weight[k]);
+        if (s.n_defect > 1) {
+            int32_t d = 0;
+            node_lookup(s.defect_nodes.data(), s.n_defect, intensity[pixels + w], d,
+                        s.host_defect_weight[k]);
+            s.host_index[k] = static_cast<int32_t>(s.host_index[k] * s.n_defect + d);
+            device_defect[w] = static_cast<float>(s.host_defect_weight[k]);
+        }
         device_index[w] = s.host_index[k];
         device_weight[w] = static_cast<float>(s.host_weight[k]);
     }
 }
 
-void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity) {
-    const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
+void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
     s.prepared = false; // until the interpolation and the inverses are ready
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.host_index.resize(count);
     s.host_weight.resize(count);
+    s.host_defect_weight.resize(s.n_defect > 1 ? count : 0);
     parallel_for(s.window_x, threads, LOOKUP_ROWS,
                  [&s, intensity](int64_t x, int32_t) { lookup_row(s, intensity, x); });
+}
+
+void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity) {
+    const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
+    lookup_nodes(s, intensity, threads);
+    finish_prepare(s, tau, threads);
+}
+
+void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
     invert_tables(s, tau, threads);
     std::copy(s.inverse.begin(), s.inverse.end(), host<float>(s.inverse32));
     std::copy(s.inverse_outside.begin(), s.inverse_outside.end(), host<float>(s.inverse_outside32));
@@ -452,6 +477,7 @@ void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Bu
     e->setBuffer(y, y_at, 8);
     e->setBuffer(stored, stored_at, 10);
     e->setBuffer(s.box[lane].get(), 0, 11);
+    e->setBuffer(s.defect_weight.get(), 0, 12);
     dispatch_pixels(batch, s, s.kernels->pump.get());
     encode_transform(batch, s, lane);
     e->setBytes(&geo, sizeof(geo), 0);
@@ -491,6 +517,7 @@ void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffe
     e->setBuffer(s.inverse_outside32.get(), 0, 5);
     e->setBuffer(y, 0, 6);
     e->setBuffer(delta, delta_at, 7);
+    e->setBuffer(s.defect_weight.get(), 0, 8);
     dispatch_pixels(batch, s, s.kernels->precondition.get());
 }
 
@@ -570,7 +597,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<MetalSlab>();
-        const ak_status status = build_tables(*medium, *slab);
+        const ak_status status = build_tables(*medium, *slab, true);
         if (status != AK_OK) {
             return status;
         }
@@ -638,6 +665,8 @@ extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node
         }
         std::copy(found->host_index.begin(), found->host_index.end(), node_index);
         std::copy(found->host_weight.begin(), found->host_weight.end(), node_weight);
+        std::copy(found->host_defect_weight.begin(), found->host_defect_weight.end(),
+                  node_weight + found->host_weight.size());
         return AK_OK;
     } catch (...) { // std::system_error from the lock
         return AK_E_MEMORY;

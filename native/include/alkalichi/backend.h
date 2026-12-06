@@ -67,7 +67,7 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
    os.process_cpu_count; one per hardware thread on macOS), one scratch slot each. Calls on one slab
    are serialised by its lock (two threads may call them; one runs at a time); distinct slabs run concurrently.
    Errors: AK_E_ARG null pointer; AK_E_SHAPE sizes, window, mask, nodes or class out of range, two intensity axes on
-   the CUDA or Metal library, precision not AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
+   the CUDA library, precision not AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
    before prepare, or an FFTW plan failed; AK_E_MEMORY allocation failed. An exactly singular 1 - tau S_k gives NaN
    in that node's inverse (no status). */
 #define AK_SLAB_STAGES 3 /* stage_ms of ak_slab_apply: pass 1 rows (M, gamma_c + S, r2c), pass 2 column bands (c2c, multiplier, c2c), pass 3 rows (c2r, M y - conv) */
@@ -78,7 +78,7 @@ typedef struct {
   int32_t offset_x, offset_y;      /* box index of window pixel [0][0]; the window lies inside the box */
   int32_t n_velocity, n_ground;    /* V >= 1; 1 <= g <= 32 */
   int32_t n_nodes;                 /* table nodes >= 2 (of the fluid intensity I_f with two axes) */
-  int32_t n_defect_nodes;          /* 1: one intensity axis; >= 2: a second axis, the defect intensity I_d (CPU library only) */
+  int32_t n_defect_nodes;          /* 1: one intensity axis; >= 2: a second axis, the defect intensity I_d (CPU and Metal libraries) */
   double rate;                     /* gamma_c, s^-1 */
   const double *mask;              /* [Bx][By] 0 or 1, the 1s of each row contiguous: the cell */
   const double *multiplier;        /* [Bx][By/2+1] G~ on the rfft2 grid, unnormalised: the slab applies 1/(Bx By) */
@@ -134,7 +134,7 @@ typedef struct {
   double tolerance;          /* relative residual */
   int32_t restart;           /* Krylov dimension in [1, AK_SLAB_MAX_RESTART] */
   int32_t max_restarts;      /* >= 0 */
-  int32_t n_readouts;        /* >= 1 (1 only, from the CUDA and Metal libraries): chi of each readout table */
+  int32_t n_readouts;        /* >= 1 (1 only, from the CUDA library): chi of each readout table */
 } ak_slab_problem;
 typedef struct {
   double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (by the operator, or formed plus its float32 rounding bound; CUDA AK_MIXED: its bound, cuda.h); NaN if any is NaN */

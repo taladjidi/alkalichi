@@ -1,11 +1,12 @@
 // float32 Metal kernels of the tier-2 plane slab (native/metal/slab.cpp, solve.cpp): ports of
 // native/cuda/pixels.cu and sweeps.cu with the arithmetic of native/cpu/slab_pixel.h, one velocity
-// class per dispatch. The host prepends the defines G (ground states), SWEEP_THREADS (threads of a
-// sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, and FINE_TAPS
-// and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this source at
-// run time with fast math off. Tables are column-major g x g blocks, class-major
-// [V][n_nodes][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row] floats, row = 2 (By / 2 +
-// 1), transformed in place by VkFFT (real to complex).
+// class per dispatch. A slab of two intensity axes (n_defect > 1) interpolates its tables
+// bilinearly on node index i n_defect + k (slab_pixel.h Corners). The host prepends the defines G
+// (ground states), SWEEP_THREADS (threads of a sweep group) and SWEEP_CHUNK (entries of one float32
+// partial sum), from slab.h, and FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp
+// kernel_prelude), and compiles this source at run time with fast math off. Tables are column-major
+// g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P]; the box is
+// [G][Bx][row] floats, row = 2 (By / 2 + 1), transformed in place by VkFFT (real to complex).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -18,6 +19,7 @@ struct Geo {
     uint window_x, window_y, offset_x, offset_y;
     uint pixels, n_nodes, velocity; // velocity: the class of the dispatch
     float rate;                     // gamma_c, s^-1
+    uint n_defect;                  // I_d nodes; 1: one intensity axis
 };
 
 // Window index of box pixel (x, j), -1 off the window.
@@ -43,6 +45,56 @@ inline void matvec_between(device const float* a0, float t, thread const float* 
     }
 }
 
+// Entry e of the pixel's bilinear table: node (i, k) at low, (i + 1, k) `along` floats on, (i,
+// k + 1) `across` floats on (slab_pixel.h interpolate).
+inline float interpolate(device const float* low, uint along, uint across, float t, float u,
+                         uint e) {
+    const float below = (1.0f - t) * low[e] + t * low[along + e];
+    const float above = (1.0f - t) * low[across + e] + t * low[across + along + e];
+    return (1.0f - u) * below + u * above;
+}
+
+// out = A y, A the four node blocks from a00 ((i + 1, k) `along` floats on, (i, k + 1) GG on)
+// weighted per column (slab_pixel.h matvec_bilinear).
+inline void matvec_bilinear(device const float* a00, uint along, float t, float u,
+                            thread const float* y, thread float* out) {
+    device const float* a10 = a00 + along;
+    device const float* a01 = a00 + GG;
+    device const float* a11 = a10 + GG;
+    const float w00 = (1.0f - u) * (1.0f - t), w10 = (1.0f - u) * t;
+    const float w01 = u * (1.0f - t), w11 = u * t;
+    for (int i = 0; i < G; ++i) {
+        out[i] = 0.0f;
+    }
+    for (int j = 0; j < G; ++j) {
+        const float y00 = w00 * y[j], y10 = w10 * y[j], y01 = w01 * y[j], y11 = w11 * y[j];
+        for (int i = 0; i < G; ++i) {
+            const int e = j * G + i;
+            out[i] += a00[e] * y00 + a10[e] * y10 + a01[e] * y01 + a11[e] * y11;
+        }
+    }
+}
+
+// Float offset of window pixel w's node block in class `velocity` of a table of `size` floats
+// per node.
+inline uint node_at(constant Geo& geo, device const int* node_index, int w, uint size) {
+    return (geo.velocity * geo.n_nodes * geo.n_defect + uint(node_index[w])) * size;
+}
+
+// out = S y (or M y) at window pixel w of the table from `table`: between two nodes, or
+// bilinear on two axes.
+inline void matvec_pixel(constant Geo& geo, device const int* node_index,
+                         device const float* node_weight, device const float* defect_weight,
+                         device const float* table, int w, thread const float* y,
+                         thread float* out) {
+    device const float* a0 = table + node_at(geo, node_index, w, GG);
+    if (geo.n_defect > 1) {
+        matvec_bilinear(a0, geo.n_defect * GG, node_weight[w], defect_weight[w], y, out);
+    } else {
+        matvec_between(a0, node_weight[w], y, out);
+    }
+}
+
 inline void matvec(device const float* a, thread const float* y, thread float* out) {
     for (int i = 0; i < G; ++i) {
         out[i] = a[i] * y[0];
@@ -56,12 +108,11 @@ inline void matvec(device const float* a, thread const float* y, thread float* o
 
 // x = M y at window pixel w (interpolated node inverses) or off the window (w < 0, M0).
 inline void precondition_pixel(constant Geo& geo, device const int* node_index,
-                               device const float* node_weight, device const float* inverse,
-                               device const float* inverse_outside, int w, thread const float* y,
-                               thread float* x) {
+                               device const float* node_weight, device const float* defect_weight,
+                               device const float* inverse, device const float* inverse_outside,
+                               int w, thread const float* y, thread float* x) {
     if (w >= 0) {
-        const uint node = (geo.velocity * geo.n_nodes + uint(node_index[w])) * GG;
-        matvec_between(inverse + node, node_weight[w], y, x);
+        matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, w, y, x);
     } else {
         matvec(inverse_outside + geo.velocity * GG, y, x);
     }
@@ -69,15 +120,14 @@ inline void precondition_pixel(constant Geo& geo, device const int* node_index,
 
 // Pass 1 of A M (scale y): stored = x = M (scale y), box = (gamma_c + S) x, zero off the mask.
 // Grid (By, Bx).
-kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
-                 device const int* node_index [[buffer(2)]],
-                 device const float* node_weight [[buffer(3)]],
-                 device const float* inverse [[buffer(4)]],
-                 device const float* generator [[buffer(5)]],
-                 device const float* inverse_outside [[buffer(6)]],
-                 device const float* outside [[buffer(7)]], device const float* y [[buffer(8)]],
-                 constant float& scale [[buffer(9)]], device float* stored [[buffer(10)]],
-                 device float* box [[buffer(11)]], uint2 gid [[thread_position_in_grid]]) {
+kernel void
+pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
+     device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
+     device const float* inverse [[buffer(4)]], device const float* generator [[buffer(5)]],
+     device const float* inverse_outside [[buffer(6)]], device const float* outside [[buffer(7)]],
+     device const float* y [[buffer(8)]], constant float& scale [[buffer(9)]],
+     device float* stored [[buffer(10)]], device float* box [[buffer(11)]],
+     device const float* defect_weight [[buffer(12)]], uint2 gid [[thread_position_in_grid]]) {
     const uint j = gid.x, x = gid.y;
     if (j >= geo.box_y || x >= geo.box_x) {
         return;
@@ -96,10 +146,10 @@ kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
         yv[c] = scale * y[uint(p) + c * geo.pixels];
     }
     const int w = window_of(geo, x, j);
-    precondition_pixel(geo, node_index, node_weight, inverse, inverse_outside, w, yv, xv);
+    precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside, w, yv,
+                       xv);
     if (w >= 0) {
-        const uint node = (geo.velocity * geo.n_nodes + uint(node_index[w])) * GG;
-        matvec_between(generator + node, node_weight[w], xv, pv);
+        matvec_pixel(geo, node_index, node_weight, defect_weight, generator, w, xv, pv);
     } else {
         matvec(outside + geo.velocity * GG, xv, pv);
     }
@@ -116,6 +166,7 @@ kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* pack
                          device const float* inverse [[buffer(4)]],
                          device const float* inverse_outside [[buffer(5)]],
                          device const float* y [[buffer(6)]], device float* delta [[buffer(7)]],
+                         device const float* defect_weight [[buffer(8)]],
                          uint2 gid [[thread_position_in_grid]]) {
     const uint j = gid.x, x = gid.y;
     if (j >= geo.box_y || x >= geo.box_x) {
@@ -129,8 +180,8 @@ kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* pack
     for (int c = 0; c < G; ++c) {
         yv[c] = y[uint(p) + c * geo.pixels];
     }
-    precondition_pixel(geo, node_index, node_weight, inverse, inverse_outside, window_of(geo, x, j),
-                       yv, xv);
+    precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside,
+                       window_of(geo, x, j), yv, xv);
     for (int c = 0; c < G; ++c) {
         delta[uint(p) + c * geo.pixels] = xv[c];
     }
@@ -176,11 +227,13 @@ kernel void multiply(constant Geo& geo [[buffer(0)]], device const float* weight
 
 // The drive (1 - t) D_i + t D_(i+1) on the window and the mask, zero elsewhere: D_k = (S_k - S0)
 // p_th formed in float64 on the host (solve.cpp drive_table), so that S ~ S0 does not cancel in
-// float32; equal to slab_pixel.h drive in exact arithmetic. Grid (By, Bx).
+// float32; equal to slab_pixel.h drive in exact arithmetic. Two axes: the four nodes' D
+// bilinearly. Grid (By, Bx).
 kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                   device const int* node_index [[buffer(2)]],
                   device const float* node_weight [[buffer(3)]],
                   device const float* table [[buffer(4)]], device float* box [[buffer(5)]],
+                  device const float* defect_weight [[buffer(6)]],
                   uint2 gid [[thread_position_in_grid]]) {
     const uint j = gid.x, x = gid.y;
     if (j >= geo.box_y || x >= geo.box_x) {
@@ -196,7 +249,14 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
         return;
     }
     const float t = node_weight[w];
-    device const float* d0 = table + (geo.velocity * geo.n_nodes + uint(node_index[w])) * G;
+    device const float* d0 = table + node_at(geo, node_index, w, G);
+    if (geo.n_defect > 1) {
+        const float u = defect_weight[w];
+        for (int c = 0; c < G; ++c) {
+            field[c * plane] = interpolate(d0, geo.n_defect * G, G, t, u, c);
+        }
+        return;
+    }
     device const float* d1 = d0 + G;
     for (int c = 0; c < G; ++c) {
         field[c * plane] = (1.0f - t) * d0[c] + t * d1[c];
@@ -212,6 +272,7 @@ kernel void warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
                  device const float* inverse [[buffer(4)]],
                  device const float* outside [[buffer(5)]], constant float& tau [[buffer(6)]],
                  device const float* delta [[buffer(7)]], device float* y [[buffer(8)]],
+                 device const float* defect_weight [[buffer(9)]],
                  uint2 gid [[thread_position_in_grid]]) {
     const uint j = gid.x, x = gid.y;
     if (j >= geo.box_y || x >= geo.box_x) {
@@ -235,10 +296,17 @@ kernel void warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
         return;
     }
     const float t = node_weight[w];
-    device const float* a0 = inverse + (geo.velocity * geo.n_nodes + uint(node_index[w])) * GG;
+    device const float* a0 = inverse + node_at(geo, node_index, w, GG);
     float a[GG];
-    for (int e = 0; e < GG; ++e) {
-        a[e] = (1.0f - t) * a0[e] + t * a0[GG + e];
+    if (geo.n_defect > 1) {
+        const float u = defect_weight[w];
+        for (int e = 0; e < GG; ++e) {
+            a[e] = interpolate(a0, geo.n_defect * GG, GG, t, u, uint(e));
+        }
+    } else {
+        for (int e = 0; e < GG; ++e) {
+            a[e] = (1.0f - t) * a0[e] + t * a0[GG + e];
+        }
     }
     bool singular = false;
     for (int k = 0; k < G; ++k) {
