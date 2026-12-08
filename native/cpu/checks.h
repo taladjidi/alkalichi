@@ -5,7 +5,6 @@
 
 #include "alkalichi/backend.h"
 #include "export.h"
-#include "lapack.h"
 #include "plan.h"
 
 // Argument checks of the C ABI entry points ak_direct, ak_poles and ak_table: AK_OK or the
@@ -31,7 +30,5 @@ ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta)
 // aligned, and no Rabi tangent.
 ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dtheta,
                            const void* const* outputs, int count);
-// Every routine of ak_lapack bound by ak_cpu_set_lapack.
-bool lapack_bound(const ak_lapack* lap);
 
 #endif // ALKALICHI_CPU_CHECKS_H

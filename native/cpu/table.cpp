@@ -266,7 +266,7 @@ extern "C" AK_EXPORT ak_status ak_table(ak_plan plan, const ak_context* ctx, int
             return rank;
         }
         const ak_lapack* lapack = lapack_routines();
-        if (!lapack_bound(lapack)) {
+        if (lapack == nullptr) {
             return AK_E_LAPACK;
         }
         const TableArgs args{n_velocity,

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 23 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols (3: ak_cpu_min_rank, 4: ak_cpu_avx2_selected, 5: ak_slab_* and AK_E_ARG, 6: ak_slab_solve, 7: ak_combine, 8: the slab's node lookup: ak_slab_medium.nodes, ak_slab_prepare and ak_slab_problem take the intensity, ak_slab_interpolation, 9: ak_lapack without dgehrd, dormhr and dlahqr, 10: ak_slab_report.formed_classes, 11: ak_slab_fine_chi, 12: ak_metal_options.host_check, 13: AK_MIXED and AK_E_CONVERGE, 14: ak_slab_report.checked_classes and ak_cuda_configure, 15: the Metal library's ak_slab_fine_chi, 16: reserved, 17: the Metal library's AK_F32 state and ak_metal_slab_solve_from, 18: the CUDA library's ak_slab_fine_chi and ak_cuda_restrict, 19: AK_METAL_LANES 4 and ak_metal_options.lanes 0, the lanes by the grid, 20: the CUDA library's ak_slab_fine_chi takes AK_F32 and AK_MIXED, 21: two intensity axes (ak_slab_medium.n_defect_nodes and defect_nodes) and ak_slab_problem.n_readouts, 22: the alkalichi_cpu_pumping FFI handler, 23: ak_cpu_plan_flops removed); ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 23 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */

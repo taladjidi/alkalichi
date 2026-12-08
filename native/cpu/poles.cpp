@@ -739,18 +739,10 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
 
 namespace {
 
-// The scratch of the calling thread, kept across calls and rebuilt when the plan sizes change. The
-// pool's workers persist, so a warm call allocates nothing. Building one Work per thread on the
-// caller at every call made ak_poles 205 us instead of 157 us (best of 3000, hyperfine, V = 41,
-// 16 threads, M3 Max). Every entry a class reads is written by that class first. It is freed when
-// its thread exits: the pool's workers exit with the process, so each holds one Work (95 kB for
-// the Rb87 Zeeman D2 plan) until then. A child forked after the pool started keeps the copies of
-// the parent's workers, whose threads do not exist there: kept, since freeing them would need a
-// registry walked in the child, where POSIX allows a multithreaded parent's child only
-// async-signal-safe operations until exec (free is not one;
-// https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html). A failed allocation
-// throws; parallel_for rethrows it on the caller and ak_poles and ak_table return AK_E_MEMORY
-// (tests/test_schur.py, memory mode of pole_check).
+// The scratch of the calling thread, kept across calls (a warm call allocates nothing) and rebuilt
+// when the plan sizes change; every entry a class reads is written by that class first. Freed at
+// thread exit; a forked child keeps its parent's copies (free is not async-signal-safe). A failed
+// allocation throws, and ak_poles and ak_table return AK_E_MEMORY (memory mode of pole_check).
 Work& thread_work(const Plan& p) {
     thread_local std::optional<Work> work;
     if (!work || !work->fits(p)) {
@@ -828,7 +820,7 @@ extern "C" AK_EXPORT ak_status ak_poles(ak_plan plan, const ak_context* ctx, int
             return rank;
         }
         const ak_lapack* lapack = lapack_routines();
-        if (!lapack_bound(lapack)) {
+        if (lapack == nullptr) {
             return AK_E_LAPACK;
         }
         const PoleOut out{reinterpret_cast<cd*>(mu),
