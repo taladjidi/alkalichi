@@ -12,7 +12,6 @@ radius) in m, and `detuning` in Hz from `detuning_reference` (by default the ⁸
 F = 2 → F′ = 3 transition; {doc}`detuning` covers the others).
 
 ```{code-cell} python
-import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -24,6 +23,8 @@ from alkalichi.table import build_chi_table, production_basis, table_intensities
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
+
 %config InlineBackend.figure_formats = ["svg"]
 figstyle.apply()
 ```
@@ -32,7 +33,8 @@ figstyle.apply()
 
 The temperature sets the number density $N$, the self-broadening, the Doppler width and
 the spin-exchange rate $R_\mathrm{SE}$; the waist sets only the transit rate $\Gamma_t$,
-the rate at which atoms cross the beam ({doc}`../reference/notation` lists the symbols).
+the rate at which atoms cross the beam, which also grows as $\sqrt{T}$ with the atoms'
+speed ({doc}`../reference/notation` lists the symbols).
 {func}`~alkalichi.susceptibility.collision_rates` returns them:
 
 ```{code-cell} python
@@ -45,7 +47,7 @@ for temperature in (393.15, 423.15):
 ```
 
 You should see $N$ and $R_\mathrm{SE}$ change only with the temperature, and $\Gamma_t$
-fall as the waist grows.
+fall as the waist grows and rise by about 4 % from 120 °C to 150 °C.
 
 ## Scan a parameter
 
@@ -62,6 +64,7 @@ DETUNINGS = np.arange(-6.0e9, -0.9e9, 0.5e9)  # Hz from F = 2 -> F' = 3
 INTENSITY_RANGE = (1e3, 1e5)  # W/m^2, one table node per decade
 WING = (-6.0e9, -3.0e9)  # Hz, where the printed power laws are measured
 DETUNING = -2.0e9  # Hz from F = 2 -> F' = 3, the reference regime, for the isotope comparison
+DETUNING_LABEL = "laser detuning from F = 2 → F′ = 3 (GHz)"
 
 detunings = DETUNINGS
 tables = [
@@ -73,13 +76,13 @@ intensity = table_intensities(tables[0].intensity_min, tables[0].intensity_max, 
 delta_n = np.array([0.5 * (t.chi.real - t.chi_zero.real) for t in tables])  # (detuning, intensity)
 alpha_zero = np.array([2 * np.pi / t.wavelength * t.chi_zero.imag for t in tables])
 
-fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="constrained")
-for j, color in enumerate(figstyle.intensity_shades(intensity.size)):
+fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=(9.0, 3.4), layout="constrained")
+for j, color in enumerate(plt.get_cmap("Oranges")(np.linspace(0.35, 0.95, intensity.size))):
     label = f"$I = 10^{{{np.log10(intensity[j]):.0f}}}$ W/m$^2$"
     ax_n.semilogy(detunings / 1e9, -delta_n[:, j], "o-", ms=3, color=color, label=label)
 ax_a.semilogy(detunings / 1e9, alpha_zero, "o-", ms=3, color="C3")
-ax_n.set(xlabel=figstyle.DETUNING_LABEL, ylabel=r"index change $-\Delta n$")
-ax_a.set(xlabel=figstyle.DETUNING_LABEL, ylabel=r"linear absorption $\alpha_0$ (m$^{-1}$)")
+ax_n.set(xlabel=DETUNING_LABEL, ylabel=r"index change $-\Delta n$")
+ax_a.set(xlabel=DETUNING_LABEL, ylabel=r"linear absorption $\alpha_0$ (m$^{-1}$)")
 ax_n.legend(loc="upper left")
 plt.show()
 far, near = (np.argmin(abs(detunings - d)) for d in WING)
@@ -127,7 +130,8 @@ do not move. Two consequences:
   again from the $\eta$ rates ({func}`~alkalichi.trapping.absorption_spectrum`,
   {doc}`../explanation/radiation-trapping`).
 - `ChiTable` and `PumpingTable` record the temperature but not $\eta$, so the temperature
-  alone no longer identifies the cell: keep $\eta$ with the tables you save.
+  alone no longer identifies the cell: alkalichi has no save function, so write $\eta$
+  beside the table's fields when you save them (`np.savez`).
 
 alkalichi computes the $\chi$ of one isotope: the other isotope's lines are not added, so
 $\eta$ alone does not describe a mixed cell at a detuning near them.

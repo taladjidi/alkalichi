@@ -6,9 +6,13 @@ kernelspec:
 
 # Choose and convert the detuning reference
 
-Every detuning `detuning=` in alkalichi is a lab detuning $\delta$ in Hz, measured from a
-named transition: the laser frequency is $f_L = f_\mathrm{ref} + \delta$
-({doc}`../reference/notation`). Pass the name with `detuning_reference`; the default is
+The `detuning` of the table builders ({func}`~alkalichi.table.build_chi_table`,
+{func}`~alkalichi.pumping.build_pumping_table`) is a lab detuning $\delta$ in Hz, measured
+from a named transition: the laser frequency is $f_L = f_\mathrm{ref} + \delta$
+({doc}`../reference/notation`). The low-level functions
+({func}`~alkalichi.susceptibility.class_state`, {func}`~alkalichi.pumping.local_pumping`,
+{func}`~alkalichi.steady.assemble_liouvillian`) take the core detuning $\Delta$ in rad/s,
+which {func}`~alkalichi.susceptibility.core_detuning` computes from $\delta$. Pass the name with `detuning_reference`; the default is
 `"F2_F3p"`. The same detuning from two references is two different laser frequencies
 ({doc}`../explanation/physical-system`). The names are:
 
