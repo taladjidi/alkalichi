@@ -612,9 +612,7 @@ def test_ffi_rejects_short_slope():
     call = jax.ffi.ffi_call(native.FFI_TABLE, shapes)
     with pytest.raises(Exception, match="slope"):
         out = call(
-            thetas,
-            weights,
-            np.ones(1),
+            *native._on_cpu(thetas, weights, np.ones(1)),
             plan=np.int64(plan_id),
             precision=np.int32(0),
         )
