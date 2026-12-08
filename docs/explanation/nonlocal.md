@@ -84,7 +84,7 @@ fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", nco
 plt.show()
 
 print(f"on axis: tier 2 / tier 1 = {delta_n2[CUT] / delta_n1[CUT]:.3f}")
-print(f"mean free path u / gamma_c = {transport.speed / transport.rate * 1e3:.2f} mm")
+print(f"transport length u / gamma_c = {transport.speed / transport.rate * 1e3:.2f} mm")
 for a, b in WING_BANDS:
     band = (x >= a) & (x <= b)
     slope = np.polyfit(x[band], np.log(-delta_n2[band]), 1)[0]
@@ -321,7 +321,7 @@ $\tilde G(q)$ in Fourier space; the periodic images of the cell then sit $2R$ ti
 beams and waist scans, uses an order-0 quasi-discrete Hankel transform
 ([Guizar-Sicairos & Gutiérrez-Vega, JOSA A 21, 53 (2004)](https://doi.org/10.1364/JOSAA.21.000053)),
 which treats the convolved field as zero beyond the grid radius, so the grid must reach
-a few mean free paths beyond the wall. The transform, the product with $\tilde G(q)$ and the
+a few transport lengths beyond the wall. The transform, the product with $\tilde G(q)$ and the
 inverse transform make one matrix, applied in hierarchical low-rank form
 ({func}`~alkalichi.hierarchical.compress`). {doc}`../reference/tier2-accuracy` gives the
 errors and run times of both.

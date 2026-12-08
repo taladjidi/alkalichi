@@ -173,8 +173,8 @@ ZOOM_COLLISIONS = 30  # collisions in the zoom panel and its window; the cell pa
 WINDOW_COLOUR = "k"  # zoom window and its connectors in the cell panel
 WINDOW_LW = 1.2  # zoom window edge, pt
 ZOOM_ATOM_RADIUS = 0.025  # start atom radius in the zoom panel, in window sides
-ZOOM_BAR_X = 0.3  # scale-bar start, from the window's left edge, in mean free paths
-ZOOM_BAR_Y = 0.5  # scale-bar height, from the window's bottom edge, in mean free paths
+ZOOM_BAR_X = 0.3  # scale-bar start, from the window's left edge, in transport lengths
+ZOOM_BAR_Y = 0.5  # scale-bar height, from the window bottom edge, in transport lengths
 WALL_MARKER_SIZE = 10  # wall hit "x" in the cell panel, pt
 
 # Saturated absorption: beams, velocity classes and hyperfine pumping.
@@ -1192,7 +1192,7 @@ def zoom_window(path, free_path):
 
     Args:
         path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
-        free_path: Mean free path ell, mm.
+        free_path: Transport length ell, mm.
 
     Returns:
         (centre, half side) of the window, mm.
@@ -1288,7 +1288,7 @@ def draw_transport_zoom(ax, path, waist, cell_radius, free_path, window):
         path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
         waist: Beam waist w, mm.
         cell_radius: Inner cell radius R, mm.
-        free_path: Mean free path ell, mm.
+        free_path: Transport length ell, mm.
         window: (centre, half side) of the zoom window, mm.
     """
     centre, half = window
@@ -1320,7 +1320,7 @@ def draw_transport_text(ax, waist, cell_radius, rate_text):
         ax: Matplotlib axes, blank.
         waist: Beam waist w, mm.
         cell_radius: Inner cell radius R, mm.
-        rate_text: Mathtext of the mean free path and the collision rate.
+        rate_text: Mathtext of the transport length and the collision rate.
     """
     ax.axis("off")
     lines = (
@@ -1349,8 +1349,8 @@ def transport_figure(path, waist, cell_radius, free_path, rate_text):
         path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
         waist: Beam waist w, mm.
         cell_radius: Inner cell radius R, mm.
-        free_path: Mean free path ell = u / gamma_c, mm.
-        rate_text: Mathtext of the mean free path and the collision rate.
+        free_path: Transport length ell = u / gamma_c, mm.
+        rate_text: Mathtext of the transport length and the collision rate.
 
     Returns:
         The figure.

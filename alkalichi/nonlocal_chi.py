@@ -52,7 +52,7 @@ from alkalichi.pumping import (
     interpolation_weights,
 )
 
-RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
+RADIAL_WALL_MARGIN = 4.0  # transport lengths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 4.1e-6 to 2.0e-5 of max |delta chi| at 5 W, cold (docs/reference/tier2-accuracy.md, benchmarks/profiles/2026-12-04-sigma-vc.md a); not lower: below 3e-6 (DEVICE_MARGIN + STOP_FLOOR) the GPU device acceptance is off, and 1e-6 costs 2.7x the warm 256^2 CUDA march slab (same profile, b and c)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
 TWO_BEAM_KRYLOV_DIMENSION = 15  # GMRES restart length of chi_maps's native solve: more restarts than at KRYLOV_DIMENSION, but shorter Gram-Schmidt sweeps and half the float32 basis: cold -10 % and -8 %, warm -5 % and +4 % at 256^2 and 512^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, M3 Max)
@@ -273,7 +273,7 @@ def nonlocal_medium(
         The NonlocalMedium.
 
     Raises:
-        ValueError: If a radial grid does not reach RADIAL_WALL_MARGIN mean free paths beyond a
+        ValueError: If a radial grid does not reach RADIAL_WALL_MARGIN transport lengths beyond a
             finite wall, or if a plane grid's box does not hold the window and the cell.
     """
     convolve, mask, weight = _grid_parts(grid, transport)
@@ -322,7 +322,7 @@ def _check_grid(grid: PlaneGrid | RadialGrid, transport: Transport) -> None:
         if not reach <= grid.radius_max:
             raise ValueError(
                 f"radial grid radius {grid.radius_max:.4g} m must reach beyond the cell radius "
-                f"{transport.cell_radius:.4g} m by {RADIAL_WALL_MARGIN} mean free paths "
+                f"{transport.cell_radius:.4g} m by {RADIAL_WALL_MARGIN} transport lengths "
                 f"(to {reach:.4g} m)"
             )
     else:

@@ -560,7 +560,7 @@ def test_rejects_bad_shapes_and_grids():
     with pytest.raises(ValueError, match="beyond"):
         nonlocal_medium(radial_grid(16, 10e-3), CONSERVING_TABLE, transport)
     reach = CELL_RADIUS + RADIAL_WALL_MARGIN * transport.speed / transport.rate
-    with pytest.raises(ValueError, match="mean free paths"):
+    with pytest.raises(ValueError, match="transport lengths"):
         nonlocal_medium(radial_grid(64, 0.99 * reach), CONSERVING_TABLE, transport)
     with pytest.raises(ValueError, match="beyond"):
         nonlocal_medium(RADIAL, CONSERVING_TABLE, Transport(1.0, 1.0, math.inf))

@@ -47,7 +47,7 @@ NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 RADIAL = radial_grid(
     128, 25e-3
-)  # m; reaches 4 mean free paths (3.0 mm) beyond the cell
+)  # m; reaches 4 transport lengths (3.0 mm) beyond the cell
 FLUID_BEAM = (5.0, 2.3e-3)  # W, m; owner fluid beam
 DEFECT_BEAM = (0.09, 1e-3)  # W, m; a defect wide enough for 128 radial nodes
 SOLVE_TOLERANCE = 1e-12  # relative GMRES residual of the one-beam comparison
