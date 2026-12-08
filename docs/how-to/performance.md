@@ -145,14 +145,14 @@ times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier
 
 Each row against `"native"` on the same machine (M3 Max, 16 threads; RTX 3050 beside a
 Ryzen 3 4100, 8 threads). A march slab starts from the quadratic extrapolation, a cold one
-from zero. One beam: default reduced table (19 classes × 5 populations); the M3 Max rows were measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the RTX 3050 row with the current default, at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: default $\sigma_\mathrm{vc}$, 19 classes × 10
+from zero. One beam: default reduced table (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with the current default, at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: default $\sigma_\mathrm{vc}$, 19 classes × 10
 populations, a wall-less box the size of the window. Tolerance 10⁻⁵ unless stated.
 
 | `method=` | Beams, machine | Window | March slab | Cold slab | `"native"`, march; cold | Source |
 |---|---|---|---|---|---|---|
 | `"jax"` | one, M3 Max | 128², 512² | – | 3.4 s, 47 s | –; 0.35 s, 5.0 s | [README](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md) "Tier-2 slab stages" (76843cf; 8 populations, tolerance 10⁻⁶) |
 | `"cuda"` | one, RTX 3050 | 128², 256², 512² | 28–32, 77–88, 284–353 ms (44–48, 147–168, 542–612 ms with every class checked in float64) | 236–238 ms, 621–626 ms, 2.47–2.49 s | 0.16–0.22, 0.79–0.90, 3.04–3.63 s; 1.03–1.23, 4.82–4.90, 20.5–20.8 s | [box-slab](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-08-box-slab.md) (79a8698) |
-| `"metal"` | one, M3 Max | 128², 256², 512² | 7.4, 18.3, 84.5 ms (16.1, 46.3, 198 ms with every class checked in float64) | 41, 84, 291 ms | 17.1, 64.4, 271 ms; 73, 364, 1396 ms | [metal-solve](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-03-metal-solve.md) "More lanes by the grid…" (9a293de); `"native"`: "Acceptance without a device application" (0a0bb78) |
+| `"metal"` | one, M3 Max | 128², 256², 512² | 11.4–12.6, 28–33, 126–157 ms (18–21, 52–60, 206–235 ms with every class checked in float64) | 90–92 ms, 256 ms, 1.10–1.12 s | 36–54, 131–165, 546–665 ms; 0.30–0.33, 1.27–1.30, 4.97–5.03 s | [mac-slab](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-09-mac-slab.md) (de081e4) |
 | `"metal"` | two, M3 Max | 80², 256², 512² | 16.2, 46, 191 ms | 57, 171, 742 ms | 27.1, 170, 871 ms; 103, 855, 3893 ms | [chi-maps](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-05-chi-maps.md) "Metal" (cb69544) |
 | `"cuda"` | two, RTX 3050 | 256², 512² | 0.19, 0.72 s | 0.54, 2.0 s | 0.93, 5.6 s; 4.6, 21 s | [chi-maps](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-05-chi-maps.md) "CUDA" (7895d6d) |
 

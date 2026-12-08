@@ -810,3 +810,4 @@ each states at its top the later commit that landed or superseded it.
 | [pumping-table](profiles/2026-12-05-pumping-table.md) | two-beam pumping table: profile and the structure of the fast block |
 | [pumping-native](profiles/2026-12-05-pumping-native.md) | two-beam pumping table: native per-item kernel and the reflection-reduced table |
 | [box-slab](profiles/2026-12-08-box-slab.md) | slab times on the box at the default σ_vc, one beam and two ([raw](profiles/2026-12-08-box-slab.log), [certify](profiles/2026-12-08-box-slab-certify.log)) |
+| [mac-slab](profiles/2026-12-09-mac-slab.md) | slab times on the M3 Max at the default σ_vc, one beam and two ([raw](profiles/2026-12-09-mac-slab.log)) |
