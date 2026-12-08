@@ -85,7 +85,8 @@ np.savez("rb87_chi.npz", intensity=intensity, chi=vapour.chi, chi_zero=vapour.ch
          wavelength=vapour.wavelength)
 table = ChiTable.from_npz("rb87_chi.npz")
 ```
- What NLSE does with the table
+
+What NLSE does with the table
 (resampling, the step in $\ln I$, what it refuses) is in its
 [`ChiTable` section](https://taladjidi.github.io/NLSE/solvers_overview.html#chitable-a-tabulated-susceptibility).
 

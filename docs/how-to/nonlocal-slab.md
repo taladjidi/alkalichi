@@ -15,7 +15,6 @@ per slab of the cell. This page builds the medium for the reference regime (150 
 ```{code-cell} python
 import math
 
-import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -26,6 +25,8 @@ from alkalichi.pumping import build_pumping_table
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
+
 %config InlineBackend.figure_formats = ["svg"]
 figstyle.apply()
 ```
