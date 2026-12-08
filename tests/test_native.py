@@ -677,15 +677,19 @@ def test_table_fallback_matches():
 
 
 @skip_without_library
-def test_table_float32_band():
+@pytest.mark.parametrize(("cond_max", "status"), [(0.0, 0), (1.0, 1)])
+def test_table_float32_band(cond_max, status):
+    """float32 chi, by poles (status 0) or LU at every class (status 1), within the band."""
     basis, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(FLOAT32_CLASSES)
     rabi = _table_rabi(basis)
     thetas = _class_thetas(rates, delta, nodes, 0.0)
     pref = chi_prefactor(rates.density, basis.reduced_dipole["D2"])
     double = native.table(plan_id, thetas, weights, rabi)
-    single = native.table(plan_id, thetas, weights, rabi, precision="float32")
-    assert np.all(single["status"] == 0)
+    single = native.table(
+        plan_id, thetas, weights, rabi, precision="float32", cond_max=cond_max
+    )
+    assert np.all(single["status"] == status)
     error = pref * np.max(np.abs(single["chi"] - double["chi"]))
     assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]
 
@@ -763,22 +767,6 @@ def test_table_mixed_status():
     assert error <= FALLBACK_RTOL
     error_alone = np.max(np.abs(fallback_alone["chi"] - pole_alone["chi"])) / scale
     assert error_alone <= FALLBACK_RTOL
-
-
-@skip_without_library
-def test_table_float32_fallback():
-    basis, plan_id, rates, delta = _table_case("zeeman")
-    nodes, weights = doppler_mesh(FLOAT32_CLASSES)
-    rabi = _table_rabi(basis)
-    thetas = _class_thetas(rates, delta, nodes, 0.0)
-    pref = chi_prefactor(rates.density, basis.reduced_dipole["D2"])
-    double = native.table(plan_id, thetas, weights, rabi)
-    single = native.table(
-        plan_id, thetas, weights, rabi, precision="float32", cond_max=1.0
-    )
-    assert np.all(single["status"] == 1)
-    error = pref * np.max(np.abs(single["chi"] - double["chi"]))
-    assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]
 
 
 @skip_without_library
