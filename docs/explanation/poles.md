@@ -56,7 +56,7 @@ When the eigenvectors of $H$ are ill-conditioned (condition number above $10^8$)
 class falls back to a factorisation per intensity of the reduced system; a singular
 class makes {func}`~alkalichi.table.build_chi_table` raise `ValueError`. The pole method
 runs in the native C++ library ({func}`alkalichi.native.available` tells whether it is
-built); {doc}`../how-to/performance` gives the timings.
+built), on the CPU whatever JAX's default device; {doc}`../how-to/performance` gives the timings.
 
 ## Rank limit of the native kernels
 

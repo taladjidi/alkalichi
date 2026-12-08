@@ -584,8 +584,8 @@ the decay of the source along $z$ over 17 mm, comparable to $R$, takes a further
 that the 2D model cannot give. Either way the statement concerns the entrance region only.
 
 **Gross and net rates.** $k$ already counts stimulated emission. With an excited fraction
-$n_e$, each ground sublevel absorbs at a rate $R_\mathrm{trap}$ and each excited sublevel is
-stimulated down at $(g_g/g_e)R_\mathrm{trap}$, so the net rate per atom is
+$n_e$ and the absorption and stimulated-emission rates of the trapping term ({doc}`obe`,
+radiation trapping), the net rate per atom is
 $\Gamma M n = R_\mathrm{trap}\,[1 - (1 + g_g/g_e)\,n_e] = R_\mathrm{trap}(1 - \tfrac32 n_e)$
 on D2. The pumping rate of the ground states, the quantity of a local `Rates.trapping`, is
 the **gross** rate $R_\mathrm{trap}$ per ground-state atom. In the linear solution

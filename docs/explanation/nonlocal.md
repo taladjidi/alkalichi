@@ -91,12 +91,13 @@ for a, b in WING_BANDS:
     print(f"tier-2 wing, {a * 1e3:.0f}-{b * 1e3:.0f} mm from the axis: falls by e over {-1e3 / slope:.2f} mm")
 ```
 
-On axis tier 2 is a few per cent stronger (printed above). Outside the beam the two
+On axis tier 2 is 31 % stronger (printed above; 13 % at 5 W to 38 % at 0.5 W in the table
+below). Outside the beam the two
 differ by orders of magnitude: tier 1 follows the local intensity and falls with the
 Gaussian, while in tier 2 atoms pumped in the beam fly out of it and carry their
-$\Delta n$ along (log panel). This wing is not exponential, because the transport kernel
-is not: the length over which it falls by a factor e grows with the distance from the
-axis (printed above), on the scale of the mean free path $\ell$.
+$\Delta n$ along (log panel). This wing falls by a factor e over 0.83 mm at 2–3 mm from
+the axis and over 0.63 to 0.66 mm beyond 3 mm (printed above), on the scale of the
+diffusion length $L$ = 0.61 mm of **Two collision channels** below.
 
 ```{code-cell} python
 ---
@@ -221,10 +222,10 @@ cross-section of [Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#p
 2.5e-17 m², which they take from Bali et al., PRA 60, R29 (1999). It is likely a total
 cross-section, so an upper bound on $\sigma_\mathrm{vc}$. Then
 $\gamma_c = R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ = 12.2 $R_\mathrm{SE}$
-and $\ell = u/\gamma_c$ = 0.248 mm at 150 °C (printed above). Until 2026-12-04 the default
-was $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, so $\gamma_c = R_\mathrm{SE}$ and
-$\ell$ = 3.03 mm; `default_transport(table,
-velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)` still gives it.
+and $\ell = u/\gamma_c$ = 0.248 mm at 150 °C (printed above). At the other end,
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ counts only the collisions close enough to exchange
+spin, a lower bound: then $\gamma_c = R_\mathrm{SE}$ and $\ell$ = 3.03 mm (`default_transport(table,
+velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`).
 
 The vapour is dense, $N$ = 1.0e20 m⁻³: 47.9 atoms per (780 nm)³, 215 nm apart. The mean
 free path $1/(\sqrt2 N\sigma)$ is nevertheless 3.4 mm for $\sigma_\mathrm{SE}$ and 0.28 mm
@@ -294,7 +295,13 @@ generator, and $\delta = 0$ in a dark cell. It is solved with GMRES, right-preco
 pixel by pixel by $(1 - \tau S)^{-1}$, where
 $\tau = \langle I, G\circledast I\rangle/\langle I, I\rangle$ is $\tilde G$ averaged over
 the beam spectrum: $1/\gamma_c$ for a wide beam and about $w/u$ for a narrow one. The
-previous slab's $\delta$ is a good starting guess for the next. Finally, as in tier 1
+previous slab's $\delta$ is a good starting guess for the next. GMRES restarts every
+`KRYLOV_DIMENSION` = 30 steps (`TWO_BEAM_KRYLOV_DIMENSION` = 15 in the native two-beam solve)
+and stops at the relative residual `SOLVE_TOLERANCE` = 1e-5 ({mod}`alkalichi.nonlocal_chi`).
+The CPU library keeps its Krylov basis in float32 and adds a bound on that rounding to the
+residual it reports; the GPU methods solve in float32 and add a measured margin
+({doc}`../how-to/nonlocal-slab` gives the residual of each method and what a tighter
+tolerance costs). Finally, as in tier 1
 ({doc}`susceptibility`),
 
 $$
@@ -322,11 +329,10 @@ errors and run times of both.
 ## Results at 150 °C, −2 GHz
 
 These results were measured once (2026-12-04) with the default tables (23 Doppler
-classes, 1 to 1e8 W/m²), the default transport ($u$ = 284.5 m/s,
+classes, 1 to 1e6 W/m²), the default transport ($u$ = 284.5 m/s,
 $\gamma_c$ = 1.15e6 s⁻¹, $\ell$ = 0.248 mm, $R$ = 12.7 mm) and a 128² window of 12 mm;
 tier 1 takes the transit rate of the waist. They are not recomputed when the page is
-built. The last column is the ratio with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the
-default until 2026-12-04.
+built. The last column is the ratio with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$.
 
 | $P$ (W), $w$ = 2.23 mm | tier-2 $\Delta n$ on axis | tier-1 $\Delta n$ | ratio | ratio at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ |
 |---|---|---|---|---|
@@ -337,12 +343,12 @@ default until 2026-12-04.
 
 On axis, tier 2 is 13 % (5 W) to 38 % (0.5 W) stronger than tier 1. Our reading is that
 an atom that diffuses stays longer in the beam than one that flies through it, so it is
-pumped more than tier 1's transit rate allows. With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the excess was about
+pumped more than tier 1's transit rate allows. With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the excess is about
 5 %.
 
 The waist scans and the closure check below were measured with
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ = 2.05e-18 m², the default until 2026-12-04, and
-have not been repeated with the new default.
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ = 2.05e-18 m² and have not been repeated at the
+default $\sigma_\mathrm{vc}$.
 
 Waist scan, $w_0$ = 0.1–4 mm, $P$ = 0.04–0.56 W as in the experiment of
 [Baker-Rasooli, thesis, Sorbonne Université (2025), Fig. 1.8](https://theses.hal.science/tel-05554507/document):
@@ -363,7 +369,8 @@ power law is only an approximation over 0.1–4 mm.
 
 We repeated the scan at the detuning of that experiment: −2.2 GHz from the ⁸⁵Rb F = 3 → F′ = 2/3
 crossover (`Rb85_co`), 201 Doppler classes. With 201 classes, tier-1 $\Delta n$ differs from
-that with the default mesh (1043 classes at $w_0$ = 0.1 mm to 1097 at 4 mm) by at most
+that with the default mesh of the default ⁸⁷Rb basis, on which this detuning lies 1.23 GHz
+below F = 2 → F′ = 3 (1043 classes at $w_0$ = 0.1 mm to 1097 at 4 mm), by at most
 $7\times10^{-4}$ at 0.1 mm to $8\times10^{-3}$ at 4 mm, far below the fit errors (measured
 once: {func}`~alkalichi.table.build_chi_table` with `n_velocity=201` against the default,
 64 nodes per decade, on the 9 waists and 14 powers of the scan).
@@ -419,8 +426,8 @@ second transport, carried by photons, whose kernel has no single length and reac
 `build_pumping_table(..., rates=rates._replace(trapping=R))` adds a fixed trapping rate
 $R_\mathrm{trap}$ ({doc}`obe`) to the local generator $S$ at every node, so the same rate
 acts at every pixel and every intensity of the slab, and nothing ties it to the
-fluorescence: the closure $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$ exists for the
-tier-1 tables only ({doc}`tiers`). A model that carries both transports needs a photon
+fluorescence: the closure on the local fluorescence ({doc}`obe`, radiation trapping) exists
+for the tier-1 tables only. A model that carries both transports needs a photon
 kernel next to $G$, with an absorption $k(\nu)$ set by the transported populations
 ([Dependence on the populations](radiation-trapping.md#dependence-on-the-populations)).
 

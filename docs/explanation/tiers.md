@@ -52,7 +52,7 @@ plt.show()
 | 0 | saturable Kerr: $n_2$, $\alpha$, $I_s$ (as in thesis §3.3.3) | {func}`~alkalichi.saturable.fit_saturable` |
 | 1 | steady-state optical Bloch equations per velocity class, Doppler average, $\chi(I)$ table | {func}`~alkalichi.table.build_chi_table` |
 | 2 | ground-state populations transported across the beam, giving a nonlocal $\chi(x, y)$ | {func}`~alkalichi.pumping.build_pumping_table`, {func}`~alkalichi.nonlocal_chi.nonlocal_medium`, {func}`~alkalichi.nonlocal_chi.chi_map` ({doc}`nonlocal`, {doc}`../how-to/nonlocal-slab`) |
-| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | `alkalichi.reference.relax_slab` for one slab, `alkalichi.reference.march` along $z$; used as a check of tier 2: one slab took about 25 min on an M3 Max with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04 (`benchmarks/bench_reference.py`) |
+| 3 | Monte Carlo test atoms with the full Bloch equations along their trajectories | `alkalichi.reference.relax_slab` for one slab, `alkalichi.reference.march` along $z$; used as a check of tier 2: one slab took about 25 min on an M3 Max with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (`benchmarks/bench_reference.py`) |
 
 Tier 1 is local: the response at a point depends only on the intensity at that point,
 and the motion of atoms across the beam enters only as the transit rate $\Gamma_t$
@@ -77,8 +77,8 @@ there:
   a collision redraws an atom's transverse velocity from the Maxwellian, and the
   pumping acts on the populations averaged over that velocity, so an atom keeps no memory
   of how fast it crosses the beam. At −2.5 GHz and 5 W, with
-  $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the default until 2026-12-04, not repeated
-  since), tier 2 is 6 % weaker than tier 3 on
+  $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the check has not been run at the default
+  $\sigma_\mathrm{vc}$), tier 2 is 6 % weaker than tier 3 on
   axis and 19 % stronger at twice the waist. Test atoms that carry tier 2's pumping and
   collisions and differ from it only by the closure ("tier 2.5") reproduce tier 3 within
   its statistical error; against them tier 2 is 7 % weaker on axis and 15 % stronger at
@@ -98,10 +98,9 @@ $R_\mathrm{trap}$ at which a ground-state atom absorbs isotropic, unpolarised li
 across the line (`Rates.trapping`, 0 by default; {doc}`obe` gives the term):
 
 - tier 0 is fitted to a tier-1 table and keeps the rate that table was built with;
-- tier 1 takes a fixed rate, or closes it on the local fluorescence,
-  $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$ at each intensity
-  (`build_chi_table(trapping_factor=f)`, {doc}`../how-to/physics-terms`); the pole method
-  has no trapping term, so the table is then built with the direct solver;
+- tier 1 takes a fixed rate, or closes it on the local fluorescence at each intensity
+  (`build_chi_table(trapping_factor=f)`; {doc}`obe` gives the closure and its limits,
+  {doc}`../how-to/physics-terms` the call);
 - tier 2 takes a fixed rate only, the same at every pixel and every intensity of the slab
   ({doc}`nonlocal`, radiation trapping);
 - tier 3 takes the rate of each beam's line, the same for every test atom.
