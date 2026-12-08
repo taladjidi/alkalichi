@@ -196,8 +196,8 @@ copied or pickled as they are). The extrapolated start is formed on the GPU and 
 solution written over it, so the device holds your state's three solutions, one more for
 the start and the solution, the Krylov basis (`KRYLOV_DIMENSION` + 4 = 34 float32 vectors of
 ground states × cell pixels, 0.51 GiB at 512² × 25 µm on the default table) and the slab. A
-512² × 25 µm march took 3.5 GiB on the default table and 5.5 GiB with its 8 ground states
-with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). A solve that runs out of device memory raises `RuntimeError` naming the
+512² × 25 µm march took 3.0 GiB on the default table and 4.8 GiB with its 8 ground states
+(`benchmarks/profiles/2026-12-08-box-slab.md`); 3.5 and 5.5 GiB with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). A solve that runs out of device memory raises `RuntimeError` naming the
 remedies: start without the history (`state._replace(history=())`, 1.1 GiB less on the
 default table), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.

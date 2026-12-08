@@ -1658,10 +1658,10 @@ def chi_map(
         1152^2; ak_metal_stats.device_mb); its float64 check holds one CPU
         slab. Method "cuda" keeps its states on the GPU (cuda.DeviceArray): its device peak is
         4 deviations, the Krylov basis and the slab. With the float64 solver
-        (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 4) n_g P float64:
+        (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 3) n_g P float64:
         at 512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8
-        (docs/how-to/nonlocal-slab.md); the default's basis is float32, one vector more, its
-        peak not measured.
+        (docs/how-to/nonlocal-slab.md); the default's basis is float32, one vector more:
+        3.0 and 4.8 GiB (benchmarks/profiles/2026-12-08-box-slab.md).
 
     Raises:
         ValueError: If the intensity is neither the window's shape nor a whole multiple of
