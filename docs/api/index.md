@@ -13,3 +13,26 @@ symbols and conventions are listed in {doc}`../reference/notation`.
 
    alkalichi
 ```
+
+## Constants named in the pages
+
+```{eval-rst}
+.. autodata:: alkalichi.constants.SPIN_EXCHANGE_CROSS_SECTION
+
+   Rb–Rb spin-exchange cross-section σ_SE, m² (`Shuker et al., arXiv:0807.3110, sec. IV.A
+   <https://arxiv.org/abs/0807.3110>`_).
+
+.. autodata:: alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION
+
+   Default velocity-changing cross-section σ_vc of tiers 2 and 3, m²; its source and
+   uncertainty are in :doc:`../reference/approximations` (tier 3).
+
+.. autodata:: alkalichi.constants.CELL_RADIUS
+
+   Inner radius of the cell, m: a 1-inch (25.4 mm) cell.
+
+.. autodata:: alkalichi.pumping.TWO_BEAM_POINTS_PER_DECADE
+
+   Nodes per decade of both intensity axes of a two-beam table; its interpolation error is in
+   :doc:`../reference/approximations` (tier 2).
+```

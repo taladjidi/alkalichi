@@ -33,6 +33,8 @@ In the lab, the laser frequency is locked or calibrated on the saturated-absorpt
 (SAS) spectrum of a natural-Rb reference cell, and the detuning references of
 {doc}`../how-to/detuning` are features of that spectrum. This page shows where they lie.
 
+## Dips and crossovers
+
 In an SAS setup, a strong pump and a weak probe at the same frequency $\nu$
 cross the cell in opposite directions, so an atom moving at $v$ along the probe sees the
 probe at $\nu - v/\lambda$ and the pump at $\nu + v/\lambda$. The pump burns a hole in
@@ -80,6 +82,8 @@ classes_figure(r"probe: $\nu - v/\lambda = \nu_i$        pump: $\nu + v/\lambda 
 plt.show()
 ```
 
+## Model
+
 The spectrum figure ({numref}`fig-sas-spectrum`) is an illustrative SAS model, not a fit to a measured spectrum. Each isotope
 is an open atom with one level per F: its two ground levels F and its four excited levels
 F′ ({func}`~alkalichi.basis.build_basis`, hyperfine resolution), each F′ decaying into
@@ -118,6 +122,8 @@ nuclear spin; $G(v)$ is the Maxwell–Boltzmann distribution of the isotope; $\n
 is the natural half width $\Gamma/4\pi$, in Hz; and $D_i(f)$ is taken with the pump at
 the frequency $f$ in the atom frame.
 
+## The closed V atom
+
 The comparison is the closed V atom of {doc}`../derivations/saturated-absorption`: one
 ground level F and the excited levels F′ it couples to, every F′ decaying back into F,
 without transit, solved in the same way by {func}`~alkalichi.steady.steady_state`. To
@@ -129,6 +135,8 @@ F = 2 → F′ = 3, the hole $1 - D_i$ is 0.41, where the first order gives $2sS
 at $v = 0$ on resonance the closed V atom has the hole $2sS_i/(1 + 2sS_i)$ of a two-level
 atom (within $1.3\times10^{-3}$ on every transition, from the pump on the other F′ of the
 group).
+
+## Hyperfine pumping in the open atom
 
 Opening the atom adds hyperfine pumping
 ([Smith & Hughes 2004](https://doi.org/10.1119/1.1652039)): an atom excited on a
@@ -450,6 +458,8 @@ ax.legend(loc="upper left", title=f"{GROUP_LABELS[HOLE_GROUP]}, $w$ = {SAS_WAIST
 plt.show()
 ```
 
+## What the model leaves out
+
 The hole figure shows the atoms of the class $v = 0$, not a photodiode signal. The model
 is still a sketch of a real cell, so the positions of the features carry over to a measured
 spectrum and their depths only as orders of magnitude: one level per F, so neither Zeeman
@@ -469,6 +479,8 @@ calculation,
 gives feature depths between 0.88 and 1.04 times those of the populations alone at the
 $s$ of the spectrum, 0.88 and 0.89 for the two cycling dips; this ratio is not measured for
 the open atom.
+
+## The spectrum
 
 The spectrum ({numref}`fig-sas-spectrum`) plots what the photodiode behind the cell records, the probe transmission
 $T(\nu) = \exp[-d\,A(\nu)/\max A_0]$, where $A_0$ is the absorption with the pump off
@@ -571,6 +583,8 @@ F′ = 1 and F′ = 2 are 29 MHz apart) and the named references by under 0.05 M
 is the ⁸⁷Rb F = 2 → F′ = 3 dip, `Rb85_co` the ⁸⁵Rb F = 3 crossover between F′ = 2 and
 F′ = 3, and `D2_centroid`, the ⁸⁷Rb line without its hyperfine structure, falls between the
 groups, where the cell barely absorbs.
+
+## Feature depths
 
 The table gives, for ⁸⁷Rb, the fraction $(A_0 - A)/A_0$ of the probe absorption the pump
 removes at each feature frequency, which also counts the broad background the pumping

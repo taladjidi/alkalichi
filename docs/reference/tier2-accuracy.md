@@ -38,10 +38,10 @@ $\sigma_\mathrm{SE}$ (M3 Max, 2026-12-04).
 
 The run times of a slab solve change with the code and the machine, so they are kept in
 one place, [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md): sections
-[Tier-2 slab](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#tier-2-slab-bench_slabpy),
 [Tier-2 slab stages](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#tier-2-slab-stages-bench_slab_stagespy),
 [Tier-2 march, initial guess](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#tier-2-march-initial-guess) and
-[CUDA slab solve](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#cuda-slab-solve).
+[CUDA slab solve](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#cuda-slab-solve);
+the current figures per method are in {ref}`slab-times`.
 
 ## GMRES iterations
 
@@ -65,6 +65,7 @@ two preconditioners then differed on the thin beam (16–101 / 19–87 calls for
 $(1 - S/\gamma_c)^{-1}$), and without one GMRES stopped on its own residual estimate while
 the true residual was 6 to 140 times the tolerance.
 
+(tier2-solver-tolerance)=
 ## Solver tolerance
 
 Error on $\delta\chi$ of one cold solve at 5 W with $w$ = 2.23 mm, against the solve at
@@ -94,7 +95,12 @@ of the contrast at 1 W, −2 GHz and 1.4e-5 to 2.1e-5 at 5 W, −2.5 GHz (128² 
 `benchmarks/profiles/2026-12-03-march-growth.md`, with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$).
 
 The default is 1e-5. It was 1e-6 until 2026-12-03; the time each costs is in
-{doc}`../how-to/performance`. Below 3e-6 (`DEVICE_MARGIN` 2e-6, `native/cuda/solve.cu`, plus `STOP_FLOOR` = 1e-6, under which the GMRES cannot aim) the CUDA and Metal device acceptance (a class is accepted on the float32 residual when it plus the margin is under the tolerance) is off and every class is float64-checked. 2e-6 was measured and rejected on 2026-12-04, with the margin then 1e-6: the float32 GMRES aimed at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
+{doc}`../how-to/performance`. The GPU methods accept a class on its float32 residual when it
+plus `DEVICE_MARGIN` = 2e-6 is under the tolerance (12fe427, measured at 10 ground states:
+`benchmarks/profiles/2026-12-05-chi-maps.md`, "Device margin at g = 10"). With `"cuda"` that
+acceptance is off below 3e-6 (the margin plus `STOP_FLOOR` = 1e-6, under which its float32
+GMRES cannot aim; `native/cuda/solve.cu`), with `"metal"` at or below 2e-6
+(`native/metal/solve.cpp`, `alkalichi/metal.py`); every class is then float64-checked. 2e-6 was measured and rejected on 2026-12-04, with the margin then 1e-6: the float32 GMRES aimed at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
 measured at 1e-5 only, did not hold: device-accepted classes had float64 residuals of
 2.2–5.0e-6 on CUDA (RTX 3050) and up to 3.0e-6 on Metal. At 1e-6 every class is
 float64-checked and a warm 256² CUDA march slab costs 2.7× at the median (0.22–0.26 s against
@@ -130,7 +136,7 @@ the comparison is set by interpolating the steep wall layer between two node set
 
 At this $\ell$ the error does not fall with the margin: it is set by the node spacing (at
 7.5 µm the $w$ = 8 mm error at 4ℓ is 2.6e-6). With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
-($\ell$ = 3.03 mm, 4ℓ = 24.8 mm) the margin set the error: 8.9e-4 and 1.1e-2 at 0.43ℓ,
+($\ell$ = 3.03 mm, $R + 4\ell$ = 24.8 mm) the margin set the error: 8.9e-4 and 1.1e-2 at 0.43ℓ,
 2.3e-5 and 2.7e-4 at 3ℓ, 6.8e-6 and 1.3e-4 at 4ℓ for $w$ = 2.23 and 8 mm.
 
 ## Box margin

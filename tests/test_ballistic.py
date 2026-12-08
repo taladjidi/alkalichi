@@ -39,7 +39,7 @@ NEAR_TIE_BOX = (
 )
 BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
 HIERARCHICAL_NODES = 2048  # radial nodes: 4 leaves of 512, two hierarchical levels
-RADIAL_REACH = 26e-3  # m; radial grid radius of the slab benchmark (cell 12.7 mm + 4 mean free paths)
+RADIAL_REACH = 26e-3  # m; radial grid radius of the slab benchmark (cell 12.7 mm + 4 transport lengths)
 SPREAD = 1e-3  # m; Gaussian multiplier exp(-k^2 b^2 / 4) of width b
 CLOSED_FORM_TOLERANCE = (
     1e-12  # of the peak; measured 8.9e-14 (Gaussian pair), 1.9e-14 (u = 0)

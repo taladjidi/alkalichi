@@ -17,7 +17,6 @@ the clone (see {doc}`../index` for the install). Each step says what you should 
 ## Imports
 
 ```{code-cell} python
-import figstyle
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -26,6 +25,8 @@ from alkalichi.table import build_chi_table, interpolate_chi, table_intensities
 
 ```{code-cell} python
 :tags: [remove-cell]
+import figstyle
+
 %config InlineBackend.figure_formats = ["svg"]
 figstyle.apply()
 ```
@@ -65,11 +66,11 @@ delta_n = 0.5 * (table.chi.real - table.chi_zero.real)
 alpha = k * table.chi.imag
 alpha_zero = k * table.chi_zero.imag
 
-fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="constrained")
+fig, (ax_n, ax_a) = plt.subplots(1, 2, figsize=(9.0, 3.4), layout="constrained")
 ax_n.semilogx(intensity, delta_n * 1e4)
 ax_n.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"index change $\Delta n$ ($10^{-4}$)")
 ax_a.semilogx(intensity, alpha)
-ax_a.axhline(alpha_zero, color=figstyle.GUIDE_COLOUR, ls="--", label=r"$\alpha_0 = k\,\mathrm{Im}\,\chi(0)$")
+ax_a.axhline(alpha_zero, color="0.45", ls="--", label=r"$\alpha_0 = k\,\mathrm{Im}\,\chi(0)$")
 ax_a.set(xlabel="intensity $I$ (W/m$^2$)", ylabel=r"absorption $\alpha$ (m$^{-1}$)")
 ax_a.legend(loc="lower left")
 plt.show()

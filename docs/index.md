@@ -1,8 +1,8 @@
 # alkalichi
 
 alkalichi is a model of the nonlinear optical susceptibility $\chi$ of a hot alkali
-vapour whose physics terms (optical pumping, transit, spin exchange, self-broadening, the
-level basis) can each be switched on and off, so that a measured hot-vapour effect can be
+vapour whose physics terms (optical pumping, transit, spin exchange, self-broadening,
+radiation trapping, the level basis) can each be switched on and off, so that a measured hot-vapour effect can be
 traced to the terms that cause it. Its production basis is the D2 line of ⁸⁷Rb with every
 hyperfine and Zeeman level; it gives tier-1 tables of $\chi(I)$ against the local
 intensity and tier-2 maps of $\chi(x, y)$ that include the transport of pumped atoms, both
@@ -16,15 +16,20 @@ ready to be used as the medium of a nonlinear Schrödinger equation (NLSE) propa
   - {doc}`Choose the detuning reference <how-to/detuning>` and convert between references.
   - {doc}`Change the temperature, waist or detuning <how-to/cell-parameters>` of a table.
   - {doc}`Switch physics terms on and off <how-to/physics-terms>`, or rescale a rate.
-  - {doc}`Use a table <how-to/use-table>` in an NLSE propagation.
+  - {doc}`Use a table <how-to/use-table>` in your own propagation code.
+  - {doc}`Propagate a beam through the vapour with NLSE <how-to/use-in-nlse>`, with either
+    tier.
   - {doc}`Compute χ(x, y) of a slab <how-to/nonlocal-slab>` with tier 2.
+  - {doc}`Compute χ(x, y) of two beams <how-to/two-beams>`, a D2 fluid and a D1 defect.
   - {doc}`Make tables and slab solves faster <how-to/performance>`.
 - **Understand** the model: the explanation pages, starting with
-  {doc}`explanation/physical-system`.
+  {doc}`explanation/physical-system`; {doc}`explanation/tiers` tells which tier a question
+  needs.
 - **Check** a formula: the {doc}`derivations <derivations/index>` work each closed form out
   in sympy and assert it against the code.
 - **Look up** a symbol, a unit or a function: {doc}`reference/notation` and the
-  {doc}`api/index`.
+  {doc}`api/index`; the approximations of the model in {doc}`reference/approximations`, the
+  accuracy of tier 2 in {doc}`reference/tier2-accuracy`.
 
 ## Install
 
@@ -34,11 +39,10 @@ From a clone, with [uv](https://docs.astral.sh/uv/):
 uv sync --group docs    # package (editable), dev tools, and matplotlib for the examples
 ```
 
-Installing builds the native pole kernels, which needs CMake ≥ 3.26 and a C++20
-compiler. If the native library is missing or does not load,
-{func}`alkalichi.native.available` is `False` and
-{func}`~alkalichi.table.build_chi_table` falls back to the JAX `"direct"` method, which
-gives the same $\chi$ more slowly. Run the examples with `uv run python script.py`, or in a
+alkalichi needs Python ≥ 3.12. Installing builds the native library, which needs CMake ≥
+3.26, a C++20 compiler and network access for FFTW (and VkFFT on Apple):
+[Build and extras](contributing.md#build-and-extras) lists the requirements, the GPU
+options and what to do offline. Run the examples with `uv run python script.py`, or in a
 notebook with `uv run --with jupyterlab jupyter lab`.
 
 ```{toctree}
@@ -58,6 +62,7 @@ how-to/physics-terms
 how-to/use-table
 how-to/use-in-nlse
 how-to/nonlocal-slab
+how-to/two-beams
 how-to/performance
 ```
 

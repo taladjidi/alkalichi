@@ -1,6 +1,7 @@
 # Design: table build performance (2026-12-01)
 
-Status: phase A implemented; phases B and C are designs. Machines, scripts and the
+Status: phases A and B implemented (phase B in c8d210b, the native LU behind the pole method);
+phase C is a design: the GPU table build runs JAX. Machines, scripts and the
 end-to-end table: [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md).
 Workload: the owner's Rb87 D2 Zeeman table, a 106 × 106 real Liouvillian per
 (intensity, velocity), 3073 intensities.
@@ -8,8 +9,9 @@ Workload: the owner's Rb87 D2 Zeeman table, a 106 × 106 real Liouvillian per
 ## 1. Result
 `build_chi_table` at −2 GHz goes from 135.68 s to 1.017 s on the Mac (16 CPU devices,
 133×), and from 63.11 s to 5.65 s on the RTX 3050 (11.2×). Almost all of the gain comes
-from the velocity mesh (1061 → 21 nodes, 23 with the safety factor, §2). Sharding gives 3.7× on the Mac (§4). Near
-resonance (0 GHz, 1689 nodes) the build takes 31.34 s on the Mac and 85.35 s on the GPU.
+from the velocity mesh (1061 → 21 nodes, §2; these times are at 21, the default is 23 with
+the safety factor `DOPPLER_SAFETY`). Sharding gives 3.7× on the Mac (§4). Near
+resonance (0 GHz, 1689 nodes, 1701 with the safety factor) the build takes 31.34 s on the Mac and 85.35 s on the GPU.
 
 ## 2. Velocity mesh from an accuracy criterion
 The Doppler average is a trapezoid rule on x = v/u ∈ [−6, 6]. One Lorentzian

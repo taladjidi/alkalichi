@@ -7,12 +7,12 @@ with the pumped atoms carried across the beam (tier 2). {doc}`../explanation/tie
 tells which one a question needs.
 
 The code of this page is not run when the documentation is built, because alkalichi
-does not depend on NLSE. The numbers in the comments come from a run with alkalichi
-4ff3c73 and NLSE 93d69b7 on an M3 Max (Metal backend). The code has been edited since
-(it now takes `field_intensity` from {mod}`alkalichi.propagation`, and the slab solve
-stops at a relative residual of 10⁻⁵ by default) and has not been re-run in this form:
-expect the last digit to move. To re-run it, install both as below and run the two
-blocks in order in one Python session.
+does not depend on NLSE. The numbers in the comments come from one run of its Python
+blocks as they stand, with NLSE [3f8a5db8](https://github.com/taladjidi/NLSE/tree/3f8a5db81c17bcec89498b3549cd1fa3606542c8) and the alkalichi it pins,
+[5ba9511](https://github.com/taladjidi/alkalichi/tree/5ba9511086887392ea0d3ecbb8e6592efcdecaa2), on an M3 Max (NLSE's MLX backend); NLSE's gallery example
+[`alkalichi_vapour.py`](https://github.com/taladjidi/NLSE/blob/3f8a5db81c17bcec89498b3549cd1fa3606542c8/examples/alkalichi_vapour.py) runs the same two tiers and prints the same fractions of the
+power. To re-run it, install both as below and run the Python blocks in order in one
+Python session.
 
 ## Install both
 
@@ -24,6 +24,9 @@ alkalichi in the same environment. alkalichi needs Python 3.12 or newer:
 uv sync --group alkalichi   # inside a clone of NLSE
 pip install git+https://github.com/taladjidi/alkalichi   # anywhere else
 ```
+
+Either command builds alkalichi's native library: [Build and extras](../contributing.md#build-and-extras)
+lists what that needs.
 
 ## Tier 1: a χ(I) table
 
@@ -74,14 +77,23 @@ print(f"{beam_power(simu, E_out):.3f} W")  # 0.689 W
 ```
 
 Above `vapour.intensity_max` NLSE holds $\chi$ at the last node and warns: rebuild the
-table with a larger `intensity_max` in that case. What NLSE does with the table
+table with a larger `intensity_max` in that case. To keep the table in a file, write the
+four arrays that NLSE's `ChiTable.from_npz` reads:
+
+```python
+np.savez("rb87_chi.npz", intensity=intensity, chi=vapour.chi, chi_zero=vapour.chi_zero,
+         wavelength=vapour.wavelength)
+table = ChiTable.from_npz("rb87_chi.npz")
+```
+
+What NLSE does with the table
 (resampling, the step in $\ln I$, what it refuses) is in its
 [`ChiTable` section](https://taladjidi.github.io/NLSE/solvers_overview.html#chitable-a-tabulated-susceptibility).
 
 ## Tier 2: χ(x, y) per slab
 
 1. Build the pumping table with {func}`~alkalichi.pumping.build_pumping_table` (a
-   natural-abundance or enriched cell takes `rates=` as in tier 1). Without `basis=` and `rates=` an equal call returns the same memoised table (the 8 latest are kept), so rebuilding it costs nothing; its arrays are read-only, so copy one before writing to it. The table's intensity range is a limit: `chi_map` and `chi_maps` clamp any intensity above the table's top node to that node, without a warning (`intensity_max`, $10^6$ W/m² by default; for two beams $10^6$ W/m² on the fluid axis and $3\times10^7$ W/m² on the defect axis). Compare `intensity.max()` with the table before a run and rebuild with a larger `intensity_max` (`fluid_range`, `defect_range`).
+   natural-abundance or enriched cell takes `rates=` as in tier 1). Without `basis=` and `rates=` an equal call returns the same memoised table (the 8 latest are kept), so rebuilding it costs nothing; its arrays are read-only, so copy one before writing to it. Its intensity range is a limit, past which the slab solve clamps without a warning ([Build the medium](nonlocal-slab.md#build-the-medium)).
 2. Build the same bare `NLSE` at the table's wavelength.
 3. Build alkalichi's medium on the solver's own axes
    ({doc}`nonlocal-slab` details these calls).
@@ -106,7 +118,7 @@ grid = plane_grid(simu.X, simu.Y, CELL_RADIUS)
 medium = nonlocal_medium(grid, pumping, default_transport(pumping, CELL_RADIUS))
 slabs = NonlocalChi(medium, slab_length=SLAB_LENGTH)
 E_out = slabs.out_field(simu, E_in, LENGTH, verbose=False)
-print(f"{beam_power(simu, E_out):.3f} W")  # 0.702 W
+print(f"{beam_power(simu, E_out):.3f} W")  # 0.721 W
 ```
 
 The two tiers are different models of the medium (local $\chi(I)$ against transported
@@ -114,3 +126,6 @@ pumping, {doc}`../explanation/tiers`), so the two output powers are not expected
 agree. `NonlocalChi` owns the state of the atoms from one slab to the next. What it does at
 the cell wall and what a slab costs is in NLSE's
 [`NonlocalChi` section](https://taladjidi.github.io/NLSE/solvers_overview.html#nonlocalchi-a-susceptibility-from-alkalichi).
+NLSE's own how-to, [How to drive a nonlocal chi with alkalichi](https://taladjidi.github.io/NLSE/how-to/nonlocal-chi.html),
+also solves $\chi$ on a coarser grid than the solver's and runs two beams in a `CNLSE`
+({doc}`two-beams`).

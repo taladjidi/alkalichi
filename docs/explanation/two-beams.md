@@ -59,7 +59,7 @@ $n_v \times 10^2 \times 8$ B each per pixel: 0.89 GB each on a 256 × 256 window
 the tables at the $(I_f, I_d)$ nodes and interpolates the four nodes around each pixel as it
 applies them, as the one-beam slab does with two. `"metal"` does the same on the Mac GPU in
 float32, the default there from a box of 80² pixels, and `"cuda"` on an NVIDIA GPU when asked
-for ({doc}`../how-to/nonlocal-slab`).
+for ({doc}`../how-to/nonlocal-slab`). The calls are in {doc}`../how-to/two-beams`.
 
 ## Slaving and its limit
 

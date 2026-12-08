@@ -26,7 +26,7 @@ exactly as the laser does, and emits again. The excitation therefore spreads thr
 vapour as a random walk of photons, with steps from micrometres to centimetres.
 
 {doc}`nonlocal` (tier 2) moves the ground-state populations with the atoms, over the
-collision mean free path $\ell$ = 0.248 mm. Radiation trapping is a second transport of the
+transport length $\ell$ = 0.248 mm. Radiation trapping is a second transport of the
 same kind, carried by photons instead of atoms. Its kernel is different: it has no single
 length, and a power-law tail reaches the walls. This page computes it for the working cell
 with {mod}`alkalichi.trapping`: a pure ⁸⁷Rb cell of radius $R$ = 12.7 mm
@@ -315,7 +315,7 @@ Markdown(
 
 Half of the photons land within about 6 µm of their emitter, the absorption length at line
 centre: the core of the photon kernel is ten times shorter than the 70 µm of Azam et al.
-and forty times shorter than the atoms' mean free path. Its tail is heavy, though: a
+and forty times shorter than the atoms' transport length. Its tail is heavy, though: a
 few percent of the photons fly beyond 100 µm, and in the Voigt case 0.2 % fly beyond 1 cm,
 where the exponential kernel has nothing left. The local slope $\mathrm{d}\ln T_\perp/
 \mathrm{d}\ln s$ is −0.43 at 1 mm for Voigt emission, close to the Lorentz value −1/2, and
@@ -584,8 +584,8 @@ the decay of the source along $z$ over 17 mm, comparable to $R$, takes a further
 that the 2D model cannot give. Either way the statement concerns the entrance region only.
 
 **Gross and net rates.** $k$ already counts stimulated emission. With an excited fraction
-$n_e$, each ground sublevel absorbs at a rate $R_\mathrm{trap}$ and each excited sublevel is
-stimulated down at $(g_g/g_e)R_\mathrm{trap}$, so the net rate per atom is
+$n_e$ and the absorption and stimulated-emission rates of the trapping term ({doc}`obe`,
+radiation trapping), the net rate per atom is
 $\Gamma M n = R_\mathrm{trap}\,[1 - (1 + g_g/g_e)\,n_e] = R_\mathrm{trap}(1 - \tfrac32 n_e)$
 on D2. The pumping rate of the ground states, the quantity of a local `Rates.trapping`, is
 the **gross** rate $R_\mathrm{trap}$ per ground-state atom. In the linear solution

@@ -117,7 +117,7 @@ sp.Eq(sp.Function(r"\tilde G")(q), multiplier)
 
 that is, with
 [`erfcx`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.erfcx.html)$(z) = e^{z^2}\operatorname{erfc}(z)$
-and the mean free path $\ell = u/\gamma_c$,
+and the transport length $\ell = u/\gamma_c$,
 
 $$
 \tilde G(q) = \frac{\sqrt\pi}{qu}\,\operatorname{erfcx}\!\left(\frac{\gamma_c}{qu}\right)
@@ -201,7 +201,7 @@ $w = \ell$:
 import mpmath
 
 WAIST_RATIOS = (0.1, 0.3, 1.0, 3.0, 10.0)  # w / ell; narrow to wide beams
-SHARE_AT_MEAN_FREE_PATH = (0.6, 0.7)  # bounds on diffusion / flight at w = ell; table below
+SHARE_AT_TRANSPORT_LENGTH = (0.6, 0.7)  # bounds on diffusion / flight at w = ell; table below
 
 z, big_y = waist_ratio / sp.sqrt(2), waist_ratio**2 / 4
 auxiliary_f = sp.Ci(z) * sp.sin(z) - (sp.Si(z) - sp.pi / 2) * sp.cos(z)
@@ -216,10 +216,10 @@ for ratio in WAIST_RATIOS:
     shares[ratio] = diffusion / flight
     print(f"{ratio:5.1f}   {flight:6.4f}   {diffusion:9.4f}   {shares[ratio]:16.3f}")
 assert all(share < 1 for share in shares.values())
-assert SHARE_AT_MEAN_FREE_PATH[0] < shares[1.0] < SHARE_AT_MEAN_FREE_PATH[1]
+assert SHARE_AT_TRANSPORT_LENGTH[0] < shares[1.0] < SHARE_AT_TRANSPORT_LENGTH[1]
 ```
 
-When the waist is of the order of the mean free path, the beam probes $q\ell \sim 1$, where
+When the waist is of the order of $\ell$, the beam probes $q\ell \sim 1$, where
 diffusion misses about a third of the response: the transport has to keep the full
 $\tilde G(q)$. In {doc}`../explanation/nonlocal` at 150 °C this is the 2.23 mm waist with
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ($\ell$ = 3.03 mm), and beams a few times
@@ -286,28 +286,28 @@ multiplier_error = max(
 )
 assert all(float(kernel_multiplier(0.0, float(speed), float(rate))) == 1 / float(rate) for speed, rate in cases)
 
-mean_free_path = GRID_SPEED / GRID_RATE
+transport_length = GRID_SPEED / GRID_RATE
 
 
 def hankel_integrand(scaled_radius, scaled_wavenumber):
     """2 pi G(r) J_0(q r) r in units of ell^2, at r = scaled_radius ell and q = scaled_wavenumber / ell."""
-    radius = scaled_radius * mean_free_path
-    return 2 * np.pi * kernel(radius, GRID_SPEED, GRID_RATE) * special.j0(scaled_wavenumber * scaled_radius) * radius * mean_free_path
+    radius = scaled_radius * transport_length
+    return 2 * np.pi * kernel(radius, GRID_SPEED, GRID_RATE) * special.j0(scaled_wavenumber * scaled_radius) * radius * transport_length
 
 
 hankel_error = 0.0
 for scaled in HANKEL_SCALED_WAVENUMBERS:
     transform = integrate.quad(hankel_integrand, 0, np.inf, args=(scaled,), limit=HANKEL_SUBINTERVALS, epsabs=0, epsrel=QUAD_RTOL)[0]
-    hankel_error = max(hankel_error, abs(transform / float(kernel_multiplier(scaled / mean_free_path, GRID_SPEED, GRID_RATE)) - 1))
+    hankel_error = max(hankel_error, abs(transform / float(kernel_multiplier(scaled / transport_length, GRID_SPEED, GRID_RATE)) - 1))
 
-grid = radial_grid(GRID_POINTS, GRID_REACH * mean_free_path)
+grid = radial_grid(GRID_POINTS, GRID_REACH * transport_length)
 convolve = grid.convolver(kernel_multiplier(grid.wavenumber(), GRID_SPEED, GRID_RATE))
 grid_error = 0.0
 for ratio in GRID_WAIST_RATIOS:
-    waist = ratio * mean_free_path
+    waist = ratio * transport_length
     response = GRID_RATE * np.asarray(convolve(np.exp(-2 * grid.r**2 / waist**2)))
     near = grid.r < PROFILE_REACH * waist
-    exact = [integrate.quad(profile_number, 0, np.inf, args=(radius, waist, mean_free_path), epsabs=0, epsrel=QUAD_RTOL)[0] for radius in grid.r[near]]
+    exact = [integrate.quad(profile_number, 0, np.inf, args=(radius, waist, transport_length), epsabs=0, epsrel=QUAD_RTOL)[0] for radius in grid.r[near]]
     grid_error = max(grid_error, float(np.max(np.abs(response[near] / np.array(exact) - 1))))
 
 assert kernel_error < KERNEL_TOLERANCE

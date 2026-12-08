@@ -52,7 +52,7 @@ def quadrature_error(
     With h the node spacing, y = gamma_perp / (k u) and x_r = centres_r / (k u), the error of
     term r is asymptotically |amplitudes_r| / (k u sqrt(pi)) times the pole alias
     2 pi exp(-x_r^2 + y^2) / (exp(2 pi y / h) - 1) plus the Gaussian alias
-    2 sqrt(pi) exp(-pi^2 / h^2) / max(|x_r|, |pi / h - y|) (derivation in notes/design/performance.md).
+    2 sqrt(pi) exp(-pi^2 / h^2) / max(|x_r|, |pi / h - y|) (derivation in :doc:`/derivations/doppler`).
 
     It is an estimate, not a bound: on one Voigt profile with y = 0.0227 (Rb87 D2 at 423 K,
     waist 2.23 mm), x_r from -6 to 6 every 0.01, odd n_points from 9 to 2999 and an estimate
