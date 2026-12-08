@@ -81,7 +81,7 @@ class Basis:
     transverse_dipole: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
 
 
-def to_rational(value: Fraction | int) -> Rational:
+def _to_rational(value: Fraction | int) -> Rational:
     """Converts a Fraction or an int to a sympy Rational."""
     return Rational(value.numerator, value.denominator)
 
@@ -104,12 +104,14 @@ def reduced_f_ratio(
     phase = int(fp + j + 1 + nuclear_spin)
     weight = np.sqrt(float((2 * fp + 1) * (2 * j + 1)))
     six_j = float(
-        wigner_6j(to_rational(j), to_rational(jp), 1, fp, f, to_rational(nuclear_spin))
+        wigner_6j(
+            _to_rational(j), _to_rational(jp), 1, fp, f, _to_rational(nuclear_spin)
+        )
     )
     return (-1) ** phase * weight * six_j
 
 
-def zeeman_ratio(f: int, m: int, fp: int, mp: int, q: int, reduced: float) -> float:
+def _zeeman_ratio(f: int, m: int, fp: int, mp: int, q: int, reduced: float) -> float:
     """Zeeman dipole element in units of <J||er||J'> (Steck eq. 35).
 
     Args:
@@ -187,7 +189,7 @@ def _zeeman_block(
     return np.array(
         [
             [
-                zeeman_ratio(g.f, _m_of(g), e.f, _m_of(e), q, red[i, k])
+                _zeeman_ratio(g.f, _m_of(g), e.f, _m_of(e), q, red[i, k])
                 for k, e in enumerate(excited)
             ]
             for i, g in enumerate(ground)

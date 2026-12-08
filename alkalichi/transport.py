@@ -53,11 +53,11 @@ MEAN_RELATIVE_SPEED = (
 FLUX_SPEED_EXPONENTIALS = 2  # |w| f(w): (|w|/u)^2 ~ Gamma(2), a sum of 2 exponentials
 PAIR_SHARE = 0.5  # equal masses: centre of mass (v + w)/2, half of v - w each
 FULL_TURN = 2.0 * math.pi  # rad
-POSITION_KEYS = 3  # subkeys of uniform_positions: radius, angle, z
+POSITION_KEYS = 3  # subkeys of _uniform_positions: radius, angle, z
 PARTNER_KEYS = 3  # subkeys of collision_partners: mixture choice, plain f(w), |w| f(w)
-COLLISION_KEYS = 3  # subkeys of hard_sphere_collide: partner, acceptance, scattering
+COLLISION_KEYS = 3  # subkeys of _hard_sphere_collide: partner, acceptance, scattering
 EVENT_KEYS = (
-    4  # subkeys of next_event: the carried key, candidate time, collision, wall
+    4  # subkeys of _next_event: the carried key, candidate time, collision, wall
 )
 
 
@@ -188,7 +188,7 @@ class _Flight(NamedTuple):
     events: Events
 
 
-def isotropic_directions(key: Array, n_atoms: int) -> Array:
+def _isotropic_directions(key: Array, n_atoms: int) -> Array:
     """Unit vectors uniform on the sphere, (n_atoms, 3)."""
     vectors = jax.random.normal(key, (n_atoms, SPACE))
     return vectors / jnp.linalg.norm(vectors, axis=-1, keepdims=True)
@@ -199,7 +199,7 @@ def thermal_velocities(key: Array, n_atoms: int, speed: float) -> Array:
     return COMPONENT_SPREAD * speed * jax.random.normal(key, (n_atoms, SPACE))
 
 
-def uniform_positions(key: Array, n_atoms: int, radius: float, length: float) -> Array:
+def _uniform_positions(key: Array, n_atoms: int, radius: float, length: float) -> Array:
     """Positions uniform in the cylinder r <= R, 0 <= z < L, (n_atoms, 3), m."""
     radial_key, angle_key, axial_key = jax.random.split(key, POSITION_KEYS)
     r = radius * jnp.sqrt(jax.random.uniform(radial_key, (n_atoms,)))
@@ -221,7 +221,7 @@ def thermal_ensemble(key: Array, n_atoms: int, kinetics: Kinetics) -> Ensemble:
     """
     position_key, velocity_key = jax.random.split(key)
     return Ensemble(
-        uniform_positions(position_key, n_atoms, kinetics.radius, kinetics.length),
+        _uniform_positions(position_key, n_atoms, kinetics.radius, kinetics.length),
         thermal_velocities(velocity_key, n_atoms, kinetics.speed),
     )
 
@@ -267,14 +267,14 @@ def wall_emission(key: Array, position: Array, speed: float) -> Array:
     return jnp.concatenate([transverse, tangential[:, 1:]], axis=-1)
 
 
-def flux_weighted_velocities(key: Array, n_atoms: int, speed: float) -> Array:
+def _flux_weighted_velocities(key: Array, n_atoms: int, speed: float) -> Array:
     """Velocities with density proportional to |w| f(w), (n_atoms, 3), m/s."""
     speed_key, direction_key = jax.random.split(key)
     gamma = jnp.sum(
         jax.random.exponential(speed_key, (FLUX_SPEED_EXPONENTIALS, n_atoms)), axis=0
     )
     return (
-        speed * jnp.sqrt(gamma)[:, None] * isotropic_directions(direction_key, n_atoms)
+        speed * jnp.sqrt(gamma)[:, None] * _isotropic_directions(direction_key, n_atoms)
     )
 
 
@@ -293,7 +293,7 @@ def collision_partners(key: Array, velocity: Array, speed: float) -> Array:
     return jnp.where(
         plain[:, None],
         thermal_velocities(plain_key, n_atoms, speed),
-        flux_weighted_velocities(weighted_key, n_atoms, speed),
+        _flux_weighted_velocities(weighted_key, n_atoms, speed),
     )
 
 
@@ -301,12 +301,12 @@ def hard_sphere_scatter(key: Array, velocity: Array, partner: Array) -> Array:
     """Velocity after an equal-mass hard-sphere collision, isotropic in the centre of mass, m/s."""
     relative_speed = jnp.linalg.norm(velocity - partner, axis=-1, keepdims=True)
     centre = PAIR_SHARE * (velocity + partner)
-    return centre + PAIR_SHARE * relative_speed * isotropic_directions(
+    return centre + PAIR_SHARE * relative_speed * _isotropic_directions(
         key, velocity.shape[0]
     )
 
 
-def hard_sphere_collide(
+def _hard_sphere_collide(
     key: Array, velocity: Array, speed: float
 ) -> tuple[Array, Array]:
     """Resolve one hard-sphere collision candidate per atom by thinning.
@@ -325,7 +325,7 @@ def hard_sphere_collide(
     return jnp.where(accepted[:, None], scattered, velocity), accepted
 
 
-def transverse_redraw(key: Array, velocity: Array, speed: float) -> Array:
+def _transverse_redraw(key: Array, velocity: Array, speed: float) -> Array:
     """Velocity with fresh thermal x and y components and its z component kept, m/s."""
     fresh = thermal_velocities(key, velocity.shape[0], speed)
     return fresh.at[:, AXIAL].set(velocity[:, AXIAL])
@@ -341,23 +341,23 @@ def collide(key: Array, velocity: Array, kinetics: Kinetics) -> tuple[Array, Arr
     n_atoms = velocity.shape[0]
     match kinetics.model:
         case CollisionModel.HARD_SPHERE:
-            return hard_sphere_collide(key, velocity, kinetics.speed)
+            return _hard_sphere_collide(key, velocity, kinetics.speed)
         case CollisionModel.STRONG:
             return thermal_velocities(key, n_atoms, kinetics.speed), jnp.ones(
                 n_atoms, dtype=bool
             )
         case CollisionModel.TRANSVERSE:
-            return transverse_redraw(key, velocity, kinetics.speed), jnp.ones(
+            return _transverse_redraw(key, velocity, kinetics.speed), jnp.ones(
                 n_atoms, dtype=bool
             )
         case _:
             assert_never(kinetics.model)
 
 
-def candidate_speed(velocity: Array, kinetics: Kinetics) -> Array:
+def _candidate_speed(velocity: Array, kinetics: Kinetics) -> Array:
     """Speed whose product with N sigma_vc is each atom's candidate rate, m/s.
 
-    The majorant |v| + w_mean of |v - w| for HARD_SPHERE (thinned in hard_sphere_collide),
+    The majorant |v| + w_mean of |v - w| for HARD_SPHERE (thinned in _hard_sphere_collide),
     the thermal mean <|v - w|> for the two constant-rate models.
     """
     match kinetics.model:
@@ -369,10 +369,10 @@ def candidate_speed(velocity: Array, kinetics: Kinetics) -> Array:
             assert_never(kinetics.model)
 
 
-def candidate_time(key: Array, velocity: Array, kinetics: Kinetics) -> Array:
+def _candidate_time(key: Array, velocity: Array, kinetics: Kinetics) -> Array:
     """Waiting time to the next collision candidate, s; inf without collisions."""
     rate = (
-        kinetics.density * kinetics.cross_section * candidate_speed(velocity, kinetics)
+        kinetics.density * kinetics.cross_section * _candidate_speed(velocity, kinetics)
     )
     waiting = jax.random.exponential(key, (velocity.shape[0],))
     return jnp.where(rate > 0, waiting / jnp.where(rate > 0, rate, 1.0), jnp.inf)
@@ -388,7 +388,7 @@ def fly(position: Array, velocity: Array, duration: Array, length: float) -> Arr
     return moved.at[:, AXIAL].set(jnp.where(wrapped >= length, 0.0, wrapped))
 
 
-def place_on_wall(position: Array, radius: float) -> Array:
+def _place_on_wall(position: Array, radius: float) -> Array:
     """Project positions radially onto the wall x^2 + y^2 = R^2, m."""
     transverse = position[:, TRANSVERSE_AXES]
     scale = radius / jnp.linalg.norm(transverse, axis=-1, keepdims=True)
@@ -411,7 +411,7 @@ def record(
     )
 
 
-def empty_events(n_atoms: int, capacity: int) -> Events:
+def _empty_events(n_atoms: int, capacity: int) -> Events:
     """An Events record with every slot unused."""
     return Events(
         jnp.full((n_atoms, capacity), jnp.inf),
@@ -422,18 +422,18 @@ def empty_events(n_atoms: int, capacity: int) -> Events:
     )
 
 
-def next_event(flight: _Flight, step: Array, kinetics: Kinetics) -> _Flight:
+def _next_event(flight: _Flight, step: Array, kinetics: Kinetics) -> _Flight:
     """Move every atom to its next event or to the end of the step, and apply the event."""
     key, candidate_key, collide_key, wall_key = jax.random.split(flight.key, EVENT_KEYS)
     remaining = step - flight.time
     to_wall = wall_time(flight.position, flight.velocity, kinetics.radius)
-    to_candidate = candidate_time(candidate_key, flight.velocity, kinetics)
+    to_candidate = _candidate_time(candidate_key, flight.velocity, kinetics)
     duration = jnp.minimum(jnp.minimum(to_wall, to_candidate), remaining)
     hits_wall = (to_wall <= to_candidate) & (to_wall < remaining)
     candidate = (to_candidate < to_wall) & (to_candidate < remaining)
     moved = fly(flight.position, flight.velocity, duration, kinetics.length)
     position = jnp.where(
-        hits_wall[:, None], place_on_wall(moved, kinetics.radius), moved
+        hits_wall[:, None], _place_on_wall(moved, kinetics.radius), moved
     )
     scattered, accepted = collide(collide_key, flight.velocity, kinetics)
     collided = candidate & accepted
@@ -466,11 +466,11 @@ def _advance(
         ensemble.position,
         ensemble.velocity,
         key,
-        empty_events(n_atoms, capacity),
+        _empty_events(n_atoms, capacity),
     )
     end = jax.lax.while_loop(
         functools.partial(_running, step=step),
-        functools.partial(next_event, step=step, kinetics=kinetics),
+        functools.partial(_next_event, step=step, kinetics=kinetics),
         start,
     )
     return Ensemble(end.position, end.velocity), end.events

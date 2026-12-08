@@ -57,7 +57,7 @@ from alkalichi.ballistic import PlaneGrid
 from alkalichi.basis import Basis
 from alkalichi.liouvillian import SuperOperators, build_superoperators
 from alkalichi.propagation import field_intensity, propagate_slab
-from alkalichi.steady import Drive, check_drives
+from alkalichi.steady import Drive, _check_drives
 from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
 from alkalichi.trajectory import (
     advance_drives,
@@ -170,7 +170,7 @@ class ReferenceMedium:
 
     def __post_init__(self) -> None:
         """Raise ValueError unless the beams are on distinct lines of sup and share SHARED_RATES."""
-        check_drives(self.sup, _drives(self, (0.0,) * len(self.beams), 0.0))
+        _check_drives(self.sup, _drives(self, (0.0,) * len(self.beams), 0.0))
         for name in SHARED_RATES:
             values = {float(getattr(beam.rates, name)) for beam in self.beams}
             if len(values) > 1:

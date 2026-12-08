@@ -45,8 +45,8 @@ from alkalichi.susceptibility import (
 from alkalichi.table import (
     INTENSITY_MAX,
     INTENSITY_MIN,
-    check_cell,
-    default_n_velocity,
+    _check_cell,
+    _default_n_velocity,
     production_basis,
     table_intensities,
     table_points,
@@ -590,7 +590,7 @@ def build_pumping_table(
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
             arguments or a thermal source off the ground populations.
     """
-    check_cell(temperature, detuning)
+    _check_cell(temperature, detuning)
     settings = _PumpingSettings(
         detuning_reference,
         float(local_rate),
@@ -626,7 +626,7 @@ def _pumping_table(
     rates: Rates | None,
     settings: _PumpingSettings,
 ) -> PumpingTable:
-    """build_pumping_table on a given basis, after check_cell (see there)."""
+    """build_pumping_table on a given basis, after _check_cell (see there)."""
     (
         detuning_reference,
         local_rate,
@@ -643,7 +643,7 @@ def _pumping_table(
         rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
     rates = rates._replace(transit=jnp.asarray(local_rate))
     if n_velocity is None:
-        n_velocity = default_n_velocity(basis, line, rates, delta)
+        n_velocity = _default_n_velocity(basis, line, rates, delta)
     sup = _superoperators(basis)
     slow, fast = slow_fast_indices(basis, sup)
     velocities, weights = doppler_mesh(n_velocity)
@@ -1019,7 +1019,7 @@ def _two_beam_detunings(
 def _two_beam_velocity_points(basis: Basis, rates: Mapping, delta: Mapping) -> int:
     """The larger default_velocity_points of TWO_BEAM_LINES at the tier-1 doppler_tolerance."""
     return max(
-        default_n_velocity(basis, line, rates[line], delta[line])
+        _default_n_velocity(basis, line, rates[line], delta[line])
         for line in TWO_BEAM_LINES
     )
 
@@ -1062,8 +1062,8 @@ def build_two_beam_table(
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
             arguments, or a basis without both lines.
     """
-    check_cell(temperature, fluid_detuning)
-    check_cell(temperature, defect_detuning)
+    _check_cell(temperature, fluid_detuning)
+    _check_cell(temperature, defect_detuning)
     basis = _two_beam_basis(basis)
     detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
     rates = {

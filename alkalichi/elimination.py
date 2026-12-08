@@ -424,7 +424,7 @@ def _symmetrised(left: Array, right: Array, pairs: list[tuple[int, int]]) -> Arr
     )
 
 
-def class_factors(blocks: Blocks, detuning: Array) -> ClassFactors:
+def _class_factors(blocks: Blocks, detuning: Array) -> ClassFactors:
     """ClassFactors of one block at the class detunings (n_lines,), rad/s."""
     weights = jnp.concatenate([jnp.ones(1), detuning])
     a, b_e, c_e, d_ee, d_oo = (
@@ -454,9 +454,9 @@ def class_factors(blocks: Blocks, detuning: Array) -> ClassFactors:
 
 @jax.jit
 def all_class_factors(split: tuple[Blocks, ...], detunings) -> tuple[ClassFactors, ...]:
-    """class_factors of every block and class, for class detunings (n_velocity, n_lines), rad/s."""
+    """_class_factors of every block and class, for class detunings (n_velocity, n_lines), rad/s."""
     return tuple(
-        jax.vmap(class_factors, in_axes=(None, 0))(b, detunings) for b in split
+        jax.vmap(_class_factors, in_axes=(None, 0))(b, detunings) for b in split
     )
 
 
