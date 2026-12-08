@@ -64,24 +64,15 @@ constexpr double INNER_FLOOR = 1e-6;
 // below this, so the reported residual bounds the float64 one from above.
 constexpr double TAU_MARGIN = 1e-5;
 constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host pass
-// Margin (reference units) between a class's float32 residual r32, the one GMRES ended on (formed
-// from its Krylov basis, or the operator's), and its float64 residual r64: the float32 GMRES aims
-// at tolerance - this, and a class with r32 + DEVICE_MARGIN <= tolerance is accepted without the
-// float64 check and reports r32 + DEVICE_MARGIN. Measured, not rigorous: 1e-6 was set at g = 5
-// ground states (max |r32 - r64| 1.02e-7 at 128^2 to 512^2, 6.5e-7 at 32^2, 19206 classes,
-// benchmarks/profiles/2026-12-03-metal-solve.md, "Drive"); at g = 10, 19 classes, tolerance 1e-5,
-// one- and two-beam, 64^2 and 256^2, beam powers x1 to x1e-5, cold + 4 march slabs (2280 classes),
-// with the drive formed from float64 differences (drive_table), max (r64 - r32) is 1.38e-6 at
-// 1e-6 and 1.64e-6 at 2e-6 (1.22 times under it), no accepted class above the tolerance (max r64
-// 9.34e-6); the gap is 1.2e-7 to 4e-7 at the owner's powers and 1.2e-6 to 1.64e-6 from x1e-2 down
-// (benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"); the rigorous float32
-// FFT bound (1.2e-5) is above the tolerance.
+// Margin (reference units) between a class's float32 residual r32 (the one GMRES ended on) and its
+// float64 residual r64: the float32 GMRES aims at tolerance - this, and a class with r32 +
+// DEVICE_MARGIN <= tolerance is accepted unchecked, reporting r32 + DEVICE_MARGIN. Measured, not
+// rigorous: 1.22 times the largest r64 - r32 (benchmarks/profiles/2026-12-05-chi-maps.md).
 constexpr double DEVICE_MARGIN = 2e-6;
 // The lanes of ak_metal_options.lanes 0 (default_lanes): {largest g P, lanes}, then
-// LARGE_GRID_LANES. Of 2 to 4 lanes, 4, 3 and 2 were the fastest at g P = 253065, 1013105 and
-// 4053465 (warm 128^2, 256^2 and 512^2 march slabs, M3 Max; at 512^2 a third lane, 617 MB of
-// device memory, gave -1.6 % without the step merged into the start and +0.9 % with it). The
-// bounds are the geometric means of those lengths: our choice, nothing between them measured.
+// LARGE_GRID_LANES. 4, 3 and 2 lanes were the fastest at g P = 253065, 1013105 and 4053465 (warm
+// march slabs, M3 Max); the bounds are the geometric means of those lengths, nothing between them
+// measured.
 struct GridLanes {
     int64_t length;
     int32_t lanes;

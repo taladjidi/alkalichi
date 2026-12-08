@@ -51,7 +51,7 @@ from alkalichi.propagation import field_intensity, gaussian_field
 from alkalichi.pumping import build_pumping_table, interpolation_weights, interpolate_rows
 from alkalichi.reference import _segments, _window, _sample_intensity, _padded_rows
 from alkalichi.transport import (CollisionModel, default_kinetics, thermal_ensemble, advance,
-                                 MEAN_RELATIVE_SPEED, TRANSVERSE)
+                                 MEAN_RELATIVE_SPEED, TRANSVERSE_AXES as TRANSVERSE)
 from alkalichi.doppler import doppler_mesh
 
 T, WAIST, DET, POWER, PIXEL, WINDOW, STEP, LENGTH = 423.15, 2.23e-3, -2.5e9, 5.0, 100e-6, 128, 1e-6, 0.2

@@ -37,7 +37,7 @@ from jax import tree_util
 from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
 
-from alkalichi.basis import Basis, Level, to_rational
+from alkalichi.basis import Basis, Level, _to_rational
 from alkalichi.constants import ISOTOPES
 
 ELECTRON_SPIN_CASIMIR = (
@@ -171,7 +171,7 @@ def to_real(sup: np.ndarray, v: np.ndarray, w: np.ndarray) -> np.ndarray:
         return r.real
 
 
-def coherence_mask(n: int, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+def _coherence_mask(n: int, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     """Symmetric (n, n) mask that is 1 at [g, e] and [e, g] for g in rows and e in cols."""
     mask = np.zeros((n, n))
     mask[np.ix_(rows, cols)] = 1
@@ -187,7 +187,7 @@ def _level_degeneracy(level: Level) -> float:
         return 1.0
 
 
-def absorption_jumps(basis: Basis, line: str) -> tuple[np.ndarray, ...]:
+def _absorption_jumps(basis: Basis, line: str) -> tuple[np.ndarray, ...]:
     """Unit-rate absorption jumps K = W^1/2 J^T W^-1/2 of the decay jumps J of one line.
 
     W is the diagonal of the level degeneracies (1 per Zeeman sublevel, 2F+1 per hyperfine
@@ -205,7 +205,7 @@ def trapping_complex(basis: Basis, line: str) -> np.ndarray:
 
     Broadband, isotropic, unpolarised light with a flat spectrum over the line (Matsko et al.
     2001, https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 1, generalised from a two-level atom to the
-    decay jumps of the basis): r * sum_J [D(J) + D(K)] with K from absorption_jumps, i.e.
+    decay jumps of the basis): r * sum_J [D(J) + D(K)] with K from _absorption_jumps, i.e.
     stimulated emission and absorption at the same rate r per unit line strength. It also
     damps the optical coherences. R_trap is the absorption rate of a thermal (uniform) ground
     state, so r = R_trap / (sum_g rho_th,g sum_K (K^T K)_gg): every ground sublevel absorbs at
@@ -216,7 +216,7 @@ def trapping_complex(basis: Basis, line: str) -> np.ndarray:
     total = np.zeros((n * n, n * n), dtype=complex)
     uptake = np.zeros(n)
     for jump, absorption in zip(
-        basis.decay[line], absorption_jumps(basis, line), strict=True
+        basis.decay[line], _absorption_jumps(basis, line), strict=True
     ):
         total += dissipator(jump) + dissipator(absorption)
         uptake += np.diag(absorption.T @ absorption)
@@ -384,16 +384,16 @@ def _dephasing_mask(basis: Basis, line: str) -> np.ndarray:
     coherence gets (Gamma_self,D1 + Gamma_self,D2) / 2. A one-line basis has no such pair.
     """
     n = basis.energy.size
-    mask = coherence_mask(n, basis.ground, basis.excited[line])
+    mask = _coherence_mask(n, basis.ground, basis.excited[line])
     for other in basis.lines:
         if other != line:
-            mask = mask + coherence_mask(n, basis.excited[line], basis.excited[other])
+            mask = mask + _coherence_mask(n, basis.excited[line], basis.excited[other])
     return mask
 
 
 def _uncoupled_states(nuclear_spin: Fraction) -> list[tuple[Rational, Rational]]:
     """Uncoupled (m_I, m_S) pairs: m_I = I..-I, each with m_S = +1/2 then -1/2."""
-    spin = to_rational(nuclear_spin)
+    spin = _to_rational(nuclear_spin)
     m_i_values = [spin - k for k in range(int(2 * spin) + 1)]
     return [
         (m_i, m_s) for m_i in m_i_values for m_s in (Rational(1, 2), Rational(-1, 2))
@@ -415,7 +415,7 @@ def _coupling_matrix(
     basis: Basis, states: list[tuple[Rational, Rational]]
 ) -> np.ndarray:
     """Clebsch-Gordan rows: one per ground Zeeman level, columns in the uncoupled basis."""
-    spin = to_rational(ISOTOPES[basis.isotope].nuclear_spin)
+    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
     u = np.zeros((basis.ground.size, len(states)))
     for row, index in enumerate(basis.ground):
         label = basis.labels[index]

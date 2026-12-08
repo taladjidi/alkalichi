@@ -143,7 +143,7 @@ def table_points(
         return n_points
 
 
-def check_cell(temperature: float, detuning: float, waist: float = math.inf) -> None:
+def _check_cell(temperature: float, detuning: float, waist: float = math.inf) -> None:
     """Raise ValueError unless T is positive and finite, the detuning finite and the waist positive."""
     if not (0 < temperature < math.inf and math.isfinite(detuning) and waist > 0):
         raise ValueError(
@@ -205,7 +205,7 @@ def doppler_tolerance(wavelength: float) -> float:
     )
 
 
-def default_n_velocity(basis: Basis, line: str, rates: Rates, delta: float) -> int:
+def _default_n_velocity(basis: Basis, line: str, rates: Rates, delta: float) -> int:
     """default_velocity_points of the line at its doppler_tolerance."""
     tolerance = doppler_tolerance(basis.wavelength[line])
     return default_velocity_points(basis, line, rates, delta, tolerance)
@@ -515,7 +515,7 @@ def build_chi_table(
             trapping_factor and rates.trapping nonzero.
         RuntimeError: If the table is not finite, or a trapping fixed point did not converge.
     """
-    check_cell(temperature, detuning, waist)
+    _check_cell(temperature, detuning, waist)
     n_points = table_points(intensity_min, intensity_max, points_per_decade)
     if method is None:
         method = _default_method()
@@ -529,7 +529,7 @@ def build_chi_table(
         rates = collision_rates(basis, line, temperature, waist)
     _check_trapping(rates, trapping_factor)
     if n_velocity is None:
-        n_velocity = default_n_velocity(basis, line, rates, delta)
+        n_velocity = _default_n_velocity(basis, line, rates, delta)
     if devices is None:
         devices = jax.devices()
     _check_devices(devices)

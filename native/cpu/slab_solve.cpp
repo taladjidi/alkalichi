@@ -47,17 +47,13 @@ constexpr int64_t WORK_VECTORS = 2; // float64 vectors next to the float32 basis
 constexpr double BASIS_ROUNDING = 0x1p-24;
 constexpr int64_t LANES =
     8; // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
-// Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1. 256,
-// 1024 and 4096 time alike: bench_slab_march.py --window 256 (V 19, g 5, 202 621 pixels, 16
-// threads, M3 Max, 1-min load 3.9-9.5 with the benchmark's own), median s of 18 solves each, cold
-// 0.377, 0.378, 0.379 (all within 0.360-0.418), quadratic start 0.106, 0.105, 0.105 (all within
-// 0.100-0.117), same operator calls.
+// Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1 (256,
+// 1024 and 4096 time alike in bench_slab_march.py).
 constexpr int64_t FORM_BLOCK = 1024;
-// Doubles per pool task of ak_combine: 2 MiB, the size of one transparent huge page on x86-64
-// Linux (NumPy asks for huge pages on its large arrays). NumPy does not align out to 2 MiB, so a
-// task straddles two huge pages and each huge page of a new out is first touched by at most two
-// threads. In SWEEP_CHUNK tasks many threads fault each huge page together, each zeroing its own:
-// 0.094 s against 0.032 s for 128 MB on 8 threads.
+// Doubles per pool task of ak_combine: 2 MiB, one x86-64 transparent huge page. NumPy does not
+// align out to 2 MiB, so a task straddles two huge pages and each is first touched by at most two
+// threads (SWEEP_CHUNK tasks, where many threads fault one page: 0.094 s against 0.032 s for 128 MB
+// on 8 threads).
 constexpr int64_t COMBINE_CHUNK = 262144;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;

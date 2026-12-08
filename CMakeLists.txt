@@ -31,7 +31,7 @@ target_compile_options(_alkalichi_cpu PRIVATE -O3 -fno-math-errno -ffp-contract=
 set_source_files_properties(native/cpu/eval.cpp native/cpu/eval_avx2.cpp PROPERTIES COMPILE_OPTIONS
   "-fno-signed-zeros;-fno-trapping-math;-fassociative-math;-freciprocal-math")
 
-# Fixed ISA baseline; x86_64 dispatch is added with the kernels.
+# ISA baseline; AVX2 kernels are dispatched at run time (isa.h).
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
   if(APPLE)
     target_compile_options(_alkalichi_cpu PRIVATE -mcpu=apple-m1)

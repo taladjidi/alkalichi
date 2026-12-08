@@ -53,11 +53,11 @@ from alkalichi.pumping import (
 )
 
 RADIAL_WALL_MARGIN = 4.0  # mean free paths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
-SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error of max |delta chi| at 5 W, cold, sigma_vc 2.5e-17 m^2: 2.0e-5 and 1.0e-5 radial, 4.7e-6 and 4.1e-6 plane at 2.23 mm, -2 and -2.5 GHz, 6.6e-6 radial at 0.1 mm (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md); not lower: below 3e-6 (DEVICE_MARGIN 2e-6 + STOP_FLOOR 1e-6) the GPU device acceptance is off and every class is float64-checked (with the margin then 1e-6, 2e-6 aimed the GMRES at its floor where the margin did not hold, measured; 1e-6 costs 2.7x the median warm 256^2 CUDA march slab, benchmarks/profiles/2026-12-04-sigma-vc.md b, c); warm, on a 200-slab NLSE march at sigma_vc = sigma_SE, 1.3e-5-2.1e-5 at 1 W and 5 W (benchmarks/profiles/2026-12-03-march-growth.md)
+SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 4.1e-6 to 2.0e-5 of max |delta chi| at 5 W, cold (docs/reference/tier2-accuracy.md, benchmarks/profiles/2026-12-04-sigma-vc.md a); warm 200-slab march 1.3e-5 to 2.1e-5 (benchmarks/profiles/2026-12-03-march-growth.md); not lower: below 3e-6 (DEVICE_MARGIN + STOP_FLOOR) the GPU device acceptance is off, and 1e-6 costs 2.7x the warm 256^2 CUDA march slab (same profile, b and c)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
-TWO_BEAM_KRYLOV_DIMENSION = 15  # GMRES restart length of chi_maps's native solve: more restarts (cold 595 operator calls at 256^2 and 663 at 512^2, against 538 and 615 at KRYLOV_DIMENSION) but shorter Gram-Schmidt sweeps and half the float32 basis: cold -10 % and -8 % (20: -6 %), warm -5 % and +4 % (benchmarks/profiles/2026-12-05-krylov-f32.md, 2026-12-05-chi-maps.py march, M3 Max)
+TWO_BEAM_KRYLOV_DIMENSION = 15  # GMRES restart length of chi_maps's native solve: more restarts than at KRYLOV_DIMENSION, but shorter Gram-Schmidt sweeps and half the float32 basis: cold -10 % and -8 %, warm -5 % and +4 % at 256^2 and 512^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, M3 Max)
 MAX_RESTARTS = 40  # GMRES outer iterations
-RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above the tolerance; "native" forms it from the float32 Arnoldi basis plus a bound of its rounding (at least the true one, native/cpu/slab_solve.cpp) or recomputes the true one after a miss; "cuda" under set_precision("float32") reports the float32 residual of its float32 solve (by default it reports, per class, its float32 residual plus the measured margin when that meets the tolerance, else the float64 one, at most the tolerance, or raises: alkalichi.cuda.slab_solve)
+RESIDUAL_SLACK = 10.0  # chi_map accepts a reported residual up to 10 x tolerance: "jax" reports the true residual of a GMRES stopped on its Arnoldi estimate, which may sit just above it; "native" a bound from its float32 basis (native/cpu/slab_solve.cpp); "cuda" a float32 residual plus its measured margin, or under set_precision("float32") the float32 residual of a float32 solve, with no margin (alkalichi.cuda.slab_solve)
 PIXEL_MATRIX_AXES = 3  # leading axes (n_velocity, n_g, n_g) of a per-pixel generator, before its grid axes
 METHODS = (
     "native",
@@ -85,10 +85,10 @@ TWO_BEAM_METHODS = (
 )  # chi_maps solvers: ak_slab_solve of a library's two-axis slab (plane grids), or the jitted JAX GMRES
 METAL_MIN_BOX_PIXELS = (
     288 * 288
-)  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2 (window 128^2 x 100 um), where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" and a cold one 41 against 73 ms (M3 Max, 19 classes x 5 populations, tolerance 1e-5; 3.1x and 3.5x at 576^2 and 1152^2, docs/how-to/nonlocal-slab.md "Metal", benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it, where the GPU's fixed costs (0.5 ms wake-up, per-class round trips) weigh more
+)  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2, where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it
 TWO_BEAM_METAL_MIN_BOX_PIXELS = (
     80 * 80
-)  # box pixels from which method=None picks "metal" for chi_maps on the Mac: the smallest box measured where Metal is the faster both cold and in a march, 16.2 against 27.1 ms a march slab and 57 against 103 ms a cold one at 80^2 (64^2: 15.6 against 16.8 ms, a tie; M3 Max, benchmarks/profiles/2026-12-05-chi-maps.py's medium, wall-less, 19 classes, tolerance 1e-5, medians of 9 and 7; benchmarks/profiles/2026-12-05-chi-maps.md "Metal")
+)  # box pixels from which method=None picks "metal" for chi_maps on the Mac: the smallest box measured where Metal is the faster cold and in a march, 16.2 against 27.1 ms a march slab at 80^2, a tie at 64^2 (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-05-chi-maps.md "Metal")
 METAL_RETRY_STATUSES = (
     "AK_E_MEMORY",
     "AK_E_DEVICE",
@@ -101,7 +101,7 @@ FINE_STENCIL = (
     2,
     3,
 )  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
-EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 77-81 operator calls per slab against 102-105 linear, 238-244 from the last deviation and 414-424 cold at 128^2 and 256^2 at SOLVE_TOLERANCE (36-40, 57, 99 and 147-148 at sigma_vc = sigma_SE) (benchmarks/bench_slab_march.py, benchmarks/profiles/2026-12-04-sigma-vc.md d; benchmarks/README.md "Tier-2 march, initial guess" for sigma_SE)
+EXTRAPOLATION_HISTORY = 2  # earlier deviations a SlabState keeps: the quadratic start takes 77-81 operator calls per slab against 102-105 linear and 414-424 cold at 128^2 and 256^2 at SOLVE_TOLERANCE (benchmarks/bench_slab_march.py, benchmarks/profiles/2026-12-04-sigma-vc.md d)
 SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march at sigma_vc = sigma_SE 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
 SUMS_HELD = (
     EXTRAPOLATION_HISTORY + 2

@@ -66,27 +66,26 @@ from alkalichi.pumping import (
 from alkalichi.steady import Drive, solver_precision
 from alkalichi.susceptibility import (
     Rates,
+    _drive_coherences,
     chi_prefactor,
     collision_rates,
-    drive_coherences,
     rabi_frequency,
     velocity_class_drives,
 )
 from alkalichi.table import (
+    _check_cell,
     _check_finite,
     _check_method,
     _check_pole_status,
     _default_method,
-    check_cell,
     default_solver,
     table_points,
 )
 
 # Nodes per decade on both axes (owner: 6, a 1.8x margin on 1e-3 of max |chi - chi(0)|; 5 is
-# the cheapest p within 1e-3). Bicubic lookup error on both lines, over every node of a 60-per-decade reference on the default
-# ranges and at I = I_min / 2 (150 C, w 2.23 mm, -8 / +2 GHz, 17 classes). Measured: p = 4
-# gives 1.65e-3 (D2) and 5.8e-4 (D1); p = 5 gives 8.1e-4 (D2) and 3.5e-4 (D1), worst in the
-# top defect cell; 6 gives 5.6e-4 and 2.3e-4, 10 gives 1.3e-4 and 6.0e-5.
+# the cheapest within 1e-3). Bicubic lookup error, both lines, against a 60-per-decade reference
+# (150 C, w 2.23 mm, -8 / +2 GHz, 17 classes): p = 4 gives 1.65e-3 (D2) and 5.8e-4 (D1), p = 5
+# 8.1e-4 and 3.5e-4, p = 6 5.6e-4 and 2.3e-4.
 TWO_BEAM_CHI_POINTS_PER_DECADE = 6
 MIN_CUBIC_NODES = (
     3  # positive nodes per axis: the end ghosts extrapolate the three end nodes
@@ -177,12 +176,12 @@ def _doppler_widths(rates: Mapping[str, Rates]) -> dict:
 
 
 def _class_sums(rabi, velocity, *, sup: SuperOperators, delta, rates, solver):
-    """drive_coherences of the class u * velocity at the Rabi pair rabi."""
+    """_drive_coherences of the class u * velocity at the Rabi pair rabi."""
     drives = velocity_class_drives(
         _rest_drives(delta, rates, rabi), _doppler_widths(rates), velocity
     )
     lead = rates[TWO_BEAM_LINES[0]]
-    return drive_coherences(sup, drives, lead.transit, lead.ground_relaxation, solver)
+    return _drive_coherences(sup, drives, lead.transit, lead.ground_relaxation, solver)
 
 
 def _node_sums(rabi, *, mesh, **kwargs):
@@ -351,8 +350,8 @@ def build_two_beam_chi_table(
             lines, or method "poles" with radiation trapping in rates.
         RuntimeError: If a chi is not finite.
     """
-    check_cell(temperature, fluid_detuning, fluid_waist)
-    check_cell(temperature, defect_detuning)
+    _check_cell(temperature, fluid_detuning, fluid_waist)
+    _check_cell(temperature, defect_detuning)
     method = _default_method() if method is None else method
     _check_method(method)
     solver = default_solver(jax.devices()[0].platform) if solver is None else solver

@@ -33,7 +33,7 @@ struct ak_lapack {
 
 extern "C" AK_EXPORT ak_status ak_cpu_set_lapack(const ak_lapack* routines);
 
-// The routines bound by ak_cpu_set_lapack, or nullptr if none were bound yet.
+// The routines bound by ak_cpu_set_lapack (all of them), or nullptr if none were bound yet.
 const ak_lapack* lapack_routines();
 
 #endif // ALKALICHI_CPU_LAPACK_H

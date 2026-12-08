@@ -72,7 +72,7 @@ tree_util.register_dataclass(
 )  # a pytree with a static line, so drives pass through jit and vmap
 
 
-def check_drives(sup: SuperOperators, drives: Sequence[Drive]) -> None:
+def _check_drives(sup: SuperOperators, drives: Sequence[Drive]) -> None:
     """Raise ValueError unless there is at least one drive, each on its own line of sup.
 
     Two fields on one line have no common rotating frame: the steady-state solver refuses
@@ -138,7 +138,7 @@ def assemble_drives(
     Raises:
         ValueError: If drives is empty, two drives share a line, or a line is not in sup.
     """
-    check_drives(sup, drives)
+    _check_drives(sup, drives)
     total = _add_fields(sup.constant, sup, drives)
     total = _add_self_broadening(total, sup, drives)
     total = total + transit * sup.transit + ground_relaxation * sup.ground_relaxation

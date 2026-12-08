@@ -370,7 +370,7 @@ def _drive_readouts(
     return jnp.stack([x @ sup.readout[drive.line] for drive in drives])
 
 
-def drive_coherences(
+def _drive_coherences(
     sup: SuperOperators,
     drives: Sequence[Drive],
     transit,

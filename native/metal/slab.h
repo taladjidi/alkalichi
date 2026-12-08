@@ -113,13 +113,9 @@ class Batch {
     // command buffer failed.
     double run();
     // Ends the encoding, commits with `event` signalled to `value` after the work, and spins until
-    // the event shows it, which wakes the host sooner than waitUntilCompleted; returns the command
-    // buffer, whose GPU ms gpu_ms reads later. The caller then reads the buffer's results in
-    // shared-storage buffers before the buffer's status is Completed. Apple documents that "Metal
-    // updates the event after the GPU finishes the buffer's prior commands"
-    // (https://developer.apple.com/documentation/metal/mtlcommandbuffer/encodesignalevent(_:value:));
-    // that the CPU may read them at the signal is our inference, not a documented guarantee (chi
-    // is bitwise that of the blocking wait: benchmarks/profiles/2026-12-03-metal-solve.md).
+    // the event shows it (sooner than waitUntilCompleted); returns the command buffer, whose GPU ms
+    // gpu_ms reads later. The caller reads shared buffers at the signal, before Completed: our
+    // inference from encodeSignalEvent's documentation, not a guarantee (chi bitwise unchanged).
     // `value` exceeds every earlier one of `event`, which no other thread signals meanwhile.
     // Throws Failure(AK_E_DEVICE) if the command buffer failed.
     Owned<MTL::CommandBuffer> run(MTL::SharedEvent* event, uint64_t value);
