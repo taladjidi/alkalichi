@@ -1,5 +1,7 @@
 # Tier-2 plane solve on the Mac CPU: the profile's levers, 2026-12-03
 
+Superseded by f20d9ff (default σ_vc 2.5e-17 m²; the runs here are at σ_vc = σ_SE) and 03ce25a, b1bfd48, ac65898 (float32 Krylov basis, operator reuse, padded stride).
+
 The levers of `2026-12-03-tier2-mac.md` ("Levers, ranked by ceiling") as landed in the native CPU
 solve, one commit each, with the bench before and after every one and the accuracy of the two that
 change results. The box profile (`2026-12-03-tier2-box.md`) added the recycled-start form of

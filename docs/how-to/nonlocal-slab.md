@@ -138,9 +138,10 @@ pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more
 pass of the library, and the new solution is written over it, never over your state: four
 such arrays at the peak during a call (with `"metal"` each velocity class's start is summed
 as the class is solved, with no start array, into the GPU's float32 buffer: three and the
-new solution), beside the Krylov basis of one velocity class (32
-vectors of ground states × cell pixels with `"native"`, kept with the medium between calls:
-about 1 GiB at 512² × 25 µm). With `method="jax"` the start and the new solution are
+new solution), beside the Krylov basis of one velocity class (with `"native"`,
+`KRYLOV_DIMENSION` + 1 = 31 float32 vectors and 2 float64 ones of ground states × cell
+pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB at
+512² × 25 µm, 0.85 GiB with 8 ground states). With `method="jax"` the start and the new solution are
 separate: about five.
 
 On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
@@ -170,16 +171,10 @@ where a drive formed in float32 sent 14 to 18 of the 19 classes to the float64 c
 1254 ms); at 256² 48 ms at every power (125 to 319 ms) (`bench_slab_march.py --power`).
 `alkalichi.cuda.configure(certify=True)` checks every class that way, so that
 `state.residual` is a float64 residual; under `set_precision("float32")` the float32 residual
-alone decides. In a march at tolerance 10⁻⁵ on the default table a slab takes 18, 48 and
-174–188 ms at 128², 256² and 512² on an RTX 3050, against 33, 113 and 432–446 ms with every
-class checked (`benchmarks/README.md`, section "CUDA slab solve"). Its $\chi$ is as close to
+alone decides. Its slab times against `"native"` are in {ref}`slab-times`. Its $\chi$ is as close to
 a float64 solve at 10⁻⁸ as with every class checked: at most 1.5 × 10⁻⁵ of the light-induced
-change at 5 W, set by `tolerance`. With the earlier float64
-solver, at 512² × 25 µm, it ran 2.5 times faster than `"native"` on 8 CPU threads with the
-default table and 2.7 to 2.9 times with its 8 ground states. Two beams
-(`chi_maps(method="cuda")`) run the same scheme: a march slab takes 0.19 and 0.72 s at 256²
-and 512² against 0.93 and 5.6 s with `"native"`, a cold one 0.54 and 2.0 s against 4.6 and
-21 s (`benchmarks/profiles/2026-12-05-chi-maps.md`, "CUDA"). It is never picked by default and
+change at 5 W, set by `tolerance`. Two beams
+(`chi_maps(method="cuda")`) run the same scheme. It is never picked by default and
 needs the CUDA library, built on request with the CUDA toolkit:
 
 ```bash
@@ -199,9 +194,10 @@ The state of `method="cuda"` stays on the GPU: its `deviation` and `history` are
 `alkalichi.cuda.DeviceArray`s, which `np.asarray` copies to the host (they cannot be
 copied or pickled as they are). The extrapolated start is formed on the GPU and the
 solution written over it, so the device holds your state's three solutions, one more for
-the start and the solution, the Krylov basis (34 vectors of ground states × cell pixels)
-and the slab: at 512² × 25 µm about 3.5 GiB on the default table and 5.5 GiB with its
-8 ground states. A solve that runs out of device memory raises `RuntimeError` naming the
+the start and the solution, the Krylov basis (`KRYLOV_DIMENSION` + 4 = 34 float32 vectors of
+ground states × cell pixels, 0.51 GiB at 512² × 25 µm on the default table) and the slab. A
+512² × 25 µm march took 3.5 GiB on the default table and 5.5 GiB with its 8 ground states
+with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). A solve that runs out of device memory raises `RuntimeError` naming the
 remedies: start without the history (`state._replace(history=())`, 1.1 GiB less on the
 default table), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
@@ -225,21 +221,16 @@ float64. A state of either dtype, or of another method, starts any method. Its $
 `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
 three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
 `host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
-one (measured at the drive-table commit: 89 ms at 0.05 W and 0.01 W against 91 ms at 5 W at 512²; not re-timed after the later lanes and merged-start changes), where a drive formed in
-float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check (`bench_slab_march.py --power`, quadratic start,
-medians of 9 as below). In a march (`chi_map`'s default quadratic start) a slab takes 7.4, 18.3 and
-84.5 ms at 128², 256² and 512², its start included (16.1, 46.3 and 198 ms with `host_check`),
-against 17.1, 64.4 and 271 ms with `"native"` before its start pass (4 and 16 ms at 256² and
-512²); a cold slab 41, 84 and 291 ms against 73, 364 and 1396 ms. These
-are medians of 9 on an M3 Max (40-core GPU, 16 CPU threads), at tolerance 10⁻⁵ on the default
-reduced table (19 classes × 5 populations) (`benchmarks/profiles/2026-12-03-metal-solve.md`).
+one: 89 ms at 0.05 W and 0.01 W against 91 ms at 5 W at 512², where a drive formed in
+float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check
+(`bench_slab_march.py --power`, quadratic start, medians of 9 on an M3 Max,
+`benchmarks/profiles/2026-12-03-metal-solve.md` "Drive", before the lanes of 9a293de). Its
+slab times against `"native"`, one beam and two, are in {ref}`slab-times`.
 `method=None` picks it from a box of 288² pixels (`METAL_MIN_BOX_PIXELS`, the smallest
 measured, where it is already the faster) at a tolerance above 2·10⁻⁶ (`metal.DEVICE_MARGIN`,
 where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. Two
 beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it from a box of 80² pixels
-(`TWO_BEAM_METAL_MIN_BOX_PIXELS`): a march slab takes 16.2, 46 and 191 ms against 27.1, 170
-and 871 ms with `"native"` at 80², 256² and 512², a cold one 57, 171 and 742 ms against 103,
-855 and 3893 ms (`benchmarks/profiles/2026-12-05-chi-maps.md`, "Metal"). The Metal library is built
+(`TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built
 by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then
 raises `ValueError`, as on a radial grid).
 
@@ -319,8 +310,7 @@ window's, and starts the next call (fine or not) as `initial=`. `method="native"
 interpolation and the readout in one pass that never stores the fine populations;
 `method="metal"` solves the window on the GPU and reads $\chi$ out there too, in float32, as
 the change from the thermal populations' $\chi$ at the pixel's table node (within 3.8 × 10⁻⁷ of
-max |χ − χ(0)| of `"native"`'s readout; 5.6 ms against 23 ms at 1024², f = 4, and 10 ms
-against 25 ms at f = 2, 16 threads of an M3 Max, commit cfced2b with this mode);
+max |χ − χ(0)| of `"native"`'s readout; its times are in {ref}`slab-times`);
 `method="cuda"` solves the window on the GPU and does the same pass there, in bands of fine rows
 (`native/cuda/fine.cu`), in float32 as `"metal"` (2.5 × 10⁻⁷ to 2.7 × 10⁻⁷ of max |χ − χ(0)|
 of `"native"`'s readout at 1024² and 2048²; in float64 as `"native"` through

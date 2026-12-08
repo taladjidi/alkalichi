@@ -1,5 +1,7 @@
 # Coarse populations, fine readout: accuracy and cost, 2026-12-03
 
+Superseded by f20d9ff (default σ_vc 2.5e-17 m²; the runs here are at σ_vc = σ_SE).
+
 `chi_map` with an intensity `f` times finer than the window (the populations solved on the window,
 interpolated and read out on the fine grid in one pass, `ak_slab_fine_chi`): how far it is from
 the solve on the fine grid, and what it costs against that solve.

@@ -1,5 +1,7 @@
 # Profile 2026-12-03: the package outside the slab solve, and chi_map inside NLSE
 
+Superseded by 527db96 (bench_slab.py deleted); line numbers are at alkalichi 0ec07e7 and NLSE b23c3c8.
+
 What alkalichi costs around the native slab solve (whose inside is profiled separately): imports and
 first calls, the tier-1 table build, the tier-2 setup, the other paths, the test suite, and
 `chi_map` as NLSE's `callbacks.NonlocalChi` drives it. It ends with what is worth optimising,

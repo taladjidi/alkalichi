@@ -1,5 +1,7 @@
 # Mixed precision of the tier-2 slab solve (2026-12-03)
 
+Superseded by f20d9ff (default σ_vc 2.5e-17 m²; the runs here are at σ_vc = σ_SE).
+
 Which float32 scheme keeps the tier-2 slab solve (`alkalichi.nonlocal_chi.chi_map`) as
 accurate in $\chi$ as the float64 solve at `SOLVE_TOLERANCE` = 1e-5, and what float64 work it
 leaves per slab. Numerics only: no kernel was built or timed here; costs are operator

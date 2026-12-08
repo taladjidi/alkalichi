@@ -180,7 +180,8 @@ of 8 ground states (before the table kept 5, `--full-table` today; the reduced t
 "Reflection-reduced table" below), GMRES restart 30, tolerance 1e-6. Plane windows keep 12.8 mm a side (pixel
 100, 50, 25 µm); the box covers the cell. One solve takes 236 operator applications cold and 149
 warm on every plane size (234 and 147 radial). Mac times are best of 3 with another job running
-at times; box times were taken under the timing lock.
+at times; box times were taken under the timing lock. The boxes are those of 76843cf: a 512²
+window of 25 µm took 1125², and takes 1152² since 5f1d1cf (box sized by FFT cost).
 
 ```bash
 uv run python benchmarks/bench_slab_stages.py --window 256 --pixel 50e-6
@@ -570,7 +571,8 @@ solution, float32 corrections). `cuda.configure(certify=True)` certifies every c
 620.70.10, CUDA 13.3, cuFFT 12.3), each run alone in the queue, load average 1.4–2.3. Same
 working point and march as above but tolerance 1e-5 (the default), g = 5, 5 W; one run of
 slabs 4–6 each, ms per slab (operator calls); "certified" is 7c1d3d5, whose calls and
-residuals `--certify` on the patch repeats to the digits, within 0.4 % of its time.
+residuals `--certify` on the patch repeats to the digits, within 0.4 % of its time. The margin
+was 1e-6; it is 2e-6 since 12fe427 (profiles/2026-12-05-chi-maps.md, "Device margin at g = 10").
 
 ```bash
 uv run --no-sync python benchmarks/bench_slab_march.py --window 512 --method cuda --tolerance 1e-5 [--certify]
@@ -658,8 +660,8 @@ a step.
 The float32 drive formed as ((1 − t) S_i + t S_(i+1) − S0) p_th cancelled where S ≈ S0, so a
 weak beam's classes took the float64 check through the a_c margin above. As on Metal (c59d947),
 the GPU now interpolates (1 − t) D_i + t D_(i+1), D_k = (S_k − S0) p_th formed in float64 on
-the host once per solve (`drive_table` in `native/cuda/solve.cu`), and the margin is 1e-6 for
-every class (`DRIVE_ERROR` and `drive_scale` removed).
+the host once per solve (`drive_table` in `native/cuda/solve.cu`), and the margin is 1e-6 (2e-6
+since 12fe427) for every class (`DRIVE_ERROR` and `drive_scale` removed).
 
 2026-12-04, c56d256 against c56d256 plus the patch in the same queue session, box GPU (RTX 3050,
 driver 620.70.10, CUDA 13.3, cuFFT 12.3), load average 1.8–5.3 (other sessions share the box).
@@ -786,7 +788,8 @@ run alone through its machine's job queue. Mac: Apple clang 21.0.0, `-O3 -fno-ma
 ## Profile records
 
 Dated records of the perf pass, each with its configuration, commands and raw numbers. The
-tables above keep the current figures; these keep how they were reached.
+tables above give each figure with its commit; these records keep how they were reached, and
+each states at its top the later commit that landed or superseded it.
 
 | Record | Subject |
 |---|---|
@@ -800,3 +803,9 @@ tables above keep the current figures; these keep how they were reached.
 | [metal-solve](profiles/2026-12-03-metal-solve.md) | Metal slab solve and its device acceptance |
 | [march-growth](profiles/2026-12-03-march-growth.md) | why the calls per slab grow along z, and the power-scaled start |
 | [coarse-readout](profiles/2026-12-03-coarse-readout.md) | coarse populations with a fine readout: accuracy and cost |
+| [sigma-vc](profiles/2026-12-04-sigma-vc.md) | the solve at the default σ_vc: tolerance, cost and accuracy ([cold](profiles/2026-12-04-sigma-vc-cold.py) and [tolerance](profiles/2026-12-04-sigma-vc-tolerance.py) scripts, [256² march log](profiles/2026-12-04-sigma-vc-march256.jsonl)) |
+| [chi-maps](profiles/2026-12-05-chi-maps.md) | two-beam `chi_maps` on the CPU, Metal and CUDA, and the device margin at g = 10 ([script](profiles/2026-12-05-chi-maps.py), [timers patch](profiles/2026-12-05-chi-maps-timers.patch)) |
+| [operator-reuse](profiles/2026-12-05-operator-reuse.md) | pass 3 of the slab operator reuses pass 1's M y |
+| [krylov-f32](profiles/2026-12-05-krylov-f32.md) | float32 Krylov basis and Krylov dimension 15 for two beams |
+| [pumping-table](profiles/2026-12-05-pumping-table.md) | two-beam pumping table: profile and the structure of the fast block |
+| [pumping-native](profiles/2026-12-05-pumping-native.md) | two-beam pumping table: native per-item kernel and the reflection-reduced table |

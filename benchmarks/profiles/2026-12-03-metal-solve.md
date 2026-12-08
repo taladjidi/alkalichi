@@ -1,5 +1,7 @@
 # Metal slab solve (2026-12-03)
 
+Superseded by 12fe427 (DEVICE_MARGIN 2e-6 where this record says 1e-6) and f20d9ff (default σ_vc 2.5e-17 m²; the runs here are at σ_vc = σ_SE); the quick/ scratch scripts it names were not kept.
+
 `chi_map(..., method="metal")` on the plane grid: float32 restarted GMRES on the Mac GPU (the
 certified scheme of `2026-12-03-mixed-precision.md`), the chunk dots combined and the Givens
 rotations applied on the host in float64, then one float64 residual per velocity class on the
