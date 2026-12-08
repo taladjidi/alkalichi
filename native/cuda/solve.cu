@@ -48,20 +48,10 @@ constexpr int MAX_CORRECTIONS = 3;
 // operator stagnates on its rounding (value borrowed from native/metal/solve.cpp INNER_FLOOR, not
 // measured with cuFFT); AK_MIXED reaches a smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
-// The device margin, a bound on |r32 - r64|, r32 the float32 GMRES's last residual of an AK_MIXED
-// class (formed from its basis or by the float32 operator) and r64 the float64 true residual of
-// the delta it returns, both relative to tau |m (S - S0) p_th|: a class with r32 + DEVICE_MARGIN
-// <= tolerance is accepted without the float64 residual and reports r32 + DEVICE_MARGIN.
-// Measured, not rigorous, with the drive formed from float64 differences (drive_table), on
-// RTX 3050, cuFFT 12.3, tolerance 1e-5: 1e-6 was set at g = 5 ground states (max |r32 - r64|
-// 1.96e-7 over 11250 classes); at g = 10, 19 classes, one- and two-beam, 64^2 and 256^2, beam
-// powers x1 to x1e-5, cold + 4 march slabs (2280 classes), max (r64 - r32) is 1.51e-6, above
-// 1e-6 (5 classes accepted with r64 up to 1.0175e-5), and with 2e-6 it is 1.51e-6, 1.32 times
-// under it, no accepted class above the tolerance (max r64 9.21e-6); the gap is 1.2e-7 to 4e-7
-// at the owner's powers and 1.2e-6 to 1.64e-6 from x1e-2 down (benchmarks/profiles/
-// 2026-12-05-chi-maps.md, "Device margin at g = 10").
-// Same value as native/metal/solve.cpp DEVICE_MARGIN, measured apart (another FFT, another
-// summation order).
+// The device margin, a bound on |r32 - r64| (r32 an AK_MIXED class's last float32 residual, r64
+// its float64 true residual): a class with r32 + DEVICE_MARGIN <= tolerance is accepted without
+// the float64 residual. Measured, not rigorous: 1.32 times the largest r64 - r32 (RTX 3050,
+// benchmarks/profiles/2026-12-05-chi-maps.md); the Metal value is measured apart.
 constexpr double DEVICE_MARGIN = 2e-6;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
