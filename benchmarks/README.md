@@ -21,6 +21,7 @@ timing lock so two runs never share the cores.
 | `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
 | `peak.c` | CPU f64 FMA peak and STREAM triad bandwidth, pthreads |
 | `gpupeak.cu` | GPU f64 and f32 FMA peak and triad bandwidth |
+| `pixel_product.cpp` | the two-axis pixel product (`matvec_bilinear`, g = 10) single-threaded: production loop against unrolled, local accumulators, vector registers (4 + 4 + 2 doubles) and pairs, by table size and access pattern, ns per pixel and GFLOP/s as JSON lines |
 
 ```sh
 uv run python benchmarks/bench_table.py --devices 16
@@ -29,6 +30,8 @@ uv run python benchmarks/precision.py --devices 16
 uv run python benchmarks/bench_stages.py --detuning=0 --threads 16 --peak-gflops 700
 clang -O3 -march=native -pthread -o peak benchmarks/peak.c && ./peak 16
 nvcc -ccbin g++-15 -O3 -arch=sm_86 -o gpupeak benchmarks/gpupeak.cu && ./gpupeak  # CUDA 13.3 rejects gcc 16
+c++ -std=c++20 -O3 -fno-math-errno -ffp-contract=fast -Inative/cpu -Inative/include -o pixel_product benchmarks/pixel_product.cpp && ./pixel_product  # the package's flags (add -mcpu=apple-m1 on the Mac)
+c++ -std=c++20 -O3 -fno-math-errno -ffp-contract=fast -mavx2 -mfma -Inative/cpu -Inative/include -o pixel_product_avx2 benchmarks/pixel_product.cpp && ./pixel_product_avx2  # x86_64: AVX2 + FMA
 ```
 
 ## Machines
@@ -753,6 +756,32 @@ uv run python benchmarks/bench_transport.py --atoms 100000 --step 1e-6 --steps 5
 |---|---|---|---|
 | `bench_trajectory.py` | 10⁴ atoms, sector basis (106 unknowns), h = 1e-7 s, −2 GHz, 5 W peak, best of 3 | 5.0e3 atom-steps/s (1.99 s per step) | 11 squarings; 4.5e7 flop per atom-step nominal, 226 GFLOP/s; max \|δx\| 6.1e-13 against the eigendecomposition |
 | `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | widest record 5 events (one capacity replay at least); measured before the record width was rounded up to a power of two (8 here), not re-timed since |
+
+## Pixel product, `pixel_product.cpp`
+
+The two g = 10 products of one pixel and class (M y, then S x) on one thread, every variant
+behind a non-inlined call as `precondition` and `pump` are in `slab_operator.cpp`; all variants
+agree with an `interpolate`-based reference to 4.2e-17. 2026-12-08, minimum of 20 interleaved
+rounds over a 256² window, Gaussian-beam node pattern, two tables of 42² nodes (2.69 MiB), each
+run alone through its machine's job queue. Mac: Apple clang 21.0.0, `-O3 -fno-math-errno
+-ffp-contract=fast -mcpu=apple-m1`. Box: GCC 16.2.1, the same flags without `-mcpu`, then with
+`-mavx2 -mfma`; two runs each, within 1 % on this row (7 % at worst, random pattern).
+
+| ns per pixel | `runtime` (production) | `unrolled` | `local` | `vector` (4 + 4 + 2) | `pairs` |
+|---|---|---|---|---|---|
+| Mac, NEON | 69.9 | 94.7 | 86.3 | 51.3 (−27 %) | 51.2 (−27 %) |
+| box, SSE2 (the package's build) | 143.1 | 117.5 | 102.3 (−29 %) | 871.2 | 143.1 |
+| box, AVX2 + FMA | 101.4 | 72.7 | 70.3 | 64.0 (−37 %; −55 % against SSE2 `runtime`) | 121.1 |
+
+- No single source form wins everywhere: registers of doubles on the Mac, a fixed g = 10 with
+  local accumulators in the SSE2 build, 4-double registers under AVX2 (GCC lowers them to scalar
+  code without AVX: 6× slower).
+- The accumulators' store and reload through `out` costs 13 % in the SSE2 build (`unrolled`
+  against `local`), 3 % under AVX2.
+- The tables' size is not the limit with a beam-like pattern: 25 KiB to 2.69 MiB change
+  `runtime` by 1 % on the box and 10 % on the Mac. Random nodes at 25 MiB cost 2.9× (Mac) to
+  4.8× (box) and shrink the gains (Mac −11 %, box SSE2 −4 %).
+- This bounds the kernel alone, on one thread: the slab's gain is still to measure.
 
 ## Profile records
 
