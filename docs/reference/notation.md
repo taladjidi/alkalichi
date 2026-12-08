@@ -33,7 +33,7 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
 | $\gamma_c$ | rate of velocity-changing collisions in tier 2, $N\sigma_\mathrm{vc}\langle v_\mathrm{rel}\rangle$ = $R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ (12.2 $R_\mathrm{SE}$ by default): the velocity is redrawn, the internal state kept | s⁻¹ | `Transport.rate`, {func}`~alkalichi.nonlocal_chi.default_transport` |
 | $\sigma_\mathrm{SE}$ | spin-exchange cross-section, 2.05e-18 | m² | {data}`~alkalichi.constants.SPIN_EXCHANGE_CROSS_SECTION` |
-| $\sigma_\mathrm{vc}$ | velocity-changing cross-section, default 2.5e-17 ([Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#page=2)), likely a total cross-section and so an upper bound | m² | {data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, `velocity_changing_cross_section` of {func}`~alkalichi.nonlocal_chi.default_transport` |
+| $\sigma_\mathrm{vc}$ | velocity-changing cross-section, default 2.5e-17; its source and uncertainty are in {doc}`approximations` (tier 3) | m² | {data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, `velocity_changing_cross_section` of {func}`~alkalichi.nonlocal_chi.default_transport` |
 | $T$ | cell temperature | K | `temperature` arguments |
 | $N$ | number density of the isotope, $\eta N_\mathrm{Rb}$ | m⁻³ | `Rates.density` |
 | $N_\mathrm{Rb}$ | number density of all Rb atoms, from the vapour pressure; sets $\Gamma_\mathrm{self}$, $R_\mathrm{SE}$ and $\gamma_c$ | m⁻³ | {func}`~alkalichi.rates.number_density`, `Kinetics.density` |
@@ -41,7 +41,11 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $u$ | most probable speed $\sqrt{2k_BT/m}$ | m/s | {func}`~alkalichi.rates.most_probable_speed`, `Transport.speed` |
 | $ku$ | Doppler width | rad/s | `Rates.doppler_width` |
 | $v$ | atomic velocity along the beam | m/s | velocity classes, `n_velocity` |
-| $\ell$ | mean free path $u/\gamma_c$ | m | — |
+| $\ell$ | transport length $u/\gamma_c$, the most probable speed times the mean time between collisions, 0.248 mm at 150 °C by default; the mean free path $1/(\sqrt2 N\sigma_\mathrm{vc})$, at the mean speed $2u/\sqrt\pi$, is $2/\sqrt\pi$ times longer (0.280 mm) | m | — |
+| $F$, $F'$ | total angular momentum of a ground and of an excited hyperfine level, as in F = 2 → F′ = 3 | — | — |
+| $G$, $\tilde G(q)$ | transport kernel of tier 2, $F = G\circledast Q$ ([Skupin et al., eq. (10)](https://arxiv.org/pdf/physics/0612200v1#page=3)), and its Fourier transform, $\tilde G(0) = 1/\gamma_c$ | s/m², s | {func}`~alkalichi.ballistic.kernel`, {func}`~alkalichi.ballistic.kernel_multiplier` |
+| $S$, $S_j$ | local pumping generator of tier 2 at the intensity $I$, of the Doppler class $j$ | s⁻¹ | `generator` of {class}`~alkalichi.pumping.PumpingTable` |
+| $M$, $Q$ | Maxwellian of $v_\perp$, $e^{-v_\perp^2/u^2}/\pi u^2$, and source $Q = (\gamma_c + S)F + s$ of the tier-2 kinetic equation | s²/m², s⁻¹ | {doc}`../derivations/ballistic-kernel` |
 | $w$ | beam waist, 1/e² intensity radius | m | `waist` arguments |
 | $R$, $L$ | inner radius and length of the cell | m | `Transport.cell_radius`; $L$ = 0.2 m in these pages |
 | $q$ | transverse Fourier wavenumber of tier 2 | rad/m | `PlaneGrid.wavenumber()` |
@@ -78,6 +82,11 @@ letters are used again, with the meaning below, on the pages named:
 | Letter | Other meaning | Where |
 |---|---|---|
 | $w$ | Faddeeva function $w(z) = e^{-z^2}\operatorname{erfc}(-iz)$, always written with its argument | {doc}`../derivations/doppler` |
+| $F$, $F_j$ | ground populations of tier 2 averaged over $v_\perp$, of the Doppler class $j$ | {doc}`../explanation/nonlocal`, {doc}`../derivations/ballistic-kernel` |
+| $F(x)$ | Dawson integral | {doc}`../derivations/doppler` |
+| $G(z)$ | Doppler average $\langle 1/(z - x)\rangle$ over the Gaussian $x$ | {doc}`../derivations/doppler` |
+| $S$ | $P_g - P_e$, which flips the sign of the optical coherences | {doc}`../derivations/poles` |
+| $S_i$, $S_j$, $S_k$ | relative strength factor of a hyperfine transition | {doc}`../explanation/saturated-absorption`, {doc}`../derivations/saturated-absorption` |
 | $R$ | light-coupling matrix of the Liouvillian $L(\Omega) = A + \Omega R$, and its blocks $R_{eo}$, $R_{oe}$ | {doc}`../explanation/poles`, {doc}`../derivations/poles` |
 | $L$ | Liouvillian | {doc}`../explanation/poles`, {doc}`../explanation/nonlocal` |
 | $L_q$ | jump operators of spontaneous emission, $q \in \{-1, 0, 1\}$ | {doc}`../explanation/obe`, {doc}`../derivations/poles` |

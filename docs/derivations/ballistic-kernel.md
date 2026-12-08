@@ -117,7 +117,7 @@ sp.Eq(sp.Function(r"\tilde G")(q), multiplier)
 
 that is, with
 [`erfcx`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.erfcx.html)$(z) = e^{z^2}\operatorname{erfc}(z)$
-and the mean free path $\ell = u/\gamma_c$,
+and the transport length $\ell = u/\gamma_c$,
 
 $$
 \tilde G(q) = \frac{\sqrt\pi}{qu}\,\operatorname{erfcx}\!\left(\frac{\gamma_c}{qu}\right)
@@ -219,7 +219,7 @@ assert all(share < 1 for share in shares.values())
 assert SHARE_AT_MEAN_FREE_PATH[0] < shares[1.0] < SHARE_AT_MEAN_FREE_PATH[1]
 ```
 
-When the waist is of the order of the mean free path, the beam probes $q\ell \sim 1$, where
+When the waist is of the order of $\ell$, the beam probes $q\ell \sim 1$, where
 diffusion misses about a third of the response: the transport has to keep the full
 $\tilde G(q)$. In {doc}`../explanation/nonlocal` at 150 °C this is the 2.23 mm waist with
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ($\ell$ = 3.03 mm), and beams a few times

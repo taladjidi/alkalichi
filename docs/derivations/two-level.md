@@ -287,4 +287,5 @@ print(f"largest relative difference: chi {chi_error:.1e}, d chi / d I at I = 0 {
 ```
 
 The solver reproduces the closed forms to rounding. The test suite checks the same
-closed form of $\chi$ without transit on every solver (`tests/test_steady.py`).
+closed form of $\chi$ without transit on both float64 solvers, `"float64"` and `"mixed"`
+(`tests/test_steady.py`).
