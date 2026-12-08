@@ -50,9 +50,10 @@ constexpr int64_t LANES =
 // Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1 (256,
 // 1024 and 4096 time alike in bench_slab_march.py).
 constexpr int64_t FORM_BLOCK = 1024;
-// Doubles per pool task of ak_combine: 2 MiB, one x86-64 transparent huge page, so each huge page
-// of a new out is first touched by at most two threads (SWEEP_CHUNK tasks, where many threads
-// fault one page: 0.094 s against 0.032 s for 128 MB on 8 threads).
+// Doubles per pool task of ak_combine: 2 MiB, one x86-64 transparent huge page. NumPy does not
+// align out to 2 MiB, so a task straddles two huge pages and each is first touched by at most two
+// threads (SWEEP_CHUNK tasks, where many threads fault one page: 0.094 s against 0.032 s for 128 MB
+// on 8 threads).
 constexpr int64_t COMBINE_CHUNK = 262144;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;

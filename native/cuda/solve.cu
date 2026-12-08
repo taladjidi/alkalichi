@@ -48,9 +48,10 @@ constexpr int MAX_CORRECTIONS = 3;
 // operator stagnates on its rounding (value borrowed from native/metal/solve.cpp INNER_FLOOR, not
 // measured with cuFFT); AK_MIXED reaches a smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? 1e-6 : 0.0;
-// The device margin, a bound on |r32 - r64| (r32 an AK_MIXED class's last float32 residual, r64
-// its float64 true residual): a class with r32 + DEVICE_MARGIN <= tolerance is accepted without
-// the float64 residual. Measured, not rigorous: 1.32 times the largest r64 - r32 (RTX 3050,
+// The device margin, a bound on |r32 - r64| (r32 an AK_MIXED class's last float32 residual, r64 its
+// float64 true residual, both relative to tau |m (S - S0) p_th|): a class with r32 + DEVICE_MARGIN
+// <= tolerance is accepted without the float64 residual and reports r32 + DEVICE_MARGIN. Measured,
+// not rigorous: 1.32 times the largest r64 - r32 (RTX 3050,
 // benchmarks/profiles/2026-12-05-chi-maps.md); the Metal value is measured apart.
 constexpr double DEVICE_MARGIN = 2e-6;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
