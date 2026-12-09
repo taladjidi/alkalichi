@@ -74,11 +74,11 @@ MARCH_SLABS = (
     5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
 )
 TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
-FAINT = 1e-3  # intensity / first table node: a drive formed from S and S0 is off by up to 10.9 times itself in float32 (class 22), by 3.4e-8 in float64; at 1e-6 the float64 one (jax, native, the float64 solve) is already off by 2.7e-5 (class 20), above the tolerance
-VERY_FAINT = 1e-9  # intensity / first table node: the float64 drive from S and S0 is off by 3e-2 here (native/cuda/solve.cu DEVICE_MARGIN)
+FAINT = 1e-3  # intensity / first table node: formed from S and S0, a drive was off by up to 10.9 times itself in float32 (class 22) and by 3.4e-8 in float64; every method now interpolates the float64 table (native/cpu/slab_tables.h drive_table)
+VERY_FAINT = 1e-9  # intensity / first table node: the float64 drive from S and S0 was off by 3e-2 here at e13af42 (native/cuda/solve.cu DEVICE_MARGIN)
 LINEAR_FAINT = 1e-6  # intensity / first table node of the linearity test's reference: nonlinear by O(1e-6), below SOLVE_TOLERANCE
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
-FAINT_POWER = 0.01  # W; formed in float32 from S and S0, the drive cancelled where S ~ S0 and put up to 2.4e-5 between the weak classes' float32 and float64 residuals at 0.01 W (benchmarks/README.md "Device acceptance"); native/cuda/solve.cu drive_table keeps them within DEVICE_MARGIN
+FAINT_POWER = 0.01  # W; formed in float32 from S and S0, the drive cancelled where S ~ S0 and put up to 2.4e-5 between the weak classes' float32 and float64 residuals at 0.01 W (benchmarks/README.md "Device acceptance"); native/cpu/slab_tables.h drive_table keeps them within DEVICE_MARGIN
 DEVICE_MARGIN = 2e-6  # native/cuda/solve.cu DEVICE_MARGIN: a device-accepted class reports its float32 residual + this
 AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.h
 AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
@@ -264,7 +264,7 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
 def test_mixed_accepts_a_drive_that_cancels_in_float32():
     """A uniform beam of FAINT x the first table node: formed in float32 from S and S0, its drive is wrong.
 
-    The device interpolates (S_k - S0) p_th formed in float64 (native/cuda/solve.cu drive_table):
+    The device interpolates (S_k - S0) p_th formed in float64 (native/cpu/slab_tables.h drive_table):
     every class is accepted on the device and the deviation is the float64 solve's.
     """
     medium, _ = plane_medium(SMALL_WINDOW)
@@ -318,7 +318,7 @@ def test_mixed_deviation_is_linear_in_a_very_faint_beam():
 def test_mixed_accepts_the_weak_classes_of_a_faint_beam():
     """At FAINT_POWER, where S ~ S0, every class is accepted on the device within DEVICE_MARGIN.
 
-    The float32 drive interpolates (S_k - S0) p_th formed in float64 (native/cuda/solve.cu
+    The float32 drive interpolates (S_k - S0) p_th formed in float64 (native/cpu/slab_tables.h
     drive_table), so it does not cancel: no class is certified, the jax residual meets the
     tolerance and the reported one exceeds it by at least half of DEVICE_MARGIN.
     """

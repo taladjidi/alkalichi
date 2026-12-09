@@ -78,6 +78,7 @@ struct Vectors {
 struct Krylov {
     const Slab& s;
     ClassTables k;
+    const double* drive_rows; // the class's [n_nodes][n_defect][g] D_k (drive_table)
     int32_t threads;
     Vectors vec;
     double* delta;
@@ -381,12 +382,12 @@ struct Residual {
 
 // r = b - A M y in one convolution (ResidualRows), delta = M y. y null is y = 0: r = b, the
 // right-hand side, not counted as an operator call and timed in the setup stage.
-Residual true_residual(Krylov& kr, const double* thermal, const double* y, double* r) {
+Residual true_residual(Krylov& kr, const double* y, double* r) {
     std::vector<double> sums(static_cast<std::size_t>(RESIDUAL_SUMS * kr.s.box_x), 0.0);
     double ms[AK_SLAB_STAGES] = {};
-    convolve_box(kr.s,
-                 ResidualRows(kr.s, kr.k, thermal, y, r, kr.vec.stride, kr.delta, sums.data()),
-                 kr.s.n_ground, kr.threads, ms);
+    convolve_box(
+        kr.s, ResidualRows(kr.s, kr.k, kr.drive_rows, y, r, kr.vec.stride, kr.delta, sums.data()),
+        kr.s.n_ground, kr.threads, ms);
     if (y != nullptr) {
         ++kr.calls;
         for (int i = 0; i < AK_SLAB_STAGES; ++i) {
@@ -416,8 +417,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
         std::fill(kr.vec.y, kr.vec.y + kr.vec.n, 0.0);
     }
     double* r = kr.vec.work;
-    const Residual first =
-        true_residual(kr, problem.thermal, initial != nullptr ? kr.vec.y : nullptr, r);
+    const Residual first = true_residual(kr, initial != nullptr ? kr.vec.y : nullptr, r);
     const double reference = tau * first.drive; // the deviation the drive builds in one dwell
     if (reference == 0.0) {
         std::fill(kr.delta, kr.delta + kr.s.n_ground * kr.s.pixels, 0.0);
@@ -437,7 +437,7 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
             r_norm = *formed;
         } else {
             // the true residual, the next cycle's r0
-            r_norm = true_residual(kr, problem.thermal, kr.vec.y, r).norm;
+            r_norm = true_residual(kr, kr.vec.y, r).norm;
         }
     }
     return r_norm / reference;
@@ -448,9 +448,11 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
                 double* deviation, double* chi, ak_slab_report& report) {
     const int32_t threads = apply_threads(s, ctx);
     Clock::time_point start = Clock::now();
+    const std::vector<double> drives = drive_table(s, p.thermal);
     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
         lookup_nodes(s, p.intensity, threads);
-        report.tau = dwell_time(s, drive_strength(s, p.thermal, threads).data(), threads, nullptr);
+        report.tau =
+            dwell_time(s, drive_strength(s, drives.data(), threads).data(), threads, nullptr);
         finish_prepare(s, report.tau, threads);
     } else {
         report.tau = dwell_time(s, p.intensity, threads, nullptr);
@@ -478,6 +480,7 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         Krylov kr{s,
                   class_tables(s, v),
+                  drives.data() + v * s.n_nodes * s.n_defect * s.n_ground,
                   threads,
                   {n, stride, s.pixels, p.restart, basis, y, y + n, partial},
                   deviation + v * packed,

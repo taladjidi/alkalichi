@@ -73,7 +73,7 @@ def _class_calls(
     medium, slab, shapes, drive, tau: float, velocity: int, tolerance: float
 ):
     """Operator calls and relative residual of the cold solve of one velocity class."""
-    generator, _, _, rhs, _ = slab
+    generator, _, _, rhs, _, _ = slab
     window_shape, _, offset = shapes
     one = slice(velocity, velocity + 1)
     counted = tree_util.Partial(_counted, inner=medium.convolve)
@@ -122,8 +122,7 @@ def main() -> None:
     slab = _slab(medium, _beam(grid, args.power, args.waist), shapes)
     dwell = float(slab[4])
     window_shape, _, offset = shapes
-    drive = _drive_norms(slab[0], jnp.asarray(medium.outside), jnp.asarray(medium.table.thermal), medium.mask,
-                         window_shape, offset)  # fmt: skip
+    drive = _drive_norms(slab[5], medium.mask, window_shape, offset)
     taus = dict(zip(PRECONDITIONERS, (dwell, 1.0 / medium.transport.rate), strict=True))
     print(json.dumps({
         "machine": platform.machine(), "jax": jax.__version__, "temperature_k": T_OWNER, "detuning_hz": DETUNING,

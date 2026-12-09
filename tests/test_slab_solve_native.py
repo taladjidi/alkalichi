@@ -213,7 +213,7 @@ def test_dwell_time_matches_jax():
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     grid, table = medium.grid, medium.table
-    *_, tau = _slab_data(
+    *_, tau, _ = _slab_data(
         intensity, table.intensities, table.generator, table.readout, table.trace,
         table.thermal, medium.convolve, medium.mask, medium.weight, grid.window_shape(),
         tuple(grid.box_shape), tuple(grid.offset),

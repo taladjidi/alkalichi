@@ -420,13 +420,21 @@ def _dwell_time(intensity, convolve, weight) -> Array:
     return jnp.where(norm > 0, spread / jnp.where(norm > 0, norm, 1.0), 0.0)
 
 
-def _drive_norms(generator, outside, thermal, mask, window_shape, offset) -> Array:
-    """|m (S - S0) p_th| on the window per class: generator (n_v, g, h, *grid), outside (n_v, g, h)."""
-    dark = outside[..., *([None] * len(offset))]
-    drive = crop(mask, window_shape, offset) * jnp.einsum(
-        "vgh...,h->vg...", generator - dark, thermal
-    )
-    return jnp.sqrt(jnp.sum(drive * drive, axis=tuple(range(1, drive.ndim))))
+def _drive_norms(drive, mask, window_shape, offset) -> Array:
+    """|m (S - S0) p_th| on the window per class: drive (n_v, g, *grid) of _slab_data."""
+    masked = crop(mask, window_shape, offset) * drive
+    return jnp.sqrt(jnp.sum(masked * masked, axis=tuple(range(1, masked.ndim))))
+
+
+def _node_drive(generator, thermal) -> Array:
+    """D_k = (S_k - S0) p_th per node, (*nodes, n_v, g), S0 the first node (I = 0).
+
+    Formed per node and then interpolated, its rounding is relative to D, not to S0 p_th,
+    which cancels in ((1 - t) S_i + t S_(i+1) - S0) p_th where S ~ S0 (a weak beam); as the
+    libraries' drive_table (native/cpu/slab_tables.h).
+    """
+    dark = generator[(0,) * (generator.ndim - 3)]
+    return jnp.einsum("...gh,h->...g", generator - dark, thermal)
 
 
 def _pixel_inverse(generator, tau) -> Array:
@@ -452,10 +460,11 @@ def _slab_data(
     box_shape,
     offset,
 ):
-    """Per-pixel generator, readout and trace on the window; right-hand side; dwell time.
+    """Per-pixel generator, readout and trace on the window; right-hand side; dwell time; drive.
 
-    The drive S p_th + s equals (S - S0) p_th because the dark cell is stationary
-    (S0 p_th + s = 0); this form is exactly zero in the dark, free of rounding.
+    The drive, (n_velocity, n_g, *grid) on the window, is returned last. The drive S p_th + s equals (S - S0) p_th because the dark cell is stationary
+    (S0 p_th + s = 0); it interpolates the node drives (S_k - S0) p_th (_node_drive), exactly
+    zero in the dark and rounded relative to itself.
     """
     n_grid = len(offset)
     index, weight_node = interpolation_weights(nodes, intensity)
@@ -466,17 +475,15 @@ def _slab_data(
         interpolate_rows(readout, index, weight_node), n_grid
     )
     pixel_trace = _move_grid_last(interpolate_rows(trace, index, weight_node), n_grid)
-    thermal_window = jnp.broadcast_to(
-        thermal[None, :, *([None] * n_grid)], pixel_trace.shape
+    drive = _move_grid_last(
+        interpolate_rows(_node_drive(generator, thermal), index, weight_node), n_grid
     )
-    dark = generator[0][..., *([None] * n_grid)]
-    drive = _apply_generator(pixel_generator - dark, thermal_window)
     window_mask = crop(mask, window_shape, offset)
     rhs = mask * convolve(embed(window_mask * drive, box_shape, offset))
     tau = _dwell_time(
         embed(window_mask * intensity, box_shape, offset), convolve, weight
     )
-    return pixel_generator, pixel_readout, pixel_trace, rhs, tau
+    return pixel_generator, pixel_readout, pixel_trace, rhs, tau, drive
 
 
 def _solve_class(
@@ -1213,7 +1220,7 @@ def _jax_chi_map(
     box_shape = tuple(grid.box_shape)
     offset = tuple(grid.offset)
     thermal = jnp.asarray(table.thermal)
-    generator, readout, trace, rhs, tau = _slab_data(
+    generator, readout, trace, rhs, tau, drive = _slab_data(
         intensity,
         jnp.asarray(table.intensities),
         jnp.asarray(table.generator),
@@ -1231,7 +1238,7 @@ def _jax_chi_map(
     intensity_sum = float(np.sum(np.asarray(intensity)))
     guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
-        medium, generator, rhs, tau, guess, initial, intensity_sum, tolerance
+        medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance
     )
     return _chi(
         crop(state.deviation, window_shape, offset), thermal, readout, trace
@@ -1241,6 +1248,7 @@ def _jax_chi_map(
 def _jax_state(
     medium: "NonlocalMedium | TwoBeamMedium",
     generator: Array,
+    pixel_drive: Array,
     rhs: Array,
     tau: Array,
     guess: Array,
@@ -1253,6 +1261,7 @@ def _jax_state(
     Args:
         medium: One-beam or two-beam medium.
         generator: Per-pixel S on the window, (n_velocity, n_g, n_g, *window).
+        pixel_drive: Per-pixel (S - S0) p_th on the window, (n_velocity, n_g, *window).
         rhs: Right-hand side on the box, (n_velocity, n_g, *box).
         tau: Dwell time of the preconditioner, s.
         guess: Initial deviation on the box.
@@ -1272,10 +1281,7 @@ def _jax_state(
     if float(jnp.linalg.norm(rhs)) == 0.0:
         state = _next_state(initial, jnp.zeros_like(rhs), 0.0, intensity_sum)
     else:
-        thermal = jnp.asarray(medium.table.thermal)
-        drive = _drive_norms(
-            generator, medium.outside, thermal, medium.mask, window_shape, offset
-        )
+        drive = _drive_norms(pixel_drive, medium.mask, window_shape, offset)
         arguments = (
             rhs,
             guess,
@@ -1829,7 +1835,7 @@ def _two_beam_slab_data(
     box_shape,
     offset,
 ):
-    """Per-pixel generator, readouts and trace on the window; right-hand side; dwell time.
+    """Per-pixel generator, readouts and trace on the window; right-hand side; dwell time; drive.
 
     As _slab_data, with bilinear interpolation in (I_f, I_d) (interpolate_grid). The dwell
     time is that of the drive map |(S - S0) s_th| per pixel, over classes and coordinates: for
@@ -1847,18 +1853,16 @@ def _two_beam_slab_data(
         for readout in readouts
     )
     pixel_trace = _move_grid_last(interpolate_grid(trace, *weights), n_grid)
-    thermal_window = jnp.broadcast_to(
-        thermal[None, :, *([None] * n_grid)], pixel_trace.shape
+    drive = _move_grid_last(
+        interpolate_grid(_node_drive(generator, thermal), *weights), n_grid
     )
-    dark = generator[0, 0][..., *([None] * n_grid)]
-    drive = _apply_generator(pixel_generator - dark, thermal_window)
     window_mask = crop(mask, window_shape, offset)
     rhs = mask * convolve(embed(window_mask * drive, box_shape, offset))
     strength = jnp.sqrt(jnp.sum(drive * drive, axis=(0, 1)))
     tau = _dwell_time(
         embed(window_mask * strength, box_shape, offset), convolve, weight
     )
-    return pixel_generator, pixel_readouts, pixel_trace, rhs, tau
+    return pixel_generator, pixel_readouts, pixel_trace, rhs, tau, drive
 
 
 def _native_chi_maps(
@@ -1902,7 +1906,7 @@ def _jax_chi_maps(
     window_shape = grid.window_shape()
     offset = tuple(grid.offset)
     thermal = jnp.asarray(table.thermal)
-    generator, readouts, trace, rhs, tau = _two_beam_slab_data(
+    generator, readouts, trace, rhs, tau, drive = _two_beam_slab_data(
         (fluid, defect),
         (jnp.asarray(table.fluid_intensities), jnp.asarray(table.defect_intensities)),
         jnp.asarray(table.generator),
@@ -1919,7 +1923,7 @@ def _jax_chi_maps(
     intensity_sum = float(np.sum(np.asarray(fluid)) + np.sum(np.asarray(defect)))
     guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
-        medium, generator, rhs, tau, guess, initial, intensity_sum, tolerance
+        medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance
     )
     window = crop(state.deviation, window_shape, offset)
     return {

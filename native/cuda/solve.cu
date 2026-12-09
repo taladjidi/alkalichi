@@ -13,10 +13,10 @@
 //
 // AK_F32 and AK_MIXED run the GMRES in float32 (vectors, operator, transforms; dots summed in
 // float32 per thread, float64 beyond; Givens rotations on the host in float64), then delta = M y in
-// float64; their drive interpolates D_k = (S_k - S0) p_th formed in float64 (drive_table), so that
-// S ~ S0 (a weak beam) does not cancel in float32. AK_MIXED accepts a class on the device when its
-// float32 GMRES's last residual (formed from the basis, or by the float32 operator) plus
-// DEVICE_MARGIN meets the tolerance, its GMRES aiming DEVICE_MARGIN below it; any other class
+// float64. Every drive interpolates D_k = (S_k - S0) p_th formed in float64 (drive_table, narrowed
+// for float32), so that S ~ S0 (a weak beam) does not cancel. AK_MIXED accepts a class on the
+// device when its float32 GMRES's last residual (formed from the basis, or by the float32 operator)
+// plus DEVICE_MARGIN meets the tolerance, its GMRES aiming DEVICE_MARGIN below it; any other class
 // (every class with ak_cuda_options.certify or under a tolerance that would aim it below
 // STOP_FLOOR, a drive that is 0 in float32; the GMRES then aiming at the tolerance) is certified:
 // one float64 true residual of delta, and while it misses the tolerance (at most MAX_CORRECTIONS
@@ -82,10 +82,10 @@ template <class T> struct Krylov {
     int64_t v;
     int64_t n;
     int32_t restart;
-    T* basis;         // [restart + 1][n] U_i
-    const T* thermal; // [g] on the device; null: no drive (a correction) or the table's
-    const T* table;   // [n_nodes][g] D_k of class v (drive_table); null: thermal's drive
-    const T* rhs;     // [n] a correction's right-hand side, or null
+    T* basis; // [restart + 1][n] U_i
+    const T*
+        table; // [n_nodes][n_defect][g] D_k of class v (drive_table); null: no drive (a correction)
+    const T* rhs; // [n] a correction's right-hand side, or null
     T* y;
     T* stored; // M y of the operator calls; the formed residual
     T* x;      // M y of a true residual: delta for double, stored for float
@@ -103,7 +103,7 @@ template <class T> struct Krylov {
     Residual true_residual_of(const T* from) {
         const bool call = from != nullptr;
         calls += call ? 1 : 0;
-        const ResidualTerms<T, T> terms{thermal, table, rhs, false, call, call};
+        const ResidualTerms<T, T> terms{table, rhs, false, call, call};
         return true_residual<T, T>(s, stream, clock, sweeps, v, terms, from, x, column(0));
     }
 
@@ -157,8 +157,8 @@ template <class T> struct Krylov {
 
 // r = b - A delta in float64 (one convolution, timed as setup, not an operator call), written
 // in float32 as the next correction's right-hand side.
-Residual certify(Krylov<float>& kr, const double* thermal, float* rhs) {
-    const ResidualTerms<double, float> terms{thermal, nullptr, nullptr, true, false, false};
+Residual certify(Krylov<float>& kr, const double* wide_table, float* rhs) {
+    const ResidualTerms<double, float> terms{wide_table, nullptr, true, false, false};
     return true_residual<double, float>(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, terms, kr.delta,
                                         nullptr, rhs);
 }
@@ -200,9 +200,9 @@ std::optional<double> device_bound(double residual, double reference, std::optio
 // The float64 residual of an AK_MIXED class's delta and its float32 corrections (at most
 // MAX_CORRECTIONS), as solve_class leaves it: delta = M y.
 ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, double tau,
-                            const double* wide_thermal, float* rhs) {
+                            const double* wide_table, float* rhs) {
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(float);
-    const Residual verdict = certify(kr, wide_thermal, rhs);
+    const Residual verdict = certify(kr, wide_table, rhs);
     double wide_norm = verdict.norm;
     const double wide_reference = tau * verdict.drive;
     if (wide_reference == 0.0) { // no drive in float64 either: delta = 0 is the solution
@@ -211,7 +211,6 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
     const double wide_atol = problem.tolerance * wide_reference;
     for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
         Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, U_0 = r
-        fix.thermal = nullptr;
         fix.table = nullptr;
         fix.rhs = rhs;
         fix.r0 = wide_norm;
@@ -224,19 +223,19 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
         kr.calls = fix.calls;
         kr.moved = fix.moved;
         kr.formed = fixed.formed;
-        wide_norm = certify(kr, wide_thermal, rhs).norm;
+        wide_norm = certify(kr, wide_table, rhs).norm;
     }
     return {wide_norm / wide_reference, !(wide_norm > wide_atol), true};
 }
 
 // GMRES for one class, as the CPU's: b - A M y from the operator, or formed from the last cycle's
-// basis when that met the tolerance. For float, delta = M y in float64; then with `wide_thermal`
+// basis when that met the tolerance. For float, delta = M y in float64; then with `wide_table`
 // (AK_MIXED) the class is accepted on the device (with a `margin`, device_margin, the GMRES
 // aiming that margin below the tolerance) or certified in float64 (certified_class); a drive that
 // is 0 in float32 is judged, and solved, from its float64 residual.
 template <class T>
 ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const double* initial,
-                        double tau, const double* wide_thermal, T* rhs,
+                        double tau, const double* wide_table, T* rhs,
                         std::optional<double> margin) {
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(T);
     if (initial != nullptr) {
@@ -259,7 +258,7 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
         if (reference != 0.0) {
             apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
         }
-        if (wide_thermal == nullptr) { // AK_F32: the float32 GMRES's own residual
+        if (wide_table == nullptr) { // AK_F32: the float32 GMRES's own residual
             return {result.residual, true, false};
         }
         const std::optional<double> bound =
@@ -267,50 +266,40 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
         if (bound.has_value()) {
             return {*bound, true, false};
         } else {
-            return certified_class(kr, problem, tau, wide_thermal, rhs);
+            return certified_class(kr, problem, tau, wide_table, rhs);
         }
     }
-}
-
-// The float32 drive table of the problem's thermal populations (drive_table).
-std::vector<float> drive_table_of(const CudaSlab& s, const double* thermal) {
-    std::vector<float> table(
-        static_cast<std::size_t>(s.n_velocity * s.n_nodes * s.n_defect * s.n_ground));
-    drive_table(s, thermal, table.data());
-    return table;
 }
 
 // Entries of one trace table, [n_nodes][n_defect][V][g] (a readout table has twice as many reals).
 int64_t table_size(const CudaSlab& s) { return s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; }
 
-// The problem's host arrays the kernels read, on the device; the float32 drive as its table.
+// The problem's host arrays the kernels read, on the device, with its drive table.
 struct ProblemTables {
     Device<double> intensity, thermal, readout, trace; // readout: n_readouts tables
-    Device<float> drive;                               // [V][n_nodes][n_defect][g] drive_table
+    Device<double> wide_drive;                         // [V][n_nodes][n_defect][g] drive_table
+    Device<float> drive;                               // wide_drive narrowed
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
+        : ProblemTables(s, p, stream, drive_table(s, p.thermal)) {}
+    ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream,
+                  const std::vector<double>& table)
         : intensity(
               device_copy(p.intensity, (s.n_defect > 1 ? 2 : 1) * s.window_x * s.window_y, stream)),
           thermal(device_copy(p.thermal, s.n_ground, stream)),
           readout(device_copy(p.readout, AK_COMPLEX_PARTS * p.n_readouts * table_size(s), stream)),
           trace(device_copy(p.trace, table_size(s), stream)),
-          drive(device_copy(drive_table_of(s, p.thermal).data(), table_size(s), stream)) {}
+          wide_drive(device_copy(table.data(), table_size(s), stream)),
+          drive(device_copy(std::vector<float>(table.begin(), table.end()).data(), table_size(s),
+                            stream)) {}
 };
 
-// The device thermal populations of the drive in T: float64's; none in float32 (its table).
-template <class T> const T* thermal_of(const ProblemTables& tables) {
-    if constexpr (std::is_same_v<T, float>) {
-        return nullptr;
-    } else {
-        return tables.thermal.get();
-    }
-}
-
-// Class v's rows of the float32 drive table in T; none in float64 (its thermal populations).
+// Class v's rows of the drive table in T: float64's, or narrowed to float32.
 template <class T> const T* table_of(const CudaSlab& s, const ProblemTables& tables, int64_t v) {
+    const int64_t rows = v * s.n_nodes * s.n_defect * s.n_ground;
     if constexpr (std::is_same_v<T, float>) {
-        return tables.drive.get() + v * s.n_nodes * s.n_defect * s.n_ground;
+        return tables.drive.get() + rows;
     } else {
-        return nullptr;
+        return tables.wide_drive.get() + rows;
     }
 }
 
@@ -345,9 +334,9 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     T* y = basis + (restart + 1) * n;
     T* stored = y + n;
     T* rhs = std::is_same_v<T, float> ? stored + n : nullptr;
-    const double* wide_thermal = ctx.precision == AK_MIXED ? tables.thermal.get() : nullptr;
+    const bool mixed = ctx.precision == AK_MIXED;
     const std::optional<double> margin =
-        device_margin(wide_thermal != nullptr && options().certify == 0, p.tolerance);
+        device_margin(mixed && options().certify == 0, p.tolerance);
     bool met = true;
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
@@ -357,25 +346,14 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
         } else {
             x = stored;
         }
-        Krylov<T> kr{s,
-                     stream,
-                     clock,
-                     sweeps,
-                     v,
-                     n,
-                     p.restart,
-                     basis,
-                     thermal_of<T>(tables),
-                     table_of<T>(s, tables, v),
-                     nullptr,
-                     y,
-                     stored,
-                     x,
-                     delta,
-                     report.stage_ms};
+        Krylov<T> kr{s,         stream, clock,
+                     sweeps,    v,      n,
+                     p.restart, basis,  table_of<T>(s, tables, v),
+                     nullptr,   y,      stored,
+                     x,         delta,  report.stage_ms};
         const ClassResult result =
             solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau,
-                        wide_thermal, rhs, margin);
+                        mixed ? table_of<double>(s, tables, v) : nullptr, rhs, margin);
         report.residual = worst(report.residual, result.residual);
         met = met && result.met;
         report.checked_classes += result.checked ? 1 : 0;
@@ -393,7 +371,7 @@ double prepare_solve(CudaSlab& s, const ak_context& ctx, const ProblemTables& ta
     if (s.n_defect > 1) {
         lookup_nodes(s, stream, tables.intensity.get());
         const Device<double> strength = device<double>(s.window_x * s.window_y);
-        drive_strength(s, stream, tables.thermal.get(), strength.get());
+        drive_strength(s, stream, tables.wide_drive.get(), strength.get());
         const double tau = dwell_time(s, stream, strength.get());
         finish_prepare(s, ctx, tau);
         return tau;

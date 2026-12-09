@@ -261,9 +261,9 @@ def _slab(medium, intensity, shapes):
 
 def _solve(medium, slab, initial, convolve, shapes, tolerance: float):
     """The linear solve of chi_map to the relative residual tolerance, for a given convolution."""
-    generator, _, _, rhs, tau = slab
+    generator, _, _, rhs, tau, pixel_drive = slab
     window_shape, _, offset = shapes
-    drive = _drive_norms(generator, medium.outside, medium.table.thermal, medium.mask, window_shape, offset)  # fmt: skip
+    drive = _drive_norms(pixel_drive, medium.mask, window_shape, offset)
     return solve_classes(rhs, initial, tolerance, tau, drive, convolve, medium.mask, generator, jnp.asarray(medium.outside),
                          medium.transport.rate, window_shape, offset, KRYLOV_DIMENSION, MAX_RESTARTS)  # fmt: skip
 
@@ -287,7 +287,7 @@ def _counted_calls(medium, slab, initial, shapes, tolerance: float) -> int:
 
 def _stage_times(medium, slab, shapes, repeats: int) -> dict[str, float]:
     """Seconds of each stage on one velocity class."""
-    generator, _, _, rhs, tau = slab
+    generator, _, _, rhs, tau, _ = slab
     window_shape, _, offset = shapes
     one, field, outside = generator[:1], rhs[:1], jnp.asarray(medium.outside)[:1]
     inverse = jax.jit(_pixel_inverse)

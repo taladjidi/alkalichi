@@ -41,9 +41,9 @@ template <class Y> class OperatorRows : public RowWork {
 // sums[2 x + 1] = |m (S - S0) p_th|^2 over its window part.
 class ResidualRows : public RowWork {
   public:
-    ResidualRows(const Slab& s, ClassTables k, const double* thermal, const double* y, double* out,
+    ResidualRows(const Slab& s, ClassTables k, const double* table, const double* y, double* out,
                  int64_t stride, double* stored, double* sums)
-        : s_(s), k_(k), thermal_(thermal), y_(y), out_(out), stride_(stride), stored_(stored),
+        : s_(s), k_(k), table_(table), y_(y), out_(out), stride_(stride), stored_(stored),
           sums_(sums) {}
     void fill(int64_t x, double* rows) const override;
     void drain(int64_t x, const double* rows) const override;
@@ -51,7 +51,7 @@ class ResidualRows : public RowWork {
   private:
     const Slab& s_;
     ClassTables k_;
-    const double* thermal_;
+    const double* table_; // the class's [n_nodes][n_defect][g] D_k (slab_tables.h drive_table)
     const double* y_;
     double* out_;
     int64_t stride_;
@@ -64,8 +64,8 @@ class ResidualRows : public RowWork {
 double dwell_time(const Slab& s, const double* intensity, int32_t threads, double* stage_ms);
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy], over the classes and ground states:
 // the map whose dwell time a slab of two intensity axes takes (nonlocal_chi._two_beam_slab_data).
-// Needs lookup_nodes.
-std::vector<double> drive_strength(const Slab& s, const double* thermal, int32_t threads);
+// Needs lookup_nodes; table = drive_table.
+std::vector<double> drive_strength(const Slab& s, const double* table, int32_t threads);
 
 // delta ([g][P]) = M y (y of `stride`) of one class: the interpolated M per window pixel, M0 off
 // the window (the x = M y that OperatorRows stores, without the pump and the convolution). Needs

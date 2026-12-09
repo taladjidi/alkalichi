@@ -226,9 +226,9 @@ kernel void multiply(constant Geo& geo [[buffer(0)]], device const float* weight
 }
 
 // The drive (1 - t) D_i + t D_(i+1) on the window and the mask, zero elsewhere: D_k = (S_k - S0)
-// p_th formed in float64 on the host (solve.cpp drive_table), so that S ~ S0 does not cancel in
-// float32; equal to slab_pixel.h drive in exact arithmetic. Two axes: the four nodes' D
-// bilinearly. Grid (By, Bx).
+// p_th formed in float64 on the host (native/cpu/slab_tables.h drive_table), so that S ~ S0 does
+// not cancel in float32; equal to slab_pixel.h drive in exact arithmetic. Two axes: the four nodes'
+// D bilinearly. Grid (By, Bx).
 kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                   device const int* node_index [[buffer(2)]],
                   device const float* node_weight [[buffer(3)]],

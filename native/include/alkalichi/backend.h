@@ -106,7 +106,8 @@ ak_status ak_slab_interpolation(ak_slab slab, int32_t *node_index /*[Wx][Wy]*/, 
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on
-   A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window; Krylov dimension `restart`, at most `max_restarts`
+   A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window, the drive interpolated from the node drives
+   D_k = (S_k - S0) p_th formed in float64 (rounding relative to the drive, not to S0 p_th); Krylov dimension `restart`, at most `max_restarts`
    restarts, stopped once |b - A M y| <= tolerance tau |m (S - S0) p_th| (the deviation the drive builds in one dwell
    time; b is never formed, each true residual is one convolution of the drive and the pump). Classical Gram-Schmidt in one pass, Givens rotations;
    the Krylov basis is float32, y, the new vector A M v_k and every true residual float64. A cycle whose Givens estimate

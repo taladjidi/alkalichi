@@ -320,7 +320,7 @@ def operator_residuals(medium, intensity, deviation) -> np.ndarray:
     """
     grid, table = medium.grid, medium.table
     window_shape, offset = grid.window_shape(), tuple(grid.offset)
-    generator, _, _, rhs, tau = _slab_data(
+    generator, _, _, rhs, tau, pixel_drive = _slab_data(
         np.asarray(intensity), table.intensities, table.generator, table.readout, table.trace,
         table.thermal, medium.convolve, medium.mask, medium.weight, window_shape,
         tuple(grid.box_shape), offset,
@@ -332,14 +332,7 @@ def operator_residuals(medium, intensity, deviation) -> np.ndarray:
     )  # fmt: skip
     classes = rhs.shape[0]
     error = np.asarray(applied - rhs).reshape(classes, -1)
-    drive = _drive_norms(
-        generator,
-        medium.outside,
-        medium.table.thermal,
-        medium.mask,
-        window_shape,
-        offset,
-    )
+    drive = _drive_norms(pixel_drive, medium.mask, window_shape, offset)
     return np.linalg.norm(error, axis=1) / (float(tau) * np.asarray(drive))
 
 

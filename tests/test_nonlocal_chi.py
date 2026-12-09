@@ -471,7 +471,7 @@ def _solve_scaled(medium, intensity, drive, tolerance, initial):
     """Deviation and residual of _solve with class v's right-hand side times drive[v]."""
     grid, table = medium.grid, medium.table
     window_shape, offset = grid.window_shape(), tuple(grid.offset)
-    generator, _, _, rhs, tau = _slab_data(
+    generator, _, _, rhs, tau, pixel_drive = _slab_data(
         jnp.asarray(intensity),
         jnp.asarray(table.intensities),
         jnp.asarray(table.generator),
@@ -486,9 +486,7 @@ def _solve_scaled(medium, intensity, drive, tolerance, initial):
         offset,
     )
     scale = jnp.asarray(drive).reshape(-1, *([1] * (rhs.ndim - 1)))
-    norms = _drive_norms(
-        generator, medium.outside, table.thermal, medium.mask, window_shape, offset
-    )
+    norms = _drive_norms(pixel_drive, medium.mask, window_shape, offset)
     solution, residual = _solve(
         scale * rhs,
         jnp.zeros_like(rhs) if initial is None else initial,

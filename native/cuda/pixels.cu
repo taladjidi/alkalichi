@@ -169,16 +169,14 @@ template <class T> __global__ void multiply_kernel(Geometry geo, const T* weight
 }
 
 // Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive on the window
-// and the mask, (1 - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (solve.cu drive_table;
-// bilinear in the four nodes with two axes), else (S - S0) p_th from thermal (slab_pixel.h
-// drive), none for both null; plus (gamma_c + S) x
+// and the mask, (1 - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (drive_table; bilinear
+// in the four nodes with two axes; slab_pixel.h drive), none for a null table; plus (gamma_c + S) x
 // into the box, x = M y stored, or x = y with direct, or none for a null y;
 // partial[block][RESIDUAL_DRIVE] = the block's |drive|^2 in float64. Every thread reaches
 // block_sums.
 template <int G, class T>
-__global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, const T* table,
-                            const T* y, bool direct, T* stored, Complex<T>* box, double* partial,
-                            int64_t slots) {
+__global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* table, const T* y, bool direct,
+                            T* stored, Complex<T>* box, double* partial, int64_t slots) {
     const int64_t i = thread_index();
     double sums[1] = {0.0};
     const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
@@ -186,21 +184,9 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* thermal, co
         const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
         T values[stack_size<G>()];
         if (w >= 0 && table != nullptr && geo.n_defect > 1) {
-            const Corners<T> d = corners(geo, table, g, w);
-            for (int64_t c = 0; c < g; ++c) {
-                values[c] = interpolate(d, c);
-            }
+            drive(g, corners(geo, table, g, w), values);
         } else if (w >= 0 && table != nullptr) {
-            const T* d0 = table + geo.node_index[w] * g;
-            const T t = static_cast<T>(geo.node_weight[w]);
-            for (int64_t c = 0; c < g; ++c) {
-                values[c] = (T(1) - t) * d0[c] + t * d0[g + c];
-            }
-        } else if (w >= 0 && thermal != nullptr && geo.n_defect > 1) {
-            drive(g, corners(geo, k.generator, g * g, w), k.outside, thermal, values);
-        } else if (w >= 0 && thermal != nullptr) {
-            drive(g, k.generator + geo.node_index[w] * g * g, static_cast<T>(geo.node_weight[w]),
-                  k.outside, thermal, values);
+            drive(g, table + geo.node_index[w] * g, static_cast<T>(geo.node_weight[w]), values);
         } else {
             for (int64_t c = 0; c < g; ++c) {
                 values[c] = T(0);
@@ -348,18 +334,19 @@ __global__ void chi_kernel(Geometry geo, ChiTables tables, const double* deviati
 }
 
 // strength[w] = sqrt(sum_v |(S - S0) p_th|^2) of window pixel w, S interpolated on two axes
-// (native/cpu/slab_operator.cpp drive_strength); block = entries of one class's table.
-__global__ void strength_kernel(Geometry geo, const double* generator, const double* outside,
-                                int64_t block, const double* thermal, double* strength) {
+// (native/cpu/slab_operator.cpp drive_strength) from the float64 drive_table; block = entries of
+// one class's table.
+__global__ void strength_kernel(Geometry geo, const double* table, int64_t block,
+                                double* strength) {
     const int64_t w = thread_index();
     if (w >= geo.window_x * geo.window_y) {
         return;
     }
-    const int64_t g = geo.n_ground, gg = g * g;
+    const int64_t g = geo.n_ground;
     double d[MAX_GROUND];
     double squares = 0.0;
     for (int64_t v = 0; v < geo.n_velocity; ++v) {
-        drive(g, corners(geo, generator + v * block, gg, w), outside + v * gg, thermal, d);
+        drive(g, corners(geo, table + v * block, g, w), d);
         for (int64_t c = 0; c < g; ++c) {
             squares += d[c] * d[c];
         }
@@ -435,12 +422,11 @@ void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity) {
     check_launch();
 }
 
-void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* thermal,
-                    double* strength) {
+void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* table, double* strength) {
     const Geometry geo = geometry(s);
-    const int64_t block = s.n_nodes * s.n_defect * s.n_ground * s.n_ground;
-    strength_kernel<<<blocks(geo.window_x * geo.window_y), THREADS, 0, stream>>>(
-        geo, s.wide.blocks.generator.get(), s.wide.blocks.outside.get(), block, thermal, strength);
+    const int64_t block = s.n_nodes * s.n_defect * s.n_ground;
+    strength_kernel<<<blocks(geo.window_x * geo.window_y), THREADS, 0, stream>>>(geo, table, block,
+                                                                                 strength);
     check_launch();
 }
 
@@ -491,8 +477,7 @@ Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock
     clock.mark(terms.call ? STAGE_PUMP : STAGE_SETUP);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         fill_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(
-            geo, k, terms.thermal, terms.table, y, terms.direct, stored, box, sw.partial.get(),
-            sw.slots);
+            geo, k, terms.table, y, terms.direct, stored, box, sw.partial.get(), sw.slots);
     });
     check_launch();
     clock.mark(terms.call ? STAGE_CONVOLVE : STAGE_SETUP);
