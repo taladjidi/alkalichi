@@ -40,7 +40,6 @@ from conftest import (
     UNCOUPLED_RANK,
     build_driver,
     destroy,
-    direct,
     lab_detuning,
 )
 
@@ -62,8 +61,6 @@ TABLE_INDICES = (
     3072,
 )  # intensity nodes of table_intensities(1, 1e6, 3073)
 DOPPLER_POINTS = 21  # velocity nodes of doppler_mesh(21): 4 x 21 = 84 systems
-DIRECT_RTOL = 1e-11  # relative; measured 3.18e-12
-FLOAT32_BAND = (5e-7, 5e-5)  # relative; measured 5.19e-6 on these 84 systems
 INTENSITY_MIN = (
     1.0  # W/m^2; table_intensities lower edge, as alkalichi/table.py INTENSITY_MIN
 )
@@ -71,17 +68,6 @@ INTENSITY_MAX = (
     1.0e6  # W/m^2; table_intensities upper edge, as alkalichi/table.py INTENSITY_MAX
 )
 INTENSITY_NODES = 3073  # nodes of the table intensity grid (N2 spec, test 1)
-TANGENT_SCALE = (
-    0.0,
-    1e6,
-    0.0,
-    1e5,
-    1e4,
-    1e3,
-)  # per-component scale of the random tangents; Rabi 0
-TANGENT_SEED = 0  # numpy default_rng seed of the tangent directions
-TANGENT_DIRECTIONS = 3  # random tangent directions per system
-TANGENT_SYSTEMS = 83  # tail batch: not a multiple of any SIMD width
 POLE_POINTS = 23  # velocity nodes of doppler_mesh(23), pole tests (N3 spec)
 POLE_INDICES = (
     0,
@@ -94,9 +80,9 @@ TABLE_CLASSES = 41  # velocity nodes of doppler_mesh(41), table tests (N4 spec, 
 TABLE_RTOL = {
     "zeeman": 7e-13,
     "hyperfine": 2e-13,
-}  # relative to max |chi_ref|, ~10x the larger of two machines (41 classes, nodes [::16] of 3073, -2 GHz): Zeeman 1.54e-15 on arm64 (M3 Max), 6.73e-14 on x86 (Ryzen 3 4100, openblas); hyperfine 1.51e-14 and 1.36e-14
+}  # relative to max |chi_ref| (41 classes, nodes [::16] of 3073, -2 GHz); against the dense unreduced solves (_direct_chi) Zeeman 1.59e-14, hyperfine 4.01e-14 on arm64 (M3 Max, 2026-12-09); against the reduced native LU oracle (removed 2026-12-09) x86 (Ryzen 3 4100, openblas) gave Zeeman 6.73e-14, hyperfine 1.36e-14
 TABLE_STRIDE = (
-    16  # every 16th table intensity node in the N2 LU reference (193 of 3073)
+    16  # every 16th table intensity node in the dense reference (193 of 3073)
 )
 NONFINITE_CLASS = 3  # velocity class given a NaN or inf theta in the non-finite tests
 UNKNOWN_PLAN = -1  # plan id never returned by ak_plan_create
@@ -128,9 +114,6 @@ POLE_JVP_RTOL = 1e-10  # relative to max |reference| (N6 spec); measured on chi,
 LOW_RANK_JVP_RTOL = 1e-13  # same comparison at r = 1 and 2 (two_level, two_pairs, LOW_RANK_DETUNINGS); measured 1.9e-15 (two_level, Delta = 0, d intensity_slope / dT), 50x margin
 # Hz from F2_F3p; on a hand-built atom (energies 0) 0 Hz is Delta / 2 pi = -2.369 GHz (measured)
 LOW_RANK_DETUNINGS = (DELTA_LAB, 0.0, ATOM_RESONANCE)
-# norm-wise max|f32 - f64| / max|f64|; measured 8.95e-6 on arm64 (per-element is
-# meaningless here: some tangent entries are ~1e-10 of the largest)
-F32_TANGENT_BAND = (1e-6, 1e-4)
 TRAPPING_RATE = (
     1e6  # s^-1; any nonzero radiation-trapping rate, about the closure at f = 0.9
 )
@@ -355,86 +338,13 @@ def _unreduced_readouts(sup, thetas):
     return np.array(out)
 
 
-def _refined_solve(a, rhs):
-    """np.linalg.solve plus one step of iterative refinement in float64."""
-    x = np.linalg.solve(a, rhs)
-    return x + np.linalg.solve(a, rhs - a @ x)
-
-
-def _reduced_tangents(arrays, thetas, dtheta):
-    """Dense reduced tangent readouts [n_dir, B]: dx = solve(A, db - dA x), readout . dx."""
-    out = np.empty(dtheta.shape[:2], dtype=np.complex128)
-    for k, theta in enumerate(thetas):
-        a, b, readout = _dense_from_arrays(arrays, theta)
-        x = _refined_solve(a, b)
-        for d in range(dtheta.shape[0]):
-            direction = dtheta[d, k]
-            da = np.zeros_like(a)
-            da[arrays["row"], arrays["col"]] = direction @ arrays["values"]
-            dx = _refined_solve(a, direction @ arrays["rhs"] - da @ x)
-            out[d, k] = readout @ dx
-    return out
-
-
-def _tangent_inputs():
-    """Basis, superoperators, plan, 83 table thetas and 3 random tangents (fixed seed)."""
-    basis, sup, plan_id, thetas = _zeeman_case()
-    rng = np.random.default_rng(TANGENT_SEED)
-    shape = (TANGENT_DIRECTIONS, TANGENT_SYSTEMS, native.N_TERMS)
-    dtheta = rng.standard_normal(shape) * np.array(TANGENT_SCALE)
-    return basis, sup, plan_id, thetas[:TANGENT_SYSTEMS], dtheta
-
-
 @skip_without_library
-def test_direct_matches_dense():
-    _, sup, plan_id, thetas = _zeeman_case()
-    readout, _ = direct(plan_id, thetas)
-    reference = _unreduced_readouts(sup, thetas)
-    error = np.max(np.abs(readout - reference) / np.abs(reference))
-    assert error <= DIRECT_RTOL
-
-
-@skip_without_library
-def test_direct_float32_band():
-    _, sup, plan_id, thetas = _zeeman_case()
-    readout, _ = direct(plan_id, thetas, precision="float32")
-    reference = _unreduced_readouts(sup, thetas)
-    error = np.max(np.abs(readout - reference) / np.abs(reference))
-    assert FLOAT32_BAND[0] <= error <= FLOAT32_BAND[1]
-
-
-@skip_without_library
-def test_direct_tangent():
-    basis, sup, plan_id, thetas, dtheta = _tangent_inputs()
-    arrays = native.system_arrays(sup, "D2", basis)
-    _, dreadout = direct(plan_id, thetas, dtheta)
-    reference = _reduced_tangents(arrays, thetas, dtheta)
-    error = np.max(np.abs(dreadout - reference) / np.abs(reference))
-    assert error <= DIRECT_RTOL
-
-
-@skip_without_library
-def test_direct_tangent_float32_band():
-    _, _, plan_id, thetas, dtheta = _tangent_inputs()
-    _, reference = direct(plan_id, thetas, dtheta)
-    _, single = direct(plan_id, thetas, dtheta, precision="float32")
-    error = np.max(np.abs(single - reference)) / np.max(np.abs(reference))
-    assert F32_TANGENT_BAND[0] <= error <= F32_TANGENT_BAND[1]
-
-
-@skip_without_library
-def test_direct_rejects_rabi_tangent():
+def test_table_rejects_rabi_tangent():
     _, _, plan_id, thetas = _zeeman_case()
     dtheta = np.zeros((1, *thetas.shape))
-    dtheta[..., 2] = 1.0
-    with pytest.raises(RuntimeError):
-        direct(plan_id, thetas, dtheta)
-
-
-def test_direct_rejects_bad_shapes():
-    for shape in ((84,), (84, 5), (6,)):
-        with pytest.raises(ValueError):
-            direct(0, np.zeros(shape))
+    dtheta[..., native.RABI_TERM] = 1.0
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        native.table(plan_id, thetas, np.ones(len(thetas)), np.ones(1), dtheta)
 
 
 def _pole_case():
@@ -533,12 +443,12 @@ def _table_rabi(basis):
     )
 
 
-def _direct_chi(plan_id, rates, delta, nodes, weights, rabi):
-    """Reference chi_k = sum_v w_v readout_kv / Omega_k, one N2 LU batch over (k, v)."""
+def _direct_chi(sup, rates, delta, nodes, weights, rabi):
+    """Reference chi_k = sum_v w_v readout_kv / Omega_k, dense unreduced solves over (k, v)."""
     thetas = np.concatenate(
         [_class_thetas(rates, delta, nodes, omega) for omega in rabi]
     )
-    readout, _ = direct(plan_id, thetas)
+    readout = _unreduced_readouts(sup, thetas)
     return np.sum(weights * readout.reshape(len(rabi), len(nodes)), axis=1) / rabi
 
 
@@ -551,7 +461,8 @@ def test_table_matches_direct(name):
     thetas = _class_thetas(rates, delta, nodes, 0.0)
     table = native.table(plan_id, thetas, weights, rabi)
     assert np.all(table["status"] == 0)
-    reference = _direct_chi(plan_id, rates, delta, nodes, weights, rabi)
+    sup = build_superoperators(basis)
+    reference = _direct_chi(sup, rates, delta, nodes, weights, rabi)
     error = np.max(np.abs(table["chi"] - reference)) / np.max(np.abs(reference))
     assert error <= TABLE_RTOL[name]
 
@@ -1139,16 +1050,6 @@ _RABI = np.ones(1)
     ("call", "match"),
     [
         pytest.param(
-            lambda: direct(0, _ROWS, np.zeros((1, 3, native.N_TERMS))),
-            "dtheta must have shape",
-            id="direct-dtheta",
-        ),
-        pytest.param(
-            lambda: direct(0, _ROWS, precision="float16"),
-            "unknown precision",
-            id="direct-precision",
-        ),
-        pytest.param(
             lambda: native.poles(0, _ROWS[:0]),
             "at least one velocity class",
             id="poles-empty",
@@ -1209,12 +1110,6 @@ def test_validators_raise(call, match):
             id="poles",
         ),
         pytest.param(
-            lambda: direct(UNKNOWN_PLAN, _ROWS),
-            RuntimeError,
-            rf"ak_direct failed with status {AK_PLAN_ERROR} \(AK_E_PLAN\)",
-            id="direct",
-        ),
-        pytest.param(
             lambda: native.table(UNKNOWN_PLAN, _ROWS, _WEIGHTS, _RABI),
             RuntimeError,
             "unknown plan id",
@@ -1251,7 +1146,6 @@ def test_library_calls_raise(call, error, match):
     "call",
     [
         pytest.param(lambda: native._create_plan({}), id="plan"),
-        pytest.param(lambda: direct(0, _ROWS), id="direct"),
         pytest.param(lambda: native.poles(0, _ROWS), id="poles"),
         pytest.param(lambda: native.table(0, _ROWS, _WEIGHTS, _RABI), id="table"),
         pytest.param(

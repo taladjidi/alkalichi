@@ -12,8 +12,8 @@ to REFINEMENTS correction solves; it reports that float64 residual, and `slab_so
 it stays above the tolerance (no RESIDUAL_SLACK).
 `available()` is False without the library, without the native library (it supplies the float64
 check), without a Metal device, or for another ABI version; nothing selects it automatically
-(nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's, with their
-own slab ids; every array is a host array, float64 as native's, but the deviation (the state):
+(nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's solve path
+(create, solve, fine readout, destroy), with their own slab ids; every array is a host array, float64 as native's, but the deviation (the state):
 float32 at a tolerance above DEVICE_MARGIN (`state_dtype`), where the solution is the device's
 float32 one. `combine` gives a lazy march start that `slab_solve` sums class by class.
 `slab_fine_chi` reads chi out
@@ -299,55 +299,6 @@ def slab_create(
 def slab_shape(slab_id: int) -> native._SlabShape:
     """Shapes of a live Metal slab; ValueError for an unknown id."""
     return native._registered_shape(_SLABS, slab_id)
-
-
-def slab_prepare(slab_id: int, tau: float, intensity) -> None:
-    """Set the dwell time and the node interpolation of a Metal slab (ak_slab_prepare), as native.slab_prepare."""
-    native._prepare_slab(
-        native._SlabCall(_library(), _context(), slab_id),
-        slab_shape(slab_id).window_shape,
-        tau,
-        intensity,
-    )
-
-
-def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
-    """The window's interpolation of a Metal slab's last prepare or solve, as native.slab_interpolation."""
-    return native._slab_interpolation(_library(), slab_shape(slab_id), slab_id)
-
-
-def slab_apply(
-    slab_id: int, velocity: int, packed, n_threads: int = native.N_THREADS
-) -> tuple[np.ndarray, np.ndarray]:
-    """A M y of one velocity class in float32 on the GPU, y and the result float64 on the host.
-
-    Args:
-        slab_id: From `slab_create`, after `slab_prepare`.
-        velocity: Class index v.
-        packed: y packed on the mask [g, P] (native.pack).
-        n_threads: Host threads of the float32 conversions.
-
-    Returns:
-        A M y packed [g, P] (float32 rounding, about 4e-7 of its maximum), and the stage ms:
-        [0] the GPU ms of the whole operator, [1] and [2] 0.
-
-    Raises:
-        ValueError: If the slab is unknown or packed is not [g, P].
-        RuntimeError: If ak_slab_apply fails (status named).
-    """
-    shape = slab_shape(slab_id)
-    y = np.require(packed, dtype=np.float64, requirements=native.HOST_LAYOUT)
-    native._check_packed((shape.n_ground, shape.pixels), y.shape)
-    out = np.empty_like(y)
-    stage_ms = native._apply_slab(
-        _library(),
-        _context(n_threads),
-        slab_id,
-        velocity,
-        y.ctypes.data,
-        out.ctypes.data,
-    )
-    return out, stage_ms
 
 
 def _terms(initial, state) -> list[np.ndarray]:

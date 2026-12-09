@@ -11,8 +11,7 @@ extern "C" {
 
 // clang-format off
 /* The Metal library _alkalichi_metal (native/metal, built on Apple when CMake's ALKALICHI_METAL is ON, the default there)
-   exports ak_slab_create, ak_slab_destroy, ak_slab_prepare, ak_slab_interpolation, ak_slab_apply, ak_slab_solve
-   and ak_slab_fine_chi with the semantics of backend.h, run on the system's default Metal device in float32 (each class accepted on the
+   exports ak_slab_create, ak_slab_destroy, ak_slab_solve and ak_slab_fine_chi with the semantics of backend.h, run on the system's default Metal device in float32 (each class accepted on the
    device by a measured margin or checked in float64 on the CPU), and the functions below. Its slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_HOST (else AK_E_DEVICE), ctx->precision AK_F64: every array is host float64 memory; the
@@ -53,7 +52,7 @@ extern "C" {
      main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the lanes' drive tables, each class's
      reference and its start into the device's float32 buffers; summed over the lanes, and from a lane's second class
      on done while the device solves the class before, so it is work, not wall time),
-     [5] chi readout (float64, CPU). ak_slab_apply: stage_ms[0] GPU ms of the whole operator, [1] and [2] 0.
+     [5] chi readout (float64, CPU).
    - ak_slab_fine_chi (native/metal/fine.cpp): the host brings the deviation of the window's stencil rows and
      columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32 (a float32 state is copied); the device interpolates along x
      into a tile of fine rows (bands of at most 32 MB) and reads each fine pixel out in float32 (node lookup with float32

@@ -7,6 +7,16 @@ namespace {
 // ak_poles and ak_table return AK_E_SHAPE below it (tests/test_native.py).
 constexpr int MIN_RANK = 1;
 
+// The Rabi frequency comes from theta[2] or rabi only: dtheta[d][i][2] != 0 is AK_E_SHAPE.
+ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta) {
+    for (int64_t q = 0; q < static_cast<int64_t>(n_dir) * count; ++q) {
+        if (dtheta[q * AK_TERMS + AK_RABI_TERM] != 0.0) {
+            return AK_E_SHAPE;
+        }
+    }
+    return AK_OK;
+}
+
 } // namespace
 
 ak_status check_context(const ak_context* ctx) {
@@ -43,15 +53,6 @@ ak_status check_outputs(const void* const* outputs, int count) {
         }
         if (!aligned(outputs[i])) {
             return AK_E_ALIGN;
-        }
-    }
-    return AK_OK;
-}
-
-ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta) {
-    for (int64_t q = 0; q < static_cast<int64_t>(n_dir) * count; ++q) {
-        if (dtheta[q * AK_TERMS + AK_RABI_TERM] != 0.0) {
-            return AK_E_SHAPE;
         }
     }
     return AK_OK;

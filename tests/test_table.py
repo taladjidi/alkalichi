@@ -27,7 +27,7 @@ from alkalichi.susceptibility import (
     trapping_fixed_point,
 )
 from alkalichi.table import (
-    METHODS,
+    ChiTable,
     build_chi_table,
     doppler_tolerance,
     interpolate_chi,
@@ -129,15 +129,21 @@ FALLBACK_VELOCITY = (
 )
 
 
+def _direct_table(*args, **kwargs) -> ChiTable:
+    """build_chi_table on its direct (JAX) path, as without the native extension (table._default_method)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(native, "available", lambda: False)
+        return build_chi_table(*args, **kwargs)
+
+
 @pytest.fixture(scope="module")
 def direct():
-    """49-node float64 "direct" table over the four CPU devices, the reference of the comparisons."""
-    return build_chi_table(
+    """49-node float64 direct table over the four CPU devices, the reference of the comparisons."""
+    return _direct_table(
         T_OWNER,
         WAIST,
         DETUNING,
         devices=CPU,
-        method="direct",
         solver="float64",
         **SMALL,
     )
@@ -153,21 +159,18 @@ def test_default_velocity_points(detuning, n_velocity):
 
 def test_sharded_matches_one_device(direct):
     """Splitting the intensities over four CPU devices (49 -> 52 padded) changes no node."""
-    one = build_chi_table(
-        T_OWNER, WAIST, DETUNING, devices=CPU[:1], method="direct", **SMALL
-    )
+    one = _direct_table(T_OWNER, WAIST, DETUNING, devices=CPU[:1], **SMALL)
     assert len(CPU) == CPU_DEVICES
     np.testing.assert_array_equal(direct.chi, one.chi)
 
 
 def test_mixed_solver_matches_float64(direct):
     """The mixed solver, batched, gives the float64 table and the float64 jvp chi_zero."""
-    mixed = build_chi_table(
+    mixed = _direct_table(
         T_OWNER,
         WAIST,
         DETUNING,
         devices=CPU,
-        method="direct",
         solver="mixed",
         batch_size=MIXED_BATCH,
         **SMALL,
@@ -181,9 +184,7 @@ def test_mixed_solver_matches_float64(direct):
 def test_float32_error_band(direct):
     """The global float32 precision gives a plain-float32 table within its measured error band."""
     with using_precision("float32"):
-        single = build_chi_table(
-            T_OWNER, WAIST, DETUNING, devices=CPU, method="direct", **SMALL
-        )
+        single = _direct_table(T_OWNER, WAIST, DETUNING, devices=CPU, **SMALL)
     assert (single.solver, single.precision, direct.precision) == (
         "float32",
         "float32",
@@ -202,7 +203,6 @@ def test_poles_float32_error_band(direct):
         WAIST,
         DETUNING,
         devices=CPU,
-        method="poles",
         solver="float32",
         **SMALL,
     )
@@ -265,18 +265,19 @@ def test_default_mesh_on_resonance():
 
 
 @pytest.mark.parametrize(
-    "method",
+    "build",
     [
         pytest.param(
-            "poles",
+            build_chi_table,
+            id="poles",
             marks=pytest.mark.skipif(
                 not native.available(), reason="native extension not built"
             ),
         ),
-        "direct",
+        pytest.param(_direct_table, id="direct"),
     ],
 )
-def test_isotope_fraction_scales_the_table(method):
+def test_isotope_fraction_scales_the_table(build):
     """With eta N_Rb absorbers and unchanged widths, chi(I) and chi(0) are eta times the pure cell's."""
     rates = collision_rates(
         ZEEMAN, "D2", T_OWNER, WAIST, isotope_fraction=NATURAL_FRACTION
@@ -284,11 +285,10 @@ def test_isotope_fraction_scales_the_table(method):
     common = {
         "n_velocity": N_VELOCITY,
         "devices": CPU,
-        "method": method,
         **CLOSURE_GRID,
     }
-    pure = build_chi_table(T_OWNER, WAIST, DETUNING, **common)
-    natural = build_chi_table(T_OWNER, WAIST, DETUNING, rates=rates, **common)
+    pure = build(T_OWNER, WAIST, DETUNING, **common)
+    natural = build(T_OWNER, WAIST, DETUNING, rates=rates, **common)
     np.testing.assert_allclose(
         natural.chi, NATURAL_FRACTION * pure.chi, rtol=ISOTOPE_RTOL, atol=0
     )
@@ -320,27 +320,18 @@ def test_rates_override_switches_transit_off():
         assert ablated.chi[k] != pytest.approx(_exact(grid[k]), rel=1e-6)
 
 
-def test_unknown_method_raises():
-    """A method outside METHODS raises ValueError and names the known ones."""
-    with pytest.raises(ValueError, match="unknown method 'lu'"):
-        build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, method="lu")
-
-
-def test_poles_need_extension(monkeypatch):
-    """Without the native extension the default is "direct" and "poles" raises ValueError."""
+def test_without_extension_the_table_is_direct(direct, monkeypatch):
+    """Without the native extension the table takes the direct method."""
     monkeypatch.setattr(native, "available", lambda: False)
     assert table_module._default_method() == "direct"
-    with pytest.raises(ValueError, match="needs the native extension"):
-        build_chi_table(T_OWNER, WAIST, DETUNING, n_velocity=N_VELOCITY, method="poles")
+    assert direct.method == "direct"
 
 
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
 def test_poles_matches_direct_table(direct):
     """The native pole table gives the JAX direct table at every node, and the same chi_zero."""
-    poles = build_chi_table(
-        T_OWNER, WAIST, DETUNING, devices=CPU, method="poles", **SMALL
-    )
-    assert (poles.method, direct.method, poles.batch_size) == (*METHODS, None)
+    poles = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU, **SMALL)
+    assert (poles.method, direct.method, poles.batch_size) == ("poles", "direct", None)
     error = np.max(np.abs(poles.chi - direct.chi) / np.abs(direct.chi))
     assert error <= POLES_RTOL
     assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=POLES_RTOL)
@@ -354,8 +345,9 @@ def test_poles_matches_direct_on_resonance():
         "n_velocity": RESONANCE_VELOCITY,
         "devices": CPU,
     }
-    poles = build_chi_table(T_OWNER, WAIST, RESONANCE, method="poles", **kwargs)
-    direct = build_chi_table(T_OWNER, WAIST, RESONANCE, method="direct", **kwargs)
+    poles = build_chi_table(T_OWNER, WAIST, RESONANCE, **kwargs)
+    direct = _direct_table(T_OWNER, WAIST, RESONANCE, **kwargs)
+    assert poles.method == "poles"
     error = np.max(np.abs(poles.chi - direct.chi) / np.abs(direct.chi))
     assert error <= RESONANCE_RTOL
     assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=RESONANCE_RTOL)
@@ -394,22 +386,17 @@ def _two_level_chi(basis, rates, delta, intensities):
 
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
 @pytest.mark.filterwarnings("error::UserWarning")  # no fallback to "direct"
-@pytest.mark.parametrize("method", (None, "poles"))
 @pytest.mark.parametrize("detuning", (DETUNING, RESONANCE, ATOM_RESONANCE))
 @pytest.mark.parametrize("name", ("two_level", "two_pairs"))
-def test_low_rank_poles_match_direct(name, method, detuning, request):
-    """At r = 1 and 2 "poles" runs, as the default too, and gives the direct table and the closed form.
+def test_low_rank_poles_match_direct(name, detuning, request):
+    """At r = 1 and 2 the table takes the pole method and gives the direct table and the closed form.
 
     Each pair of two_pairs (r = 2) holds half the atoms, so its chi is the two-level (r = 1) one.
     """
     basis = request.getfixturevalue(name)
     lab = lab_detuning(basis, detuning)
-    poles = build_chi_table(
-        T_OWNER, WAIST, lab, basis=basis, method=method, devices=CPU, **SMALL
-    )
-    direct = build_chi_table(
-        T_OWNER, WAIST, lab, basis=basis, method="direct", devices=CPU, **SMALL
-    )
+    poles = build_chi_table(T_OWNER, WAIST, lab, basis=basis, devices=CPU, **SMALL)
+    direct = _direct_table(T_OWNER, WAIST, lab, basis=basis, devices=CPU, **SMALL)
     assert (poles.method, poles.batch_size) == ("poles", None)
     assert np.max(np.abs(poles.chi / direct.chi - 1)) <= LOW_RANK_POLES_RTOL
     assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=LOW_RANK_POLES_RTOL)
@@ -426,9 +413,8 @@ def test_low_rank_poles_match_direct(name, method, detuning, request):
 
 
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
-@pytest.mark.parametrize("method", (None, "poles"))
-def test_uncoupled_falls_back_to_direct(uncoupled, method):
-    """Below native.min_rank() (r = 0) "poles" warns and gives the direct table: chi = 0 without a dipole."""
+def test_uncoupled_falls_back_to_direct(uncoupled):
+    """Below native.min_rank() (r = 0) the pole method warns and gives the direct table: chi = 0 without a dipole."""
     match = rf"rank r = {UNCOUPLED_RANK}, below MIN_RANK = {native.min_rank()}"
     with pytest.warns(UserWarning, match=match) as record:
         fallback = build_chi_table(
@@ -436,13 +422,12 @@ def test_uncoupled_falls_back_to_direct(uncoupled, method):
             WAIST,
             DETUNING,
             basis=uncoupled,
-            method=method,
             devices=CPU,
             **SMALL,
         )
     assert record[0].filename == __file__  # stacklevel points at the caller
-    direct = build_chi_table(
-        T_OWNER, WAIST, DETUNING, basis=uncoupled, method="direct", devices=CPU, **SMALL
+    direct = _direct_table(
+        T_OWNER, WAIST, DETUNING, basis=uncoupled, devices=CPU, **SMALL
     )
     assert (fallback.method, fallback.batch_size) == ("direct", direct.batch_size)
     np.testing.assert_array_equal(fallback.chi, direct.chi)
@@ -464,7 +449,7 @@ def test_singular_class_raises(monkeypatch):
         native, "table", functools.partial(_singular_table, native.table)
     )
     with pytest.raises(ValueError, match="singular velocity class"):
-        build_chi_table(T_OWNER, WAIST, DETUNING, method="poles", **SMALL)
+        build_chi_table(T_OWNER, WAIST, DETUNING, **SMALL)
 
 
 def test_non_finite_table_raises():
@@ -604,17 +589,16 @@ def test_table_points():
 
 @pytest.mark.parametrize("detuning", (DETUNING, RESONANCE))
 def test_trapping_two_level_closed_form(two_level, detuning):
-    """A fixed R_trap in rates gives the two-level closed form with trapping (method "direct")."""
+    """A fixed R_trap in rates gives the two-level closed form with trapping (direct method)."""
     rates = collision_rates(two_level, "D2", T_OWNER, WAIST)._replace(
         trapping=TRAPPING_RATE
     )
-    table = build_chi_table(
+    table = _direct_table(
         T_OWNER,
         WAIST,
         detuning,
         basis=two_level,
         rates=rates,
-        method="direct",
         devices=CPU,
         **SMALL,
     )
@@ -631,7 +615,7 @@ def test_trapping_two_level_closed_form(two_level, detuning):
     "trapping", ({"trapping_factor": TRAPPING_FACTOR}, {"trapping": TRAPPING_RATE})
 )
 def test_trapping_poles_falls_back_to_direct(trapping):
-    """With trapping on, "poles" (no R_trap term) warns and gives the "direct" table."""
+    """With trapping on, the pole method (no R_trap term) warns and gives the direct table."""
     rates = _RATES._replace(trapping=trapping.get("trapping", 0.0))
     factor = trapping.get("trapping_factor", 0.0)
     kwargs = {
@@ -642,9 +626,9 @@ def test_trapping_poles_falls_back_to_direct(trapping):
         **CLOSURE_GRID,
     }
     with pytest.warns(UserWarning, match="no radiation-trapping term") as record:
-        fallback = build_chi_table(T_OWNER, WAIST, DETUNING, method="poles", **kwargs)
+        fallback = build_chi_table(T_OWNER, WAIST, DETUNING, **kwargs)
     assert record[0].filename == __file__  # stacklevel points at the caller
-    direct = build_chi_table(T_OWNER, WAIST, DETUNING, method="direct", **kwargs)
+    direct = _direct_table(T_OWNER, WAIST, DETUNING, **kwargs)
     assert fallback.method == "direct"
     np.testing.assert_array_equal(fallback.chi, direct.chi)
     assert fallback.chi_zero == direct.chi_zero
@@ -654,15 +638,14 @@ def test_trapping_factor_table():
     """Each node is chi at its fixed point R_trap = f Gamma <n_e>; chi_zero is the f = 0 one."""
     kwargs = {
         "basis": HYPERFINE,
-        "method": "direct",
         "n_velocity": N_VELOCITY,
         "devices": CPU,
         **CLOSURE_GRID,
     }
-    trapped = build_chi_table(
+    trapped = _direct_table(
         T_OWNER, WAIST, DETUNING, trapping_factor=TRAPPING_FACTOR, **kwargs
     )
-    bare = build_chi_table(T_OWNER, WAIST, DETUNING, **kwargs)
+    bare = _direct_table(T_OWNER, WAIST, DETUNING, **kwargs)
     assert trapped.chi_zero == bare.chi_zero
     point_kwargs = {
         "basis": HYPERFINE,
@@ -713,12 +696,11 @@ def test_unconverged_trapping_raises(monkeypatch):
     """A fixed point cut short of TRAPPING_RTOL raises RuntimeError before the table is returned."""
     monkeypatch.setattr(susceptibility_module, "TRAPPING_MAX_STEPS", 1)
     with pytest.raises(RuntimeError, match="did not converge at 3 intensities"):
-        build_chi_table(
+        _direct_table(
             T_OWNER,
             WAIST,
             DETUNING,
             basis=HYPERFINE,
-            method="direct",
             trapping_factor=TRAPPING_FACTOR,
             n_velocity=FALLBACK_VELOCITY,
             devices=CPU,

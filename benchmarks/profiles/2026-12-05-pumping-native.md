@@ -97,6 +97,9 @@ box before revisiting.
 
 ## Tier 1 (two_beam_chi) without _concurrent_nodes
 
+*Removed in the 2026-12-09 debloat: `alkalichi/two_beam_chi.py`, `tests/test_two_beam_chi.py` and
+the `threadpoolctl` dependency. The record below is kept as measured.*
+
 `build_two_beam_chi_table(423.15, 2.23e-3, -8e9, 2e9)` (tier 1, 6 nodes per decade) ran its
 direct solves (edges with "poles", every node with "direct") in 8 thread chunks through
 `_concurrent_nodes` (threadpool_limits(1) on BLAS). With it gone they run in one jitted

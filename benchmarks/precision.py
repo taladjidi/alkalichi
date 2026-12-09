@@ -6,6 +6,7 @@ Usage: uv run python benchmarks/precision.py [--devices 16] [--backend cpu]
 import argparse
 import math
 import os
+from unittest import mock
 
 import numpy as np
 
@@ -29,6 +30,7 @@ def main() -> None:
     import jax
 
     jax.config.update("jax_num_cpu_devices", args.devices)
+    from alkalichi import native
     from alkalichi.steady import REFINEMENT_STEPS
     from alkalichi.table import CELL_LENGTH, PHASE_TARGET, build_chi_table
 
@@ -36,13 +38,10 @@ def main() -> None:
         f"jax {jax.__version__}, {jax.devices()[0].device_kind}, steps {REFINEMENT_STEPS}"
     )
     for detuning in DETUNINGS:
-        # method "direct": the JAX solvers are what this benchmark compares
-        double = build_chi_table(
-            T_OWNER, WAIST, detuning, solver="float64", method="direct"
-        )
-        mixed = build_chi_table(
-            T_OWNER, WAIST, detuning, solver="mixed", method="direct"
-        )
+        # the direct method, as without the native extension: its JAX solvers are what this benchmark compares
+        with mock.patch.object(native, "available", return_value=False):
+            double = build_chi_table(T_OWNER, WAIST, detuning, solver="float64")
+            mixed = build_chi_table(T_OWNER, WAIST, detuning, solver="mixed")
         k = 2 * math.pi / double.wavelength
         error = np.abs(mixed.chi - double.chi)
         relative = np.max(error / np.abs(double.chi))

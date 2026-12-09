@@ -2,11 +2,10 @@
 
 Hand-built two-level, uncoupled, open-Lambda and two-pair bases; operator_residuals, the residual
 the slab tests check the libraries' reported residual against; synthetic_case, the synthetic slab
-medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class; direct and
-destroy, the library's ak_direct and ak_plan_destroy, which only the tests call.
+medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class; destroy,
+the library's ak_plan_destroy, which only the tests call.
 """
 
-import ctypes
 import dataclasses
 import functools
 import os
@@ -263,56 +262,6 @@ def chi_error(chi, reference, chi_zero):
     return (
         np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
     )
-
-
-def direct(
-    plan_id: int,
-    theta: np.ndarray,
-    dtheta: np.ndarray | None = None,
-    *,
-    precision: str = "float64",
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Readout of the reduced system at each theta row, and its tangents along dtheta.
-
-    theta is [B, N_TERMS] and dtheta is [n_dir, B, N_TERMS] (directions first), float64.
-    Returns complex128 readout [B] and dreadout [n_dir, B] (None without dtheta). A zero or
-    non-finite pivot propagates NaN into the readout; no per-system status (ABI v3).
-    """
-    theta = np.require(theta, dtype=np.float64, requirements=native.HOST_LAYOUT)
-    tangents = (
-        None
-        if dtheta is None
-        else np.require(dtheta, dtype=np.float64, requirements=native.HOST_LAYOUT)
-    )
-    native._check_direct_shapes(theta, tangents)
-    code = native._precision_code(precision)
-    lib = native._library()
-    batch = theta.shape[0]
-    n_dir = 0 if tangents is None else tangents.shape[0]
-    readout = np.empty((batch, native.COMPLEX_PARTS), dtype=np.float64)
-    dreadout = (
-        None
-        if tangents is None
-        else np.empty((n_dir, batch, native.COMPLEX_PARTS), dtype=np.float64)
-    )
-    context = native._Context(None, native.AK_HOST, native.N_THREADS, code, 0.0)
-    status = int(
-        lib.ak_direct(
-            plan_id,
-            ctypes.pointer(context),
-            batch,
-            theta.ctypes.data,
-            n_dir,
-            None if tangents is None else tangents.ctypes.data,
-            readout.ctypes.data,
-            None if dreadout is None else dreadout.ctypes.data,
-        )
-    )
-    if status != native.AK_OK:
-        raise native._status_error("ak_direct", status)
-    out = readout.view(np.complex128)[:, 0]
-    dout = None if dreadout is None else dreadout.view(np.complex128)[..., 0]
-    return out, dout
 
 
 def destroy(plan_id: int) -> int:

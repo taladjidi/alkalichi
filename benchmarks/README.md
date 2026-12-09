@@ -18,7 +18,7 @@ timing lock so two runs never share the cores.
 | `bench_two_beam.py` | wall time of batched steady-state solves, one beam and two beams, by sector size N, one JSON line per configuration |
 | `bench_trajectory.py` | tier 3's internal evolution (`trajectory.advance`): atom-steps/s and step error, as one JSON line |
 | `bench_transport.py` | tier 3's atom transport (`transport.advance`): atom-steps/s, as one JSON line |
-| `precision.py` | "mixed" against "float64": max \|δχ\|, max relative error, χ(0) and phase error |
+| `precision.py` | "mixed" against "float64" on the direct method: max \|δχ\|, max relative error, χ(0) and phase error |
 | `peak.c` | CPU f64 FMA peak and STREAM triad bandwidth, pthreads |
 | `gpupeak.cu` | GPU f64 and f32 FMA peak and triad bandwidth |
 | `pixel_product.cpp` | the two-axis pixel product (`matvec_bilinear`, g = 10) single-threaded: production loop against unrolled, local accumulators, vector registers (4 + 4 + 2 doubles) and pairs, by table size and access pattern, ns per pixel and GFLOP/s as JSON lines |
@@ -82,8 +82,8 @@ unless stated.
 | box GPU | after, 0 GHz, `solver="float64"` (batch 1) | 1689 | 101.24 |
 | box CPU | after, −2 GHz, 1 device | 21 | 6.69 |
 | box CPU | after, −2 GHz, 8 devices | 21 | 3.62 |
-| Mac | 2026-12-02, −2 GHz, 16 devices, `--method direct` | 23 | 0.83 (repeat 0.59) |
-| Mac | 2026-12-02, −2 GHz, 16 devices, `--method poles` (default) | 23 | 0.25 (repeat 0.001) |
+| Mac | 2026-12-02, −2 GHz, 16 devices, `--method direct` (option removed 2026-12-09) | 23 | 0.83 (repeat 0.59) |
+| Mac | 2026-12-02, −2 GHz, 16 devices, `--method poles` (default; option removed 2026-12-09) | 23 | 0.25 (repeat 0.001) |
 
 Mac 16 devices: 133× against before. The 2026-12-02 rows ran with `--repeats 2` on a
 loaded machine (load average about 10); the repeat reuses the compiled code and, for

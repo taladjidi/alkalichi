@@ -18,11 +18,11 @@
 // field f: the multiplier is real and even, so one complex transform convolves two real
 // components.
 
-// stage_ms of ak_slab_apply: the operator's passes, in order (backend.h AK_SLAB_STAGES).
+// The operator's passes, in order: stages 0-2 of ak_slab_report.stage_ms (AK_SLAB_STAGES).
 constexpr int STAGE_PUMP = 0, STAGE_CONVOLVE = 1, STAGE_DRAIN = 2;
 constexpr int STAGE_SETUP =
     AK_SLAB_STAGES + 1; // ak_slab_report.stage_ms: after the sweeps (backend.h)
-static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of ak_slab_apply");
+static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of the operator passes");
 // Slots of a true residual's block sums (Sweeps.partial): |r|^2, then |drive|^2.
 constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1;
 
@@ -91,7 +91,7 @@ struct CudaSlab : SlabTables {
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
-    std::mutex busy; // serialises prepare, apply and solve on this slab
+    std::mutex busy; // serialises the solves and fine readouts of this slab
 };
 
 // The slab's arithmetic in T.

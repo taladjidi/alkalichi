@@ -18,39 +18,27 @@ from alkalichi.nonlocal_chi import (
     _slab,
     chi_map,
 )
-from alkalichi.pumping import interpolation_weights
 from conftest import (
     CHI_SLACK,
     DARK_CHI_RTOL,
-    LOOKUP_ATOL,
-    LOOKUP_INTENSITIES,
-    LOOKUP_NODE_COUNTS,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SLAB_MAX_RESTART,
-    SYNTHETIC_GROUND,
     chi_error,
-    class_reference,
     gaussian,
     library_solve,
     needs_cuda,
     operator_residuals,
     plane_medium,
-    probe_classes,
     synthetic_case,
 )
 from jax import tree_util
 
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_solve_native.py)
-OPERATOR_RTOL = (
-    1e-12  # relative L2 of A M y = A y at tau = 0, as tests/test_slab_native.py RTOL
-)
 SEED = 20261202  # random y
-DEFECT_NODES = (0.0, 5.0, 50.0)  # W/m^2; I_d nodes, as tests/test_slab_native.py
-DEFECT_OVERSHOOT = 1.3  # of the last defect node: the largest I_d, a clamped pixel
 COMBINE_SHAPE = (
     3,
     5,
@@ -71,10 +59,6 @@ COMBINE_RTOL = (
 )
 TOO_MANY = 10**12  # float64 elements no device holds: 8 TB
 FAKE_SLAB = -1  # slab id no library returns
-SPECIALISED_GROUND = (
-    5,
-    8,
-)  # ground counts with their own kernels (with_ground, native/cpu/slab_pixel.h)
 BROKEN_ENTRY = (
     1,
     0,
@@ -108,7 +92,7 @@ def _drive(table, weight: float, dtype) -> np.ndarray:
 
 
 def _even_case() -> dict:
-    """The synthetic slab of tests/conftest.py (g = SYNTHETIC_GROUND) with an even multiplier.
+    """The synthetic slab of tests/conftest.py (conftest.SYNTHETIC_GROUND ground states) with an even multiplier.
 
     m(kx, ky) is replaced by (m(kx, ky) + m(-kx, ky)) / 2, even to the bit, as the CUDA slab needs.
     """
@@ -410,61 +394,6 @@ def test_device_intensity_outside_the_contract_raises(interface):
 
 
 @needs_cuda
-@pytest.mark.parametrize("prepared", ["tau", "tau=0"])
-def test_slab_apply_matches_native(prepared):
-    """A M y on the GPU and the CPU, prepared on a Gaussian's node weights; at tau = 0, M = 1."""
-    medium, radius = plane_medium(SMALL_WINDOW)
-    intensity = gaussian(radius, POWER, WAIST)
-    tau = library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
-    table = medium.table
-    _, weight = interpolation_weights(table.intensities, intensity)
-    assert 0 < np.min(weight) < np.max(weight) < 1
-    library_solve(cuda, medium, intensity)  # creates the GPU slab
-    cuda.slab_prepare(_slab(medium, "cuda"), tau, intensity)
-    native.slab_prepare(_slab(medium, "native"), tau, intensity)
-    n_velocity, n_ground = table.generator.shape[1:3]
-    y = np.random.default_rng(SEED).standard_normal(
-        (n_ground, int(np.count_nonzero(medium.mask)))
-    )
-    for velocity in (0, n_velocity - 1):
-        gpu, stage_ms = cuda.slab_apply(_slab(medium, "cuda"), velocity, y)
-        cpu, _ = native.slab_apply(_slab(medium, "native"), velocity, y)
-        np.testing.assert_allclose(
-            gpu, cpu, rtol=0, atol=OPERATOR_RTOL * np.abs(cpu).max()
-        )
-        assert stage_ms.shape == (native.SLAB_STAGES,) and np.all(stage_ms >= 0)
-
-
-@needs_cuda
-def test_node_lookup_matches_interpolation_weights():
-    """The device lookup of ak_slab_prepare is pumping.interpolation_weights, as the CPU one."""
-    case = _even_case()
-    window = np.array(LOOKUP_INTENSITIES).reshape(case["window_shape"])
-    for count in LOOKUP_NODE_COUNTS:
-        nodes = np.asarray(case["intensities"])[:count]
-        slab_id = cuda.slab_create(
-            np.asarray(case["mask"]), case["multiplier"], case["rate"], nodes,
-            np.asarray(case["nodes"])[:count], np.asarray(case["outside"]), case["window_shape"],
-            case["offset"],
-        )  # fmt: skip
-        try:
-            with pytest.raises(RuntimeError, match="AK_E_PLAN"):
-                cuda.slab_interpolation(slab_id)
-            for intensity in (window, case["intensity"]):
-                cuda.slab_prepare(slab_id, float(case["tau"]), intensity)
-                index, weight = cuda.slab_interpolation(slab_id)
-                expected_index, expected_weight = interpolation_weights(
-                    nodes, intensity
-                )
-                np.testing.assert_array_equal(index, expected_index)
-                np.testing.assert_allclose(
-                    weight, expected_weight, rtol=0, atol=LOOKUP_ATOL
-                )
-        finally:
-            cuda.slab_destroy(slab_id)
-
-
-@needs_cuda
 def test_non_finite_residual_raises():
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
@@ -602,25 +531,18 @@ def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
 
 
 class _OutOfMemory:
-    """Stand-in for the CUDA library whose slab calls report AK_E_MEMORY."""
+    """Stand-in for the CUDA library whose ak_slab_create reports AK_E_MEMORY."""
 
     @staticmethod
     def ak_slab_create(*_arguments) -> int:
         """Status of a slab the device cannot hold."""
         return cuda.AK_E_MEMORY
 
-    @staticmethod
-    def ak_slab_prepare(*_arguments) -> int:
-        """Status of an intensity the device cannot hold."""
-        return cuda.AK_E_MEMORY
 
-
-def test_slab_calls_name_the_remedies_when_out_of_memory(monkeypatch):
+def test_slab_create_names_the_remedies_when_out_of_memory(monkeypatch):
     # The library is replaced: runs without CUDA.
     case = _even_case()
-    shape = native._SlabShape(case["window_shape"], *case["outside"].shape[:2], 0, 0)
     monkeypatch.setattr(cuda, "_load", _OutOfMemory)
-    monkeypatch.setitem(cuda._SLABS, FAKE_SLAB, shape)
     with pytest.raises(
         RuntimeError, match=r"^ak_slab_create: out of GPU memory.*smaller window$"
     ):
@@ -628,32 +550,6 @@ def test_slab_calls_name_the_remedies_when_out_of_memory(monkeypatch):
             case["mask"], case["multiplier"], case["rate"], case["intensities"], case["nodes"],
             case["outside"], case["window_shape"], case["offset"],
         )  # fmt: skip
-    with pytest.raises(
-        RuntimeError, match=r"^ak_slab_prepare: out of GPU memory.*smaller window$"
-    ):
-        cuda.slab_prepare(FAKE_SLAB, case["tau"], case["intensity"])
-
-
-@needs_cuda
-def test_generic_ground_count_matches_jax():
-    """A M y at g = SYNTHETIC_GROUND, the kernels' generic path (G = 0), against the JAX operator."""
-    case = _even_case()
-    mask = np.asarray(case["mask"])
-    assert SYNTHETIC_GROUND not in SPECIALISED_GROUND
-    slab_id = cuda.slab_create(
-        mask, case["multiplier"], case["rate"], case["intensities"], np.asarray(case["nodes"]),
-        np.asarray(case["outside"]), case["window_shape"], case["offset"],
-    )  # fmt: skip
-    try:
-        cuda.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
-        for velocity in probe_classes(case):
-            y = np.asarray(case["rhs"][velocity])
-            out, _ = cuda.slab_apply(slab_id, velocity, native.pack(mask, y))
-            reference = class_reference(y, case, velocity)
-            error = np.linalg.norm(native.unpack(mask, out) - reference)
-            assert error <= OPERATOR_RTOL * np.linalg.norm(reference)
-    finally:
-        cuda.slab_destroy(slab_id)
 
 
 @needs_cuda
@@ -676,30 +572,3 @@ def test_cuda_march_keeps_the_callers_states():
     for held, copies in zip(states, kept, strict=True):
         for array, copied in zip((held.deviation, *held.history), copies, strict=True):
             np.testing.assert_array_equal(np.asarray(array), copied)
-
-
-@needs_cuda
-def test_two_axis_node_lookup_matches_interpolation_weights():
-    """With an I_d axis the device lookup gives the flat node i n_d + k and the weights [t, u] per axis."""
-    case = _even_case()
-    defect_nodes = np.array(DEFECT_NODES)
-    nodes = np.asarray(case["intensities"])
-    rng = np.random.default_rng(SEED)
-    defect = rng.uniform(0.0, DEFECT_OVERSHOOT * DEFECT_NODES[-1], case["window_shape"])
-    intensity = np.stack([np.asarray(case["intensity"]), defect])
-    generator = np.repeat(np.asarray(case["nodes"])[:, None], len(DEFECT_NODES), axis=1)
-    slab_id = cuda.slab_create(
-        np.asarray(case["mask"]), case["multiplier"], case["rate"], nodes, generator,
-        np.asarray(case["outside"]), case["window_shape"], case["offset"], defect_nodes=defect_nodes,
-    )  # fmt: skip
-    try:
-        cuda.slab_prepare(slab_id, float(case["tau"]), intensity)
-        flat, weight = cuda.slab_interpolation(slab_id)
-    finally:
-        cuda.slab_destroy(slab_id)
-    fluid = interpolation_weights(nodes, intensity[0])
-    lookup = interpolation_weights(defect_nodes, intensity[1])
-    assert (intensity[1] > defect_nodes[-1]).any()  # a clamped pixel is covered
-    np.testing.assert_array_equal(flat, fluid[0] * len(DEFECT_NODES) + lookup[0])
-    np.testing.assert_allclose(weight[0], fluid[1], rtol=0, atol=LOOKUP_ATOL)
-    np.testing.assert_allclose(weight[1], lookup[1], rtol=0, atol=LOOKUP_ATOL)

@@ -6,7 +6,8 @@ build machine's GPU). Keep ALKALICHI_CUDA=1 (and CUDACXX, CUDAHOSTCXX) exported 
 ``uv run``, or use ``uv run --no-sync``: uv keys the build on ALKALICHI_CUDA and rebuilds without
 the library when it is unset. `available()` is False without the library, without a CUDA device,
 or for another ABI version; nothing selects it automatically (nonlocal_chi.chi_map method
-"cuda"). The slab functions mirror alkalichi.native's, with their own slab ids. The solve's
+"cuda"). The slab functions mirror alkalichi.native's solve path (create, solve, fine readout,
+destroy), with their own slab ids. The solve's
 deviation stays on the device as a `DeviceArray`: `np.asarray` copies it to the host,
 `DeviceArray.from_host` uploads a host array. `slab_fine_chi` reads chi out on the device for
 an intensity finer than the window, and `restrict` samples a device intensity to the window.
@@ -425,72 +426,6 @@ def slab_shape(slab_id: int) -> native._SlabShape:
     return native._registered_shape(_SLABS, slab_id)
 
 
-def slab_prepare(slab_id: int, tau: float, intensity) -> None:
-    """Set the dwell time and the node interpolation of a CUDA slab (ak_slab_prepare).
-
-    Args:
-        slab_id: From `slab_create`.
-        tau: Dwell time, s (nonlocal_chi._dwell_time).
-        intensity: I on the window [Wx, Wy], or [2, Wx, Wy] (I_f, I_d) for a slab of two
-            axes, W/m^2, on the host; the GPU interpolates it on the slab's nodes as
-            pumping.interpolation_weights.
-
-    Raises:
-        ValueError: If the slab is unknown or intensity is not [Wx, Wy].
-        RuntimeError: If ak_slab_prepare fails (status named; out of device memory names the
-            remedies).
-    """
-    native._prepare_slab(
-        native._SlabCall(_library(), _context(), slab_id, _check),
-        slab_shape(slab_id).intensity_shape,
-        tau,
-        intensity,
-    )
-
-
-def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
-    """The window's interpolation of a CUDA slab's last prepare or solve, on the host.
-
-    Args:
-        slab_id: From `slab_create`, after `slab_prepare` or `slab_solve`.
-
-    Returns:
-        The lower table node of each window pixel [Wx, Wy] (int32) and the weight t of the
-        upper one [Wx, Wy]; with two intensity axes the flat node i n_defect + k and the
-        weights [2, Wx, Wy]; as native.slab_interpolation.
-
-    Raises:
-        ValueError: If the slab is unknown.
-        RuntimeError: If ak_slab_interpolation fails (status named): AK_E_PLAN before a prepare.
-    """
-    return native._slab_interpolation(_library(), slab_shape(slab_id), slab_id, _check)
-
-
-def slab_apply(slab_id: int, velocity: int, packed) -> tuple[np.ndarray, np.ndarray]:
-    """A M y of one velocity class on the GPU, y and the result on the host.
-
-    Args:
-        slab_id: From `slab_create`, after `slab_prepare`.
-        velocity: Class index v.
-        packed: y packed on the mask [g, P] (native.pack).
-
-    Returns:
-        A M y packed [g, P], and the GPU ms of the SLAB_STAGES passes.
-
-    Raises:
-        ValueError: If the slab is unknown or packed is not [g, P].
-        RuntimeError: If ak_slab_apply fails (status named).
-    """
-    shape = slab_shape(slab_id)
-    native._check_packed((shape.n_ground, shape.pixels), np.shape(packed))
-    y = DeviceArray.from_host(packed)
-    out = DeviceArray(y.shape)
-    stage_ms = native._apply_slab(
-        _library(), _context(), slab_id, velocity, y.address, out.address
-    )
-    return np.asarray(out), stage_ms
-
-
 def slab_solve(
     slab_id: int,
     intensity,
@@ -509,7 +444,7 @@ def slab_solve(
 
     Args:
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
-            intensity, as `slab_prepare`).
+            intensity, as native.slab_prepare).
         intensity: I on the window [Wx, Wy], or [2, Wx, Wy] (I_f, I_d) for a slab of two
             axes, W/m^2: a host array, or a float64 C-contiguous device array
             (__cuda_array_interface__). The solve runs on the stream that

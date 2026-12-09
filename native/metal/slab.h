@@ -93,7 +93,7 @@ struct MetalSlab : SlabTables {
     ak_metal_stats stats{};                        // of the last solve
     std::shared_ptr<void> vectors[AK_METAL_LANES]; // solve.cpp's Vectors per lane, kept
     std::shared_ptr<void> fine;                    // fine.cpp's FineBuffers, kept
-    std::mutex busy; // serialises prepare, apply and solve on this slab
+    std::mutex busy; // serialises the solves, fine readouts and stats reads of this slab
     MetalSlab() = default;
     MetalSlab(const MetalSlab&) = delete;
     MetalSlab& operator=(const MetalSlab&) = delete;
@@ -133,10 +133,8 @@ double gpu_ms(MTL::CommandBuffer* buffer);
 
 // Shared by slab.cpp and solve.cpp; defined in slab.cpp.
 std::shared_ptr<MetalSlab> find_slab(ak_slab id);
-// ctx non-null (else AK_E_ARG), precision AK_F64 (else AK_E_SHAPE), memory AK_HOST (else
-// AK_E_DEVICE).
-ak_status check_host_context(const ak_context* ctx);
-// As check_host_context, precision AK_F64 or AK_F32 (the state's: ak_slab_solve, ak_slab_fine_chi).
+// ctx non-null (else AK_E_ARG), precision AK_F64 or AK_F32 (the state's: ak_slab_solve,
+// ak_slab_fine_chi; else AK_E_SHAPE), memory AK_HOST (else AK_E_DEVICE).
 ak_status check_state_context(const ak_context* ctx);
 // The CPU library's slab entry points (ak_metal_set_cpu); throws Failure(AK_E_PLAN) if unset.
 const ak_metal_cpu& cpu();

@@ -46,8 +46,6 @@ GPU_MATRICES_PER_STEP = 1344  # Liouvillians per lax.map step on GPU; 64 x 21, R
 INTENSITY_AXIS = (
     "intensity"  # name of the device-mesh axis the intensities are split over
 )
-# table algorithms; poles needs the native extension and a coupling rank >= native.min_rank()
-METHODS = ("poles", "direct")
 FALLBACK_STACKLEVEL = 3  # frames up to the caller of build_chi_table: _rank_fallback (or _trapping_fallback), build_chi_table, caller
 MIN_TABLE_POINTS = 2  # nodes; fewer cannot hold both grid edges
 
@@ -158,19 +156,11 @@ def production_basis() -> Basis:
     return build_basis(PRODUCTION_ISOTOPE, PRODUCTION_LINES, PRODUCTION_RESOLUTION)
 
 
-def _check_method(method: str) -> None:
-    """Raise ValueError unless method is in METHODS and, for "poles", the native extension is built."""
-    if method not in METHODS:
-        raise ValueError(f"unknown method {method!r}; known: {METHODS}")
-    elif method == "poles" and not native.available():
-        raise ValueError("method 'poles' needs the native extension; use 'direct'")
-
-
 def _check_pole_status(status: np.ndarray) -> None:
     """Raise ValueError if any velocity class of the pole setup is singular."""
     if np.any(status == native.STATUS_SINGULAR):
         raise ValueError(
-            "singular velocity class in the pole setup; use method='direct'"
+            "singular velocity class in the pole setup; check the cell parameters"
         )
 
 
@@ -244,7 +234,7 @@ def _rank_fallback(method: str, sup: SuperOperators, line: str, basis: Basis) ->
     rank = native.plan_rank(native.plan(sup, line, basis))
     if native.below_min_rank(rank):
         warnings.warn(
-            f"{native.rank_limit_message(rank)}; build_chi_table falls back to method='direct'",
+            f"{native.rank_limit_message(rank)}; build_chi_table uses the direct method",
             UserWarning,
             stacklevel=FALLBACK_STACKLEVEL,
         )
@@ -260,8 +250,8 @@ def _trapping_fallback(method: str, rates: Rates, trapping_factor: float) -> str
     """
     if method == "poles" and (trapping_factor > 0 or float(rates.trapping) != 0):
         warnings.warn(
-            "the pole method has no radiation-trapping term; build_chi_table falls back to "
-            "method='direct'",
+            "the pole method has no radiation-trapping term; build_chi_table uses the direct "
+            "method",
             UserWarning,
             stacklevel=FALLBACK_STACKLEVEL,
         )
@@ -456,18 +446,21 @@ def build_chi_table(
     devices: Sequence[jax.Device] | None = None,
     batch_size: int | None = None,
     solver: str | None = None,
-    method: str | None = None,
     trapping_factor: float = 0.0,
 ) -> ChiTable:
     """Tabulate the Doppler-averaged chi(I) of one line on a log-I grid.
 
-    method "poles" evaluates the whole grid in one native call (alkalichi.native.table): a
+    The pole method evaluates the whole grid in one native call (alkalichi.native.table): a
     pole setup per velocity class, then a sum of poles per intensity, threaded over the CPU
-    cores. method "direct" solves every (intensity, velocity) steady state with the JAX
-    solvers, the intensities split evenly over devices. JAX exposes one CPU device by
-    default; call jax.config.update("jax_num_cpu_devices", n) before the first JAX
-    computation to get n of them (method "direct" only: measured 3.7x end to end on 16
-    threads of an M3 Max, benchmarks/README.md; the pole method ignores devices).
+    cores. The direct method solves every (intensity, velocity) steady state with the JAX
+    solvers, the intensities split evenly over devices. The table uses the pole method
+    unless it cannot: without the native extension, with radiation trapping on
+    (rates.trapping or trapping_factor nonzero), or when the even-to-odd coupling rank r of
+    the basis is below native.min_rank() (r = 0: the light couples no level). The last two
+    fall back with a UserWarning; table.method records the method used. JAX exposes one
+    CPU device by default; call jax.config.update("jax_num_cpu_devices", n) before the
+    first JAX computation to get n of them (direct method only: measured 3.7x end to end on
+    16 threads of an M3 Max, benchmarks/README.md; the pole method ignores devices).
 
     Args:
         temperature: Cell temperature, K.
@@ -485,20 +478,14 @@ def build_chi_table(
         points_per_decade: Grid nodes per decade of intensity.
         n_velocity: Doppler mesh size; defaults to default_velocity_points at the
             doppler_tolerance of the line.
-        devices: Devices the intensities are split over ("direct"); defaults to
+        devices: Devices the intensities are split over (direct method); defaults to
             jax.devices(). Checked for both methods; the first sets the default solver.
-        batch_size: Intensities per lax.map step on each device ("direct"); defaults to one
-            at a time on CPU and GPU_MATRICES_PER_STEP / n_velocity on GPU. Ignored and
-            stored as None for "poles".
+        batch_size: Intensities per lax.map step on each device (direct method); defaults
+            to one at a time on CPU and GPU_MATRICES_PER_STEP / n_velocity on GPU. Ignored
+            and stored as None by the pole method.
         solver: steady_state solver; defaults to "float32" if get_precision() is "float32",
-            else "mixed" on GPU and "float64" otherwise. With "poles" only its precision
-            is used: "float32" runs the native float32 kernels, the others float64.
-        method: Table algorithm in METHODS; defaults to "poles" if the native extension is
-            built, else "direct". "poles" falls back to "direct", with a UserWarning that names
-            the rank, when the even-to-odd coupling rank r of the basis is below
-            native.min_rank() (r = 0: the light couples no level), or when radiation
-            trapping is on (rates.trapping or trapping_factor nonzero); table.method records
-            the one used.
+            else "mixed" on GPU and "float64" otherwise. The pole method uses only its
+            precision: "float32" runs the native float32 kernels, the others float64.
         trapping_factor: Trapping factor f, 0 <= f < 1, of the radiation-trapping closure
             R_trap = f Gamma <n_e>(R_trap), solved at every intensity
             (susceptibility.trapping_fixed_point); 0 (default) leaves rates.trapping as given.
@@ -510,17 +497,13 @@ def build_chi_table(
     Raises:
         ValueError: On a non-positive temperature or waist, a non-finite detuning, invalid
             edges or points_per_decade, an unknown reference, no devices, an unknown
-            method or solver, "poles" without the native extension, a singular velocity
-            class in the pole setup, a trapping_factor outside [0, 1), or both
+            solver, a singular velocity class in the pole setup, a trapping_factor outside [0, 1), or both
             trapping_factor and rates.trapping nonzero.
         RuntimeError: If the table is not finite, or a trapping fixed point did not converge.
     """
     _check_cell(temperature, detuning, waist)
     n_points = table_points(intensity_min, intensity_max, points_per_decade)
-    if method is None:
-        method = _default_method()
-    else:
-        _check_method(method)
+    method = _default_method()
     if basis is None:
         basis = production_basis()
     delta = core_detuning(basis, detuning, detuning_reference)

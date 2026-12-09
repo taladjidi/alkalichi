@@ -1,12 +1,11 @@
-// Tier-2 plane slab operator on the GPU (ak_slab_create, _destroy, _prepare, _apply of
-// alkalichi/cuda.h): the registry, the device copies of the tables, the cuFFT plan.
+// Tier-2 plane slab on the GPU (ak_slab_create and _destroy of alkalichi/cuda.h): the registry,
+// the device copies of the tables, the cuFFT plan, and the prepare of ak_slab_solve.
 #include "slab.h"
 
 #include <algorithm>
 #include <vector>
 
 #include "alkalichi/cuda.h"
-#include "checks.h"
 #include "export.h"
 #include "pool.h"
 #include "slab_registry.h"
@@ -75,22 +74,6 @@ void build_device(CudaSlab& s) {
     make_plan(s, CUFFT_C2C, s.narrow.plan);
 }
 
-// out = A M y on ctx's stream; the pass times into stage_ms unless it is null. A scratch vector
-// holds M y between the passes.
-void apply(const CudaSlab& s, const ak_context& ctx, int32_t velocity, const double* y, double* out,
-           double* stage_ms) {
-    const auto stream = static_cast<cudaStream_t>(ctx.stream);
-    Device<double> stored = device<double>(s.n_ground * s.pixels);
-    StageClock clock(stream);
-    apply_operator<double>(s, stream, clock, velocity, y, 1.0, stored.get(), out);
-    clock.mark(AK_SLAB_STAGES); // closes the last pass; never accumulated
-    double ms[AK_SLAB_STAGES] = {};
-    clock.add_to(ms);
-    if (stage_ms != nullptr) {
-        std::copy(ms, ms + AK_SLAB_STAGES, stage_ms);
-    }
-}
-
 } // namespace
 
 FftPlan::~FftPlan() {
@@ -156,96 +139,6 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
     try {
         return g_slabs.remove(slab) ? AK_OK : AK_E_PLAN;
     } catch (...) { // std::system_error from the lock
-        return AK_E_MEMORY;
-    }
-}
-
-extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* ctx, double tau,
-                                               const double* intensity) {
-    try {
-        const std::shared_ptr<CudaSlab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        const ak_status context = check_device_context(ctx, false);
-        if (context != AK_OK) {
-            return context;
-        }
-        if (intensity == nullptr) {
-            return AK_E_ARG;
-        }
-        if (!aligned(intensity)) {
-            return AK_E_ALIGN;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        const int64_t axes = found->n_defect > 1 ? 2 : 1;
-        const Device<double> on_device =
-            device_copy(intensity, axes * found->window_x * found->window_y,
-                        static_cast<cudaStream_t>(ctx->stream));
-        prepare(*found, *ctx, tau, on_device.get());
-        return AK_OK;
-    } catch (const Failure& failure) {
-        return failure.status;
-    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
-        return AK_E_MEMORY;
-    }
-}
-
-extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node_index,
-                                                     double* node_weight) {
-    try {
-        const std::shared_ptr<CudaSlab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        if (node_index == nullptr || node_weight == nullptr) {
-            return AK_E_ARG;
-        }
-        if (!aligned(node_index) || !aligned(node_weight)) {
-            return AK_E_ALIGN;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        if (!found->prepared) {
-            return AK_E_PLAN;
-        }
-        const int64_t count = found->window_x * found->window_y;
-        check(cudaMemcpy(node_index, found->device.node_index.get(), count * sizeof(int32_t),
-                         cudaMemcpyDeviceToHost));
-        check(cudaMemcpy(node_weight, found->device.node_weight.get(), count * sizeof(double),
-                         cudaMemcpyDeviceToHost));
-        if (found->n_defect > 1) { // u after t, as native/cpu/slab.cpp
-            check(cudaMemcpy(node_weight + count, found->device.defect_weight.get(),
-                             count * sizeof(double), cudaMemcpyDeviceToHost));
-        }
-        return AK_OK;
-    } catch (const Failure& failure) {
-        return failure.status;
-    } catch (...) { // std::system_error from the lock
-        return AK_E_MEMORY;
-    }
-}
-
-extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx, int32_t velocity,
-                                             const double* y, double* out, double* stage_ms) {
-    try {
-        const std::shared_ptr<CudaSlab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        const ak_status context = check_device_context(ctx, false);
-        if (context != AK_OK) {
-            return context;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        const ak_status status = check_apply(*found, velocity, y, out, stage_ms);
-        if (status != AK_OK) {
-            return status;
-        }
-        apply(*found, *ctx, velocity, y, out, stage_ms);
-        return AK_OK;
-    } catch (const Failure& failure) {
-        return failure.status;
-    } catch (...) { // std::bad_alloc
         return AK_E_MEMORY;
     }
 }

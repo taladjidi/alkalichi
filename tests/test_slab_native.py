@@ -359,9 +359,7 @@ def test_apply_out_may_alias_y(slab):
     context = native._Context(
         None, native.AK_HOST, native.N_THREADS, native.PRECISIONS["float64"], 0.0
     )
-    native._apply_slab(
-        native._library(), context, slab_id, 1, y.ctypes.data, y.ctypes.data
-    )
+    native._apply_slab(context, slab_id, 1, y.ctypes.data, y.ctypes.data)
     np.testing.assert_array_equal(y, expected)
 
 

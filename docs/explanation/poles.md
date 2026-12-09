@@ -7,13 +7,13 @@ kernelspec:
 # Direct and pole methods
 
 {func}`~alkalichi.table.build_chi_table` has two algorithms for the same $\chi(I)$,
-chosen by `method=`. This page explains what each one computes and why the pole method,
+recorded in `table.method`. This page explains what each one computes and why the pole method,
 the default when the native library is built, is much faster for a table of many
 intensities.
 
 ## The direct method
 
-For each velocity class $v$ and each intensity, the direct method (`method="direct"`,
+For each velocity class $v$ and each intensity, the direct method (`"direct"`,
 in JAX) builds the Liouvillian $L$ of {doc}`obe`, solves the linear system of the
 steady state for the density matrix, and reads the optical coherence. $\chi(I)$ is then
 the weighted sum over the classes ({doc}`doppler`). A table of $N_I$ intensities and
@@ -67,7 +67,7 @@ of {doc}`../derivations/poles` $r = 3$, and every basis that
 hyperfine). $r = 0$ means that the light couples no level of the basis, so $\chi$ has no
 pole; only a hand-built basis without a dipole reaches it.
 There {func}`~alkalichi.table.build_chi_table` falls back to the direct method with a
-`UserWarning` that names $r$ and the limit, and records `method="direct"` in the table.
+`UserWarning` that names $r$ and the limit, and records `"direct"` in `table.method`.
 {func}`alkalichi.native.poles` and {func}`alkalichi.native.pole_susceptibility`, which
 return the poles or their sums themselves, raise `ValueError` instead.
 
