@@ -77,10 +77,11 @@ POLE_INDICES = (
 POLE_RTOL = 1e-12  # relative to max |S_ref|; measured 1.12e-14 on the reduced 17-pole form (Note 5)
 CONCURRENT_CALLS = 4  # Python threads calling ak_table at once (pool busy path)
 TABLE_CLASSES = 41  # velocity nodes of doppler_mesh(41), table tests (N4 spec, test 1)
+DETUNING_TERM = 1  # index of Delta in the term order (native.N_TERMS)
 TABLE_RTOL = {
     "zeeman": 7e-13,
     "hyperfine": 2e-13,
-}  # relative to max |chi_ref| (41 classes, nodes [::16] of 3073, -2 GHz); against the dense unreduced solves (_direct_chi) Zeeman 1.59e-14, hyperfine 4.01e-14 on arm64 (M3 Max, 2026-12-09); against the reduced native LU oracle (removed 2026-12-09) x86 (Ryzen 3 4100, openblas) gave Zeeman 6.73e-14, hyperfine 1.36e-14
+}  # relative to max |chi_ref| (41 classes, nodes [::16] of 3073, -2 GHz); against the dense unreduced solves (_direct_chi) Zeeman 1.59e-14, hyperfine 4.01e-14 on arm64 (M3 Max, 2026-12-09); against the reduced native LU oracle (removed 2026-12-09) x86 (Ryzen 3 4100, openblas) gave Zeeman 6.73e-14, hyperfine 1.36e-14; test_table_matches_direct prints its error (pytest -rP)
 TABLE_STRIDE = (
     16  # every 16th table intensity node in the dense reference (193 of 3073)
 )
@@ -340,11 +341,19 @@ def _unreduced_readouts(sup, thetas):
 
 @skip_without_library
 def test_table_rejects_rabi_tangent():
+    """A tangent along the Rabi column is rejected; the same call along Delta succeeds."""
     _, _, plan_id, thetas = _zeeman_case()
     dtheta = np.zeros((1, *thetas.shape))
     dtheta[..., native.RABI_TERM] = 1.0
     with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
         native.table(plan_id, thetas, np.ones(len(thetas)), np.ones(1), dtheta)
+    along_detuning = np.zeros_like(dtheta)
+    along_detuning[..., DETUNING_TERM] = 1.0
+    out = native.table(
+        plan_id, thetas, np.ones(len(thetas)), np.ones(1), along_detuning
+    )
+    assert out["dchi"].shape == (1, 1)
+    assert np.all(np.isfinite(out["dchi"])) and np.any(out["dchi"])
 
 
 def _pole_case():
@@ -464,7 +473,10 @@ def test_table_matches_direct(name):
     sup = build_superoperators(basis)
     reference = _direct_chi(sup, rates, delta, nodes, weights, rabi)
     error = np.max(np.abs(table["chi"] - reference)) / np.max(np.abs(reference))
-    assert error <= TABLE_RTOL[name]
+    print(
+        f"{name}: relative error {error:.3e} (TABLE_RTOL {TABLE_RTOL[name]:.0e})"
+    )  # -rP
+    assert error <= TABLE_RTOL[name], f"relative error {error:.3e}"
 
 
 @skip_without_library

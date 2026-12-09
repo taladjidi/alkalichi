@@ -1,6 +1,5 @@
 """chi(I) table on the Zeeman production basis: grid, nodes, interpolation and arguments."""
 
-import functools
 import math
 
 import jax
@@ -320,13 +319,6 @@ def test_rates_override_switches_transit_off():
         assert ablated.chi[k] != pytest.approx(_exact(grid[k]), rel=1e-6)
 
 
-def test_without_extension_the_table_is_direct(direct, monkeypatch):
-    """Without the native extension the table takes the direct method."""
-    monkeypatch.setattr(native, "available", lambda: False)
-    assert table_module._default_method() == "direct"
-    assert direct.method == "direct"
-
-
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
 def test_poles_matches_direct_table(direct):
     """The native pole table gives the JAX direct table at every node, and the same chi_zero."""
@@ -435,21 +427,19 @@ def test_uncoupled_falls_back_to_direct(uncoupled):
     assert not np.any(fallback.chi) and not fallback.chi_zero
 
 
-def _singular_table(table, *args, **kwargs):
-    """Pole sums of table with every class marked singular."""
-    sums = dict(table(*args, **kwargs))
-    sums["status"] = np.full_like(sums["status"], native.STATUS_SINGULAR)
-    return sums
-
-
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
-def test_singular_class_raises(monkeypatch):
-    """A velocity class the pole setup reports singular raises instead of entering the table."""
-    monkeypatch.setattr(
-        native, "table", functools.partial(_singular_table, native.table)
-    )
-    with pytest.raises(ValueError, match="singular velocity class"):
-        build_chi_table(T_OWNER, WAIST, DETUNING, **SMALL)
+def test_singular_class_raises():
+    """Without transit and spin exchange the pole setup is singular and raises; direct is not finite.
+
+    The direct method is no fallback there: its table fails _check_finite.
+    """
+    rates = _RATES._replace(transit=jnp.zeros(()), ground_relaxation=jnp.zeros(()))
+    with pytest.raises(
+        ValueError, match=r"singular velocity class.*no fallback exists"
+    ):
+        build_chi_table(T_OWNER, WAIST, DETUNING, rates=rates, **SMALL)
+    with pytest.raises(RuntimeError, match="not finite"):
+        _direct_table(T_OWNER, WAIST, DETUNING, rates=rates, devices=CPU, **SMALL)
 
 
 def test_non_finite_table_raises():

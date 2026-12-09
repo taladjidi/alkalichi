@@ -376,7 +376,6 @@ void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
 }
 
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
-    s.prepared = false; // until the interpolation and the inverses are ready
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.host_index.resize(count);
     s.host_weight.resize(count);
@@ -395,7 +394,6 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
     invert_tables(s, tau, threads);
     std::copy(s.inverse.begin(), s.inverse.end(), host<float>(s.inverse32));
     std::copy(s.inverse_outside.begin(), s.inverse_outside.end(), host<float>(s.inverse_outside32));
-    s.prepared = true;
 }
 
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe) {

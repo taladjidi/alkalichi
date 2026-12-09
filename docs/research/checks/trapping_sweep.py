@@ -12,7 +12,8 @@ Tier 1, Rb87 D2 Zeeman production basis, 150 C (423.15 K), w = 2.23 mm, -2.5 GHz
    chi(0) = chi(0, R_trap), the linear chi at the same R_trap (what build_chi_table stores as
    chi_zero with rates.trapping): only the saturation part, not comparable one-to-one with 1.
 3. float32 solver: fixed-point steps and the f = 0.63 table against float64.
-4. Table timings at 64 points per decade: "poles" f = 0, "direct" f = 0, "direct" f = 0.63.
+4. Table timings at 64 points per decade, default method: f = 0 (poles with the native
+   extension) and f = 0.63 (direct: build_chi_table's trapping fallback).
 
 Run: uv run --no-sync python docs/research/checks/trapping_sweep.py
 """
@@ -182,7 +183,7 @@ def float32_check(rates, common):
                 f"(converged {bool(single.converged)}), float64 {int(double.steps)} steps; "
                 f"R rel diff {abs(float(single.rate) / float(double.rate) - 1):.2e}"
             )
-    kwargs = {"points_per_decade": TIMING_DENSITY, "method": "direct", "trapping_factor": INDICATIVE_FACTOR}
+    kwargs = {"points_per_decade": TIMING_DENSITY, "trapping_factor": INDICATIVE_FACTOR}
     single = build_chi_table(TEMPERATURE, WAIST, DETUNING, solver="float32", **kwargs)
     double = build_chi_table(TEMPERATURE, WAIST, DETUNING, solver="float64", **kwargs)
     print(
@@ -197,17 +198,13 @@ def timings():
         f"{platform.machine()} {platform.system()}, {os.cpu_count()} CPUs, jax {jax.__version__}, "
         f"devices {jax.devices()}"
     )
-    for method, factor in (("poles", 0.0), ("direct", 0.0), ("direct", INDICATIVE_FACTOR)):
-        kwargs = {
-            "points_per_decade": TIMING_DENSITY,
-            "method": method,
-            "trapping_factor": factor,
-        }
+    for factor in (0.0, INDICATIVE_FACTOR):
+        kwargs = {"points_per_decade": TIMING_DENSITY, "trapping_factor": factor}
         build_chi_table(TEMPERATURE, WAIST, DETUNING, **kwargs)
         start = time.perf_counter()
         table = build_chi_table(TEMPERATURE, WAIST, DETUNING, **kwargs)
         print(
-            f"{method} f = {factor}: {time.perf_counter() - start:.2f} s ({table.method}, "
+            f"f = {factor}: {time.perf_counter() - start:.2f} s ({table.method}, "
             f"n_velocity {table.n_velocity}, solver {table.solver})"
         )
 

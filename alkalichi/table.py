@@ -157,10 +157,17 @@ def production_basis() -> Basis:
 
 
 def _check_pole_status(status: np.ndarray) -> None:
-    """Raise ValueError if any velocity class of the pole setup is singular."""
+    """Raise ValueError if any velocity class of the pole setup is singular.
+
+    Valid rates reach it: rates.transit and rates.ground_relaxation both 0 leave the ground
+    populations without relaxation, so the steady state is not unique. The direct method
+    gives no finite chi there either, so the error has no fallback.
+    """
     if np.any(status == native.STATUS_SINGULAR):
         raise ValueError(
-            "singular velocity class in the pole setup; check the cell parameters"
+            "singular velocity class in the pole setup (no unique steady state, as when "
+            "rates.transit and rates.ground_relaxation are both 0); the direct method has no "
+            "finite chi there either, so no fallback exists: check the cell parameters"
         )
 
 
@@ -497,7 +504,8 @@ def build_chi_table(
     Raises:
         ValueError: On a non-positive temperature or waist, a non-finite detuning, invalid
             edges or points_per_decade, an unknown reference, no devices, an unknown
-            solver, a singular velocity class in the pole setup, a trapping_factor outside [0, 1), or both
+            solver, a singular velocity class in the pole setup (rates.transit and
+            rates.ground_relaxation both 0), a trapping_factor outside [0, 1), or both
             trapping_factor and rates.trapping nonzero.
         RuntimeError: If the table is not finite, or a trapping fixed point did not converge.
     """

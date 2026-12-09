@@ -9,7 +9,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import cuda, native
-from alkalichi.ballistic import _rfft_convolve
 from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
@@ -21,20 +20,26 @@ from alkalichi.nonlocal_chi import (
 from conftest import (
     CHI_SLACK,
     DARK_CHI_RTOL,
+    LOOKUP_CASE_IDS,
+    LOOKUP_CASES,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SLAB_MAX_RESTART,
+    SYNTHETIC_CHI_RTOL,
+    SYNTHETIC_TOLERANCE,
     chi_error,
+    even_case,
     gaussian,
     library_solve,
+    lookup_case,
     needs_cuda,
     operator_residuals,
     plane_medium,
     synthetic_case,
+    synthetic_solve,
 )
-from jax import tree_util
 
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_solve_native.py)
@@ -89,18 +94,6 @@ def _drive(table, weight: float, dtype) -> np.ndarray:
     t = dtype(weight)
     mixed = (dtype(1) - t) * first + t * second - first
     return (mixed * thermal[:, None]).sum(axis=-2)
-
-
-def _even_case() -> dict:
-    """The synthetic slab of tests/conftest.py (conftest.SYNTHETIC_GROUND ground states) with an even multiplier.
-
-    m(kx, ky) is replaced by (m(kx, ky) + m(-kx, ky)) / 2, even to the bit, as the CUDA slab needs.
-    """
-    case = synthetic_case()
-    multiplier = np.asarray(case["multiplier"])
-    even = np.mean([multiplier, np.roll(multiplier[::-1], 1, axis=0)], axis=0)
-    convolve = tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(even))
-    return {**case, "multiplier": even, "convolve": convolve}
 
 
 @needs_cuda
@@ -518,7 +511,7 @@ def test_check_even_accepts_the_kernel_multiplier_and_rejects_one_odd_entry():
     medium, _ = plane_medium(SMALL_WINDOW)
     multiplier = np.asarray(medium.convolve.keywords["multiplier"])
     native._check_even(multiplier, "CUDA")
-    native._check_even(_even_case()["multiplier"], "CUDA")
+    native._check_even(even_case(synthetic_case())["multiplier"], "CUDA")
     odd = multiplier.copy()
     odd[BROKEN_ENTRY] = np.nextafter(odd[BROKEN_ENTRY], np.inf)
     with pytest.raises(ValueError, match="the CUDA slab needs an even multiplier"):
@@ -541,7 +534,7 @@ class _OutOfMemory:
 
 def test_slab_create_names_the_remedies_when_out_of_memory(monkeypatch):
     # The library is replaced: runs without CUDA.
-    case = _even_case()
+    case = even_case(synthetic_case())
     monkeypatch.setattr(cuda, "_load", _OutOfMemory)
     with pytest.raises(
         RuntimeError, match=r"^ak_slab_create: out of GPU memory.*smaller window$"
@@ -572,3 +565,24 @@ def test_cuda_march_keeps_the_callers_states():
     for held, copies in zip(states, kept, strict=True):
         for array, copied in zip((held.deviation, *held.history), copies, strict=True):
             np.testing.assert_array_equal(np.asarray(array), copied)
+
+
+@needs_cuda
+@pytest.mark.parametrize("count", LOOKUP_CASES, ids=LOOKUP_CASE_IDS)
+def test_synthetic_solve_matches_native(count):
+    """The cuda solve of a synthetic case gives native's chi, through the node lookup and g = 3.
+
+    The device lookup of the solve's prepare (one axis; the flat node i n_d + k of two) against
+    native's, which tests/test_slab_native.py checks against pumping.interpolation_weights; and
+    the generic ground-count kernels (G = 0 of with_ground, native/cpu/slab_pixel.h).
+    """
+    case = lookup_case(count)
+    reference = synthetic_solve(native, case)
+    solved = synthetic_solve(cuda, case, solver="float64")
+    assert max(solved.residual, reference.residual) <= SYNTHETIC_TOLERANCE
+    np.testing.assert_allclose(
+        solved.chi,
+        reference.chi,
+        rtol=0,
+        atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
+    )

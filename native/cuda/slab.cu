@@ -103,7 +103,6 @@ void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* inten
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
-    s.prepared = false; // until the interpolation and the inverses are on the device
     invert_tables(s, tau, threads);
     s.wide.blocks.inverse = device_copy(s.inverse.data(), std::ssize(s.inverse), stream);
     s.wide.blocks.inverse_outside =
@@ -112,7 +111,6 @@ void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
         device_copy(narrowed(s.inverse).data(), std::ssize(s.inverse), stream);
     s.narrow.blocks.inverse_outside =
         device_copy(narrowed(s.inverse_outside).data(), std::ssize(s.inverse_outside), stream);
-    s.prepared = true; // device_copy waited for the stream, the lookup included
 }
 
 extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_slab* out) {

@@ -12,13 +12,16 @@ each a Doppler average over `n_velocity` steady states. These options of
 Times of `build_chi_table(423.15, 2.23e-3, detuning, ...)` after a first build that
 compiles, best of three, from two runs:
 
-| Method, solver | Detuning | Points per decade (intensities) | `n_velocity` | Time |
+| `table.method`, solver | Detuning | Points per decade (intensities) | `n_velocity` | Time |
 |---|---|---|---|---|
 | `"poles"`, float64 | −2 GHz | 512 (3073) | 23 | 1.4–1.6 ms |
 | `"poles"`, float64 | 0 GHz | 512 (3073) | 1701 | 18–21 ms |
 | `"poles"`, `solver="float32"` | −2 GHz | 512 (3073) | 23 | 1.1–1.5 ms |
 | `"direct"`, float64 | −2 GHz | 32 (193) | 23 | 0.37–0.41 s |
 | `"direct"`, float64 | −2 GHz | 512 (3073) | 23 | 2.7–4.0 s |
+
+The `"direct"` rows were measured with `method="direct"` (removed 2026-12-09) with the
+extension built; the same JAX solve now runs only without the native extension.
 
 Machine: Apple M3 Max (16 cores), CPU only, JAX 0.12.1, Python 3.13, one JAX CPU device.
 The machine was running other work at the same time (load average 8 to 14), so these are
@@ -60,9 +63,10 @@ reaches the edges.
 
 ## More CPU devices
 
-With the direct method (without the native extension, or, as in the examples below, with
-radiation trapping on), the intensities are split over JAX devices, and JAX exposes one
-CPU device by default. Ask for more **before the first JAX computation** of the process:
+With the direct method (without the native extension, or with radiation trapping on), the
+intensities are split over JAX devices, and JAX exposes one CPU device by default. Ask for
+more **before the first JAX computation** of the process; without the extension, this call
+takes the direct method:
 
 ```python
 import jax
@@ -71,11 +75,11 @@ jax.config.update("jax_num_cpu_devices", 8)
 
 from alkalichi.table import build_chi_table
 
-table = build_chi_table(423.15, 2.23e-3, -2.0e9, trapping_factor=0.63)
+table = build_chi_table(423.15, 2.23e-3, -2.0e9)
 ```
 
 The docstring of `build_chi_table` reports a 3.7× end-to-end speed-up of the direct
-method on 16 threads of an M3 Max. It does not apply to the pole method, which already
+method on 16 threads of an M3 Max, for this call. It does not apply to the pole method, which already
 uses every core and ignores `devices`. Pass `devices=` to choose a subset, and `batch_size=` to set how many
 intensities each device solves per step (one at a time on CPU by default).
 
@@ -83,11 +87,12 @@ intensities each device solves per step (one at a time on CPU by default).
 
 `solver="mixed"` factorises in float32 and refines the solution twice in float64
 ({func}`alkalichi.steady.steady_state`). It is the default on GPU, where float64 is slow.
-Its largest relative error on χ is 2.7 × 10⁻¹⁴ on the −2 GHz Zeeman table
-(`REFINEMENT_STEPS` in {mod}`alkalichi.steady`).
+It applies to the direct method; the pole method runs it in float64. Its largest relative
+error on χ is 2.7 × 10⁻¹⁴ on the −2 GHz Zeeman table of this call without the native
+extension (`REFINEMENT_STEPS` in {mod}`alkalichi.steady`, `benchmarks/precision.py`).
 
 ```python
-table = build_chi_table(423.15, 2.23e-3, -2.0e9, trapping_factor=0.63, solver="mixed")
+table = build_chi_table(423.15, 2.23e-3, -2.0e9, solver="mixed")
 ```
 
 ## Fewer velocity classes

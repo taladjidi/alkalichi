@@ -27,17 +27,23 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from conftest import (
+    LOOKUP_CASE_IDS,
+    LOOKUP_CASES,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
+    SYNTHETIC_CHI_RTOL,
+    SYNTHETIC_TOLERANCE,
     chi_error,
     gaussian,
     library_solve,
+    lookup_case,
     needs_metal,
     operator_residuals,
     plane_medium,
     slab_table,
+    synthetic_solve,
     tier1,
     transit_table,
 )
@@ -677,3 +683,24 @@ def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="AK_E_MEMORY"):
         chi_map(medium, intensity, method="metal")
+
+
+@needs_metal
+@pytest.mark.parametrize("count", LOOKUP_CASES, ids=LOOKUP_CASE_IDS)
+def test_synthetic_solve_matches_native(count):
+    """The metal solve of a synthetic case gives native's chi, through the node lookup and g = 3.
+
+    The device lookup of the solve's prepare (one axis; the flat node i n_d + k of two) against
+    native's, which tests/test_slab_native.py checks against pumping.interpolation_weights; and
+    the generic ground-count kernels (the library compiled at G = 3).
+    """
+    case = lookup_case(count)
+    reference = synthetic_solve(native, case)
+    solved = synthetic_solve(metal, case)
+    assert max(solved.residual, reference.residual) <= SYNTHETIC_TOLERANCE
+    np.testing.assert_allclose(
+        solved.chi,
+        reference.chi,
+        rtol=0,
+        atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
+    )
