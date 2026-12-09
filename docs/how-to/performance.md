@@ -204,9 +204,12 @@ $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ([README](https://github.com/taladjidi
 | Start | Calls | M3 Max, 16 threads | Calls, $\sigma_\mathrm{SE}$ | M3 Max, $\sigma_\mathrm{SE}$ |
 |---|---|---|---|---|
 | cold (`initial=None`) | 431–432 | 1.20–1.22 s | 147–148 | 0.37–0.38 s |
-| last solution only | 248 | 0.55–0.56 s | 99 | 0.23–0.25 s |
-| linear (third slab) | 97–106 | 0.19–0.23 s | 57 | 0.14–0.16 s |
+| last solution only | 248 | 0.54–0.56 s | 99 | 0.23–0.25 s |
+| linear (third slab) | 97–106 | 0.19–0.22 s | 57 | 0.14–0.16 s |
 | quadratic (fourth slab on) | 67–84 | 0.12–0.16 s | 37–38 | 0.10–0.11 s |
+
+The default-$\sigma_\mathrm{vc}$ columns time every start on each of slabs 3 to 5; the labels
+say where a march takes that start.
 
 The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained
 decay it is scaled by them, which cuts the growth absorption causes along $z$: on NLSE's
@@ -230,7 +233,7 @@ the calls and seconds are the quadratic-start slab of the table above; the last 
 its input field is not in the repository), with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
 ([README](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md) "Solve tolerance", 9752f48).
 
-| `tolerance` | Calls per slab | Seconds per slab | 200-slab march |
+| `tolerance` | Calls per slab | Seconds per slab | 200-slab march, 512², $\sigma_\mathrm{SE}$ |
 |---|---|---|---|
 | 1e-4 | | | 200 s |
 | 1e-5 (default) | 67–84 | 0.12–0.16 | 228 s |

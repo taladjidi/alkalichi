@@ -24,6 +24,6 @@ recorded. These are the calls and seconds of both, re-measured.
 | linear | 97–106 | 0.188–0.225 | 176–192 | 0.369–0.425 |
 | quadratic | 67–84 | 0.123–0.157 | 92–121 | 0.182–0.231 |
 
-The 1e-5 column agrees with the `native` 256² row of
+The 1e-5 column is 5 to 8 % under the `native` 256² row of
 [2026-12-09-mac-slab.md](2026-12-09-mac-slab.md) (131–165 ms, 197–240 ms, 591–602 ms,
 1.27–1.3 s, at a load average of 7.8).
