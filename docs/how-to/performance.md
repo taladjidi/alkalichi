@@ -197,17 +197,16 @@ With `initial=state`, the solve starts from the last three solutions extrapolate
 ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
 the GPU with `"cuda"`). Operator calls per slab on a drifting Gaussian beam at 256²
 (1 % less power and 1 % more waist per slab), at the default tolerance, with the default
-$\sigma_\mathrm{vc}$ (M3 Max under a load average of 8 to 11; the calls are in
-[the profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md),
-section d, at 5e18d45 with the $\sigma_\mathrm{vc}$ change, whose seconds for that column are unrecorded) and with
+$\sigma_\mathrm{vc}$ (M3 Max under a load average of 8 to 10, at 0e23832:
+[profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-09-march-tolerance.md)) and with
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ([README](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md) "Solve tolerance", f48f021):
 
 | Start | Calls | M3 Max, 16 threads | Calls, $\sigma_\mathrm{SE}$ | M3 Max, $\sigma_\mathrm{SE}$ |
 |---|---|---|---|---|
-| cold (`initial=None`) | 424 | 1.40–1.45 s | 147–148 | 0.37–0.38 s |
-| last solution only | 243–244 | 0.60–0.69 s | 99 | 0.23–0.25 s |
-| linear (third slab) | 105 | 0.23 s | 57 | 0.14–0.16 s |
-| quadratic (fourth slab on) | 78–81 | 0.15–0.16 s | 37–38 | 0.10–0.11 s |
+| cold (`initial=None`) | 431–432 | 1.20–1.22 s | 147–148 | 0.37–0.38 s |
+| last solution only | 248 | 0.55–0.56 s | 99 | 0.23–0.25 s |
+| linear (third slab) | 97–106 | 0.19–0.23 s | 57 | 0.14–0.16 s |
+| quadratic (fourth slab on) | 67–84 | 0.12–0.16 s | 37–38 | 0.10–0.11 s |
 
 The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained
 decay it is scaled by them, which cuts the growth absorption causes along $z$: on NLSE's
@@ -234,8 +233,8 @@ its input field is not in the repository), with $\sigma_\mathrm{vc} = \sigma_\ma
 | `tolerance` | Calls per slab | Seconds per slab | 200-slab march |
 |---|---|---|---|
 | 1e-4 | | | 200 s |
-| 1e-5 (default) | 78–81 | 0.15–0.16 | 228 s |
-| 1e-6 | 90–121 | 0.18–0.26 | 293 s |
+| 1e-5 (default) | 67–84 | 0.12–0.16 | 228 s |
+| 1e-6 | 92–121 | 0.18–0.23 | 293 s |
 
 These errors are of one cold solve. Along a warm march each slab stops just under the
 tolerance from a start already close to it: on NLSE's 200-slab march at
