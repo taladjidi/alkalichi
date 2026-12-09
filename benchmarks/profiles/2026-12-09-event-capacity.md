@@ -5,7 +5,8 @@ holds. With 4 slots every step of 10³ atoms or more was replayed; this compares
 
 ## Configuration
 
-- Tree: 0e23832, where `EVENT_CAPACITY` is 4; both widths are passed as `capacity`.
+- Tree: 0e23832 on the Mac, where `EVENT_CAPACITY` is 4; both widths are passed as
+  `capacity`. The Ryzen ran a copy of that checkout, whose commit its log does not record.
 - Script: [2026-12-09-event-capacity.py](2026-12-09-event-capacity.py) `cpu`. Two copies
   of one thermal ensemble take the same keys, one per capacity, in one process, the order
   alternating every step: 50 steps of 1 µs at 150 °C, a slab of 1 mm, the default
@@ -30,3 +31,8 @@ the step is 2.0 times faster at 10³ atoms, where no replay is left, 1.28 to 1.2
 10⁵, where 27 of 50 steps still have an atom with 9 or more events, and the same within
 1 % at 10⁶, where every step is replayed at 16 slots either way. `EVENT_CAPACITY` is 8
 from the commit that adds this file.
+
+This covers one regime: 150 °C, 1 µs steps and the default `sigma_vc`. Where 4 slots
+never overflow (shorter steps, a colder cell, a smaller cross-section), 8 slots double
+the record a step carries, and that cost was not measured. At 10⁶ atoms the first pass
+now fills 8 slots per atom before the same replay at 16.

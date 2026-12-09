@@ -26,6 +26,7 @@ CAPACITIES = (4, 8)
 WARM_WIDTHS = (4, 8, 16, 32)  # record widths compiled before the timing
 ATOMS = (1_000, 100_000, 1_000_000)
 MS = 1e3  # ms per s
+LOAD_DIGITS = 2  # decimals of a printed load average
 WARM_KEY = 1  # fold_in index of the warm-up steps; 0 is the ensemble
 FIRST_TIMED_KEY = 2  # fold_in index of the first timed step
 DIGITS = 3  # decimals of a printed ms
@@ -76,7 +77,7 @@ def main():
     key = jax.random.key(SEED)
     print(json.dumps({
         "machine": platform.machine(), "cpu_count": os.cpu_count(),
-        "load_average": [round(x, 2) for x in os.getloadavg()], "jax": jax.__version__,
+        "load_average": [round(x, LOAD_DIGITS) for x in os.getloadavg()], "jax": jax.__version__,
         "device": jax.devices()[0].device_kind, "steps": STEPS, "step_s": STEP,
         "temperature_k": TEMPERATURE, "length_m": LENGTH,
     }), flush=True)  # fmt: skip
