@@ -101,35 +101,19 @@ AK_HOST_DEVICE inline void matvec_between(int64_t g_, const T* a0, T t, const T*
     }
 }
 
-// d = ((1 - t) S_i + t S_(i+1) - S0) p_th, a0 = S_i: exactly 0 where S = S0.
-template <class T>
-AK_HOST_DEVICE inline void drive(int64_t g, const T* a0, T t, const T* outside, const T* thermal,
-                                 T* d) {
-    const int64_t gg = g * g;
-    const T* a1 = a0 + gg;
+// d = (1 - t) D_i + t D_(i+1), d0 = D_i of a class's [n_nodes][g] drive table D_k = (S_k - S0)
+// p_th (slab_tables.h drive_table): rounding relative to D, not to S0 p_th, which cancels where
+// S ~ S0 (a weak beam); exactly 0 at the dark node.
+template <class T> AK_HOST_DEVICE inline void drive(int64_t g, const T* d0, T t, T* d) {
     for (int64_t c = 0; c < g; ++c) {
-        d[c] = T(0);
-    }
-    for (int64_t h = 0; h < g; ++h) {
-        for (int64_t c = 0; c < g; ++c) {
-            const int64_t e = h * g + c;
-            d[c] += ((T(1) - t) * a0[e] + t * a1[e] - outside[e]) * thermal[h];
-        }
+        d[c] = (T(1) - t) * d0[c] + t * d0[g + c];
     }
 }
 
-// drive on two axes: d = (S - S0) p_th, S the pixel's interpolated block.
-template <class T>
-AK_HOST_DEVICE inline void drive(int64_t g, const Corners<T>& a, const T* outside, const T* thermal,
-                                 T* d) {
+// drive on two axes: the four nodes' D_k of the pixel's Corners on the drive table (size g).
+template <class T> AK_HOST_DEVICE inline void drive(int64_t g, const Corners<T>& table, T* d) {
     for (int64_t c = 0; c < g; ++c) {
-        d[c] = T(0);
-    }
-    for (int64_t h = 0; h < g; ++h) {
-        for (int64_t c = 0; c < g; ++c) {
-            const int64_t e = h * g + c;
-            d[c] += (interpolate(a, e) - outside[e]) * thermal[h];
-        }
+        d[c] = interpolate(table, c);
     }
 }
 

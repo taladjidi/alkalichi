@@ -514,32 +514,30 @@ Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, s
             s.host_defect_weight[w]};
 }
 
-// d = m (S - S0) p_th of window pixel w of the class whose S is at `generator` (slab_pixel.h
-// drive on one or two axes).
-void pixel_drive(const MetalSlab& s, const double* generator, const double* outside,
-                 const double* thermal, std::size_t w, double* d) {
-    const int64_t g = s.n_ground, gg = g * g;
+// d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
+// (slab_pixel.h drive on one or two axes).
+void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d) {
+    const int64_t g = s.n_ground;
     if (s.n_defect > 1) {
-        drive(g, corners(s, generator, gg, w), outside, thermal, d);
+        drive(g, corners(s, table, g, w), d);
     } else {
-        drive(g, generator + s.host_index[w] * gg, s.host_weight[w], outside, thermal, d);
+        drive(g, table + s.host_index[w] * g, s.host_weight[w], d);
     }
 }
 
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy] over the classes and ground states,
 // float64: the map whose dwell time a slab of two intensity axes takes (as
-// native/cpu/slab_operator.cpp drive_strength). Needs lookup_nodes.
-std::vector<double> drive_strength(const MetalSlab& s, const double* thermal, int32_t threads) {
-    const int64_t g = s.n_ground, gg = g * g, wy = s.window_y;
-    const int64_t block = s.n_nodes * s.n_defect * gg;
+// native/cpu/slab_operator.cpp drive_strength). Needs lookup_nodes; table = drive_table.
+std::vector<double> drive_strength(const MetalSlab& s, const double* table, int32_t threads) {
+    const int64_t g = s.n_ground, wy = s.window_y;
+    const int64_t block = s.n_nodes * s.n_defect * g;
     std::vector<double> strength(static_cast<std::size_t>(s.window_x * wy));
     parallel_for(s.window_x, threads, CHECK_ROWS, [&](int64_t wx, int32_t) {
         double d[MAX_GROUND];
         for (int64_t w = wx * wy; w < (wx + 1) * wy; ++w) {
             double squares = 0.0;
             for (int64_t v = 0; v < s.n_velocity; ++v) {
-                pixel_drive(s, s.generator.data() + v * block, s.outside.data() + v * gg, thermal,
-                            static_cast<std::size_t>(w), d);
+                pixel_drive(s, table + v * block, static_cast<std::size_t>(w), d);
                 for (int64_t c = 0; c < g; ++c) {
                     squares += d[c] * d[c];
                 }
@@ -552,18 +550,17 @@ std::vector<double> drive_strength(const MetalSlab& s, const double* thermal, in
 
 // sum of d^2 over the window pixels of box row x on the mask, d = m (S - S0) p_th of class v (the
 // drive of slab_pixel.h, as the CPU's residual pass native/cpu/slab_operator.cpp add_drive).
-double drive_row_squares(const MetalSlab& s, const double* thermal, int64_t v, int64_t x) {
-    const int64_t g = s.n_ground, gg = g * g;
+double drive_row_squares(const MetalSlab& s, const double* table, int64_t v, int64_t x) {
+    const int64_t g = s.n_ground;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const int64_t start = std::clamp(s.offset_y, span.start, span.end);
     const int64_t end = std::clamp(s.offset_y + s.window_y, span.start, span.end);
-    const double* generator = s.generator.data() + v * s.n_nodes * s.n_defect * gg;
-    const double* outside = s.outside.data() + v * gg;
+    const double* rows = table + v * s.n_nodes * s.n_defect * g;
     double d[MAX_GROUND];
     double sum = 0.0;
     for (int64_t j = start; j < end; ++j) {
         const auto w = static_cast<std::size_t>((x - s.offset_x) * s.window_y + j - s.offset_y);
-        pixel_drive(s, generator, outside, thermal, w, d);
+        pixel_drive(s, rows, w, d);
         for (int64_t c = 0; c < g; ++c) {
             sum += d[c] * d[c];
         }
@@ -602,7 +599,7 @@ template <typename T> struct Checker {
     std::array<const Vectors*, AK_METAL_LANES> lane_vectors;
     int32_t lanes; // class v is solved on lane v % lanes, in slot (v / lanes) % SLOTS
     T* deviation;
-    const double* thermal;
+    const double* table; // [V][n_nodes][n_defect][g] D_k in float64 (drive_table)
     double tolerance;
     int32_t threads;
     double tau;                    // the dwell time, s
@@ -622,10 +619,10 @@ template <typename T> struct Checker {
     std::exception_ptr error;
 
     Checker(const MetalSlab& s_, const std::array<Vectors*, AK_METAL_LANES>& lane_vectors_,
-            int32_t lanes_, const double* thermal_, T* deviation_, double tolerance_,
+            int32_t lanes_, const double* table_, T* deviation_, double tolerance_,
             int32_t threads_, double tau_)
         : s(s_), vec(*lane_vectors_[0]), u(lane_vectors_[0]->u), out(lane_vectors_[0]->out),
-          lane_vectors{}, lanes(lanes_), deviation(deviation_), thermal(thermal_),
+          lane_vectors{}, lanes(lanes_), deviation(deviation_), table(table_),
           tolerance(tolerance_), threads(threads_), tau(tau_),
           ready(static_cast<std::size_t>(s_.n_velocity), 0),
           reference(static_cast<std::size_t>(s_.n_velocity), 0.0), residual(reference.size(), 0.0),
@@ -641,7 +638,7 @@ template <typename T> struct Checker {
         std::vector<double> squares(static_cast<std::size_t>(rows), 0.0);
         double* row_sums = squares.data();
         parallel_for(rows, n_threads, CHECK_ROWS, [this, v, row_sums](int64_t x, int32_t) {
-            row_sums[x] = drive_row_squares(s, thermal, v, x + s.offset_x);
+            row_sums[x] = drive_row_squares(s, table, v, x + s.offset_x);
         });
         double sum = 0.0;
         for (const double row : squares) {
@@ -656,6 +653,7 @@ template <typename T> struct Checker {
         const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
         const double* generator = s.generator.data() + v * s.n_nodes * s.n_defect * gg;
         const double* outside = s.outside.data() + v * gg;
+        const double* rows = table + v * s.n_nodes * s.n_defect * g;
         const T* delta = deviation + v * vec.n;
         const double scale = 1.0 / s.transport_scale; // a power of 2: exact
         const bool window_row = x >= s.offset_x && x < s.offset_x + s.window_x;
@@ -674,7 +672,7 @@ template <typename T> struct Checker {
                 } else {
                     matvec_between<0>(g, generator + s.host_index[w] * gg, s.host_weight[w], y, z);
                 }
-                pixel_drive(s, generator, outside, thermal, w, d);
+                pixel_drive(s, rows, w, d);
             } else {
                 matvec<0>(g, outside, y, z);
                 std::fill_n(d, g, 0.0);
@@ -948,7 +946,9 @@ double device_bound(const GmresResult& result, double reference, bool accepts, d
 template <typename T> void run_lane(Lane<T>& lane) noexcept {
     try {
         const double tabling = now_ms();
-        drive_table(lane.s, lane.p.thermal, host<float>(lane.vec.drive));
+        const double* table = lane.checker.table; // narrowed: the device's float32 drive
+        std::copy_n(table, lane.s.n_velocity * lane.s.n_nodes * lane.s.n_defect * lane.s.n_ground,
+                    host<float>(lane.vec.drive));
         lane.table_ms += now_ms() - tabling;
         std::future<void> next; // the lane's next class, prepared on its own thread
         for (int64_t v = lane.index; v < lane.s.n_velocity; v += lane.lanes) {
@@ -1104,9 +1104,10 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int32_t check_threads = opt.check_threads > 0 ? opt.check_threads : threads;
     const bool overlap = opt.overlap != 0;
     const int32_t lanes = solve_lanes(s, opt);
+    const std::vector<double> table = drive_table(s, p.thermal);
     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
         lookup_nodes(s, p.intensity, threads);
-        report.tau = dwell_time(s, drive_strength(s, p.thermal, threads).data());
+        report.tau = dwell_time(s, drive_strength(s, table.data(), threads).data());
         finish_prepare(s, report.tau, threads);
     } else {
         report.tau = dwell_time(s, p.intensity);
@@ -1116,7 +1117,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     for (int32_t lane = 0; lane < lanes; ++lane) {
         vectors[lane] = &lane_vectors(s, p.restart, lane);
     }
-    Checker<T> checker(s, vectors, lanes, p.thermal, deviation, p.tolerance, check_threads,
+    Checker<T> checker(s, vectors, lanes, table.data(), deviation, p.tolerance, check_threads,
                        report.tau);
     const auto tau = static_cast<float>(report.tau);
     const double accept = device_threshold(opt, p.tolerance);

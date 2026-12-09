@@ -205,10 +205,9 @@ void zero_segment(const Slab& s, int64_t x, double* rows, double* stored) {
     }
 }
 
-// rows += m (S - S0) p_th on the window part of row x (the drive; 0 off the window, where S = S0);
-// returns its |.|^2 over the row.
-double add_drive(const Slab& s, const ClassTables& k, const double* thermal, int64_t x,
-                 double* rows) {
+// rows += m (S - S0) p_th on the window part of row x (the drive interpolated on the class's
+// drive_table rows `table`; 0 off the window, where S = S0); returns its |.|^2 over the row.
+double add_drive(const Slab& s, const double* table, int64_t x, double* rows) {
     const Run run = window_run(s, x);
     const int64_t stride = row_stride(s), g = s.n_ground;
     double d[MAX_GROUND];
@@ -216,10 +215,9 @@ double add_drive(const Slab& s, const ClassTables& k, const double* thermal, int
     for (int64_t j = run.start; j < run.end; ++j) {
         const int64_t w = window_index(s, x, j);
         if (s.n_defect > 1) {
-            drive(g, corners(s, k.generator, g * g, w), k.outside, thermal, d);
+            drive(g, corners(s, table, g, w), d);
         } else {
-            drive(g, k.generator + s.node_index[w] * g * g, s.node_weight[w], k.outside, thermal,
-                  d);
+            drive(g, table + s.node_index[w] * g, s.node_weight[w], d);
         }
         for (int64_t c = 0; c < g; ++c) {
             rows[c * stride + j] += d[c];
@@ -387,7 +385,7 @@ void ResidualRows::fill(int64_t x, double* rows) const {
     } else {
         zero_segment(s_, x, rows, stored_);
     }
-    sums_[RESIDUAL_SUMS * x + 1] = add_drive(s_, k_, thermal_, x, rows);
+    sums_[RESIDUAL_SUMS * x + 1] = add_drive(s_, table_, x, rows);
 }
 
 void ResidualRows::drain(int64_t x, const double* rows) const {
@@ -407,17 +405,16 @@ double dwell_time(const Slab& s, const double* intensity, int32_t threads, doubl
     return norm > 0.0 ? spread / norm : 0.0;
 }
 
-std::vector<double> drive_strength(const Slab& s, const double* thermal, int32_t threads) {
-    const int64_t g = s.n_ground, gg = g * g, wy = s.window_y;
-    const int64_t block = s.n_nodes * s.n_defect * gg;
+std::vector<double> drive_strength(const Slab& s, const double* table, int32_t threads) {
+    const int64_t g = s.n_ground, wy = s.window_y;
+    const int64_t block = s.n_nodes * s.n_defect * g;
     std::vector<double> strength(static_cast<std::size_t>(s.window_x * wy));
     parallel_for(s.window_x, threads, ROW_CHUNK, [&](int64_t wx, int32_t) {
         double d[MAX_GROUND];
         for (int64_t w = wx * wy; w < (wx + 1) * wy; ++w) {
             double squares = 0.0;
             for (int64_t v = 0; v < s.n_velocity; ++v) {
-                drive(g, corners(s, s.generator.data() + v * block, gg, w),
-                      s.outside.data() + v * gg, thermal, d);
+                drive(g, corners(s, table + v * block, g, w), d);
                 for (int64_t c = 0; c < g; ++c) {
                     squares += d[c] * d[c];
                 }

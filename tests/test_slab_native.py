@@ -90,7 +90,7 @@ def _plane_case(window: int, width: float, outside_node: int | None = None) -> d
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
     intensity = jnp.asarray(gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST))
     nodes, generator = jnp.asarray(table.intensities), jnp.asarray(table.generator)
-    pixel_generator, _, _, rhs, tau = _slab_data(
+    pixel_generator, _, _, rhs, tau, _ = _slab_data(
         intensity, nodes, generator, jnp.asarray(table.readout), jnp.asarray(table.trace),
         jnp.asarray(table.thermal), medium.convolve, medium.mask, medium.weight, *shapes,
     )  # fmt: skip

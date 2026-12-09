@@ -33,8 +33,8 @@ extern "C" {
    - ak_slab_solve also takes ctx->precision AK_F32 and AK_MIXED (every other call but ak_slab_fine_chi AK_F64 only): the GMRES runs in
      float32 (vectors, operator, C2C transforms; dots summed in float32 per thread over at most n / 163840 terms, in
      float64 beyond; Givens rotations and back substitution in float64 on the host), then delta = M y in float64.
-     AK_F32 reports the float32 GMRES's residual; both interpolate a drive table (S_k - S0) p_th formed in float64
-     (drive_table in native/cuda/solve.cu). AK_MIXED aims its GMRES 2e-6 (DEVICE_MARGIN) below the tolerance and
+     AK_F32 reports the float32 GMRES's residual; as AK_F64, both interpolate a drive table (S_k - S0) p_th formed in
+     float64 (drive_table in native/cpu/slab_tables.h), narrowed to float32. AK_MIXED aims its GMRES 2e-6 (DEVICE_MARGIN) below the tolerance and
      accepts a class when its last float32 residual (formed or by the operator) plus 2e-6 meets the tolerance,
      reporting that sum: accepted on a measured margin (1.32 times the largest r64 - r32, 1.51e-6, over 2280 one- and
      two-beam classes at 10 ground states, powers x1 to x1e-5, benchmarks/profiles/2026-12-05-chi-maps.md "Device

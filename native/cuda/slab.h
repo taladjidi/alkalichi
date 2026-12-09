@@ -123,10 +123,9 @@ Geometry geometry(const CudaSlab& s);
 void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
 // The drive strength sqrt(sum_v |(S - S0) p_th|^2) [Wx][Wy] of every window pixel of a slab of two
 // axes, in float64 with S interpolated at the pixel (as native/cpu/slab_operator.h drive_strength):
-// what tau weighs instead of the intensity; thermal [g] and strength on the device; after
+// what tau weighs instead of the intensity; table (drive_table) and strength on the device; after
 // lookup_nodes.
-void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* thermal,
-                    double* strength);
+void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* table, double* strength);
 // Class v's blocks in T on the device.
 template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v);
 // out = A M (scale y); stores x = M (scale y) in `stored` (not null). Marks the three passes on
@@ -147,12 +146,12 @@ struct Residual {
 };
 // What one true residual pumps, and how it is timed.
 template <class T, class O> struct ResidualTerms {
-    const T* thermal; // [g] p_th on the device: the drive (S - S0) p_th; null: no drive
-    const T* table;   // [n_nodes][g] D_k of class v (solve.cu drive_table): the drive instead
-    const O* rhs;     // a right-hand side added to r (the float32 corrections), or null
-    bool direct;      // y is x itself: not preconditioned, nothing stored
-    bool call;        // an operator call: timed as its passes, else as STAGE_SETUP
-    bool negate;      // r = A M y - b (- rhs) instead (native/cpu/gmres_control.h's U_0)
+    const T*
+        table; // [n_nodes][n_defect][g] D_k of class v (drive_table) on the device; null: no drive
+    const O* rhs; // a right-hand side added to r (the float32 corrections), or null
+    bool direct;  // y is x itself: not preconditioned, nothing stored
+    bool call;    // an operator call: timed as its passes, else as STAGE_SETUP
+    bool negate;  // r = A M y - b (- rhs) instead (native/cpu/gmres_control.h's U_0)
 };
 // r = b - A M y of class v in one convolution in T, b = m G * [m (S - S0) p_th] never formed (as
 // native/cpu/slab_operator.h ResidualRows): the drive plus the pump of x = M y (stored, unless

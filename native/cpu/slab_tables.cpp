@@ -220,21 +220,22 @@ std::vector<int32_t> packed_indices(const SlabTables& s) {
     return packed;
 }
 
-void drive_table(const SlabTables& s, const double* thermal, float* out) {
-    const int64_t g = s.n_ground, gg = g * g;
+std::vector<double> drive_table(const SlabTables& s, const double* thermal) {
+    const int64_t g = s.n_ground, gg = g * g, nodes = s.n_nodes * s.n_defect;
+    std::vector<double> table(static_cast<std::size_t>(s.n_velocity * nodes * g), 0.0);
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         const double* outside = s.outside.data() + v * gg;
-        for (int64_t k = 0; k < s.n_nodes * s.n_defect; ++k) { // node index i n_defect + k
-            const double* a = s.generator.data() + (v * s.n_nodes * s.n_defect + k) * gg;
-            double d[MAX_GROUND] = {};
+        for (int64_t k = 0; k < nodes; ++k) { // node index i n_defect + k
+            const double* a = s.generator.data() + (v * nodes + k) * gg;
+            double* d = table.data() + (v * nodes + k) * g;
             for (int64_t h = 0; h < g; ++h) {
                 for (int64_t c = 0; c < g; ++c) {
                     d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
                 }
             }
-            std::copy(d, d + g, out + (v * s.n_nodes * s.n_defect + k) * g);
         }
     }
+    return table;
 }
 
 ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,

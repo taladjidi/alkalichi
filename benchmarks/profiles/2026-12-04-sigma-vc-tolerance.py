@@ -27,7 +27,6 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
-import jax.numpy as jnp
 from bench_slab_gmres import _class_calls
 from bench_slab_stages import _drive_norms, _slab, gaussian_intensity
 
@@ -74,14 +73,7 @@ def run(name):
     grid = medium.grid
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
     slab = _slab(medium, intensity, shapes)
-    drive = _drive_norms(
-        slab[0],
-        jnp.asarray(medium.outside),
-        jnp.asarray(medium.table.thermal),
-        medium.mask,
-        shapes[0],
-        shapes[2],
-    )
+    drive = _drive_norms(slab[5], medium.mask, shapes[0], shapes[2])
     dark = np.asarray(chi_map(medium, np.zeros_like(intensity), method=method)[0])
     ref = (
         np.asarray(chi_map(medium, intensity, tolerance=REFERENCE, method=method)[0])
