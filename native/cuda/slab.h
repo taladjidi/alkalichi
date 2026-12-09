@@ -18,11 +18,11 @@
 // field f: the multiplier is real and even, so one complex transform convolves two real
 // components.
 
-// stage_ms of ak_slab_apply: the operator's passes, in order (backend.h AK_SLAB_STAGES).
+// The operator's passes, in order: stages 0-2 of ak_slab_report.stage_ms (AK_SLAB_STAGES).
 constexpr int STAGE_PUMP = 0, STAGE_CONVOLVE = 1, STAGE_DRAIN = 2;
 constexpr int STAGE_SETUP =
     AK_SLAB_STAGES + 1; // ak_slab_report.stage_ms: after the sweeps (backend.h)
-static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of ak_slab_apply");
+static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of the operator passes");
 // Slots of a true residual's block sums (Sweeps.partial): |r|^2, then |drive|^2.
 constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1;
 
@@ -91,7 +91,7 @@ struct CudaSlab : SlabTables {
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
-    std::mutex busy; // serialises prepare, apply and solve on this slab
+    std::mutex busy; // serialises the solves and fine readouts of this slab
 };
 
 // The slab's arithmetic in T.
@@ -112,16 +112,14 @@ ak_status check_device_context(const ak_context* ctx, bool solve);
 // then finish_prepare, whose host inverses run beside it.
 void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity);
 // The node inverses (invert_tables) on min(ctx.n_threads, the pool's) host threads, then their
-// device copies in both precisions; prepared stays false until they and the stream's work (the
-// lookup) are complete.
+// device copies in both precisions, after the stream's work (the lookup).
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
 // arithmetic (double or float); every deviation delta is float64.
 Geometry geometry(const CudaSlab& s);
 // node_index and node_weight (and defect_weight with two axes) of every window pixel from the
-// intensity [axes][Wx][Wy] (device), as native/cpu/slab.cpp lookup_nodes; marks the slab
-// unprepared.
+// intensity [axes][Wx][Wy] (device), as native/cpu/slab.cpp lookup_nodes.
 void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
 // The drive strength sqrt(sum_v |(S - S0) p_th|^2) [Wx][Wy] of every window pixel of a slab of two
 // axes, in float64 with S interpolated at the pixel (as native/cpu/slab_operator.h drive_strength):

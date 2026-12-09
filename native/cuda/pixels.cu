@@ -429,7 +429,6 @@ Geometry geometry(const CudaSlab& s) {
 
 void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity) {
     const int64_t count = s.window_x * s.window_y;
-    s.prepared = false; // until finish_prepare
     lookup_kernel<<<blocks(count), THREADS, 0, stream>>>(
         count, s.device.nodes.get(), s.n_nodes, s.device.defect_nodes.get(), s.n_defect, intensity,
         s.device.node_index.get(), s.device.node_weight.get(), s.device.defect_weight.get());

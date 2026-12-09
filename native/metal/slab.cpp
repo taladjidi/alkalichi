@@ -1,5 +1,5 @@
-// Tier-2 plane slab operator on the Apple GPU (ak_slab_create, _destroy, _prepare, _interpolation,
-// _apply of alkalichi/metal.h): the device, the kernels, the registry, the float32 tables, the
+// Tier-2 plane slab operator on the Apple GPU (ak_slab_create and _destroy of alkalichi/metal.h):
+// the device, the kernels, the registry, the float32 tables, the
 // VkFFT transform of the box. The only translation unit that includes vkFFT.h, which holds
 // metal-cpp's implementation (NS_PRIVATE_IMPLEMENTATION and the like).
 // vkFFT.h first: it defines the metal-cpp implementation macros before Metal.hpp is included.
@@ -15,7 +15,6 @@
 #include <string>
 #include <thread>
 
-#include "checks.h"
 #include "export.h"
 #include "kernels_source.h"
 #include "pool.h"
@@ -182,7 +181,7 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
                                                   sizeof(float));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
     s.inverse_outside32 = shared_buffer(s.device, s.outside.size() * sizeof(float));
-    make_lane(s, 0); // apply, dwell_time and a one-lane solve
+    make_lane(s, 0); // dwell_time and a one-lane solve
     s.transport_scale = s.rate > 0.0 ? std::exp2(std::round(std::log2(s.rate))) : 1.0;
     const TransportMedium transport(medium, s.transport_scale);
     const ak_metal_cpu& c = cpu();
@@ -195,23 +194,6 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const ak_status prepared = c.prepare(s.transport, &ctx, 0.0, dark.data());
     if (prepared != AK_OK) {
         throw Failure{prepared};
-    }
-}
-
-// out = A M y through float32: y narrowed, the operator, out widened.
-void apply(const MetalSlab& s, int32_t velocity, const double* y, double* out, double* stage_ms) {
-    const auto n = static_cast<std::size_t>(s.n_ground * s.pixels);
-    Buffer narrow = shared_buffer(s.device, n * sizeof(float));
-    Buffer stored = shared_buffer(s.device, n * sizeof(float));
-    std::copy(y, y + n, host<float>(narrow));
-    Batch batch(s);
-    encode_operator(batch, s, velocity, narrow.get(), 0, 1.0f, stored.get(), 0, narrow.get(), 0, 0);
-    const double ms = batch.run();
-    const float* result = host<float>(narrow);
-    std::copy(result, result + n, out);
-    if (stage_ms != nullptr) {
-        stage_ms[0] = ms;
-        std::fill(stage_ms + 1, stage_ms + AK_SLAB_STAGES, 0.0);
     }
 }
 
@@ -331,16 +313,6 @@ Owned<MTL::CommandBuffer> Batch::run(MTL::SharedEvent* event, uint64_t value) {
 
 std::shared_ptr<MetalSlab> find_slab(ak_slab id) { return g_slabs.find(id); }
 
-ak_status check_host_context(const ak_context* ctx) {
-    if (ctx == nullptr) {
-        return AK_E_ARG;
-    }
-    if (ctx->precision != AK_F64) {
-        return AK_E_SHAPE;
-    }
-    return ctx->memory == AK_HOST ? AK_OK : AK_E_DEVICE;
-}
-
 ak_status check_state_context(const ak_context* ctx) {
     if (ctx == nullptr) {
         return AK_E_ARG;
@@ -404,7 +376,6 @@ void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
 }
 
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
-    s.prepared = false; // until the interpolation and the inverses are ready
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.host_index.resize(count);
     s.host_weight.resize(count);
@@ -423,7 +394,6 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
     invert_tables(s, tau, threads);
     std::copy(s.inverse.begin(), s.inverse.end(), host<float>(s.inverse32));
     std::copy(s.inverse_outside.begin(), s.inverse_outside.end(), host<float>(s.inverse_outside32));
-    s.prepared = true;
 }
 
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe) {
@@ -615,85 +585,6 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
     try {
         return g_slabs.remove(slab) ? AK_OK : AK_E_PLAN;
     } catch (...) { // std::system_error from the lock
-        return AK_E_MEMORY;
-    }
-}
-
-extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* ctx, double tau,
-                                               const double* intensity) {
-    try {
-        const std::shared_ptr<MetalSlab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        const ak_status context = check_host_context(ctx);
-        if (context != AK_OK) {
-            return context;
-        }
-        if (intensity == nullptr) {
-            return AK_E_ARG;
-        }
-        if (!aligned(intensity)) {
-            return AK_E_ALIGN;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        prepare(*found, *ctx, tau, intensity);
-        return AK_OK;
-    } catch (const Failure& failure) {
-        return failure.status;
-    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
-        return AK_E_MEMORY;
-    }
-}
-
-extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node_index,
-                                                     double* node_weight) {
-    try {
-        const std::shared_ptr<MetalSlab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        if (node_index == nullptr || node_weight == nullptr) {
-            return AK_E_ARG;
-        }
-        if (!aligned(node_index) || !aligned(node_weight)) {
-            return AK_E_ALIGN;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        if (!found->prepared) {
-            return AK_E_PLAN;
-        }
-        std::copy(found->host_index.begin(), found->host_index.end(), node_index);
-        std::copy(found->host_weight.begin(), found->host_weight.end(), node_weight);
-        std::copy(found->host_defect_weight.begin(), found->host_defect_weight.end(),
-                  node_weight + found->host_weight.size());
-        return AK_OK;
-    } catch (...) { // std::system_error from the lock
-        return AK_E_MEMORY;
-    }
-}
-
-extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx, int32_t velocity,
-                                             const double* y, double* out, double* stage_ms) {
-    try {
-        const std::shared_ptr<MetalSlab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        const ak_status context = check_host_context(ctx);
-        if (context != AK_OK) {
-            return context;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        const ak_status status = check_apply(*found, velocity, y, out, stage_ms);
-        if (status != AK_OK) {
-            return status;
-        }
-        apply(*found, velocity, y, out, stage_ms);
-        return AK_OK;
-    } catch (const Failure& failure) {
-        return failure.status;
-    } catch (...) { // std::bad_alloc
         return AK_E_MEMORY;
     }
 }

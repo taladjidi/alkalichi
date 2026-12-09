@@ -54,7 +54,7 @@ variants = {
     "transit": {"rates": rates._replace(transit=0.0)},
     "spin exchange": {"rates": rates._replace(ground_relaxation=0.0)},
     "Zeeman sublevels (hyperfine basis)": {"basis": build_basis("Rb87", ("D2",), "hyperfine")},
-    "radiation trapping on (f = 0.63)": {"trapping_factor": 0.63, "method": "direct"},
+    "radiation trapping on (f = 0.63)": {"trapping_factor": 0.63},
 }
 
 
@@ -93,7 +93,7 @@ atom absorbs the re-absorbed fluorescence. It enters tier 1 and tier 2
 (`build_pumping_table(rates=...)`) like the other rates:
 
 ```{code-cell} python
-fixed = build_chi_table(**common, rates=rates._replace(trapping=1e5), method="direct")
+fixed = build_chi_table(**common, rates=rates._replace(trapping=1e5))
 print(fixed.method, fixed.chi_zero, fixed.chi[-1])
 ```
 
@@ -131,11 +131,11 @@ Markdown("| f | R_trap (s⁻¹) | ⟨n_e⟩ | Newton steps |\n|---|---|---|---|\
 
 To sweep $f$ in a table, build one table per value,
 `build_chi_table(**common, trapping_factor=f)`. The pole method has no trapping term:
-with trapping on, `build_chi_table` falls back to `method="direct"` with a `UserWarning`
-(pass `method="direct"` to silence it), and solves the closure at every intensity. At 64
+with trapping on, `build_chi_table` falls back to the direct method with a `UserWarning`,
+and solves the closure at every intensity. At 64
 points per decade (385 intensities, 19 velocity classes, float64, one CPU device, second
-call once compiled) such a table took 2.0 s, against 0.52 s for a direct table without
-trapping, on an M3 Max (`docs/research/checks/trapping_sweep.py`; it varies with load).
+call once compiled) such a table took 2.0 s on an M3 Max
+(`docs/research/checks/trapping_sweep.py`; it varies with load).
 
 Trapping changes $\chi_\mathrm{NL} = \chi(I) - \chi(0)$ in two ways, of opposite signs
 (150 °C, −2.5 GHz from the F = 2 → F′ = 3 line, $f = 0.63$; changes relative to

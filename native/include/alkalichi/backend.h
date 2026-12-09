@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 23 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 24 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -42,9 +42,6 @@ int32_t ak_cpu_abi_version(void); /* AK_ABI_VERSION of the loaded library (alkal
 int32_t ak_cpu_avx2_selected(void); /* 1: AVX2 and FMA kernels run; 0: baseline (other CPU, or ALKALICHI_CPU_BASELINE=1) */
 ak_status ak_plan_create(const ak_system *sys, ak_plan *out);
 ak_status ak_plan_destroy(ak_plan plan);
-ak_status ak_direct(ak_plan, const ak_context *, int64_t batch, const double *theta /*[B][6]*/,
-                    int32_t n_dir, const double *dtheta /*[n_dir][B][6] or NULL*/,
-                    double *readout /*[B][2]*/, double *dreadout /*[n_dir][B][2] or NULL*/);
 /* ak_poles and ak_table return AK_E_SHAPE when rank_oe < ak_cpu_min_rank() (native/cpu/checks.h). */
 ak_status ak_poles(ak_plan, const ak_context *, int64_t n_velocity, const double *theta /*[V][6]*/,
                    int32_t n_dir, const double *dtheta /*[n_dir][V][6] or NULL*/,

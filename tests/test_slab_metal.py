@@ -7,11 +7,10 @@ in float64 on the CPU: residuals are checked against the float64 operator
 
 import math
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import metal, native, nonlocal_chi
-from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
+from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
 )
@@ -28,25 +27,26 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from conftest import (
+    LOOKUP_CASE_IDS,
+    LOOKUP_CASES,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
-    SYNTHETIC_GROUND,
+    SYNTHETIC_CHI_RTOL,
+    SYNTHETIC_TOLERANCE,
     chi_error,
-    class_reference,
     gaussian,
     library_solve,
+    lookup_case,
     needs_metal,
     operator_residuals,
     plane_medium,
-    probe_classes,
     slab_table,
-    synthetic_case,
+    synthetic_solve,
     tier1,
     transit_table,
 )
-from jax import tree_util
 
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
 FEW_CLASSES = 3  # velocity classes of the few-classes test: fewer than metal.LANES
@@ -63,8 +63,6 @@ WARM_FACTOR = (
 POWER_DRIFT = 0.99  # power ratio of consecutive march slabs (tests/test_slab_cuda.py)
 WAIST_DRIFT = 1.01  # waist ratio of consecutive march slabs (tests/test_slab_cuda.py)
 MARCH_SLABS = 4  # slabs of the march test; the last starts from a full history
-SEED = 20261202  # random y
-APPLY_RTOL = 1e-6  # max |A M y metal - native| / max |native|: float32 operator, 4.0e-7 at 512^2 (benchmarks/profiles/2026-12-03-metal-kernels.md)
 CHI_RTOL = 2e-6  # max |chi_metal - chi_native| / max |chi_native - chi_zero| at the same tolerance with host_check (the same GMRES steps): 7.3e-7 at most on 7-slab marches (benchmarks/profiles/2026-12-03-mixed-precision.md)
 FLOOR_TOLERANCE = 1e-6  # tolerance of the floor test: float32 reaches it, TF32 or one long float32 dot sum does not (mixed-precision study)
 FLOOR_SLACK = (
@@ -149,58 +147,6 @@ def forced_refinements():
     metal.configure(inner_scale=FORCING_SCALE)
     yield
     metal.configure()
-
-
-@needs_metal
-@pytest.mark.parametrize("prepared", ["tau", "tau=0"])
-def test_slab_apply_matches_native(prepared):
-    """The float32 A M y within APPLY_RTOL of the float64 one, M = 1 at tau = 0."""
-    medium, radius = plane_medium(SMALL_WINDOW)
-    intensity = gaussian(radius, POWER, WAIST)
-    tau = library_solve(native, medium, intensity).tau if prepared == "tau" else 0.0
-    metal.slab_prepare(_slab(medium, "metal"), tau, intensity)
-    native.slab_prepare(_slab(medium, "native"), tau, intensity)
-    n_velocity, n_ground = medium.table.generator.shape[1:3]
-    y = np.random.default_rng(SEED).standard_normal(
-        (n_ground, int(np.count_nonzero(medium.mask)))
-    )
-    for velocity in (0, n_velocity // 2, n_velocity - 1):
-        gpu, stage_ms = metal.slab_apply(_slab(medium, "metal"), velocity, y)
-        cpu, _ = native.slab_apply(_slab(medium, "native"), velocity, y)
-        np.testing.assert_allclose(
-            gpu, cpu, rtol=0, atol=APPLY_RTOL * np.abs(cpu).max()
-        )
-        assert stage_ms.shape == (native.SLAB_STAGES,) and stage_ms[0] > 0
-    index, weight = metal.slab_interpolation(_slab(medium, "metal"))
-    expected = native.slab_interpolation(_slab(medium, "native"))
-    np.testing.assert_array_equal(index, expected[0])
-    np.testing.assert_array_equal(weight, expected[1])
-
-
-@needs_metal
-def test_generic_ground_count_matches_jax():
-    """A M y at g = SYNTHETIC_GROUND (the kernels' generic path) against the JAX operator, even multiplier."""
-    case = synthetic_case()
-    multiplier = np.asarray(case["multiplier"])
-    even = np.mean([multiplier, np.roll(multiplier[::-1], 1, axis=0)], axis=0)
-    convolve = tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(even))
-    case = {**case, "multiplier": even, "convolve": convolve}
-    mask = np.asarray(case["mask"])
-    slab_id = metal.slab_create(
-        mask, even, case["rate"], case["intensities"], np.asarray(case["nodes"]),
-        np.asarray(case["outside"]), case["window_shape"], case["offset"],
-    )  # fmt: skip
-    try:
-        metal.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
-        assert np.asarray(case["nodes"]).shape[2] == SYNTHETIC_GROUND
-        for velocity in probe_classes(case):
-            y = np.asarray(case["rhs"][velocity])
-            out, _ = metal.slab_apply(slab_id, velocity, native.pack(mask, y))
-            reference = class_reference(y, case, velocity)
-            error = np.abs(native.unpack(mask, out) - reference).max()
-            assert error <= APPLY_RTOL * np.abs(reference).max()
-    finally:
-        metal.slab_destroy(slab_id)
 
 
 @needs_metal
@@ -737,3 +683,24 @@ def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="AK_E_MEMORY"):
         chi_map(medium, intensity, method="metal")
+
+
+@needs_metal
+@pytest.mark.parametrize("count", LOOKUP_CASES, ids=LOOKUP_CASE_IDS)
+def test_synthetic_solve_matches_native(count):
+    """The metal solve of a synthetic case gives native's chi, through the node lookup and g = 3.
+
+    Metal's prepare looks the nodes up on the host with native's own function, so this checks
+    what Metal adds to it: the float32 weights, the flat node i n_d + k of two axes, and the
+    generic ground-count kernels (the library compiled at G = 3).
+    """
+    case = lookup_case(count)
+    reference = synthetic_solve(native, case)
+    solved = synthetic_solve(metal, case)
+    assert max(solved.residual, reference.residual) <= SYNTHETIC_TOLERANCE
+    np.testing.assert_allclose(
+        solved.chi,
+        reference.chi,
+        rtol=0,
+        atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
+    )

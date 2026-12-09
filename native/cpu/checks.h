@@ -7,7 +7,7 @@
 #include "export.h"
 #include "plan.h"
 
-// Argument checks of the C ABI entry points ak_direct, ak_poles and ak_table: AK_OK or the
+// Argument checks of the C ABI entry points ak_poles and ak_table: AK_OK or the
 // ak_status of the first failure.
 
 constexpr std::uintptr_t ALIGNMENT = 8; // bytes; I/O alignment of the ABI (backend.h)
@@ -24,8 +24,6 @@ ak_status check_outputs(const void* const* outputs, int count);
 ak_status check_rank(const Plan& p);
 // Smallest rank_oe that ak_poles and ak_table accept (MIN_RANK; alkalichi/native.py reads it).
 extern "C" AK_EXPORT int32_t ak_cpu_min_rank();
-// The Rabi frequency comes from theta[2] or rabi only: dtheta[d][i][2] != 0 is AK_E_SHAPE.
-ak_status check_rabi_tangent(int64_t count, int32_t n_dir, const double* dtheta);
 // n_dir == 0: OK whatever the tangent pointers. n_dir > 0: dtheta and every output non-NULL and
 // aligned, and no Rabi tangent.
 ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dtheta,

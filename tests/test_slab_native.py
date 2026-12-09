@@ -26,6 +26,7 @@ from alkalichi.pumping import (
     interpolation_weights,
 )
 from conftest import (
+    DEFECT_NODES,
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
     LOOKUP_NODE_COUNTS,
@@ -42,6 +43,7 @@ from conftest import (
     probe_classes,
     slab_table,
     synthetic_case,
+    two_axis_case,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -359,9 +361,7 @@ def test_apply_out_may_alias_y(slab):
     context = native._Context(
         None, native.AK_HOST, native.N_THREADS, native.PRECISIONS["float64"], 0.0
     )
-    native._apply_slab(
-        native._library(), context, slab_id, 1, y.ctypes.data, y.ctypes.data
-    )
+    native._apply_slab(context, slab_id, 1, y.ctypes.data, y.ctypes.data)
     np.testing.assert_array_equal(y, expected)
 
 
@@ -463,37 +463,14 @@ def test_node_lookup_matches_interpolation_weights():
             native.slab_destroy(slab_id)
 
 
-DEFECT_NODES = (0.0, 5.0, 50.0)  # W/m^2; I_d nodes of the two-axis synthetic slab
-DEFECT_OVERSHOOT = (
-    1.3  # of the last defect node: the largest I_d, so a clamped pixel exists
-)
 GRID_RTOL = 1e-14  # relative; the same bilinear sum in another order, measured 1.9e-16
-TABLE_SPREAD = (
-    0.4  # relative change of S between two defect nodes: distinct blocks, same scale
-)
-
-
-def _two_axis_case() -> dict:
-    """The synthetic case with a defect axis: generator [n_nodes, n_d, V, g, g], and I = [I_f, I_d]."""
-    case = synthetic_case()
-    rng = np.random.default_rng(SEED)
-    single = np.asarray(case["nodes"])
-    generator = np.stack(
-        [single * (1 + TABLE_SPREAD * k) for k in range(len(DEFECT_NODES))], axis=1
-    )
-    defect = rng.uniform(0.0, DEFECT_OVERSHOOT * DEFECT_NODES[-1], case["window_shape"])
-    return {
-        **case,
-        "nodes": generator,
-        "intensity": np.stack([np.asarray(case["intensity"]), defect]),
-    }
 
 
 def _create_two_axes(case) -> int:
     return native.slab_create(
         np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
         np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
-        case["window_shape"], case["offset"], defect_nodes=np.array(DEFECT_NODES),
+        case["window_shape"], case["offset"], defect_nodes=case["defect_nodes"],
     )  # fmt: skip
 
 
@@ -540,7 +517,7 @@ def test_solve_rejects_no_readout():
 
 def test_fine_chi_rejects_two_axes():
     """The fine readout is not ported to two axes: AK_E_SHAPE, after the argument checks."""
-    slab_id = _create_two_axes(_two_axis_case())
+    slab_id = _create_two_axes(two_axis_case())
     try:
         dummy = np.zeros(SYNTHETIC_GROUND)
         fine = native._SlabFine(1, 1, *(dummy.ctypes.data,) * 5)
@@ -557,7 +534,7 @@ def test_fine_chi_rejects_two_axes():
 
 def test_two_axis_interpolation_is_pumping_interpolate_grid():
     """Flat node i n_d + k and weights [t, u] are interpolation_weights per axis; they rebuild interpolate_grid."""
-    case = _two_axis_case()
+    case = two_axis_case()
     nodes, defect_nodes = np.asarray(case["intensities"]), np.array(DEFECT_NODES)
     n_defect = len(DEFECT_NODES)
     slab_id = _create_two_axes(case)

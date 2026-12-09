@@ -2,11 +2,10 @@
 
 Hand-built two-level, uncoupled, open-Lambda and two-pair bases; operator_residuals, the residual
 the slab tests check the libraries' reported residual against; synthetic_case, the synthetic slab
-medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class; direct and
-destroy, the library's ak_direct and ak_plan_destroy, which only the tests call.
+medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class; destroy,
+the library's ak_plan_destroy, which only the tests call.
 """
 
-import ctypes
 import dataclasses
 import functools
 import os
@@ -123,6 +122,26 @@ LOOKUP_NODE_COUNTS = (
     3,
     SYNTHETIC_NODES,
 )  # table sizes of the lookup tests: one linear interval, one log interval, all
+# Two-axis synthetic slab (two_axis_case)
+DEFECT_NODES = (0.0, 5.0, 50.0)  # W/m^2; I_d nodes of the two-axis synthetic slab
+DEFECT_OVERSHOOT = (
+    1.3  # of the last defect node: the largest I_d, so a clamped pixel exists
+)
+TABLE_SPREAD = (
+    0.4  # relative change of S between two defect nodes: distinct blocks, same scale
+)
+# Synthetic solve problem (synthetic_problem)
+SYNTHETIC_THERMAL = (0.5, 1.0)  # range of the uniform p_th
+SYNTHETIC_TOLERANCE = 1e-10  # relative residual of the synthetic solves
+# range of the uniform trace vectors: readout denominators away from 0
+SYNTHETIC_TRACE = (1.0, 2.0)
+# max |chi_gpu - chi_native| / max |chi_native| of the synthetic solves; measured 2.7e-8 (Metal,
+# two axes: float32 weights) and 1.0e-9 (Metal, one axis), M3 Max 2026-12-09; a shifted node or a
+# wrong weight moves a pixel's readout by O(1)
+SYNTHETIC_CHI_RTOL = 1e-6
+# lookup_case arguments: one axis on LOOKUP_NODE_COUNTS nodes; two axes
+LOOKUP_CASES = (*LOOKUP_NODE_COUNTS, None)
+LOOKUP_CASE_IDS = (*(f"nodes-{n}" for n in LOOKUP_NODE_COUNTS), "two-axes")
 LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
 GAMMA_SELF_RATIO = 0.5  # Gamma_self / Gamma of each line in the v_basis V system
 
@@ -265,56 +284,6 @@ def chi_error(chi, reference, chi_zero):
     )
 
 
-def direct(
-    plan_id: int,
-    theta: np.ndarray,
-    dtheta: np.ndarray | None = None,
-    *,
-    precision: str = "float64",
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Readout of the reduced system at each theta row, and its tangents along dtheta.
-
-    theta is [B, N_TERMS] and dtheta is [n_dir, B, N_TERMS] (directions first), float64.
-    Returns complex128 readout [B] and dreadout [n_dir, B] (None without dtheta). A zero or
-    non-finite pivot propagates NaN into the readout; no per-system status (ABI v3).
-    """
-    theta = np.require(theta, dtype=np.float64, requirements=native.HOST_LAYOUT)
-    tangents = (
-        None
-        if dtheta is None
-        else np.require(dtheta, dtype=np.float64, requirements=native.HOST_LAYOUT)
-    )
-    native._check_direct_shapes(theta, tangents)
-    code = native._precision_code(precision)
-    lib = native._library()
-    batch = theta.shape[0]
-    n_dir = 0 if tangents is None else tangents.shape[0]
-    readout = np.empty((batch, native.COMPLEX_PARTS), dtype=np.float64)
-    dreadout = (
-        None
-        if tangents is None
-        else np.empty((n_dir, batch, native.COMPLEX_PARTS), dtype=np.float64)
-    )
-    context = native._Context(None, native.AK_HOST, native.N_THREADS, code, 0.0)
-    status = int(
-        lib.ak_direct(
-            plan_id,
-            ctypes.pointer(context),
-            batch,
-            theta.ctypes.data,
-            n_dir,
-            None if tangents is None else tangents.ctypes.data,
-            readout.ctypes.data,
-            None if dreadout is None else dreadout.ctypes.data,
-        )
-    )
-    if status != native.AK_OK:
-        raise native._status_error("ak_direct", status)
-    out = readout.view(np.complex128)[:, 0]
-    dout = None if dreadout is None else dreadout.view(np.complex128)[..., 0]
-    return out, dout
-
-
 def destroy(plan_id: int) -> int:
     """Destroy a plan and drop its cache entry; returns the ak_status of ak_plan_destroy."""
     lib = native._library()
@@ -439,6 +408,97 @@ def synthetic_case() -> dict:
         "intensities": nodes, "intensity": np.asarray(intensity), "index": index, "weight": weight,
         "rhs": jnp.asarray(rhs * mask),
     }  # fmt: skip
+
+
+@functools.cache
+def two_axis_case() -> dict:
+    """The synthetic case with a defect axis: generator [n_nodes, n_d, V, g, g], I = [I_f, I_d]."""
+    case = synthetic_case()
+    rng = np.random.default_rng(SYNTHETIC_SEED)
+    single = np.asarray(case["nodes"])
+    generator = np.stack(
+        [single * (1 + TABLE_SPREAD * k) for k in range(len(DEFECT_NODES))], axis=1
+    )
+    defect = rng.uniform(0.0, DEFECT_OVERSHOOT * DEFECT_NODES[-1], case["window_shape"])
+    return {
+        **case,
+        "nodes": generator,
+        "intensity": np.stack([np.asarray(case["intensity"]), defect]),
+        "defect_nodes": np.array(DEFECT_NODES),
+    }
+
+
+def even_case(case) -> dict:
+    """A synthetic case with m(kx, ky) replaced by (m(kx, ky) + m(-kx, ky)) / 2, even to the bit.
+
+    The CUDA and Metal slabs need an even multiplier (native._check_even).
+    """
+    multiplier = np.asarray(case["multiplier"])
+    even = np.mean([multiplier, np.roll(multiplier[::-1], 1, axis=0)], axis=0)
+    convolve = tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(even))
+    return {**case, "multiplier": even, "convolve": convolve}
+
+
+def synthetic_problem(case) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Random p_th [g], readout [node axes..., V, g] (complex) and trace of a synthetic case's slab.
+
+    Drawn from SYNTHETIC_SEED for the case's table shape, so every library reads the same problem.
+    """
+    rng = np.random.default_rng(SYNTHETIC_SEED)
+    rows = np.shape(case["nodes"])[:-1]  # node axes, V, g
+    thermal = rng.uniform(*SYNTHETIC_THERMAL, rows[-1])
+    readout = rng.standard_normal(rows) + 1j * rng.standard_normal(rows)
+    return thermal, readout, rng.uniform(*SYNTHETIC_TRACE, rows)
+
+
+def lookup_case(count: int | None) -> dict:
+    """An even synthetic case whose solve reads the node lookup's branches and the generic g path.
+
+    Args:
+        count: One intensity axis on the first count nodes, window I = LOOKUP_INTENSITIES with
+            those a solve cannot take set to 0 (NaN, +-inf and 1e300, at which the dwell time
+            <I, G * I> / <I, I> is not finite; the clamps of +-inf and 1e300 are those of 100.001
+            and -1.0); None: two_axis_case.
+
+    Returns:
+        The case, with the even multiplier of even_case.
+    """
+    if count is None:
+        return even_case(two_axis_case())
+    case = even_case(synthetic_case())
+    window = np.array(LOOKUP_INTENSITIES)
+    finite = np.where(np.abs(window) <= SYNTHETIC_MAX_INTENSITY, window, 0.0)
+    return {
+        **case,
+        "intensities": np.asarray(case["intensities"])[:count],
+        "nodes": np.asarray(case["nodes"])[:count],
+        "intensity": finite.reshape(case["window_shape"]),
+    }
+
+
+def synthetic_unknowns(case) -> int:
+    """Unknowns of one class of a synthetic case's slab, g P: a Krylov dimension that never restarts."""
+    return np.shape(case["nodes"])[-1] * int(np.count_nonzero(case["mask"]))
+
+
+def synthetic_solve(library, case, **options):
+    """library.slab_solve of a synthetic case's problem on a slab of its own, destroyed on return.
+
+    The slab has two intensity axes if case holds "defect_nodes". options: keywords of the
+    library's slab_solve (solver).
+    """
+    slab_id = library.slab_create(
+        np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
+        np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
+        case["window_shape"], case["offset"], defect_nodes=case.get("defect_nodes"),
+    )  # fmt: skip
+    try:
+        return library.slab_solve(
+            slab_id, np.asarray(case["intensity"]), *synthetic_problem(case), SYNTHETIC_TOLERANCE,
+            synthetic_unknowns(case), MAX_RESTARTS, **options,
+        )  # fmt: skip
+    finally:
+        library.slab_destroy(slab_id)
 
 
 @pytest.fixture

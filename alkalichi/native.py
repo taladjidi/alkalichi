@@ -61,7 +61,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 23  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 24  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -336,17 +336,6 @@ def _declare(lib: ctypes.CDLL) -> None:
     lib.ak_plan_destroy.restype = ctypes.c_int
     lib.ak_cpu_set_lapack.argtypes = (ctypes.POINTER(_Lapack),)
     lib.ak_cpu_set_lapack.restype = ctypes.c_int
-    lib.ak_direct.argtypes = (
-        ctypes.c_int64,
-        ctypes.POINTER(_Context),
-        ctypes.c_int64,
-        ctypes.c_void_p,
-        ctypes.c_int32,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    )
-    lib.ak_direct.restype = ctypes.c_int
     lib.ak_cpu_plan_rank_oe.argtypes = (ctypes.c_int64,)
     lib.ak_cpu_plan_rank_oe.restype = ctypes.c_int64
     lib.ak_cpu_min_rank.argtypes = ()
@@ -398,31 +387,6 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_int64,
     )
     lib.ak_combine.restype = ctypes.c_int
-    _declare_slab(lib)
-    _declare_fine_chi(lib)
-
-
-def _declare_fine_chi(lib: ctypes.CDLL) -> None:
-    """Set the ctypes signature of ak_slab_fine_chi (backend.h; the Metal and CUDA libraries' too)."""
-    lib.ak_slab_fine_chi.argtypes = (
-        ctypes.c_int64,
-        ctypes.POINTER(_Context),
-        ctypes.POINTER(_SlabFine),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    )
-    lib.ak_slab_fine_chi.restype = ctypes.c_int
-
-
-def _declare_slab(lib: ctypes.CDLL) -> None:
-    """Set the ctypes signatures of the ak_slab_* functions (backend.h; the CUDA library's too)."""
-    lib.ak_slab_create.argtypes = (
-        ctypes.POINTER(_SlabMedium),
-        ctypes.POINTER(ctypes.c_int64),
-    )
-    lib.ak_slab_create.restype = ctypes.c_int
-    lib.ak_slab_destroy.argtypes = (ctypes.c_int64,)
-    lib.ak_slab_destroy.restype = ctypes.c_int
     lib.ak_slab_prepare.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -445,6 +409,31 @@ def _declare_slab(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_slab_apply.restype = ctypes.c_int
+    _declare_slab(lib)
+    _declare_fine_chi(lib)
+
+
+def _declare_fine_chi(lib: ctypes.CDLL) -> None:
+    """Set the ctypes signature of ak_slab_fine_chi (backend.h; the Metal and CUDA libraries' too)."""
+    lib.ak_slab_fine_chi.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(_Context),
+        ctypes.POINTER(_SlabFine),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_slab_fine_chi.restype = ctypes.c_int
+
+
+def _declare_slab(lib: ctypes.CDLL) -> None:
+    """Set the ctypes signatures of the ak_slab_* functions the CPU, CUDA and Metal libraries share (backend.h)."""
+    lib.ak_slab_create.argtypes = (
+        ctypes.POINTER(_SlabMedium),
+        ctypes.POINTER(ctypes.c_int64),
+    )
+    lib.ak_slab_create.restype = ctypes.c_int
+    lib.ak_slab_destroy.argtypes = (ctypes.c_int64,)
+    lib.ak_slab_destroy.restype = ctypes.c_int
     lib.ak_slab_solve.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -521,7 +510,7 @@ def _load() -> ctypes.CDLL | None:
             "native library",
             path,
             found,
-            "build_chi_table falls back to method='direct'",
+            "build_chi_table uses the direct method",
             "uv sync --reinstall-package alkalichi",
         )
         return None  # stale build: its structs and symbols may not match _System, _Context, _declare
@@ -1037,94 +1026,6 @@ def plan(sup: SuperOperators, line: str, basis: Basis) -> int:
     return _PLANS[key][2]
 
 
-def ray_structure(
-    sup: SuperOperators, drives: Sequence[Drive], doppler_widths: Mapping[str, float]
-) -> SystemStructure:
-    """SystemStructure shared by every ray of the drives: Rabi directions with all components > 0.
-
-    No reflection reduction: reflection(basis) is built on the delta m = 0 sector, which
-    crossed polarisations leave.
-    """
-    terms = _drive_terms(sup, drives, doppler_widths)
-    return system_structure(terms, _term_rhs(np.asarray(sup.thermal, dtype=float)))
-
-
-def _scoped_table(
-    arrays: dict[str, np.ndarray], *args, precision: str
-) -> dict[str, np.ndarray | None]:
-    """`table` on a plan of arrays that lives for this call only.
-
-    The plan is destroyed before any error of `table` propagates; a failed destroy raises
-    only after a successful `table`, so it never masks that error.
-    """
-    status, plan_id = _create_plan(arrays)
-    _check_status("ak_plan_create", status)
-    try:
-        sums = table(plan_id, *args, precision=precision)
-    finally:
-        destroyed = int(_library().ak_plan_destroy(plan_id))
-    _check_status("ak_plan_destroy", destroyed)
-    return sums
-
-
-def ray_sums(
-    sup: SuperOperators,
-    drives: Sequence[Drive],
-    doppler_widths: Mapping[str, float],
-    structure: SystemStructure,
-    theta: np.ndarray,
-    weight: np.ndarray,
-    scale: np.ndarray,
-    *,
-    precision: str = "float64",
-) -> dict[str, dict[str, np.ndarray | None]]:
-    """Pole sums of every drive's readout along one ray Omega_l = drive.rabi * s.
-
-    L(s) = A + s sum_l drive.rabi rabi[l] is the one-parameter problem of `table`, so each
-    line gets one plan (one readout per plan) and one ak_table call over the ray.
-
-    Args:
-        sup: Superoperators of the basis, built with the polarisation of every drive.
-        drives: Drives at rest (_drive_terms); drive.rabi is the ray direction Omega_l / s.
-        doppler_widths: Line name mapped to its signed k_l u, rad/s.
-        structure: ray_structure of the drives.
-        theta: velocity_theta rows [V, N_TERMS] of the lead drive.
-        weight: Doppler weights [V].
-        scale: Ray lengths s [N], rad/s.
-        precision: "float64" or "float32".
-
-    Returns:
-        Line mapped to its `table` dict; chi = sum_v w_v c_l,v(s) / s, so the readout per
-        unit Omega_l is chi / drive.rabi.
-
-    Raises:
-        ValueError: If the ray's pattern is not structure.pattern (a zero direction
-            component), or by _drive_terms and `table`.
-    """
-    terms = _drive_terms(sup, drives, doppler_widths)
-    if not np.array_equal(np.any(terms != 0, axis=0), structure.pattern):
-        raise ValueError(
-            "the ray's sparsity pattern is not the shared one; need every drive.rabi > 0"
-        )
-    else:
-        rhs = _term_rhs(np.asarray(sup.thermal, dtype=float))
-    return {
-        drive.line: _scoped_table(
-            _pack(
-                terms,
-                rhs,
-                np.asarray(sup.readout[drive.line], dtype=complex),
-                *structure,
-            ),
-            theta,
-            weight,
-            scale,
-            precision=precision,
-        )
-        for drive in drives
-    }
-
-
 def _check_direct_shapes(theta: np.ndarray, tangents: np.ndarray | None) -> None:
     """Raise ValueError unless theta is [B, N_TERMS] and dtheta is [n_dir, B, N_TERMS]."""
     if theta.ndim != MATRIX_NDIM or theta.shape[-1] != N_TERMS:
@@ -1231,7 +1132,7 @@ def check_pole_rank(plan_id: int) -> int:
     if below_min_rank(rank):
         raise ValueError(
             f"{rank_limit_message(rank)}; use the direct solvers "
-            "(alkalichi.susceptibility, or build_chi_table with method='direct')"
+            "(alkalichi.susceptibility; build_chi_table uses them on its own)"
         )
     else:
         return rank
@@ -1860,28 +1761,12 @@ def slab_shape(slab_id: int) -> _SlabShape:
 
 
 class _SlabCall(NamedTuple):
-    """One call on a slab (prepare or solve): library, context, slab, and the library's status check."""
+    """One solve on a slab: library, context, slab, and the library's status check."""
 
     lib: ctypes.CDLL
     context: _Context
     slab_id: int
     check: Callable[[str, int], None] = _check_status
-
-
-def _prepare_slab(
-    call: _SlabCall, window_shape: tuple[int, ...], tau: float, intensity
-) -> None:
-    """`slab_prepare` of call (CPU, CUDA or Metal library) for a slab of intensity window_shape."""
-    window = np.require(intensity, dtype=np.float64, requirements=HOST_LAYOUT)
-    if window.shape != window_shape:
-        raise ValueError(f"intensity must be {window_shape}, got {window.shape}")
-    else:
-        status = int(
-            call.lib.ak_slab_prepare(
-                call.slab_id, ctypes.pointer(call.context), tau, window.ctypes.data
-            )
-        )
-    call.check("ak_slab_prepare", status)
 
 
 def slab_prepare(slab_id: int, tau: float, intensity) -> None:
@@ -1898,29 +1783,18 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
         ValueError: If the slab is unknown or intensity is not the slab's.
         RuntimeError: If ak_slab_prepare fails (status named).
     """
-    context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
-    _prepare_slab(
-        _SlabCall(_library(), context, slab_id),
-        slab_shape(slab_id).intensity_shape,
-        tau,
-        intensity,
-    )
-
-
-def _slab_interpolation(
-    lib: ctypes.CDLL,
-    shape: _SlabShape,
-    slab_id: int,
-    check: Callable[[str, int], None] = _check_status,
-) -> tuple[np.ndarray, np.ndarray]:
-    """`slab_interpolation` on library lib (CPU, CUDA or Metal) for a slab of shapes shape; check raises on a bad status."""
-    index = np.empty(shape.window_shape, dtype=np.int32)
-    weight = np.empty(shape.intensity_shape)
-    status = int(
-        lib.ak_slab_interpolation(slab_id, index.ctypes.data, weight.ctypes.data)
-    )
-    check("ak_slab_interpolation", status)
-    return index, weight
+    window_shape = slab_shape(slab_id).intensity_shape
+    window = np.require(intensity, dtype=np.float64, requirements=HOST_LAYOUT)
+    if window.shape != window_shape:
+        raise ValueError(f"intensity must be {window_shape}, got {window.shape}")
+    else:
+        context = _Context(None, AK_HOST, N_THREADS, PRECISIONS["float64"], 0.0)
+        status = int(
+            _library().ak_slab_prepare(
+                slab_id, ctypes.pointer(context), tau, window.ctypes.data
+            )
+        )
+    _check_status("ak_slab_prepare", status)
 
 
 def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1938,7 +1812,14 @@ def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
         ValueError: If the slab is unknown.
         RuntimeError: If ak_slab_interpolation fails (status named): AK_E_PLAN before a prepare.
     """
-    return _slab_interpolation(_library(), slab_shape(slab_id), slab_id)
+    shape = slab_shape(slab_id)
+    index = np.empty(shape.window_shape, dtype=np.int32)
+    weight = np.empty(shape.intensity_shape)
+    status = int(
+        _library().ak_slab_interpolation(slab_id, index.ctypes.data, weight.ctypes.data)
+    )
+    _check_status("ak_slab_interpolation", status)
+    return index, weight
 
 
 def _check_packed(expected: tuple[int, int], packed_shape: tuple[int, ...]) -> None:
@@ -1948,12 +1829,12 @@ def _check_packed(expected: tuple[int, int], packed_shape: tuple[int, ...]) -> N
 
 
 def _apply_slab(
-    lib: ctypes.CDLL, context: _Context, slab_id: int, velocity: int, y: int, out: int
+    context: _Context, slab_id: int, velocity: int, y: int, out: int
 ) -> np.ndarray:
     """ak_slab_apply of pointers y and out in context; returns the SLAB_STAGES ms."""
     stage_ms = np.zeros(SLAB_STAGES)
     status = int(
-        lib.ak_slab_apply(
+        _library().ak_slab_apply(
             slab_id, ctypes.pointer(context), velocity, y, out, stage_ms.ctypes.data
         )
     )
@@ -1986,9 +1867,7 @@ def slab_apply(
     _check_packed((shape.n_ground, shape.pixels), y.shape)
     out = np.empty_like(y)
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
-    stage_ms = _apply_slab(
-        _library(), context, slab_id, velocity, y.ctypes.data, out.ctypes.data
-    )
+    stage_ms = _apply_slab(context, slab_id, velocity, y.ctypes.data, out.ctypes.data)
     return out, stage_ms
 
 

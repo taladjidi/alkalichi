@@ -150,7 +150,6 @@ def test_two_level_at_rest(two_level, detuning):
         points_per_decade=SMALL_DENSITY,
         n_velocity=N_VELOCITY,
         devices=CPU,
-        method="direct",
     )
     delta = float(core_detuning(two_level, detuning, REFERENCE))
     n2, alpha, i_sat, chi_zero = _two_level_saturable(two_level, rates, delta)
