@@ -1,0 +1,8 @@
+{"machine": "x86_64", "cpu_count": 8, "load_average": [1.29, 0.96, 0.66], "jax": "0.12.1", "device": "cpu", "steps": 50, "step_s": 1e-06, "temperature_k": 423.15, "length_m": 0.001}
+{"atoms": 1000, "widest_record": 8, "replayed_steps": {"4": 50, "8": 0}, "ms_per_step": {"4": 16.531, "8": 8.32}}
+{"atoms": 100000, "widest_record": 16, "replayed_steps": {"4": 50, "8": 27}, "ms_per_step": {"4": 764.061, "8": 592.245}}
+{"atoms": 1000000, "widest_record": 16, "replayed_steps": {"4": 50, "8": 50}, "ms_per_step": {"4": 9211.257, "8": 9274.652}}
+{"machine": "arm64", "cpu_count": 16, "load_average": [6.84, 3.36, 2.62], "jax": "0.12.1", "device": "cpu", "steps": 50, "step_s": 1e-06, "temperature_k": 423.15, "length_m": 0.001}
+{"atoms": 1000, "widest_record": 8, "replayed_steps": {"4": 50, "8": 0}, "ms_per_step": {"4": 10.788, "8": 5.369}}
+{"atoms": 100000, "widest_record": 16, "replayed_steps": {"4": 50, "8": 27}, "ms_per_step": {"4": 282.297, "8": 219.727}}
+{"atoms": 1000000, "widest_record": 16, "replayed_steps": {"4": 50, "8": 50}, "ms_per_step": {"4": 3215.621, "8": 3217.868}}

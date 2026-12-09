@@ -40,7 +40,7 @@ from jax import Array
 from alkalichi.constants import CELL_RADIUS, RB87, VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.rates import most_probable_speed, number_density
 
-EVENT_CAPACITY = 4  # event slots per atom and step; at 150 C, 1 us steps, default sigma_vc: 3.3e-2 of atom-steps had 4 or more events, 8e-3 had 5 or more (1e6 atoms, 3 steps, seed 0)
+EVENT_CAPACITY = 8  # event slots per atom and step; at 150 C, 1 us steps, default sigma_vc: of 50 steps, 0 had an atom with 9 or more events at 1e3 atoms, 27 at 1e5, 50 at 1e6 (seed 0; benchmarks/profiles/2026-12-09-event-capacity.md)
 SPACE = 3  # x, y, z
 TRANSVERSE_AXES = slice(0, 2)  # x, y components of a position or velocity
 AXIAL = 2  # index of the z component
