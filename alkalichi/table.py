@@ -507,7 +507,9 @@ def build_chi_table(
             solver, a singular velocity class in the pole setup (rates.transit and
             rates.ground_relaxation both 0), a trapping_factor outside [0, 1), or both
             trapping_factor and rates.trapping nonzero.
-        RuntimeError: If the table is not finite, or a trapping fixed point did not converge.
+        RuntimeError: If the table is not finite (without the native extension, what
+            rates.transit and rates.ground_relaxation both 0 raise), or a trapping fixed
+            point did not converge.
     """
     _check_cell(temperature, detuning, waist)
     n_points = table_points(intensity_min, intensity_max, points_per_decade)

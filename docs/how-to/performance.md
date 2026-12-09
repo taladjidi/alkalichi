@@ -21,7 +21,8 @@ compiles, best of three, from two runs:
 | `"direct"`, float64 | −2 GHz | 512 (3073) | 23 | 2.7–4.0 s |
 
 The `"direct"` rows were measured with `method="direct"` (removed 2026-12-09) with the
-extension built; the same JAX solve now runs only without the native extension.
+extension built; the same JAX solve now runs without the native extension, with trapping
+on, or for a rank below `min_rank`.
 
 Machine: Apple M3 Max (16 cores), CPU only, JAX 0.12.1, Python 3.13, one JAX CPU device.
 The machine was running other work at the same time (load average 8 to 14), so these are
