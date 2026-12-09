@@ -95,7 +95,7 @@ def _jax_matvec_ms(
     medium, intensity, shapes, field, velocity: int, repeats: int
 ) -> float:
     """Best ms of the jitted JAX A M y on one class, as bench_slab_stages._stage_times."""
-    generator, _, _, _, tau = _slab(medium, intensity, shapes)
+    generator, _, _, _, tau, _ = _slab(medium, intensity, shapes)
     window_shape, _, offset = shapes
     classes = slice(velocity, velocity + 1)
     one, outside = generator[classes], jnp.asarray(medium.outside)[classes]

@@ -662,6 +662,7 @@ weak beam's classes took the float64 check through the a_c margin above. As on M
 the GPU now interpolates (1 − t) D_i + t D_(i+1), D_k = (S_k − S0) p_th formed in float64 on
 the host once per solve (`drive_table` in `native/cuda/solve.cu`), and the margin is 1e-6 (2e-6
 since 12fe427) for every class (`DRIVE_ERROR` and `drive_scale` removed).
+Since the float64 drive table (2026-12-10) `drive_table` lives in `native/cpu/slab_tables.h` and every method reads it, the float64 solves included.
 
 2026-12-04, c56d256 against c56d256 plus the patch in the same queue session, box GPU (RTX 3050,
 driver 620.70.10, CUDA 13.3, cuFFT 12.3), load average 1.8–5.3 (other sessions share the box).

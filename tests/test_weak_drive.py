@@ -80,17 +80,32 @@ def _two_beam_table():
     )
 
 
+def _one_beam_deviation(a, medium, node, method):
+    shape = medium.grid.window_shape()
+    intensity = np.full(shape, a * node)
+    _, state = chi_map(medium, intensity, tolerance=TIGHT_TOLERANCE, method=method)
+    return state.deviation
+
+
+def _two_beam_deviation(a, medium, fluid, defect, method):
+    shape = medium.grid.window_shape()
+    _, state = chi_maps(
+        medium,
+        np.full(shape, a * fluid),
+        np.full(shape, a * defect),
+        tolerance=TIGHT_TOLERANCE,
+        method=method,
+    )
+    return state.deviation
+
+
 @pytest.mark.parametrize("method", METHODS)
 def test_weak_beam_deviation_is_linear(method):
     medium, _ = plane_medium(ONE_BEAM_WINDOW)
     node = float(medium.table.intensities[1])
-    shape = medium.grid.window_shape()
-
-    def deviation(a):
-        intensity = np.full(shape, a * node)
-        _, state = chi_map(medium, intensity, tolerance=TIGHT_TOLERANCE, method=method)
-        return state.deviation
-
+    deviation = functools.partial(
+        _one_beam_deviation, medium=medium, node=node, method=method
+    )
     assert _linearity_error(deviation) < LINEAR_RTOL
 
 
@@ -106,16 +121,7 @@ def test_weak_beams_deviation_is_linear(method):
     fluid, defect = (
         float(nodes[1]) for nodes in (table.fluid_intensities, table.defect_intensities)
     )
-    shape = medium.grid.window_shape()
-
-    def deviation(a):
-        _, state = chi_maps(
-            medium,
-            np.full(shape, a * fluid),
-            np.full(shape, a * defect),
-            tolerance=TIGHT_TOLERANCE,
-            method=method,
-        )
-        return state.deviation
-
+    deviation = functools.partial(
+        _two_beam_deviation, medium=medium, fluid=fluid, defect=defect, method=method
+    )
     assert _linearity_error(deviation) < LINEAR_RTOL
