@@ -79,7 +79,7 @@ TRAPPING_FACTORS = (
 PHOTON_BALANCE_RTOL = (
     1e-7  # relative; measured max 1.4e-8 (f = 0.9, Gamma_t = 0), 10x at 1e-2 W/m^2
 )
-GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <p_F> = f Gamma <e_F>, the closure tolerance TRAPPING_RTOL; measured max 3.3e-16
+GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <p_F> = f Gamma <e_F> at the fixed point of trapping_fixed_point; measured max 3.3e-16
 HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
 ZEEMAN = build_basis("Rb87", ("D2",), "zeeman")
 SUP_HYPERFINE = build_superoperators(HYPERFINE)

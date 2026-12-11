@@ -4,10 +4,12 @@ import numpy as np
 import pytest
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import (
+    _absorption_jumps,
     _axis_superoperators,
     build_full_superoperators,
     build_superoperators,
     delta_m_sector,
+    dissipator,
     ground_projectors,
     half_turn_sector,
     hermitian_maps,
@@ -224,6 +226,27 @@ def test_trapping_normalisation(isotope, lines, resolution):
             [_sublevels(basis.labels[e]) for e in basis.excited[line]]
         )
         np.testing.assert_allclose(per_sublevel, per_sublevel[0], atol=TRAPPING_ATOL)
+
+
+@pytest.mark.parametrize(("isotope", "lines"), CONFIGS)
+def test_trapping_groups_sum_to_the_whole_line_operator(isotope, lines):
+    """Hyperfine basis, equal rates: the groups add up to flat light over the whole line.
+
+    sum_F trapping_complex = r sum_J [D(J) + D(K)], r = 1 / (sum_g rho_th,g sum_K (K^T K)_gg):
+    Matsko's operator with one rate on every ground level. The F = 1 to F = 2 cross terms the
+    groups leave out vanish when each hyperfine level is one state.
+    """
+    basis = build_basis(isotope, lines, "hyperfine")
+    for line in lines:
+        absorption = _absorption_jumps(basis, line)
+        uptake = sum(np.diag(k.T @ k) for k in absorption)
+        whole = sum(
+            dissipator(jump) + dissipator(absorb)
+            for jump, absorb in zip(basis.decay[line], absorption, strict=True)
+        ) / float(np.dot(basis.rho_thermal, uptake))
+        np.testing.assert_allclose(
+            trapping_complex(basis, line).sum(axis=0), whole, atol=TRAPPING_ATOL
+        )
 
 
 @pytest.mark.parametrize(("isotope", "lines", "resolution"), INVARIANT_CASES)

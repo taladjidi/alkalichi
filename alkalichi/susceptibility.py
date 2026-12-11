@@ -38,13 +38,17 @@ from alkalichi.steady import (
 )
 
 TAYLOR_CUBIC = 6.0  # 3!; coherence = a1 Omega + a3 Omega^3 + ..., a3 = c'''(0) / 3!
-TRAPPING_MAX_STEPS = 32  # Newton steps of trapping_fixed_point; max 13 measured over 0 <= f <= 0.9999, 1e3-6.4e5 W/m^2 (docs/research/checks/trapping_sweep.py)
-# Dimensionless: largest |Newton step| / largest R_trap,F that ends trapping_fixed_point, per solver
-# precision. float64: R_trap,F <p_F> = f Gamma <e_F> to 1e-12 (tests/test_validation.py). float32,
-# measured at 150 C, -2.5 GHz, f = 0.63 and 0.9, 1e2-6.4e5 W/m^2: the steps stall at ~3e-4 of R
-# (1e-5 never ends at 1e3 W/m^2); at 3e-3, 2-4 steps, R within 1.7e-3 of float64 (19 and 41
-# velocity nodes), the 64-per-decade f = 0.63 table within 1.8e-5 of float64.
-TRAPPING_RTOL = {"float64": 1e-12, "float32": 3e-3}
+TRAPPING_MAX_STEPS = 32  # steps of trapping_fixed_point; max 14 measured (f = 0.9999, 1e3 W/m^2, -1 GHz; hyperfine basis, 41 velocity nodes); at most 13 over 0 <= f <= 0.9999, 1e3-6.4e5 W/m^2 at -2.5 GHz (docs/research/checks/trapping_sweep.py)
+# Dimensionless: largest |step| / largest R_trap,F that ends trapping_fixed_point, per solver
+# precision. float64: where R is small the Newton steps stall at 1e-11 to 8e-11 of R (150 C, -20
+# GHz, 1e3 W/m^2, f = 0.63, R = 61 and 72 s^-1), so 1e-12 never ends there; after a Newton step
+# below 1e-8 the next one is at that floor (quadratic convergence), which leaves R_trap,F <p_F> =
+# f Gamma <e_F> to 1e-12 at the working point (tests/test_validation.py) and to 3.1e-11 at -20 GHz
+# (hyperfine basis, 41 velocity nodes). float32, measured at 150 C, -2.5 GHz, f = 0.63 and 0.9,
+# 1e2-6.4e5 W/m^2: the steps stall at ~3e-4 of R (1e-5 never ends at 1e3 W/m^2); at 3e-3, 2-4
+# steps, R within 1.7e-3 of float64 (19 and 41 velocity nodes), the 64-per-decade f = 0.63 table
+# within 1.8e-5 of float64.
+TRAPPING_RTOL = {"float64": 1e-8, "float32": 3e-3}
 # Dimensionless; fraction of the Rb atoms that are the basis isotope in an isotopically pure
 # cell, the default of collision_rates (owner's 87Rb cell, decision 2026-12-03).
 PURE_ISOTOPE_FRACTION = 1.0
@@ -518,7 +522,7 @@ class TrappingFixedPoint(NamedTuple):
 
     Attributes:
         rate: R_trap,F per ground F in ascending F, s^-1, shape (n_F,).
-        steps: Newton steps taken.
+        steps: Steps taken.
         converged: Whether the last step was within TRAPPING_RTOL of the largest rate.
     """
 
@@ -613,10 +617,10 @@ def trapping_balance(
 
 
 def _balance_residual(rate, *, emission, balance):
-    """R_F <p_F>(R) - f Gamma <e_F>(R), twice: value and aux of jax.jacfwd."""
+    """g_F = R_F <p_F>(R) - f Gamma <e_F>(R), and (g, <p_F>) as the aux of jax.jacfwd."""
     populations, decays = balance(rate=rate)
     residual = rate * populations - emission * decays
-    return residual, residual
+    return residual, (residual, populations)
 
 
 class _Newton(NamedTuple):
@@ -628,16 +632,21 @@ class _Newton(NamedTuple):
 
 
 def _newton_step(state: _Newton, *, emission, balance) -> _Newton:
-    """One Newton step on R_F <p_F>(R) - f Gamma <e_F>(R) = 0, kept at R >= 0.
+    """One step on g_F(R) = R_F <p_F>(R) - f Gamma <e_F>(R) = 0, kept at R >= 0.
 
-    A component that would step below 0 is halved instead (a projected Newton step).
+    The Newton step, unless one of its components is negative or not finite: then the
+    fixed-point step R_F <- f Gamma <e_F>(R) / <p_F>(R) = R_F - g_F / <p_F>, which is never
+    negative. g is not monotone under optical pumping (trapped light repumps dark atoms,
+    which then scatter the laser): near f = 1 on resonance dg/dR < 0 at R = 0 and the Newton
+    step from 0 points to R < 0.
     """
-    jacobian, residual = jax.jacfwd(
+    jacobian, (residual, populations) = jax.jacfwd(
         functools.partial(_balance_residual, emission=emission, balance=balance),
         has_aux=True,
     )(state.rate)
     newton = state.rate - jnp.linalg.solve(jacobian, residual)
-    new = jnp.where(newton >= 0, newton, state.rate / 2)
+    usable = jnp.all(jnp.isfinite(newton) & (newton >= 0))
+    new = jnp.where(usable, newton, state.rate - residual / populations)
     return _Newton(new, jnp.max(jnp.abs(new - state.rate)), state.steps + 1)
 
 
@@ -682,8 +691,9 @@ def trapping_fixed_point(
     only (stimulated emission returns photons), so the closure is first order in n_e (<n_e>
     reaches 0.02 at 6.4e5 W/m^2 at the working point).
 
-    Newton in the n_F rates from R = 0, with the exact Jacobian (forward mode); a component
-    that would step below 0 is halved instead. Traceable: no check of f here
+    Newton in the n_F rates from R = 0, with the exact Jacobian (forward mode); a Newton step
+    with a negative component is replaced by the fixed-point step R_F <- f Gamma <e_F> / <p_F>
+    (_newton_step). Traceable: no check of f here
     (check_trapping_factor). Forward-mode differentiable (jax.jvp, jax.jacfwd) in f, I and the
     rates through the iterations; not in reverse mode (jax.lax.while_loop has no reverse-mode
     rule).

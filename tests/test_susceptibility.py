@@ -28,6 +28,7 @@ from alkalichi.susceptibility import (
     excited_population,
     linear_susceptibility,
     susceptibility,
+    trapping_balance,
     trapping_fixed_point,
 )
 from alkalichi.table import doppler_tolerance
@@ -82,6 +83,10 @@ CLOSURE_STEP = (
     1e-5  # central-difference step in f; measured rel error 4.1e-9 (1.0e-9 at f = 0.5)
 )
 CLOSURE_JVP_RTOL = 1e-7  # relative; 25x the measured 4.1e-9
+# (lab detuning Hz, I W/m^2, f). At the first two the Newton step from R = 0 points to R < 0;
+# at the third the relative steps stall above 1e-12 (32 steps without ending at that tolerance).
+CLOSURE_HARD_POINTS = ((0.0, 1e3, 0.999), (-1e9, 1e3, 0.9999), (-20e9, 1e3, 0.63))
+CLOSURE_BALANCE_RTOL = 1e-9  # relative; photon balance at the fixed point, 30x the 3.1e-11 measured at -20 GHz (1.8e-15 at most at the two other points)
 ZEEMAN_BASIS = build_basis("Rb87", ("D2",), "zeeman")
 ZEEMAN_SUP = build_superoperators(ZEEMAN_BASIS)
 ZEEMAN_RATES = collision_rates(ZEEMAN_BASIS, "D2", T_OWNER, WAIST)
@@ -407,6 +412,21 @@ def test_closure_jvp_in_factor_matches_finite_difference():
     np.testing.assert_allclose(tangent, finite, rtol=CLOSURE_JVP_RTOL)
     with pytest.raises(ValueError, match="Reverse-mode differentiation"):
         jax.grad(_closure_total)(CLOSURE_FACTOR)
+
+
+@pytest.mark.parametrize(("detuning_lab", "intensity", "factor"), CLOSURE_HARD_POINTS)
+def test_closure_holds_the_photon_balance(detuning_lab, intensity, factor):
+    """R_trap,F <p_F> = f Gamma <e_F> at the returned rates, which are positive and flagged converged."""
+    kwargs = _kwargs(detuning_lab)
+    point = trapping_fixed_point(intensity, factor=factor, **kwargs)
+    trapped = {**kwargs, "rates": RATES._replace(trapping=point.rate)}
+    populations, decays = trapping_balance(intensity, **trapped)
+    emitted = factor * RB87_D2.decay_rate["D2"] * np.asarray(decays)
+    assert bool(point.converged)
+    assert np.all(np.asarray(point.rate) > 0)
+    np.testing.assert_allclose(
+        np.asarray(point.rate * populations), emitted, rtol=CLOSURE_BALANCE_RTOL
+    )
 
 
 @pytest.mark.parametrize("trapping", TRAPPING_RATES)
