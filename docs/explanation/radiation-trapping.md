@@ -795,23 +795,12 @@ The model leaves out, by choice or because the needed data are missing:
 - **Polarisation of the trapped light.** The kernel treats photons as unpolarised and
   isotropic. The first generation carries some of the laser's alignment; after many
   scatterings it is lost.
-- **Fine-structure mixing.** Rb–Rb collisions move the excitation 5P₃/₂ → 5P₁/₂ with
-  $Q$ = 72 ± 11 Å² at 107 °C, measured without trapping (Rae & Krause, Can. J. Phys. 43,
-  1574 (1965), Table IV p. 1587, [doi:10.1139/p65-149](https://doi.org/10.1139/p65-149)),
-  and back by detailed balance: $N Q \bar v_\mathrm{rel}$ = 3.3e4 s⁻¹ down and 2.9e4 s⁻¹ up
-  at 150 °C (`rates.fine_structure_rates`). Per scattering that is 8.6e-4, but a trapped D2
-  excitation lives $1/(g\Gamma)$, so a share $k/(g\Gamma + k)$ = 0.27 (Voigt) to 0.93
-  (Doppler core) of it reaches 5P₁/₂ before escaping (0.13 to 0.85 at the 30 Å² of a
-  high-density measurement, Chin. J. Quantum Electron. 22, 863 (2005), abstract only,
-  [link](https://researching.cn/articles/OJ948059a64e3ae50d)). `trapping.mixed_holstein_solve`
-  carries both lines, coupled by the two rates (off: zero rates, `holstein_solve` per line);
-  on a single annulus it is the effective-rate model of Huennekens & Gallagher, Phys. Rev.
-  A 27, 1851 (1983), eq. 5, [doi:10.1103/PhysRevA.27.1851](https://doi.org/10.1103/PhysRevA.27.1851).
-  On the axis (docs/research/checks/trapping_mixing.py, uniform bleaching of each line,
-  tier 1 two-beam) it gives D1 a trapped rate of 4.2e6 (Voigt) to 1.2e7 s⁻¹ (Doppler core),
-  lowers the D2 one by 5 to 8 %, and moves $\chi_\mathrm{D2}$ by −1.3 to +5.4 % (real
-  part, imaginary 0 to −5.9 %) and $\chi_\mathrm{D1}$ of a 10 W/m² defect by +13 to +30 %
-  (real) and −13 to −31 % (imaginary), +1.5 to +1.9 % and −4 to −9 % at 2.5e7 W/m². The tables do not carry it yet: `build_two_beam_table` has no trapping input.
+- **Fine-structure mixing.** Rb–Rb collisions move a trapped D2 excitation to 5P₁/₂, which
+  then emits and is trapped on D1. The Holstein solves of this page carry one line; the
+  coupled two-line solve (`trapping.mixed_holstein_solve`), its rates, its sources and its
+  effect on $\chi$ are in {doc}`fine-structure-mixing`: on the axis D1 gets a trapped rate of
+  2 to 4 % of the D2 one, $\chi_\mathrm{D2}$ moves by 5 % at most and the
+  $\chi_\mathrm{D1}$ of a weak defect beam by 13 to 30 %.
 - **Energy pooling.** 5P + 5P → 5D, 7S with $\sigma$ ≈ 2.8e-14 cm² in total (±45 %; Mu et
   al. 2006, [abstract](https://pubmed.ncbi.nlm.nih.gov/17112020/)) runs at
   $\sigma \bar v_\mathrm{rel} N n$ per excited atom: 7.5e4 s⁻¹ at the on-axis $n$ = 0.58 of
