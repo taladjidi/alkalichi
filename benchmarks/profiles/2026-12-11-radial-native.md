@@ -204,5 +204,12 @@ float32 error, measured on the same march against the CPU's: χ within 6.7e-6 of
 exit fields within 5.2e-5 and 7.3e-5 of theirs. A class stops at a float32 residual of
 (tolerance − 2.5e-6) × reference and reports it plus 2.5e-6; no class is checked in float64.
 Recomputed in float64 on the host, the worst residual was 9.70e-6 and the largest gap to the
-float32 one 2.21e-6: the margin is measured on this march, not a bound. Raw output:
+float32 one 2.21e-6: the margin is measured on this march, not a bound.
+
+Limit found the same evening on the fit's own rows (150 °C, fluid 4.5 W of waist 1.6 mm,
+super-Gaussian order 1.15, defect 100 mW of entrance waist 80 µm, −4 / +2.5 GHz): three rows of
+four raise at tolerance 1e-5, a class reporting 1.003e-5 to 1.007e-5 after `MAX_RESTARTS` = 40
+cycles, so its float32 residual stalls near 7.55e-6 of the reference, just above the aim of
+7.5e-6. The fourth row (100 mW, waist 1.7 mm) passes, 33 s against 38 s a pair. The solve has no
+float64 refinement to get below that floor: on such rows use `"native"`. Raw output:
 [2026-12-11-metal-radial.log](2026-12-11-metal-radial.log).
