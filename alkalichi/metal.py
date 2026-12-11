@@ -385,17 +385,16 @@ def slab_solve(
     Returns:
         The SlabSolution: its residual is the largest class residual, at most the tolerance: the
         float64 |b - A delta| over the reference tau |m (S - S0) p_th| (as native's) of a class
-        checked on the CPU, the float32 one GMRES ended on plus the measured margin (2e-6; not
-        a rigorous bound) of a class accepted on the device (`configure`
-        host_check=True checks every class);
+        checked on the CPU (every class of a radial slab), the float32 one GMRES ended on plus
+        the measured margin (2e-6; not a rigorous bound) of a plane class accepted on the device
+        (`configure` host_check=True checks every plane class);
         operator_calls the float32 GPU applications (the float64 ones are `slab_stats`.checks),
         stage_ms as in native/include/alkalichi/metal.h.
 
     Raises:
         ValueError, RuntimeError: As native.slab_solve.
-        RuntimeError: If a class's residual still exceeds the tolerance (plane slab: float64, after
-            REFINEMENTS correction solves; radial slab: float32 plus the margin, no refinement); the
-            message names the class and its residual.
+        RuntimeError: If a class's float64 residual still exceeds the tolerance after REFINEMENTS
+            correction solves; the message names the class and its residual.
     """
     shape = slab_shape(slab_id)
     state = state_dtype(tolerance)
@@ -427,8 +426,7 @@ def slab_solve(
         stats = slab_stats(slab_id)
         raise RuntimeError(
             f"Metal slab solve not certified: class {stats.worst_class} keeps a residual "
-            f"{report.residual:.3e} > tolerance {tolerance:.1e} (plane slab: float64, after {REFINEMENTS} refinements; "
-            "radial slab: float32 plus the margin, no refinement)"
+            f"{report.residual:.3e} > tolerance {tolerance:.1e} (float64, after {REFINEMENTS} refinements)"
         )
     else:
         return native._slab_solution(chi, deviation, report)

@@ -5,8 +5,11 @@
 // device (radial.metal RadialClass), so a class that stops mid-cycle is skipped by the later
 // steps, and the host only reads the states between cycles. The HODLR product runs on every class
 // in the step at once as simdgroup GEMMs over the field [rows][ncol]. Basis, solution and products
-// are float32: a class stops at |r| <= (tolerance - RADIAL_MARGIN) tau |d| and reports
-// |r| / (tau |d|) + RADIAL_MARGIN.
+// are float32: a class stops at |r| <= aim tau |d| (AIM_FRACTION) or when a cycle no longer gains
+// (STALL_RATIO). Then each class is certified as solve.cpp's plane classes are: r =
+// b - A delta formed in float64 on the host (the host tables and the float64 HODLR factors, by the
+// CPU library's product) for the state as stored, and a class above the tolerance gets correction
+// solves A e = r on the device, delta += e summed in float64, up to AK_METAL_REFINEMENTS times.
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
 
@@ -28,13 +31,23 @@ constexpr uint32_t GEMM_THREADS = 128;                // its 4 SIMD groups
 constexpr uint32_t PIXEL_THREADS = 64;                // threads of a radial_pixels group
 constexpr uint32_t SIMD_WIDTH = 32;                   // threads of a SIMD group on Apple GPUs
 constexpr int64_t DWELL_COLUMNS = 2; // hierarchical.h `times` takes an even column count
-// Margin (reference units) between a class's float32 residual and its float64 one: 1.13 times the
-// largest r64 - r32 measured with it, 2.21e-6 (r64 at most 9.70e-6), on the swimmer fit's 200-slab
-// pair march (2048 nodes, 19 classes x 10 ground states, tolerance 1e-5, 2026-12-11). The gap is
-// the float32 operator's floor and grows as the aim tightens (2.00e-6 at a margin of 2e-6, r64 up
-// to 9.98e-6). Measured, not rigorous: shortcut: no float64 check of a radial class, add the
-// plane solver's Checker if a march reports a residual its float64 one exceeds.
-constexpr double RADIAL_MARGIN = 2.5e-6;
+// The device's aim over the tolerance: of the aims tolerance and tolerance - 2.5e-6 at tolerance
+// 1e-5 (the latter the float32 margin it replaces), the lower one gave the lower warm median
+// slab_solve on the fit's 200-slab marches (2048 nodes, 19 x 10 classes, M3 Max, 2026-12-11):
+// 37.4 against 40.2 ms on the fluid alone, 37.6 against 40.1 ms on the pair, the higher one
+// sending about half the classes to a correction solve and a second check.
+constexpr double AIM_FRACTION = 0.75;
+// A cycle that keeps more than this of its first residual has stalled at the float32 floor and
+// ends the class, for the float64 check and its correction solves: on the fluid-alone march
+// above, cycles keeping 0.995 or more all ended within 1.06 times the aim, slower ones (0.9 to
+// 0.99) up to 4 times above it, where a stall of 0.9 ended classes that corrections could not
+// bring under the tolerance. 37.4 against 41.8 ms without a stall exit there.
+// shortcut: the ratio alone cannot tell the float32 floor from a class that truly converges
+// slower than this, which then gets a cycle or two per pass, not max_restarts, and may raise
+// "not certified"; measured on five 200-slab marches only (the benchmarks/profiles record
+// 2026-12-11-radial-native.md). If a row raises, exit on a stall only at or under the tolerance.
+constexpr float STALL_RATIO = 0.995f;
+constexpr int64_t CHECK_PIXELS = 128; // pixels of a check task: 15 tasks per class at 1858 pixels
 constexpr int32_t PHASE_RESIDUAL = 0, PHASE_DONE = 3; // radial.metal phases
 constexpr int32_t MODE_ARNOLDI = 1;
 
@@ -42,8 +55,8 @@ constexpr int32_t MODE_ARNOLDI = 1;
 struct RadialGeo {
     uint32_t pixels, classes, n, ncol;
     uint32_t n_nodes, n_defect, block, restart;
-    uint32_t max_cycles;
-    float rate;
+    uint32_t max_cycles, correction;
+    float rate, stall;
 };
 
 // radial.metal RadialClass.
@@ -267,7 +280,9 @@ RadialGeo radial_geo(const MetalSlab& s, const Radial& r, const ak_slab_problem&
             static_cast<uint32_t>(r.block),
             static_cast<uint32_t>(p.restart),
             static_cast<uint32_t>(std::max(p.max_restarts, 0)),
-            static_cast<float>(s.rate)};
+            0,
+            static_cast<float>(s.rate),
+            STALL_RATIO};
 }
 
 // Threads of a per-class group of `pipe`: RADIAL_THREADS, or fewer whole SIMD groups.
@@ -359,10 +374,11 @@ void encode_finish(MTL::ComputeCommandEncoder* e, const MetalSlab& s, const Radi
     dispatch_classes(e, s, pipe);
 }
 
-// The true residual of the classes in phase PHASE_RESIDUAL.
+// The true residual of the classes in phase PHASE_RESIDUAL (radial_residual also reads the drive).
 void encode_residual(MTL::ComputeCommandEncoder* e, const MetalSlab& s, const Radial& r,
                      const RadialGeo& geo) {
     encode_radial_operator(e, s, r, geo, PHASE_RESIDUAL);
+    e->setBuffer(r.drive.get(), 0, 6);
     encode_finish(e, s, r, geo, s.kernels->radial_residual.get());
 }
 
@@ -396,19 +412,205 @@ bool all_done(const Radial& r, int64_t classes) {
     return std::all_of(c, c + classes, [](const RadialClass& k) { return k.phase == PHASE_DONE; });
 }
 
-// The worst class's residual in reference units plus the margin, its index, the calls.
-void harvest(const Radial& r, const std::vector<double>& reference, RadialResult& out) {
-    const RadialClass* c = host<RadialClass>(r.state);
-    out.residual = -1.0;
+// Each class's state for a slab solve that stops at aim tau |d| (`reference`): a class without
+// drive is done at delta 0, as the CPU's.
+void start_states(const MetalSlab& s, const Radial& r, const std::vector<double>& reference,
+                  double aim) {
+    RadialClass* c = host<RadialClass>(r.state);
+    const std::size_t n = static_cast<std::size_t>(s.n_ground) * s.pixels;
     for (std::size_t v = 0; v < reference.size(); ++v) {
-        const double beta = c[v].beta;
-        const double relative = reference[v] > 0.0 ? beta / reference[v] + RADIAL_MARGIN
-                                                   : (beta > 0.0 ? INFINITY : 0.0);
-        if (!std::isnan(out.residual) && !(relative <= out.residual)) { // a NaN is the worst
-            out.residual = relative;
-            out.worst = static_cast<int64_t>(v);
+        c[v] = RadialClass{};
+        c[v].atol = static_cast<float>(aim * reference[v]);
+        if (reference[v] == 0.0) {
+            c[v].phase = PHASE_DONE;
+            std::fill_n(host<float>(r.x) + v * n, n, 0.0f);
+        } else {
+            c[v].phase = PHASE_RESIDUAL;
         }
-        out.calls += c[v].calls;
+    }
+}
+
+// The cycles of the classes not done, one command buffer each (the first starts with their true
+// residuals), until every class is done or max_restarts + 1 cycles ran.
+void run_cycles(const MetalSlab& s, const Radial& r, const RadialGeo& geo, int32_t max_restarts,
+                RadialResult& out) {
+    for (int32_t cycle = 0; cycle <= std::max(max_restarts, 0) && !all_done(r, s.n_velocity);
+         ++cycle) {
+        Batch batch(s);
+        if (cycle == 0) {
+            encode_residual(batch.encoder(), s, r, geo);
+        }
+        encode_cycle(batch.encoder(), s, r, geo);
+        out.gpu_ms += batch.run();
+        out.trips += 1;
+    }
+}
+
+// The float64 residuals r = b - A delta of a list of classes: [K][g][P] in the list's order, and
+// their norms.
+struct Residuals {
+    std::vector<double> r, norm;
+};
+
+// Column `column` of the [h.rows][width] field `in`: u = (gamma_c + S) delta + d of class v at the
+// box row of each packed pixel in [begin, end), as radial_pixels forms it, in float64 from the
+// host tables.
+template <typename T>
+void pump_class(const MetalSlab& s, const Radial& r, const double* table, const T* delta, int64_t v,
+                int64_t begin, int64_t end, int64_t column, int64_t width, double* in) {
+    const int64_t g = s.n_ground, rows = s.n_nodes * s.n_defect * g;
+    double y[MAX_GROUND], z[MAX_GROUND], d[MAX_GROUND];
+    for (int64_t p = begin; p < end; ++p) {
+        const int32_t w = r.windows[static_cast<std::size_t>(p)];
+        for (int64_t a = 0; a < g; ++a) {
+            y[a] = static_cast<double>(delta[a * s.pixels + p]);
+        }
+        host_matvec(s, s.generator.data(), v, w, y, z);
+        pixel_drive(s, table + v * rows, static_cast<std::size_t>(w), d);
+        double* u = in + r.rows[static_cast<std::size_t>(p)] * width + column;
+        for (int64_t a = 0; a < g; ++a) {
+            u[a] = z[a] + s.rate * y[a] + d[a];
+        }
+    }
+}
+
+// out = G * in on [h.rows][width] fields (width even) by the CPU library's HODLR product, on
+// `threads`: each task one send or receive task of one block of MAX_PRODUCT_WIDTH columns.
+void convolve(const Hierarchical& h, const double* in, int64_t width, double* out,
+              int32_t threads) {
+    std::vector<double> sent(static_cast<std::size_t>(sent_size(h, width)), 0.0);
+    double* sends = sent.data();
+    const int64_t blocks = (width + MAX_PRODUCT_WIDTH - 1) / MAX_PRODUCT_WIDTH;
+    const auto columns = [width](int64_t c) { return std::min(MAX_PRODUCT_WIDTH, width - c); };
+    parallel_for(std::ssize(h.sends) * blocks, threads, 1, [&](int64_t task, int32_t) {
+        const int64_t c = task % blocks * MAX_PRODUCT_WIDTH;
+        send(h, in + c, width, columns(c), sends + c, task / blocks);
+    });
+    parallel_for(receive_tasks(h) * blocks, threads, 1, [&](int64_t task, int32_t) {
+        const int64_t c = task % blocks * MAX_PRODUCT_WIDTH;
+        receive(h, in + c, sends + c, width, columns(c), out + c, task / blocks);
+    });
+}
+
+// r = out - delta of the class in column `column` of the [h.rows][width] field `out`, into
+// `residual` [g][P]; returns |r|^2, summed in element order.
+template <typename T>
+double class_residual(const MetalSlab& s, const Radial& r, const double* out, int64_t width,
+                      int64_t column, const T* delta, double* residual) {
+    double sum = 0.0;
+    for (int64_t a = 0; a < s.n_ground; ++a) {
+        for (int64_t p = 0; p < s.pixels; ++p) {
+            const int64_t i = a * s.pixels + p;
+            const double e = out[r.rows[static_cast<std::size_t>(p)] * width + column + a] -
+                             static_cast<double>(delta[i]);
+            residual[i] = e;
+            sum += e * e;
+        }
+    }
+    return sum;
+}
+
+// The float64 residuals of `classes` in `deviation`, the state as stored: one HODLR product over
+// their columns, on `threads`.
+template <typename T>
+Residuals check_classes(const MetalSlab& s, const Radial& r, const double* table,
+                        const T* deviation, const std::vector<int64_t>& classes, int32_t threads) {
+    const int64_t g = s.n_ground, n = g * s.pixels, count = std::ssize(classes);
+    const int64_t width = round_up(count * g, 2); // hierarchical.h: an even column count
+    std::vector<double> in(static_cast<std::size_t>(r.h.rows * width), 0.0), out(in.size(), 0.0);
+    double* u = in.data();
+    const int64_t chunks = (s.pixels + CHECK_PIXELS - 1) / CHECK_PIXELS;
+    parallel_for(count * chunks, threads, 1, [&](int64_t task, int32_t) {
+        const int64_t k = task / chunks, begin = task % chunks * CHECK_PIXELS;
+        const int64_t v = classes[static_cast<std::size_t>(k)];
+        pump_class(s, r, table, deviation + v * n, v, begin,
+                   std::min(begin + CHECK_PIXELS, s.pixels), k * g, width, u);
+    });
+    convolve(r.h, u, width, out.data(), threads);
+    Residuals c{std::vector<double>(static_cast<std::size_t>(count * n)),
+                std::vector<double>(static_cast<std::size_t>(count))};
+    parallel_for(count, threads, 1, [&](int64_t k, int32_t) {
+        const T* delta = deviation + classes[static_cast<std::size_t>(k)] * n;
+        const double squares =
+            class_residual(s, r, out.data(), width, k * g, delta, c.r.data() + k * n);
+        c.norm[static_cast<std::size_t>(k)] = std::sqrt(squares);
+    });
+    return c;
+}
+
+// Correction solves of the classes classes[k], k in `failed`, every other class done: A e = r / |r|
+// from zero (r = c.r[k], b given), to aim tau |d| / |r| (what is still missing, relative to |r|),
+// then delta += |r| e in the state's T.
+template <typename T>
+void correct(const MetalSlab& s, const Radial& r, RadialGeo geo,
+             const std::vector<int64_t>& classes, const std::vector<int64_t>& failed,
+             const Residuals& c, const std::vector<double>& reference, double aim,
+             int32_t max_restarts, T* deviation, int32_t threads, RadialResult& out) {
+    const int64_t n = s.n_ground * s.pixels;
+    RadialClass* state = host<RadialClass>(r.state);
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        state[v] = RadialClass{};
+        state[v].phase = PHASE_DONE;
+    }
+    for (const int64_t k : failed) {
+        const int64_t v = classes[static_cast<std::size_t>(k)];
+        const double norm = c.norm[static_cast<std::size_t>(k)];
+        float* drive = host<float>(r.drive) + v * n;
+        for (int64_t i = 0; i < n; ++i) {
+            drive[i] = static_cast<float>(c.r[static_cast<std::size_t>(k * n + i)] / norm);
+        }
+        std::fill_n(host<float>(r.y) + v * n, n, 0.0f);
+        state[v].phase = PHASE_RESIDUAL;
+        state[v].atol = static_cast<float>(aim * reference[static_cast<std::size_t>(v)] / norm);
+    }
+    geo.correction = 1;
+    run_cycles(s, r, geo, max_restarts, out);
+    for (const int64_t k : failed) {
+        const int64_t v = classes[static_cast<std::size_t>(k)];
+        out.calls += state[v].calls;
+        widen(host<float>(r.x) + v * n, deviation + v * n, n, threads, true,
+              c.norm[static_cast<std::size_t>(k)]);
+    }
+}
+
+// The classes of `deviation` certified in float64: each class with drive checked, out.residual[v]
+// = |r| / (tau |d|); a class above the tolerance gets correction solves and is checked again, at
+// most AK_METAL_REFINEMENTS times, then keeps its residual (a NaN one is not refined).
+template <typename T>
+void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, const RadialGeo& geo,
+             const double* table, const std::vector<double>& reference, double aim, T* deviation,
+             int32_t threads, RadialResult& out) {
+    out.residual.assign(reference.size(), 0.0); // a class without drive: residual 0
+    std::vector<int64_t> classes;
+    for (std::size_t v = 0; v < reference.size(); ++v) {
+        if (reference[v] > 0.0) {
+            classes.push_back(static_cast<int64_t>(v));
+        }
+    }
+    for (int32_t pass = 0; !classes.empty(); ++pass) {
+        const double checking = now_ms();
+        const Residuals c = check_classes(s, r, table, deviation, classes, threads);
+        out.check_ms += now_ms() - checking;
+        out.checks += std::ssize(classes);
+        std::vector<int64_t> failed; // indices into classes
+        for (std::size_t k = 0; k < classes.size(); ++k) {
+            const auto v = static_cast<std::size_t>(classes[k]);
+            out.residual[v] = c.norm[k] / reference[v];
+            if (c.norm[k] > p.tolerance * reference[v]) {
+                failed.push_back(static_cast<int64_t>(k));
+            }
+        }
+        if (pass == AK_METAL_REFINEMENTS || failed.empty()) {
+            return;
+        }
+        correct(s, r, geo, classes, failed, c, reference, aim, p.max_restarts, deviation, threads,
+                out);
+        out.refinements += std::ssize(failed);
+        std::vector<int64_t> next;
+        for (const int64_t k : failed) {
+            next.push_back(classes[static_cast<std::size_t>(k)]);
+        }
+        classes = std::move(next);
     }
 }
 
@@ -442,19 +644,12 @@ std::shared_ptr<Radial> make_radial(const MetalSlab& s, const ak_slab_medium& m)
 
 double radial_dwell_time(const MetalSlab& s, const double* intensity, int32_t threads) {
     const Radial& r = *s.radial;
-    const Hierarchical& h = r.h;
     std::vector<double> in(static_cast<std::size_t>(r.size * DWELL_COLUMNS), 0.0);
     std::vector<double> out(in.size(), 0.0);
-    std::vector<double> sent(static_cast<std::size_t>(sent_size(h, DWELL_COLUMNS)), 0.0);
     for (std::size_t p = 0; p < r.rows.size(); ++p) {
         in[static_cast<std::size_t>(r.rows[p] * DWELL_COLUMNS)] = intensity[r.windows[p]];
     }
-    parallel_for(static_cast<int64_t>(h.sends.size()), threads, 1, [&](int64_t k, int32_t) {
-        send(h, in.data(), DWELL_COLUMNS, DWELL_COLUMNS, sent.data(), k);
-    });
-    parallel_for(receive_tasks(h), threads, 1, [&](int64_t k, int32_t) {
-        receive(h, in.data(), sent.data(), DWELL_COLUMNS, DWELL_COLUMNS, out.data(), k);
-    });
+    convolve(r.h, in.data(), DWELL_COLUMNS, out.data(), threads);
     double spread = 0.0, norm = 0.0;
     for (std::size_t p = 0; p < r.rows.size(); ++p) {
         const auto b = static_cast<std::size_t>(r.rows[p]);
@@ -484,11 +679,9 @@ float* radial_start(MetalSlab& s, int32_t restart) {
     return host<float>(r.y);
 }
 
+template <typename T>
 RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* table, double tau,
-                          bool warm, int32_t threads) {
-    if (!(p.tolerance > RADIAL_MARGIN)) {
-        throw Failure{AK_E_SHAPE};
-    }
+                          bool warm, int32_t threads, T* deviation) {
     Radial& r = *s.radial;
     RadialResult out;
     double start = now_ms();
@@ -496,36 +689,24 @@ RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* 
     if (warm) {
         warm_start(s, r, threads);
     }
-    const double aim = p.tolerance - RADIAL_MARGIN;
-    RadialClass* c = host<RadialClass>(r.state);
-    const std::size_t n = static_cast<std::size_t>(s.n_ground) * s.pixels;
-    for (std::size_t v = 0; v < reference.size(); ++v) {
-        c[v] = RadialClass{};
-        c[v].atol = static_cast<float>(aim * reference[v]);
-        if (reference[v] == 0.0) { // as the CPU: delta 0, residual 0
-            c[v].phase = PHASE_DONE;
-            std::fill_n(host<float>(r.x) + v * n, n, 0.0f);
-        } else {
-            c[v].phase = PHASE_RESIDUAL;
-        }
-    }
+    const double aim = AIM_FRACTION * p.tolerance;
+    start_states(s, r, reference, aim);
     out.drive_ms = now_ms() - start;
     start = now_ms();
     invert_blocks(s, r, threads);
     out.block_ms = now_ms() - start;
     const RadialGeo geo = radial_geo(s, r, p);
-    for (int32_t cycle = 0; cycle <= std::max(p.max_restarts, 0) && !all_done(r, s.n_velocity);
-         ++cycle) {
-        Batch batch(s);
-        if (cycle == 0) {
-            encode_residual(batch.encoder(), s, r, geo);
-        }
-        encode_cycle(batch.encoder(), s, r, geo);
-        out.gpu_ms += batch.run();
-        out.trips += 1;
+    run_cycles(s, r, geo, p.max_restarts, out);
+    const RadialClass* c = host<RadialClass>(r.state);
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        out.calls += c[v].calls;
     }
-    harvest(r, reference, out);
+    widen(host<float>(r.x), deviation, s.n_velocity * s.n_ground * s.pixels, threads, false, 1.0);
+    certify(s, r, p, geo, table, reference, aim, deviation, threads, out);
     return out;
 }
 
-const float* radial_delta(const MetalSlab& s) { return host<float>(s.radial->x); }
+template RadialResult radial_solve<float>(MetalSlab&, const ak_slab_problem&, const double*, double,
+                                          bool, int32_t, float*);
+template RadialResult radial_solve<double>(MetalSlab&, const ak_slab_problem&, const double*,
+                                           double, bool, int32_t, double*);

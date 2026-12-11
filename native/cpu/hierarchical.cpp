@@ -6,8 +6,7 @@
 
 namespace {
 
-constexpr int64_t PRODUCT_ROWS = 4;       // output rows per step of rows_times, in registers
-constexpr int64_t MAX_PRODUCT_WIDTH = 12; // widest rows_times kernel; wider fields go by pairs
+constexpr int64_t PRODUCT_ROWS = 4;  // output rows per step of rows_times, in registers
 constexpr int64_t SEND_ROWS = 8;     // rank rows per send task: 30 tasks at n = 2048, ranks ~33
 constexpr int64_t RECEIVE_ROWS = 32; // output rows per receive task: 58 tasks at P = 1858
 

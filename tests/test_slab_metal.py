@@ -82,6 +82,7 @@ TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TA
 TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
 TIER1_RTOL = 1e-6  # chi of the uniform beam against tier 1 at TIER1_TOLERANCE
 TIGHT_TOLERANCE = 1e-9  # below the float32 floor: met by the float64 refinements alone
+CORRECTED_TOLERANCE = 2.5e-6  # above metal.DEVICE_MARGIN so the state is float32, low enough that classes miss it on the device and are corrected (2 refinements on the 1024-node medium)
 FORCING_SCALE = (
     1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
 )
@@ -116,6 +117,9 @@ RADIAL_POINTS_CASES = (
 RADIAL_INTENSITY_ARGUMENT = 1  # metal.slab_solve's positional index of the intensity
 RADIAL_TOLERANCE_ARGUMENT = (
     5  # and of the tolerance (slab_id, intensity, thermal, readout, trace, tolerance)
+)
+RADIAL_MAX_RESTARTS_ARGUMENT = (
+    7  # and of max_restarts (..., tolerance, restart, max_restarts)
 )
 RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/metal/radial.cpp GEMM_ROWS)
 FULL_BLOCK_POINTS = (
@@ -696,7 +700,7 @@ def test_radial_matches_native_cold_and_warm(points):
         assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
         assert solved.residual <= SOLVE_TOLERANCE
         true = operator_residuals(medium, beam, solved.deviation)
-        assert true.max() <= SOLVE_TOLERANCE  # the margin holds in float64
+        assert true.max() <= SOLVE_TOLERANCE
 
 
 @needs_metal
@@ -730,9 +734,9 @@ def test_radial_dark_slab_is_chi_zero():
     assert state.residual == 0.0
 
 
-def _record_lit_radial_solve(monkeypatch):
-    """Run a lit radial chi_map on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
-    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
+def _record_lit_radial_solve(monkeypatch, points=RADIAL_POINTS_CASES[0]):
+    """Run a lit radial chi_map of `points` nodes on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
+    medium, radius = _radial_medium(points)
     calls = []
     solve = metal.slab_solve
     monkeypatch.setattr(
@@ -764,8 +768,18 @@ def test_radial_warm_dark_class_is_zero(monkeypatch):
 
 
 @needs_metal
+def test_radial_reports_the_float64_residual():
+    """A radial solve reports the CPU's float64 residual of the deviation it returns, as stored."""
+    medium, radius = _radial_medium(RADIAL_POINTS_CASES[1])
+    intensity = gaussian(radius, POWER, WAIST)
+    _, state = chi_map(medium, intensity, method="metal")
+    true = operator_residuals(medium, intensity, state.deviation).max()
+    assert abs(state.residual - true) <= RESIDUAL_ATOL
+
+
+@needs_metal
 def test_radial_refuses_host_check():
-    """A radial slab has no float64 check: host_check raises AK_E_SHAPE."""
+    """Every radial class is checked in float64 already: host_check raises AK_E_SHAPE."""
     medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
     metal.configure(host_check=True)
     try:
@@ -776,18 +790,68 @@ def test_radial_refuses_host_check():
 
 
 @needs_metal
-def test_radial_refuses_tolerance_at_the_margin(monkeypatch):
-    """A tolerance at or below the radial margin (metal.DEVICE_MARGIN is below it) raises AK_E_SHAPE."""
-    _medium, solve, args, kwargs, _ = _record_lit_radial_solve(
-        monkeypatch
-    )  # the medium owns the slab
+def test_radial_tight_tolerance_is_met_by_corrections(monkeypatch):
+    """Below the float32 floor, the float64 check sends each class to correction solves that meet the tolerance."""
+    medium, solve, args, kwargs, _ = _record_lit_radial_solve(monkeypatch)
     args = (
         *args[:RADIAL_TOLERANCE_ARGUMENT],
-        metal.DEVICE_MARGIN,
+        TIGHT_TOLERANCE,
         *args[RADIAL_TOLERANCE_ARGUMENT + 1 :],
     )
-    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+    solution = solve(*args, **kwargs)
+    stats = metal.slab_stats(_slab(medium, "metal"))
+    n_velocity = medium.table.n_velocity
+    assert solution.residual <= TIGHT_TOLERANCE
+    assert stats.refinements >= n_velocity
+    assert stats.checks == n_velocity + stats.refinements
+    _assert_bound(
+        solution.residual,
+        operator_residuals(
+            medium, gaussian(medium.grid.r, POWER, WAIST), solution.deviation
+        ).max(),
+    )
+
+
+@needs_metal
+def test_radial_float32_state_is_corrected(monkeypatch):
+    """Above the device margin the state is float32, and the float64 check still sends missed classes to corrections."""
+    medium, solve, args, kwargs, _ = _record_lit_radial_solve(
+        monkeypatch, RADIAL_POINTS_CASES[1]
+    )
+    args = (
+        *args[:RADIAL_TOLERANCE_ARGUMENT],
+        CORRECTED_TOLERANCE,
+        *args[RADIAL_TOLERANCE_ARGUMENT + 1 :],
+    )
+    solution = solve(*args, **kwargs)
+    stats = metal.slab_stats(_slab(medium, "metal"))
+    assert np.asarray(solution.deviation).dtype == np.float32
+    assert stats.refinements > 0
+    assert stats.checks == medium.table.n_velocity + stats.refinements
+    assert solution.residual <= CORRECTED_TOLERANCE
+    _assert_bound(
+        solution.residual,
+        operator_residuals(
+            medium, gaussian(medium.grid.r, POWER, WAIST), solution.deviation
+        ).max(),
+    )
+
+
+@needs_metal
+def test_radial_exhausted_refinements_raise(monkeypatch):
+    """With no restarts left, a class the corrections cannot bring under the tolerance raises."""
+    medium, solve, args, kwargs, _ = _record_lit_radial_solve(monkeypatch)
+    args = (
+        *args[:RADIAL_MAX_RESTARTS_ARGUMENT],
+        0,
+        *args[RADIAL_MAX_RESTARTS_ARGUMENT + 1 :],
+    )
+    with pytest.raises(
+        RuntimeError, match=r"class \d+ keeps a residual .* after 3 refinements"
+    ):
         solve(*args, **kwargs)
+    stats = metal.slab_stats(_slab(medium, "metal"))
+    assert stats.refinements == metal.REFINEMENTS * medium.table.n_velocity
 
 
 @needs_metal

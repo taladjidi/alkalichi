@@ -211,5 +211,38 @@ super-Gaussian order 1.15, defect 100 mW of entrance waist 80 µm, −4 / +2.5 G
 four raise at tolerance 1e-5, a class reporting 1.003e-5 to 1.007e-5 after `MAX_RESTARTS` = 40
 cycles, so its float32 residual stalls near 7.55e-6 of the reference, just above the aim of
 7.5e-6. The fourth row (100 mW, waist 1.7 mm) passes, 33 s against 38 s a pair. The solve has no
-float64 refinement to get below that floor: on such rows use `"native"`. Raw output:
+float64 refinement to get below that floor (it has one since the same night, last section).
+Raw output:
 [2026-12-11-metal-radial.log](2026-12-11-metal-radial.log).
+
+## The float64 check of the radial Metal solve (the same night)
+
+The margin above was not a bound. On the fit's fluid-alone march (the first march of each fit
+row; fluid 4.5 W, waist 1.6 mm, order 1.15, −4 / +2.5 GHz, 2048 nodes, 200 slabs) the base
+3071c1e raised at slab 178, and 43 of the 178 slabs it had certified kept a float64 residual
+above 1e-5 (worst 1.100e-5, reported as 9.989e-6; r64 − r32 up to 3.5e-6).
+
+Now every class is checked in float64 on the host (the CPU library's operator and HODLR
+factors) and the solve reports that residual, with no margin. A class above the tolerance gets
+up to three float32 correction solves, summed in float64. The device ends a class at 0.75 ×
+tolerance, or when a cycle keeps more than 0.995 of its residual (the float32 floor).
+
+| march (200 slabs, r64 of each slab from the CPU library) | base 3071c1e | with the check |
+|---|---|---|
+| fluid alone | raises at slab 178, 43 slabs over 1e-5 | passes, max r64 9.997e-6 |
+| fluid alone, spin exchange × 0.6 | raises at slab 116 | passes, max r64 9.998e-6 |
+| fluid alone, spin exchange × 0.8 | raises at slab 122 | passes, max r64 1.000e-5 |
+| fit-beam pair | passes, max r64 9.388e-6 | passes, max r64 9.560e-6 |
+| default-beam pair (the section above) | passes, max r64 9.698e-6 | passes, max r64 9.670e-6 |
+
+No slab of the five marches is over 1e-5 any more, the reported residual is the CPU's to
+2.2e-16, and χ against the CPU's is unchanged (within 8.45e-6 of its maximum at worst).
+
+Cost, default-beam pair, base and fix alternated in one sitting (1-minute load about 13 at the
+start, another session's job in the queue): warm median `slab_solve` 35.5 and 35.8 ms at the
+base (march 9.46 and 9.51 s, 705 operator calls a slab), 37.3 and 37.5 ms with the check (10.66
+and 10.31 s, 689 calls). The check costs 3.4 ms a slab, the stall exit gives back 1.9 ms of GPU
+time. Device aim and stall exit, warm median ms (fluid alone, fit-beam pair): aim = tolerance,
+no stall exit 42.4, 40.5; with it 40.2, 40.1; aim = 0.75 × tolerance, no stall exit 41.8, 39.7;
+with it 37.4, 37.6 (kept). A stall ratio of 0.9 made the fluid-alone march raise by slab 70.
+Raw output: [2026-12-11-metal-radial-f64.log](2026-12-11-metal-radial-f64.log).

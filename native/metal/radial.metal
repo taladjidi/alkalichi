@@ -6,7 +6,8 @@
 // convolution reads is [rows][ncol], box pixel by class-major columns v g + a, its rows off the
 // mask and columns past V g zero. Each class runs restarted right-preconditioned GMRES as
 // native/cpu/slab_solve.cpp, its state (RadialClass) on the device: a kernel works on the classes
-// in the phase it serves and skips the others, so that one command buffer holds a whole cycle.
+// in the phase it serves and skips the others, so that one command buffer holds a whole cycle. A
+// correction solve (geo.correction) takes the drive as its right side b itself, not G * drive.
 
 // Phases of a class: its next kernel.
 constant int PHASE_RESIDUAL = 0, PHASE_ARNOLDI = 1, PHASE_UPDATE = 2, PHASE_DONE = 3;
@@ -17,7 +18,9 @@ struct RadialGeo {
     uint pixels, classes, n, ncol;          // P, V, n = g P, field columns (V g rounded up to 32)
     uint n_nodes, n_defect, block, restart; // block: coarse block pixels p (the first ones)
     uint max_cycles;
-    float rate; // gamma_c, s^-1
+    uint correction; // 1: b = drive (a correction solve), 0: b = G * drive
+    float rate;      // gamma_c, s^-1
+    float stall;     // a cycle that leaves more than this times its first residual ends the class
 };
 
 // A class's GMRES state (radial.cpp RadialClass).
@@ -51,8 +54,8 @@ inline void class_matvec(constant RadialGeo& geo, uint v, device const int* node
 }
 
 // One pass of the operator over every class in phase `mode` (grid (P, V)): x = M in, field =
-// (gamma_c + S) x, plus the drive in a residual. In: the basis vector V_k with the coarse block's
-// entries E^-1 V_k (block_apply's qv) in an Arnoldi step, y in a residual.
+// (gamma_c + S) x, plus the drive in a residual of a slab solve. In: the basis vector V_k with the
+// coarse block's entries E^-1 V_k (block_apply's qv) in an Arnoldi step, y in a residual.
 kernel void
 radial_pixels(constant RadialGeo& geo [[buffer(0)]], constant int& mode [[buffer(1)]],
               device const RadialClass* state [[buffer(2)]], device const int* rows [[buffer(3)]],
@@ -86,8 +89,8 @@ radial_pixels(constant RadialGeo& geo [[buffer(0)]], constant int& mode [[buffer
     device float* out = field + uint(rows[p]) * geo.ncol + v * G;
     for (int a = 0; a < G; ++a) {
         x[at + a * geo.pixels] = xv[a];
-        out[a] =
-            pv[a] + geo.rate * xv[a] + (mode == PHASE_RESIDUAL ? drive[at + a * geo.pixels] : 0.0f);
+        const bool driven = mode == PHASE_RESIDUAL && geo.correction == 0;
+        out[a] = pv[a] + geo.rate * xv[a] + (driven ? drive[at + a * geo.pixels] : 0.0f);
     }
 }
 
@@ -347,15 +350,16 @@ radial_update(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state [
     }
 }
 
-// The true residual r = conv - x = b - A M y of each class in its residual pass (one group per
-// class): the class ends (delta = x) below its atol or after max_cycles cycles, else its next
-// cycle starts from V_0 = r / |r|.
+// The true residual r = b - A M y of each class in its residual pass (one group per class): conv
+// - x, plus the drive in a correction solve. The class ends (delta = x) below its atol, after
+// max_cycles cycles or when the cycle before stalled (geo.stall), else its next cycle starts
+// from V_0 = r / |r|.
 kernel void
 radial_residual(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state [[buffer(1)]],
                 device const int* rows [[buffer(2)]], device float* basis [[buffer(3)]],
                 device const float* x [[buffer(4)]], device const float* conv [[buffer(5)]],
-                uint v [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
-                uint threads [[threads_per_threadgroup]],
+                device const float* drive [[buffer(6)]], uint v [[threadgroup_position_in_grid]],
+                uint t [[thread_index_in_threadgroup]], uint threads [[threads_per_threadgroup]],
                 uint sg [[simdgroup_index_in_threadgroup]],
                 uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float scratch[RADIAL_SIMDS];
@@ -363,18 +367,20 @@ radial_residual(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state
     if (c.phase != PHASE_RESIDUAL) {
         return; // uniform over the group
     }
-    const float atol = c.atol;
+    const float atol = c.atol, previous = c.beta; // read before thread 0 writes them
     const int cycles = c.cycles;
     const uint n = geo.n, simds = (threads + SIMD - 1) / SIMD;
     device float* v0 = basis + v * (geo.restart + 1) * n;
     float squares = 0.0f;
     for (uint i = t; i < n; i += threads) {
-        const float r = convolved(geo, rows, conv, v, i) - x[v * n + i];
+        const float given = geo.correction != 0 ? drive[v * n + i] : 0.0f;
+        const float r = convolved(geo, rows, conv, v, i) - x[v * n + i] + given;
         v0[i] = r;
         squares += r * r;
     }
     const float beta = sqrt(group_sum(squares, scratch, sg, lane, simds));
-    const bool ends = !(beta > atol) || cycles >= int(geo.max_cycles);
+    const bool stalled = cycles > 0 && beta > geo.stall * previous;
+    const bool ends = !(beta > atol) || cycles >= int(geo.max_cycles) || stalled;
     if (!ends) {
         for (uint i = t; i < n; i += threads) {
             v0[i] /= beta;

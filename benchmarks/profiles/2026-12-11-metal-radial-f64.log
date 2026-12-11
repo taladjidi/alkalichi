@@ -1,0 +1,80 @@
+# Metal radial solve, float64 check: base 3071c1e against the fix. Per march: repro.py summary lines, then slabs / slabs with r64 > 1e-5 / max r64.
+== base_alone_w1.6_o1.15
+FAILED Metal slab solve not certified: class 6 keeps a residual 1.003e-05 > tolerance 1.0e-05 (plane slab: float64, after 3 refinements; radial slab: float32 plus the margin, no refinement)
+march 23.23 s
+warm median wall ms 122.8
+warm median slab_solve ms 42.0 stages median [33.32  0.    0.    0.    4.72  0.63] calls median 663.0
+precision max r64 1.100e-05 max r64-(reported-margin) 3.508e-06 max chi_err 5.444e-06
+slabs: 178 over 1e-5: 43 max r64 1.100e-05
+== base_w1.6_o1.15
+march 28.14 s
+warm median wall ms 136.6
+warm median slab_solve ms 37.8 stages median [29.04  0.    0.    0.    5.15  0.67] calls median 726.0
+precision max r64 9.388e-06 max r64-(reported-margin) 1.922e-06 max chi_err 8.441e-06
+slabs: 201 over 1e-5: 0 max r64 9.388e-06
+== base_default
+march 27.74 s
+warm median wall ms 134.5
+warm median slab_solve ms 39.2 stages median [30.37  0.    0.    0.    5.11  0.67] calls median 705.0
+precision max r64 9.698e-06 max r64-(reported-margin) 2.207e-06 max chi_err 6.675e-06 max |r64-reported| 2.529e-06
+slabs: 201 over 1e-5: 0 max r64 9.698e-06
+== base_se0.6
+FAILED Metal slab solve not certified: class 16 keeps a residual 1.006e-05 > tolerance 1.0e-05 (plane slab: float64, after 3 refinements; radial slab: float32 plus the margin, no refinement)
+march 15.15 s
+warm median wall ms 116.0
+warm median slab_solve ms 42.9 stages median [34.54  0.    0.    0.    4.69  0.63] calls median 637.0
+precision max r64 1.000e-05 max r64-(reported-margin) 2.523e-06 max chi_err 8.450e-06 max |r64-reported| 2.472e-06
+slabs: 117 over 1e-5: 0 max r64 1.000e-05
+== base_se0.8
+FAILED Metal slab solve not certified: class 14 keeps a residual 1.007e-05 > tolerance 1.0e-05 (plane slab: float64, after 3 refinements; radial slab: float32 plus the margin, no refinement)
+march 15.90 s
+warm median wall ms 116.6
+warm median slab_solve ms 42.3 stages median [33.81  0.    0.    0.    4.7   0.65] calls median 587.0
+precision max r64 1.092e-05 max r64-(reported-margin) 3.425e-06 max chi_err 7.804e-06 max |r64-reported| 2.519e-06
+slabs: 123 over 1e-5: 15 max r64 1.092e-05
+== design_alone
+march 26.30 s
+warm median wall ms 121.6
+warm median slab_solve ms 41.8 stages median [29.93  0.    3.5   0.    4.63  0.53] calls median 642.0
+precision max r64 9.997e-06 max r64-(reported-margin) 2.500e-06 max chi_err 5.444e-06 max |r64-reported| 2.201e-16
+slabs: 201 over 1e-5: 0 max r64 9.997e-06
+== design_pair
+march 29.35 s
+warm median wall ms 143.2
+warm median slab_solve ms 43.5 stages median [31.35  0.    3.53  0.    5.13  0.6 ] calls median 730.0
+precision max r64 9.560e-06 max r64-(reported-margin) 2.500e-06 max chi_err 8.441e-06 max |r64-reported| 1.293e-16
+slabs: 201 over 1e-5: 0 max r64 9.560e-06
+== design_default
+march 28.38 s
+warm median wall ms 134.8
+warm median slab_solve ms 41.9 stages median [30.09  0.    3.48  0.    5.14  0.6 ] calls median 689.0
+precision max r64 9.670e-06 max r64-(reported-margin) 2.500e-06 max chi_err 6.675e-06 max |r64-reported| 1.040e-16
+slabs: 201 over 1e-5: 0 max r64 9.670e-06
+== design_se0.6
+march 28.81 s
+warm median wall ms 136.0
+warm median slab_solve ms 46.5 stages median [31.31  0.    3.65  0.    4.62  0.51] calls median 740.0
+precision max r64 9.998e-06 max r64-(reported-margin) 2.500e-06 max chi_err 8.450e-06 max |r64-reported| 2.077e-16
+slabs: 201 over 1e-5: 0 max r64 9.998e-06
+== design_se0.8
+march 27.16 s
+warm median wall ms 127.5
+warm median slab_solve ms 44.0 stages median [30.56  0.    3.61  0.    4.62  0.52] calls median 679.0
+precision max r64 1.000e-05 max r64-(reported-margin) 2.500e-06 max chi_err 7.804e-06 max |r64-reported| 1.650e-16
+slabs: 201 over 1e-5: 0 max r64 1.000e-05
+== timing_base_1
+march 9.46 s
+warm median wall ms 39.3
+warm median slab_solve ms 35.5 stages median [27.45  0.    0.    0.    5.17  0.67] calls median 705.0
+== timing_design_1
+march 10.66 s
+warm median wall ms 41.1
+warm median slab_solve ms 37.3 stages median [25.53  0.    3.35  0.    5.37  0.61] calls median 689.0
+== timing_base_2
+march 9.51 s
+warm median wall ms 39.4
+warm median slab_solve ms 35.8 stages median [27.36  0.    0.    0.    5.18  0.67] calls median 705.0
+== timing_design_2
+march 10.31 s
+warm median wall ms 41.4
+warm median slab_solve ms 37.5 stages median [25.5   0.    3.39  0.    5.33  0.6 ] calls median 689.0
