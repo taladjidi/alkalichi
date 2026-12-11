@@ -157,7 +157,10 @@ not a box. On a radial grid the extension applies the convolution in the hierarc
 low-rank form of the JAX solve ({doc}`../explanation/nonlocal`): 1.29 million doubles
 (10 MB) for a 2048-node grid, against 3.45 million for a dense matrix on the 1858 nodes
 inside the cell. It runs that solve on `RADIAL_THREADS` threads, the nodes on rows of
-`RADIAL_ROW`, both tuned on an M3 Max (same profile).
+`RADIAL_ROW`, both tuned on an M3 Max (same profile), and preconditions the nodes at
+r < `RADIAL_BLOCK_RADIUS` (0.2 mm) with the exact inverse of their block: with an 80 µm beam
+this halves the operator calls of a warm slab (−26 % wall at 2048 nodes, −43 % at 4096). With
+a beam of a few mm the block adds about 15 % calls; set `RADIAL_BLOCK_RADIUS = 0` to turn it off.
 
 On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, aiming
 2·10⁻⁶ below `tolerance`. A velocity class whose float32 residual plus 2·10⁻⁶ meets `tolerance`

@@ -337,6 +337,32 @@ void warm_row(const Slab& s, const ClassTables& k, double tau, const double* del
     }
 }
 
+// Columns (c, q), c < g, of E = Z^T A M Z (block_matrix): pixel q's M e_c and (gamma_c + S) M e_c,
+// that pixel's own M on the diagonal and minus G's first diagonal block times the pump in every
+// row (row-major [leaf][leaf], hierarchical.h).
+template <int G> void block_column(const Slab& s, const ClassTables& k, int64_t q, double* e) {
+    const int64_t p = std::ssize(s.block), g = width<G>(s.n_ground), z = g * p;
+    const int64_t box = s.block[static_cast<std::size_t>(q)], x = box / s.box_y, j = box % s.box_y;
+    const Run run = window_run(s, x);
+    const int64_t w = j >= run.start && j < run.end ? window_index(s, x, j) : -1;
+    const double* diagonal = s.convolution.factors.data();
+    double unit[MAX_GROUND] = {}, xv[MAX_GROUND], pv[MAX_GROUND];
+    for (int64_t c = 0; c < g; ++c) {
+        unit[c] = 1.0;
+        precondition<G>(s, k, w, unit, xv);
+        pump<G>(s, k, w, xv, pv);
+        unit[c] = 0.0;
+        double* column = e + (c * p + q) * z;
+        for (int64_t a = 0; a < g; ++a) {
+            for (int64_t i = 0; i < p; ++i) {
+                const int64_t row = s.block[static_cast<std::size_t>(i)];
+                column[a * p + i] = -diagonal[row * s.convolution.leaf + box] * pv[a];
+            }
+            column[a * p + q] += xv[a];
+        }
+    }
+}
+
 // chi of window row wx.
 void chi_row(const Slab& s, const ChiTables& tables, const double* deviation, double* chi,
              int64_t wx) {
@@ -440,6 +466,13 @@ void warm_start(const Slab& s, ClassTables k, double tau, const double* delta, d
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         parallel_for(s.box_x, threads, ROW_CHUNK,
                      [&](int64_t x, int32_t) { warm_row<G>(s, k, tau, delta, y, stride, x); });
+    });
+}
+
+void block_matrix(const Slab& s, ClassTables k, int32_t threads, double* e) {
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        parallel_for(std::ssize(s.block), threads, 1,
+                     [&](int64_t q, int32_t) { block_column<G>(s, k, q, e); });
     });
 }
 

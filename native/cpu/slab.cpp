@@ -164,6 +164,21 @@ ak_status copy_convolution(const ak_slab_medium& m, Slab& s) {
     }
 }
 
+// The box indices of the first `block` mask pixels (Slab block), after copy_convolution: AK_E_SHAPE
+// for block < 0, above the mask pixels, with no convolution, or reaching past its first leaf.
+ak_status copy_block(const ak_slab_medium& m, Slab& s) {
+    if (m.block < 0 || m.block > s.pixels || (m.block > 0 && !s.dense)) {
+        return AK_E_SHAPE;
+    }
+    for (int64_t x = 0; x < s.box_x && std::ssize(s.block) < m.block; ++x) {
+        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+        for (int64_t j = span.start; j < span.end && std::ssize(s.block) < m.block; ++j) {
+            s.block.push_back(x * s.box_y + j);
+        }
+    }
+    return s.block.empty() || s.block.back() < s.convolution.leaf ? AK_OK : AK_E_SHAPE;
+}
+
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
     const ak_status built = build_tables(m, s, true, true);
     if (built != AK_OK) {
@@ -176,8 +191,11 @@ ak_status build_slab(const ak_slab_medium& m, Slab& s) {
     if (!allocate_buffers(s)) {
         return AK_E_MEMORY;
     }
-    if (s.dense) {
-        return copy_convolution(m, s); // no transforms to plan
+    if (s.dense) { // no transforms to plan
+        const ak_status copied = copy_convolution(m, s);
+        return copied != AK_OK ? copied : copy_block(m, s);
+    } else if (m.block != 0) {
+        return AK_E_SHAPE;
     }
     s.transforms = std::make_unique<BoxTransforms>(
         static_cast<int>(s.box_x), static_cast<int>(s.box_y), s.scratch[0].rows.get(),

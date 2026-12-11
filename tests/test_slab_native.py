@@ -12,8 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, metal, native
-from alkalichi.ballistic import plane_grid
+from alkalichi import cuda, metal, native, nonlocal_chi
+from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.hierarchical import HierarchicalMatrix
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -73,6 +73,10 @@ RAW_OUT_PIXELS = (
 )
 CALLERS = 2  # Python threads applying one slab at once (ctypes releases the GIL)
 LOCK_ROUNDS = 8  # applies per caller of the lock test
+BLOCK_LEAF_POINTS = (
+    600  # radial nodes of the block-limit test: 305 in the cell, first HODLR leaf 300
+)
+BLOCK_LEAF_EXTENT = 25e-3  # m; their grid's radius
 
 
 def _status(name: str) -> int:
@@ -284,11 +288,30 @@ def _raw_apply(
         {"n_nodes": 1},  # no interval to interpolate
         {"n_ground": 33},  # above MAX_GROUND (native/cpu/slab.h)
         {"box_y": 0},
+        {"block": -1},
+        {"block": 1},  # a coarse block needs a convolution
     ],
 )
 def test_create_rejects_shapes(changes):
     medium, _arrays = _medium_struct(synthetic_case(), **changes)
     assert _raw_create(medium) == _status("AK_E_SHAPE")
+
+
+def test_create_rejects_a_block_past_the_first_leaf():
+    """The coarse block's G is the convolution's first diagonal block: one pixel more is AK_E_SHAPE."""
+    table = slab_table()
+    grid = radial_grid(BLOCK_LEAF_POINTS, BLOCK_LEAF_EXTENT)
+    medium = nonlocal_medium(grid, table, default_transport(table))
+    geometry = nonlocal_chi._slab_geometry(medium)
+    leaf = geometry["convolution"].diagonal.shape[-1]
+    assert leaf < np.count_nonzero(medium.mask)
+    arguments = {
+        "rate": medium.transport.rate, "nodes": table.intensities, "generator": table.generator,
+        "outside": medium.outside, **geometry,
+    }  # fmt: skip
+    native.slab_destroy(native.slab_create(**{**arguments, "block": leaf}))
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        native.slab_create(**{**arguments, "block": leaf + 1})
 
 
 def test_create_rejects_split_mask_row():

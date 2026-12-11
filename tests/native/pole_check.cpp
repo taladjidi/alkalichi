@@ -62,7 +62,8 @@ void stub_zgecon(const char*, const int*, cd*, const int*, const double*, double
                  int*) {
     unexpected_lapack();
 }
-const ak_lapack STUBS{stub_dgeev, stub_zgetrf, stub_zgetrs, stub_zgecon};
+void stub_dgetrf(const int*, const int*, double*, const int*, int*, int*) { unexpected_lapack(); }
+const ak_lapack STUBS{stub_dgeev, stub_zgetrf, stub_zgetrs, stub_zgecon, stub_dgetrf};
 
 // The k x k identity, column-major.
 std::vector<double> identity(int k) {

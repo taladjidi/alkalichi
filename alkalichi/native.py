@@ -57,12 +57,13 @@ LAPACK_ROUTINES = (
     "zgetrf",
     "zgetrs",
     "zgecon",
-)  # cython_lapack; the geev path of the pole setup (native/cpu/poles.cpp)
+    "dgetrf",
+)  # cython_lapack; the geev path of the pole setup (native/cpu/poles.cpp), the coarse block of a radial slab solve (slab_solve.cpp)
 N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 26  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 27  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -187,6 +188,7 @@ class _SlabMedium(ctypes.Structure):
         ("levels", ctypes.c_int32),
         ("leaf", ctypes.c_int32),
         ("ranks", ctypes.c_int32 * SLAB_MAX_LEVELS),
+        ("block", ctypes.c_int32),
     ]
 
 
@@ -303,7 +305,7 @@ _SLABS: dict[int, _SlabShape] = {}  # shapes of the live slabs, by id
 
 
 class _Lapack(ctypes.Structure):
-    """ctypes mirror of ak_lapack: four LAPACK addresses in LAPACK_ROUTINES order."""
+    """ctypes mirror of ak_lapack: the LAPACK addresses in LAPACK_ROUTINES order."""
 
     _fields_ = [(name, ctypes.c_void_p) for name in LAPACK_ROUTINES]
 
@@ -1742,6 +1744,7 @@ def _create_slab(
     defect_nodes=None,
     convolution=None,
     weight=None,
+    block=0,
 ) -> int:
     """`slab_create` on library lib (CPU, CUDA or Metal), its shapes recorded in slabs.
 
@@ -1754,6 +1757,7 @@ def _create_slab(
         defect_nodes: The I_d nodes of a slab of two intensity axes (any library), else None.
         convolution: G * in HODLR form over the box pixels (CPU library only), else None.
         weight: The area weight of the dwell time on the box (CPU library only), else None.
+        block: Pixels of the solve's coarse block (CPU library with a convolution only), else 0.
 
     Returns:
         The slab id.
@@ -1775,7 +1779,7 @@ def _create_slab(
         *mask.shape, *window_shape, *offset, *outside.shape[:2], nodes.shape[0], n_defect, rate,
         mask.ctypes.data, _address(multiplier), nodes.ctypes.data, _address(defect),
         generator.ctypes.data, outside.ctypes.data, _address(factors), _address(area),
-        levels, leaf, (ctypes.c_int32 * SLAB_MAX_LEVELS)(*ranks),
+        levels, leaf, (ctypes.c_int32 * SLAB_MAX_LEVELS)(*ranks), block,
     )  # fmt: skip
     out = ctypes.c_int64(0)
     check(
@@ -1806,6 +1810,7 @@ def slab_create(
     defect_nodes=None,
     convolution=None,
     weight=None,
+    block=0,
 ) -> int:
     """Create the native operator A M y of one slab medium (ak_slab_create).
 
@@ -1828,6 +1833,9 @@ def slab_create(
             nonlocal_chi._slab_geometry), applied in place of the multiplier; None for the FFT.
         weight: Area weight of the dwell time's sums on the box [Bx, By] (the radius on a
             radial grid); None for 1.
+        block: The first `block` mask pixels (row-major) are slab_solve's coarse block (an exact
+            solve on them inside the preconditioner; ak_slab_medium block); 0 for none. Needs a
+            convolution, and the block inside its first diagonal block (else AK_E_SHAPE).
 
     Returns:
         The slab id; free it with `slab_destroy`.
@@ -1844,6 +1852,7 @@ def slab_create(
         defect_nodes=defect_nodes,
         convolution=convolution,
         weight=weight,
+        block=block,
     )
 
 

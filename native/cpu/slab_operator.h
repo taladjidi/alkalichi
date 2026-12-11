@@ -78,6 +78,12 @@ void apply_preconditioner(const Slab& s, ClassTables k, const double* y, int64_t
 void warm_start(const Slab& s, ClassTables k, double tau, const double* delta, double* y,
                 int64_t stride, int32_t threads);
 
+// E = Z^T A M Z of one class, Z the unit vectors of the coarse block's g p entries (Slab block,
+// p pixels): column-major z x z, z = g p, entry (c, q) at c p + q. Exact to rounding without an
+// operator call: A M e_(c,q) is M e_c at pixel q minus G's column q times (gamma_c + S) M e_c, and
+// the block lies in G's first diagonal block. Needs the slab prepared.
+void block_matrix(const Slab& s, ClassTables k, int32_t threads, double* e);
+
 // chi [Wx][Wy] complex interleaved of the deviation [V][g][P] (delta = 0 off the mask), from one
 // readout table.
 void chi_readout(const Slab& s, const ChiTables& tables, const double* deviation, double* chi,

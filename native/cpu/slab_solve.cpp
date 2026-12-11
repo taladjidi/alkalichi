@@ -18,6 +18,10 @@
 // NATIVE_DEVIATION_FLOOR), which the residual cannot see. The solve's own
 // vectors (basis, y, w) put their g components padded_stride(P) entries apart, the initial state
 // and delta keep the ABI's P: warm_start, ResidualRows and apply_preconditioner convert as they go.
+// A slab with a coarse block (Slab block: the near-axis pixels of a radial grid) preconditions on
+// the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v) with E = Z^T A M Z formed per class from its
+// tables (block_matrix) and factored by LAPACK: A M Q V = V Hbar holds as before, so the cycle,
+// its formed residual and its rounding bound are unchanged; y keeps M^-1 delta and moves by Q V z.
 // Also ak_combine, the linear combination that forms a march start, in chunks of one huge page's
 // size.
 
@@ -31,6 +35,7 @@
 #include "checks.h"
 #include "export.h"
 #include "hessenberg.h"
+#include "lapack.h"
 #include "pool.h"
 #include "slab.h"
 #include "slab_operator.h"
@@ -78,6 +83,19 @@ struct Vectors {
     std::vector<double>& partial; // [chunks][restart + 2] per-chunk sums
 };
 
+// The coarse block of one class: E = Z^T A M Z over the slab's block pixels, its LU factors and
+// the scratch of its solves; entry (c, q) of the block at c p + q, at c stride + q of a vector.
+struct Block {
+    const ak_lapack* lapack = nullptr;
+    int64_t pixels = 0;       // p
+    int64_t size = 0;         // z = g p
+    bool factored = false;    // this class's E is factored: Q applies
+    std::vector<double> lu;   // [z][z] column-major: E, then its LU factors (dgetrf)
+    std::vector<int> pivots;  // [z]
+    std::vector<double> rhs;  // [z]
+    std::vector<double> sums; // [z]
+};
+
 // One class's GMRES: the slab, its tables, the vectors, delta and the counters.
 struct Krylov {
     const Slab& s;
@@ -87,6 +105,7 @@ struct Krylov {
     Vectors vec;
     double* delta;
     double* stage_ms;
+    Block& block;
     int64_t calls = 0;
     int64_t moved = 0;   // bytes read or written by the sweeps
     bool formed = false; // the class ended on its formed residual
@@ -237,6 +256,15 @@ void correct_form_chunk(const Vectors& vec, int64_t count, const double* z, cons
     chunk_partial(vec, c)[0] = sum;
 }
 
+// Chunk c of w = v, widened to float64.
+void widen_chunk(const Vectors& vec, const float* v, double* w, int64_t c) {
+    int64_t begin = 0, end = 0;
+    chunk_range(vec, c, begin, end);
+    for (int64_t e = begin; e < end; ++e) {
+        w[e] = static_cast<double>(v[e]);
+    }
+}
+
 // Chunk c of v = factor w, rounded to float32.
 void normalize_chunk(const Vectors& vec, double factor, const double* w, float* v, int64_t c) {
     int64_t begin = 0, end = 0;
@@ -299,11 +327,100 @@ void normalize_sweep(Krylov& kr, double factor, const double* w, float* v) {
     kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
 }
 
-// out = A M v, v a basis vector.
+// E of the class (block_matrix) and its LU factors; factored is false without a block or for an
+// exactly singular E (dgetrf info > 0), and Q is then the identity.
+void form_block(Krylov& kr) {
+    Block& b = kr.block;
+    b.factored = false;
+    if (b.size == 0) {
+        return;
+    }
+    const Clock::time_point start = Clock::now();
+    block_matrix(kr.s, kr.k, kr.threads, b.lu.data());
+    const int z = static_cast<int>(b.size);
+    int info = 0;
+    b.lapack->dgetrf(&z, &z, b.lu.data(), &z, b.pivots.data(), &info);
+    b.factored = info == 0;
+    kr.stage_ms[STAGE_SETUP] += elapsed_ms(start);
+}
+
+// b.rhs = E^-1 b.rhs from dgetrf's factors P E = L U: the row swaps, then L (unit lower) and U by
+// columns.
+void solve_block(Block& b) {
+    const int64_t z = b.size;
+    double* x = b.rhs.data();
+    for (int64_t i = 0; i < z; ++i) {
+        std::swap(x[i], x[b.pivots[static_cast<std::size_t>(i)] - 1]);
+    }
+    for (int64_t j = 0; j < z; ++j) {
+        const double* l = b.lu.data() + j * z;
+        const double xj = x[j];
+        for (int64_t i = j + 1; i < z; ++i) {
+            x[i] -= l[i] * xj;
+        }
+    }
+    for (int64_t j = z - 1; j >= 0; --j) {
+        const double* u = b.lu.data() + j * z;
+        x[j] /= u[j];
+        const double xj = x[j];
+        for (int64_t i = 0; i < j; ++i) {
+            x[i] -= u[i] * xj;
+        }
+    }
+}
+
+// x = Q x: x's block entries replaced by E^-1 of them.
+void apply_block(Krylov& kr, double* x) {
+    Block& b = kr.block;
+    for (int64_t e = 0; e < b.size; ++e) {
+        b.rhs[static_cast<std::size_t>(e)] = x[e / b.pixels * kr.vec.stride + e % b.pixels];
+    }
+    solve_block(b);
+    for (int64_t e = 0; e < b.size; ++e) {
+        x[e / b.pixels * kr.vec.stride + e % b.pixels] = b.rhs[static_cast<std::size_t>(e)];
+    }
+}
+
+// out = A M Q v, v a basis vector: with a factored block, Q v is formed in out and the operator
+// runs in place.
 void apply_operator(Krylov& kr, const float* v, double* out) {
-    convolve_box(kr.s, OperatorRows<float>(kr.s, kr.k, v, out, kr.vec.stride), kr.s.n_ground,
-                 kr.threads, kr.stage_ms);
+    if (kr.block.factored) {
+        const Clock::time_point start = Clock::now();
+        parallel_for(chunk_count(kr.vec), kr.threads, 1,
+                     [&](int64_t c, int32_t) { widen_chunk(kr.vec, v, out, c); });
+        apply_block(kr, out);
+        kr.moved += basis_bytes(kr.vec) + work_bytes(kr.vec);
+        kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
+        convolve_box(kr.s, OperatorRows<double>(kr.s, kr.k, out, out, kr.vec.stride), kr.s.n_ground,
+                     kr.threads, kr.stage_ms);
+    } else {
+        convolve_box(kr.s, OperatorRows<float>(kr.s, kr.k, v, out, kr.vec.stride), kr.s.n_ground,
+                     kr.threads, kr.stage_ms);
+    }
     ++kr.calls;
+}
+
+// y += (Q - 1) V z after the sweep's y += V z: with t = Z^T V z, y's block entries move by
+// E^-1 t - t.
+void correct_block(Krylov& kr, int64_t count, const double* z) {
+    Block& b = kr.block;
+    if (!b.factored) {
+        return;
+    }
+    for (int64_t e = 0; e < b.size; ++e) {
+        const int64_t at = e / b.pixels * kr.vec.stride + e % b.pixels;
+        double sum = 0.0;
+        for (int64_t i = 0; i < count; ++i) {
+            sum += z[i] * static_cast<double>(column(kr.vec, i)[at]);
+        }
+        b.sums[static_cast<std::size_t>(e)] = sum;
+    }
+    b.rhs = b.sums;
+    solve_block(b);
+    for (int64_t e = 0; e < b.size; ++e) {
+        const auto i = static_cast<std::size_t>(e);
+        kr.vec.y[e / b.pixels * kr.vec.stride + e % b.pixels] += b.rhs[i] - b.sums[i];
+    }
 }
 
 // One Arnoldi cycle from V_0 = r / |r| (w holds r on entry): the basis and the small problem. Each
@@ -353,7 +470,7 @@ double rounding_bound(const Hessenberg& hs, const Cycle& cycle, int32_t restart,
     return BASIS_ROUNDING * sum;
 }
 
-// y += V z, z = R^-1 g of the cycle from a residual of norm r_norm. When its estimate meets atol,
+// y += Q V z, z = R^-1 g of the cycle from a residual of norm r_norm. When its estimate meets atol,
 // the same sweep forms the residual from the basis (residual_coefficients) and the norm plus its
 // rounding_bound is returned, a bound of the true residual; else nothing.
 std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cycle& cycle,
@@ -362,11 +479,13 @@ std::optional<double> update_solution(Krylov& kr, const Hessenberg& hs, const Cy
     back_substitute(hs, cycle.used, kr.vec.restart, z.data());
     if (!estimate_met(hs, cycle, atol)) {
         correct_sweep(kr, cycle.used, z.data());
+        correct_block(kr, cycle.used, z.data());
         return std::nullopt;
     }
     std::vector<double> a(static_cast<std::size_t>(cycle.used) + 1);
     residual_coefficients(hs, cycle.used, a.data());
     const double formed = correct_form_sweep(kr, cycle.used, z.data(), a.data());
+    correct_block(kr, cycle.used, z.data());
     return formed + rounding_bound(hs, cycle, kr.vec.restart, r_norm, z.data());
 }
 
@@ -429,6 +548,9 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     }
     const double atol = problem.tolerance * reference;
     double r_norm = first.norm;
+    if (r_norm > atol) {
+        form_block(kr);
+    }
     Hessenberg hs(kr.vec.restart);
     // NaN > atol is false: a NaN residual (NaN intensity or initial) ends the class, checked per
     // restart
@@ -455,6 +577,20 @@ const std::vector<double>& slab_drives(Slab& s, const double* thermal) {
         s.drives_thermal.assign(thermal, thermal + s.n_ground);
     }
     return s.drives;
+}
+
+// The slab's coarse block with room for E and its solves, not yet factored.
+Block coarse_block(const Slab& s) {
+    Block b;
+    b.lapack = lapack_routines();
+    b.pixels = std::ssize(s.block);
+    b.size = s.n_ground * b.pixels;
+    const auto z = static_cast<std::size_t>(b.size);
+    b.lu.resize(z * z);
+    b.pivots.resize(z);
+    b.rhs.resize(z);
+    b.sums.resize(z);
+    return b;
 }
 
 // Every class, then chi; the slab's lock is held.
@@ -491,6 +627,10 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2)));
     double* y = static_cast<double*>(s.vectors->data());
     float* basis = reinterpret_cast<float*>(y + WORK_VECTORS * n);
+    Block block = coarse_block(s);
+    if (block.size > 0 && block.lapack == nullptr) {
+        return AK_E_LAPACK;
+    }
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         Krylov kr{s,
                   class_tables(s, v),
@@ -498,7 +638,8 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
                   threads,
                   {n, stride, s.pixels, p.restart, basis, y, y + n, partial},
                   deviation + v * packed,
-                  report.stage_ms};
+                  report.stage_ms,
+                  block};
         const double residual =
             solve_class(kr, p, initial != nullptr ? initial + v * packed : nullptr, report.tau);
         report.residual = worst(report.residual, residual);
