@@ -273,11 +273,15 @@ def slab_create(
     offset: tuple[int, int],
     *,
     defect_nodes=None,
+    convolution=None,
+    weight=None,
+    block=0,
 ) -> int:
-    """Create the operator A M y of one plane slab medium on the GPU (ak_slab_create).
+    """Create the operator A M y of one slab medium on the GPU (ak_slab_create).
 
-    Args are those of native.slab_create; the multiplier must be even, m(-k) = m(k), as
-    kernel_multiplier's.
+    Args are those of native.slab_create; a plane slab's multiplier must be even, m(-k) = m(k),
+    as kernel_multiplier's. A radial slab (a convolution, multiplier None) needs leaves of a
+    multiple of 64 pixels and g * block <= 2048 (else AK_E_SHAPE).
 
     Returns:
         The slab id of the Metal library; free it with `slab_destroy`.
@@ -286,13 +290,17 @@ def slab_create(
         ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
         RuntimeError: If the library is not available, or ak_slab_create fails (status named).
     """
-    even = np.asarray(multiplier, dtype=np.float64)
-    native._check_even(even, "Metal")
+    if multiplier is not None:
+        multiplier = np.asarray(multiplier, dtype=np.float64)
+        native._check_even(multiplier, "Metal")
     return native._create_slab(
         _library(),
         _SLABS,
-        (mask, even, rate, nodes, generator, outside, window_shape, offset),
+        (mask, multiplier, rate, nodes, generator, outside, window_shape, offset),
         defect_nodes=defect_nodes,
+        convolution=convolution,
+        weight=weight,
+        block=block,
     )
 
 
@@ -366,7 +374,7 @@ def slab_solve(
     *,
     overwrite: bool = False,
 ) -> native.SlabSolution:
-    """Solve every velocity class of a plane slab on the GPU, accepted or checked, and read chi out.
+    """Solve every velocity class of a slab on the GPU, accepted or checked, and read chi out.
 
     Args are those of native.slab_solve (ak_slab_solve of the Metal library); the arrays stay
     on the host. n_threads drives the host passes and the float64 checks. initial may also be a
@@ -385,8 +393,9 @@ def slab_solve(
 
     Raises:
         ValueError, RuntimeError: As native.slab_solve.
-        RuntimeError: If a checked class's float64 residual still exceeds the tolerance after REFINEMENTS
-            correction solves; the message names the class and its residual.
+        RuntimeError: If a class's residual still exceeds the tolerance (plane slab: float64, after
+            REFINEMENTS correction solves; radial slab: float32 plus the margin, no refinement); the
+            message names the class and its residual.
     """
     shape = slab_shape(slab_id)
     state = state_dtype(tolerance)
@@ -417,8 +426,9 @@ def slab_solve(
     if not report.residual <= tolerance:
         stats = slab_stats(slab_id)
         raise RuntimeError(
-            f"Metal slab solve not certified: class {stats.worst_class} keeps a float64 residual "
-            f"{report.residual:.3e} > tolerance {tolerance:.1e} after {REFINEMENTS} refinements"
+            f"Metal slab solve not certified: class {stats.worst_class} keeps a residual "
+            f"{report.residual:.3e} > tolerance {tolerance:.1e} (plane slab: float64, after {REFINEMENTS} refinements; "
+            "radial slab: float32 plus the margin, no refinement)"
         )
     else:
         return native._slab_solution(chi, deviation, report)

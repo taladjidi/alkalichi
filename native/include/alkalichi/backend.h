@@ -88,13 +88,14 @@ typedef struct {
                                       HierarchicalMatrix; a radial grid's QDHT convolution, nonlocal_chi._slab), N = leaf 2^levels rows:
                                       the diagonal blocks [2^L][leaf][leaf], then per level l = 0 .. L-1 left [2^l][2][h][k_l] and right
                                       [2^l][2][k_l][h], h = N / 2^(l+1), row-major; only rows and columns up to the last mask pixel read.
-                                      NULL: the FFT multiplier. CPU library only: Metal and CUDA return AK_E_ARG for non-NULL */
-  const double *weight;            /* [Bx][By] area weight of tau's two sums (the radius on a radial grid); NULL: 1. CPU library only, as convolution */
+                                      NULL: the FFT multiplier. CPU and Metal libraries (Metal: leaf a multiple of 64, else AK_E_SHAPE);
+                                      CUDA returns AK_E_ARG for non-NULL */
+  const double *weight;            /* [Bx][By] area weight of tau's two sums (the radius on a radial grid); NULL: 1. With a convolution only on Metal; CUDA as convolution */
   int32_t levels, leaf;            /* L in [0, AK_SLAB_MAX_LEVELS], leaf >= 1 of convolution; every mask pixel's box index < N (else AK_E_SHAPE) */
   int32_t ranks[AK_SLAB_MAX_LEVELS]; /* k_l in [0, h] of levels 0 .. L-1 (else AK_E_SHAPE); not read without convolution */
   int32_t block;                   /* p >= 0 (else AK_E_SHAPE): the first p mask pixels (packed order) are ak_slab_solve's coarse block; 0: none.
                                       With p > 0 a convolution is required and the p-th pixel's box index < leaf (else AK_E_SHAPE): the
-                                      block's G is the first diagonal block's. Metal and CUDA: not read (they take no convolution) */
+                                      block's G is the first diagonal block's. Metal: g p <= 2048 (else AK_E_SHAPE). CUDA: not read */
 } ak_slab_medium;
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE; none with convolution) */
 ak_status ak_slab_destroy(ak_slab slab);

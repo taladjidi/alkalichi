@@ -90,13 +90,19 @@ option(ALKALICHI_METAL "Build the Metal tier-2 slab library (Apple only)" ${ALKA
 if(ALKALICHI_METAL)
   include(native/metal/vkfft.cmake)
   # slab.metal, embedded as a string and compiled at run time: no Metal toolchain at build time.
+  # radial.metal is appended: its kernels use slab.metal's helpers.
   file(READ native/metal/slab.metal ALKALICHI_METAL_KERNELS_SOURCE)
+  file(READ native/metal/radial.metal ALKALICHI_METAL_RADIAL_SOURCE)
+  string(APPEND ALKALICHI_METAL_KERNELS_SOURCE "${ALKALICHI_METAL_RADIAL_SOURCE}")
   configure_file(native/metal/kernels_source.h.in ${CMAKE_CURRENT_BINARY_DIR}/kernels_source.h @ONLY)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/slab.metal)
-  # The host tables and the thread pool of the CPU library, compiled in (no link to it).
+               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/slab.metal
+               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/radial.metal)
+  # The host tables, the HODLR product and the thread pool of the CPU library, compiled in (no
+  # link to it); the radial solve's coarse block is factored by Accelerate's LAPACK.
   add_library(_alkalichi_metal SHARED native/metal/slab.cpp native/metal/solve.cpp native/metal/fine.cpp
-              native/cpu/slab_tables.cpp native/cpu/pool.cpp)
+              native/metal/radial.cpp native/cpu/slab_tables.cpp native/cpu/hierarchical.cpp
+              native/cpu/pool.cpp)
   add_dependencies(_alkalichi_metal alkalichi_vkfft_source)
   set_target_properties(_alkalichi_metal PROPERTIES
     PREFIX ""
@@ -108,7 +114,7 @@ if(ALKALICHI_METAL)
   target_compile_definitions(_alkalichi_metal PRIVATE VKFFT_BACKEND=5)
   target_compile_options(_alkalichi_metal PRIVATE -O3 -Wno-deprecated-declarations)
   target_link_libraries(_alkalichi_metal PRIVATE Threads::Threads "-framework Foundation"
-    "-framework Metal" "-framework QuartzCore")
+    "-framework Metal" "-framework QuartzCore" "-framework Accelerate")
   # metal-cpp marks its symbols for export; only the C ABI leaves the library.
   target_link_options(_alkalichi_metal PRIVATE
     "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/native/metal/exports.txt")

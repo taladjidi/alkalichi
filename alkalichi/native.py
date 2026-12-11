@@ -1779,9 +1779,9 @@ def _create_slab(
             window_shape, offset).
         check: Raises on a bad status of the library.
         defect_nodes: The I_d nodes of a slab of two intensity axes (any library), else None.
-        convolution: G * in HODLR form over the box pixels (CPU library only), else None.
-        weight: The area weight of the dwell time on the box (CPU library only), else None.
-        block: Pixels of the solve's coarse block (CPU library with a convolution only), else 0.
+        convolution: G * in HODLR form over the box pixels (CPU and Metal libraries), else None.
+        weight: The area weight of the dwell time on the box (CPU and Metal), else None.
+        block: Pixels of the solve's coarse block (CPU and Metal, with a convolution), else 0.
 
     Returns:
         The slab id.

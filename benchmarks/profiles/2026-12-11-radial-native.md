@@ -179,3 +179,30 @@ and the longest class (18 to 23 calls, 17 to 23 ms) is the floor from 12 lanes o
 lanes take the efficiency cores for 1.5 to 2 ms more and are not the default. The plane solve
 is unchanged (one lane on an FFT slab; `bench_slab_march.py --window 256 --method native
 --tolerance 1e-5` within 2 %). Raw output: [2026-12-11-solve-lanes.log](2026-12-11-solve-lanes.log).
+
+## The radial solve on the Apple GPU (`method="metal"`)
+
+Over the whole cell the calls double (427 a slab at the median of 200 slabs against 224 in the
+first 20), and the CPU lanes then spend 45 to 52 ms a slab. The Metal library now takes a radial
+slab (`ak_slab_medium.convolution`): every class is solved at once in lockstep on the device, in
+float32, one command buffer per GMRES cycle, with the CPU's preconditioner and coarse block
+(E⁻¹ formed in float64 on the host by LAPACK); tau, the drive and the warm start stay on the
+host in float64. No ABI change.
+
+| Solver | March, 200 slabs | Warm `slab_solve` | Calls a slab |
+|---|---|---|---|
+| CPU, 10 lanes (dce3607) | 14.16 s | 51.9 ms | 427 |
+| Metal | 9.56, 9.74 s | 35.8, 35.7 ms | 705 |
+
+M3 Max, two-beam radial march of the fit, 2048 nodes, 19 classes × 10 ground states, 200 slabs
+of 1 mm, tolerance 1e-5, medians from the third slab on, each run alone in the job queue
+(1-minute load 8 to 11.5, another session's job beside; an hour earlier at load 4 to 14 the
+CPU march took 12.84 and 12.87 s, Metal 9.42 and 9.61 s). The first two Metal slabs cost about
+300 to 500 and 170 ms (pipelines and buffers).
+
+float32 error, measured on the same march against the CPU's: χ within 6.7e-6 of its maximum,
+exit fields within 5.2e-5 and 7.3e-5 of theirs. A class stops at a float32 residual of
+(tolerance − 2.5e-6) × reference and reports it plus 2.5e-6; no class is checked in float64.
+Recomputed in float64 on the host, the worst residual was 9.70e-6 and the largest gap to the
+float32 one 2.21e-6: the margin is measured on this march, not a bound. Raw output:
+[2026-12-11-metal-radial.log](2026-12-11-metal-radial.log).

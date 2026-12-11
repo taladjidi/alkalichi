@@ -334,11 +334,15 @@ def test_create_rejects_null_and_misaligned_pointers():
     assert _raw_create(medium) == _status("AK_E_ALIGN")
 
 
+# Metal takes a convolution (a radial slab, tests/test_slab_metal.py), not a weight without one.
 @pytest.mark.parametrize(
-    "library",
-    [pytest.param(metal, marks=needs_metal), pytest.param(cuda, marks=needs_cuda)],
+    ("library", "field"),
+    [
+        pytest.param(metal, "weight", marks=needs_metal),
+        pytest.param(cuda, "convolution", marks=needs_cuda),
+        pytest.param(cuda, "weight", marks=needs_cuda),
+    ],
 )
-@pytest.mark.parametrize("field", ["convolution", "weight"])
 def test_gpu_libraries_refuse_a_convolution_or_weight(library, field):
     case = synthetic_case()
     mask = np.ascontiguousarray(

@@ -68,7 +68,7 @@ METHODS = (
     "cuda",
     "metal",
     "jax",
-)  # chi_map solvers: ak_slab_solve of the CPU, CUDA or Metal library (plane grids), or the jitted JAX GMRES
+)  # chi_map solvers: ak_slab_solve of the CPU, CUDA (plane grids) or Metal library, or the jitted JAX GMRES
 SLAB_LIBRARIES = {
     "native": native,
     "cuda": cuda,
@@ -679,7 +679,7 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
 def _check_method(
     grid: PlaneGrid | RadialGrid, method: str, methods: tuple[str, ...] = METHODS
 ) -> None:
-    """Raise ValueError unless method is in methods and, for a library method, is available ("cuda" and "metal" on a plane grid)."""
+    """Raise ValueError unless method is in methods and, for a library method, is available ("cuda" on a plane grid)."""
     match method:
         case _ if method not in methods:
             raise ValueError(f"unknown method {method!r}; known: {methods}")
@@ -689,9 +689,9 @@ def _check_method(
             raise ValueError(
                 f"method {method!r} needs {LIBRARY_NEEDS[method]}; use 'jax'"
             )
-        case "cuda" | "metal" if not isinstance(grid, PlaneGrid):
+        case "cuda" if not isinstance(grid, PlaneGrid):
             raise ValueError(
-                f"method {method!r} needs a plane grid; use 'native' or 'jax'"
+                f"method {method!r} needs a plane grid; use 'native', 'metal' or 'jax'"
             )
 
 
@@ -768,7 +768,7 @@ def _state_layout(
         "box" or "packed".
     """
     packs = SLAB_LIBRARIES[method].available() and (
-        isinstance(medium.grid, PlaneGrid) or method == "native"
+        isinstance(medium.grid, PlaneGrid) or method in ("native", "metal")
     )
     match tuple(deviation.shape):
         case shape if shape == box:
@@ -807,16 +807,16 @@ def _off_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
         return flat[..., : medium.grid.r.size]
 
 
-def _slab_schedule(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
-    """slab_solve's thread and lane keywords: RADIAL_THREADS and RADIAL_LANES on a radial grid, the library's defaults else."""
+def _slab_schedule(medium: "NonlocalMedium | TwoBeamMedium", method: str) -> dict:
+    """slab_solve's thread and lane keywords: RADIAL_THREADS on a radial grid, and RADIAL_LANES for "native" (the CPU's schedule); the library's defaults else."""
     match medium.grid:
         case PlaneGrid():
             return {}
         case _:
-            return {
-                "n_threads": min(RADIAL_THREADS, native.N_THREADS),
-                "lanes": RADIAL_LANES,
-            }
+            threads = {"n_threads": min(RADIAL_THREADS, native.N_THREADS)}
+            return (
+                (threads | {"lanes": RADIAL_LANES}) if method == "native" else threads
+            )
 
 
 def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
@@ -862,7 +862,7 @@ def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> i
     """The slab of library method of a medium: created on first use, destroyed with the medium.
 
     A two-beam medium's slab has two intensity axes (I_f, I_d). A radial medium's ("native"
-    only) is laid out on rows (_slab_geometry).
+    and "metal") is laid out on rows (_slab_geometry).
     """
     library = SLAB_LIBRARIES[method]
     if method not in medium.slabs:
@@ -1218,7 +1218,7 @@ def _library_solve(
         *problem[1:],
         initial=start,
         overwrite=fresh,
-        **_slab_schedule(medium),
+        **_slab_schedule(medium, method),
     )
     state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
     return _off_rows(medium, solution.chi), _converged(state, tolerance)
@@ -1722,7 +1722,7 @@ def chi_map(
             (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
             its history may mix methods.
         tolerance: Relative residual of the linear solve.
-        method: "native", "cuda", "metal" or "jax" ("cuda" and "metal" on a plane grid only);
+        method: "native", "cuda", "metal" or "jax" ("cuda" on a plane grid only);
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
@@ -1760,8 +1760,7 @@ def chi_map(
             it, or finer than the window on a radial grid; if a device intensity is not
             float64, C-contiguous and of the window's shape (or its multiple); if the
             initial state does not fit the medium, or the method is unknown, or "native",
-            "cuda" or "metal" without its library (or device), or "cuda" or "metal" on a radial
-            grid.
+            "cuda" or "metal" without its library (or device), or "cuda" on a radial grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal" and "cuda":
             the tolerance itself, after their float32 corrections; "cuda" under
             set_precision("float32"): RESIDUAL_SLACK x tolerance on its float32 residual), or

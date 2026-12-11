@@ -23,6 +23,7 @@
 #include "export.h"
 #include "gmres_control.h"
 #include "pool.h"
+#include "radial.h"
 #include "slab.h"
 #include "slab_pixel.h"
 
@@ -454,6 +455,24 @@ void narrow(const double* in, float* out, int64_t n, int32_t threads) {
                  [=](int64_t c, int32_t) { narrow_chunk(in, out, n, c); });
 }
 
+// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
+// entries per node (slab_pixel.h Corners; native/cpu/slab_operator.cpp corners): slab.h.
+Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w) {
+    return {table + s.host_index[w] * size, s.n_defect * size, size, s.host_weight[w],
+            s.host_defect_weight[w]};
+}
+
+// d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
+// (slab_pixel.h drive on one or two axes).
+void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d) {
+    const int64_t g = s.n_ground;
+    if (s.n_defect > 1) {
+        drive(g, corners(s, table, g, w), d);
+    } else {
+        drive(g, table + s.host_index[w] * g, s.host_weight[w], d);
+    }
+}
+
 namespace {
 
 // The start of a solve: sum_k coefficients[k] terms[k] over the state's T; count 0: cold.
@@ -505,24 +524,6 @@ template <typename T>
 void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double scale) {
     parallel_for(convert_chunks(n), threads, 1,
                  [=](int64_t c, int32_t) { widen_chunk(in, out, n, add, scale, c); });
-}
-
-// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
-// entries per node (slab_pixel.h Corners; native/cpu/slab_operator.cpp corners).
-Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w) {
-    return {table + s.host_index[w] * size, s.n_defect * size, size, s.host_weight[w],
-            s.host_defect_weight[w]};
-}
-
-// d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
-// (slab_pixel.h drive on one or two axes).
-void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d) {
-    const int64_t g = s.n_ground;
-    if (s.n_defect > 1) {
-        drive(g, corners(s, table, g, w), d);
-    } else {
-        drive(g, table + s.host_index[w] * g, s.host_weight[w], d);
-    }
 }
 
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy] over the classes and ground states,
@@ -1071,6 +1072,17 @@ template <typename T> Totals lane_totals(const std::vector<Lane<T>>& work) {
     return t;
 }
 
+// drive_table at p_th thermal, formed again only when p_th differs from the last solve's (as
+// native/cpu/slab_solve.cpp slab_drives).
+const std::vector<double>& slab_drives(MetalSlab& s, const double* thermal) {
+    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
+        s.drives.empty()) {
+        s.drives = drive_table(s, thermal);
+        s.drives_thermal.assign(thermal, thermal + s.n_ground);
+    }
+    return s.drives;
+}
+
 // Shared-storage bytes of the slab's own buffers, the boxes of the `lanes` lanes included.
 double slab_buffer_bytes(const MetalSlab& s, int32_t lanes) {
     double bytes = 0.0;
@@ -1093,8 +1105,46 @@ int64_t worst_class(const std::vector<double>& residual) {
     return top - residual.begin();
 }
 
-// Every class on the lanes, the checks, the corrections, then chi; the slab's lock is held. T:
-// the state's float or double (ctx.precision AK_F32 or AK_F64).
+// tau of the intensity: radial_dwell_time on a radial slab, else dwell_time.
+double slab_dwell_time(const MetalSlab& s, const double* intensity, int32_t threads) {
+    return s.radial != nullptr ? radial_dwell_time(s, intensity, threads)
+                               : dwell_time(s, intensity);
+}
+
+// The radial solve (radial.h) after the setup of solve: the start in float32, every class on the
+// device, delta widened into the state, chi on the host; the report and stats as solve's.
+template <typename T>
+void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
+                  const double* table, int32_t threads, double started, T* deviation, double* chi,
+                  ak_slab_report& report) {
+    const int64_t n = s.n_ground * s.pixels;
+    float* y = radial_start(s, p.restart);
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        if (start.count > 0) {
+            form_start(start, v, y + v * n, n, threads);
+        } else {
+            std::fill(y + v * n, y + (v + 1) * n, 0.0f);
+        }
+    }
+    const double setup_ms = now_ms() - started;
+    const RadialResult r = radial_solve(s, p, table, report.tau, start.count > 0, threads);
+    const double solved = now_ms();
+    widen(radial_delta(s), deviation, s.n_velocity * n, threads, false, 1.0);
+    read_chi(s, p, deviation, chi, threads);
+    report.stage_ms[STAGE_READOUT] = now_ms() - solved;
+    report.residual = r.residual;
+    report.operator_calls = r.calls;
+    report.stage_ms[STAGE_GPU] = r.gpu_ms;
+    report.stage_ms[STAGE_SETUP] = setup_ms + r.drive_ms + r.block_ms;
+    s.stats = {};
+    s.stats.round_trips = r.trips;
+    s.stats.gpu_ms = r.gpu_ms;
+    s.stats.wall_ms = now_ms() - started;
+    s.stats.worst_class = r.worst;
+}
+
+// Every class on the lanes (or the radial solve), the checks, the corrections, then chi; the
+// slab's lock is held. T: the state's float or double (ctx.precision AK_F32 or AK_F64).
 template <typename T>
 void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const Start<T>& start,
            T* deviation, double* chi, ak_slab_report& report) {
@@ -1104,14 +1154,20 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int32_t check_threads = opt.check_threads > 0 ? opt.check_threads : threads;
     const bool overlap = opt.overlap != 0;
     const int32_t lanes = solve_lanes(s, opt);
-    const std::vector<double> table = drive_table(s, p.thermal);
+    const std::vector<double>& table = slab_drives(s, p.thermal);
     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
         lookup_nodes(s, p.intensity, threads);
-        report.tau = dwell_time(s, drive_strength(s, table.data(), threads).data());
+        report.tau = slab_dwell_time(s, drive_strength(s, table.data(), threads).data(), threads);
         finish_prepare(s, report.tau, threads);
     } else {
-        report.tau = dwell_time(s, p.intensity);
+        report.tau = slab_dwell_time(s, p.intensity, threads);
         prepare(s, ctx, report.tau, p.intensity);
+    }
+    if (s.radial != nullptr) {
+        if (opt.host_check != 0) {
+            throw Failure{AK_E_SHAPE};
+        }
+        return solve_radial(s, p, start, table.data(), threads, started, deviation, chi, report);
     }
     std::array<Vectors*, AK_METAL_LANES> vectors{};
     for (int32_t lane = 0; lane < lanes; ++lane) {
