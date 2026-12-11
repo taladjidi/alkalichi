@@ -52,6 +52,8 @@ from alkalichi.pumping import (
     interpolation_weights,
 )
 
+RADIAL_ROW = 256  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes 200 ms against 245 at 64, 214 at 512, 283 at 2048 (M3 Max, 2026-12-11: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes)
+RADIAL_NATIVE_MAX_NODES = 4096  # radial nodes up to which method=None picks "native", whose dense convolution costs n^2 per operator call; warm two-beam march slab (M3 Max, 19 classes x 10 populations, 150 C) native against jax: 0.20 / 0.55 s at 2048 nodes, 1.18 / 1.90 s at 4096, 3.56 / 3.51 s at 8192 with peak RSS 13.0 / 11.0 GB (benchmarks/profiles/2026-12-11-radial-native.md)
 RADIAL_WALL_MARGIN = 4.0  # transport lengths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 4.1e-6 to 2.0e-5 of max |delta chi| at 5 W, cold (docs/reference/tier2-accuracy.md, benchmarks/profiles/2026-12-04-sigma-vc.md a); warm 200-slab march 1.3e-5 to 2.1e-5 (benchmarks/profiles/2026-12-03-march-growth.md); not lower: below 3e-6 (DEVICE_MARGIN + STOP_FLOOR) the GPU device acceptance is off, and 1e-6 costs 2.7x the warm 256^2 CUDA march slab (same profile, b and c)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
@@ -675,7 +677,7 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
 def _check_method(
     grid: PlaneGrid | RadialGrid, method: str, methods: tuple[str, ...] = METHODS
 ) -> None:
-    """Raise ValueError unless method is in methods and, for a library method, is available on a plane grid."""
+    """Raise ValueError unless method is in methods and, for a library method, is available ("cuda" and "metal" on a plane grid)."""
     match method:
         case _ if method not in methods:
             raise ValueError(f"unknown method {method!r}; known: {methods}")
@@ -685,24 +687,31 @@ def _check_method(
             raise ValueError(
                 f"method {method!r} needs {LIBRARY_NEEDS[method]}; use 'jax'"
             )
-        case "native" | "cuda" | "metal" if not isinstance(grid, PlaneGrid):
-            raise ValueError(f"method {method!r} needs a plane grid; use 'jax'")
+        case "cuda" | "metal" if not isinstance(grid, PlaneGrid):
+            raise ValueError(
+                f"method {method!r} needs a plane grid; use 'native' or 'jax'"
+            )
 
 
 def _default_method(
     medium: "NonlocalMedium | TwoBeamMedium", intensity, tolerance: float
 ) -> str:
-    """The default solver of a concrete intensity on a plane grid with v_z kept, else "jax".
+    """The default solver of a concrete intensity with v_z kept, else "jax".
 
-    "metal" from METAL_MIN_BOX_PIXELS box pixels for one beam (TWO_BEAM_METAL_MIN_BOX_PIXELS
-    for two) at a tolerance above metal.DEVICE_MARGIN (where its state is float32 and classes
-    are accepted on the GPU, the regime its timings were measured in) when the Metal library is
-    available; else "native" with the extension.
+    On a plane grid "metal" from METAL_MIN_BOX_PIXELS box pixels for one beam
+    (TWO_BEAM_METAL_MIN_BOX_PIXELS for two) at a tolerance above metal.DEVICE_MARGIN (where its
+    state is float32 and classes are accepted on the GPU, the regime its timings were measured
+    in) when the Metal library is available; else "native" with the extension, on a radial grid of up to
+    RADIAL_NATIVE_MAX_NODES nodes.
     """
-    plane = (
-        not isinstance(intensity, Tracer)
-        and isinstance(medium.grid, PlaneGrid)
-        and not medium.transport.axial_redistribution
+    concrete = (
+        not isinstance(intensity, Tracer) and not medium.transport.axial_redistribution
+    )
+    plane = concrete and isinstance(medium.grid, PlaneGrid)
+    fits = plane or (
+        concrete
+        and isinstance(medium.grid, RadialGrid)
+        and medium.grid.r.size <= RADIAL_NATIVE_MAX_NODES
     )
     smallest = (
         METAL_MIN_BOX_PIXELS
@@ -715,7 +724,7 @@ def _default_method(
         and tolerance > metal.DEVICE_MARGIN
         and metal.available()
     )
-    match (gpu, plane and native.available()):
+    match (gpu, fits and native.available()):
         case (True, _):
             return "metal"
         case (False, True):
@@ -761,7 +770,9 @@ def _state_layout(
     Returns:
         "box" or "packed".
     """
-    packs = isinstance(medium.grid, PlaneGrid) and SLAB_LIBRARIES[method].available()
+    packs = SLAB_LIBRARIES[method].available() and (
+        isinstance(medium.grid, PlaneGrid) or method == "native"
+    )
     match tuple(deviation.shape):
         case shape if shape == box:
             return "box"
@@ -773,26 +784,79 @@ def _state_layout(
             )
 
 
-def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:
-    """The slab of library method of a plane medium: created on first use, destroyed with the medium.
+def _on_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
+    """A field (..., n) of a radial medium on its slab's box (..., Bx, By); a plane medium's as is.
 
-    A two-beam medium's slab has two intensity axes (I_f, I_d).
+    The nodes fill rows of RADIAL_ROW in order, the last row padded with zeros, so that the
+    cell's nodes (r < R, the first ones) are the box's first pixels in row-major order: the
+    slab's packed pixels are the nodes of a packed radial deviation, in the same order.
+    """
+    if isinstance(medium.grid, PlaneGrid):
+        return field
+    else:
+        n = field.shape[-1]
+        rows = -(-n // RADIAL_ROW)
+        padded = np.zeros((*field.shape[:-1], rows * RADIAL_ROW))
+        padded[..., :n] = field
+        return padded.reshape(*field.shape[:-1], rows, RADIAL_ROW)
+
+
+def _off_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
+    """Inverse of _on_rows on the window: (..., Bx, By) -> (..., n) for a radial medium."""
+    if isinstance(medium.grid, PlaneGrid):
+        return field
+    else:
+        flat = field.reshape(*field.shape[:-2], -1)
+        return flat[..., : medium.grid.r.size]
+
+
+def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
+    """slab_create's geometry keywords: on a radial grid also its convolution and weight.
+
+    A radial grid is laid out on rows (_on_rows), its window the whole box; its convolution is
+    the medium's own (the HODLR form at CONVOLUTION_RTOL) as a dense matrix over the box, zero on
+    the padding nodes: n^2 float64, 32 MB at 2048 nodes.
+    """
+    match medium.grid:
+        case PlaneGrid():
+            return {
+                "mask": medium.mask,
+                "multiplier": medium.convolve.keywords["multiplier"],
+                "window_shape": tuple(medium.grid.window_shape()),
+                "offset": tuple(medium.grid.offset),
+            }
+        case _:
+            mask = _on_rows(medium, np.asarray(medium.mask))
+            n = medium.grid.r.size
+            convolution = np.zeros((mask.size, mask.size))
+            # convolve maps each row of the identity to a row of G*^T
+            convolution[:n, :n] = np.asarray(medium.convolve(jnp.eye(n))).T
+            return {
+                "mask": mask,
+                "multiplier": None,
+                "window_shape": mask.shape,
+                "offset": (0, 0),
+                "convolution": convolution,
+                "weight": _on_rows(medium, np.asarray(medium.weight)),
+            }
+
+
+def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:
+    """The slab of library method of a medium: created on first use, destroyed with the medium.
+
+    A two-beam medium's slab has two intensity axes (I_f, I_d). A radial medium's ("native"
+    only) is laid out on rows (_slab_geometry).
     """
     library = SLAB_LIBRARIES[method]
     if method not in medium.slabs:
-        window_x, window_y = medium.grid.window_shape()
-        offset_x, offset_y = medium.grid.offset
         table = medium.table
         two_beams = isinstance(table, TwoBeamTable)
         slab_id = library.slab_create(
-            medium.mask,
-            medium.convolve.keywords["multiplier"],
-            medium.transport.rate,
-            table.fluid_intensities if two_beams else table.intensities,
-            table.generator,
-            medium.outside,
-            (window_x, window_y),
-            (offset_x, offset_y),
+            rate=medium.transport.rate,
+            nodes=table.fluid_intensities if two_beams else table.intensities,
+            generator=table.generator,
+            outside=medium.outside,
+            **_slab_geometry(medium),
             **({"defect_nodes": table.defect_intensities} if two_beams else {}),
         )
         medium.slabs[method] = slab_id
@@ -1132,10 +1196,14 @@ def _library_solve(
             )
     fresh = initial is not None and start is not initial.deviation
     solution = SLAB_LIBRARIES[method].slab_solve(
-        _slab(medium, method), *problem, initial=start, overwrite=fresh
+        _slab(medium, method),
+        _on_rows(medium, problem[0]),
+        *problem[1:],
+        initial=start,
+        overwrite=fresh,
     )
     state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
-    return solution.chi, _converged(state, tolerance)
+    return _off_rows(medium, solution.chi), _converged(state, tolerance)
 
 
 def _native_chi_map(
@@ -1636,10 +1704,11 @@ def chi_map(
             (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
             its history may mix methods.
         tolerance: Relative residual of the linear solve.
-        method: "native", "cuda", "metal" or "jax"; None picks, on a plane grid with v_z kept, "metal"
-            when its library is built, the box has METAL_MIN_BOX_PIXELS pixels or more and
-            tolerance > metal.DEVICE_MARGIN,
-            else "native" when the extension is built; "jax" otherwise.
+        method: "native", "cuda", "metal" or "jax" ("cuda" and "metal" on a plane grid only);
+            None picks, with v_z kept, "metal" on a plane grid when its library is built, the
+            box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
+            else "native" when the extension is built (a radial grid: up to
+            RADIAL_NATIVE_MAX_NODES nodes); "jax" otherwise.
 
     Returns:
         chi on the window (on the fine window for a finer intensity), complex, the intensity's
@@ -1674,7 +1743,8 @@ def chi_map(
             it, or finer than the window on a radial grid; if a device intensity is not
             float64, C-contiguous and of the window's shape (or its multiple); if the
             initial state does not fit the medium, or the method is unknown, or "native",
-            "cuda" or "metal" without its library (or device) or on a radial grid.
+            "cuda" or "metal" without its library (or device), or "cuda" or "metal" on a radial
+            grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal" and "cuda":
             the tolerance itself, after their float32 corrections; "cuda" under
             set_precision("float32"): RESIDUAL_SLACK x tolerance on its float32 residual), or
@@ -1974,8 +2044,8 @@ def chi_maps(
         tolerance: Relative residual of the linear solve.
         method: One of TWO_BEAM_METHODS; None picks "metal" from
             TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels at a tolerance above metal.DEVICE_MARGIN
-            when the Metal library is built, else "native" on a plane grid when the extension
-            is built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
+            when the Metal library is built, else "native" on either grid (a radial grid: up to
+            RADIAL_NATIVE_MAX_NODES nodes) when the extension is built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
             that finds no device memory (METAL_RETRY_STATUSES) retries on "native".
 
     Returns:
@@ -1987,7 +2057,8 @@ def chi_maps(
     Raises:
         ValueError: If the two maps differ in shape or are not the window's shape; if the
             initial state does not fit the medium, or the method is unknown, or a library
-            method without its library or on a radial grid or with axial redistribution.
+            method without its library or with axial redistribution, or "cuda" or "metal" on
+            a radial grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
             the tolerance itself, after their float32 corrections).
     """

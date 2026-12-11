@@ -1,0 +1,130 @@
+==> measure.log <==
+.                                                                        [100%]
+1 passed in 1.12s
+ 9:29  up 4 days, 21:25, 4 users, load averages: 5.85 5.38 8.82
+method=native
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 7.06 s; chi_maps 5.93 s over 21 calls, first 856 ms, warm median 251.4 ms
+warm slab_solve median ms 247.0 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 36.91 105.21  28.04  18.34  51.61   0.35]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996338697632866e-06
+method=jax
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 8 s, ETA 8 s
+  z 20/20 mm, 14 s, ETA 0 s
+march 14.27 s; chi_maps 13.12 s over 21 calls, first 1698 ms, warm median 546.2 ms
+method=native
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 7.03 s; chi_maps 5.90 s over 21 calls, first 853 ms, warm median 245.4 ms
+warm slab_solve median ms 241.2 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 37.76 104.09  29.44  19.54  51.91   0.36]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996338697632866e-06
+rc=0
+
+==> rows.log <==
+ 9:31  up 4 days, 21:28, 4 users, load averages: 5.90 5.94 8.55
+RADIAL_ROW 16
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 7.09 s; chi_maps 5.98 s over 21 calls, first 857 ms, warm median 253.2 ms
+warm slab_solve median ms 249.1 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 40.72 105.74  30.4   19.74  50.36   0.23]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.9963413235595e-06
+RADIAL_ROW 32
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 7.12 s; chi_maps 6.00 s over 21 calls, first 870 ms, warm median 254.0 ms
+warm slab_solve median ms 249.9 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 39.2  104.57  28.84  20.2   50.51   0.3 ]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996402011636998e-06
+RADIAL_ROW 128
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 7.07 s; chi_maps 5.93 s over 21 calls, first 852 ms, warm median 239.6 ms
+warm slab_solve median ms 235.3 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 34.65 104.51  27.68  19.04  50.6    0.33]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996359850403243e-06
+RADIAL_ROW 256
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 6 s, ETA 0 s
+march 6.16 s; chi_maps 5.04 s over 21 calls, first 771 ms, warm median 204.7 ms
+warm slab_solve median ms 200.4 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 20.68 102.88  12.35  14.03  49.79   0.3 ]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996433198235834e-06
+rc=0
+
+==> rows2.log <==
+ 9:33  up 4 days, 21:30, 4 users, load averages: 8.09 7.25 8.77
+RADIAL_ROW 512
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 6 s, ETA 0 s
+march 6.30 s; chi_maps 5.17 s over 21 calls, first 747 ms, warm median 214.4 ms
+warm slab_solve median ms 210.2 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 26.35 109.32   7.91  12.61  52.73   0.41]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996357156684048e-06
+RADIAL_ROW 1024
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 6.87 s; chi_maps 5.73 s over 21 calls, first 823 ms, warm median 238.4 ms
+warm slab_solve median ms 234.1 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 44.71 108.73   7.16  16.15  55.49   0.67]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996384742968727e-06
+RADIAL_ROW 2048
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 5 s, ETA 5 s
+  z 20/20 mm, 8 s, ETA 0 s
+march 7.89 s; chi_maps 6.77 s over 21 calls, first 927 ms, warm median 283.2 ms
+warm slab_solve median ms 278.9 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [ 80.45 105.1   11.82  19.06  59.74   1.12]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996364878211298e-06
+RADIAL_ROW 256
+n 2048 P 1858 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 6 s, ETA 0 s
+march 6.02 s; chi_maps 4.87 s over 21 calls, first 744 ms, warm median 200.3 ms
+warm slab_solve median ms 196.0 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [20.04 98.33 11.64 13.59 51.22  0.31]
+operator calls [966, 966, 317, 285, 264, 370, 415, 434, 445, 453, 448, 447, 429, 425, 412, 406, 416, 400, 391, 379, 378] residual max 9.996433198235834e-06
+rc=0
+
+==> gate.log <==
+ 9:48  up 4 days, 21:44, 4 users, load averages: 1.86 3.03 5.49
+method=native nodes=4096 length=0.02
+RADIAL_ROW 256
+n 4096 P 3716 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 14 s, ETA 14 s
+  z 20/20 mm, 29 s, ETA 0 s
+march 28.53 s; chi_maps 23.62 s over 21 calls, first 1987 ms, warm median 1179.2 ms
+warm slab_solve median ms 1174.6 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [8.6040e+01 9.4083e+02 4.3820e+01 4.1340e+01 5.4430e+01 4.1000e-01]
+operator calls [1074, 1074, 330, 344, 429, 540, 607, 693, 735, 757, 792, 841, 884, 904, 941, 959, 965, 956, 936, 919, 898] residual max 9.99810990661911e-06
+       49.79 real       444.62 user         9.69 sys
+          6624411648  maximum resident set size
+             8864272  peak memory footprint
+method=jax nodes=4096 length=0.02
+RADIAL_ROW 256
+n 4096 P 3716 V,g (19, 10) nodes (145, 241)
+  z 10/20 mm, 20 s, ETA 20 s
+  z 20/20 mm, 46 s, ETA 0 s
+march 45.53 s; chi_maps 40.62 s over 21 calls, first 3018 ms, warm median 1899.6 ms
+       67.60 real       305.63 user        17.74 sys
+          6148603904  maximum resident set size
+             8847888  peak memory footprint
+method=native nodes=8192 length=0.01
+RADIAL_ROW 256
+n 8192 P 7432 V,g (19, 10) nodes (145, 241)
+  z 10/10 mm, 64 s, ETA 0 s
+march 63.63 s; chi_maps 44.68 s over 11 calls, first 6458 ms, warm median 3560.2 ms
+warm slab_solve median ms 3555.6 stages (pass1, pass2, pass3, gmres+sweeps, setup, readout) median [1.14200e+02 3.20282e+03 7.09900e+01 8.15000e+01 5.96500e+01 6.40000e-01]
+operator calls [1087, 1091, 334, 356, 466, 570, 705, 827, 970, 1099, 1211] residual max 9.998401293990579e-06
+       87.19 real       791.47 user        12.09 sys
+         12966428672  maximum resident set size
+             8897040  peak memory footprint
+method=jax nodes=8192 length=0.01
+RADIAL_ROW 256
+n 8192 P 7432 V,g (19, 10) nodes (145, 241)
+  z 10/10 mm, 64 s, ETA 0 s
+march 64.48 s; chi_maps 45.62 s over 11 calls, first 6522 ms, warm median 3506.3 ms
+       88.78 real       356.56 user        28.28 sys
+         10969759744  maximum resident set size
+             8864272  peak memory footprint
+rc=0

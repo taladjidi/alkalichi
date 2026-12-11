@@ -49,9 +49,15 @@ struct Slab : SlabTables {
     std::vector<int32_t> node_index;   // [Wx][Wy] i n_defect + k, set by lookup_nodes (node_lookup)
     std::vector<double> node_weight;   // [Wx][Wy] t, of I_f's node i + 1
     std::vector<double> defect_weight; // [Wx][Wy] u, of I_d's node k + 1; empty with one axis
-    ComplexBuffer spectrum;            // [g][Bx][half] of the class being applied
+    ComplexBuffer spectrum;            // [g][Bx][half] of the class being applied (FFT)
     std::vector<ThreadScratch> scratch;
-    std::unique_ptr<BoxTransforms> transforms;
+    std::unique_ptr<BoxTransforms> transforms; // null with a dense convolution
+    // A dense convolution (ak_slab_medium convolution): G * between the mask pixels in packed
+    // order, [P][P] row-major, and pass 2's input and output, [P][dense_width] pixel-major.
+    bool dense = false;
+    std::vector<double> matrix;
+    RealBuffer dense_in, dense_out;
+    std::vector<double> weight; // [Bx][By] area weight of the dwell time; empty: 1
     // ak_slab_solve's Krylov vectors, kept for the next solve: its pages are faulted in already
     std::unique_ptr<Mapping> vectors;
     std::mutex busy; // serialises prepare, apply and solve on this slab
@@ -83,7 +89,8 @@ void finish_prepare(Slab& s, double tau, int32_t threads);
 // [axes][Wx][Wy] and the node inverses; prepared is false until both are complete.
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
 // G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
-// (multiplier), rows (c2r, drain). Adds the wall ms of each pass to stage_ms[0..2] unless null.
+// (multiplier), rows (c2r, drain); with a dense convolution rows (fill), the matrix product on
+// blocks of mask pixels, rows (drain). Adds the wall ms of each pass to stage_ms[0..2] unless null.
 void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
                   double* stage_ms);
 

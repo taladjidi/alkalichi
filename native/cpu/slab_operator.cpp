@@ -257,8 +257,8 @@ double residual_row(const Slab& s, const ClassTables& k, const double* y, const 
     return residual;
 }
 
-// The dwell time's row work: rows = I on the window and the mask; partial[x] = (sum I G * I,
-// sum I^2) over the row.
+// The dwell time's row work: rows = I on the window and the mask; partial[x] = (sum a I G * I,
+// sum a I^2) over the row, a the slab's area weight (1 without one).
 class DwellRows : public RowWork {
   public:
     DwellRows(const Slab& s, const double* intensity, double* partial)
@@ -274,11 +274,13 @@ class DwellRows : public RowWork {
 
     void drain(int64_t x, const double* rows) const override {
         const Run run = window_run(s_, x);
+        const double* weight = s_.weight.empty() ? nullptr : s_.weight.data() + x * s_.box_y;
         double spread = 0.0, norm = 0.0;
         for (int64_t j = run.start; j < run.end; ++j) {
             const double i = intensity_[window_index(s_, x, j)];
-            spread += i * rows[j];
-            norm += i * i;
+            const double a = weight == nullptr ? 1.0 : weight[j];
+            spread += a * i * rows[j];
+            norm += a * i * i;
         }
         partial_[DWELL_SUMS * x] = spread;
         partial_[DWELL_SUMS * x + 1] = norm;

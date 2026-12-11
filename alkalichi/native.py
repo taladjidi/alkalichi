@@ -61,7 +61,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 24  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 25  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -177,6 +177,8 @@ class _SlabMedium(ctypes.Structure):
         ("defect_nodes", ctypes.c_void_p),
         ("generator", ctypes.c_void_p),
         ("outside", ctypes.c_void_p),
+        ("convolution", ctypes.c_void_p),
+        ("weight", ctypes.c_void_p),
     ]
 
 
@@ -1607,21 +1609,32 @@ def _rfft_length(n: int) -> int:
 
 def _check_slab_arrays(
     mask: np.ndarray,
-    multiplier: np.ndarray,
+    multiplier: np.ndarray | None,
     nodes: np.ndarray,
     generator: np.ndarray,
     outside: np.ndarray,
     defect_nodes: np.ndarray | None = None,
+    convolution: np.ndarray | None = None,
+    weight: np.ndarray | None = None,
 ) -> None:
     """Raise ValueError unless the arrays have the shapes ak_slab_medium reads."""
     node_axes = (nodes,) if defect_nodes is None else (nodes, defect_nodes)
-    if mask.ndim != MATRIX_NDIM or multiplier.shape != (
-        mask.shape[0],
-        _rfft_length(mask.shape[1]),
+    if mask.ndim != MATRIX_NDIM:
+        raise ValueError(f"need mask [Bx, By], got {mask.shape}")
+    elif convolution is None and (
+        multiplier is None
+        or multiplier.shape != (mask.shape[0], _rfft_length(mask.shape[1]))
     ):
         raise ValueError(
-            f"need mask [Bx, By] and multiplier [Bx, By // 2 + 1], got {mask.shape}, {multiplier.shape}"
+            f"need multiplier [Bx, By // 2 + 1] of mask {mask.shape}, got "
+            f"{None if multiplier is None else multiplier.shape}"
         )
+    elif convolution is not None and convolution.shape != (mask.size, mask.size):
+        raise ValueError(
+            f"need convolution [Bx By, Bx By] of mask {mask.shape}, got {convolution.shape}"
+        )
+    elif weight is not None and weight.shape != mask.shape:
+        raise ValueError(f"need weight of mask {mask.shape}, got {weight.shape}")
     elif (
         generator.ndim != SLAB_TABLE_NDIM + len(node_axes) - 1
         or generator.shape[-1] != generator.shape[-2]
@@ -1638,12 +1651,28 @@ def _check_slab_arrays(
         )
 
 
+def _host_or_none(array) -> np.ndarray | None:
+    """An aligned C-contiguous float64 host copy of array, or None for None."""
+    return (
+        None
+        if array is None
+        else np.require(array, dtype=np.float64, requirements=HOST_LAYOUT)
+    )
+
+
+def _address(array: np.ndarray | None) -> int | None:
+    """The data address of a host array, or None (NULL) for None."""
+    return None if array is None else array.ctypes.data
+
+
 def _create_slab(
     lib: ctypes.CDLL,
     slabs: dict[int, _SlabShape],
     arguments: tuple,
     check: Callable[[str, int], None] = _check_status,
     defect_nodes=None,
+    convolution=None,
+    weight=None,
 ) -> int:
     """`slab_create` on library lib (CPU, CUDA or Metal), its shapes recorded in slabs.
 
@@ -1654,27 +1683,26 @@ def _create_slab(
             window_shape, offset).
         check: Raises on a bad status of the library.
         defect_nodes: The I_d nodes of a slab of two intensity axes (any library), else None.
+        convolution: A dense convolution over the box pixels (CPU library only), else None.
+        weight: The area weight of the dwell time on the box (CPU library only), else None.
 
     Returns:
         The slab id.
     """
     mask, multiplier, rate, nodes, generator, outside, window_shape, offset = arguments
-    arrays = [
+    mask, nodes, generator, outside = (
         np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
-        for a in (mask, multiplier, nodes, generator, outside)
-    ]
-    defect = (
-        None
-        if defect_nodes is None
-        else np.require(defect_nodes, dtype=np.float64, requirements=HOST_LAYOUT)
+        for a in (mask, nodes, generator, outside)
     )
-    _check_slab_arrays(*arrays, defect)
-    mask, multiplier, nodes, generator, outside = arrays
+    multiplier, defect, dense, area = (
+        _host_or_none(a) for a in (multiplier, defect_nodes, convolution, weight)
+    )
+    _check_slab_arrays(mask, multiplier, nodes, generator, outside, defect, dense, area)
     n_defect = 1 if defect is None else defect.shape[0]
     medium = _SlabMedium(
         *mask.shape, *window_shape, *offset, *outside.shape[:2], nodes.shape[0], n_defect, rate,
-        mask.ctypes.data, multiplier.ctypes.data, nodes.ctypes.data,
-        None if defect is None else defect.ctypes.data, generator.ctypes.data, outside.ctypes.data,
+        mask.ctypes.data, _address(multiplier), nodes.ctypes.data, _address(defect),
+        generator.ctypes.data, outside.ctypes.data, _address(dense), _address(area),
     )  # fmt: skip
     out = ctypes.c_int64(0)
     check(
@@ -1703,12 +1731,15 @@ def slab_create(
     offset: tuple[int, int],
     *,
     defect_nodes=None,
+    convolution=None,
+    weight=None,
 ) -> int:
-    """Create the native operator A M y of one plane slab medium (ak_slab_create).
+    """Create the native operator A M y of one slab medium (ak_slab_create).
 
     Args:
         mask: Cell mask [Bx, By], 0 or 1, one run of 1s per row.
-        multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised.
+        multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised; None
+            (not read) with a convolution.
         rate: Velocity-randomising rate gamma_c, s^-1.
         nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
             (PumpingTable.intensities; TwoBeamTable.fluid_intensities).
@@ -1719,6 +1750,11 @@ def slab_create(
         offset: Box index of the window's first pixel.
         defect_nodes: The second intensity axis I_d [n_defect], W/m^2, as nodes
             (TwoBeamTable.defect_intensities); None for one axis.
+        convolution: G * as a real matrix over the box pixels [Bx By, Bx By] (row-major pixel
+            order; a radial grid's, nonlocal_chi._slab), applied in place of the multiplier;
+            None for the FFT.
+        weight: Area weight of the dwell time's sums on the box [Bx, By] (the radius on a
+            radial grid); None for 1.
 
     Returns:
         The slab id; free it with `slab_destroy`.
@@ -1733,6 +1769,8 @@ def slab_create(
         _SLABS,
         (mask, multiplier, rate, nodes, generator, outside, window_shape, offset),
         defect_nodes=defect_nodes,
+        convolution=convolution,
+        weight=weight,
     )
 
 

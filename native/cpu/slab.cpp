@@ -18,6 +18,9 @@ namespace {
 constexpr int64_t ROW_ALIGN = 4; // doubles; scratch rows start on 32 B, FFTW's SIMD alignment
 constexpr int64_t LOOKUP_ROWS =
     4; // window rows per pool task of the node lookup: 2048 pixels at Wy = 512
+constexpr int64_t DENSE_ROWS = 4;       // output pixels per step of the dense product, in registers
+constexpr int64_t DENSE_CHUNK = 32;     // output pixels per pool task of it: 64 tasks at P = 2048
+constexpr int64_t MAX_DENSE_WIDTH = 12; // widest product kernel; wider fields go by column pairs
 
 SlabRegistry<Slab> g_slabs;
 
@@ -63,28 +66,74 @@ fftw_complex* spectrum_row(const Slab& s, int64_t component, int64_t x) {
     return s.spectrum.get() + (component * s.box_x + x) * s.half;
 }
 
+// Doubles per pixel of the dense pass's buffers: g rounded up to even, the product's SIMD pairs.
+int64_t dense_width(const Slab& s) { return (s.n_ground + 1) / 2 * 2; }
+
 // ---- ak_slab_create
 
-// The spectrum and one scratch slot per pool thread: false if memory cannot be had.
+// One scratch slot per pool thread, and the spectrum and bands of the FFT: false if memory cannot
+// be had.
 bool allocate_buffers(Slab& s) {
-    s.spectrum = complex_buffer(static_cast<std::size_t>(s.n_ground * s.box_x * s.half));
+    const bool fft = !s.dense;
+    if (fft) {
+        s.spectrum = complex_buffer(static_cast<std::size_t>(s.n_ground * s.box_x * s.half));
+    }
     s.scratch.resize(static_cast<std::size_t>(Pool::max_threads()));
-    bool ok = s.spectrum != nullptr;
+    bool ok = !fft || s.spectrum != nullptr;
     for (ThreadScratch& slot : s.scratch) {
         slot.rows = real_buffer(static_cast<std::size_t>(s.n_ground * row_stride(s)));
-        slot.band = complex_buffer(static_cast<std::size_t>(BAND_WIDTH * s.box_x));
-        ok = ok && slot.rows != nullptr && slot.band != nullptr;
+        if (fft) {
+            slot.band = complex_buffer(static_cast<std::size_t>(BAND_WIDTH * s.box_x));
+        }
+        ok = ok && slot.rows != nullptr && (!fft || slot.band != nullptr);
     }
     return ok;
 }
 
+// The dense convolution between the mask pixels, packed (from convolution [Bx By][Bx By]), and
+// pass 2's buffers, zeroed (the padding column of an odd g stays 0): false if memory cannot be had.
+bool copy_dense(const double* convolution, Slab& s) {
+    const int64_t box = s.box_x * s.box_y, p = s.pixels;
+    const std::vector<int32_t> packed = packed_indices(s);
+    std::vector<int64_t> pixel(static_cast<std::size_t>(p)); // box index of packed pixel q
+    for (int64_t b = 0; b < box; ++b) {
+        if (packed[static_cast<std::size_t>(b)] >= 0) {
+            pixel[static_cast<std::size_t>(packed[static_cast<std::size_t>(b)])] = b;
+        }
+    }
+    s.matrix.resize(static_cast<std::size_t>(p * p));
+    for (int64_t i = 0; i < p; ++i) {
+        const double* row = convolution + pixel[static_cast<std::size_t>(i)] * box;
+        for (int64_t j = 0; j < p; ++j) {
+            s.matrix[static_cast<std::size_t>(i * p + j)] = row[pixel[static_cast<std::size_t>(j)]];
+        }
+    }
+    const auto entries = static_cast<std::size_t>(std::max<int64_t>(1, p * dense_width(s)));
+    s.dense_in = real_buffer(entries);
+    s.dense_out = real_buffer(entries);
+    if (s.dense_in == nullptr || s.dense_out == nullptr) {
+        return false;
+    } else {
+        std::fill(s.dense_in.get(), s.dense_in.get() + entries, 0.0);
+        std::fill(s.dense_out.get(), s.dense_out.get() + entries, 0.0);
+        return true;
+    }
+}
+
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
-    const ak_status built = build_tables(m, s, true);
+    const ak_status built = build_tables(m, s, true, true);
     if (built != AK_OK) {
         return built;
     }
-    if (!allocate_buffers(s)) {
+    if (m.weight != nullptr) {
+        s.weight.assign(m.weight, m.weight + s.box_x * s.box_y);
+    }
+    s.dense = m.convolution != nullptr;
+    if (!allocate_buffers(s) || (s.dense && !copy_dense(m.convolution, s))) {
         return AK_E_MEMORY;
+    }
+    if (s.dense) {
+        return AK_OK; // no transforms to plan
     }
     s.transforms = std::make_unique<BoxTransforms>(
         static_cast<int>(s.box_x), static_cast<int>(s.box_y), s.scratch[0].rows.get(),
@@ -185,6 +234,111 @@ void column_band(const Slab& s, int64_t task, int32_t thread) {
     scatter_band(s, band, first, width, field);
 }
 
+// ---- the dense passes (a dense convolution)
+
+// Pass 1 of row x: the fields' mask segment into the pixel-major input. A row without mask pixels
+// has none there.
+void dense_forward_row(const Passes& a, int64_t x, int32_t thread) {
+    const Slab& s = a.slab;
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    if (span.start == span.end) {
+        return;
+    }
+    double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+    a.work.fill(x, rows);
+    const int64_t stride = row_stride(s), width = dense_width(s);
+    double* in = s.dense_in.get() + span.packed * width;
+    for (int64_t j = span.start; j < span.end; ++j) {
+        for (int64_t c = 0; c < a.components; ++c) {
+            in[(j - span.start) * width + c] = rows[c * stride + j];
+        }
+    }
+}
+
+// out[i][c] = sum_j matrix[i][j] in[j][c] for output pixels i in [first, last) and the K columns
+// from `column`, rows of `width` doubles: DENSE_ROWS outputs at a time, j ascending for each (the
+// same sum at any thread count).
+template <int K> void dense_product(const Slab& s, int64_t column, int64_t first, int64_t last) {
+    const int64_t p = s.pixels, width = dense_width(s);
+    const double* in = s.dense_in.get() + column;
+    double* out = s.dense_out.get() + column;
+    int64_t i = first;
+    for (; i + DENSE_ROWS <= last; i += DENSE_ROWS) {
+        double acc[DENSE_ROWS][K] = {};
+        const double* row = s.matrix.data() + i * p;
+        for (int64_t j = 0; j < p; ++j) {
+            const double* f = in + j * width;
+            for (int64_t r = 0; r < DENSE_ROWS; ++r) {
+                const double a = row[r * p + j];
+                for (int c = 0; c < K; ++c) {
+                    acc[r][c] += a * f[c];
+                }
+            }
+        }
+        for (int64_t r = 0; r < DENSE_ROWS; ++r) {
+            for (int c = 0; c < K; ++c) {
+                out[(i + r) * width + c] = acc[r][c];
+            }
+        }
+    }
+    for (; i < last; ++i) {
+        double acc[K] = {};
+        const double* row = s.matrix.data() + i * p;
+        for (int64_t j = 0; j < p; ++j) {
+            for (int c = 0; c < K; ++c) {
+                acc[c] += row[j] * in[j * width + c];
+            }
+        }
+        for (int c = 0; c < K; ++c) {
+            out[i * width + c] = acc[c];
+        }
+    }
+}
+
+// Pass 2, task = block of DENSE_CHUNK output pixels: the product of the first `components`
+// columns, rounded up to even (one kernel up to MAX_DENSE_WIDTH, else column pairs).
+void dense_task(const Passes& a, int64_t task) {
+    const Slab& s = a.slab;
+    const int64_t first = task * DENSE_CHUNK, last = std::min(s.pixels, first + DENSE_CHUNK);
+    const int64_t columns = (a.components + 1) / 2 * 2;
+    switch (columns) {
+    case 2:
+        return dense_product<2>(s, 0, first, last);
+    case 4:
+        return dense_product<4>(s, 0, first, last);
+    case 6:
+        return dense_product<6>(s, 0, first, last);
+    case 8:
+        return dense_product<8>(s, 0, first, last);
+    case 10:
+        return dense_product<10>(s, 0, first, last);
+    case MAX_DENSE_WIDTH:
+        return dense_product<MAX_DENSE_WIDTH>(s, 0, first, last);
+    default:
+        for (int64_t c = 0; c < columns; c += 2) {
+            dense_product<2>(s, c, first, last);
+        }
+    }
+}
+
+// Pass 3 of row x: its mask segment from the pixel-major output into the rows, then drain.
+void dense_inverse_row(const Passes& a, int64_t x, int32_t thread) {
+    const Slab& s = a.slab;
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    if (span.start == span.end) {
+        return; // no output pixel
+    }
+    double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+    const int64_t stride = row_stride(s), width = dense_width(s);
+    const double* out = s.dense_out.get() + span.packed * width;
+    for (int64_t j = span.start; j < span.end; ++j) {
+        for (int64_t c = 0; c < a.components; ++c) {
+            rows[c * stride + j] = out[(j - span.start) * width + c];
+        }
+    }
+    a.work.drain(x, rows);
+}
+
 void inverse_row(const Passes& a, int64_t x, int32_t thread) {
     const Slab& s = a.slab;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
@@ -205,14 +359,23 @@ void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_
     const Passes a{s, work, components};
     double ms[AK_SLAB_STAGES];
     Clock::time_point start = Clock::now();
-    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) { forward_row(a, x, t); });
+    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) {
+        return a.slab.dense ? dense_forward_row(a, x, t) : forward_row(a, x, t);
+    });
     ms[0] = elapsed_ms(start);
     start = Clock::now();
-    parallel_for(components * band_count(s), threads, 1,
-                 [&s](int64_t k, int32_t t) { column_band(s, k, t); });
+    if (s.dense) {
+        parallel_for((s.pixels + DENSE_CHUNK - 1) / DENSE_CHUNK, threads, 1,
+                     [&a](int64_t k, int32_t) { dense_task(a, k); });
+    } else {
+        parallel_for(components * band_count(s), threads, 1,
+                     [&s](int64_t k, int32_t t) { column_band(s, k, t); });
+    }
     ms[1] = elapsed_ms(start);
     start = Clock::now();
-    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) { inverse_row(a, x, t); });
+    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) {
+        return a.slab.dense ? dense_inverse_row(a, x, t) : inverse_row(a, x, t);
+    });
     ms[2] = elapsed_ms(start);
     if (stage_ms != nullptr) {
         for (int i = 0; i < AK_SLAB_STAGES; ++i) {

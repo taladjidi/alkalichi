@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native
+from alkalichi import cuda, metal, native
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -39,6 +39,8 @@ from conftest import (
     SYNTHETIC_NODES,
     class_reference,
     gaussian,
+    needs_cuda,
+    needs_metal,
     node_preconditioner,
     probe_classes,
     slab_table,
@@ -306,6 +308,44 @@ def test_create_rejects_null_and_misaligned_pointers():
     medium, _arrays = _medium_struct(synthetic_case())
     medium.mask += ALIGN_OFFSET
     assert _raw_create(medium) == _status("AK_E_ALIGN")
+
+
+@pytest.mark.parametrize(
+    "library",
+    [pytest.param(metal, marks=needs_metal), pytest.param(cuda, marks=needs_cuda)],
+)
+@pytest.mark.parametrize("field", ["convolution", "weight"])
+def test_gpu_libraries_refuse_a_convolution_or_weight(library, field):
+    case = synthetic_case()
+    mask = np.ascontiguousarray(
+        case["mask"], dtype=np.float64
+    )  # its address is never read
+    medium, _arrays = _medium_struct(case, **{field: mask.ctypes.data})
+    out = ctypes.c_int64(-1)
+    status = library._library().ak_slab_create(
+        ctypes.pointer(medium), ctypes.pointer(out)
+    )
+    assert int(status) == _status("AK_E_ARG")
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"multiplier": None}, "need multiplier"),
+        ({"convolution": np.zeros((3, 3))}, "need convolution"),
+        ({"weight": np.zeros((3, 3))}, "need weight of mask"),
+    ],
+)
+def test_create_rejects_convolution_and_weight_shapes(changes, message):
+    case = synthetic_case()
+    multiplier = changes.get("multiplier", np.asarray(case["multiplier"]))
+    keywords = {k: v for k, v in changes.items() if k != "multiplier"}
+    with pytest.raises(ValueError, match=message):
+        native.slab_create(
+            np.asarray(case["mask"]), multiplier, case["rate"],
+            np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
+            case["window_shape"], case["offset"], **keywords,
+        )  # fmt: skip
 
 
 @pytest.mark.parametrize(

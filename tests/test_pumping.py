@@ -68,7 +68,7 @@ REDUCTION_CASES = [
     ),
     "jax",
     "radial",
-]  # chi_map methods on the plane window, then the radial grid
+]  # chi_map methods on the plane window, then the radial grid (jax)
 
 GAMMA = 2 * np.pi * 6e6  # rad/s; decay rate of the three-level model (D1 line scale)
 BRANCH = 1e-3  # dimensionless; fraction of the excited decay into the dark ground state
@@ -325,7 +325,7 @@ def _reduction_grid(case):
     """Grid, intensity and chi_map method of a case: the plane window of a method, or "radial"."""
     if case == "radial":
         grid = radial_grid(RADIAL_NODES, RADIAL_EXTENT)
-        return grid, gaussian(grid.r, POWER, WAIST), None
+        return grid, gaussian(grid.r, POWER, WAIST), "jax"  # float64: no basis floor
     else:
         x = (np.arange(WINDOW) - WINDOW_CENTRE) * (WINDOW_WIDTH / WINDOW)
         intensity = gaussian(np.hypot(x[:, None], x[None, :]), POWER, WAIST)

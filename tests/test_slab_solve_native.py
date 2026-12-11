@@ -26,6 +26,7 @@ from alkalichi.nonlocal_chi import (
     SUMS_HELD,
     SlabState,
     _default_method,
+    _on_rows,
     _slab,
     _slab_data,
     _start_coefficients,
@@ -100,9 +101,15 @@ FINE_FACTOR = (
 )
 RADIAL_POINTS = 64  # nodes of the weak march's radial grid (as the radial test below)
 RADIAL_EXTENT = 25e-3  # m; its radius
+RADIAL_ROWS_POINTS = 600  # nodes of the radial native-against-JAX tests: 3 rows of nonlocal_chi.RADIAL_ROW (256), the last padded
+RADIAL_ROW_CASES = (
+    256,
+    1024,
+)  # nodes per row of the radial slab's box: nonlocal_chi.RADIAL_ROW's default (3 rows of RADIAL_ROWS_POINTS, the padded last row outside the mask) and one row longer than the grid (the mask's own row is padded)
 WEAK_CASES = {
     "native": ("native", "plane", 1),
     "jax-radial": ("jax", "radial", 1),
+    "native-radial": ("native", "radial", 1),
     "native-fine": ("native", "plane", FINE_FACTOR),
     "jax-fine": ("jax", "plane", FINE_FACTOR),
 }  # method, grid and fine factor of the weak march's last slab
@@ -209,8 +216,60 @@ def test_native_matches_jax_cold_and_warm(window):
         assert np.asarray(chi).shape == (window, window)
 
 
-def test_dwell_time_matches_jax():
-    medium, radius = plane_medium(SMALL_WINDOW)
+def _radial_medium(points):
+    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT, and its radius."""
+    table = slab_table()
+    radial = radial_grid(points, RADIAL_EXTENT)
+    return nonlocal_medium(radial, table, default_transport(table)), radial.r
+
+
+@pytest.mark.parametrize("row", RADIAL_ROW_CASES)
+def test_native_matches_jax_on_a_radial_grid_cold_and_warm(monkeypatch, row):
+    """The radial slab (nodes on rows, dense convolution, r-weighted dwell) solves the JAX system."""
+    monkeypatch.setattr(nonlocal_chi, "RADIAL_ROW", row)
+    medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+    intensity = gaussian(radius, POWER, WAIST)
+    jax_cold, jax_state = chi_map(medium, intensity, method="jax")
+    jax_warm, _ = chi_map(medium, WARM_FACTOR * intensity, jax_state, method="jax")
+    cold, state = chi_map(medium, intensity, method="native")
+    warm, warm_state = chi_map(medium, WARM_FACTOR * intensity, state, method="native")
+    for chi, reference, solved in (
+        (cold, jax_cold, state),
+        (warm, jax_warm, warm_state),
+    ):
+        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+        assert solved.residual <= SOLVE_TOLERANCE
+        assert np.asarray(chi).shape == (RADIAL_ROWS_POINTS,)
+    # packed on the cell's nodes, as a plane state on its mask pixels
+    assert state.deviation.shape[2:] == (int(np.count_nonzero(medium.mask)),)
+
+
+def test_fine_readout_refuses_a_radial_slab():
+    medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+    intensity = gaussian(radius, POWER, WAIST)
+    _, state = chi_map(medium, intensity, method="native")
+    table, box = medium.table, _on_rows(medium, intensity)
+    runs = np.zeros((box.shape[0], 2), dtype=np.int32)
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        native.slab_fine_chi(
+            medium.slabs["native"],
+            box,
+            (1, 1),
+            runs,
+            table.thermal,
+            table.readout,
+            table.trace,
+            state.deviation,
+        )
+
+
+@pytest.mark.parametrize("grid", ["plane", "radial"])
+def test_dwell_time_matches_jax(grid):
+    match grid:
+        case "plane":
+            medium, radius = plane_medium(SMALL_WINDOW)
+        case _:
+            medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
     intensity = gaussian(radius, POWER, WAIST)
     grid, table = medium.grid, medium.table
     *_, tau, _ = _slab_data(
@@ -218,7 +277,8 @@ def test_dwell_time_matches_jax():
         table.thermal, medium.convolve, medium.mask, medium.weight, grid.window_shape(),
         tuple(grid.box_shape), tuple(grid.offset),
     )  # fmt: skip
-    assert _solve(medium, intensity).tau == pytest.approx(float(tau), rel=TAU_RTOL)
+    tau_native = _solve(medium, _on_rows(medium, intensity)).tau
+    assert tau_native == pytest.approx(float(tau), rel=TAU_RTOL)
 
 
 @pytest.mark.parametrize(
@@ -467,6 +527,11 @@ def test_default_method_and_fallback(monkeypatch):
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "native"
+    radial, radial_radius = _radial_medium(RADIAL_POINTS)
+    radial_intensity = gaussian(radial_radius, POWER, WAIST)
+    assert _default_method(radial, radial_intensity, SOLVE_TOLERANCE) == "native"
+    monkeypatch.setattr(nonlocal_chi, "RADIAL_NATIVE_MAX_NODES", RADIAL_POINTS - 1)
+    assert _default_method(radial, radial_intensity, SOLVE_TOLERANCE) == "jax"
     traced = []
     jax.jit(lambda i: traced.append(_default_method(medium, i, SOLVE_TOLERANCE)) or i)(
         intensity
@@ -482,12 +547,9 @@ def test_default_method_and_fallback(monkeypatch):
 def test_rejects_bad_methods_states_and_arrays(monkeypatch):
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
-    table = medium.table
     with pytest.raises(ValueError, match="unknown method"):
         chi_map(medium, intensity, method="fast")
-    radial = nonlocal_medium(radial_grid(64, 25e-3), table, default_transport(table))
-    with pytest.raises(ValueError, match="plane grid"):
-        chi_map(radial, np.zeros(64), method="native")
+
     _, state = chi_map(medium, intensity, method="native")
     short = state._replace(deviation=state.deviation[..., :-1])
     for method in ("native", "jax"):

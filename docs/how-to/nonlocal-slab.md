@@ -145,13 +145,17 @@ pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB 
 512² × 25 µm, 0.85 GiB with 8 ground states). With `method="jax"` the start and the new solution are
 separate: about five.
 
-On a plane window `chi_map` solves in the compiled extension (`method="native"`) when it is
-built, about ten times faster than the JAX solve (`method="jax"`, the fallback, and the
-only method on a radial grid, with `axial_redistribution` or when the extension is
-not built); both agree to the
-tolerance, and a state from one method starts the other. Treat the state as opaque (cut
-its history with `state.restart()` as above): with `method="native"` its `deviation` is a
-NumPy array packed on the cell's pixels, not a box.
+`chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten
+times faster than the JAX solve on a plane window, and 2.7 times on a 2048-node radial grid,
+1.6 times at 4096 nodes and level with it at 8192
+([radial-native](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-11-radial-native.md));
+`method="jax"` is the fallback, the default on a radial grid above `RADIAL_NATIVE_MAX_NODES`
+= 4096 nodes, and the only method with `axial_redistribution` or when the extension is not
+built; both agree to the tolerance, and a state from one method starts the other. Treat the
+state as opaque (cut its history with `state.restart()` as above): with `method="native"`
+its `deviation` is a NumPy array packed on the cell's pixels (or nodes), not a box. On a
+radial grid the extension applies the convolution as a dense matrix, $n^2$ doubles: 32 MB at
+2048 nodes.
 
 On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, aiming
 2·10⁻⁶ below `tolerance`. A velocity class whose float32 residual plus 2·10⁻⁶ meets `tolerance`
