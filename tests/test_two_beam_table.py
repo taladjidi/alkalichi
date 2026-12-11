@@ -514,6 +514,17 @@ def _two_beam_plane():
     return medium, fluid, defect
 
 
+def _two_beam_radial():
+    """A radial two-beam medium (MIXED on RADIAL) and its fluid and defect maps, both centred."""
+    medium = two_beam_medium(
+        RADIAL, MIXED, Transport(MIXED.speed, MIXED.spin_exchange_rate, CELL_RADIUS)
+    )
+    r2 = RADIAL.r**2
+    fluid = NATIVE_FLUID[0] * np.exp(-2 * r2 / NATIVE_FLUID[1] ** 2)
+    defect = NATIVE_DEFECT[0] * np.exp(-2 * r2 / NATIVE_DEFECT[1] ** 2)
+    return medium, fluid, defect
+
+
 def _contrast_error(chi, reference, chi_zero):
     """The largest |chi - reference| over the largest |reference - chi_zero|, per line."""
     return {
@@ -525,16 +536,17 @@ def _contrast_error(chi, reference, chi_zero):
 
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
 @pytest.mark.parametrize(
-    ("method", "reference"),
+    ("method", "reference", "case"),
     [
-        ("native", "jax"),
-        pytest.param("cuda", "native", marks=needs_cuda),
-        pytest.param("metal", "native", marks=needs_metal),
+        ("native", "jax", _two_beam_plane),
+        ("native", "jax", _two_beam_radial),
+        pytest.param("cuda", "native", _two_beam_plane, marks=needs_cuda),
+        pytest.param("metal", "native", _two_beam_plane, marks=needs_metal),
     ],
 )
-def test_library_chi_maps_is_the_reference_solve(method, reference):
+def test_library_chi_maps_is_the_reference_solve(method, reference, case):
     """A library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
-    medium, fluid, defect = _two_beam_plane()
+    medium, fluid, defect = case()
     cold = {m: chi_maps(medium, fluid, defect, method=m) for m in (method, reference)}
     assert cold[method][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_KEPT)
     errors = _contrast_error(cold[method][0], cold[reference][0], medium.chi_zero)

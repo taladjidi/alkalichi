@@ -89,9 +89,12 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
 }
 
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
-// sizes, the mask's row segments, the scaled multiplier and the column-major tables. A medium of
-// two intensity axes is AK_E_SHAPE unless two_axes (every library passes true).
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false);
+// sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
+// column-major tables. A medium of two intensity axes is AK_E_SHAPE unless two_axes (every library
+// passes true); one with a convolution or a weight is AK_E_ARG unless dense (the CPU library, which
+// copies them itself).
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false,
+                       bool dense = false);
 // The node inverses (1 - tau S_k)^-1 and (1 - tau S0)^-1 of every class (on `threads` pool
 // threads); the caller keeps prepared false until its prepare is complete.
 void invert_tables(SlabTables& s, double tau, int32_t threads);

@@ -22,17 +22,20 @@ bool nodes_valid(const double* nodes, int64_t n_nodes) {
     return valid;
 }
 
-ak_status check_medium(const ak_slab_medium& m, bool two_axes) {
+ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool dense) {
     if (m.n_defect_nodes < 1) {
         return AK_E_SHAPE;
     }
     const bool defect = m.n_defect_nodes != 1; // its nodes are read
-    if (m.mask == nullptr || m.multiplier == nullptr || m.nodes == nullptr ||
-        m.generator == nullptr || m.outside == nullptr || (defect && m.defect_nodes == nullptr)) {
+    const bool fft = m.convolution == nullptr; // the multiplier is read
+    if (m.mask == nullptr || (fft && m.multiplier == nullptr) || m.nodes == nullptr ||
+        m.generator == nullptr || m.outside == nullptr || (defect && m.defect_nodes == nullptr) ||
+        (!dense && (!fft || m.weight != nullptr))) {
         return AK_E_ARG;
     }
-    if (!aligned(m.mask) || !aligned(m.multiplier) || !aligned(m.nodes) || !aligned(m.generator) ||
-        !aligned(m.outside) || (defect && !aligned(m.defect_nodes))) {
+    if (!aligned(m.mask) || (fft && !aligned(m.multiplier)) || !aligned(m.nodes) ||
+        !aligned(m.generator) || !aligned(m.outside) || (defect && !aligned(m.defect_nodes)) ||
+        !aligned(m.convolution) || !aligned(m.weight)) {
         return AK_E_ALIGN;
     }
     if (defect &&
@@ -169,8 +172,8 @@ void invert_tables(SlabTables& s, double tau, int32_t threads) {
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes) {
-    const ak_status checked = check_medium(m, two_axes);
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool dense) {
+    const ak_status checked = check_medium(m, two_axes, dense);
     if (checked != AK_OK) {
         return checked;
     }
@@ -179,7 +182,9 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes) {
     if (spans != AK_OK) {
         return spans;
     }
-    copy_multiplier(m.multiplier, s);
+    if (m.convolution == nullptr) {
+        copy_multiplier(m.multiplier, s);
+    }
     copy_tables(m, s);
     s.nodes.assign(m.nodes, m.nodes + s.n_nodes);
     if (s.n_defect > 1) {

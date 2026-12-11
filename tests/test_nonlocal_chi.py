@@ -75,6 +75,11 @@ PLANE_METHODS = [
     ),
     "jax",
 ]  # chi_map solvers of a plane grid
+RADIAL_METHODS = [PLANE_METHODS[0], "jax"]  # chi_map solvers of a radial grid
+CONSERVATION_RTOL = {
+    "jax": 1e-11,
+    "native": 2e-6,
+}  # max |1^T orbit delta| / max |delta| at tolerance 1e-10; native: its float32 Krylov basis (unit roundoff 6.0e-8), measured 6.8e-7 (M3 Max)
 SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
 AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
@@ -208,16 +213,23 @@ def test_medium_exposes_chi_zero_and_wavelength():
     assert medium.wavelength == pytest.approx(D2_WAVELENGTH, rel=1e-9)
 
 
-def test_ground_population_is_conserved():
+@pytest.mark.parametrize("method", RADIAL_METHODS)
+def test_ground_population_is_conserved(method):
     medium = nonlocal_medium(
         RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
     )
-    _, state = chi_map(medium, gaussian(RADIAL.r, 1.0, WAIST), tolerance=1e-10)
+    _, state = chi_map(
+        medium, gaussian(RADIAL.r, 1.0, WAIST), tolerance=1e-10, method=method
+    )
     deviation = np.asarray(state.deviation)
     # The total of every sublevel is 1^T orbit delta: weight each kept population by its multiplicity.
     total = np.einsum("g,vg...->v...", CONSERVING_TABLE.orbit.sum(axis=0), deviation)
-    assert np.abs(total).max() <= 1e-11 * np.abs(deviation).max()
-    np.testing.assert_array_equal(deviation[..., RADIAL.r >= CELL_RADIUS], 0.0)
+    assert np.abs(total).max() <= CONSERVATION_RTOL[method] * np.abs(deviation).max()
+    match method:
+        case "jax":
+            np.testing.assert_array_equal(deviation[..., RADIAL.r >= CELL_RADIUS], 0.0)
+        case _:  # the library's state holds the cell's nodes only
+            assert deviation.shape[-1] == np.count_nonzero(RADIAL.r < CELL_RADIUS)
 
 
 CONVOLUTIONS = [0]  # host-side count of kernel convolutions, one per GMRES matvec
@@ -234,9 +246,11 @@ def _counting_convolve(field, inner):
 
 
 def _convolutions(medium, intensity, initial):
-    """chi_map at tolerance 1e-10 and the number of kernel convolutions it took."""
+    """chi_map ("jax") at tolerance 1e-10 and the number of kernel convolutions it took."""
     CONVOLUTIONS[0] = 0
-    chi, state = chi_map(medium, intensity, initial=initial, tolerance=1e-10)
+    chi, state = chi_map(
+        medium, intensity, initial=initial, tolerance=1e-10, method="jax"
+    )
     jax.effects_barrier()
     return chi, state, CONVOLUTIONS[0]
 

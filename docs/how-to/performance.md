@@ -139,10 +139,10 @@ times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier
 
 | `method=` | Runs | Use it |
 |---|---|---|
-| `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window, one beam or two, when the extension is built (`uv sync` builds it) and `"metal"` is not picked |
+| `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window or a radial grid, one beam or two, when the extension is built (`uv sync` builds it) and `"metal"` is not picked |
 | `"cuda"` | the same solve on an NVIDIA GPU in float32, one beam or two, each class accepted there by a measured margin or checked in float64, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`) |
 | `"metal"` | GMRES in float32 on the Mac GPU, one beam or two, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box (`METAL_MIN_BOX_PIXELS`; 80² with two beams, `TWO_BEAM_METAL_MIN_BOX_PIXELS`) at a tolerance above 2·10⁻⁶ (built by default there, {doc}`nonlocal-slab`) |
-| `"jax"` | JAX on the CPU | fallback; the only one on a radial grid, with `axial_redistribution` or without the extension; `chi_map` cannot be called under `jax.jit` (it sums the intensity with NumPy) |
+| `"jax"` | JAX on the CPU | fallback; the only one with `axial_redistribution` or without the extension; `chi_map` cannot be called under `jax.jit` (it sums the intensity with NumPy) |
 
 (slab-times)=
 #### Slab times
