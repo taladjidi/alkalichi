@@ -530,8 +530,6 @@ def test_default_method_and_fallback(monkeypatch):
     radial, radial_radius = _radial_medium(RADIAL_POINTS)
     radial_intensity = gaussian(radial_radius, POWER, WAIST)
     assert _default_method(radial, radial_intensity, SOLVE_TOLERANCE) == "native"
-    monkeypatch.setattr(nonlocal_chi, "RADIAL_NATIVE_MAX_NODES", RADIAL_POINTS - 1)
-    assert _default_method(radial, radial_intensity, SOLVE_TOLERANCE) == "jax"
     traced = []
     jax.jit(lambda i: traced.append(_default_method(medium, i, SOLVE_TOLERANCE)) or i)(
         intensity

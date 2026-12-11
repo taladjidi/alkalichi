@@ -1,9 +1,10 @@
 # The radial two-beam march, `native` against `jax` (2026-12-11)
 
 `chi_maps` on a radial grid solves in the compiled extension since 8751c54: the nodes laid
-out on rows of `RADIAL_ROW`, the convolution a dense matrix over the cell's nodes. These are
-the timings behind `RADIAL_ROW`, `RADIAL_NATIVE_MAX_NODES` (`alkalichi/nonlocal_chi.py`) and
-the "twice as fast" of `docs/how-to/nonlocal-slab.md`.
+out on rows of `RADIAL_ROW`. The first sections time that tree, where the convolution was a
+dense matrix over the cell's nodes; the last one times the hierarchical (HODLR) convolution
+that replaced it, and is the source of `RADIAL_ROW`, `RADIAL_THREADS`
+(`alkalichi/nonlocal_chi.py`) and of the ratios in `docs/how-to/nonlocal-slab.md`.
 
 ## Configuration
 
@@ -29,7 +30,7 @@ the "twice as fast" of `docs/how-to/nonlocal-slab.md`.
 | 8192 (10 slabs) | 3.56 s | 3.51 s | 63.6 s | 64.5 s | 13.0 GB | 11.0 GB |
 
 `native` is 2.7 times faster at 2048 nodes, 1.6 times at 4096 and level with `jax` at 8192:
-`method=None` picks it up to `RADIAL_NATIVE_MAX_NODES` = 4096 nodes.
+`method=None` picked it up to 4096 nodes on that tree.
 
 The `native` warm slab by stage (ms), and its operator calls:
 
@@ -48,3 +49,57 @@ Warm slab at 2048 nodes against `RADIAL_ROW`:
 | `RADIAL_ROW` | 16 | 32 | 128 | 256 | 512 | 1024 | 2048 |
 |---|---|---|---|---|---|---|---|
 | Warm slab (ms) | 253 | 254 | 240 | 200–205 | 214 | 238 | 283 |
+
+## After the hierarchical convolution (07957c4)
+
+The extension now applies the convolution as the JAX solve does, in hierarchical low-rank
+form (`native/cpu/hierarchical.cpp`), inverts only the table nodes the window touches,
+keeps the drive table between slabs, runs on 10 threads (`RADIAL_THREADS`) with
+`RADIAL_ROW` = 128 and sweeps in chunks of 2048. Same march and machine as above, 20 slabs
+at every size, one run each through the job queue, load average 3.2 to 9.1 at the starts.
+Raw output of the 4096 to 16384 rows: [2026-12-11-radial-hodlr.log](2026-12-11-radial-hodlr.log).
+The 2048 row is an earlier run of the same patches: `native` on 272f57f plus the series
+(load 5.1), `jax` on 8751c54 (load 4.6 to 5.0; the JAX path is the same code).
+
+| Nodes | Warm slab, `native` | Warm slab, `jax` | Ratio | Operator calls, `native`, warm median | Convolutions, `jax`, warm median |
+|---|---|---|---|---|---|
+| 2048 | 50.7 ms | 595 ms | 11.7 | 412 | 506 |
+| 4096 | 202 ms | 2.34 s | 11.6 | 841 | 1066 |
+| 8192 | 1.02 s | 7.93 s | 7.8 | 1347 | 1840 |
+| 16384 | 4.29 s | 28.6 s | 6.7 | 2671 | 3380 |
+
+`native` is faster at every size, so `method=None` picks it on a radial grid of any size
+(`RADIAL_NATIVE_MAX_NODES` is gone). Peak RSS was not measured in these runs.
+
+The `native` warm slab by stage (ms, medians):
+
+| Nodes | Pass 1 (rows) | HODLR product | Pass 3 (rows) | GMRES and sweeps | Setup |
+|---|---|---|---|---|---|
+| 4096 | 40 | 121 | 8.5 | 25 | 3.7 |
+| 8192 | 129 | 748 | 29 | 97 | 6.3 |
+| 16384 | 451 | 3347 | 106 | 364 | 11 |
+
+`RADIAL_THREADS` and `RADIAL_ROW` come from this sweep at 2048 nodes (warm `slab_solve`,
+ms, one run each, load average 3.3 to 6.2, with the sweep chunk still at 8192; raw output:
+[2026-12-11-radial-hodlr-sweep.log](2026-12-11-radial-hodlr-sweep.log)):
+
+| Threads | `RADIAL_ROW` 128 | 192 | 256 |
+|---|---|---|---|
+| 6 | 68.3 | 68.8 | 73.9 |
+| 8 | 62.7, 66.4 | 67.3 | 64.0, 69.6 |
+| 10 | 62.6 | 63.1 | 76.5 |
+| 12 | 65.8 | – | 73.0 |
+| 16 | 149.8 | – | 107.0 |
+
+Ten threads on rows of 128 are the fastest or level with it; at 16 threads the M3 Max's
+four efficiency cores straggle in the short passes. With the chunk of 2048, 10 threads take
+46.6 and 47.6 ms and 12 threads 45.8 ms (same log). The header of
+`2026-12-11-radial-hodlr.log` prints `threads 16`, the library's default: on a radial grid
+the solve takes `min(RADIAL_THREADS, N_THREADS)` = 10 whatever the script prints.
+
+Two things are left open. The time per operator call triples from 4096 to 8192 nodes, for
+twice the nodes (0.23 ms a call, then 0.75 ms; 1.6 ms at 16384). And the calls of a slab
+climb along the march to the cold count and past it: at 4096 nodes 1074 calls on the cold
+slab, 330 on the first extrapolated one and 965 sixteen slabs in; on the last slab 2260
+against 1087 cold at 8192 nodes and 4565 against 1091 at 16384. A plane window's calls
+stay level along a march (`2026-12-09-mac-slab.md`).
