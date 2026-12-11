@@ -448,12 +448,30 @@ void narrow_chunk(const double* in, float* out, int64_t n, int64_t c) {
     }
 }
 
+// Chunk c of out = in, or out += scale in (summed in float64, rounded to the state's T) if `add`.
+template <typename T>
+void widen_chunk(const float* in, T* out, int64_t n, bool add, double scale, int64_t c) {
+    const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
+    for (int64_t i = c * CONVERT_CHUNK; i < end; ++i) {
+        out[i] = add ? static_cast<T>(out[i] + scale * static_cast<double>(in[i])) : in[i];
+    }
+}
+
 } // namespace
 
 void narrow(const double* in, float* out, int64_t n, int32_t threads) {
     parallel_for(convert_chunks(n), threads, 1,
                  [=](int64_t c, int32_t) { narrow_chunk(in, out, n, c); });
 }
+
+template <typename T>
+void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double scale) {
+    parallel_for(convert_chunks(n), threads, 1,
+                 [=](int64_t c, int32_t) { widen_chunk(in, out, n, add, scale, c); });
+}
+
+template void widen<float>(const float*, float*, int64_t, int32_t, bool, double);
+template void widen<double>(const float*, double*, int64_t, int32_t, bool, double);
 
 // The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
 // entries per node (slab_pixel.h Corners; native/cpu/slab_operator.cpp corners): slab.h.
@@ -509,21 +527,6 @@ template <typename T>
 void form_start(const Start<T>& start, int64_t v, float* out, int64_t n, int32_t threads) {
     parallel_for(convert_chunks(n), threads, 1,
                  [&start, v, out, n](int64_t c, int32_t) { start_chunk(start, v * n, out, n, c); });
-}
-
-// Chunk c of out = in, or out += scale in (summed in float64, rounded to the state's T) if `add`.
-template <typename T>
-void widen_chunk(const float* in, T* out, int64_t n, bool add, double scale, int64_t c) {
-    const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
-    for (int64_t i = c * CONVERT_CHUNK; i < end; ++i) {
-        out[i] = add ? static_cast<T>(out[i] + scale * static_cast<double>(in[i])) : in[i];
-    }
-}
-
-template <typename T>
-void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double scale) {
-    parallel_for(convert_chunks(n), threads, 1,
-                 [=](int64_t c, int32_t) { widen_chunk(in, out, n, add, scale, c); });
 }
 
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy] over the classes and ground states,
@@ -1112,7 +1115,7 @@ double slab_dwell_time(const MetalSlab& s, const double* intensity, int32_t thre
 }
 
 // The radial solve (radial.h) after the setup of solve: the start in float32, every class on the
-// device, delta widened into the state, chi on the host; the report and stats as solve's.
+// device and checked in float64 on the host, chi on the host; the report and stats as solve's.
 template <typename T>
 void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
                   const double* table, int32_t threads, double started, T* deviation, double* chi,
@@ -1127,20 +1130,25 @@ void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
         }
     }
     const double setup_ms = now_ms() - started;
-    const RadialResult r = radial_solve(s, p, table, report.tau, start.count > 0, threads);
+    const RadialResult r =
+        radial_solve(s, p, table, report.tau, start.count > 0, threads, deviation);
     const double solved = now_ms();
-    widen(radial_delta(s), deviation, s.n_velocity * n, threads, false, 1.0);
     read_chi(s, p, deviation, chi, threads);
     report.stage_ms[STAGE_READOUT] = now_ms() - solved;
-    report.residual = r.residual;
+    const int64_t worst = worst_class(r.residual);
+    report.residual = r.residual[static_cast<std::size_t>(worst)];
     report.operator_calls = r.calls;
     report.stage_ms[STAGE_GPU] = r.gpu_ms;
+    report.stage_ms[STAGE_CHECK] = r.check_ms;
     report.stage_ms[STAGE_SETUP] = setup_ms + r.drive_ms + r.block_ms;
     s.stats = {};
     s.stats.round_trips = r.trips;
+    s.stats.checks = r.checks;
+    s.stats.refinements = r.refinements;
     s.stats.gpu_ms = r.gpu_ms;
+    s.stats.check_ms = r.check_ms;
     s.stats.wall_ms = now_ms() - started;
-    s.stats.worst_class = r.worst;
+    s.stats.worst_class = worst;
 }
 
 // Every class on the lanes (or the radial solve), the checks, the corrections, then chi; the

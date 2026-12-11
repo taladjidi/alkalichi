@@ -12,6 +12,10 @@
 // block's product plus left @ (its partner's send) of every level. Both run as pool tasks; each
 // sum runs in a fixed order, so the product is the same at any thread count.
 
+// Widest product kernel: a send or receive of more columns goes by pairs, reading the factors once
+// per pair, so a wide field goes faster in blocks of this many columns.
+constexpr int64_t MAX_PRODUCT_WIDTH = 12;
+
 // One send task: rank rows [first, last) of block (level, half), half = 2 p + c in [0, 2^(l+1)).
 struct SendTask {
     int64_t level, half, first, last;

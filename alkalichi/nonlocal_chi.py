@@ -1670,7 +1670,8 @@ def chi_map(
     box pixels at a tolerance above metal.DEVICE_MARGIN): float32 GMRES on the
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
-    refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class);
+    refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class;
+    every class of a radial slab is checked, with no margin);
     its state is on the host as "native"'s, float32 at a tolerance above 2e-6
     (metal.state_dtype); "jax" is the jitted JAX
     GMRES. All solve the same system to the same tolerance: their chi agree to within

@@ -3,13 +3,14 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "slab.h"
 
 // The radial slab solve on the Apple GPU (radial.cpp, radial.metal): a slab whose convolution is
 // a HODLR matrix (ak_slab_medium convolution) solves every velocity class at once, in lockstep,
-// one command buffer per GMRES cycle; its setup (tau, drives, warm start, coarse block) and readout
-// stay on the host in float64.
+// one command buffer per GMRES cycle; its setup (tau, drives, warm start, coarse block), its
+// float64 check of each class and readout stay on the host.
 
 constexpr int32_t RADIAL_RESTART = 32;    // longest Krylov cycle (radial.metal state arrays)
 constexpr int64_t RADIAL_BLOCK = 2048;    // largest coarse block g p: 8 KiB of group memory
@@ -30,16 +31,20 @@ double radial_dwell_time(const MetalSlab& s, const double* intensity, int32_t th
 float* radial_start(MetalSlab& s, int32_t restart);
 
 struct RadialResult {
-    double residual = 0.0; // the worst class's |r| / (tau |d|), plus the float32 margin
-    int64_t calls = 0, worst = 0, trips = 0;
-    double gpu_ms = 0.0, block_ms = 0.0, drive_ms = 0.0;
+    // [V] float64 |b - A delta| / (tau |d|), 0 for a class without drive
+    std::vector<double> residual;
+    int64_t calls = 0, trips = 0;        // float32 device applications, command buffers
+    int64_t checks = 0, refinements = 0; // float64 class checks, correction solves
+    double gpu_ms = 0.0, block_ms = 0.0, drive_ms = 0.0, check_ms = 0.0;
 };
 
 // Every class after prepare (or lookup_nodes and finish_prepare at tau) and radial_start: warm
-// from the start unless cold; delta = M y in radial_delta. table: drive_table.
+// from the start unless cold, delta = M y into `deviation` [V][g][P] in the state's T (float or
+// double), then each class checked in float64 as stored; a class above p.tolerance gets up to
+// AK_METAL_REFINEMENTS correction solves and keeps its residual if still above. table:
+// drive_table.
+template <typename T>
 RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* table, double tau,
-                          bool warm, int32_t threads);
-// delta [V][g][P] of the last radial_solve.
-const float* radial_delta(const MetalSlab& s);
+                          bool warm, int32_t threads, T* deviation);
 
 #endif // ALKALICHI_METAL_RADIAL_H
