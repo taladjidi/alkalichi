@@ -211,7 +211,7 @@ the solve: Gram-Schmidt passes, basis column reads and writes, Givens updates an
 | box GPU | radial 2048, dense | 0.313 | 0.189 | 3 % |
 | box GPU | radial 2048, hierarchical | 0.121 | 0.069 | |
 
-Native rows: `--method native` (`chi_map`'s default on a plane window), 16 threads, best of 3 (2 at
+Native rows: `--method native` (`chi_map`'s default on a plane window, and on a radial grid of up to 4096 nodes), 16 threads, best of 3 (2 at
 512²), load average 13.5-18 from a JAX 512² march on the same Mac; the JAX solve timed beside them
 took 4.80 / 2.64 s at 128² (load 15). The native solve takes 198 operator calls cold and 131 warm
 (it skips the zero initial residual and keeps M y from the last residual call); "solver share" there
