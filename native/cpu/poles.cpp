@@ -20,9 +20,7 @@
 namespace {
 
 constexpr double COND_MAX_DEFAULT = 1e8; // ak_context.cond_max == 0 means this (backend.h)
-constexpr int LAPACK_WORK_PER_RANK = 64; // lwork = 64 k: dgeev (>= 4 k); >= 2 k for schur.h
 constexpr int ZGECON_WORK_PER_RANK = 2;  // zgecon WORK: 2 k complex, RWORK: 2 k real (LAPACK)
-constexpr int FORTRAN_ONE = 1;           // 1-based index of the first row
 constexpr int SCHUR_ROWS = 3;            // rows [q, Re t, Im t] carried through schur.h
 constexpr double CLUSTER_RTOL = 1e-8;    // relative to max|mu|: closer poles share f (N5 spec)
 constexpr int N_POLE_OUTPUTS = 5;        // mu, gamma, slope, cubic, status (ak_poles)

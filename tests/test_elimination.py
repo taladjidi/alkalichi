@@ -37,6 +37,7 @@ RABI = (
     1e8,
     1e10,
 )  # rad/s; Omega of each line, from the Omega = 0 edge to saturation
+GROWTH_RTOL = 1e-9  # of the item's largest |eigenvalue|; per-block against embedded-generator eigenvalues differ by 8.6e-12 of max(|Re|, 1 s^-1) (measured at d47d738, M3 Max)
 SPLIT_RTOL = 1e-11  # of max |dense|; measured worst 1.5e-13 (generator), 1.2e-14 (edge slopes) (M3 Max)
 TABLE_RTOL = (
     1e-11  # of max |dense| per item; the same items as SPLIT_RTOL, through the builders
@@ -215,13 +216,13 @@ def test_reduced_two_beam_split_is_the_projected_dense_elimination(path):
             generator, rows = elimination.node_map(
                 jnp.asarray(rabi), factors=factors, split=split.blocks, edge=True
             )
+            generator, rows = pumping._plain_schur_where_growing(
+                generator, rows, jnp.asarray(rabi), split, factors, True
+            )  # as _eliminate
         case "native":
-            generator, rows = elimination.native_nodes(rabi, factors, split.blocks)
+            generator, rows = pumping._native_split_nodes(rabi, split, factors)
         case _:
             raise ValueError(path)
-    generator, rows = pumping._plain_schur_where_growing(
-        generator, rows, jnp.asarray(rabi), split, factors, True
-    )  # as _eliminate
     for n, pair in enumerate(rabi):
         for k, detuning in enumerate(detunings):
             dense = pumping._two_beam_class(
@@ -386,9 +387,89 @@ def test_native_kernel_reports_a_zero_pivot():
     block = split.blocks[0]
     factors = elimination.all_class_factors(split.blocks, _class_detunings(2))[0]
     packed = np.zeros_like(elimination._packed_factors(factors))
+    rabi = _rabi_pairs()
     rows_o = np.zeros((block.d_oo.shape[-1], 2 * (len(TWO_BEAM_LINES) + 1)))
     with pytest.raises(ValueError, match="zero pivot in S_O or K at item 0"):
-        native.pumping_nodes(packed, rows_o, _rabi_pairs(), block.a.shape[-1])
+        native.pumping_nodes(
+            packed,
+            rows_o,
+            rabi,
+            block.a.shape[-1],
+            np.full((rabi.shape[0], packed.shape[0]), native.PumpingMode.CORRECTED),
+        )
+
+
+def _native_setup(reduce: bool):
+    """Split, class factors and Rabi pairs of the two-beam test setup."""
+    basis, kwargs = _two_beam_setup()
+    split = _two_beam_split(basis, kwargs, reduce=reduce)
+    factors = elimination.all_class_factors(split.blocks, _class_detunings(2))
+    return split, factors, _rabi_pairs()
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("reduce", [True, False])
+def test_native_growth_is_the_largest_real_eigenvalue(reduce):
+    """The kernel's growth is the largest real part of the generator's eigenvalues; one item of the set grows."""
+    split, factors, rabi = _native_setup(reduce)
+    generator, _, growth = elimination.native_nodes(rabi, factors, split.blocks)
+    reference = np.linalg.eigvals(generator)
+    scale = np.abs(reference).max(-1)
+    assert (np.abs(growth - reference.real.max(-1)) <= GROWTH_RTOL * scale).all()
+    assert (growth > pumping.GROWTH_RATE_LIMIT).sum() == 1
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("reduce", [True, False])
+def test_native_plain_items_are_the_plain_schur_complement(reduce):
+    """Plain mode is node_map(slaving_correction=False) on the chosen items; the others are zero, growth -inf."""
+    split, factors, rabi = _native_setup(reduce)
+    plain = np.zeros((rabi.shape[0], len(CLASS_DETUNINGS)), dtype=bool)
+    plain[::2] = True
+    generator, rows, growth = elimination.native_nodes(
+        rabi, factors, split.blocks, plain=plain
+    )
+    reference, reference_rows = elimination.node_map(
+        jnp.asarray(rabi),
+        factors=factors,
+        split=split.blocks,
+        edge=True,
+        slaving_correction=False,
+    )
+    assert _deviation(generator[plain], np.asarray(reference)[plain]) < SPLIT_RTOL
+    assert _deviation(rows[plain], np.asarray(reference_rows)[plain]) < SPLIT_RTOL
+    assert not generator[~plain].any()
+    assert not rows[~plain].any()
+    assert (growth[~plain] == -np.inf).all()
+    assert np.isfinite(growth[plain]).all()
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("reduce", [True, False])
+def test_native_split_nodes_is_the_jax_path(reduce):
+    """_native_split_nodes equals node_map followed by _plain_schur_where_growing."""
+    split, factors, rabi = _native_setup(reduce)
+    generator, rows = pumping._native_split_nodes(rabi, split, factors)
+    jax_generator, jax_rows = elimination.node_map(
+        jnp.asarray(rabi), factors=factors, split=split.blocks, edge=True
+    )
+    jax_generator, jax_rows = pumping._plain_schur_where_growing(
+        jax_generator, jax_rows, jnp.asarray(rabi), split, factors, True
+    )
+    assert _deviation(generator, jax_generator) < SPLIT_RTOL
+    assert _deviation(rows, jax_rows) < SPLIT_RTOL
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_native_growth_of_a_non_finite_generator_is_infinite():
+    """NaN factors give a NaN generator: every growth is +inf, and the call does not raise."""
+    split, factors, rabi = _native_setup(True)
+    block = split.blocks[0]
+    packed = np.full_like(elimination._packed_factors(factors[0]), np.nan)
+    rows_o = np.zeros((block.d_oo.shape[-1], 2 * (len(TWO_BEAM_LINES) + 1)))
+    mode = np.full((rabi.shape[0], packed.shape[0]), native.PumpingMode.CORRECTED)
+    growth = native.pumping_nodes(packed, rows_o, rabi, block.a.shape[-1], mode)[2]
+    assert (growth == np.inf).all()
 
 
 def _no_split(*args, **kwargs):

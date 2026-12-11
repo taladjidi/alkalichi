@@ -14,6 +14,7 @@ combination of host arrays on the library's threads (ak_combine), as a march sta
 """
 
 import ctypes
+import enum
 import functools
 import importlib
 import importlib.metadata
@@ -63,7 +64,17 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 27  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+
+
+class PumpingMode(enum.IntEnum):
+    """What pumping_nodes computes for an item (PumpingMode in native/cpu/pumping.h)."""
+
+    CORRECTED = 0  # the generator (A + BY) K^-1 and its rows
+    PLAIN = 1  # K = 1: the plain Schur complement A + BY and its rows
+    SKIP = 2  # nothing: generator and rows 0, growth -inf
+
+
+ABI_VERSION = 28  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -1373,8 +1384,12 @@ def pole_sums_jvp(
 
 
 def pumping_nodes(
-    factors: np.ndarray, rows_o: np.ndarray, rabi: np.ndarray, k: int
-) -> tuple[np.ndarray, np.ndarray]:
+    factors: np.ndarray,
+    rows_o: np.ndarray,
+    rabi: np.ndarray,
+    k: int,
+    mode: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per-item stage of elimination._block_pumping on one block, every class and node, one FFI call.
 
     The kernel (native/cpu/pumping.cpp) runs one thread per physical core, classes outermost,
@@ -1385,10 +1400,13 @@ def pumping_nodes(
         rows_o: Real rows on the optical coherences, Re then Im, transposed: [n_o, 2 (L + 1)].
         rabi: Rabi frequencies per node and line, rad/s, [N, L].
         k: Slow coordinates of the block.
+        mode: PumpingMode per node and class, int32 [N, V].
 
     Returns:
         Generator [N, V, k, k] and real rows [N, V, 2 (L + 1), k]: each readout per unit Omega
-        of its line, or its slope where that Omega is 0.
+        of its line, or its slope where that Omega is 0; growth [N, V]: largest real part of the
+        generator's eigenvalues, s^-1 (inf when the generator is not finite, -inf on a skipped
+        item).
 
     Raises:
         RuntimeError: If the library is not available.
@@ -1400,14 +1418,18 @@ def pumping_nodes(
         jax.ShapeDtypeStruct(
             (rabi.shape[0], factors.shape[0], rows_o.shape[1], k), jnp.float64
         ),
+        jax.ShapeDtypeStruct((rabi.shape[0], factors.shape[0]), jnp.float64),
     )
     call = jax.ffi.ffi_call(FFI_PUMPING, shapes, vmap_method="sequential")
     try:
         with jax.default_device(_cpu_device()):
-            generator, rows = call(
-                jnp.asarray(factors), jnp.asarray(rows_o), jnp.asarray(rabi)
+            generator, rows, growth = call(
+                jnp.asarray(factors),
+                jnp.asarray(rows_o),
+                jnp.asarray(rabi),
+                jnp.asarray(mode, dtype=jnp.int32),
             )
-        return np.asarray(generator), np.asarray(rows)
+        return np.asarray(generator), np.asarray(rows), np.asarray(growth)
     except jax.errors.JaxRuntimeError as error:
         # eager dispatch raises the kernel's InvalidArgument as JaxRuntimeError, not ValueError
         if "INVALID_ARGUMENT" in str(error):

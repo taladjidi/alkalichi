@@ -364,20 +364,58 @@ def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Array, Array]:
         rabi: Rabi frequencies per node and line, rad/s.
         split: elimination.fast_split of the table.
         factors: elimination.all_class_factors of the split's blocks and the class detunings.
-        edge: Whether a node may have a line at Omega = 0 (node_map; the native kernel takes
-            the slope wherever an Omega is exactly 0).
+        edge: Whether a node may have a line at Omega = 0 (node_map). With the library it is not
+            used: the native kernel takes the slope wherever an Omega is exactly 0.
 
     Returns:
         Generator (n_nodes, n_velocity, n_out, n_out) and rows (n_nodes, n_velocity,
         n_lines + 1, n_out), on the split's kept slow coordinates.
     """
     if native.available():
-        generator, rows = elimination.native_nodes(rabi, factors, split.blocks)
+        return _native_split_nodes(rabi, split, factors)
     else:
         generator, rows = elimination.node_map(
             rabi, factors=factors, split=split.blocks, edge=edge
         )
-    return _plain_schur_where_growing(generator, rows, rabi, split, factors, edge)
+        return _plain_schur_where_growing(generator, rows, rabi, split, factors, edge)
+
+
+def _native_split_nodes(rabi, split, factors) -> tuple[Array, Array]:
+    """elimination.native_nodes, with the plain Schur complement (K = 1) on the items whose generator grows.
+
+    The kernel returns every item's growth rate; the growing items alone are computed again, with K = 1.
+
+    Raises:
+        RuntimeError: If a generator still has an eigenvalue above GROWTH_RATE_LIMIT (a non-finite
+            generator counts as growing).
+    """
+    rabi = np.asarray(rabi, dtype=float)
+    generator, rows, growth = elimination.native_nodes(rabi, factors, split.blocks)
+    bad = growth > GROWTH_RATE_LIMIT
+    if bad.any():
+        nodes = np.flatnonzero(bad.any(axis=1))
+        plain, plain_rows, growth = elimination.native_nodes(
+            rabi[nodes], factors, split.blocks, plain=bad[nodes]
+        )
+        _check_growth(int((growth > GROWTH_RATE_LIMIT).sum()))
+        _put_plain(generator, rows, nodes, bad[nodes], plain, plain_rows)
+    return jnp.asarray(generator), jnp.asarray(rows)
+
+
+def _check_growth(still: int) -> None:
+    """Raise RuntimeError if still > 0 items grow after the plain Schur complement."""
+    if still > 0:
+        raise RuntimeError(
+            f"{still} items still have a generator eigenvalue above GROWTH_RATE_LIMIT = {GROWTH_RATE_LIMIT} s^-1"
+        )
+
+
+def _put_plain(generator, rows, nodes, mask, plain, plain_rows) -> None:
+    """Overwrite in place the items mask (n, n_velocity) of the nodes of generator and rows by the plain ones."""
+    generator[nodes] = np.where(
+        mask[..., None, None], np.asarray(plain), generator[nodes]
+    )
+    rows[nodes] = np.where(mask[..., None, None], np.asarray(plain_rows), rows[nodes])
 
 
 def _plain_schur_where_growing(
@@ -398,19 +436,10 @@ def _plain_schur_where_growing(
             edge=edge,
             slaving_correction=False,
         )
-        mask = bad[nodes]
         generator = np.array(generator)
         rows = np.array(rows)
-        generator[nodes] = np.where(
-            mask[..., None, None], np.asarray(plain), generator[nodes]
-        )
-        rows[nodes] = np.where(
-            mask[..., None, None], np.asarray(plain_rows), rows[nodes]
-        )
-    if (still := _growing(generator).sum()) > 0:
-        raise RuntimeError(
-            f"{still} items still have a generator eigenvalue above GROWTH_RATE_LIMIT = {GROWTH_RATE_LIMIT} s^-1"
-        )
+        _put_plain(generator, rows, nodes, bad[nodes], plain, plain_rows)
+    _check_growth(int(_growing(generator).sum()))
     return jnp.asarray(generator), jnp.asarray(rows)
 
 

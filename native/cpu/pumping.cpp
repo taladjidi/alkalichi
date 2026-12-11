@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 #include "pool.h"
@@ -46,7 +48,7 @@ struct Work {
     std::vector<double> data;
     std::vector<int> piv, kpiv;
     double *s, *tmp, *y, *e, *zu, *dy, *h, *w, *vx, *ro, *a1, *a2, *b, *kk, *m, *t1, *t2, *dq,
-        *quad, *dquad;
+        *quad, *dquad, *eig, *wr, *wi, *lapack;
 
     explicit Work(const Layout& l) : piv(l.n_o), kpiv(l.k) {
         const std::size_t oo = std::size_t(l.n_o) * l.n_o;
@@ -54,7 +56,8 @@ struct Work {
         const std::size_t ro_size = std::size_t(l.n_rows) * l.n_o;
         const std::size_t rk = std::size_t(l.n_rows) * l.k;
         const std::size_t kk_size = std::size_t(l.k) * l.k;
-        data.resize(2 * oo + 7 * ok + ro_size + 3 * rk + 4 * kk_size + l.k + 2 * l.n_pairs);
+        data.resize(2 * oo + 7 * ok + ro_size + 3 * rk + 4 * kk_size + l.k + 2 * l.n_pairs +
+                    kk_size + 2 * l.k + std::size_t(LAPACK_WORK_PER_RANK) * l.k);
         double* p = data.data();
         auto take = [&p](std::size_t count) {
             double* slice = p;
@@ -81,6 +84,10 @@ struct Work {
         dq = take(l.k);
         quad = take(l.n_pairs);
         dquad = take(l.n_pairs);
+        eig = take(kk_size);
+        wr = take(l.k);
+        wi = take(l.k);
+        lapack = take(std::size_t(LAPACK_WORK_PER_RANK) * l.k);
     }
 };
 
@@ -141,9 +148,43 @@ void readout_slope(const Layout& l, const double* f, const double* rabi, int32_t
     }
 }
 
-// One item: class factors f, Rabi frequencies rabi (n_lines); false on a zero pivot.
+// K = 1 + vu - vx y + w (q y + y - zu), the sums over lines and pairs weighted; needs w.y, w.w,
+// w.quad.
+void build_k(const Layout& l, const double* f, const double* rabi, Work& w) {
+    const int32_t n_o = l.n_o;
+    const int32_t k = l.k;
+    const int64_t oo = int64_t{n_o} * n_o;
+    const int64_t ok = int64_t{n_o} * k;
+    weighted_sum(ok, l.n_lines, rabi, f + l.vx, ok, w.vx);
+    weighted_sum(ok, l.n_lines, rabi, f + l.zu, ok, w.zu);
+    weighted_sum(oo, l.n_pairs, w.quad, f + l.q, oo, w.tmp);
+    small_gemm(n_o, k, n_o, w.tmp, w.y, w.e);
+    for (int64_t i = 0; i < ok; ++i) {
+        w.e[i] += w.y[i] - w.zu[i];
+    }
+    small_gemm(k, k, n_o, w.vx, w.y, w.t1);
+    small_gemm(k, k, n_o, w.w, w.e, w.t2);
+    const double* vu = f + l.vu;
+    for (int32_t i = 0; i < k * k; ++i) {
+        w.kk[i] = vu[i] - w.t1[i] + w.t2[i];
+    }
+    for (int32_t i = 0; i < k; ++i) {
+        w.kk[i + i * k] += 1.0;
+    }
+}
+
+// kk = the k x k identity.
+void identity(int32_t k, double* kk) {
+    std::fill(kk, kk + std::size_t(k) * k, 0.0);
+    for (int32_t i = 0; i < k; ++i) {
+        kk[i + i * k] = 1.0;
+    }
+}
+
+// One item: class factors f, Rabi frequencies rabi (n_lines), K = 1 if plain; false on a zero
+// pivot.
 bool pumping_item(const Layout& l, const double* f, const double* rows_o, const double* rabi,
-                  double* generator, double* rows, Work& w) {
+                  double* generator, double* rows, bool plain, Work& w) {
     const int32_t n_o = l.n_o;
     const int32_t k = l.k;
     const int32_t n_rows = l.n_rows;
@@ -169,22 +210,10 @@ bool pumping_item(const Layout& l, const double* f, const double* rows_o, const 
         std::copy(w.h, w.h + ok, w.w);
         small_getrs_t(n_o, k, w.s, w.piv.data(), w.w);
     }
-    // K = 1 + vu - vx y + w (q y + y - zu), the sums over lines and pairs weighted
-    weighted_sum(ok, l.n_lines, rabi, f + l.vx, ok, w.vx);
-    weighted_sum(ok, l.n_lines, rabi, f + l.zu, ok, w.zu);
-    weighted_sum(oo, l.n_pairs, w.quad, f + l.q, oo, w.tmp);
-    small_gemm(n_o, k, n_o, w.tmp, w.y, w.e);
-    for (int64_t i = 0; i < ok; ++i) {
-        w.e[i] += w.y[i] - w.zu[i];
-    }
-    small_gemm(k, k, n_o, w.vx, w.y, w.t1);
-    small_gemm(k, k, n_o, w.w, w.e, w.t2);
-    const double* vu = f + l.vu;
-    for (int32_t i = 0; i < k * k; ++i) {
-        w.kk[i] = vu[i] - w.t1[i] + w.t2[i];
-    }
-    for (int32_t i = 0; i < k; ++i) {
-        w.kk[i + i * k] += 1.0;
+    if (plain) {
+        identity(k, w.kk);
+    } else {
+        build_k(l, f, rabi, w);
     }
     if (small_getrf(k, w.kk, w.kpiv.data()) != 0) {
         return false;
@@ -233,6 +262,79 @@ bool pumping_item(const Layout& l, const double* f, const double* rows_o, const 
     return true;
 }
 
+// Largest real part of the eigenvalues of the k x k generator (row-major: its transpose has the
+// same eigenvalues), dgeev; +infinity if it is not finite or dgeev does not converge.
+double growth_rate(const ak_lapack& lap, int32_t k, const double* generator, Work& w) {
+    const std::size_t kk = std::size_t(k) * k;
+    constexpr double INF = std::numeric_limits<double>::infinity();
+    if (!std::all_of(generator, generator + kk, [](double x) { return std::isfinite(x); })) {
+        return INF;
+    } else {
+        std::copy(generator, generator + kk, w.eig);
+        const int lwork = LAPACK_WORK_PER_RANK * k;
+        int info = 0;
+        lap.dgeev("N", "N", &k, w.eig, &k, w.wr, w.wi, nullptr, &FORTRAN_ONE, nullptr, &FORTRAN_ONE,
+                  w.lapack, &lwork, &info);
+        return info != 0 ? INF : *std::max_element(w.wr, w.wr + k);
+    }
+}
+
+// Everything pumping_nodes needs to compute one item.
+struct PumpingJob {
+    const Layout& l;
+    const PumpingShape& shape;
+    const double* factors;
+    const double* rows_o;
+    const double* rabi;
+    const int32_t* mode;
+    double* generator;
+    double* rows;
+    double* growth;
+    const ak_lapack& lap;
+    std::vector<Work>& work;
+    std::atomic<int64_t>& failed;
+
+    // One item (class-outermost index): its outputs, or the smallest failed item recorded.
+    void operator()(int64_t item, int32_t thread) const {
+        const int64_t kk = int64_t{l.k} * l.k;
+        const int64_t rk = int64_t{l.n_rows} * l.k;
+        const int64_t c = item / shape.n_nodes;
+        const int64_t node = item % shape.n_nodes;
+        const int64_t out = node * shape.n_classes + c;
+        double* g = generator + out * kk;
+        double* r = rows + out * rk;
+        switch (static_cast<PumpingMode>(mode[out])) {
+        case PumpingMode::Skip:
+            std::fill(g, g + kk, 0.0);
+            std::fill(r, r + rk, 0.0);
+            growth[out] = -std::numeric_limits<double>::infinity();
+            break;
+        case PumpingMode::Corrected:
+            compute(c, node, out, false, thread);
+            break;
+        case PumpingMode::Plain:
+            compute(c, node, out, true, thread);
+            break;
+        }
+    }
+
+    void compute(int64_t c, int64_t node, int64_t out, bool plain, int32_t thread) const {
+        const int64_t kk = int64_t{l.k} * l.k;
+        const int64_t rk = int64_t{l.n_rows} * l.k;
+        double* g = generator + out * kk;
+        if (pumping_item(l, factors + c * l.size, rows_o, rabi + node * l.n_lines, g,
+                         rows + out * rk, plain, work[thread])) {
+            growth[out] = growth_rate(lap, l.k, g, work[thread]);
+        } else {
+            // keep the smallest failed item, whichever thread finds it first
+            const int64_t item = c * shape.n_nodes + node;
+            int64_t seen = failed.load();
+            while ((seen < 0 || item < seen) && !failed.compare_exchange_weak(seen, item)) {
+            }
+        }
+    }
+};
+
 } // namespace
 
 int64_t pumping_factor_size(int32_t n_o, int32_t k, int32_t n_lines) {
@@ -240,7 +342,8 @@ int64_t pumping_factor_size(int32_t n_o, int32_t k, int32_t n_lines) {
 }
 
 int64_t pumping_nodes(const PumpingShape& shape, const double* factors, const double* rows_o,
-                      const double* rabi, double* generator, double* rows, int32_t n_threads) {
+                      const double* rabi, const int32_t* mode, double* generator, double* rows,
+                      double* growth, const ak_lapack& lap, int32_t n_threads) {
     const Layout l(shape.n_o, shape.k, shape.n_lines);
     const int64_t n_items = shape.n_classes * shape.n_nodes;
     const int32_t n_work = std::max(1, n_threads);
@@ -250,19 +353,8 @@ int64_t pumping_nodes(const PumpingShape& shape, const double* factors, const do
         work.emplace_back(l);
     }
     std::atomic<int64_t> failed{-1};
-    const int64_t kk = int64_t{l.k} * l.k;
-    const int64_t rk = int64_t{l.n_rows} * l.k;
-    parallel_for(n_items, n_work, ITEMS_PER_CHUNK, [&](int64_t item, int32_t thread) {
-        const int64_t c = item / shape.n_nodes;
-        const int64_t node = item % shape.n_nodes;
-        const int64_t out = node * shape.n_classes + c;
-        if (!pumping_item(l, factors + c * l.size, rows_o, rabi + node * l.n_lines,
-                          generator + out * kk, rows + out * rk, work[thread])) {
-            // keep the smallest failed item, whichever thread finds it first
-            int64_t seen = failed.load();
-            while ((seen < 0 || item < seen) && !failed.compare_exchange_weak(seen, item)) {
-            }
-        }
-    });
+    const PumpingJob job{l,         shape, factors, rows_o, rabi, mode,
+                         generator, rows,  growth,  lap,    work, failed};
+    parallel_for(n_items, n_work, ITEMS_PER_CHUNK, job);
     return failed.load();
 }
