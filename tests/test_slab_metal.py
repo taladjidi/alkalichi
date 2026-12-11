@@ -23,13 +23,19 @@ from alkalichi.nonlocal_chi import (
     _default_method,
     _slab,
     chi_map,
+    chi_maps,
     default_transport,
     nonlocal_medium,
+    two_beam_medium,
 )
+from alkalichi.pumping import build_two_beam_table
 from conftest import (
+    CHI_SLACK,
+    DARK_CHI_RTOL,
     LOOKUP_CASE_IDS,
     LOOKUP_CASES,
     OWNER_POWER as POWER,
+    OWNER_TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
@@ -100,6 +106,42 @@ BROKEN_ENTRY = (
     1,
     0,
 )  # (kx, ky) multiplier index moved by one ulp (tests/test_slab_cuda.py)
+RADIAL_EXTENT = (
+    25e-3  # m; radius of the one-beam radial grids (tests/test_slab_solve_native.py)
+)
+RADIAL_POINTS_CASES = (
+    64,
+    1024,
+)  # nodes of the one-beam radial tests: one 64-row leaf, and two 512-row leaves (hierarchical.LEAF_SIZE)
+RADIAL_INTENSITY_ARGUMENT = 1  # metal.slab_solve's positional index of the intensity
+RADIAL_TOLERANCE_ARGUMENT = (
+    5  # and of the tolerance (slab_id, intensity, thermal, readout, trace, tolerance)
+)
+RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/metal/radial.cpp GEMM_ROWS)
+FULL_BLOCK_POINTS = (
+    64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
+)
+FULL_BLOCK_CALLS = 4  # operator calls per class when Q = (A M)^-1: the first residual, one Arnoldi step and the next residual; float32 E^-1 leaves 7e-6 after that step, so some classes take a second cycle: 81 calls over 23 classes measured (M3 Max), 456 without the block
+TWO_BEAM_POINTS = (
+    2048  # nodes of the radial two-beam march: the fit's grid (profile_radial.py)
+)
+TWO_BEAM_RADIUS = 14e-3  # m; its radius (radial.py RADIUS)
+TWO_BEAM_DETUNINGS = (
+    -4e9,
+    2.5e9,
+)  # Hz; fluid and defect lines of profile_radial.py's table
+TWO_BEAM_FLUID_RANGE = (1e3, 3e6)  # W/m^2; its fluid axis (radial.py FLUID_TOP)
+TWO_BEAM_DEFECT_RANGE = (1e3, 3e8)  # W/m^2; its defect axis (radial.py DEFECT_TOP)
+TWO_BEAM_VELOCITIES = 3  # Doppler nodes: enough classes for the batched solve
+TWO_BEAM_FLUID = (4.5, 1.7e-3)  # W, m; radial.py FLUID_POWER, FLUID_WAIST
+TWO_BEAM_DEFECT = (
+    0.1,
+    80e-6,
+)  # W, m; radial.py DEFECT_WAIST at profile_radial.py's 0.1 W: it pumps the coarse block's nodes
+TWO_BEAM_ABSORPTION = (
+    0.97  # power ratio of consecutive slabs (tests/test_slab_solve_native.py)
+)
+TWO_BEAM_SLABS = 3  # slabs of the march: the cold one, then 2 warm
 
 
 def _beam(name, window, power, waist):
@@ -472,7 +514,7 @@ def test_exhausted_refinements_raise():
     table = medium.table
     slab_id = _slab(medium, "metal")
     with pytest.raises(
-        RuntimeError, match=r"class \d+ keeps a float64 residual .* after 3 refinements"
+        RuntimeError, match=r"class \d+ keeps a residual .* after 3 refinements"
     ):
         metal.slab_solve(
             slab_id, gaussian(radius, POWER, WAIST), table.thermal, table.readout,
@@ -490,9 +532,7 @@ def test_exhausted_refinements_name_the_worst_class():
     intensity = gaussian(radius, POWER, WAIST)
     start = np.array(library_solve(metal, medium, intensity).deviation)
     start[WORST_CLASS] = 0.0
-    with pytest.raises(
-        RuntimeError, match=rf"class {WORST_CLASS} keeps a float64 residual"
-    ):
+    with pytest.raises(RuntimeError, match=rf"class {WORST_CLASS} keeps a residual"):
         metal.slab_solve(
             _slab(medium, "metal"), intensity, table.thermal, table.readout, table.trace,
             SOLVE_TOLERANCE, KRYLOV_DIMENSION, 0, start,
@@ -630,12 +670,160 @@ def test_metal_without_library_raises(monkeypatch):
         metal.slab_stats(0)
 
 
-@needs_metal
-def test_radial_grid_raises():
+def _radial_medium(points):
+    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT, and its radius."""
     table = slab_table()
-    radial = nonlocal_medium(radial_grid(64, 25e-3), table, default_transport(table))
-    with pytest.raises(ValueError, match="'metal' needs a plane grid"):
-        chi_map(radial, np.zeros(64), method="metal")
+    grid = radial_grid(points, RADIAL_EXTENT)
+    return nonlocal_medium(grid, table, default_transport(table)), grid.r
+
+
+@needs_metal
+@pytest.mark.parametrize("points", RADIAL_POINTS_CASES)
+def test_radial_matches_native_cold_and_warm(points):
+    """The batched radial GMRES meets the tolerance in float64 and gives native's chi."""
+    medium, radius = _radial_medium(points)
+    intensity = gaussian(radius, POWER, WAIST)
+    native_cold, native_state = chi_map(medium, intensity, method="native")
+    native_warm, _ = chi_map(
+        medium, WARM_FACTOR * intensity, native_state, method="native"
+    )
+    cold, state = chi_map(medium, intensity, method="metal")
+    warm, warm_state = chi_map(medium, WARM_FACTOR * intensity, state, method="metal")
+    for chi, reference, solved, beam in (
+        (cold, native_cold, state, intensity),
+        (warm, native_warm, warm_state, WARM_FACTOR * intensity),
+    ):
+        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+        assert solved.residual <= SOLVE_TOLERANCE
+        true = operator_residuals(medium, beam, solved.deviation)
+        assert true.max() <= SOLVE_TOLERANCE  # the margin holds in float64
+
+
+@needs_metal
+def test_radial_full_block_is_the_direct_solve(monkeypatch):
+    """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
+    monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
+    medium, radius = _radial_medium(FULL_BLOCK_POINTS)
+    assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
+    intensity = gaussian(radius, POWER, WAIST)
+    solutions = []
+    solve = metal.slab_solve
+
+    def kept(*args, **kwargs):
+        solutions.append(solve(*args, **kwargs))
+        return solutions[-1]
+
+    monkeypatch.setattr(metal, "slab_solve", kept)
+    _, state = chi_map(medium, intensity, method="metal")
+    assert solutions[0].operator_calls <= FULL_BLOCK_CALLS * medium.table.n_velocity
+    assert (
+        operator_residuals(medium, intensity, state.deviation).max() <= SOLVE_TOLERANCE
+    )
+
+
+@needs_metal
+def test_radial_dark_slab_is_chi_zero():
+    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
+    chi, state = chi_map(medium, np.zeros_like(radius), method="metal")
+    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
+    np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
+    assert state.residual == 0.0
+
+
+def _record_lit_radial_solve(monkeypatch):
+    """Run a lit radial chi_map on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
+    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
+    calls = []
+    solve = metal.slab_solve
+    monkeypatch.setattr(
+        metal, "slab_solve", lambda *a, **k: calls.append((a, k)) or solve(*a, **k)
+    )
+    _, state = chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
+    monkeypatch.setattr(metal, "slab_solve", solve)
+    args, kwargs = calls[0]
+    return medium, solve, args, kwargs, state
+
+
+@needs_metal
+def test_radial_warm_dark_class_is_zero(monkeypatch):
+    """A radial class with a zero reference ends at delta 0 and residual 0 from a nonzero start, as the CPU's."""
+    _medium, solve, args, kwargs, state = _record_lit_radial_solve(
+        monkeypatch
+    )  # the medium owns the slab
+    dark = np.zeros_like(args[RADIAL_INTENSITY_ARGUMENT])
+    args = (
+        *args[:RADIAL_INTENSITY_ARGUMENT],
+        dark,
+        *args[RADIAL_INTENSITY_ARGUMENT + 1 :],
+    )
+    solution = solve(
+        *args, **{**kwargs, "initial": np.array(state.deviation), "overwrite": False}
+    )
+    assert solution.residual == 0.0
+    np.testing.assert_array_equal(np.asarray(solution.deviation), 0.0)
+
+
+@needs_metal
+def test_radial_refuses_host_check():
+    """A radial slab has no float64 check: host_check raises AK_E_SHAPE."""
+    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
+    metal.configure(host_check=True)
+    try:
+        with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+            chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
+    finally:
+        metal.configure(host_check=False)
+
+
+@needs_metal
+def test_radial_refuses_tolerance_at_the_margin(monkeypatch):
+    """A tolerance at or below the radial margin (metal.DEVICE_MARGIN is below it) raises AK_E_SHAPE."""
+    _medium, solve, args, kwargs, _ = _record_lit_radial_solve(
+        monkeypatch
+    )  # the medium owns the slab
+    args = (
+        *args[:RADIAL_TOLERANCE_ARGUMENT],
+        metal.DEVICE_MARGIN,
+        *args[RADIAL_TOLERANCE_ARGUMENT + 1 :],
+    )
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        solve(*args, **kwargs)
+
+
+@needs_metal
+def test_radial_leaf_off_the_tile_raises():
+    medium, radius = _radial_medium(RADIAL_OFF_LEAF_POINTS)
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
+
+
+def _two_beam_march(method):
+    """Chi of each slab of a radial two-beam march whose narrow defect beam sits on the axis."""
+    table = build_two_beam_table(
+        OWNER_TEMPERATURE, *TWO_BEAM_DETUNINGS, fluid_range=TWO_BEAM_FLUID_RANGE,
+        defect_range=TWO_BEAM_DEFECT_RANGE, points_per_decade=1, n_velocity=TWO_BEAM_VELOCITIES,
+    )  # fmt: skip
+    grid = radial_grid(TWO_BEAM_POINTS, TWO_BEAM_RADIUS)
+    medium = two_beam_medium(grid, table, default_transport(table))
+    maps, state = [], None
+    for k in range(TWO_BEAM_SLABS):
+        drop = TWO_BEAM_ABSORPTION**k
+        fluid = gaussian(grid.r, TWO_BEAM_FLUID[0] * drop, TWO_BEAM_FLUID[1])
+        defect = gaussian(grid.r, TWO_BEAM_DEFECT[0] * drop, TWO_BEAM_DEFECT[1])
+        chi, state = chi_maps(medium, fluid, defect, state, method=method)
+        assert state.residual <= SOLVE_TOLERANCE
+        maps.append(chi)
+    return medium, maps
+
+
+@needs_metal
+def test_radial_two_beam_march_matches_native():
+    medium, native_maps = _two_beam_march("native")
+    _, metal_maps = _two_beam_march("metal")
+    for chi, reference in zip(metal_maps, native_maps, strict=True):
+        for line, zero in medium.chi_zero.items():
+            error = chi_error(chi[line], reference[line], zero)
+            assert error <= CHI_SLACK * SOLVE_TOLERANCE
 
 
 def test_check_even_rejects_one_odd_entry():

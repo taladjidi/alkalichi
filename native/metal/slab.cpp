@@ -18,6 +18,7 @@
 #include "export.h"
 #include "kernels_source.h"
 #include "pool.h"
+#include "radial.h"
 #include "slab_fine.h"
 #include "slab_pixel.h"
 #include "slab_registry.h"
@@ -28,6 +29,7 @@ constexpr int FFT_FORWARD = -1, FFT_INVERSE = 1; // VkFFTAppend directions
 constexpr uint64_t COALESCED_BYTES = 16;     // VkFFT coalescedMemory: 32 or 64 split an axis of the
                                              // 1125^2 box (2026-12-03-metal-kernels.md)
 constexpr int64_t LOOKUP_ROWS = 16;          // window rows per pool chunk of the node lookup
+constexpr int64_t NARROW_NODES = 64;         // g x g inverses per pool chunk of their float32 copy
 constexpr std::size_t MIN_BUFFER_BYTES = 16; // least bytes of a buffer: none is made empty
 constexpr uint32_t MULTIPLY_GROUP_X = 64, MULTIPLY_GROUP_Y = 4; // threads of a multiply group
 
@@ -75,7 +77,10 @@ std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
            std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
            "u\n#define FINE_TAPS " + std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " +
-           std::to_string(FINE_FIRST) + "\n";
+           std::to_string(FINE_FIRST) + "\n#define RADIAL_RESTART " +
+           std::to_string(RADIAL_RESTART) + "\n#define RADIAL_BLOCK " +
+           std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " + std::to_string(RADIAL_SIMDS) +
+           "\n";
 }
 
 // slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
@@ -115,6 +120,12 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
             const std::string name = "dots_" + std::to_string(b + 1);
             k->dots[b] = Owned(pipeline(device, l, name.c_str()));
         }
+        k->radial_pixels = Owned(pipeline(device, l, "radial_pixels"));
+        k->radial_block = Owned(pipeline(device, l, "radial_block"));
+        k->radial_gemm = Owned(pipeline(device, l, "radial_gemm"));
+        k->radial_arnoldi = Owned(pipeline(device, l, "radial_arnoldi"));
+        k->radial_update = Owned(pipeline(device, l, "radial_update"));
+        k->radial_residual = Owned(pipeline(device, l, "radial_residual"));
     } catch (...) {
         pool->release();
         throw;
@@ -181,6 +192,10 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
                                                   sizeof(float));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
     s.inverse_outside32 = shared_buffer(s.device, s.outside.size() * sizeof(float));
+    if (medium.convolution != nullptr) {
+        s.radial = make_radial(s, medium);
+        return; // no box: tau and the solve run on the HODLR matrix, unchecked
+    }
     make_lane(s, 0); // dwell_time and a one-lane solve
     s.transport_scale = s.rate > 0.0 ? std::exp2(std::round(std::log2(s.rate))) : 1.0;
     const TransportMedium transport(medium, s.transport_scale);
@@ -391,8 +406,15 @@ void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* inte
 }
 
 void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
-    invert_tables(s, tau, threads);
-    std::copy(s.inverse.begin(), s.inverse.end(), host<float>(s.inverse32));
+    const std::vector<int64_t> window = window_nodes(s, s.host_index);
+    invert_window(s, tau, window, threads);
+    const int64_t gg = s.n_ground * s.n_ground, nodes = s.n_nodes * s.n_defect;
+    const auto count = static_cast<int64_t>(window.size());
+    float* inverse32 = host<float>(s.inverse32);
+    parallel_for(s.n_velocity * count, threads, NARROW_NODES, [&](int64_t t, int32_t) {
+        const int64_t at = (t / count * nodes + window[static_cast<std::size_t>(t % count)]) * gg;
+        std::copy(s.inverse.begin() + at, s.inverse.begin() + at + gg, inverse32 + at);
+    });
     std::copy(s.inverse_outside.begin(), s.inverse_outside.end(), host<float>(s.inverse_outside32));
 }
 
@@ -567,7 +589,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<MetalSlab>();
-        const ak_status status = build_tables(*medium, *slab, true);
+        const ak_status status = build_tables(*medium, *slab, true, medium->convolution != nullptr);
         if (status != AK_OK) {
             return status;
         }

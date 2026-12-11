@@ -101,6 +101,11 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = f
 // The node inverses (1 - tau S_k)^-1 and (1 - tau S0)^-1 of every class (on `threads` pool
 // threads); the caller keeps prepared false until its prepare is complete.
 void invert_tables(SlabTables& s, double tau, int32_t threads);
+// Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners), ascending.
+std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index);
+// invert_tables restricted to the nodes of `window` (window_nodes), every class, and S0's: the
+// pixel kernels read no other node (the others keep an earlier tau's inverse, or 0).
+void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window, int32_t threads);
 // ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1, max_restarts < 0 or
 // n_readouts < 1; AK_E_SHAPE n_readouts > 1 unless readouts (every library passes true);
 // AK_E_ALIGN pointer off the ABI alignment.

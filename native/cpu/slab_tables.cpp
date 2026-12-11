@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_tables
+constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_tables, invert_window
 
 // 0 = I_0 < I_1 < ... < I_(n-1) finite, as pumping.py interpolation_weights assumes; NaN fails.
 bool nodes_valid(const double* nodes, int64_t n_nodes) {
@@ -165,6 +165,40 @@ void invert_tables(SlabTables& s, double tau, int32_t threads) {
     parallel_for(
         s.n_velocity * s.n_nodes * s.n_defect, threads, BLOCK_CHUNK,
         [=](int64_t b, int32_t) { invert_block(g, tau, generator + b * gg, inverse + b * gg); });
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
+    }
+}
+
+std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index) {
+    std::vector<uint8_t> touched(static_cast<std::size_t>(s.n_nodes * s.n_defect), 0);
+    const int64_t next_i = s.n_defect, next_k = s.n_defect > 1 ? 1 : 0;
+    for (const int32_t b : node_index) {
+        for (const int64_t corner : {int64_t{0}, next_i, next_k, next_i + next_k}) {
+            touched[static_cast<std::size_t>(b + corner)] = 1;
+        }
+    }
+    std::vector<int64_t> nodes;
+    for (std::size_t k = 0; k < touched.size(); ++k) {
+        if (touched[k] != 0) {
+            nodes.push_back(static_cast<int64_t>(k));
+        }
+    }
+    return nodes;
+}
+
+void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window, int32_t threads) {
+    const int64_t g = s.n_ground, gg = g * g, nodes = s.n_nodes * s.n_defect;
+    const auto count = static_cast<int64_t>(window.size());
+    s.inverse.resize(s.generator.size());
+    s.inverse_outside.resize(s.outside.size());
+    const double* generator = s.generator.data();
+    double* inverse = s.inverse.data();
+    const int64_t* node = window.data();
+    parallel_for(s.n_velocity * count, threads, BLOCK_CHUNK, [=](int64_t t, int32_t) {
+        const int64_t b = t / count * nodes + node[t % count]; // class t / count
+        invert_block(g, tau, generator + b * gg, inverse + b * gg);
+    });
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
     }

@@ -263,6 +263,9 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* 
         if (context != AK_OK) {
             return context;
         }
+        if (found->radial != nullptr) {
+            return AK_E_SHAPE; // no box to read out on
+        }
         const ak_status checked = check_fine(*found, fine, deviation, chi);
         if (checked != AK_OK) {
             return checked;

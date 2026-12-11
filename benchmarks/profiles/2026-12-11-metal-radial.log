@@ -1,0 +1,25 @@
+# Metal radial slab solve against the CPU lanes: the fit's two-beam radial march, 2048 nodes, 200 slabs of 1 mm,
+# tolerance 1e-5, M3 Max, each step alone in the job queue (1-minute load 8 to 11.5). 2026-12-11 20:40.
+# stages median: metal [gpu, host, -, -, drive, readout] ms; cpu: thread ms summed over the lanes.
+== fix_trial_1
+march 9.56 s
+warm median slab_solve ms 35.8 stages median [26.88  0.    0.    0.    5.24  0.68] calls median 705.0
+rc=0
+== fix_cpu
+march 14.16 s
+warm median slab_solve ms 51.9 stages median [124.86 221.91   5.96  59.38  21.59   0.28] calls median 427.0
+rc=0
+== fix_trial_2
+march 9.74 s
+warm median slab_solve ms 35.7 stages median [26.57  0.    0.    0.    5.26  0.69] calls median 705.0
+rc=0
+== fix_precision
+march 28.87 s
+warm median slab_solve ms 40.5 stages median [31.4   0.    0.    0.    5.17  0.7 ] calls median 705.0
+precision max r64 9.698e-06 max r64-(reported-margin) 1.707e-06 max chi_err 6.675e-06
+rc=0
+# precision: r64 - r32 = the printed 'r64-(reported-margin)' + 0.5e-6 (the script subtracts 2e-6, the margin is 2.5e-6)
+== exit fields, metal against cpu
+shapes (2, 2048) (2, 2048)
+beam 0 max|dE|/max|E| 5.176e-05 power ratio-1 +4.674e-08
+beam 1 max|dE|/max|E| 7.310e-05 power ratio-1 -1.683e-05

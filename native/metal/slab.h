@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "alkalichi/metal.h"
+#include "slab_pixel.h"
 #include "slab_tables.h"
 
 // State of one tier-2 plane slab on the Apple GPU (ak_slab_* of alkalichi/metal.h): the shared
@@ -57,6 +58,8 @@ struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
         dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK]; // dots_1 .. dots_8
+    Owned<MTL::ComputePipelineState> radial_pixels, radial_block, radial_gemm, radial_arnoldi,
+        radial_update, radial_residual; // radial.metal
 };
 
 // The kernels' geometry argument (slab.metal Geo), by value through setBytes.
@@ -69,6 +72,7 @@ struct Geo {
 };
 
 struct Transform; // a VkFFT application on the box (slab.cpp)
+struct Radial;    // a radial slab's HODLR operator and solve buffers (radial.cpp)
 
 struct MetalSlab : SlabTables {
     MTL::Device* device = nullptr;      // the process's (gpu() in slab.cpp)
@@ -93,6 +97,10 @@ struct MetalSlab : SlabTables {
     ak_metal_stats stats{};                        // of the last solve
     std::shared_ptr<void> vectors[AK_METAL_LANES]; // solve.cpp's Vectors per lane, kept
     std::shared_ptr<void> fine;                    // fine.cpp's FineBuffers, kept
+    // a slab with a convolution (radial.h): solved by radial.cpp, without box, lanes or transport
+    std::shared_ptr<Radial> radial;
+    // the solve's drive_table and the p_th it was formed for, kept for the next solve
+    std::vector<double> drives, drives_thermal;
     std::mutex busy; // serialises the solves, fine readouts and stats reads of this slab
     MetalSlab() = default;
     MetalSlab(const MetalSlab&) = delete;
@@ -170,6 +178,12 @@ void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffe
                          MTL::Buffer* delta, std::size_t delta_at);
 // out = in rounded to float32, on `threads` pool threads (defined in solve.cpp).
 void narrow(const double* in, float* out, int64_t n, int32_t threads);
+// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
+// entries per node (slab_pixel.h Corners), after lookup_nodes (defined in solve.cpp).
+Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w);
+// d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
+// (slab_pixel.h drive on one or two axes; defined in solve.cpp).
+void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d);
 // tau = <I, G * I> / <I, I> on the window and the mask (float32 sums per chunk, float64 over the
 // chunks), 0 for I = 0; one round trip on lane 0.
 double dwell_time(const MetalSlab& s, const double* intensity);

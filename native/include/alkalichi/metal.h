@@ -45,6 +45,15 @@ extern "C" {
      is certified in float64 when it is at most the tolerance. A class still above it after
      AK_METAL_REFINEMENTS is returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller
      raises (alkalichi.metal.slab_solve does, at any residual above the tolerance, with no slack).
+   - A radial slab (ak_slab_medium convolution; native/metal/radial.h) solves every class at once on the device:
+     the CPU library's preconditioner and coarse block (E^-1 formed in float64 by Accelerate's LAPACK, applied in
+     float32), one command buffer per restart cycle, the HODLR product as float32 GEMMs over all classes' columns;
+     tau, the drive, the reference and the warm start y0 = M^-1 delta0 in float64 on the host. No class is checked
+     in float64 and the other ak_metal_options do not apply: a class stops at a float32 residual r32 <= (tolerance - 2.5e-6)
+     reference and reports r32 + 2.5e-6 (the margin measured on the radial march). A radial slab returns
+     AK_E_SHAPE with ak_metal_options.host_check 1 or a tolerance at or below 2.5e-6 (it has no float64 check).
+     It needs leaf % 64 == 0, restart <= 32 and g block <= 2048 (else AK_E_SHAPE); no transport slab is made
+     (ak_metal_set_cpu is not needed); ak_slab_fine_chi returns AK_E_SHAPE.
    - report->operator_calls counts the float32 device applications; the float64 ones are ak_metal_stats.checks, and
      checks - refinements is the number of classes checked in float64.
      report->stage_ms: [0] GPU time of the class solves, [1] host time of the class solves beyond the GPU (round trips,
