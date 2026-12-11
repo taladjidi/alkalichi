@@ -225,7 +225,7 @@ def _radial_medium(points):
 
 @pytest.mark.parametrize("row", RADIAL_ROW_CASES)
 def test_native_matches_jax_on_a_radial_grid_cold_and_warm(monkeypatch, row):
-    """The radial slab (nodes on rows, dense convolution, r-weighted dwell) solves the JAX system."""
+    """The radial slab (nodes on rows, HODLR convolution, r-weighted dwell) solves the JAX system."""
     monkeypatch.setattr(nonlocal_chi, "RADIAL_ROW", row)
     medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
     intensity = gaussian(radius, POWER, WAIST)

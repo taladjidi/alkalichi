@@ -813,9 +813,8 @@ def _off_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
 def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
     """slab_create's geometry keywords: on a radial grid also its convolution and weight.
 
-    A radial grid is laid out on rows (_on_rows), its window the whole box; its convolution is
-    the medium's own (the HODLR form at CONVOLUTION_RTOL) as a dense matrix over the box, zero on
-    the padding nodes: n^2 float64, 32 MB at 2048 nodes.
+    A radial grid is laid out on rows (_on_rows), its window the whole box, box pixel b being
+    node b; its convolution is the medium's own HODLR matrix (at CONVOLUTION_RTOL) over the nodes.
     """
     match medium.grid:
         case PlaneGrid():
@@ -827,16 +826,12 @@ def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
             }
         case _:
             mask = _on_rows(medium, np.asarray(medium.mask))
-            n = medium.grid.r.size
-            convolution = np.zeros((mask.size, mask.size))
-            # convolve maps each row of the identity to a row of G*^T
-            convolution[:n, :n] = np.asarray(medium.convolve(jnp.eye(n))).T
             return {
                 "mask": mask,
                 "multiplier": None,
                 "window_shape": mask.shape,
                 "offset": (0, 0),
-                "convolution": convolution,
+                "convolution": medium.convolve.keywords["matrix"],
                 "weight": _on_rows(medium, np.asarray(medium.weight)),
             }
 

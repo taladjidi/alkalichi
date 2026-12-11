@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from alkalichi import cuda, metal, native
 from alkalichi.ballistic import plane_grid
+from alkalichi.hierarchical import HierarchicalMatrix
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     _operator,
@@ -332,7 +333,10 @@ def test_gpu_libraries_refuse_a_convolution_or_weight(library, field):
     ("changes", "message"),
     [
         ({"multiplier": None}, "need multiplier"),
-        ({"convolution": np.zeros((3, 3))}, "need convolution"),
+        (
+            {"convolution": HierarchicalMatrix(np.zeros((1, 3, 3)), (), (), 3)},
+            "need a convolution",
+        ),
         ({"weight": np.zeros((3, 3))}, "need weight of mask"),
     ],
 )
