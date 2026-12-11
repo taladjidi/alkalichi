@@ -22,7 +22,7 @@ bool nodes_valid(const double* nodes, int64_t n_nodes) {
     return valid;
 }
 
-ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool dense) {
+ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dense) {
     if (m.n_defect_nodes < 1) {
         return AK_E_SHAPE;
     }
@@ -30,7 +30,7 @@ ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool dense) {
     const bool fft = m.convolution == nullptr; // the multiplier is read
     if (m.mask == nullptr || (fft && m.multiplier == nullptr) || m.nodes == nullptr ||
         m.generator == nullptr || m.outside == nullptr || (defect && m.defect_nodes == nullptr) ||
-        (!dense && (!fft || m.weight != nullptr))) {
+        (!accepts_dense && (!fft || m.weight != nullptr))) {
         return AK_E_ARG;
     }
     if (!aligned(m.mask) || (fft && !aligned(m.multiplier)) || !aligned(m.nodes) ||
@@ -172,8 +172,8 @@ void invert_tables(SlabTables& s, double tau, int32_t threads) {
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool dense) {
-    const ak_status checked = check_medium(m, two_axes, dense);
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool accepts_dense) {
+    const ak_status checked = check_medium(m, two_axes, accepts_dense);
     if (checked != AK_OK) {
         return checked;
     }

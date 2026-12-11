@@ -79,6 +79,7 @@ EDGE_RTOL = (
     1e-6  # of the defect's shift of chi_D2; O(I_f) slope change, measured 2.6e-8
 )
 WEAK_RTOL = 1e-4  # relative; O(I_d) second-order term, measured 3.8e-6
+DARK_RTOL = 1e-14  # relative; a dark cell's chi against chi_zero: "native" sums its readout in another order than _chi (float64 rounding), as the one-beam twin in tests/test_nonlocal_chi.py
 NATIVE_POINTS = 16  # pixels per side of the native-against-JAX window
 NATIVE_FLUID = (
     5e5,
@@ -171,8 +172,11 @@ def test_dark_cell_is_chi_zero():
     chi, state = chi_maps(medium, dark, dark)
     assert state.residual == 0.0
     for line in TWO_BEAM_LINES:
-        np.testing.assert_array_equal(
-            np.asarray(chi[line]), np.full(dark.shape, medium.chi_zero[line])
+        np.testing.assert_allclose(
+            np.asarray(chi[line]),
+            np.full(dark.shape, medium.chi_zero[line]),
+            rtol=DARK_RTOL,
+            atol=0,
         )
 
 

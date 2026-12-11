@@ -159,7 +159,7 @@ ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_probl
    intensity (node lookup as ak_slab_prepare). Factor 1 on both axes, with runs the mask's on the window, gives
    ak_slab_solve's chi bit for bit. The fine deviation is never stored. Needs no prepare; runs on
    min(ctx->n_threads, threads at create) threads. Errors: AK_E_PLAN unknown slab; AK_E_ARG null pointer or a factor
-   < 1; AK_E_SHAPE precision not AK_F64, a slab of two intensity axes, or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
+   < 1; AK_E_SHAPE precision not AK_F64, a slab of two intensity axes or with a convolution, or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
    bytes; AK_E_DEVICE memory not AK_HOST; AK_E_MEMORY allocation failed. */
 typedef struct {
   int32_t factor_x, factor_y; /* fx, fy >= 1: fine pixels per window pixel along x and y */

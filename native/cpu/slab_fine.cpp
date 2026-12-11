@@ -144,6 +144,9 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* 
         if (found == nullptr) {
             return AK_E_PLAN;
         }
+        if (found->dense) {
+            return AK_E_SHAPE; // nodes on rows are not a plane: no fine readout
+        }
         const ak_status context = check_context_f64(ctx);
         if (context != AK_OK) {
             return context;
