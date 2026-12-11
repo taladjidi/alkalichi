@@ -145,6 +145,15 @@ SPIN_EXCHANGE_CROSS_SECTION = (
 VELOCITY_CHANGING_CROSS_SECTION = (
     2.5e-17  # m^2; Skupin 2007 p. 2, likely an upper bound
 )
+# Fine-structure mixing 5P3/2 -> 5P1/2 in Rb*-Rb collisions (the excitation hops between the two
+# D lines). Rae & Krause, Can. J. Phys. 43, 1574 (1965), https://doi.org/10.1139/p65-149,
+# Table IV p. 1587 (measured below 1e-5 torr, without trapping): Q(3/2 -> 1/2) =
+# 68 +- 9 A^2 at 87 C, 72 +- 11 A^2 at 107 C (the value closest to 150 C), Z = Q N v_r with
+# v_r = sqrt(16 k T / (pi M)) (p. 1581); the reverse Q(1/2 -> 3/2) follows by detailed
+# balance, which their Table III (p. 1586) confirms within error.
+FINE_STRUCTURE_CROSS_SECTION = (
+    7.2e-19  # m^2 (72 A^2); Rae & Krause 1965 Table IV, 107 C
+)
 
 # Cell geometry.
 CELL_RADIUS = 12.7e-3  # m; inner radius of a 1-inch (25.4 mm) cell, owner input 2026-12-01 (a modelling choice, not measured)

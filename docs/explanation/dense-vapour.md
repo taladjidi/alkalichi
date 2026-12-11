@@ -228,8 +228,10 @@ resonant absorption length above, {numref}`fig-dense-scales`), so the fluorescen
 the beam. In the model it does: spontaneous emission returns the atom to its ground
 levels and the photon is lost, unless `Rates.trapping` switches a local trapping rate on
 ({doc}`../how-to/physics-terms`); {doc}`radiation-trapping` computes the photon transport
-for the working cell. Trapped light is nearly unpolarised and repumps the atoms
-it reaches, so it acts against the optical pumping that makes the nonlinearity. Matsko et
+for the working cell. Trapped light is nearly unpolarised, so it randomises the Zeeman
+populations that the laser aligns; but each photon is re-absorbed on the lines of the
+ground level it decayed to, 6.8 GHz from the other one, so it carries on the laser's
+hyperfine pumping instead of undoing it ({doc}`../how-to/physics-terms`). Matsko et
 al. measured the decay of a Zeeman coherence on the ⁸⁷Rb D1 line with a 2 mm beam and
 estimate that reabsorption inside the beam becomes significant above about
 $5\times10^{11}$ cm⁻³

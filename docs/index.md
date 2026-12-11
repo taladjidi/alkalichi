@@ -81,6 +81,7 @@ explanation/nonlocal
 explanation/two-beams
 explanation/dense-vapour
 explanation/radiation-trapping
+explanation/fine-structure-mixing
 ```
 
 ```{toctree}

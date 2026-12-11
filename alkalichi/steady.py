@@ -55,7 +55,8 @@ class Drive:
             core_detuning with a reference on this line (D1_F2_F2p or D1_centroid for D1).
         rabi: Omega of the field, rad/s; scalar or array (batch).
         self_broadening: Gamma_self of the line, rad/s.
-        trapping: R_trap on the line, s^-1 (liouvillian.trapping_complex); 0 is off.
+        trapping: R_trap on the line, s^-1 (liouvillian.trapping_complex): one rate per ground
+            F in ascending F, shape (n_F,), or a scalar for the same rate on every F; 0 is off.
     """
 
     line: str
@@ -107,9 +108,11 @@ def _add_self_broadening(total, sup: SuperOperators, drives: Sequence[Drive]):
 
 
 def _add_trapping(total, sup: SuperOperators, drives: Sequence[Drive]):
-    """Return total plus, over the drives, R_trap*trapping[line], term by term."""
+    """Return total plus, over the drives, sum_F R_trap,F*trapping[line][F], term by term."""
     for drive in drives:
-        total = total + drive.trapping * sup.trapping[drive.line]
+        groups = sup.trapping[drive.line]
+        rates = jnp.broadcast_to(drive.trapping, groups.shape[:1])
+        total = total + jnp.tensordot(rates, groups, axes=1)
     return total
 
 
@@ -119,7 +122,7 @@ def assemble_drives(
     """Assemble L for one field per line, each in its own rotating frame (liouvillian.py).
 
     L = constant + sum_l [Delta_l*detuning[l] + Omega_l*rabi[l]] + sum_l Gamma_self,l*self[l]
-    + Gamma_t*transit + R_SE*ground + sum_l R_trap,l*trapping[l], added term by term in that
+    + Gamma_t*transit + R_SE*ground + sum_l sum_F R_trap,l,F*trapping[l][F], added term by term in that
     order, so one drive gives the same L bit for bit as assemble_liouvillian always did, and
     R_trap = 0 adds nothing. A line without a drive is never populated and gets no term.
 
@@ -168,7 +171,8 @@ def assemble_liouvillian(
         self_broadening: Gamma_self, rad/s.
         transit: Gamma_t, rad/s.
         ground_relaxation: R_SE, rad/s.
-        trapping: R_trap, s^-1, on the driven line (liouvillian.trapping_complex); 0 is off.
+        trapping: R_trap, s^-1, on the driven line, per ground F or a scalar for all (Drive);
+            0 is off.
 
     Returns:
         Liouvillian of shape (..., n*n, n*n).

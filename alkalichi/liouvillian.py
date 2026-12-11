@@ -70,8 +70,11 @@ class SuperOperators:
             Gamma_self (_dephasing_mask).
         transit: Transit-loss superoperator, -I.
         ground_relaxation: Spin-exchange superoperator per unit R_SE.
-        trapping: Line name mapped to its radiation-trapping superoperator per unit R_trap
-            (trapping_complex).
+        trapping: Line name mapped to its radiation-trapping superoperators per unit R_trap,
+            one per ground hyperfine level F in ascending F, (n_F, n*n, n*n) (trapping_complex).
+        emission: Line name mapped to its rows, one per ground F in ascending F, (n_F, n*n),
+            giving the spontaneous decay into F per unit Gamma, Tr[sum_J J^T P_F J rho]
+            (emission_rows).
         thermal: Source vector W vec(diag(rho_thermal)).
         trace_row: Row that returns the trace of x.
         readout: Line name mapped to the complex row giving sum_ge mu_ge rho_eg, with mu the
@@ -88,6 +91,7 @@ class SuperOperators:
     transit: np.ndarray
     ground_relaxation: np.ndarray
     trapping: dict[str, np.ndarray]
+    emission: dict[str, np.ndarray]
     thermal: np.ndarray
     trace_row: np.ndarray
     readout: dict[str, np.ndarray]
@@ -104,6 +108,7 @@ tree_util.register_dataclass(
         "transit",
         "ground_relaxation",
         "trapping",
+        "emission",
         "thermal",
         "trace_row",
         "readout",
@@ -200,27 +205,70 @@ def _absorption_jumps(basis: Basis, line: str) -> tuple[np.ndarray, ...]:
     )
 
 
-def trapping_complex(basis: Basis, line: str) -> np.ndarray:
-    """Complex radiation-trapping superoperator of one line per unit R_trap, s^-1.
+def ground_projectors(basis: Basis) -> np.ndarray:
+    """Projectors P_F on the ground levels of each hyperfine F, ascending F, (n_F, n, n)."""
+    values = sorted({basis.labels[g].f for g in basis.ground})
+    return np.array(
+        [
+            np.diag(
+                [
+                    float(i in basis.ground and level.f == f)
+                    for i, level in enumerate(basis.labels)
+                ]
+            )
+            for f in values
+        ]
+    )
 
-    Broadband, isotropic, unpolarised light with a flat spectrum over the line (Matsko et al.
-    2001, https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 1, generalised from a two-level atom to the
-    decay jumps of the basis): r * sum_J [D(J) + D(K)] with K from _absorption_jumps, i.e.
-    stimulated emission and absorption at the same rate r per unit line strength. It also
-    damps the optical coherences. R_trap is the absorption rate of a thermal (uniform) ground
-    state, so r = R_trap / (sum_g rho_th,g sum_K (K^T K)_gg): every ground sublevel absorbs at
-    R_trap and every excited sublevel is stimulated down at (g_g / g_e) R_trap, for a full
-    J -> J' line (sum rule of the Wigner 6-j symbols).
+
+def trapping_complex(basis: Basis, line: str) -> np.ndarray:
+    """Complex radiation-trapping superoperators of one line per unit R_trap, one per ground F, s^-1.
+
+    Broadband, isotropic, unpolarised light with a flat spectrum over each group of lines
+    F' -> F that share a ground level F (Matsko et al. 2001,
+    https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 1, generalised from a two-level atom to the
+    decay jumps of the basis): group F is r * sum_J [D(P_F J) + D(K P_F)], with K from
+    _absorption_jumps and P_F from ground_projectors, i.e. stimulated emission into F and
+    absorption from F at the same rate r per unit line strength. The groups of F = 1 and F = 2
+    of Rb87 are 6.8 GHz apart, many Doppler widths, so a trapped photon of group F is absorbed
+    only by atoms in F and each group has its own rate (Steck Rb87
+    https://steck.us/alkalidata/rubidium87numbers.pdf#page=26 Fig. 2; the light is not coherent
+    across groups, so the F = 1 to F = 2 cross terms of D(J) are left out). R_trap,F is the
+    absorption rate of a ground sublevel of F, r = R / (sum_g rho_th,g sum_K (K^T K)_gg): every
+    ground sublevel of F absorbs at R_trap,F, and an excited sublevel is stimulated down to F at
+    R_trap,F times its share of the line strength into F, which sums over F to g_g / g_e for
+    equal rates on a full J -> J' line (sum rule of the Wigner 6-j symbols).
+
+    Returns:
+        Shape (n_F, n*n, n*n), ascending F.
     """
     n = basis.energy.size
-    total = np.zeros((n * n, n * n), dtype=complex)
-    uptake = np.zeros(n)
-    for jump, absorption in zip(
-        basis.decay[line], _absorption_jumps(basis, line), strict=True
-    ):
-        total += dissipator(jump) + dissipator(absorption)
-        uptake += np.diag(absorption.T @ absorption)
-    return total / float(np.dot(basis.rho_thermal, uptake))
+    absorption = _absorption_jumps(basis, line)
+    uptake = sum(np.diag(k.T @ k) for k in absorption)
+    scale = 1 / float(np.dot(basis.rho_thermal, uptake))
+    groups = []
+    for projector in ground_projectors(basis):
+        total = np.zeros((n * n, n * n), dtype=complex)
+        for jump, absorb in zip(basis.decay[line], absorption, strict=True):
+            total += dissipator(projector @ jump) + dissipator(absorb @ projector)
+        groups.append(scale * total)
+    return np.array(groups)
+
+
+def emission_rows(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
+    """Real rows (n_F, n*n), ascending F, giving the decay into ground F per unit Gamma of the line.
+
+    Row F is Tr[A_F rho] with A_F = sum_J J^T P_F J over the line's decay jumps J, so that
+    Gamma Tr[A_F rho] is the rate of spontaneous photons of group F (trapping_complex); the
+    rows sum over F to the excited population of the line.
+    """
+    rows = []
+    for projector in ground_projectors(basis):
+        decay = sum(
+            (projector @ jump).T @ (projector @ jump) for jump in basis.decay[line]
+        )
+        rows.append((decay.T.reshape(-1) @ v).real)
+    return np.array(rows)
 
 
 def _is_spin_exchange_pair(f_a: int, f_b: int, a: int, b: int) -> bool:
@@ -504,7 +552,8 @@ def restrict(sup: SuperOperators, keep: np.ndarray) -> SuperOperators:
         },
         transit=_restrict_matrix(sup.transit, keep),
         ground_relaxation=_restrict_matrix(sup.ground_relaxation, keep),
-        trapping={line: _restrict_matrix(m, keep) for line, m in sup.trapping.items()},
+        trapping={line: m[:, keep][:, :, keep] for line, m in sup.trapping.items()},
+        emission={line: rows[:, keep] for line, rows in sup.emission.items()},
         thermal=sup.thermal[keep],
         trace_row=sup.trace_row[keep],
         readout={line: row[keep] for line, row in sup.readout.items()},
@@ -580,8 +629,12 @@ def _axis_superoperators(
         transit=-np.eye(n * n),
         ground_relaxation=to_real(_ground_relaxation(basis, coherence_factor), v, w),
         trapping={
-            line: to_real(trapping_complex(basis, line), v, w) for line in basis.lines
+            line: np.array(
+                [to_real(group, v, w) for group in trapping_complex(basis, line)]
+            )
+            for line in basis.lines
         },
+        emission={line: emission_rows(basis, line, v) for line in basis.lines},
         thermal=(w @ np.diag(basis.rho_thermal).reshape(-1)).real,
         trace_row=np.array([1.0] * n + [0.0] * (n * n - n)),
         readout={

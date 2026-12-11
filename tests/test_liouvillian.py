@@ -4,10 +4,13 @@ import numpy as np
 import pytest
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import (
+    _absorption_jumps,
     _axis_superoperators,
     build_full_superoperators,
     build_superoperators,
     delta_m_sector,
+    dissipator,
+    ground_projectors,
     half_turn_sector,
     hermitian_maps,
     spin_exchange_complex,
@@ -33,6 +36,18 @@ STIMULATED_RATIO = {
     "D1": 1.0,
     "D2": 0.5,
 }  # g_g / g_e = (2J + 1) / (2J' + 1): stimulated-emission rate of an excited sublevel per unit R_trap
+# S_FF', Rb87 D2 relative hyperfine transition strengths (Steck Rb87 Table 8,
+# https://steck.us/alkalidata/rubidium87numbers.pdf#page=20); 0 for F -> F' not allowed.
+D2_STRENGTH = {
+    (2, 3): 7 / 10,
+    (2, 2): 1 / 4,
+    (2, 1): 1 / 20,
+    (1, 2): 5 / 12,
+    (1, 1): 5 / 12,
+    (1, 0): 1 / 6,
+}
+D2_J_RATIO = 4 / 2  # (2J' + 1) / (2J + 1) of D2
+EMISSION_ATOL = 1e-14  # absolute, per unit Gamma; branching ratios of the emission rows
 TRAPPING_ATOL = (
     1e-14  # absolute, per unit R_trap; measured max 4.4e-16 (Rb87 D2 Zeeman)
 )
@@ -46,7 +61,7 @@ def _parts(sup, line):
         sup.rabi[line],
         sup.self_broadening[line],
         sup.ground_relaxation,
-        sup.trapping[line],
+        *sup.trapping[line],
     ]
 
 
@@ -186,29 +201,81 @@ def _population_index(basis, level):
 
 @pytest.mark.parametrize(("isotope", "lines", "resolution"), INVARIANT_CASES)
 def test_trapping_normalisation(isotope, lines, resolution):
-    """Per unit R_trap, ground sublevels absorb at 1 and excited ones are stimulated at g_g/g_e.
+    """Per unit R_trap,F, the ground sublevels of F absorb at 1 and the others not at all.
 
-    The thermal ground state fills every excited sublevel equally and gets no coherence
+    Summed over F (equal rates), excited sublevels are stimulated at g_g/g_e, and the thermal
+    ground state fills every excited sublevel equally and gets no coherence
     (liouvillian.trapping_complex). Building the real form, as build_superoperators does,
     checks Hermiticity (to_real raises otherwise).
     """
     basis = build_basis(isotope, lines, resolution)
     n = basis.energy.size
     thermal = np.diag(basis.rho_thermal).reshape(-1)
+    in_group = ground_projectors(basis).diagonal(axis1=1, axis2=2)[:, basis.ground]
     for line in lines:
-        complex_form = trapping_complex(basis, line)
-        diagonal = np.diag(complex_form)
-        ground = diagonal[_population_index(basis, basis.ground)]
-        excited = diagonal[_population_index(basis, basis.excited[line])]
-        np.testing.assert_allclose(ground, -1.0, atol=TRAPPING_ATOL)
+        groups = trapping_complex(basis, line)
+        diagonal = np.diagonal(groups, axis1=1, axis2=2)
+        ground = diagonal[:, _population_index(basis, basis.ground)]
+        excited = diagonal[:, _population_index(basis, basis.excited[line])].sum(axis=0)
+        np.testing.assert_allclose(ground, -in_group, atol=TRAPPING_ATOL)
         np.testing.assert_allclose(excited, -STIMULATED_RATIO[line], atol=TRAPPING_ATOL)
-        rate = (complex_form @ thermal).reshape(n, n)
+        rate = (groups.sum(axis=0) @ thermal).reshape(n, n)
         assert np.max(np.abs(rate - np.diag(np.diag(rate)))) < TRAPPING_ATOL
         filled = np.diag(rate)[basis.excited[line]]
         per_sublevel = filled / np.array(
             [_sublevels(basis.labels[e]) for e in basis.excited[line]]
         )
         np.testing.assert_allclose(per_sublevel, per_sublevel[0], atol=TRAPPING_ATOL)
+
+
+@pytest.mark.parametrize(("isotope", "lines"), CONFIGS)
+def test_trapping_groups_sum_to_the_whole_line_operator(isotope, lines):
+    """Hyperfine basis, equal rates: the groups add up to flat light over the whole line.
+
+    sum_F trapping_complex = r sum_J [D(J) + D(K)], r = 1 / (sum_g rho_th,g sum_K (K^T K)_gg):
+    Matsko's operator with one rate on every ground level. The F = 1 to F = 2 cross terms the
+    groups leave out vanish when each hyperfine level is one state.
+    """
+    basis = build_basis(isotope, lines, "hyperfine")
+    for line in lines:
+        absorption = _absorption_jumps(basis, line)
+        uptake = sum(np.diag(k.T @ k) for k in absorption)
+        whole = sum(
+            dissipator(jump) + dissipator(absorb)
+            for jump, absorb in zip(basis.decay[line], absorption, strict=True)
+        ) / float(np.dot(basis.rho_thermal, uptake))
+        np.testing.assert_allclose(
+            trapping_complex(basis, line).sum(axis=0), whole, atol=TRAPPING_ATOL
+        )
+
+
+@pytest.mark.parametrize(("isotope", "lines", "resolution"), INVARIANT_CASES)
+def test_emission_rows_sum_to_excited_population(isotope, lines, resolution):
+    """Summed over the ground F, the decay into F is the excited population of the line, x[e]."""
+    basis = build_basis(isotope, lines, resolution)
+    sup = build_superoperators(basis)
+    for line in lines:
+        expected = np.zeros(sup.constant.shape[0])
+        expected[basis.excited[line]] = 1.0
+        np.testing.assert_allclose(
+            sup.emission[line].sum(axis=0), expected, atol=EMISSION_ATOL
+        )
+
+
+def test_emission_rows_are_branching_ratios():
+    """Hyperfine Rb87 D2: row F at the population of F' is the branching ratio F' -> F.
+
+    b(F' -> F) = (2F + 1)(2J' + 1) S_FF' / ((2F' + 1)(2J + 1)), from Steck's S_FF' (normalised
+    over F' for each F); e.g. 5/6 for F' = 1 -> F = 1.
+    """
+    basis = build_basis("Rb87", ("D2",), "hyperfine")
+    sup = build_superoperators(basis)
+    for e in basis.excited["D2"]:
+        fp = basis.labels[e].f
+        for row, f in zip(sup.emission["D2"], (1, 2), strict=True):
+            strength = D2_STRENGTH.get((f, fp), 0.0)
+            expected = (2 * f + 1) * D2_J_RATIO * strength / (2 * fp + 1)
+            assert row[e] == pytest.approx(expected, abs=EMISSION_ATOL)
 
 
 def _sublevels(level):

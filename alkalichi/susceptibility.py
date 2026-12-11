@@ -22,7 +22,7 @@ from alkalichi.constants import (
     VACUUM_PERMITTIVITY,
 )
 from alkalichi.doppler import velocity_points
-from alkalichi.liouvillian import SuperOperators
+from alkalichi.liouvillian import SuperOperators, ground_projectors
 from alkalichi.rates import (
     most_probable_speed,
     number_density,
@@ -38,12 +38,17 @@ from alkalichi.steady import (
 )
 
 TAYLOR_CUBIC = 6.0  # 3!; coherence = a1 Omega + a3 Omega^3 + ..., a3 = c'''(0) / 3!
-TRAPPING_MAX_STEPS = 32  # Newton steps of trapping_fixed_point; max 10 measured over 0 <= f <= 0.9999, 1e3-6.4e5 W/m^2 (docs/research/checks/trapping_sweep.py)
-# Dimensionless: |last Newton step| / R_trap that ends trapping_fixed_point, per solver
-# precision. float64: R = f Gamma <n_e> to 1e-12 (tests/test_validation.py). float32, measured
-# at 150 C, -2.5 GHz, f = 0.63 and 0.9 (docs/research/checks/trapping_sweep.py): 4-7 steps,
-# R within 4.5e-4 of float64, the 64-per-decade table within 2.3e-5 of float64.
-TRAPPING_RTOL = {"float64": 1e-12, "float32": 1e-5}
+TRAPPING_MAX_STEPS = 32  # steps of trapping_fixed_point; max 14 measured (f = 0.9999, 1e3 W/m^2, -1 GHz; hyperfine basis, 41 velocity nodes); at most 13 over 0 <= f <= 0.9999, 1e3-6.4e5 W/m^2 at -2.5 GHz (docs/research/checks/trapping_sweep.py)
+# Dimensionless: largest |step| / largest R_trap,F that ends trapping_fixed_point, per solver
+# precision. float64: where R is small the Newton steps stall at 1e-11 to 8e-11 of R (150 C, -20
+# GHz, 1e3 W/m^2, f = 0.63, R = 61 and 72 s^-1), so 1e-12 never ends there; after a Newton step
+# below 1e-8 the next one is at that floor (quadratic convergence), which leaves R_trap,F <p_F> =
+# f Gamma <e_F> to 1e-12 at the working point (tests/test_validation.py) and to 3.1e-11 at -20 GHz
+# (hyperfine basis, 41 velocity nodes). float32, measured at 150 C, -2.5 GHz, f = 0.63 and 0.9,
+# 1e2-6.4e5 W/m^2: the steps stall at ~3e-4 of R (1e-5 never ends at 1e3 W/m^2); at 3e-3, 2-4
+# steps, R within 1.7e-3 of float64 (19 and 41 velocity nodes), the 64-per-decade f = 0.63 table
+# within 1.8e-5 of float64.
+TRAPPING_RTOL = {"float64": 1e-8, "float32": 3e-3}
 # Dimensionless; fraction of the Rb atoms that are the basis isotope in an isotopically pure
 # cell, the default of collision_rates (owner's 87Rb cell, decision 2026-12-03).
 PURE_ISOTOPE_FRACTION = 1.0
@@ -62,10 +67,11 @@ class Rates(NamedTuple):
         transit: Rate Gamma_t at which atoms cross the beam, s^-1; 0 switches transit off.
         ground_relaxation: Spin-exchange rate R_SE, s^-1; 0 switches spin exchange off.
         doppler_width: Doppler width k u, rad/s.
-        trapping: Radiation-trapping rate R_trap, s^-1: the rate at which a ground-state atom
-            of a uniform (thermal) ground state absorbs unpolarised, isotropic light with a
-            flat spectrum over the line (liouvillian.trapping_complex); 0 (default) switches
-            trapping off.
+        trapping: Radiation-trapping rate R_trap, s^-1: the rate at which a ground sublevel of
+            F absorbs the unpolarised, isotropic light trapped on the lines F' -> F, with a flat
+            spectrum over them (liouvillian.trapping_complex). One rate per ground F in
+            ascending F, shape (n_F,), or a scalar for the same rate on every F; 0 (default)
+            switches trapping off.
     """
 
     density: Array
@@ -512,12 +518,12 @@ def excited_population(
 
 
 class TrappingFixedPoint(NamedTuple):
-    """Self-consistent trapping rate R_trap = f Gamma <n_e>(R_trap) at one intensity.
+    """Self-consistent trapping rates R_trap,F <p_F> = f Gamma <e_F> at one intensity.
 
     Attributes:
-        rate: R_trap, s^-1.
-        steps: Newton (or bisection) steps taken.
-        converged: Whether the last step was within TRAPPING_RTOL of the rate.
+        rate: R_trap,F per ground F in ascending F, s^-1, shape (n_F,).
+        steps: Steps taken.
+        converged: Whether the last step was within TRAPPING_RTOL of the largest rate.
     """
 
     rate: Array
@@ -539,43 +545,121 @@ def check_trapping_factor(factor: float) -> None:
         )
 
 
-def _population_at_rate(rate, intensity, *, rates: Rates, **kwargs):
-    """excited_population with rates.trapping replaced by rate."""
-    return excited_population(intensity, rates=rates._replace(trapping=rate), **kwargs)
+def _velocity_balance(
+    rabi,
+    velocity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    solver: str | None,
+):
+    """(p_F, e_F) of the velocity class u * velocity: ground population of each F, decay into each F per unit Gamma."""
+    x = class_state(
+        rabi,
+        sup=sup,
+        line=line,
+        detuning=delta - rates.doppler_width * velocity,
+        rates=rates,
+        solver=solver,
+    )
+    ground = ground_projectors(basis).diagonal(axis1=1, axis2=2)
+    n = basis.energy.size
+    return x[..., :n] @ ground.T, x @ sup.emission[line].T
 
 
-class _Bracket(NamedTuple):
-    """State of the bracketed Newton iteration of trapping_fixed_point, rates in s^-1."""
+def trapping_balance(
+    intensity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str | None = None,
+):
+    """Doppler-averaged ground population <p_F> and decay into F <e_F> per atom, per ground F.
 
-    rate: Array  # current iterate
-    low: Array  # g(low) <= 0
-    high: Array  # g(high) >= 0
-    change: Array  # |last step|
+    Gamma <e_F> is the rate of spontaneous photons of the lines F' -> F per atom, Gamma =
+    basis.decay_rate[line] (liouvillian.emission_rows); sum_F <e_F> = <n_e>.
+
+    Args:
+        intensity: Intensity I, W/m^2; 0 is allowed.
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates.
+        mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        (<p_F>, <e_F>), each of shape (n_F,), ascending F.
+    """
+    x, w = mesh
+    rabi = rabi_frequency(intensity, basis.reduced_dipole[line])
+    populations, decays = jax.vmap(
+        functools.partial(
+            _velocity_balance,
+            rabi,
+            basis=basis,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            solver=solver,
+        )
+    )(x)
+    return w @ populations, w @ decays
+
+
+def _balance_residual(rate, *, emission, balance):
+    """g_F = R_F <p_F>(R) - f Gamma <e_F>(R), and (g, <p_F>) as the aux of jax.jacfwd."""
+    populations, decays = balance(rate=rate)
+    residual = rate * populations - emission * decays
+    return residual, (residual, populations)
+
+
+class _Newton(NamedTuple):
+    """State of the Newton iteration of trapping_fixed_point, rates in s^-1."""
+
+    rate: Array  # current iterate, (n_F,)
+    change: Array  # max |last step|
     steps: Array
 
 
-def _newton_step(state: _Bracket, *, emission, population) -> _Bracket:
-    """One safeguarded Newton step on g(R) = R - emission * population(R).
+def _newton_step(state: _Newton, *, emission, balance) -> _Newton:
+    """One step on g_F(R) = R_F <p_F>(R) - f Gamma <e_F>(R) = 0, kept at R >= 0.
 
-    The bracket [low, high] shrinks around the root at every step; a Newton step that leaves
-    it, or has g' <= 0, is replaced by bisection (Press et al., Numerical Recipes, rtsafe).
+    The Newton step, unless one of its components is negative or not finite: then the
+    fixed-point step R_F <- f Gamma <e_F>(R) / <p_F>(R) = R_F - g_F / <p_F>, which is never
+    negative. g is not monotone under optical pumping (trapped light repumps dark atoms,
+    which then scatter the laser): near f = 1 on resonance dg/dR < 0 at R = 0 and the Newton
+    step from 0 points to R < 0.
     """
-    value, slope = jax.jvp(population, (state.rate,), (jnp.ones_like(state.rate),))
-    residual = state.rate - emission * value
-    derivative = 1 - emission * slope
-    low = jnp.where(residual <= 0, state.rate, state.low)
-    high = jnp.where(residual >= 0, state.rate, state.high)
-    newton = state.rate - residual / derivative
-    inside = (derivative > 0) & (newton >= low) & (newton <= high)
-    new = jnp.where(inside, newton, (low + high) / 2)
-    return _Bracket(new, low, high, jnp.abs(new - state.rate), state.steps + 1)
+    jacobian, (residual, populations) = jax.jacfwd(
+        functools.partial(_balance_residual, emission=emission, balance=balance),
+        has_aux=True,
+    )(state.rate)
+    newton = state.rate - jnp.linalg.solve(jacobian, residual)
+    usable = jnp.all(jnp.isfinite(newton) & (newton >= 0))
+    new = jnp.where(usable, newton, state.rate - residual / populations)
+    return _Newton(new, jnp.max(jnp.abs(new - state.rate)), state.steps + 1)
 
 
-def _newton_continues(state: _Bracket, *, rtol: float):
-    """True while the last step exceeds rtol times the rate and steps remain."""
+def _newton_continues(state: _Newton, *, rtol: float):
+    """True while the last step exceeds rtol times the largest rate and steps remain."""
     return (state.steps < TRAPPING_MAX_STEPS) & (
-        state.change > rtol * jnp.abs(state.rate)
+        state.change > rtol * jnp.max(jnp.abs(state.rate))
     )
+
+
+def _balance_at(intensity, *, rate: Array, base: Rates, **kwargs):
+    """trapping_balance with base.trapping replaced by rate, (n_F,) in s^-1."""
+    return trapping_balance(intensity, rates=base._replace(trapping=rate), **kwargs)
 
 
 def trapping_fixed_point(
@@ -590,34 +674,33 @@ def trapping_fixed_point(
     mesh,
     solver: str | None = None,
 ) -> TrappingFixedPoint:
-    """Solve R_trap = f Gamma <n_e>(R_trap) at intensity I, by bracketed Newton from R_trap = 0.
+    """Solve R_trap,F <p_F>(R) = f Gamma <e_F>(R) for every ground F at intensity I, by Newton from 0.
 
     Photon-number closure of radiation trapping in the local limit (Lancor & Walker 2010,
     https://pages.physics.wisc.edu/~tgwalker/096.Quenching.pdf#page=6 eq. 19, where every spontaneous
     photon is re-absorbed, R = Tr[Gamma_s rho_e]; Matsko et al. 2001,
-    https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 3, n_th = r_a rho_aa / r_e): a fraction f of
-    the Gamma <n_e> spontaneous photons per atom is absorbed again by the ground-state atoms,
-    as the unpolarised light of rates.trapping, which it replaces. This f = R_trap / (Gamma <n_e>)
-    plays the role of Matsko's r_a / r_e; it is not Matsko's f, defined by r_a / r_e = f / (1 + f).
-    At weak field (first order in I) this gives
-    <n_e>(f) = <n_e>(0) / (1 - f Gamma / (Gamma + Gamma_t)).
-    The balance counts emitted photons only: the net absorption of the trapped light is
-    R_trap (1 - (1 + g_g / g_e) n_e) per atom (stimulated emission returns photons), so the
-    closure is first order in n_e (<n_e> reaches 0.02 at 6.4e5 W/m^2 at the working point).
+    https://arxiv.org/pdf/quant-ph/0101147#page=5 eq. 3, n_th = r_a rho_aa / r_e), one balance
+    per group of lines F' -> F (liouvillian.trapping_complex): a fraction f of the Gamma <e_F>
+    spontaneous photons per atom that end in F is absorbed again by the atoms in F, the
+    <p_F> per atom, each at R_trap,F; it replaces rates.trapping. A photon of group F can
+    only be absorbed from F, so trapping moves atoms between F = 1 and F = 2 only through
+    the photons that escape (1 - f) and the stimulated emission. f plays the role of
+    Matsko's r_a / r_e; it is not Matsko's f, defined by r_a / r_e = f / (1 + f). The groups
+    sum to sum_F R_trap,F <p_F> = f Gamma <n_e>, so at weak field (first order in I)
+    <n_e>(f) = <n_e>(0) / (1 - f Gamma / (Gamma + Gamma_t)). The balance counts emitted photons
+    only (stimulated emission returns photons), so the closure is first order in n_e (<n_e>
+    reaches 0.02 at 6.4e5 W/m^2 at the working point).
 
-    g(R) = R - f Gamma <n_e>(R) is negative at R = 0 and positive at R = f Gamma (<n_e> < 1),
-    so the root is bracketed. g is not monotone under optical pumping (Gamma d<n_e>/dR reaches
-    1.38 at 6.4e5 W/m^2 at the working point: trapping light repumps dark atoms, which then
-    scatter the laser), so plain Newton from 0 can step to R < 0; the bracket prevents it. The
-    root is unique when R / (Gamma <n_e>(R)) increases with R, as measured at the working point
-    (docs/research/checks/trapping_sweep.py). The derivative of <n_e> in R_trap is exact
-    (forward mode). Traceable: no check of f here (check_trapping_factor). Forward-mode
-    differentiable (jax.jvp, jax.jacfwd) in f, I and the rates through the iterations;
-    not in reverse mode (jax.lax.while_loop has no reverse-mode rule).
+    Newton in the n_F rates from R = 0, with the exact Jacobian (forward mode); a Newton step
+    with a negative component is replaced by the fixed-point step R_F <- f Gamma <e_F> / <p_F>
+    (_newton_step). Traceable: no check of f here
+    (check_trapping_factor). Forward-mode differentiable (jax.jvp, jax.jacfwd) in f, I and the
+    rates through the iterations; not in reverse mode (jax.lax.while_loop has no reverse-mode
+    rule).
 
     Args:
         intensity: Intensity I, W/m^2.
-        factor: Trapping factor f, 0 <= f < 1.
+        factor: Trapping factor f, 0 <= f < 1, the same on every group.
         basis: Level basis of the isotope.
         sup: Superoperators of the basis.
         line: "D1" or "D2".
@@ -629,10 +712,10 @@ def trapping_fixed_point(
     Returns:
         The TrappingFixedPoint.
     """
-    population = functools.partial(
-        _population_at_rate,
-        intensity=intensity,
-        rates=rates,
+    balance = functools.partial(
+        _balance_at,
+        intensity,
+        base=rates,
         basis=basis,
         sup=sup,
         line=line,
@@ -642,14 +725,18 @@ def trapping_fixed_point(
     )
     rtol = TRAPPING_RTOL[solver_precision(solver)]
     emission = factor * basis.decay_rate[line]
-    zero = jnp.zeros((), dtype=jnp.result_type(float))
+    zero = jnp.zeros(sup.trapping[line].shape[:1], dtype=jnp.result_type(float))
     state = jax.lax.while_loop(
         functools.partial(_newton_continues, rtol=rtol),
-        functools.partial(_newton_step, emission=emission, population=population),
-        _Bracket(zero, zero, zero + emission, zero + jnp.inf, jnp.zeros((), dtype=int)),
+        functools.partial(_newton_step, emission=emission, balance=balance),
+        _Newton(
+            zero, jnp.full((), jnp.inf, dtype=zero.dtype), jnp.zeros((), dtype=int)
+        ),
     )
     return TrappingFixedPoint(
-        state.rate, state.steps, state.change <= rtol * jnp.abs(state.rate)
+        state.rate,
+        state.steps,
+        state.change <= rtol * jnp.max(jnp.abs(state.rate)),
     )
 
 

@@ -19,10 +19,10 @@ import pytest
 from alkalichi import trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
-from alkalichi.constants import ISOTOPES
+from alkalichi.constants import CELL_RADIUS, ISOTOPES, RB87
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.rates import number_density
+from alkalichi.rates import fine_structure_rates, number_density
 from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
@@ -108,6 +108,21 @@ THIN_SCALE_ATOL = THIN_RTOL  # of max P; scaled thin operator vs b_b P[a, b] of 
 SHELL_NODES = 40  # nodes inside the wall of the smaller cylinder, of RADIAL_NODES
 TRANSPARENT_SCALE = 1e-12  # scale of the outer shell; optical depth across it <= 2 THICK_DEPTH TRANSPARENT_SCALE = 2e-9
 SHELL_ATOL = 1e-11  # P and escape vs the smaller cylinder (two S tables); measured 1.5e-13, shell absorption 9e-12 included in the escape
+
+MIXING_DEPTHS = (
+    THICK_DEPTH,
+    THICK_DEPTH / 2,
+)  # k0 R of the D2 and D1 Gaussian lines; f(D1) / f(D2) = 0.342 / 0.695 ~ 1/2, Steck Rb87 Table 4
+MIXING_SOURCES = (
+    1e-3,
+    2e-4,
+)  # peak s of the D2 and D1 Gaussian sources (D1 nonzero so both columns count)
+MIXING_DECAY = (RB87.lines["D2"].decay_rate, RB87.lines["D1"].decay_rate)  # rad/s
+MIXING_ZERO_RTOL = 1e-12  # unmixed solve vs holstein_solve per line; measured 5.2e-14
+MIXING_CONSERVATION_RTOL = 1e-12  # escaped vs source photons; measured 7.1e-14
+STRONG_MIXING = 1e6  # factor on both rates; n_D1 / n_D2 -> down / up up to ~Gamma / k
+STRONG_MIXING_RTOL = 1e-5  # n_D1 / n_D2 vs down / up at STRONG_MIXING; measured 3.9e-6
+SINGLE_ANNULUS_RTOL = 1e-12  # one annulus vs the 2 x 2 rate equations; measured 1.1e-13
 
 
 @pytest.fixture(scope="module")
@@ -540,4 +555,119 @@ def test_cylinder_operator_rejects_bad_scale(scale):
     with pytest.raises(ValueError, match="absorption scale"):
         trapping.cylinder_operator(
             radial_grid(RADIAL_NODES, 1.0).r, 1.0, *_gaussian_line(THICK_DEPTH), scale
+        )
+
+
+def _mixing_operators(radius):
+    """D2 and D1 Gaussian-line operators of the working cell on the given nodes."""
+    return tuple(
+        trapping.cylinder_operator(
+            radius, CELL_RADIUS, *_gaussian_line(depth / CELL_RADIUS)
+        )
+        for depth in MIXING_DEPTHS
+    )
+
+
+def _mixing_sources(radius):
+    """Gaussian sources of the D2 and D1 levels, width SOURCE_WIDTH of the wall radius."""
+    shape = np.exp(-2 * radius**2 / (SOURCE_WIDTH * CELL_RADIUS) ** 2)
+    return tuple(peak * shape for peak in MIXING_SOURCES)
+
+
+def _working_mixing():
+    """(down, up) fine-structure rates of the working cell, s^-1."""
+    return tuple(
+        float(rate)
+        for rate in fine_structure_rates(TEMPERATURE, RB87, number_density(TEMPERATURE))
+    )
+
+
+@pytest.fixture(scope="module")
+def mixing_cell():
+    """Radius, D2 and D1 operators and sources of the mixing checks."""
+    radius = radial_grid(RADIAL_NODES, CELL_RADIUS).r
+    return radius, _mixing_operators(radius), _mixing_sources(radius)
+
+
+def test_unmixed_solve_is_holstein(mixing_cell):
+    """Mixing rates -> 0: each level is holstein_solve of its own line."""
+    _, operators, sources = mixing_cell
+    got = trapping.mixed_holstein_solve(operators, sources, MIXING_DECAY, (0.0, 0.0))
+    for excited, operator, source in zip(got, operators, sources, strict=True):
+        np.testing.assert_allclose(
+            excited, trapping.holstein_solve(operator, source), rtol=MIXING_ZERO_RTOL
+        )
+
+
+def test_mixed_solve_conserves_photons(mixing_cell):
+    """Collisions move the excitation: escape on both lines = both sources, sum Gamma area."""
+    _, operators, sources = mixing_cell
+    excited = trapping.mixed_holstein_solve(
+        operators, sources, MIXING_DECAY, _working_mixing()
+    )
+    escaped = sum(
+        decay * (op.area * op.escape) @ n
+        for decay, op, n in zip(MIXING_DECAY, operators, excited, strict=True)
+    )
+    emitted = sum(
+        decay * op.area @ s
+        for decay, op, s in zip(MIXING_DECAY, operators, sources, strict=True)
+    )
+    assert escaped == pytest.approx(emitted, rel=MIXING_CONSERVATION_RTOL)
+
+
+def test_strong_mixing_is_detailed_balance(mixing_cell):
+    """Mixing rates -> infinity: n_D1 / n_D2 = down / up in every annulus."""
+    _, operators, sources = mixing_cell
+    down, up = _working_mixing()
+    upper, lower = trapping.mixed_holstein_solve(
+        operators, sources, MIXING_DECAY, (STRONG_MIXING * down, STRONG_MIXING * up)
+    )
+    np.testing.assert_allclose(lower / upper, down / up, rtol=STRONG_MIXING_RTOL)
+
+
+def test_single_annulus_is_the_rate_equations():
+    """One annulus: Rae & Krause eqs. 1-2 with imprisoned decay g_l Gamma_l, g_l = escape.
+
+    (g2 G2 + kd) n2 - ku n1 = G2 s2 and (g1 G1 + ku) n1 - kd n2 = G1 s1, solved by hand;
+    without return (ku = 0, s1 = 0) the share of the D2 source escaping on D1 is
+    kd / (g2 G2 + kd). Pumping D2 only, the escaping D1 / D2 photon ratio is
+    Huennekens & Gallagher, Phys. Rev. A 27, 1851 (1983), eq. 5 p. 1853
+    (https://doi.org/10.1103/PhysRevA.27.1851): kd G1eff / (G2eff (G1eff + ku)),
+    G_l,eff = g_l G_l.
+    """
+    radius = np.array([CELL_RADIUS / 2])
+    operators = _mixing_operators(radius)
+    g2, g1 = (float(op.escape[0]) for op in operators)
+    decay2, decay1 = MIXING_DECAY
+    down, up = _working_mixing()
+    source2, source1 = MIXING_SOURCES
+    det = (g2 * decay2 + down) * (g1 * decay1 + up) - down * up
+    want2 = (decay2 * source2 * (g1 * decay1 + up) + up * decay1 * source1) / det
+    want1 = (decay1 * source1 * (g2 * decay2 + down) + down * decay2 * source2) / det
+    got2, got1 = trapping.mixed_holstein_solve(
+        operators, (np.array([source2]), np.array([source1])), MIXING_DECAY, (down, up)
+    )
+    assert float(got2[0]) == pytest.approx(want2, rel=SINGLE_ANNULUS_RTOL)
+    assert float(got1[0]) == pytest.approx(want1, rel=SINGLE_ANNULUS_RTOL)
+    _, lone1 = trapping.mixed_holstein_solve(
+        operators, (np.array([source2]), np.array([0.0])), MIXING_DECAY, (down, 0.0)
+    )
+    share = g1 * decay1 * float(lone1[0]) / (decay2 * source2)
+    assert share == pytest.approx(down / (g2 * decay2 + down), rel=SINGLE_ANNULUS_RTOL)
+    pumped2, pumped1 = trapping.mixed_holstein_solve(
+        operators, (np.array([source2]), np.array([0.0])), MIXING_DECAY, (down, up)
+    )
+    ratio = g1 * decay1 * float(pumped1[0]) / (g2 * decay2 * float(pumped2[0]))
+    assert ratio == pytest.approx(
+        down * g1 * decay1 / (g2 * decay2 * (g1 * decay1 + up)), rel=SINGLE_ANNULUS_RTOL
+    )
+
+
+def test_mixed_solve_rejects_different_annuli(mixing_cell):
+    radius, operators, sources = mixing_cell
+    other = _mixing_operators(radius[: RADIAL_NODES // 2])[1]
+    with pytest.raises(ValueError, match="same annuli"):
+        trapping.mixed_holstein_solve(
+            (operators[0], other), sources, MIXING_DECAY, (0.0, 0.0)
         )

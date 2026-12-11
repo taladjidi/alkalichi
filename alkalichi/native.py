@@ -695,7 +695,7 @@ def _drive_terms(
         ValueError: If a drive has radiation trapping (no pole term carries it), or by
             _doppler_ratio.
     """
-    if any(np.asarray(drive.trapping, dtype=float) != 0.0 for drive in drives):
+    if any(np.any(np.asarray(drive.trapping, dtype=float) != 0.0) for drive in drives):
         raise ValueError("the pole terms have no radiation-trapping term")
     else:
         lead = drives[0]
@@ -1415,11 +1415,11 @@ def _without_trapping(theta: jax.Array, trapping) -> jax.Array:
         ValueError: If a concrete trapping rate is not 0.
     """
     if isinstance(trapping, Tracer):
-        return jnp.where(trapping == 0, theta, jnp.nan)
-    elif trapping != 0:
+        return jnp.where(jnp.all(trapping == 0), theta, jnp.nan)
+    elif np.any(np.asarray(trapping) != 0):
         raise ValueError(
             f"the pole method does not carry the radiation-trapping term (rates.trapping = "
-            f"{float(trapping)} s^-1); use the direct solver (alkalichi.susceptibility)"
+            f"{np.asarray(trapping)} s^-1); use the direct solver (alkalichi.susceptibility)"
         )
     else:
         return theta

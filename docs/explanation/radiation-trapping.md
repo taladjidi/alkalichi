@@ -681,9 +681,11 @@ matters: the tier-1 toggle moves the susceptibility by 10 % at a rate of 0.05 to
 rates, and near the entrance the trapped rate on the axis is a hundred times that or more.
 Two more facts matter for its use:
 
-- the trapped light is absorbed on all hyperfine lines, F = 1 and F = 2, so it repumps
-  as well as depumps, and pushes the ground populations towards a distribution set by the
-  line strengths, much faster than transit or spin exchange;
+- the F = 1 and F = 2 components of the trapped light are 6.8 GHz apart and each is
+  re-absorbed only by atoms of its own ground F, so tier 1 takes one rate per F
+  (`Rates.trapping`, {doc}`obe`) and its local closure balances each against the emission
+  into that F: the trapped light then carries on the laser's pumping into F = 1 rather than
+  undoing it, while the solve here gives one rate for both (see "What is left out");
 - it depends on the populations it changes (previous section), so a fixed rate is a first
   iteration, not a solution.
 
@@ -751,7 +753,7 @@ These numbers are a bracket, not a prediction. The local $b$ bleaches every hype
 by the same factor, while the pumped ground populations bleach the F = 1 and F = 2 lines
 differently; the cylinder is infinite, so nothing depends on $z$. Tier 1 has no atomic
 transport, `Rates.trapping` takes the trapped light as
-spectrally flat, and nothing here holds beyond the entrance, where the laser has decayed.
+flat across each ground F, and nothing here holds beyond the entrance, where the laser has decayed.
 
 ## What is left out
 
@@ -793,10 +795,36 @@ The model leaves out, by choice or because the needed data are missing:
 - **Polarisation of the trapped light.** The kernel treats photons as unpolarised and
   isotropic. The first generation carries some of the laser's alignment; after many
   scatterings it is lost.
-- **Energy pooling and fine-structure mixing.** Collisions 5P + 5P → 5D + 5S (pooling)
-  and 5P₃/₂ → 5P₁/₂ (mixing) remove excitation from the D2 cycle and add other
-  wavelengths. Their rates grow with the excited density, which trapping raises, so they
-  are not checked here at large $n$.
+- **Fine-structure mixing.** Rb–Rb collisions move a trapped D2 excitation to 5P₁/₂, which
+  then emits and is trapped on D1. The Holstein solves of this page carry one line; the
+  coupled two-line solve (`trapping.mixed_holstein_solve`), its rates, its sources and its
+  effect on $\chi$ are in {doc}`fine-structure-mixing`: on the axis D1 gets a trapped rate of
+  2 to 4 % of the D2 one, $\chi_\mathrm{D2}$ moves by 5 % at most and the
+  $\chi_\mathrm{D1}$ of a weak defect beam by 13 to 30 %.
+- **Energy pooling.** 5P + 5P → 5D, 7S with $\sigma$ ≈ 2.8e-14 cm² in total (±45 %; Mu et
+  al. 2006, [abstract](https://pubmed.ncbi.nlm.nih.gov/17112020/)) runs at
+  $\sigma \bar v_\mathrm{rel} N n$ per excited atom: 7.5e4 s⁻¹ at the on-axis $n$ = 0.58 of
+  the uniform-bleaching solve, comparable to the Voigt escape $g\Gamma$ = 8.9e4 s⁻¹ and above
+  the fine-structure rate. It is left out, so the on-axis excitation is an upper bound; the
+  products cascade back to 5P (and to 5P₁/₂ from 5D₃/₂) after a photon that escapes.
+- **Hyperfine-resolved trapped light.** The F = 1 and F = 2 components are 6.8 GHz apart,
+  about 11 Doppler widths, so each traps as its own line (Huennekens & Colbert, JQSRT 41,
+  439 (1989), [pdf](https://www.lehigh.edu/~jph7/website/Publications/OnRadiativeTransport.pdf)):
+  the photons of a component are re-absorbed only by atoms of its own F, as many as it
+  emits. Tier 1 has one rate per F, and its closure balances each component on its own
+  ({doc}`obe`). The solve here does not: it bleaches every component by one $b$ and returns
+  one rate. Applying that rate to both F, as the model did before 2026-12, repumps F = 1
+  back to F = 2 faster than anything else in the model. Balancing each component on its own
+  with the same re-absorbed share of the spontaneous emission
+  (docs/research/checks/trapping_hyperfine.py, tier 1 on the axis, local closure, the
+  trapped rate of the uniform-bleaching solve) stops it undoing the laser's pumping into
+  F = 1: F = 1 holds 0.21 to 0.44 of the atoms instead of 0.13 to 0.16,
+  $\chi_\mathrm{D2}$ moves by +14 to +31 % (Voigt) or −48 to +22 % (Doppler core) in its
+  real part and −3 to −30 % in its imaginary part, and the real part of
+  $\chi_\mathrm{D1}$ changes sign in three of the four cases. The cross-F terms of the
+  earlier whole-line operator moved $\chi$ by 6e-4 at most, so the difference is the
+  per-component photon balance, which is larger than fine-structure mixing. A photon-side
+  solve with one optical depth and escape factor per component is not modelled.
 - **Wall reflections.** The walls absorb every photon here. A glass wall reflects
   $((n_\mathrm{g}-1)/(n_\mathrm{g}+1))^2$ = 4 % per surface at normal incidence for an index
   $n_\mathrm{g}$ = 1.5, more at grazing incidence, which would raise the

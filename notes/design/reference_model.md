@@ -69,8 +69,11 @@ matrix, coupled to a propagated CW field, iterated to self-consistency.
 - Basis: ⁸⁷Rb 5S₁/₂ + 5P₃/₂ with Zeeman sublevels, 8 + 16 = 24 levels, 576 real unknowns
   (Hermitian parametrisation). D1 excited states are dropped: with one D2 beam they are
   reached only through fine-structure-mixing collisions. Estimated at ≲1e-3 of decays
-  (excited fraction ~Ω²/4Δ² ≈ 6e-3 at 2 GHz; mixing cross section Unverified): checked
-  once as an ablation, then dropped (§5, A10).
+  (excited fraction ~Ω²/4Δ² ≈ 6e-3 at 2 GHz; mixing 8.6e-4 per decay at 150 °C from
+  Rae & Krause 1965, notes/research/collisions.md): checked
+  once as an ablation, then dropped (§5, A10). With trapping the share is not small: 0.27
+  (Voigt) to 0.93 (Doppler core) of each trapped D2 excitation reaches 5P₁/₂
+  (trapping.mixed_holstein_solve; docs/explanation/radiation-trapping.md, "What is left out").
 - Internal evolution: full Lindblad OBE, no adiabatic elimination, in the frame rotating
   at the laser; terms:
   - Hamiltonian: hyperfine energies, Doppler shift −k v_z, Rabi coupling from the local
