@@ -37,7 +37,11 @@
 
 namespace {
 
-constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep (64 KiB, in L1/L2)
+// Doubles per pool task in a vector sweep (16 KiB, in L1). A radial slab's class has n ~ 18600:
+// warm two-beam slab at 2048 nodes 46.5 ms against 62.3 at 8192, 47.4 at 1024, 50.3 at 4096;
+// plane march (bench_slab_march.py, 128^2) alike at 2048 and 8192, sweeps +15 % at 1024 (M3 Max,
+// 2026-12-11).
+constexpr int64_t SWEEP_CHUNK = 2048;
 // Doubles per cache line: 128 B on Apple M (sysctl hw.cachelinesize = 128 on the M3 Max), two lines
 // of x86-64's 64 B.
 constexpr int64_t CACHE_LINE = 16;
