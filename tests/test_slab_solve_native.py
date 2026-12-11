@@ -106,6 +106,13 @@ FINE_FACTOR = (
 RADIAL_POINTS = 64  # nodes of the weak march's radial grid (as the radial test below)
 RADIAL_EXTENT = 25e-3  # m; its radius
 RADIAL_ROWS_POINTS = 600  # nodes of the radial native-against-JAX tests: 3 rows of nonlocal_chi.RADIAL_ROW (256), the last padded
+LANE_THREADS = 8  # pool threads of the lanes test
+LANE_CASES = (
+    ("radial", 2),
+    ("radial", 7),
+    ("radial", 64),
+    ("plane", 4),
+)  # grid and lanes of the lanes test: two lanes, seven (the 19 classes not a multiple), more than LANE_THREADS and V (clamped), and a plane slab (no convolution: one lane)
 RADIAL_ROW_CASES = (
     256,
     1024,
@@ -216,13 +223,14 @@ def _solve(
     readout=None,
     trace=None,
     overwrite=False,
+    lanes=1,
 ):
     """native.slab_solve of chi_map's problem (the counts and tau chi_map drops)."""
     table = medium.table
     return native.slab_solve(
         _slab(medium), intensity, table.thermal,
         table.readout if readout is None else readout, table.trace if trace is None else trace,
-        tolerance, restart, max_restarts, initial, n_threads, overwrite=overwrite,
+        tolerance, restart, max_restarts, initial, n_threads, overwrite=overwrite, lanes=lanes,
     )  # fmt: skip
 
 
@@ -269,6 +277,38 @@ def test_native_matches_jax_on_a_radial_grid_cold_and_warm(monkeypatch, row):
         assert np.asarray(chi).shape == (RADIAL_ROWS_POINTS,)
     # packed on the cell's nodes, as a plane state on its mask pixels
     assert state.deviation.shape[2:] == (int(np.count_nonzero(medium.mask)),)
+
+
+@pytest.mark.parametrize(("grid", "lanes"), LANE_CASES)
+def test_lanes_solve_bit_for_bit(grid, lanes):
+    """Classes solved at once on lanes give the serial solve's chi, deviation and counts exactly, cold and warm."""
+    match grid:
+        case "plane":
+            medium, radius = plane_medium(SMALL_WINDOW)
+            intensity = gaussian(radius, POWER, WAIST)
+        case _:
+            medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+            intensity = _on_rows(medium, gaussian(radius, POWER, WAIST))
+    cold = [
+        _solve(medium, intensity, n_threads=LANE_THREADS, lanes=count)
+        for count in (1, lanes)
+    ]
+    warm = [
+        _solve(
+            medium,
+            WARM_FACTOR * intensity,
+            solved.deviation,
+            n_threads=LANE_THREADS,
+            lanes=count,
+        )
+        for solved, count in zip(cold, (1, lanes), strict=True)
+    ]
+    for serial, laned in (cold, warm):
+        assert np.array_equal(laned.chi, serial.chi)
+        assert np.array_equal(laned.deviation, serial.deviation)
+        assert (laned.residual, laned.operator_calls, laned.formed_classes) == (
+            serial.residual, serial.operator_calls, serial.formed_classes,
+        )  # fmt: skip
 
 
 def test_full_coarse_block_is_the_direct_solve(monkeypatch):
@@ -638,6 +678,8 @@ def test_rejects_bad_methods_states_and_arrays(monkeypatch):
         _solve(medium, intensity[:-1])
     with pytest.raises(RuntimeError, match="AK_E_ARG"):
         _solve(medium, intensity, restart=0)
+    with pytest.raises(RuntimeError, match="AK_E_ARG"):
+        _solve(medium, intensity, lanes=0)
 
 
 def test_slab_lives_and_dies_with_its_medium():

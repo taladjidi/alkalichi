@@ -152,3 +152,30 @@ items again with K = 1:
 M3 Max, 16 threads, one run each through the job queue, nothing else queued, load average
 4.0 at the second. Raw output: [2026-12-11-table-growth.log](2026-12-11-table-growth.log).
 Without the library the JAX path keeps the numpy test.
+
+## Classes at once: lanes
+
+The solve took its 19 classes one after another, each pass forked over 10 pool threads: on
+1858 pixels a pass is about 59 µs, so the forks and joins (about 8 per operator call, 224
+calls a warm slab) and the latency-bound passes took about 22 of the 35 ms; sweeps and setup
+did not speed up past 3 threads. The classes are independent, so `slab_solve` (ABI 29,
+`ak_slab_problem.lanes`) now solves up to `RADIAL_LANES` = 10 of them at once, each on one
+thread with its own Krylov vectors, coarse block and convolution buffers, with no barrier
+inside a class. The exit fields of the 20-slab march are bit for bit those of ff53cc1.
+
+| Tree | Threads : lanes | Warm `slab_solve` | Warm `chi_maps` |
+|---|---|---|---|
+| ff53cc1 | 10 : – | 34.8 ms | 39.3 ms |
+| lanes | 10 : 10 (default) | 25.0 to 25.3 ms | 29.3 to 29.7 ms |
+| lanes | 12 : 12 | 23.8 to 24.3 ms | 28.2 to 28.6 ms |
+| lanes | 16 : 16 | 22.3 to 23.4 ms | 26.6 to 28.1 ms |
+
+M3 Max (12 performance and 4 efficiency cores), two-beam radial march of the fit, 2048 nodes,
+20 slabs of 1 mm, medians from the third slab on, each run alone in the job queue (1-minute
+load 5.5 to 10.6, mostly the run's own pool). With lanes `stage_ms` is thread ms summed over
+the lanes: [50.6 108.9 2.6 21.9 20.5 0.2] at 10 lanes against [35.1 94.6 2.1 15.8 20.8 1.1]
+on one thread, so an operator call costs about 25 % more beside nine others (0.76 → 0.95 ms),
+and the longest class (18 to 23 calls, 17 to 23 ms) is the floor from 12 lanes on. Sixteen
+lanes take the efficiency cores for 1.5 to 2 ms more and are not the default. The plane solve
+is unchanged (one lane on an FFT slab; `bench_slab_march.py --window 256 --method native
+--tolerance 1e-5` within 2 %). Raw output: [2026-12-11-solve-lanes.log](2026-12-11-solve-lanes.log).

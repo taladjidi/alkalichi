@@ -424,7 +424,7 @@ void ResidualRows::drain(int64_t x, const double* rows) const {
 
 double dwell_time(const Slab& s, const double* intensity, int32_t threads, double* stage_ms) {
     std::vector<double> partial(static_cast<std::size_t>(DWELL_SUMS * s.box_x), 0.0);
-    convolve_box(s, DwellRows(s, intensity, partial.data()), 1, threads, stage_ms);
+    convolve_box(s, s.buffers, DwellRows(s, intensity, partial.data()), 1, threads, stage_ms);
     double spread = 0.0, norm = 0.0;
     for (int64_t x = 0; x < s.box_x; ++x) { // in row order: the same sum at any thread count
         spread += partial[static_cast<std::size_t>(DWELL_SUMS * x)];

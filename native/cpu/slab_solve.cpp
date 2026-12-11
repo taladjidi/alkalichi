@@ -64,6 +64,10 @@ constexpr int64_t FORM_BLOCK = 1024;
 // threads (SWEEP_CHUNK tasks, where many threads fault one page: 0.094 s against 0.032 s for 128 MB
 // on 8 threads).
 constexpr int64_t COMBINE_CHUNK = 262144;
+// Bytes between the starts of two lanes' vectors in the slab's mapping: 16 KiB, the page of Apple
+// silicon (sysctl hw.pagesize on the M3 Max; four x86-64 pages), so that no two lanes share a page
+// or a cache line.
+constexpr std::size_t LANE_ALIGN = 16384;
 // report->stage_ms: the AK_SLAB_STAGES operator passes, then sweeps, setup and readout (backend.h).
 constexpr int STAGE_SWEEPS = AK_SLAB_STAGES;
 constexpr int STAGE_SETUP = STAGE_SWEEPS + 1;
@@ -96,7 +100,8 @@ struct Block {
     std::vector<double> sums; // [z]
 };
 
-// One class's GMRES: the slab, its tables, the vectors, delta and the counters.
+// One class's GMRES: the slab, its tables, the vectors, delta, the convolution's buffers and the
+// counters.
 struct Krylov {
     const Slab& s;
     ClassTables k;
@@ -106,6 +111,7 @@ struct Krylov {
     double* delta;
     double* stage_ms;
     Block& block;
+    const Workspace& buffers; // a scratch slot per thread
     int64_t calls = 0;
     int64_t moved = 0;   // bytes read or written by the sweeps
     bool formed = false; // the class ended on its formed residual
@@ -391,11 +397,11 @@ void apply_operator(Krylov& kr, const float* v, double* out) {
         apply_block(kr, out);
         kr.moved += basis_bytes(kr.vec) + work_bytes(kr.vec);
         kr.stage_ms[STAGE_SWEEPS] += elapsed_ms(start);
-        convolve_box(kr.s, OperatorRows<double>(kr.s, kr.k, out, out, kr.vec.stride), kr.s.n_ground,
-                     kr.threads, kr.stage_ms);
+        convolve_box(kr.s, kr.buffers, OperatorRows<double>(kr.s, kr.k, out, out, kr.vec.stride),
+                     kr.s.n_ground, kr.threads, kr.stage_ms);
     } else {
-        convolve_box(kr.s, OperatorRows<float>(kr.s, kr.k, v, out, kr.vec.stride), kr.s.n_ground,
-                     kr.threads, kr.stage_ms);
+        convolve_box(kr.s, kr.buffers, OperatorRows<float>(kr.s, kr.k, v, out, kr.vec.stride),
+                     kr.s.n_ground, kr.threads, kr.stage_ms);
     }
     ++kr.calls;
 }
@@ -509,7 +515,8 @@ Residual true_residual(Krylov& kr, const double* y, double* r) {
     std::vector<double> sums(static_cast<std::size_t>(RESIDUAL_SUMS * kr.s.box_x), 0.0);
     double ms[AK_SLAB_STAGES] = {};
     convolve_box(
-        kr.s, ResidualRows(kr.s, kr.k, kr.drive_rows, y, r, kr.vec.stride, kr.delta, sums.data()),
+        kr.s, kr.buffers,
+        ResidualRows(kr.s, kr.k, kr.drive_rows, y, r, kr.vec.stride, kr.delta, sums.data()),
         kr.s.n_ground, kr.threads, ms);
     if (y != nullptr) {
         ++kr.calls;
@@ -593,11 +600,41 @@ Block coarse_block(const Slab& s) {
     return b;
 }
 
-// Every class, then chi; the slab's lock is held.
-ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
-                double* deviation, double* chi, ak_slab_report& report) {
-    const int32_t threads = apply_threads(s, ctx);
-    Clock::time_point start = Clock::now();
+// One lane's own memory: its Krylov vectors (y and w, then the basis, in the slab's mapping), the
+// sweeps' per-chunk sums, its coarse block, the convolution's buffers and its stage times.
+struct Lane {
+    double* y;
+    float* basis;
+    std::vector<double> partial; // [chunks][restart + 2]
+    Block block;
+    const Workspace* buffers; // a scratch slot per thread the lane runs on
+    double stage_ms[AK_SLAB_SOLVE_STAGES] = {};
+};
+
+// What the solve of every class reads: the problem, the call's arrays, the drives at p_th, tau and
+// the vectors' sizes.
+struct Classes {
+    const ak_slab_problem& p;
+    const double* initial; // [V][g][P] or null
+    double* deviation;     // [V][g][P]
+    const double* drives;  // [V][n_nodes][n_defect][g] (drive_table)
+    double tau;
+    int64_t n;      // entries of one of the solve's vectors: g stride
+    int64_t stride; // padded_stride(P)
+};
+
+// What one class's solve reports; the classes' are combined in class order (add_results).
+struct ClassResult {
+    double residual = 0.0;
+    int64_t calls = 0;
+    int64_t moved = 0;
+    bool formed = false;
+};
+
+// The drives at p_th and the slab prepared at tau (report.tau), timed in the setup stage.
+const std::vector<double>& prepare_solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p,
+                                         int32_t threads, ak_slab_report& report) {
+    const Clock::time_point start = Clock::now();
     const std::vector<double>& drives = slab_drives(s, p.thermal);
     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
         lookup_nodes(s, p.intensity, threads);
@@ -609,45 +646,119 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         prepare(s, ctx, report.tau, p.intensity);
     }
     report.stage_ms[STAGE_SETUP] += elapsed_ms(start);
-    const int64_t stride = padded_stride(s.pixels);
-    const int64_t n = s.n_ground * stride;        // entries of one of the solve's vectors
-    const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
-    const int64_t restart = p.restart;            // int64 before the arithmetic below
-    const std::size_t bytes = vector_bytes(n, restart);
-    // else: the last solve's vectors: their pages are already faulted in
+    return drives;
+}
+
+// Classes solved at once: p.lanes at most, and at most the threads and the classes; 1 on a slab
+// without a matrix convolution, whose spectrum (the FFT's) is the slab's own.
+int64_t lane_count(const Slab& s, const ak_slab_problem& p, int32_t threads) {
+    return s.dense ? std::min<int64_t>({p.lanes, threads, s.n_velocity}) : 1;
+}
+
+// Bytes of one lane's vectors in the slab's mapping, rounded up to LANE_ALIGN.
+std::size_t lane_bytes(int64_t n, int64_t restart) {
+    return (vector_bytes(n, restart) + LANE_ALIGN - 1) / LANE_ALIGN * LANE_ALIGN;
+}
+
+// `count` lanes on the slab's mapping (the last solve's when its size is the same: its pages are
+// faulted in already) and, with more than one, the slab's lane workspaces; one lane takes the
+// pool's. Empty if memory cannot be had.
+std::vector<Lane> make_lanes(Slab& s, int64_t count, int64_t n, int64_t restart) {
+    const std::size_t step = lane_bytes(n, restart);
+    const std::size_t bytes = step * static_cast<std::size_t>(count);
     if (s.vectors == nullptr || s.vectors->bytes() != bytes) {
         s.vectors.reset(); // the old mapping goes first: one at the peak
         s.vectors = std::make_unique<Mapping>(bytes);
     }
-    if (s.vectors->data() == nullptr) {
+    if (s.vectors->data() == nullptr || (count > 1 && !grow_lanes(s, count))) {
         s.vectors.reset();
+        return {};
+    }
+    const auto partial =
+        static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2));
+    std::vector<Lane> lanes;
+    lanes.reserve(static_cast<std::size_t>(count));
+    for (int64_t l = 0; l < count; ++l) {
+        auto* y = reinterpret_cast<double*>(static_cast<char*>(s.vectors->data()) +
+                                            static_cast<std::size_t>(l) * step);
+        const Workspace* buffers = count > 1 ? &s.lanes[static_cast<std::size_t>(l)] : &s.buffers;
+        lanes.push_back(Lane{y, reinterpret_cast<float*>(y + WORK_VECTORS * n),
+                             std::vector<double>(partial), coarse_block(s), buffers});
+    }
+    return lanes;
+}
+
+// GMRES of class v on lane `lane`, its steps on `threads` threads.
+ClassResult solve_one(const Slab& s, const Classes& c, Lane& lane, int32_t threads, int64_t v) {
+    const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
+    Krylov kr{
+        s,
+        class_tables(s, v),
+        c.drives + v * s.n_nodes * s.n_defect * s.n_ground,
+        threads,
+        {c.n, c.stride, s.pixels, c.p.restart, lane.basis, lane.y, lane.y + c.n, lane.partial},
+        c.deviation + v * packed,
+        lane.stage_ms,
+        lane.block,
+        *lane.buffers};
+    const double* initial = c.initial != nullptr ? c.initial + v * packed : nullptr;
+    const double residual = solve_class(kr, c.p, initial, c.tau);
+    return {residual, kr.calls, kr.moved, kr.formed};
+}
+
+// Every class: one after another, each step on `threads` threads, with one lane; else up to one
+// class per lane at once, each on its lane's one thread.
+std::vector<ClassResult> solve_classes(const Slab& s, const Classes& c, std::vector<Lane>& lanes,
+                                       int32_t threads) {
+    std::vector<ClassResult> results(static_cast<std::size_t>(s.n_velocity));
+    if (lanes.size() == 1) {
+        for (int64_t v = 0; v < s.n_velocity; ++v) {
+            results[static_cast<std::size_t>(v)] = solve_one(s, c, lanes[0], threads, v);
+        }
+    } else {
+        parallel_for(s.n_velocity, static_cast<int32_t>(lanes.size()), 1,
+                     [&](int64_t v, int32_t t) {
+                         results[static_cast<std::size_t>(v)] =
+                             solve_one(s, c, lanes[static_cast<std::size_t>(t)], 1, v);
+                     });
+    }
+    return results;
+}
+
+// The classes' results into the report in class order (the same at any lane count), and the
+// lanes' stage times summed: with more than one lane, thread ms, not wall.
+void add_results(const std::vector<ClassResult>& results, const std::vector<Lane>& lanes,
+                 ak_slab_report& report) {
+    for (const ClassResult& r : results) {
+        report.residual = worst(report.residual, r.residual);
+        report.operator_calls += r.calls;
+        report.formed_classes += r.formed ? 1 : 0;
+        report.sweep_bytes += r.moved;
+    }
+    for (const Lane& lane : lanes) {
+        for (int i = 0; i < AK_SLAB_SOLVE_STAGES; ++i) {
+            report.stage_ms[i] += lane.stage_ms[i];
+        }
+    }
+}
+
+// Every class, then chi; the slab's lock is held.
+ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
+                double* deviation, double* chi, ak_slab_report& report) {
+    const int32_t threads = apply_threads(s, ctx);
+    const std::vector<double>& drives = prepare_solve(s, ctx, p, threads, report);
+    const int64_t stride = padded_stride(s.pixels);
+    const int64_t n = s.n_ground * stride;
+    std::vector<Lane> lanes = make_lanes(s, lane_count(s, p, threads), n, p.restart);
+    if (lanes.empty()) {
         return AK_E_MEMORY;
     }
-    std::vector<double> partial(
-        static_cast<std::size_t>((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK * (restart + 2)));
-    double* y = static_cast<double*>(s.vectors->data());
-    float* basis = reinterpret_cast<float*>(y + WORK_VECTORS * n);
-    Block block = coarse_block(s);
-    if (block.size > 0 && block.lapack == nullptr) {
+    if (lanes[0].block.size > 0 && lanes[0].block.lapack == nullptr) {
         return AK_E_LAPACK;
     }
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        Krylov kr{s,
-                  class_tables(s, v),
-                  drives.data() + v * s.n_nodes * s.n_defect * s.n_ground,
-                  threads,
-                  {n, stride, s.pixels, p.restart, basis, y, y + n, partial},
-                  deviation + v * packed,
-                  report.stage_ms,
-                  block};
-        const double residual =
-            solve_class(kr, p, initial != nullptr ? initial + v * packed : nullptr, report.tau);
-        report.residual = worst(report.residual, residual);
-        report.operator_calls += kr.calls;
-        report.formed_classes += kr.formed ? 1 : 0;
-        report.sweep_bytes += kr.moved;
-    }
-    start = Clock::now();
+    const Classes c{p, initial, deviation, drives.data(), report.tau, n, stride};
+    add_results(solve_classes(s, c, lanes, threads), lanes, report);
+    const Clock::time_point start = Clock::now();
     const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // entries per readout
     for (int64_t r = 0; r < p.n_readouts; ++r) {
         const ChiTables tables{p.thermal, p.readout + 2 * r * table, p.trace};
@@ -707,6 +818,9 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         const ak_status checked = check_problem(problem, initial, deviation, chi, report, true);
         if (checked != AK_OK) {
             return checked;
+        }
+        if (problem->lanes < 1) {
+            return AK_E_ARG;
         }
         *report = ak_slab_report{};
         std::lock_guard<std::mutex> hold(found->busy);
