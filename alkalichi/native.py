@@ -90,6 +90,9 @@ LIVE_PER_ACCUMULATOR = (
 SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
 SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
 SLAB_MAX_LEVELS = 16  # AK_SLAB_MAX_LEVELS in backend.h: convolution levels
+HODLR_HALVES = (
+    2  # halves of a pair at every level of a HierarchicalMatrix (hierarchical.py)
+)
 SLAB_SOLVE_STAGES = (
     6  # AK_SLAB_SOLVE_STAGES in backend.h: stage_ms entries of ak_slab_solve
 )
@@ -1636,11 +1639,14 @@ def _check_slab_arrays(
         )
     elif convolution is not None and (
         len(convolution.left) > SLAB_MAX_LEVELS
+        or not _blocks_consistent(convolution)
         or _matrix_rows(convolution) <= np.flatnonzero(mask).max(initial=-1)
     ):
         raise ValueError(
-            f"need a convolution of at most {SLAB_MAX_LEVELS} levels over every mask pixel of"
-            f" {mask.shape}, got {len(convolution.left)} levels of {_matrix_rows(convolution)} rows"
+            f"need a convolution of at most {SLAB_MAX_LEVELS} levels, with the block shapes of "
+            f"hierarchical.HierarchicalMatrix, over every mask pixel of {mask.shape}, got diagonal "
+            f"{np.shape(convolution.diagonal)}, left {[np.shape(a) for a in convolution.left]}, right "
+            f"{[np.shape(a) for a in convolution.right]}"
         )
     elif weight is not None and weight.shape != mask.shape:
         raise ValueError(f"need weight of mask {mask.shape}, got {weight.shape}")
@@ -1663,6 +1669,38 @@ def _check_slab_arrays(
 def _matrix_rows(matrix: HierarchicalMatrix) -> int:
     """Rows N = leaf 2^L of a HODLR matrix, padding included."""
     return matrix.diagonal.shape[0] * matrix.diagonal.shape[1]
+
+
+def _level_consistent(left, right, pairs: int, half: int) -> bool:
+    """Whether one level's factors are (pairs, 2, half, k) and (pairs, 2, k, half) for one rank k."""
+    rank = left.shape[-1:]
+    return left.shape == (pairs, HODLR_HALVES, half, *rank) and right.shape == (
+        pairs,
+        HODLR_HALVES,
+        *rank,
+        half,
+    )
+
+
+def _blocks_consistent(matrix: HierarchicalMatrix) -> bool:
+    """Whether the blocks have the shapes HierarchicalMatrix gives for len(matrix.left) levels."""
+    levels = len(matrix.left)
+    leaf = matrix.diagonal.shape[-1:]
+    return (
+        len(matrix.right) == levels
+        and matrix.diagonal.shape == (HODLR_HALVES**levels, *leaf, *leaf)
+        and all(
+            _level_consistent(
+                left,
+                right,
+                HODLR_HALVES**level,
+                leaf[0] * HODLR_HALVES ** (levels - level - 1),
+            )
+            for level, (left, right) in enumerate(
+                zip(matrix.left, matrix.right, strict=True)
+            )
+        )
+    )
 
 
 def _hierarchical_factors(

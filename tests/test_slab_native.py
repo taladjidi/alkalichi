@@ -352,6 +352,19 @@ def test_create_rejects_convolution_and_weight_shapes(changes, message):
         )  # fmt: skip
 
 
+def test_create_rejects_inconsistent_convolution_blocks():
+    """One level needs two diagonal blocks; the C++ side sizes its read from levels, leaf and ranks alone."""
+    mask = np.ones((1, 3))
+    convolution = HierarchicalMatrix(
+        np.zeros((1, 3, 3)), (np.zeros((1, 2, 2, 1)),), (np.zeros((1, 2, 1, 2)),), 3
+    )
+    with pytest.raises(ValueError, match="need a convolution"):
+        native.slab_create(
+            mask, None, 1.0, np.array([0.0, 1.0]), np.zeros((2, 1, 2, 2)), np.zeros((1, 2, 2)),
+            mask.shape, (0, 0), convolution=convolution, weight=np.ones(mask.shape),
+        )  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "slab", [pytest.param(synthetic_case, id="synthetic")], indirect=True
 )
