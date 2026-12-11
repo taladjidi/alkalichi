@@ -111,16 +111,13 @@ int64_t dense_width(const Slab& s) { return (s.n_ground + 1) / 2 * 2; }
 
 // ---- ak_slab_create
 
-// One scratch slot per pool thread, and the spectrum and bands of the FFT: false if memory cannot
-// be had.
-bool allocate_buffers(Slab& s) {
+// `slots` scratch slots in w, each with a band of the FFT unless the slab has a matrix
+// convolution: false if memory cannot be had.
+bool allocate_scratch(const Slab& s, int64_t slots, Workspace& w) {
     const bool fft = !s.dense;
-    if (fft) {
-        s.spectrum = complex_buffer(static_cast<std::size_t>(s.n_ground * s.box_x * s.half));
-    }
-    s.scratch.resize(static_cast<std::size_t>(Pool::max_threads()));
-    bool ok = !fft || s.spectrum != nullptr;
-    for (ThreadScratch& slot : s.scratch) {
+    w.scratch.resize(static_cast<std::size_t>(slots));
+    bool ok = true;
+    for (ThreadScratch& slot : w.scratch) {
         slot.rows = real_buffer(static_cast<std::size_t>(s.n_ground * row_stride(s)));
         if (fft) {
             slot.band = complex_buffer(static_cast<std::size_t>(BAND_WIDTH * s.box_x));
@@ -128,6 +125,16 @@ bool allocate_buffers(Slab& s) {
         ok = ok && slot.rows != nullptr && (!fft || slot.band != nullptr);
     }
     return ok;
+}
+
+// One scratch slot per pool thread, and the spectrum of the FFT: false if memory cannot be had.
+bool allocate_buffers(Slab& s) {
+    const bool fft = !s.dense;
+    if (fft) {
+        s.spectrum = complex_buffer(static_cast<std::size_t>(s.n_ground * s.box_x * s.half));
+    }
+    const bool scratch = allocate_scratch(s, Pool::max_threads(), s.buffers);
+    return scratch && (!fft || s.spectrum != nullptr);
 }
 
 // Box pixels up to the last mask pixel: the rows of the matrix product.
@@ -141,27 +148,32 @@ int64_t matrix_rows(const Slab& s) {
     return 0;
 }
 
-// The HODLR convolution and pass 2's buffers, zeroed (pixels off the mask and the padding
-// column of an odd g stay 0): AK_E_SHAPE as copy_hierarchical, AK_E_MEMORY.
+// Pass 2's buffers of w, after copy_hierarchical, zeroed (pixels off the mask and the padding
+// column of an odd g stay 0): false if memory cannot be had.
+bool allocate_dense(const Slab& s, Workspace& w) {
+    const int64_t width = dense_width(s);
+    const auto entries = static_cast<std::size_t>(std::max<int64_t>(1, s.convolution.rows * width));
+    const auto sends =
+        static_cast<std::size_t>(std::max<int64_t>(1, sent_size(s.convolution, width)));
+    w.dense_in = real_buffer(entries);
+    w.dense_out = real_buffer(entries);
+    w.sent = real_buffer(sends);
+    if (w.dense_in == nullptr || w.dense_out == nullptr || w.sent == nullptr) {
+        return false;
+    } else {
+        std::fill(w.dense_in.get(), w.dense_in.get() + entries, 0.0);
+        std::fill(w.dense_out.get(), w.dense_out.get() + entries, 0.0);
+        return true;
+    }
+}
+
+// The HODLR convolution and pass 2's buffers: AK_E_SHAPE as copy_hierarchical, AK_E_MEMORY.
 ak_status copy_convolution(const ak_slab_medium& m, Slab& s) {
     const ak_status copied = copy_hierarchical(m, matrix_rows(s), s.convolution);
     if (copied != AK_OK) {
         return copied;
     }
-    const int64_t width = dense_width(s);
-    const auto entries = static_cast<std::size_t>(std::max<int64_t>(1, s.convolution.rows * width));
-    const auto sends =
-        static_cast<std::size_t>(std::max<int64_t>(1, sent_size(s.convolution, width)));
-    s.dense_in = real_buffer(entries);
-    s.dense_out = real_buffer(entries);
-    s.sent = real_buffer(sends);
-    if (s.dense_in == nullptr || s.dense_out == nullptr || s.sent == nullptr) {
-        return AK_E_MEMORY;
-    } else {
-        std::fill(s.dense_in.get(), s.dense_in.get() + entries, 0.0);
-        std::fill(s.dense_out.get(), s.dense_out.get() + entries, 0.0);
-        return AK_OK;
-    }
+    return allocate_dense(s, s.buffers) ? AK_OK : AK_E_MEMORY;
 }
 
 // The box indices of the first `block` mask pixels (Slab block), after copy_convolution: AK_E_SHAPE
@@ -198,8 +210,8 @@ ak_status build_slab(const ak_slab_medium& m, Slab& s) {
         return AK_E_SHAPE;
     }
     s.transforms = std::make_unique<BoxTransforms>(
-        static_cast<int>(s.box_x), static_cast<int>(s.box_y), s.scratch[0].rows.get(),
-        s.spectrum.get(), s.scratch[0].band.get());
+        static_cast<int>(s.box_x), static_cast<int>(s.box_y), s.buffers.scratch[0].rows.get(),
+        s.spectrum.get(), s.buffers.scratch[0].band.get());
     return s.transforms->ok() ? AK_OK : AK_E_PLAN;
 }
 
@@ -219,7 +231,18 @@ ak_status check_context_f64(const ak_context* ctx) {
 }
 
 int32_t apply_threads(const Slab& s, const ak_context& ctx) {
-    return std::clamp<int32_t>(ctx.n_threads, 1, static_cast<int32_t>(s.scratch.size()));
+    return std::clamp<int32_t>(ctx.n_threads, 1, static_cast<int32_t>(s.buffers.scratch.size()));
+}
+
+bool grow_lanes(Slab& s, int64_t count) {
+    while (std::ssize(s.lanes) < count) {
+        Workspace w;
+        if (!allocate_scratch(s, 1, w) || !allocate_dense(s, w)) {
+            return false;
+        }
+        s.lanes.push_back(std::move(w));
+    }
+    return true;
 }
 
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity) {
@@ -235,6 +258,7 @@ namespace {
 // One convolve_box call.
 struct Passes {
     const Slab& slab;
+    const Workspace& buffers;
     const RowWork& work;
     int64_t components;
 };
@@ -248,7 +272,7 @@ void forward_row(const Passes& a, int64_t x, int32_t thread) {
         }
         return; // off the cell: a zero row
     }
-    double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+    double* rows = a.buffers.scratch[static_cast<std::size_t>(thread)].rows.get();
     a.work.fill(x, rows);
     for (int64_t c = 0; c < a.components; ++c) {
         s.transforms->row_forward(rows + c * row_stride(s), spectrum_row(s, c, x));
@@ -283,11 +307,11 @@ void scatter_band(const Slab& s, const fftw_complex* band, int64_t first, int64_
 int64_t band_count(const Slab& s) { return (s.half + BAND_WIDTH - 1) / BAND_WIDTH; }
 
 // Pass 2, task = component * band_count + band: columns along x, multiplied, back.
-void column_band(const Slab& s, int64_t task, int32_t thread) {
+void column_band(const Slab& s, const Workspace& w, int64_t task, int32_t thread) {
     const int64_t component = task / band_count(s);
     const int64_t first = task % band_count(s) * BAND_WIDTH;
     const int64_t width = std::min<int64_t>(BAND_WIDTH, s.half - first);
-    fftw_complex* band = s.scratch[static_cast<std::size_t>(thread)].band.get();
+    fftw_complex* band = w.scratch[static_cast<std::size_t>(thread)].band.get();
     fftw_complex* field = spectrum_row(s, component, 0);
     gather_band(s, field, first, width, band);
     s.transforms->band_forward(band, static_cast<int>(width));
@@ -306,10 +330,10 @@ void dense_forward_row(const Passes& a, int64_t x, int32_t thread) {
     if (span.start == span.end) {
         return;
     }
-    double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+    double* rows = a.buffers.scratch[static_cast<std::size_t>(thread)].rows.get();
     a.work.fill(x, rows);
     const int64_t stride = row_stride(s), width = dense_width(s);
-    double* in = s.dense_in.get() + (x * s.box_y + span.start) * width;
+    double* in = a.buffers.dense_in.get() + (x * s.box_y + span.start) * width;
     for (int64_t j = span.start; j < span.end; ++j) {
         for (int64_t c = 0; c < a.components; ++c) {
             in[(j - span.start) * width + c] = rows[c * stride + j];
@@ -324,9 +348,9 @@ void dense_inverse_row(const Passes& a, int64_t x, int32_t thread) {
     if (span.start == span.end) {
         return; // no output pixel
     }
-    double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+    double* rows = a.buffers.scratch[static_cast<std::size_t>(thread)].rows.get();
     const int64_t stride = row_stride(s), width = dense_width(s);
-    const double* out = s.dense_out.get() + (x * s.box_y + span.start) * width;
+    const double* out = a.buffers.dense_out.get() + (x * s.box_y + span.start) * width;
     for (int64_t j = span.start; j < span.end; ++j) {
         for (int64_t c = 0; c < a.components; ++c) {
             rows[c * stride + j] = out[(j - span.start) * width + c];
@@ -341,7 +365,7 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
     if (span.start == span.end) {
         return; // no output pixel
     }
-    double* rows = s.scratch[static_cast<std::size_t>(thread)].rows.get();
+    double* rows = a.buffers.scratch[static_cast<std::size_t>(thread)].rows.get();
     for (int64_t c = 0; c < a.components; ++c) {
         s.transforms->row_inverse(spectrum_row(s, c, x), rows + c * row_stride(s));
     }
@@ -350,9 +374,9 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
 
 } // namespace
 
-void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
-                  double* stage_ms) {
-    const Passes a{s, work, components};
+void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_t components,
+                  int32_t threads, double* stage_ms) {
+    const Passes a{s, w, work, components};
     double ms[AK_SLAB_STAGES];
     Clock::time_point start = Clock::now();
     parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) {
@@ -363,16 +387,16 @@ void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_
     if (s.dense) {
         const Hierarchical& h = s.convolution;
         const int64_t width = dense_width(s), columns = (components + 1) / 2 * 2;
-        const double* in = s.dense_in.get();
-        double* sent = s.sent.get();
+        const double* in = w.dense_in.get();
+        double* sent = w.sent.get();
         parallel_for(static_cast<int64_t>(h.sends.size()), threads, 1,
                      [&](int64_t k, int32_t) { send(h, in, width, columns, sent, k); });
-        double* out = s.dense_out.get();
+        double* out = w.dense_out.get();
         parallel_for(receive_tasks(h), threads, 1,
                      [&](int64_t k, int32_t) { receive(h, in, sent, width, columns, out, k); });
     } else {
         parallel_for(components * band_count(s), threads, 1,
-                     [&s](int64_t k, int32_t t) { column_band(s, k, t); });
+                     [&s, &w](int64_t k, int32_t t) { column_band(s, w, k, t); });
     }
     ms[1] = elapsed_ms(start);
     start = Clock::now();
@@ -484,7 +508,8 @@ extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx
         if (stage_ms != nullptr) {
             std::fill(stage_ms, stage_ms + AK_SLAB_STAGES, 0.0);
         }
-        convolve_box(*found, rows, found->n_ground, apply_threads(*found, *ctx), stage_ms);
+        convolve_box(*found, found->buffers, rows, found->n_ground, apply_threads(*found, *ctx),
+                     stage_ms);
         return AK_OK;
     } catch (...) { // a pool thread that cannot start
         return AK_E_MEMORY;

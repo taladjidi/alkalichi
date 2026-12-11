@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 28 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 29 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -138,9 +138,9 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    residual 0. The Krylov basis, y and A M v_k live in an anonymous private mmap kept with the slab for its next solve (remapped when restart
    or the shapes change, freed by ak_slab_destroy). deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART],
-   max_restarts < 0 or n_readouts < 1. Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
+   max_restarts < 0, n_readouts < 1 or lanes < 1 (CPU library). Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
 #define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
-#define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout */
+#define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout; with lanes > 1 the classes' stages are summed over the lanes (thread ms, not wall) */
 typedef struct {
   const double *intensity;   /* [axes][Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare */
   const double *thermal;     /* [g] p_th */
@@ -150,6 +150,7 @@ typedef struct {
   int32_t restart;           /* Krylov dimension in [1, AK_SLAB_MAX_RESTART] */
   int32_t max_restarts;      /* >= 0 */
   int32_t n_readouts;        /* >= 1: chi of each readout table */
+  int32_t lanes;             /* >= 1: classes solved at once by the CPU library, each on one pool thread with its own vectors, on a slab with a convolution (at most n_threads and V; else 1): 1 solves them one after another, each step on n_threads. The result is the same at any lanes. Metal and CUDA do not read it */
 } ak_slab_problem;
 typedef struct {
   double residual;        /* largest |b - A M y| / (tau |m (S - S0) p_th|) over the classes (by the operator, or formed plus its float32 rounding bound; CUDA AK_MIXED: its bound, cuda.h); NaN if any is NaN */

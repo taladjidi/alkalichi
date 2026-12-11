@@ -23,6 +23,14 @@ struct ThreadScratch {
     ComplexBuffer band;
 };
 
+// The buffers one convolve_box call writes: a scratch slot per thread of the call and, with a
+// matrix convolution, pass 2's input and output, [rows][dense_width] pixel-major by box pixel,
+// and the sends' scratch (hierarchical.h).
+struct Workspace {
+    std::vector<ThreadScratch> scratch;
+    RealBuffer dense_in, dense_out, sent;
+};
+
 // Anonymous private mapping of `bytes` bytes (page-aligned), unmapped on destruction; data() is
 // null on failure.
 class Mapping {
@@ -51,20 +59,21 @@ struct Slab : SlabTables {
     std::vector<double> node_weight;   // [Wx][Wy] t, of I_f's node i + 1
     std::vector<double> defect_weight; // [Wx][Wy] u, of I_d's node k + 1; empty with one axis
     ComplexBuffer spectrum;            // [g][Bx][half] of the class being applied (FFT)
-    std::vector<ThreadScratch> scratch;
+    Workspace buffers;                 // one scratch slot per pool thread
+    // ak_slab_solve's lanes (a matrix convolution only): one scratch slot each, made by the first
+    // solve on that many lanes
+    std::vector<Workspace> lanes;
     std::unique_ptr<BoxTransforms> transforms; // null with a matrix convolution
-    // A matrix convolution (ak_slab_medium convolution, HODLR), and pass 2's input and output,
-    // [rows][dense_width] pixel-major by box pixel, and the sends' scratch (hierarchical.h).
-    bool dense = false;
+    bool dense = false; // a matrix convolution (ak_slab_medium convolution, HODLR)
     Hierarchical convolution;
-    RealBuffer dense_in, dense_out, sent;
     std::vector<double> weight; // [Bx][By] area weight of the dwell time; empty: 1
     // Box index of each pixel of ak_slab_solve's coarse block (ak_slab_medium block), in packed
     // order: all < convolution.leaf; empty: no block.
     std::vector<int64_t> block;
     // ak_slab_solve's drive_table and the p_th it was formed for, kept for the next solve
     std::vector<double> drives, drives_thermal;
-    // ak_slab_solve's Krylov vectors, kept for the next solve: its pages are faulted in already
+    // ak_slab_solve's Krylov vectors, one set per lane, kept for the next solve: its pages are
+    // faulted in already
     std::unique_ptr<Mapping> vectors;
     std::mutex busy; // serialises prepare, apply and solve on this slab
 };
@@ -84,6 +93,9 @@ std::shared_ptr<Slab> find_slab(ak_slab id);
 ak_status check_context_f64(const ak_context* ctx);
 // min(ctx.n_threads, the pool's), at least 1.
 int32_t apply_threads(const Slab& s, const ak_context& ctx);
+// Grows s.lanes to `count` workspaces of one scratch slot each, for a slab with a matrix
+// convolution: false if memory cannot be had.
+bool grow_lanes(Slab& s, int64_t count);
 // Doubles between the components of a scratch row (box_y rounded up to FFTW's alignment).
 int64_t row_stride(const Slab& s);
 // node_index, node_weight and defect_weight of every window pixel from the intensity [axes][Wx][Wy]
@@ -96,9 +108,9 @@ void finish_prepare(Slab& s, double tau, int32_t threads);
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
 // G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
 // (multiplier), rows (c2r, drain); with a matrix convolution rows (fill), the HODLR product
-// (sends, then blocks of output pixels), rows (drain). Adds the wall ms of each pass to
-// stage_ms[0..2] unless null.
-void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
-                  double* stage_ms);
+// (sends, then blocks of output pixels), rows (drain). Writes the buffers of w, which holds a
+// scratch slot per thread. Adds the wall ms of each pass to stage_ms[0..2] unless null.
+void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_t components,
+                  int32_t threads, double* stage_ms);
 
 #endif // ALKALICHI_CPU_SLAB_H

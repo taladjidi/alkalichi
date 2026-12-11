@@ -74,7 +74,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 28  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 29  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -215,6 +215,7 @@ class _SlabProblem(ctypes.Structure):
         ("restart", ctypes.c_int32),
         ("max_restarts", ctypes.c_int32),
         ("n_readouts", ctypes.c_int32),
+        ("lanes", ctypes.c_int32),
     ]
 
 
@@ -267,7 +268,8 @@ class SlabSolution(NamedTuple):
             not accepted on the device); 0 from the CPU and Metal libraries.
         sweep_bytes: Bytes the vector sweeps read and write, each vector once a sweep, padding
             of the component stride included (4 per float32 basis entry, 8 per float64 one).
-        stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h).
+        stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h); solved on lanes > 1,
+            the classes' stages are thread ms summed over the lanes.
     """
 
     chi: "np.ndarray | DeviceArray"
@@ -2066,6 +2068,7 @@ def _slab_problem(
     initial_shape: tuple[int, ...] | None,
     problem_arrays: tuple,
     numbers: tuple,
+    lanes: int = 1,
 ) -> _Problem:
     """The ak_slab_problem of `slab_solve`'s arguments, checked against the slab's shapes.
 
@@ -2075,6 +2078,7 @@ def _slab_problem(
         problem_arrays: (intensity, thermal, readout, trace) as `slab_solve`; readout may stack
             R tables (every library's ak_slab_solve reads R >= 1).
         numbers: (tolerance, restart, max_restarts).
+        lanes: Classes solved at once (the CPU library's; Metal and CUDA do not read it).
 
     Returns:
         The problem and its arrays.
@@ -2099,6 +2103,7 @@ def _slab_problem(
         int(restart),
         int(max_restarts),
         n_readouts,
+        int(lanes),
     )
     return _Problem(struct, arrays)
 
@@ -2194,6 +2199,7 @@ def slab_solve(
     n_threads: int = N_THREADS,
     *,
     overwrite: bool = False,
+    lanes: int = 1,
 ) -> SlabSolution:
     """Solve every velocity class of a plane slab and read chi out (ak_slab_solve).
 
@@ -2215,6 +2221,9 @@ def slab_solve(
         overwrite: Write the deviation over initial's memory (one deviation less at the peak):
             initial itself if it is C-contiguous aligned float64, else the converted copy. Ignored
             without initial.
+        lanes: Classes solved at once, each on one of the n_threads threads with its own
+            vectors, on a slab with a convolution (at most n_threads and V; else 1); 1 solves
+            them one after another, each step on n_threads. The result is the same at any lanes.
 
     Returns:
         The SlabSolution, its chi [Wx, Wy] or [R, Wx, Wy] (one allocation); with overwrite its
@@ -2237,6 +2246,7 @@ def slab_solve(
         None if start is None else start.shape,
         (intensity, thermal, readout, trace),
         (tolerance, restart, max_restarts),
+        lanes,
     )
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
     deviation = _solution_buffer(shape, start, overwrite)
