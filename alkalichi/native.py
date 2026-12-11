@@ -30,6 +30,7 @@ import scipy.linalg as sl
 from jax.core import Tracer
 
 from alkalichi.basis import Basis, Level
+from alkalichi.hierarchical import HierarchicalMatrix
 from alkalichi.liouvillian import (
     SuperOperators,
     delta_m_sector,
@@ -61,7 +62,7 @@ N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
 RABI_TERM = 2  # index of the Rabi term (Omega) in the term order
-ABI_VERSION = 25  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 26  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -88,6 +89,10 @@ LIVE_PER_ACCUMULATOR = (
 )
 SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
 SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
+SLAB_MAX_LEVELS = 16  # AK_SLAB_MAX_LEVELS in backend.h: convolution levels
+HODLR_HALVES = (
+    2  # halves of a pair at every level of a HierarchicalMatrix (hierarchical.py)
+)
 SLAB_SOLVE_STAGES = (
     6  # AK_SLAB_SOLVE_STAGES in backend.h: stage_ms entries of ak_slab_solve
 )
@@ -179,6 +184,9 @@ class _SlabMedium(ctypes.Structure):
         ("outside", ctypes.c_void_p),
         ("convolution", ctypes.c_void_p),
         ("weight", ctypes.c_void_p),
+        ("levels", ctypes.c_int32),
+        ("leaf", ctypes.c_int32),
+        ("ranks", ctypes.c_int32 * SLAB_MAX_LEVELS),
     ]
 
 
@@ -1614,7 +1622,7 @@ def _check_slab_arrays(
     generator: np.ndarray,
     outside: np.ndarray,
     defect_nodes: np.ndarray | None = None,
-    convolution: np.ndarray | None = None,
+    convolution: HierarchicalMatrix | None = None,
     weight: np.ndarray | None = None,
 ) -> None:
     """Raise ValueError unless the arrays have the shapes ak_slab_medium reads."""
@@ -1629,9 +1637,16 @@ def _check_slab_arrays(
             f"need multiplier [Bx, By // 2 + 1] of mask {mask.shape}, got "
             f"{None if multiplier is None else multiplier.shape}"
         )
-    elif convolution is not None and convolution.shape != (mask.size, mask.size):
+    elif convolution is not None and (
+        len(convolution.left) > SLAB_MAX_LEVELS
+        or not _blocks_consistent(convolution)
+        or _matrix_rows(convolution) <= np.flatnonzero(mask).max(initial=-1)
+    ):
         raise ValueError(
-            f"need convolution [Bx By, Bx By] of mask {mask.shape}, got {convolution.shape}"
+            f"need a convolution of at most {SLAB_MAX_LEVELS} levels, with the block shapes of "
+            f"hierarchical.HierarchicalMatrix, over every mask pixel of {mask.shape}, got diagonal "
+            f"{np.shape(convolution.diagonal)}, left {[np.shape(a) for a in convolution.left]}, right "
+            f"{[np.shape(a) for a in convolution.right]}"
         )
     elif weight is not None and weight.shape != mask.shape:
         raise ValueError(f"need weight of mask {mask.shape}, got {weight.shape}")
@@ -1649,6 +1664,60 @@ def _check_slab_arrays(
         raise ValueError(
             f"need nodes of the generator's node axes {generator.shape}, got {[a.shape for a in node_axes]}"
         )
+
+
+def _matrix_rows(matrix: HierarchicalMatrix) -> int:
+    """Rows N = leaf 2^L of a HODLR matrix, padding included."""
+    return matrix.diagonal.shape[0] * matrix.diagonal.shape[1]
+
+
+def _level_consistent(left, right, pairs: int, half: int) -> bool:
+    """Whether one level's factors are (pairs, 2, half, k) and (pairs, 2, k, half) for one rank k."""
+    rank = left.shape[-1:]
+    return left.shape == (pairs, HODLR_HALVES, half, *rank) and right.shape == (
+        pairs,
+        HODLR_HALVES,
+        *rank,
+        half,
+    )
+
+
+def _blocks_consistent(matrix: HierarchicalMatrix) -> bool:
+    """Whether the blocks have the shapes HierarchicalMatrix gives for len(matrix.left) levels."""
+    levels = len(matrix.left)
+    leaf = matrix.diagonal.shape[-1:]
+    return (
+        len(matrix.right) == levels
+        and matrix.diagonal.shape == (HODLR_HALVES**levels, *leaf, *leaf)
+        and all(
+            _level_consistent(
+                left,
+                right,
+                HODLR_HALVES**level,
+                leaf[0] * HODLR_HALVES ** (levels - level - 1),
+            )
+            for level, (left, right) in enumerate(
+                zip(matrix.left, matrix.right, strict=True)
+            )
+        )
+    )
+
+
+def _hierarchical_factors(
+    matrix: HierarchicalMatrix | None,
+) -> tuple[np.ndarray | None, int, int, tuple[int, ...]]:
+    """ak_slab_medium's convolution, levels, leaf and ranks of a HODLR matrix (None: none)."""
+    if matrix is None:
+        return None, 0, 0, ()
+    else:
+        blocks = [matrix.diagonal]
+        for left, right in zip(matrix.left, matrix.right, strict=True):
+            blocks += [left, right]
+        factors = np.concatenate(
+            [np.asarray(b, dtype=np.float64).ravel() for b in blocks]
+        )
+        ranks = tuple(left.shape[-1] for left in matrix.left)
+        return _host_or_none(factors), len(ranks), matrix.diagonal.shape[1], ranks
 
 
 def _host_or_none(array) -> np.ndarray | None:
@@ -1683,7 +1752,7 @@ def _create_slab(
             window_shape, offset).
         check: Raises on a bad status of the library.
         defect_nodes: The I_d nodes of a slab of two intensity axes (any library), else None.
-        convolution: A dense convolution over the box pixels (CPU library only), else None.
+        convolution: G * in HODLR form over the box pixels (CPU library only), else None.
         weight: The area weight of the dwell time on the box (CPU library only), else None.
 
     Returns:
@@ -1694,15 +1763,19 @@ def _create_slab(
         np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
         for a in (mask, nodes, generator, outside)
     )
-    multiplier, defect, dense, area = (
-        _host_or_none(a) for a in (multiplier, defect_nodes, convolution, weight)
+    multiplier, defect, area = (
+        _host_or_none(a) for a in (multiplier, defect_nodes, weight)
     )
-    _check_slab_arrays(mask, multiplier, nodes, generator, outside, defect, dense, area)
+    _check_slab_arrays(
+        mask, multiplier, nodes, generator, outside, defect, convolution, area
+    )
+    factors, levels, leaf, ranks = _hierarchical_factors(convolution)
     n_defect = 1 if defect is None else defect.shape[0]
     medium = _SlabMedium(
         *mask.shape, *window_shape, *offset, *outside.shape[:2], nodes.shape[0], n_defect, rate,
         mask.ctypes.data, _address(multiplier), nodes.ctypes.data, _address(defect),
-        generator.ctypes.data, outside.ctypes.data, _address(dense), _address(area),
+        generator.ctypes.data, outside.ctypes.data, _address(factors), _address(area),
+        levels, leaf, (ctypes.c_int32 * SLAB_MAX_LEVELS)(*ranks),
     )  # fmt: skip
     out = ctypes.c_int64(0)
     check(
@@ -1750,9 +1823,9 @@ def slab_create(
         offset: Box index of the window's first pixel.
         defect_nodes: The second intensity axis I_d [n_defect], W/m^2, as nodes
             (TwoBeamTable.defect_intensities); None for one axis.
-        convolution: G * as a real matrix over the box pixels [Bx By, Bx By] (row-major pixel
-            order; a radial grid's, nonlocal_chi._slab), applied in place of the multiplier;
-            None for the FFT.
+        convolution: G * as a real HODLR matrix over the box pixels in row-major order, of at
+            least as many rows as the last mask pixel's index + 1 (a radial grid's,
+            nonlocal_chi._slab_geometry), applied in place of the multiplier; None for the FFT.
         weight: Area weight of the dwell time's sums on the box [Bx, By] (the radius on a
             radial grid); None for 1.
 

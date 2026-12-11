@@ -11,6 +11,7 @@
 
 #include "alkalichi/backend.h"
 #include "fft.h"
+#include "hierarchical.h"
 #include "slab_tables.h"
 
 // State of one tier-2 plane slab operator (ak_slab_* in backend.h): the shared host tables
@@ -51,13 +52,15 @@ struct Slab : SlabTables {
     std::vector<double> defect_weight; // [Wx][Wy] u, of I_d's node k + 1; empty with one axis
     ComplexBuffer spectrum;            // [g][Bx][half] of the class being applied (FFT)
     std::vector<ThreadScratch> scratch;
-    std::unique_ptr<BoxTransforms> transforms; // null with a dense convolution
-    // A dense convolution (ak_slab_medium convolution): G * between the mask pixels in packed
-    // order, [P][P] row-major, and pass 2's input and output, [P][dense_width] pixel-major.
+    std::unique_ptr<BoxTransforms> transforms; // null with a matrix convolution
+    // A matrix convolution (ak_slab_medium convolution, HODLR), and pass 2's input and output,
+    // [rows][dense_width] pixel-major by box pixel, and the sends' scratch (hierarchical.h).
     bool dense = false;
-    std::vector<double> matrix;
-    RealBuffer dense_in, dense_out;
+    Hierarchical convolution;
+    RealBuffer dense_in, dense_out, sent;
     std::vector<double> weight; // [Bx][By] area weight of the dwell time; empty: 1
+    // ak_slab_solve's drive_table and the p_th it was formed for, kept for the next solve
+    std::vector<double> drives, drives_thermal;
     // ak_slab_solve's Krylov vectors, kept for the next solve: its pages are faulted in already
     std::unique_ptr<Mapping> vectors;
     std::mutex busy; // serialises prepare, apply and solve on this slab
@@ -83,14 +86,15 @@ int64_t row_stride(const Slab& s);
 // node_index, node_weight and defect_weight of every window pixel from the intensity [axes][Wx][Wy]
 // (node_lookup on each axis); clears prepared.
 void lookup_nodes(Slab& s, const double* intensity, int32_t threads);
-// The node inverses at tau after lookup_nodes; sets prepared.
+// The node inverses at tau of the nodes the window interpolates, after lookup_nodes; sets prepared.
 void finish_prepare(Slab& s, double tau, int32_t threads);
 // ak_slab_prepare once the arguments are checked: the window's interpolation from the intensity
 // [axes][Wx][Wy] and the node inverses; prepared is false until both are complete.
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
 // G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
-// (multiplier), rows (c2r, drain); with a dense convolution rows (fill), the matrix product on
-// blocks of mask pixels, rows (drain). Adds the wall ms of each pass to stage_ms[0..2] unless null.
+// (multiplier), rows (c2r, drain); with a matrix convolution rows (fill), the HODLR product
+// (sends, then blocks of output pixels), rows (drain). Adds the wall ms of each pass to
+// stage_ms[0..2] unless null.
 void convolve_box(const Slab& s, const RowWork& work, int64_t components, int32_t threads,
                   double* stage_ms);
 

@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from alkalichi import cuda, metal, native
 from alkalichi.ballistic import plane_grid
+from alkalichi.hierarchical import HierarchicalMatrix
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     _operator,
@@ -332,7 +333,10 @@ def test_gpu_libraries_refuse_a_convolution_or_weight(library, field):
     ("changes", "message"),
     [
         ({"multiplier": None}, "need multiplier"),
-        ({"convolution": np.zeros((3, 3))}, "need convolution"),
+        (
+            {"convolution": HierarchicalMatrix(np.zeros((1, 3, 3)), (), (), 3)},
+            "need a convolution",
+        ),
         ({"weight": np.zeros((3, 3))}, "need weight of mask"),
     ],
 )
@@ -345,6 +349,19 @@ def test_create_rejects_convolution_and_weight_shapes(changes, message):
             np.asarray(case["mask"]), multiplier, case["rate"],
             np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
             case["window_shape"], case["offset"], **keywords,
+        )  # fmt: skip
+
+
+def test_create_rejects_inconsistent_convolution_blocks():
+    """One level needs two diagonal blocks; the C++ side sizes its read from levels, leaf and ranks alone."""
+    mask = np.ones((1, 3))
+    convolution = HierarchicalMatrix(
+        np.zeros((1, 3, 3)), (np.zeros((1, 2, 2, 1)),), (np.zeros((1, 2, 1, 2)),), 3
+    )
+    with pytest.raises(ValueError, match="need a convolution"):
+        native.slab_create(
+            mask, None, 1.0, np.array([0.0, 1.0]), np.zeros((2, 1, 2, 2)), np.zeros((1, 2, 2)),
+            mask.shape, (0, 0), convolution=convolution, weight=np.ones(mask.shape),
         )  # fmt: skip
 
 

@@ -37,7 +37,11 @@
 
 namespace {
 
-constexpr int64_t SWEEP_CHUNK = 8192; // doubles per pool task in a vector sweep (64 KiB, in L1/L2)
+// Doubles per pool task in a vector sweep (16 KiB, in L1). A radial slab's class has n ~ 18600:
+// warm two-beam slab at 2048 nodes 46.5 ms against 62.3 at 8192, 47.4 at 1024, 50.3 at 4096;
+// plane march (bench_slab_march.py, 128^2) alike at 2048 and 8192, sweeps +15 % at 1024 (M3 Max,
+// 2026-12-11).
+constexpr int64_t SWEEP_CHUNK = 2048;
 // Doubles per cache line: 128 B on Apple M (sysctl hw.cachelinesize = 128 on the M3 Max), two lines
 // of x86-64's 64 B.
 constexpr int64_t CACHE_LINE = 16;
@@ -443,12 +447,22 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     return r_norm / reference;
 }
 
+// drive_table at p_th thermal, formed again only when p_th differs from the last solve's.
+const std::vector<double>& slab_drives(Slab& s, const double* thermal) {
+    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
+        s.drives.empty()) {
+        s.drives = drive_table(s, thermal);
+        s.drives_thermal.assign(thermal, thermal + s.n_ground);
+    }
+    return s.drives;
+}
+
 // Every class, then chi; the slab's lock is held.
 ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
                 double* deviation, double* chi, ak_slab_report& report) {
     const int32_t threads = apply_threads(s, ctx);
     Clock::time_point start = Clock::now();
-    const std::vector<double> drives = drive_table(s, p.thermal);
+    const std::vector<double>& drives = slab_drives(s, p.thermal);
     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
         lookup_nodes(s, p.intensity, threads);
         report.tau =

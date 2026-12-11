@@ -135,8 +135,8 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
     s.rate = m.rate;
 }
 
-// dst = (1 - tau S)^-1 of the column-major block src (LU with partial pivoting); NaN if 1 - tau S
-// is exactly singular.
+} // namespace
+
 void invert_block(int64_t g, double tau, const double* src, double* dst) {
     double a[MAX_GROUND * MAX_GROUND];
     int pivots[MAX_GROUND];
@@ -155,8 +155,6 @@ void invert_block(int64_t g, double tau, const double* src, double* dst) {
         small_getrs(n, n, a, pivots, dst);
     }
 }
-
-} // namespace
 
 void invert_tables(SlabTables& s, double tau, int32_t threads) {
     const int64_t g = s.n_ground, gg = g * g;

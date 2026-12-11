@@ -146,16 +146,18 @@ pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB 
 separate: about five.
 
 `chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten
-times faster than the JAX solve on a plane window, and 2.7 times on a 2048-node radial grid,
-1.6 times at 4096 nodes and level with it at 8192
+times faster than the JAX solve on a plane window; on a radial grid 12 times at 2048 and
+4096 nodes, 8 times at 8192 and 7 times at 16384
 ([radial-native](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-11-radial-native.md));
-`method="jax"` is the fallback, the default on a radial grid above `RADIAL_NATIVE_MAX_NODES`
-= 4096 nodes, and the only method with `axial_redistribution` or when the extension is not
-built; both agree to the tolerance, and a state from one method starts the other. Treat the
-state as opaque (cut its history with `state.restart()` as above): with `method="native"`
-its `deviation` is a NumPy array packed on the cell's pixels (or nodes), not a box. On a
-radial grid the extension applies the convolution as a dense matrix, $n^2$ doubles: 32 MB at
-2048 nodes.
+`method="jax"` is the fallback, and the only method with `axial_redistribution` or when the
+extension is not built; both agree to the tolerance, and a state from one method starts the
+other. Treat the state as opaque (cut its history with `state.restart()` as above): with
+`method="native"` its `deviation` is a NumPy array packed on the cell's pixels (or nodes),
+not a box. On a radial grid the extension applies the convolution in the hierarchical
+low-rank form of the JAX solve ({doc}`../explanation/nonlocal`): 1.29 million doubles
+(10 MB) for a 2048-node grid, against 3.45 million for a dense matrix on the 1858 nodes
+inside the cell. It runs that solve on `RADIAL_THREADS` threads, the nodes on rows of
+`RADIAL_ROW`, both tuned on an M3 Max (same profile).
 
 On an NVIDIA GPU, `method="cuda"` runs the solve on the device: GMRES in float32, aiming
 2·10⁻⁶ below `tolerance`. A velocity class whose float32 residual plus 2·10⁻⁶ meets `tolerance`

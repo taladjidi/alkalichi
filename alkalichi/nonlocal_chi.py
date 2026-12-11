@@ -52,8 +52,8 @@ from alkalichi.pumping import (
     interpolation_weights,
 )
 
-RADIAL_ROW = 256  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes 200 ms against 245 at 64, 214 at 512, 283 at 2048 (M3 Max, 2026-12-11: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes)
-RADIAL_NATIVE_MAX_NODES = 4096  # radial nodes up to which method=None picks "native", whose dense convolution costs n^2 per operator call; warm two-beam march slab (M3 Max, 19 classes x 10 populations, 150 C) native against jax: 0.20 / 0.55 s at 2048 nodes, 1.18 / 1.90 s at 4096, 3.56 / 3.51 s at 8192 with peak RSS 13.0 / 11.0 GB (benchmarks/profiles/2026-12-11-radial-native.md)
+RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes on RADIAL_THREADS 62.6 ms against 63.1 at 192, 76.5 at 256 (M3 Max, 2026-12-11, HODLR convolution: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes; at 16 threads 256 was fastest, 200 ms against 245 at 64, 214 at 512, 283 at 2048)
+RADIAL_THREADS = 10  # pool threads of a radial grid's "native" solve, at most native.N_THREADS: the M3 Max's 4 efficiency cores straggle in its short passes (P = 1858 pixels): warm slab 62.6 ms on 10 against 62.7 on 8, 65.8 on 12, 68.3 on 6, 149.8 on 16 at RADIAL_ROW (same configuration)
 RADIAL_WALL_MARGIN = 4.0  # transport lengths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 4.1e-6 to 2.0e-5 of max |delta chi| at 5 W, cold (docs/reference/tier2-accuracy.md, benchmarks/profiles/2026-12-04-sigma-vc.md a); warm 200-slab march 1.3e-5 to 2.1e-5 (benchmarks/profiles/2026-12-03-march-growth.md); not lower: below 3e-6 (DEVICE_MARGIN + STOP_FLOOR) the GPU device acceptance is off, and 1e-6 costs 2.7x the warm 256^2 CUDA march slab (same profile, b and c)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
@@ -701,18 +701,13 @@ def _default_method(
     On a plane grid "metal" from METAL_MIN_BOX_PIXELS box pixels for one beam
     (TWO_BEAM_METAL_MIN_BOX_PIXELS for two) at a tolerance above metal.DEVICE_MARGIN (where its
     state is float32 and classes are accepted on the GPU, the regime its timings were measured
-    in) when the Metal library is available; else "native" with the extension, on a radial grid of up to
-    RADIAL_NATIVE_MAX_NODES nodes.
+    in) when the Metal library is available; else "native" with the extension, on either grid.
     """
     concrete = (
         not isinstance(intensity, Tracer) and not medium.transport.axial_redistribution
     )
     plane = concrete and isinstance(medium.grid, PlaneGrid)
-    fits = plane or (
-        concrete
-        and isinstance(medium.grid, RadialGrid)
-        and medium.grid.r.size <= RADIAL_NATIVE_MAX_NODES
-    )
+    fits = concrete and isinstance(medium.grid, (PlaneGrid, RadialGrid))
     smallest = (
         METAL_MIN_BOX_PIXELS
         if isinstance(medium, NonlocalMedium)
@@ -810,12 +805,20 @@ def _off_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
         return flat[..., : medium.grid.r.size]
 
 
+def _slab_threads(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
+    """slab_solve's thread keyword: RADIAL_THREADS on a radial grid, the library's default else."""
+    match medium.grid:
+        case PlaneGrid():
+            return {}
+        case _:
+            return {"n_threads": min(RADIAL_THREADS, native.N_THREADS)}
+
+
 def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
     """slab_create's geometry keywords: on a radial grid also its convolution and weight.
 
-    A radial grid is laid out on rows (_on_rows), its window the whole box; its convolution is
-    the medium's own (the HODLR form at CONVOLUTION_RTOL) as a dense matrix over the box, zero on
-    the padding nodes: n^2 float64, 32 MB at 2048 nodes.
+    A radial grid is laid out on rows (_on_rows), its window the whole box, box pixel b being
+    node b; its convolution is the medium's own HODLR matrix (at CONVOLUTION_RTOL) over the nodes.
     """
     match medium.grid:
         case PlaneGrid():
@@ -827,16 +830,12 @@ def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
             }
         case _:
             mask = _on_rows(medium, np.asarray(medium.mask))
-            n = medium.grid.r.size
-            convolution = np.zeros((mask.size, mask.size))
-            # convolve maps each row of the identity to a row of G*^T
-            convolution[:n, :n] = np.asarray(medium.convolve(jnp.eye(n))).T
             return {
                 "mask": mask,
                 "multiplier": None,
                 "window_shape": mask.shape,
                 "offset": (0, 0),
-                "convolution": convolution,
+                "convolution": medium.convolve.keywords["matrix"],
                 "weight": _on_rows(medium, np.asarray(medium.weight)),
             }
 
@@ -1201,6 +1200,7 @@ def _library_solve(
         *problem[1:],
         initial=start,
         overwrite=fresh,
+        **_slab_threads(medium),
     )
     state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
     return _off_rows(medium, solution.chi), _converged(state, tolerance)
@@ -1707,8 +1707,7 @@ def chi_map(
         method: "native", "cuda", "metal" or "jax" ("cuda" and "metal" on a plane grid only);
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
-            else "native" when the extension is built (a radial grid: up to
-            RADIAL_NATIVE_MAX_NODES nodes); "jax" otherwise.
+            else "native" when the extension is built; "jax" otherwise.
 
     Returns:
         chi on the window (on the fine window for a finer intensity), complex, the intensity's
@@ -2044,8 +2043,8 @@ def chi_maps(
         tolerance: Relative residual of the linear solve.
         method: One of TWO_BEAM_METHODS; None picks "metal" from
             TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels at a tolerance above metal.DEVICE_MARGIN
-            when the Metal library is built, else "native" on either grid (a radial grid: up to
-            RADIAL_NATIVE_MAX_NODES nodes) when the extension is built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
+            when the Metal library is built, else "native" on either grid when the extension is
+            built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
             that finds no device memory (METAL_RETRY_STATUSES) retries on "native".
 
     Returns:
