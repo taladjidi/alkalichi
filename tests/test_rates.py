@@ -4,8 +4,16 @@ import math
 
 import jax
 import pytest
-from alkalichi.constants import BOLTZMANN, RB87, SPIN_EXCHANGE_CROSS_SECTION, TORR
+from alkalichi.constants import (
+    BOLTZMANN,
+    FINE_STRUCTURE_CROSS_SECTION,
+    HBAR,
+    RB87,
+    SPIN_EXCHANGE_CROSS_SECTION,
+    TORR,
+)
 from alkalichi.rates import (
+    fine_structure_rates,
     most_probable_speed,
     number_density,
     self_broadening_rate,
@@ -30,6 +38,17 @@ TRANSIT_RATE_REL = 1e-12
 SPIN_EXCHANGE_REL = 1e-13
 SPIN_EXCHANGE_EXPECTED = 93919.10396310066  # s^-1
 SPIN_EXCHANGE_VALUE_REL = 1e-12
+FINE_STRUCTURE_DOWN_EXPECTED = 32986.2  # s^-1; N Q v_rel at 150 C by hand: 1.00898e20 m^-3 x 72e-20 m^2 x 454.06 m/s
+FINE_STRUCTURE_DOWN_REL = 1e-5  # the hand value's 6 digits
+FINE_STRUCTURE_RATIO_EXPECTED = (
+    0.89161  # up / down = 2 exp(-237.598 cm^-1 / 294.10 cm^-1) at 150 C, by hand
+)
+FINE_STRUCTURE_RATIO_REL = 1e-4  # the hand value's 5 digits
+FINE_STRUCTURE_REL = 1e-12  # rates vs their closed forms in the same constants
+RAE_KRAUSE_RATIOS = {  # T (K): measured Q(1/2 -> 3/2) / Q(3/2 -> 1/2) and its error; Rae & Krause, Can. J. Phys. 43, 1574 (1965), Table III p. 1586
+    273.15 + 87.0: (0.78, 0.06),
+    273.15 + 107.0: (0.83, 0.12),
+}
 
 
 def test_vapour_pressure_at_25c():
@@ -83,3 +102,33 @@ def test_spin_exchange_rate():
     )
     assert rate == pytest.approx(closed_form, rel=SPIN_EXCHANGE_REL)
     assert rate == pytest.approx(SPIN_EXCHANGE_EXPECTED, rel=SPIN_EXCHANGE_VALUE_REL)
+
+
+def test_fine_structure_rates():
+    """Rates at 150 C: down = N Q v_rel, up / down = (g_3/2 / g_1/2) exp(-h nu_fs / (k_B T))."""
+    density = number_density(T_OWNER)
+    down, up = (float(rate) for rate in fine_structure_rates(T_OWNER, RB87, density))
+    speed = math.sqrt(16.0 * BOLTZMANN * T_OWNER / (math.pi * RB87.mass))
+    assert down == pytest.approx(
+        float(density) * FINE_STRUCTURE_CROSS_SECTION * speed, rel=FINE_STRUCTURE_REL
+    )
+    splitting = (
+        2 * math.pi * HBAR * (RB87.lines["D2"].frequency - RB87.lines["D1"].frequency)
+    )
+    assert up / down == pytest.approx(
+        4 / 2 * math.exp(-splitting / (BOLTZMANN * T_OWNER)), rel=FINE_STRUCTURE_REL
+    )
+    assert down == pytest.approx(
+        FINE_STRUCTURE_DOWN_EXPECTED, rel=FINE_STRUCTURE_DOWN_REL
+    )
+    assert up / down == pytest.approx(
+        FINE_STRUCTURE_RATIO_EXPECTED, rel=FINE_STRUCTURE_RATIO_REL
+    )
+
+
+@pytest.mark.parametrize(("temperature", "measured"), RAE_KRAUSE_RATIOS.items())
+def test_fine_structure_detailed_balance_matches_rae_krause(temperature, measured):
+    """The detailed-balance up / down lies within the measured Q1 / Q2 of Rae & Krause."""
+    down, up = fine_structure_rates(temperature, RB87, number_density(temperature))
+    ratio, error = measured
+    assert float(up / down) == pytest.approx(ratio, abs=error)

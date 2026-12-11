@@ -4,6 +4,8 @@ import jax.numpy as jnp
 
 from alkalichi.constants import (
     BOLTZMANN,
+    FINE_STRUCTURE_CROSS_SECTION,
+    HBAR,
     MELTING_POINT,
     SAGLE_TRANSIT_FACTOR,
     SELF_BROADENING_PREFACTOR,
@@ -15,6 +17,7 @@ from alkalichi.constants import (
     VAPOUR_LIQUID_B,
     VAPOUR_SOLID_A,
     VAPOUR_SOLID_B,
+    IsotopeData,
     LineData,
 )
 
@@ -111,7 +114,50 @@ def spin_exchange_rate(temperature, mass, density):
     Returns:
         Spin-exchange rate, s^-1.
     """
-    mean_relative_speed = jnp.sqrt(
+    return (
+        density * SPIN_EXCHANGE_CROSS_SECTION * mean_relative_speed(temperature, mass)
+    )
+
+
+def mean_relative_speed(temperature, mass):
+    """Mean relative speed of two atoms of mass m, v_rel = sqrt(16 k_B T / (pi m)), m/s.
+
+    Args:
+        temperature: Vapour temperature, K.
+        mass: Atomic mass, kg.
+
+    Returns:
+        v_rel, m/s.
+    """
+    return jnp.sqrt(
         EXCHANGE_SPEED_NUMERATOR * BOLTZMANN * temperature / (jnp.pi * mass)
     )
-    return density * SPIN_EXCHANGE_CROSS_SECTION * mean_relative_speed
+
+
+def fine_structure_rates(temperature, isotope: IsotopeData, density):
+    """Collisional transfer rates between 5P3/2 and 5P1/2 per excited atom, (down, up).
+
+    down = N Q v_rel, Q = FINE_STRUCTURE_CROSS_SECTION (5P3/2 -> 5P1/2), with the
+    spin-exchange relative speed v_rel = sqrt(16 k_B T / (pi m)) (Rae & Krause 1965 p. 1581).
+    up = down (g_D2 / g_D1) exp(-h (nu_D2 - nu_D1) / (k_B T)) by detailed balance, with the
+    excited degeneracies g = 2 J' + 1 (the nuclear factor 2 I + 1 cancels).
+
+    Args:
+        temperature: Vapour temperature, K.
+        isotope: Isotope data; its D1 and D2 centroids give the fine-structure splitting,
+            its mass the relative speed.
+        density: Number density N_Rb of all Rb atoms (every isotope is a collision partner), m^-3.
+
+    Returns:
+        (down, up): 5P3/2 -> 5P1/2 and 5P1/2 -> 5P3/2 rates, s^-1.
+    """
+    down = (
+        density
+        * FINE_STRUCTURE_CROSS_SECTION
+        * mean_relative_speed(temperature, isotope.mass)
+    )
+    upper, lower = isotope.lines["D2"], isotope.lines["D1"]
+    splitting = 2 * jnp.pi * HBAR * (upper.frequency - lower.frequency)  # J
+    degeneracy = (2 * upper.excited_j + 1) / (2 * lower.excited_j + 1)
+    up = down * float(degeneracy) * jnp.exp(-splitting / (BOLTZMANN * temperature))
+    return down, up

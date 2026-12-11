@@ -485,6 +485,60 @@ def holstein_solve(operator: CylinderOperator, source: np.ndarray) -> np.ndarray
     return np.linalg.solve(np.eye(source.size) - reabsorption, source)
 
 
+def mixed_holstein_solve(
+    operators: tuple[CylinderOperator, CylinderOperator],
+    sources: tuple[np.ndarray, np.ndarray],
+    decay_rates: tuple[float, float],
+    mixing_rates: tuple[float, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Steady excited fractions of two levels whose excitation collisions move between them.
+
+    Per annulus, level l and the other level l' (fine-structure mixing of 5P3/2 and 5P1/2,
+    Rae & Krause, Can. J. Phys. 43, 1574 (1965), eqs. 1-2 p. 1575, with each line's
+    reabsorption added):
+    (Gamma_l + k_l) n_l = Gamma_l (s_l + M_l n_l) + k_l' n_l'.
+    With both mixing rates zero it is holstein_solve on each level. Collisions move the
+    excitation without loss, so the photons escaping on both lines equal the two sources.
+    On one annulus M_l = 1 - g_l and this is the effective-rate model of Huennekens &
+    Gallagher, Phys. Rev. A 27, 1851 (1983), eq. 5 p. 1853,
+    https://doi.org/10.1103/PhysRevA.27.1851, with Gamma_l,eff = g_l Gamma_l.
+
+    Args:
+        operators: Collision probabilities of each level's line, on the same annuli.
+        sources: Excited fraction s_l that the direct excitation would give, (n,) each.
+        decay_rates: Radiative decay rates Gamma_l, s^-1.
+        mixing_rates: Collisional rates k_l out of each level into the other, s^-1;
+            e.g. rates.fine_structure_rates for (5P3/2, 5P1/2).
+
+    Returns:
+        Excited fractions (n_0, n_1), (n,) each.
+
+    Raises:
+        ValueError: If the two operators are not on the same annuli.
+    """
+    first, second = operators
+    if not np.array_equal(first.area, second.area):
+        raise ValueError("need the two operators on the same annuli")
+    else:
+        size = first.area.size
+    identity = np.eye(size)
+    blocks = [
+        decay * (identity - _reabsorption_matrix(operator)) + mixing * identity
+        for operator, decay, mixing in zip(
+            operators, decay_rates, mixing_rates, strict=True
+        )
+    ]
+    system = np.block(
+        [
+            [blocks[0], -mixing_rates[1] * identity],
+            [-mixing_rates[0] * identity, blocks[1]],
+        ]
+    )
+    rhs = np.concatenate([decay_rates[0] * sources[0], decay_rates[1] * sources[1]])
+    excited = np.linalg.solve(system, rhs)
+    return excited[:size], excited[size:]
+
+
 def reabsorbed(operator: CylinderOperator, excitation: np.ndarray) -> np.ndarray:
     """M n: excitations per atom by photons from the excited fraction n, in units of Gamma.
 
