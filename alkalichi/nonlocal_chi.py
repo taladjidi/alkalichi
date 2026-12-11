@@ -54,6 +54,7 @@ from alkalichi.pumping import (
 
 RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes on RADIAL_THREADS 62.6 ms against 63.1 at 192, 76.5 at 256 (M3 Max, 2026-12-11, HODLR convolution: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes; at 16 threads 256 was fastest, 200 ms against 245 at 64, 214 at 512, 283 at 2048)
 RADIAL_THREADS = 10  # pool threads of a radial grid's "native" solve, at most native.N_THREADS: the M3 Max's 4 efficiency cores straggle in its short passes (P = 1858 pixels): warm slab 62.6 ms on 10 against 62.7 on 8, 65.8 on 12, 68.3 on 6, 149.8 on 16 at RADIAL_ROW (same configuration)
+RADIAL_BLOCK_RADIUS = 2e-4  # m; the nodes with r below it are the coarse block of a radial grid's "native" solve (_block_pixels), an exact solve there inside the preconditioner for the slow mode a narrow on-axis beam pumps onto the smallest-r nodes: 0.2 mm = 0.8 u / gamma_c; warm two-beam march slab (radial.py's 80 um defect at 150 C) 217 and 242 operator calls at 2048 and 4096 nodes against 412 and 841 without, 397 and 628 at 0.1 mm, 200 and 221 at 0.4 mm (slower: 68 and 234 ms against 37 and 113, the LU of the larger block); 262 calls at 8192 against 1347 (M3 Max, 2026-12-11)
 RADIAL_WALL_MARGIN = 4.0  # transport lengths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 4.1e-6 to 2.0e-5 of max |delta chi| at 5 W, cold (docs/reference/tier2-accuracy.md, benchmarks/profiles/2026-12-04-sigma-vc.md a); warm 200-slab march 1.3e-5 to 2.1e-5 (benchmarks/profiles/2026-12-03-march-growth.md); not lower: below 3e-6 (DEVICE_MARGIN + STOP_FLOOR) the GPU device acceptance is off, and 1e-6 costs 2.7x the warm 256^2 CUDA march slab (same profile, b and c)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
@@ -837,7 +838,20 @@ def _slab_geometry(medium: "NonlocalMedium | TwoBeamMedium") -> dict:
                 "offset": (0, 0),
                 "convolution": medium.convolve.keywords["matrix"],
                 "weight": _on_rows(medium, np.asarray(medium.weight)),
+                "block": _block_pixels(medium),
             }
+
+
+def _block_pixels(medium: "NonlocalMedium | TwoBeamMedium") -> int:
+    """The coarse block of a radial medium's slab: its cell nodes with r < RADIAL_BLOCK_RADIUS.
+
+    They are the slab's first pixels (_on_rows); the block stops at the convolution's first
+    diagonal block, where its G is stored dense (ak_slab_medium block).
+    """
+    cell = np.asarray(medium.mask, dtype=bool)
+    inside = np.asarray(medium.weight)[cell]  # the weight is r on a radial grid
+    leaf = medium.convolve.keywords["matrix"].diagonal.shape[-1]
+    return min(int(np.count_nonzero(inside < RADIAL_BLOCK_RADIUS)), leaf)
 
 
 def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:

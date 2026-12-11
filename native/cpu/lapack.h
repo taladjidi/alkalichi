@@ -24,11 +24,15 @@ using zgecon_t = void(const char* norm, const int* n, std::complex<double>* a, c
                       const double* anorm, double* rcond, std::complex<double>* work, double* rwork,
                       int* info);
 
+// dgetrf: LAPACK dgetrf, real LU factorisation with partial pivoting.
+using dgetrf_t = void(const int* m, const int* n, double* a, const int* lda, int* ipiv, int* info);
+
 struct ak_lapack {
     dgeev_t* dgeev;
     zgetrf_t* zgetrf;
     zgetrs_t* zgetrs;
     zgecon_t* zgecon;
+    dgetrf_t* dgetrf;
 };
 
 extern "C" AK_EXPORT ak_status ak_cpu_set_lapack(const ak_lapack* routines);

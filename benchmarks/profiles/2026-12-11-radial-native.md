@@ -103,3 +103,32 @@ climb along the march to the cold count and past it: at 4096 nodes 1074 calls on
 slab, 330 on the first extrapolated one and 965 sixteen slabs in; on the last slab 2260
 against 1087 cold at 8192 nodes and 4565 against 1091 at 16384. A plane window's calls
 stay level along a march (`2026-12-09-mac-slab.md`).
+
+## The near-axis block (later the same day)
+
+The climb of the calls is closed by a coarse block in the preconditioner: the nodes at
+r < `RADIAL_BLOCK_RADIUS` (0.2 mm, 0.8 of the transport length u / γ_c = 0.248 mm) are
+solved exactly per class (`ak_slab_medium.block`, ABI 27). Same march, M3 Max, 10 threads,
+load average 2.5 to 5.5, median warm slab (raw output:
+[2026-12-11-radial-block.log](2026-12-11-radial-block.log), `base*` before, `own*` and
+`blk*` after):
+
+| Nodes | Before, ms / calls | After, ms / calls | Block pixels |
+|---|---|---|---|
+| 2048 | 46.6 / 412 | 37.2 / 217 | 29 |
+| 4096 | 209.9 / 841 | 112.6 / 242 | 58 |
+| 8192 | 1025.0 / 1347 | 388.3 / 262 | 117 |
+
+At 8192 nodes the last slab takes 267 calls against 2233, and the LU factors cost 108 ms of
+the 388. A second, independent build of the same design measured 48.0 → 35.5 ms (−26 %) at
+2048 nodes and 197.1 → 112.5 ms (−43 %) at 4096: the figures the how-to quotes. Radius
+sweep (calls / ms at 2048, then 4096): 0.1 mm 397 / 50.2, 628 / 176.7; 0.2 mm 217 / 37.2,
+242 / 112.6; 0.4 mm 200 / 68.1, 221 / 234.2.
+
+Costs. Against a `native` solve at tolerance 1e-8 the error of χ rises from 4.9e-7 to
+5.9e-6 at 2048 nodes (9.1e-7 to 5.2e-6 at 4096), inside `SOLVE_TOLERANCE` 1e-5 and level
+with `jax` (5.1e-6, 3.2e-6). Without a narrow on-axis beam the block does not pay: a
+one-beam table takes 5 to 12 % more calls (2048 nodes: 447 → 498 cold, 103 → 112 warm),
+and a 2.2 mm beam alone about 15 % more. One whole row of the swimmer fit (2048 nodes,
+table then two marches, one run each, load 5 to 7): 67 s before, 65 s after; the pair march
+28 → 23 s, the one-beam march 19 → 21 s, the table 20 s both times.

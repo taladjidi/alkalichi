@@ -7,7 +7,8 @@ ak_lapack g_routines{};
 bool g_bound = false;
 
 bool complete(const ak_lapack& r) {
-    return r.dgeev != nullptr && r.zgetrf != nullptr && r.zgetrs != nullptr && r.zgecon != nullptr;
+    return r.dgeev != nullptr && r.zgetrf != nullptr && r.zgetrs != nullptr &&
+           r.zgecon != nullptr && r.dgetrf != nullptr;
 }
 
 } // namespace

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 26 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 27 /* layout of ak_system, ak_context and ak_slab_medium, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -92,6 +92,9 @@ typedef struct {
   const double *weight;            /* [Bx][By] area weight of tau's two sums (the radius on a radial grid); NULL: 1. CPU library only, as convolution */
   int32_t levels, leaf;            /* L in [0, AK_SLAB_MAX_LEVELS], leaf >= 1 of convolution; every mask pixel's box index < N (else AK_E_SHAPE) */
   int32_t ranks[AK_SLAB_MAX_LEVELS]; /* k_l in [0, h] of levels 0 .. L-1 (else AK_E_SHAPE); not read without convolution */
+  int32_t block;                   /* p >= 0 (else AK_E_SHAPE): the first p mask pixels (packed order) are ak_slab_solve's coarse block; 0: none.
+                                      With p > 0 a convolution is required and the p-th pixel's box index < leaf (else AK_E_SHAPE): the
+                                      block's G is the first diagonal block's. Metal and CUDA: not read (they take no convolution) */
 } ak_slab_medium;
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE; none with convolution) */
 ak_status ak_slab_destroy(ak_slab slab);
@@ -126,7 +129,12 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask, both sums weighted by the medium's weight; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
    ground states (nonlocal_chi._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
-   first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A class without drive gets delta = 0 and
+   first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A slab with a coarse block (ak_slab_medium
+   block p > 0) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v), Z the g p unit vectors of the block's
+   pixels and E = Z^T A M Z, formed per class from the tables and the convolution's first diagonal block (no operator
+   call), factored by LAPACK dgetrf (ak_cpu_set_lapack; AK_E_LAPACK if none is bound) and solved on its factors in the
+   library's own code (Accelerate's dgetrs tripled the pool's next pass); an exactly singular E leaves
+   that class without the block. y stays M^-1 delta: each cycle moves it by Q V z. A class without drive gets delta = 0 and
    residual 0. The Krylov basis, y and A M v_k live in an anonymous private mmap kept with the slab for its next solve (remapped when restart
    or the shapes change, freed by ak_slab_destroy). deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART],

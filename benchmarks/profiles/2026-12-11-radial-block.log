@@ -1,0 +1,180 @@
+=== base2048 ===
+load before { 3.60 3.75 2.84 } env 
+method native n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False row 128 threads 16 restart 15 30 load (3.19091796875, 3.65576171875, 2.8212890625)
+  z 10/20 mm, 2 s, ETA 2 s
+  z 20/20 mm, 3 s, ETA 0 s
+march 2.67 s
+slab  0 wall   479.6 ms calls  966 formed 19 res 9.89e-06 stages [25.4 55.1  4.8 18.3 45.   0.4]
+slab  1 wall   118.1 ms calls  966 formed 19 res 9.91e-06 stages [27.5 56.   5.8 19.3  3.1  0.2]
+slab  2 wall    43.3 ms calls  317 formed 19 res 9.92e-06 stages [10.  18.5  1.8  6.3  2.3  0.2]
+slab  3 wall    36.7 ms calls  285 formed 19 res 9.98e-06 stages [ 7.6 16.2  1.3  5.   2.2  0.2]
+slab  4 wall    34.4 ms calls  264 formed 19 res 9.88e-06 stages [ 7.  14.9  1.1  4.5  2.2  0.4]
+slab  5 wall    46.9 ms calls  370 formed 19 res 9.99e-06 stages [10.1 21.4  2.   6.7  2.2  0.3]
+slab  6 wall    50.5 ms calls  415 formed 19 res 9.94e-06 stages [11.1 23.7  1.9  7.   2.2  0.2]
+slab  7 wall    53.7 ms calls  434 formed 19 res 9.96e-06 stages [11.7 25.   2.2  7.5  2.5  0.3]
+slab  8 wall    54.7 ms calls  445 formed 19 res 9.97e-06 stages [12.1 25.4  2.3  8.   2.2  0.3]
+slab  9 wall    55.7 ms calls  453 formed 19 res 9.96e-06 stages [12.4 26.   2.4  7.9  2.2  0.2]
+slab 10 wall    54.8 ms calls  448 formed 19 res 9.99e-06 stages [12.1 25.5  2.1  7.6  2.5  0.3]
+slab 11 wall    54.6 ms calls  447 formed 19 res 9.93e-06 stages [12.  25.7  2.1  7.6  2.4  0.3]
+slab 12 wall    54.6 ms calls  429 formed 19 res 9.94e-06 stages [11.7 25.3  2.4  8.   2.2  0.2]
+slab 13 wall    53.1 ms calls  425 formed 19 res 1.00e-05 stages [11.8 24.5  2.2  7.8  2.2  0.2]
+slab 14 wall    51.5 ms calls  412 formed 19 res 9.98e-06 stages [11.2 23.7  2.1  7.2  2.6  0.2]
+slab 15 wall    51.3 ms calls  406 formed 19 res 9.94e-06 stages [11.1 23.2  2.1  7.1  2.4  0.5]
+slab 16 wall    54.8 ms calls  416 formed 19 res 9.96e-06 stages [11.5 23.8  2.1  7.5  2.4  0.2]
+slab 17 wall    50.1 ms calls  400 formed 19 res 9.96e-06 stages [11.  23.1  2.1  7.1  2.4  0.2]
+slab 18 wall    49.0 ms calls  391 formed 19 res 9.83e-06 stages [10.6 22.5  2.1  7.   2.3  0.2]
+slab 19 wall    47.8 ms calls  379 formed 19 res 9.87e-06 stages [10.2 21.8  2.   6.8  2.5  0.3]
+slab 20 wall    48.5 ms calls  378 formed 19 res 9.98e-06 stages [10.6 21.8  2.   7.1  2.3  0.4]
+warm median wall ms 51.3
+warm median slab_solve ms 46.6 stages median [11.13 23.67  2.09  7.12  2.3   0.24] calls median 412.0
+rc=0 load after { 3.10 3.63 2.82 }
+=== own2048 ===
+load before { 3.17 3.45 2.81 } env 
+method native n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False row 128 threads 16 restart 15 30 load (3.1513671875, 3.44482421875, 2.80810546875)
+  z 10/20 mm, 2 s, ETA 2 s
+  z 20/20 mm, 2 s, ETA 0 s
+march 2.47 s
+slab  0 wall   468.7 ms calls  703 formed 19 res 9.99e-06 stages [19.5 41.   3.4 26.6 51.   0.4]
+slab  1 wall   106.1 ms calls  705 formed 19 res 9.83e-06 stages [20.4 41.3  3.5 26.1  8.   0.2]
+slab  2 wall    44.7 ms calls  244 formed 19 res 9.93e-06 stages [ 8.1 14.2  1.2 10.   6.8  0.3]
+slab  3 wall    34.3 ms calls  164 formed 19 res 9.91e-06 stages [5.4 9.7 0.8 6.9 6.9 0.2]
+slab  4 wall    30.7 ms calls  142 formed 19 res 1.00e-05 stages [4.6 8.4 0.7 5.4 6.8 0.4]
+slab  5 wall    38.6 ms calls  200 formed 19 res 9.91e-06 stages [ 6.3 11.8  0.9  7.8  6.7  0.3]
+slab  6 wall    41.2 ms calls  216 formed 19 res 9.88e-06 stages [ 6.6 12.8  1.3  8.4  7.1  0.2]
+slab  7 wall    43.6 ms calls  225 formed 19 res 9.98e-06 stages [ 7.2 13.5  1.2  9.8  7.   0.3]
+slab  8 wall    43.6 ms calls  242 formed 19 res 9.92e-06 stages [ 7.1 14.1  1.2  9.4  6.8  0.3]
+slab  9 wall    41.4 ms calls  225 formed 19 res 9.96e-06 stages [ 6.6 13.1  1.1  8.8  6.9  0.2]
+slab 10 wall    43.5 ms calls  242 formed 19 res 9.88e-06 stages [ 7.2 14.   1.1  9.2  6.8  0.3]
+slab 11 wall    38.5 ms calls  201 formed 19 res 9.94e-06 stages [ 6.1 11.7  1.   8.   6.9  0.2]
+slab 12 wall    40.3 ms calls  217 formed 19 res 9.99e-06 stages [ 6.6 12.6  1.   8.3  6.9  0.2]
+slab 13 wall    38.0 ms calls  202 formed 19 res 9.90e-06 stages [ 5.9 12.   1.   7.2  7.   0.2]
+slab 14 wall    40.1 ms calls  212 formed 19 res 9.94e-06 stages [ 6.5 12.3  1.1  8.2  7.1  0.2]
+slab 15 wall    41.6 ms calls  218 formed 19 res 9.98e-06 stages [ 6.9 12.8  1.1  8.8  6.9  0.4]
+slab 16 wall    46.7 ms calls  227 formed 19 res 9.96e-06 stages [ 6.6 13.3  1.   7.9  7.5  0.2]
+slab 17 wall    41.7 ms calls  214 formed 19 res 9.95e-06 stages [ 6.7 12.9  1.2  8.4  7.4  0.2]
+slab 18 wall    42.9 ms calls  226 formed 19 res 9.99e-06 stages [ 7.1 13.3  1.1  9.4  7.   0.2]
+slab 19 wall    41.3 ms calls  216 formed 19 res 9.99e-06 stages [ 6.9 12.8  1.   8.8  7.   0.2]
+slab 20 wall    41.4 ms calls  220 formed 19 res 9.89e-06 stages [ 6.7 13.2  1.1  8.6  7.1  0.2]
+warm median wall ms 41.4
+warm median slab_solve ms 37.2 stages median [ 6.64 12.82  1.06  8.43  6.94  0.23] calls median 217.0
+rc=0 load after { 3.15 3.44 2.81 }
+=== base4096 ===
+load before { 2.83 3.36 2.79 } env 
+method native n 4096 P 3716 V,g (19, 10) nodes (145, 241) f32 False row 128 threads 16 restart 15 30 load (2.828125, 3.357421875, 2.78759765625)
+  z 10/20 mm, 5 s, ETA 5 s
+  z 20/20 mm, 9 s, ETA 0 s
+march 9.30 s
+slab  0 wall   454.3 ms calls 1074 formed 19 res 9.91e-06 stages [ 47.6 158.4  11.9  35.3  52.5   0.4]
+slab  1 wall   261.6 ms calls 1074 formed 19 res 1.00e-05 stages [ 47.3 158.3  11.7  34.7   4.8   0.3]
+slab  2 wall    90.0 ms calls  330 formed 19 res 9.86e-06 stages [16.4 51.   3.7 10.6  3.9  0.4]
+slab  3 wall    90.5 ms calls  344 formed 19 res 9.93e-06 stages [15.8 51.8  3.6 10.9  3.5  0.4]
+slab  4 wall   110.1 ms calls  429 formed 19 res 9.96e-06 stages [18.8 65.   4.7 13.3  3.3  0.4]
+slab  5 wall   134.5 ms calls  540 formed 19 res 9.95e-06 stages [24.2 79.1  5.5 17.   3.5  0.4]
+slab  6 wall   153.2 ms calls  607 formed 19 res 1.00e-05 stages [27.4 91.4  6.5 19.5  3.4  0.4]
+slab  7 wall   167.9 ms calls  693 formed 19 res 9.96e-06 stages [31.5 99.4  7.1 21.3  3.4  0.4]
+slab  8 wall   184.0 ms calls  735 formed 19 res 9.97e-06 stages [ 33.5 111.1   8.   23.    3.4   0.4]
+slab  9 wall   197.7 ms calls  757 formed 19 res 9.98e-06 stages [ 34.9 120.9   8.4  24.6   3.6   0.3]
+slab 10 wall   196.5 ms calls  792 formed 19 res 9.99e-06 stages [ 35.7 119.3   8.3  24.5   3.4   0.4]
+slab 11 wall   215.6 ms calls  841 formed 19 res 1.00e-05 stages [ 39.5 131.    9.1  27.4   3.5   0.4]
+slab 12 wall   226.0 ms calls  884 formed 19 res 1.00e-05 stages [ 40.9 137.7   9.9  28.8   3.5   0.3]
+slab 13 wall   229.1 ms calls  904 formed 19 res 9.99e-06 stages [ 41.5 140.4   9.7  28.9   3.4   0.4]
+slab 14 wall   242.9 ms calls  941 formed 19 res 9.99e-06 stages [ 44.3 149.   10.6  30.5   3.5   0.4]
+slab 15 wall   240.2 ms calls  959 formed 19 res 9.99e-06 stages [ 43.7 147.1  10.3  30.3   3.6   0.4]
+slab 16 wall   254.8 ms calls  965 formed 19 res 9.95e-06 stages [ 45.  160.3   9.8  30.7   3.5   0.4]
+slab 17 wall   227.7 ms calls  956 formed 19 res 9.99e-06 stages [ 44.  137.    9.   28.7   3.8   0.4]
+slab 18 wall   223.4 ms calls  936 formed 19 res 9.99e-06 stages [ 43.2 134.    9.   28.5   3.7   0.3]
+slab 19 wall   221.6 ms calls  919 formed 19 res 9.94e-06 stages [ 41.4 134.    9.2  28.2   3.8   0.4]
+slab 20 wall   214.2 ms calls  898 formed 19 res 9.93e-06 stages [ 41.3 128.4   8.8  27.    3.7   0.4]
+warm median wall ms 214.2
+warm median slab_solve ms 209.9 stages median [ 39.53 128.43   8.81  27.05   3.49   0.37] calls median 841.0
+rc=0 load after { 4.16 3.62 2.89 }
+=== own4096 ===
+load before { 4.16 3.62 2.89 } env 
+method native n 4096 P 3716 V,g (19, 10) nodes (145, 241) f32 False row 128 threads 16 restart 15 30 load (4.1640625, 3.625, 2.888671875)
+  z 10/20 mm, 5 s, ETA 5 s
+  z 20/20 mm, 8 s, ETA 0 s
+march 7.88 s
+slab  0 wall   472.0 ms calls  729 formed 19 res 9.98e-06 stages [ 57.  110.3   6.7  77.8  74.4   0.3]
+slab  1 wall   280.2 ms calls  729 formed 19 res 9.93e-06 stages [ 56.5 107.9   6.5  74.5  26.4   0.4]
+slab  2 wall   115.7 ms calls  254 formed 19 res 9.96e-06 stages [19.4 38.   2.3 26.2 24.1  0.3]
+slab  3 wall    91.8 ms calls  180 formed 19 res 9.97e-06 stages [13.2 27.3  1.7 18.2 25.1  0.5]
+slab  4 wall    85.6 ms calls  162 formed 19 res 9.70e-06 stages [12.1 24.6  1.5 16.6 24.2  0.3]
+slab  5 wall   113.9 ms calls  225 formed 19 res 9.88e-06 stages [17.9 36.9  2.5 24.8 25.2  0.3]
+slab  6 wall   110.0 ms calls  242 formed 19 res 9.96e-06 stages [16.2 36.6  2.2 24.4 23.4  0.4]
+slab  7 wall   126.9 ms calls  265 formed 19 res 9.99e-06 stages [21.5 42.1  2.4 27.8 26.   0.4]
+slab  8 wall   131.9 ms calls  293 formed 19 res 9.94e-06 stages [21.8 43.4  2.7 31.  25.8  0.4]
+slab  9 wall   122.9 ms calls  254 formed 19 res 1.00e-05 stages [20.9 37.9  2.3 27.2 27.8  0.3]
+slab 10 wall   123.6 ms calls  255 formed 19 res 9.98e-06 stages [19.1 41.2  2.5 27.4 26.1  0.3]
+slab 11 wall   115.7 ms calls  225 formed 19 res 9.90e-06 stages [19.3 34.1  2.1 24.4 29.2  0.3]
+slab 12 wall   118.7 ms calls  236 formed 19 res 9.94e-06 stages [19.9 36.2  2.2 25.1 28.2  0.4]
+slab 13 wall   113.7 ms calls  225 formed 19 res 1.00e-05 stages [17.1 37.3  2.2 24.3 26.2  0.3]
+slab 14 wall   111.3 ms calls  215 formed 19 res 9.98e-06 stages [17.6 32.5  2.  23.1 29.3  0.3]
+slab 15 wall   123.2 ms calls  248 formed 19 res 9.98e-06 stages [20.7 37.9  2.3 26.7 28.7  0.3]
+slab 16 wall   125.3 ms calls  253 formed 19 res 9.87e-06 stages [21.3 38.9  2.4 26.9 28.9  0.4]
+slab 17 wall   117.1 ms calls  241 formed 19 res 9.93e-06 stages [17.9 38.4  2.5 26.1 25.4  0.4]
+slab 18 wall   121.3 ms calls  242 formed 19 res 9.87e-06 stages [20.5 36.7  2.2 26.6 28.5  0.3]
+slab 19 wall   123.4 ms calls  249 formed 19 res 9.94e-06 stages [20.5 37.8  2.3 27.5 28.5  0.3]
+slab 20 wall   115.5 ms calls  242 formed 19 res 9.94e-06 stages [18.7 37.2  2.3 24.9 26.   0.4]
+warm median wall ms 117.1
+warm median slab_solve ms 112.6 stages median [19.32 37.33  2.29 26.08 26.15  0.34] calls median 242.0
+rc=0 load after { 4.42 3.70 2.92 }
+=== base8192 ===
+load before { 3.50 4.21 3.41 } env 
+method native n 8192 P 7432 V,g (19, 10) nodes (145, 241) f32 False row 128 threads 16 restart 15 30 load (3.5380859375, 4.20361328125, 3.41650390625)
+  z 10/20 mm, 26 s, ETA 26 s
+  z 20/20 mm, 47 s, ETA 0 s
+march 46.87 s
+slab  0 wall  1020.9 ms calls 1087 formed 19 res 9.98e-06 stages [ 97.2 625.7  24.6  83.8  37.3   0.8]
+slab  1 wall   823.5 ms calls 1091 formed 19 res 9.95e-06 stages [9.8e+01 6.0e+02 2.3e+01 7.6e+01 1.6e+01 5.9e-01]
+slab  2 wall   260.3 ms calls  334 formed 19 res 9.91e-06 stages [ 32.  188.2   7.3  22.1   6.1   0.6]
+slab  3 wall   285.5 ms calls  356 formed 19 res 9.96e-06 stages [ 33.1 206.    8.5  26.2   6.2   0.6]
+slab  4 wall   396.5 ms calls  466 formed 19 res 9.99e-06 stages [ 48.6 280.1  13.   40.3   7.4   0.8]
+slab  5 wall   449.0 ms calls  570 formed 19 res 1.00e-05 stages [ 53.  329.9  13.   41.7   6.1   0.6]
+slab  6 wall   537.5 ms calls  705 formed 19 res 1.00e-05 stages [ 65.3 393.9  15.7  50.5   6.    0.7]
+slab  7 wall   636.8 ms calls  827 formed 19 res 9.99e-06 stages [ 76.7 469.8  18.3  60.5   6.1   0.6]
+slab  8 wall   749.0 ms calls  969 formed 19 res 9.99e-06 stages [ 90.  554.3  21.8  70.8   6.3   0.6]
+slab  9 wall   833.9 ms calls 1100 formed 19 res 1.00e-05 stages [102.2 616.4  24.2  79.1   6.1   0.7]
+slab 10 wall   940.2 ms calls 1209 formed 19 res 9.95e-06 stages [1.1e+02 7.0e+02 2.7e+01 8.9e+01 6.2e+00 6.2e-01]
+slab 11 wall  1029.9 ms calls 1347 formed 19 res 1.00e-05 stages [1.3e+02 7.6e+02 3.0e+01 9.8e+01 6.3e+00 6.1e-01]
+slab 12 wall  1190.7 ms calls 1541 formed 19 res 1.00e-05 stages [1.4e+02 8.9e+02 3.5e+01 1.1e+02 6.1e+00 6.4e-01]
+slab 13 wall  1322.7 ms calls 1748 formed 19 res 9.99e-06 stages [1.6e+02 9.8e+02 3.8e+01 1.3e+02 6.5e+00 6.1e-01]
+slab 14 wall  1432.5 ms calls 1880 formed 19 res 9.99e-06 stages [1.7e+02 1.1e+03 4.2e+01 1.4e+02 6.1e+00 6.8e-01]
+slab 15 wall  1515.9 ms calls 2004 formed 19 res 1.00e-05 stages [1.9e+02 1.1e+03 4.4e+01 1.4e+02 6.1e+00 6.6e-01]
+slab 16 wall  1540.4 ms calls 2039 formed 19 res 1.00e-05 stages [1.9e+02 1.1e+03 4.5e+01 1.5e+02 6.2e+00 6.6e-01]
+slab 17 wall  1598.7 ms calls 2125 formed 19 res 9.99e-06 stages [2.0e+02 1.2e+03 4.6e+01 1.5e+02 6.4e+00 6.3e-01]
+slab 18 wall  1663.3 ms calls 2176 formed 19 res 9.99e-06 stages [2.0e+02 1.2e+03 4.9e+01 1.6e+02 6.1e+00 6.5e-01]
+slab 19 wall  1691.5 ms calls 2233 formed 19 res 9.99e-06 stages [2.1e+02 1.3e+03 4.9e+01 1.6e+02 6.6e+00 6.7e-01]
+slab 20 wall  1700.3 ms calls 2260 formed 19 res 9.98e-06 stages [2.1e+02 1.3e+03 5.0e+01 1.6e+02 6.3e+00 6.7e-01]
+warm median wall ms 1029.9
+warm median slab_solve ms 1025.0 stages median [1.2551e+02 7.6372e+02 2.9900e+01 9.8300e+01 6.1700e+00 6.5000e-01] calls median 1347.0
+rc=0 load after { 5.46 4.56 3.58 }
+=== blk8192 ===
+load before { 5.08 4.51 3.58 } env 
+method native n 8192 P 7432 V,g (19, 10) nodes (145, 241) f32 False row 128 threads 16 restart 15 30 load (4.83740234375, 4.4677734375, 3.568359375)
+  z 10/20 mm, 24 s, ETA 24 s
+  z 20/20 mm, 35 s, ETA 0 s
+march 34.73 s
+slab  0 wall  1095.7 ms calls  749 formed 19 res 9.96e-06 stages [ 90.8 412.   15.6 258.5 150.9   0.7]
+slab  1 wall   945.1 ms calls  750 formed 19 res 9.93e-06 stages [ 92.2 421.7  15.9 256.5 130.4   0.6]
+slab  2 wall   407.6 ms calls  263 formed 19 res 9.69e-06 stages [ 33.1 145.1   5.8  90.4 120.9   0.6]
+slab  3 wall   325.1 ms calls  187 formed 19 res 1.00e-05 stages [ 22.3 102.9   4.2  63.2 119.3   0.6]
+slab  4 wall   297.8 ms calls  162 formed 19 res 9.85e-06 stages [ 20.6  92.    3.6  55.4 114.4   0.6]
+slab  5 wall   382.3 ms calls  243 formed 19 res 9.87e-06 stages [ 29.3 140.2   5.5  83.  111.7   0.6]
+slab  6 wall   401.9 ms calls  262 formed 19 res 9.91e-06 stages [ 31.5 149.6   5.9  90.1 112.3   0.6]
+slab  7 wall   432.1 ms calls  294 formed 19 res 9.98e-06 stages [ 37.1 165.1   6.5 100.9 109.2   0.8]
+slab  8 wall   461.8 ms calls  317 formed 19 res 9.95e-06 stages [ 40.6 181.2   7.1 109.8 109.5   0.6]
+slab  9 wall   435.1 ms calls  293 formed 19 res 9.77e-06 stages [ 37.4 168.1   6.6 100.9 109.4   0.6]
+slab 10 wall   431.8 ms calls  293 formed 19 res 9.98e-06 stages [ 37.6 165.6   6.4 100.4 108.5   0.6]
+slab 11 wall   384.2 ms calls  256 formed 19 res 9.84e-06 stages [ 32.9 139.8   5.4  87.6 105.9   0.6]
+slab 12 wall   395.4 ms calls  267 formed 19 res 9.98e-06 stages [ 33.9 145.5   5.7  91.8 106.4   0.6]
+slab 13 wall   386.2 ms calls  255 formed 19 res 9.99e-06 stages [ 33.1 143.    5.6  87.5 104.2   0.6]
+slab 14 wall   378.2 ms calls  246 formed 19 res 9.93e-06 stages [ 30.8 138.2   5.4  83.8 108.1   0.6]
+slab 15 wall   388.2 ms calls  262 formed 19 res 9.95e-06 stages [ 34.1 143.3   5.5  90.2 103.    0.6]
+slab 16 wall   380.4 ms calls  255 formed 19 res 9.99e-06 stages [ 32.5 139.5   5.4  87.  104.    0.6]
+slab 17 wall   399.6 ms calls  267 formed 19 res 9.95e-06 stages [ 34.6 149.9   5.8  91.9 105.4   0.6]
+slab 18 wall   392.8 ms calls  255 formed 19 res 9.93e-06 stages [ 32.1 142.4   5.7  87.7 112.9   0.6]
+slab 19 wall   394.3 ms calls  267 formed 19 res 9.92e-06 stages [ 34.2 145.7   5.7  92.6 104.1   0.6]
+slab 20 wall   377.6 ms calls  253 formed 19 res 9.96e-06 stages [ 31.9 138.6   5.5  86.2 103.2   0.6]
+warm median wall ms 392.8
+warm median slab_solve ms 388.3 stages median [ 33.05 143.29   5.66  90.07 108.49   0.61] calls median 262.0
+rc=0 load after { 5.17 4.58 3.64 }

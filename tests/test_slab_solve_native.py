@@ -31,13 +31,17 @@ from alkalichi.nonlocal_chi import (
     _slab_data,
     _start_coefficients,
     chi_map,
+    chi_maps,
     default_transport,
     nonlocal_medium,
+    two_beam_medium,
 )
+from alkalichi.pumping import build_two_beam_table
 from conftest import (
     CHI_SLACK,
     DARK_CHI_RTOL,
     OWNER_POWER as POWER,
+    OWNER_TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
@@ -173,6 +177,29 @@ SINGULAR_GENERATOR = (
 SINGULAR_OUTSIDE = 0.5  # s^-1; S0 of that class: b = 0.5
 UNIT_SLAB_RESTARTS = 3  # max_restarts of the one-pixel solves: a NaN class not ended would cost 2 calls per restart
 BREAKDOWN_CALLS = 2  # operator calls of a one-pixel class: its Arnoldi step, then the true residual (1 if a breakdown were accepted on its formed residual)
+FULL_BLOCK_RESIDUAL = (
+    2.0**-24
+)  # max_v operator_residuals of a solve whose coarse block is every cell node: A M Q = 1, so its one Arnoldi step solves for the float32 basis vector V_0 = b / |b|, each entry within 2^-24 of b's; 3.3e-8 measured (M3 Max)
+BLOCK_MARCH_POINTS = 4096  # nodes of the coarse-block march over radial.py's RADIUS (14 mm): 0.2 mm holds 58 of them
+BLOCK_MARCH_RADIUS = 14e-3  # m; the swimmer fit's radial grid (radial.py RADIUS)
+BLOCK_MARCH_DETUNINGS = (
+    -4e9,
+    2.5e9,
+)  # Hz; fluid from F2_F3p and defect from D1_F2_F2p of profile_radial.py's table
+BLOCK_MARCH_FLUID_RANGE = (1e3, 3e6)  # W/m^2; its fluid axis (radial.py FLUID_TOP)
+BLOCK_MARCH_DEFECT_RANGE = (1e3, 3e8)  # W/m^2; its defect axis (radial.py DEFECT_TOP)
+BLOCK_MARCH_VELOCITIES = 3  # Doppler nodes: the slow on-axis mode shows at any count
+BLOCK_MARCH_FLUID = (4.5, 1.7e-3)  # W, m; radial.py FLUID_POWER, FLUID_WAIST
+BLOCK_MARCH_DEFECT = (
+    0.1,
+    80e-6,
+)  # W, m; radial.py DEFECT_WAIST at profile_radial.py's 0.1 W: pumps the nodes the block holds
+BLOCK_MARCH_ABSORPTION = 0.97  # power ratio of consecutive slabs
+BLOCK_MARCH_SLABS = 5  # slabs of the march: the cold one, then 4 warm
+BLOCK_MARCH_WARM = (
+    2  # slabs before the ones the bound holds: the cold one and the first warm one
+)
+BLOCK_MARCH_CALLS = 48  # max operator calls of a later slab: 32 measured with the block, 98 without (RADIAL_BLOCK_RADIUS = 0); 2048 nodes: 32 and 55 (M3 Max)
 UNIT_SLAB_RTOL = (
     1e-15  # its delta against the closed form: exact (0) measured on the M3 Max
 )
@@ -242,6 +269,56 @@ def test_native_matches_jax_on_a_radial_grid_cold_and_warm(monkeypatch, row):
         assert np.asarray(chi).shape == (RADIAL_ROWS_POINTS,)
     # packed on the cell's nodes, as a plane state on its mask pixels
     assert state.deviation.shape[2:] == (int(np.count_nonzero(medium.mask)),)
+
+
+def test_full_coarse_block_is_the_direct_solve(monkeypatch):
+    """With every cell node in the coarse block, Q = (A M)^-1: one Arnoldi step per class solves it."""
+    monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
+    medium, radius = _radial_medium(RADIAL_POINTS)
+    assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
+    intensity = gaussian(radius, POWER, WAIST)
+    solved = _solve(medium, _on_rows(medium, intensity))
+    assert solved.operator_calls == solved.formed_classes == medium.table.n_velocity
+    assert (
+        operator_residuals(medium, intensity, solved.deviation).max()
+        <= FULL_BLOCK_RESIDUAL
+    )
+
+
+def _counted(calls, solver, *args, **kwargs):
+    """solver(*args, **kwargs), its operator calls appended to calls."""
+    solution = solver(*args, **kwargs)
+    calls.append(solution.operator_calls)
+    return solution
+
+
+def _block_march_calls():
+    """Operator calls of each slab of a radial two-beam march whose narrow defect beam sits on the axis."""
+    table = build_two_beam_table(
+        OWNER_TEMPERATURE, *BLOCK_MARCH_DETUNINGS, fluid_range=BLOCK_MARCH_FLUID_RANGE,
+        defect_range=BLOCK_MARCH_DEFECT_RANGE, points_per_decade=1, n_velocity=BLOCK_MARCH_VELOCITIES,
+    )  # fmt: skip
+    grid = radial_grid(BLOCK_MARCH_POINTS, BLOCK_MARCH_RADIUS)
+    medium = two_beam_medium(grid, table, default_transport(table))
+    calls = []
+    counted = functools.partial(_counted, calls, native.slab_solve)
+    state = None
+    with mock.patch.object(native, "slab_solve", counted):
+        for k in range(BLOCK_MARCH_SLABS):
+            drop = BLOCK_MARCH_ABSORPTION**k
+            fluid = gaussian(grid.r, BLOCK_MARCH_FLUID[0] * drop, BLOCK_MARCH_FLUID[1])
+            defect = gaussian(
+                grid.r, BLOCK_MARCH_DEFECT[0] * drop, BLOCK_MARCH_DEFECT[1]
+            )
+            _, state = chi_maps(medium, fluid, defect, state, method="native")
+    return calls
+
+
+def test_coarse_block_bounds_the_warm_march_calls():
+    """The near-axis block keeps a warm slab's calls from growing with the nodes under a narrow beam."""
+    calls = _block_march_calls()
+    assert len(calls) == BLOCK_MARCH_SLABS
+    assert max(calls[BLOCK_MARCH_WARM:]) <= BLOCK_MARCH_CALLS
 
 
 def test_fine_readout_refuses_a_radial_slab():
