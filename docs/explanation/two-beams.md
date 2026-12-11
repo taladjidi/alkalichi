@@ -55,7 +55,7 @@ $(I_f, I_d)$ and interpolated bilinearly in the logarithms of the intensities
 block once and gives both maps ({func}`~alkalichi.nonlocal_chi.chi_maps`). With `"jax"`
 the solve holds $S$ and its preconditioner for every pixel and class,
 $n_v \times 10^2 \times 8$ B each per pixel: 0.89 GB each on a 256 × 256 window with
-17 classes, 28 MB on a 2048-node radial grid. `"native"`, the default on either grid, keeps
+17 classes, 28 MB on a 2048-node radial grid. `"native"`, the default on a plane window and on a radial grid of up to 4096 nodes, keeps
 the tables at the $(I_f, I_d)$ nodes and interpolates the four nodes around each pixel as it
 applies them, as the one-beam slab does with two. `"metal"` does the same on the Mac GPU in
 float32, the default there from a box of 80² pixels, and `"cuda"` on an NVIDIA GPU when asked
@@ -311,7 +311,7 @@ def solve(medium, f1, n, fluid, defect):
     """chi maps and the F = 1 population deviation for the fluid, the defect and both."""
     out = {}
     for name, a, b in (("fluid", fluid, 0 * defect), ("defect", 0 * fluid, defect), ("both", fluid, defect)):
-        chi, state = chi_maps(medium, a, b)
+        chi, state = chi_maps(medium, a, b, method="jax")  # "jax" keeps state.deviation on the grid's nodes; "native" packs the cell's
         dev = np.asarray(state.deviation)[..., :n]
         out[name] = ({k: np.asarray(v) for k, v in chi.items()}, np.einsum("s,vs...->...", f1, dev))
     return out
