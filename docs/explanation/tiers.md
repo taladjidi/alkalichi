@@ -95,7 +95,8 @@ absorbed again pumps the atom that absorbs it as the laser does, and the trapped
 the steady state fills the cell instead of following the beam ({doc}`radiation-trapping`).
 No tier solves this transport. Each takes its outcome as one input, the rate
 $R_\mathrm{trap}$ at which a ground-state atom absorbs isotropic, unpolarised light, flat
-across the line (`Rates.trapping`, 0 by default; {doc}`obe` gives the term):
+across each group of lines that ends on one ground level, one rate per level
+(`Rates.trapping`, 0 by default; {doc}`obe` gives the term):
 
 - tier 0 is fitted to a tier-1 table and keeps the rate that table was built with;
 - tier 1 takes a fixed rate, or closes it on the local fluorescence at each intensity

@@ -27,8 +27,8 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $\Gamma_t$ | transit rate | s⁻¹ | `Rates.transit` |
 | $\Gamma_1$ | decay rate of the excited population, $\Gamma + \Gamma_t$ | s⁻¹ | {doc}`../derivations/two-level` |
 | $R_\mathrm{SE}$ | spin-exchange rate | s⁻¹ | `Rates.ground_relaxation` |
-| $R_\mathrm{trap}$ | radiation-trapping rate: absorption rate of a ground-state atom in the re-absorbed, unpolarised, isotropic light, flat across the line | s⁻¹ | `Rates.trapping`, {func}`~alkalichi.liouvillian.trapping_complex` |
-| $f$ | trapping factor: fraction of the spontaneous photons absorbed again on the spot, $R_\mathrm{trap} = f\Gamma\langle n_e\rangle$, $0 \le f < 1$ | — | `trapping_factor` of {func}`~alkalichi.table.build_chi_table`, {func}`~alkalichi.susceptibility.trapping_fixed_point` |
+| $R_\mathrm{trap}$ | radiation-trapping rate: absorption rate of a ground-state atom in the re-absorbed, unpolarised, isotropic light, flat across each group of lines F′ → F; one rate $R_{\mathrm{trap},F}$ per ground level F | s⁻¹ | `Rates.trapping`, {func}`~alkalichi.liouvillian.trapping_complex` |
+| $f$ | trapping factor: fraction of the spontaneous photons absorbed again on the spot, $R_{\mathrm{trap},F}\langle p_F\rangle = f\Gamma\langle e_F\rangle$, $0 \le f < 1$ | — | `trapping_factor` of {func}`~alkalichi.table.build_chi_table`, {func}`~alkalichi.susceptibility.trapping_fixed_point` |
 | $\langle n_e\rangle$ | Doppler-averaged excited population per atom | — | {func}`~alkalichi.susceptibility.excited_population` |
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
 | $\gamma_c$ | rate of velocity-changing collisions in tier 2, $N\sigma_\mathrm{vc}\langle v_\mathrm{rel}\rangle$ = $R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ (12.2 $R_\mathrm{SE}$ by default): the velocity is redrawn, the internal state kept | s⁻¹ | `Transport.rate`, {func}`~alkalichi.nonlocal_chi.default_transport` |

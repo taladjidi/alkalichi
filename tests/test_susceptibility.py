@@ -385,23 +385,28 @@ def test_trapping_jvp_matches_finite_difference():
 
 
 def _closure_rate(factor):
-    """Fixed-point R_trap at TRAPPING_INTENSITY and -2 GHz as a function of f."""
+    """Fixed-point R_trap,F at TRAPPING_INTENSITY and -2 GHz as a function of f."""
     point = trapping_fixed_point(TRAPPING_INTENSITY, factor=factor, **_kwargs(-2e9))
     return point.rate
 
 
+def _closure_total(factor):
+    """Sum over F of the fixed-point R_trap,F, a scalar for jax.grad."""
+    return jnp.sum(_closure_rate(factor))
+
+
 def test_closure_jvp_in_factor_matches_finite_difference():
-    """Forward mode through the Newton iterations gives dR_trap/df; reverse mode is refused."""
+    """Forward mode through the Newton iterations gives dR_trap,F/df; reverse mode is refused."""
     _, tangent = jax.jvp(
         _closure_rate, (jnp.asarray(CLOSURE_FACTOR),), (jnp.asarray(1.0),)
     )
     finite = (
-        float(_closure_rate(CLOSURE_FACTOR + CLOSURE_STEP))
-        - float(_closure_rate(CLOSURE_FACTOR - CLOSURE_STEP))
+        np.asarray(_closure_rate(CLOSURE_FACTOR + CLOSURE_STEP))
+        - np.asarray(_closure_rate(CLOSURE_FACTOR - CLOSURE_STEP))
     ) / (2 * CLOSURE_STEP)
-    assert float(tangent) == pytest.approx(finite, rel=CLOSURE_JVP_RTOL)
+    np.testing.assert_allclose(tangent, finite, rtol=CLOSURE_JVP_RTOL)
     with pytest.raises(ValueError, match="Reverse-mode differentiation"):
-        jax.grad(_closure_rate)(CLOSURE_FACTOR)
+        jax.grad(_closure_total)(CLOSURE_FACTOR)
 
 
 @pytest.mark.parametrize("trapping", TRAPPING_RATES)

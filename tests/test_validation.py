@@ -21,7 +21,7 @@ by 6 at -20 GHz (measured), so the residual is that approximation.
 
 import dataclasses
 import functools
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -40,6 +40,7 @@ from alkalichi.susceptibility import (
     linear_susceptibility,
     rabi_frequency,
     susceptibility,
+    trapping_balance,
     trapping_fixed_point,
 )
 from alkalichi.table import build_chi_table
@@ -78,6 +79,7 @@ TRAPPING_FACTORS = (
 PHOTON_BALANCE_RTOL = (
     1e-7  # relative; measured max 1.4e-8 (f = 0.9, Gamma_t = 0), 10x at 1e-2 W/m^2
 )
+GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <p_F> = f Gamma <e_F>, the closure tolerance TRAPPING_RTOL; measured max 3.3e-16
 HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
 ZEEMAN = build_basis("Rb87", ("D2",), "zeeman")
 SUP_HYPERFINE = build_superoperators(HYPERFINE)
@@ -639,15 +641,15 @@ def test_table_low_intensity_slope():
 @pytest.mark.parametrize("transit", (None, 0.0))
 @pytest.mark.parametrize("factor", TRAPPING_FACTORS)
 def test_trapping_photon_balance(factor, transit):
-    """At first order in I, R_trap = f Gamma <n_e> gives <n_e>(f) = <n_e>(0) (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma).
+    """At first order in I, R_trap,F <p_F> = f Gamma <e_F> gives <n_e>(f) = <n_e>(0) (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma).
 
     Photon balance: the laser excites A atoms per second (O(I), from the thermal ground), the
-    trapping light another R = f Gamma <n_e> (every ground sublevel absorbs at R, and the
-    unpolarised light keeps the ground thermal), and they leave at Gamma + Gamma_t. With
-    Gamma_t = 0 it is <n_e>(0) / (1 - f).
+    trapping light another sum_F R_trap,F <p_F> = f Gamma <n_e> (the atoms in F absorb the
+    photons that decay into F), and they leave at Gamma + Gamma_t. With Gamma_t = 0 it is
+    <n_e>(0) / (1 - f). Each group F balances on its own at the fixed point.
     """
     rates = RATES if transit is None else RATES._replace(transit=jnp.asarray(transit))
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "basis": HYPERFINE,
         "sup": SUP_HYPERFINE,
         "line": "D2",
@@ -663,4 +665,11 @@ def test_trapping_photon_balance(factor, transit):
     escape = GAMMA + float(rates.transit)
     expected = float(bare) * escape / (escape - factor * GAMMA)
     assert float(trapped) == approx(expected, rel=PHOTON_BALANCE_RTOL)
-    assert float(point.rate) == approx(factor * GAMMA * float(trapped), rel=1e-12)
+    populations, decays = trapping_balance(
+        WEAK_INTENSITY, rates=rates._replace(trapping=point.rate), **kwargs
+    )
+    np.testing.assert_allclose(
+        np.asarray(point.rate * populations),
+        factor * GAMMA * np.asarray(decays),
+        rtol=GROUP_BALANCE_RTOL,
+    )

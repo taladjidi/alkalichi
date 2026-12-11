@@ -281,12 +281,15 @@ plt.show()
 
 Radiation trapping
 : off by default (`Rates.trapping` = 0). Fluorescence re-absorbed in the vapour reaches
-  each atom as broadband light, isotropic, unpolarised and flat across the line. Such light
+  each atom as broadband light, isotropic, unpolarised and flat across each group of lines
+  F′ → F that ends on one ground level F: the groups are 6.8 GHz apart, eleven Doppler
+  widths, so a photon of one group is absorbed only by the atoms of its own F. Such light
   drives every dipole-allowed transition, absorption and stimulated emission at the same rate
   per unit line strength: the thermal-bath term of
   [Matsko et al. 2001, eq. (1)](https://arxiv.org/pdf/quant-ph/0101147#page=5), here applied to the jump
   operators $L_q$ of spontaneous emission ({func}`alkalichi.liouvillian.trapping_complex`).
-  $R_\mathrm{trap}$ is the rate at which a ground-state atom absorbs this light. Every ground
+  $R_{\mathrm{trap},F}$ is the rate at which a ground-state atom in F absorbs the light of
+  its group (`Rates.trapping` is one rate per F, or one for both). With equal rates every ground
   sublevel absorbs at $R_\mathrm{trap}$ (the factor $g_g/g_e$ normalises it), and every
   excited sublevel is stimulated down at $(g_g/g_e)R_\mathrm{trap}$. The optical coherences
   are damped at $(1 + g_g/g_e)R_\mathrm{trap}/2$, $\tfrac34 R_\mathrm{trap}$ on D2 and
@@ -296,21 +299,26 @@ Radiation trapping
   In the hyperfine basis the absorption jumps carry the level degeneracies,
   $K = W^{1/2}L^\top W^{-1/2}$ with $W = 2F+1$, and the rates are the same.
 
-  The rate can be set by hand, or closed self-consistently,
-  $R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$
+  Equal rates on both groups give this single operator exactly in the hyperfine basis; in
+  the Zeeman basis the groups drop its F = 1/F = 2 cross terms, which moves $\chi$ by 2e-6
+  relative at $10^8$ s⁻¹.
+
+  The rates can be set by hand, or closed self-consistently, one photon balance per group,
+  $R_{\mathrm{trap},F}\langle p_F\rangle = f\,\Gamma\langle e_F\rangle$
   (`build_chi_table(trapping_factor=f)`,
   {func}`~alkalichi.susceptibility.trapping_fixed_point`). Here
-  $\langle n_e\rangle$ is the Doppler-averaged excited population per atom
-  ({func}`~alkalichi.susceptibility.excited_population`), and $f$ is the fraction of
-  spontaneous photons absorbed again on the spot. This is the photon-number closure of
+  $\langle p_F\rangle$ is the Doppler-averaged population of F, $\langle e_F\rangle$ the
+  excited population weighted by its branching into F
+  ({func}`~alkalichi.susceptibility.trapping_balance`), $\sum_F\langle e_F\rangle =
+  \langle n_e\rangle$ ({func}`~alkalichi.susceptibility.excited_population`), and $f$ is the
+  fraction of spontaneous photons absorbed again on the spot. Summed over F, this is the photon-number closure of
   [Lancor & Walker 2010, eq. (19)](https://pages.physics.wisc.edu/~tgwalker/096.Quenching.pdf#page=6)
   (there $f = 1$). This $f$ plays the role of the ratio $r_a/r_e$ of
   [Matsko et al. 2001, eq. (3)](https://arxiv.org/pdf/quant-ph/0101147#page=5); it is not
   Matsko's own $f$, defined by $r_a/r_e = f/(1+f)$. The photon balance is first order in
-  $\langle n_e\rangle$: the net absorption of the trapped light is
-  $R_\mathrm{trap}(1 - (1 + g_g/g_e)\langle n_e\rangle)$, and the closure drops the
-  $\langle n_e\rangle$ term ($\langle n_e\rangle$ reaches 0.02 at 150 °C and
-  $6.4\times10^5$ W/m², 0.06 with $f = 0.63$). At first order in $I$ it gives the photon balance
+  $\langle n_e\rangle$: the closure counts absorption and drops the stimulated emission by
+  the same light, of order $(g_g/g_e)\langle n_e\rangle$ ($\langle n_e\rangle$ reaches 0.02 at 150 °C and
+  $6.4\times10^5$ W/m², 0.04 with $f = 0.63$). At first order in $I$ it gives the photon balance
   $\langle n_e\rangle(f) = \langle n_e\rangle(0)\,(\Gamma + \Gamma_t)/(\Gamma + \Gamma_t - f\Gamma)$,
   which is $\langle n_e\rangle(0)/(1-f)$ for $\Gamma_t = 0$. $f \ge 1$ has no steady state.
   The closure is local: it ignores where the photons travel and the spectrum they are
@@ -332,7 +340,7 @@ mystnb:
 ---
 from cartoons import trapping_figure
 
-trapping_figure(r"$R_\mathrm{trap} = f\,\Gamma\langle n_e\rangle$", "isotropic, unpolarised, flat across the line")
+trapping_figure(r"$R_{\mathrm{trap},F}\,\langle p_F\rangle = f\,\Gamma\langle e_F\rangle$", "isotropic, unpolarised, flat across each ground F")
 plt.show()
 ```
 

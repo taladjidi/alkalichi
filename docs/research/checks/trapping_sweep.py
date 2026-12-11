@@ -2,8 +2,9 @@
 
 Tier 1, Rb87 D2 Zeeman production basis, 150 C (423.15 K), w = 2.23 mm, -2.5 GHz from F2_F3p.
 
-1. Closure R_trap = f Gamma <n_e>(R_trap) (susceptibility.trapping_fixed_point), f on [0, 1),
-   at I = 1e3, 1e4, 1e5, 6.4e5 W/m^2: <n_e>, R_trap, Re chi_NL = Re[chi(I) - chi(0)] and Im chi(I)
+1. Closure R_trap,F <p_F> = f Gamma <e_F>(R_trap), one rate per ground F
+   (susceptibility.trapping_fixed_point), f on [0, 1),
+   at I = 1e3, 1e4, 1e5, 6.4e5 W/m^2: <n_e>, R_trap,F, Re chi_NL = Re[chi(I) - chi(0)] and Im chi(I)
    relative to f = 0; the f (and R_trap) at which Re chi_NL moves by 1 %, 10 % and 50 %.
    Reference chi(0) = chi(0, R_trap = 0), what build_chi_table stores as chi_zero with a
    trapping factor. The change splits into the linear shift chi(0, R(I)) - chi(0, 0) and the
@@ -115,21 +116,22 @@ def closure_sweep(rates, common, gamma):
             f"Im chi = {chi.imag[0]:.5e}; all converged: {bool(converged.all())}, "
             f"max steps {int(steps.max())}"
         )
-        print("| f | <n_e> | R_trap (s^-1) | d Re chi_NL | = linear shift | + saturation | d Im chi |")
+        print("| f | <n_e> | R_trap,F=1, F=2 (s^-1) | d Re chi_NL | = linear shift | + saturation | d Im chi |")
         print("|---|---|---|---|---|---|---|")
         for f in (0.1, 0.3, 0.5, INDICATIVE_FACTOR, 0.8, 0.9, 0.99, 0.999):
             k = int(np.argmin(np.abs(FACTORS - f)))
             print(
-                f"| {FACTORS[k]:.4f} | {population[k]:.4e} | {rate[k]:.4e} | "
+                f"| {FACTORS[k]:.4f} | {population[k]:.4e} | {rate[k, 0]:.4e}, {rate[k, 1]:.4e} | "
                 f"{d_index[k]:+.4f} | {shift[k]:+.4f} | {saturation[k]:+.4f} | {d_abs[k]:+.4f} |"
             )
         for level in THRESHOLDS:
             f_level = _crossing(FACTORS, d_index, level)
-            r_level = np.interp(f_level, FACTORS, rate) if np.isfinite(f_level) else np.nan
+            r_level = np.array([np.interp(f_level, FACTORS, column) for column in rate.T])
             print(
-                f"Re chi_NL moves by {level:.0%} at f = {f_level:.4f}, R_trap = {r_level:.3e} s^-1 "
-                f"= {r_level / float(rates.transit):.3g} Gamma_t = "
-                f"{r_level / float(rates.ground_relaxation):.3g} R_SE"
+                f"Re chi_NL moves by {level:.0%} at f = {f_level:.4f}, R_trap,F = "
+                f"{np.array2string(r_level, precision=3)} s^-1 = "
+                f"{np.array2string(r_level / float(rates.transit), precision=3)} Gamma_t = "
+                f"{np.array2string(r_level / float(rates.ground_relaxation), precision=3)} R_SE"
             )
         weak = population[0] * (gamma + float(rates.transit)) / (
             gamma + float(rates.transit) - FACTORS * gamma
@@ -181,7 +183,7 @@ def float32_check(rates, common):
             print(
                 f"I = {intensity:.1e}, f = {factor}: float32 {int(single.steps)} steps "
                 f"(converged {bool(single.converged)}), float64 {int(double.steps)} steps; "
-                f"R rel diff {abs(float(single.rate) / float(double.rate) - 1):.2e}"
+                f"R rel diff {np.max(np.abs(np.asarray(single.rate) / np.asarray(double.rate) - 1)):.2e}"
             )
     kwargs = {"points_per_decade": TIMING_DENSITY, "trapping_factor": INDICATIVE_FACTOR}
     single = build_chi_table(TEMPERATURE, WAIST, DETUNING, solver="float32", **kwargs)

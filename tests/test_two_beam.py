@@ -376,7 +376,7 @@ def test_one_drive_is_the_one_beam_sum():
         + gamma_self * sup.self_broadening["D1"]
         + transit * sup.transit
         + spin * sup.ground_relaxation
-        + trap * sup.trapping["D1"]
+        + jnp.tensordot(jnp.full(2, trap), sup.trapping["D1"], axes=1)
     )
     got = assemble_liouvillian(
         sup, "D1", detuning, rabi, gamma_self, transit, spin, trap

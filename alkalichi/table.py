@@ -255,7 +255,9 @@ def _trapping_fallback(method: str, rates: Rates, trapping_factor: float) -> str
 
     The native pole kernels carry the six terms of native.velocity_theta, not R_trap.
     """
-    if method == "poles" and (trapping_factor > 0 or float(rates.trapping) != 0):
+    if method == "poles" and (
+        trapping_factor > 0 or np.any(np.asarray(rates.trapping) != 0)
+    ):
         warnings.warn(
             "the pole method has no radiation-trapping term; build_chi_table uses the direct "
             "method",
@@ -268,21 +270,22 @@ def _trapping_fallback(method: str, rates: Rates, trapping_factor: float) -> str
 
 
 def _check_trapping(rates: Rates, trapping_factor: float) -> None:
-    """Raise ValueError unless 0 <= trapping_factor < 1, rates.trapping >= 0, and not both set.
+    """Raise ValueError unless 0 <= trapping_factor < 1, every rates.trapping >= 0, and not both set.
 
     A negative R_trap is not a physical (completely positive) generator; the traced
     assemble_liouvillian cannot check it, so every table builder checks it here.
     """
     check_trapping_factor(trapping_factor)
-    if not float(rates.trapping) >= 0:
+    trapping = np.asarray(rates.trapping, dtype=float)
+    if not np.all(trapping >= 0):
         raise ValueError(
-            f"need rates.trapping >= 0, got {float(rates.trapping)} s^-1: a negative "
+            f"need rates.trapping >= 0, got {trapping} s^-1: a negative "
             "radiation-trapping rate is not a physical generator"
         )
-    elif trapping_factor > 0 and float(rates.trapping) != 0:
+    elif trapping_factor > 0 and np.any(trapping != 0):
         raise ValueError(
             "set either rates.trapping (a fixed R_trap) or trapping_factor (R_trap from the "
-            f"closure), not both; got {float(rates.trapping)} s^-1 and {trapping_factor}"
+            f"closure), not both; got {trapping} s^-1 and {trapping_factor}"
         )
 
 
