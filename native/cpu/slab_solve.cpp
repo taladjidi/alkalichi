@@ -443,12 +443,22 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     return r_norm / reference;
 }
 
+// drive_table at p_th thermal, formed again only when p_th differs from the last solve's.
+const std::vector<double>& slab_drives(Slab& s, const double* thermal) {
+    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
+        s.drives.empty()) {
+        s.drives = drive_table(s, thermal);
+        s.drives_thermal.assign(thermal, thermal + s.n_ground);
+    }
+    return s.drives;
+}
+
 // Every class, then chi; the slab's lock is held.
 ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
                 double* deviation, double* chi, ak_slab_report& report) {
     const int32_t threads = apply_threads(s, ctx);
     Clock::time_point start = Clock::now();
-    const std::vector<double> drives = drive_table(s, p.thermal);
+    const std::vector<double>& drives = slab_drives(s, p.thermal);
     if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
         lookup_nodes(s, p.intensity, threads);
         report.tau =

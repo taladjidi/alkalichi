@@ -18,6 +18,7 @@ namespace {
 constexpr int64_t ROW_ALIGN = 4; // doubles; scratch rows start on 32 B, FFTW's SIMD alignment
 constexpr int64_t LOOKUP_ROWS =
     4; // window rows per pool task of the node lookup: 2048 pixels at Wy = 512
+constexpr int64_t INVERSE_CHUNK = 8;    // g x g inverses per pool task in invert_window
 constexpr int64_t DENSE_ROWS = 4;       // output pixels per step of the dense product, in registers
 constexpr int64_t DENSE_CHUNK = 32;     // output pixels per pool task of it: 64 tasks at P = 2048
 constexpr int64_t MAX_DENSE_WIDTH = 12; // widest product kernel; wider fields go by column pairs
@@ -51,8 +52,50 @@ void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
     });
 }
 
+namespace {
+
+// Flat nodes i n_defect + k that the window's pixels interpolate (node_index's corners), ascending.
+std::vector<int64_t> window_nodes(const Slab& s) {
+    std::vector<uint8_t> touched(static_cast<std::size_t>(s.n_nodes * s.n_defect), 0);
+    const int64_t next_i = s.n_defect, next_k = s.n_defect > 1 ? 1 : 0;
+    for (const int32_t b : s.node_index) {
+        for (const int64_t corner : {int64_t{0}, next_i, next_k, next_i + next_k}) {
+            touched[static_cast<std::size_t>(b + corner)] = 1;
+        }
+    }
+    std::vector<int64_t> nodes;
+    for (std::size_t k = 0; k < touched.size(); ++k) {
+        if (touched[k] != 0) {
+            nodes.push_back(static_cast<int64_t>(k));
+        }
+    }
+    return nodes;
+}
+
+// invert_tables restricted to the nodes of window_nodes, every class, and S0's: the pixel kernels
+// read no other node (the others keep an earlier tau's inverse, or 0).
+void invert_window(Slab& s, double tau, int32_t threads) {
+    const int64_t g = s.n_ground, gg = g * g, nodes = s.n_nodes * s.n_defect;
+    const std::vector<int64_t> window = window_nodes(s);
+    const auto count = static_cast<int64_t>(window.size());
+    s.inverse.resize(s.generator.size());
+    s.inverse_outside.resize(s.outside.size());
+    const double* generator = s.generator.data();
+    double* inverse = s.inverse.data();
+    const int64_t* node = window.data();
+    parallel_for(s.n_velocity * count, threads, INVERSE_CHUNK, [=](int64_t t, int32_t) {
+        const int64_t b = t / count * nodes + node[t % count]; // class t / count
+        invert_block(g, tau, generator + b * gg, inverse + b * gg);
+    });
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
+    }
+}
+
+} // namespace
+
 void finish_prepare(Slab& s, double tau, int32_t threads) {
-    invert_tables(s, tau, threads);
+    invert_window(s, tau, threads);
     s.prepared = true;
 }
 

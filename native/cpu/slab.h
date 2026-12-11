@@ -58,6 +58,8 @@ struct Slab : SlabTables {
     std::vector<double> matrix;
     RealBuffer dense_in, dense_out;
     std::vector<double> weight; // [Bx][By] area weight of the dwell time; empty: 1
+    // ak_slab_solve's drive_table and the p_th it was formed for, kept for the next solve
+    std::vector<double> drives, drives_thermal;
     // ak_slab_solve's Krylov vectors, kept for the next solve: its pages are faulted in already
     std::unique_ptr<Mapping> vectors;
     std::mutex busy; // serialises prepare, apply and solve on this slab
@@ -83,7 +85,7 @@ int64_t row_stride(const Slab& s);
 // node_index, node_weight and defect_weight of every window pixel from the intensity [axes][Wx][Wy]
 // (node_lookup on each axis); clears prepared.
 void lookup_nodes(Slab& s, const double* intensity, int32_t threads);
-// The node inverses at tau after lookup_nodes; sets prepared.
+// The node inverses at tau of the nodes the window interpolates, after lookup_nodes; sets prepared.
 void finish_prepare(Slab& s, double tau, int32_t threads);
 // ak_slab_prepare once the arguments are checked: the window's interpolation from the intensity
 // [axes][Wx][Wy] and the node inverses; prepared is false until both are complete.

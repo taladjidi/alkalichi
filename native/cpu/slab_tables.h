@@ -65,6 +65,9 @@ std::vector<int32_t> packed_indices(const SlabTables& s);
 // drive interpolates these (slab_pixel.h drive), the float32 ones narrowed, so its rounding is
 // relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam).
 std::vector<double> drive_table(const SlabTables& s, const double* thermal);
+// dst = (1 - tau S)^-1 of the column-major g x g block src (LU with partial pivoting); NaN if
+// 1 - tau S is exactly singular.
+void invert_block(int64_t g, double tau, const double* src, double* dst);
 
 // One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
 struct ClassTables {
