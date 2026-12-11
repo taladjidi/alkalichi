@@ -19,7 +19,8 @@ exact structures make most of that work redundant
 Per block, with D_EE factored once per class, a node factors only the optical Schur complement
 S_O = D_OO - sum_ab Omega_a Omega_b R^a_OE D_EE^-1 R^b_EO; D^-1 C, B D^-1 and the rows follow
 from it and from per-class products. node_pumping returns what pumping._eliminate returns, to
-rounding; native_nodes runs the per-item stage in the CPU library (native/cpu/pumping.cpp).
+rounding; native_nodes runs the per-item stage in the CPU library (native/cpu/pumping.cpp), which
+also returns each item's growth rate and computes the plain Schur complement (K = 1) on request.
 """
 
 import dataclasses
@@ -544,7 +545,7 @@ def node_pumping(
     line per unit Omega of that line (with edge, its slope where its Omega = 0), then the trace
     row; they act on sigma as in pumping._eliminate.
     slaving_correction False: K = 1, the plain Schur complement A + BY (pumping._split_nodes
-    uses it where (A + BY)K^-1 grows).
+    uses it where (A + BY)K^-1 grows, without the library; with it, the kernel's plain mode).
     """
     blocks = [
         (b, *_block_pumping(rabi, f, b.rows_o, edge, slaving_correction))
@@ -578,7 +579,8 @@ def node_map(
         split: Split.blocks of fast_split.
         edge: Whether a node may have a line at Omega = 0 (node_pumping).
         slaving_correction: False: K = 1, the plain Schur complement A + BY
-            (pumping._split_nodes uses it where (A + BY)K^-1 grows).
+            (pumping._split_nodes uses it where (A + BY)K^-1 grows, without the library; with
+            it, the kernel's plain mode).
 
     Returns:
         Generator (n_nodes, n_velocity, n_out, n_out) and rows (n_nodes, n_velocity,
@@ -629,28 +631,44 @@ def _packed_factors(factors: ClassFactors) -> np.ndarray:
     )
 
 
+def _modes(plain, shape: tuple[int, int]) -> np.ndarray:
+    """native.PumpingMode per node and class: corrected everywhere, or plain where plain is True and skipped elsewhere."""
+    if plain is None:
+        return np.full(shape, native.PumpingMode.CORRECTED, dtype=np.int32)
+    else:
+        return np.where(
+            plain, native.PumpingMode.PLAIN, native.PumpingMode.SKIP
+        ).astype(np.int32)
+
+
 def native_nodes(
-    rabi, factors: Sequence[ClassFactors], split: Sequence[Blocks]
-) -> tuple[Array, Array]:
+    rabi, factors: Sequence[ClassFactors], split: Sequence[Blocks], plain=None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """node_map through native.pumping_nodes: a line whose Omega is exactly 0 takes its slope.
 
     Args:
         rabi: Rabi frequencies per node and line, rad/s, (n_nodes, n_lines).
         factors: all_class_factors of split.
         split: Split.blocks of fast_split.
+        plain: None, or bool (n_nodes, n_velocity): the items computed with K = 1, the others
+            skipped (zeros, growth -inf).
 
     Returns:
-        Generator (n_nodes, n_velocity, n_out, n_out) and complex rows (n_nodes, n_velocity,
-        n_lines + 1, n_out), as node_map.
+        Numpy arrays: generator (n_nodes, n_velocity, n_out, n_out), complex rows (n_nodes,
+        n_velocity, n_lines + 1, n_out), as node_map, and growth (n_nodes, n_velocity), the
+        largest real part of the generator's eigenvalues over the blocks, s^-1.
     """
     rabi = np.asarray(rabi, dtype=float)
     n_rows = rabi.shape[1] + 1
-    generator, rows = 0.0, 0.0
+    generator, rows, growth = 0.0, 0.0, -np.inf
     for f, b in zip(factors, split, strict=True):
         k = b.a.shape[-1]
         rows_o = np.ascontiguousarray(_real_rows(np.asarray(b.rows_o), axis=0).T)
-        g, r = native.pumping_nodes(_packed_factors(f), rows_o, rabi, k)
+        packed = _packed_factors(f)
+        mode = _modes(plain, (rabi.shape[0], packed.shape[0]))
+        g, r, rate = native.pumping_nodes(packed, rows_o, rabi, k, mode)
         embed, project = np.asarray(b.embed), np.asarray(b.project)
         generator = generator + embed @ g @ project
         rows = rows + (r[..., :n_rows, :] + 1j * r[..., n_rows:, :]) @ project
-    return jnp.asarray(generator), jnp.asarray(rows)
+        growth = np.maximum(growth, rate)
+    return np.asarray(generator), np.asarray(rows), np.asarray(growth)

@@ -132,3 +132,23 @@ one-beam table takes 5 to 12 % more calls (2048 nodes: 447 → 498 cold, 103 →
 and a 2.2 mm beam alone about 15 % more. One whole row of the swimmer fit (2048 nodes,
 table then two marches, one run each, load 5 to 7): 67 s before, 65 s after; the pair march
 28 → 23 s, the one-beam march 19 → 21 s, the table 20 s both times.
+
+## The fit row's table: growth test in the kernel
+
+The table of that row (`build_two_beam_table` at 150 °C, −4 / +2.5 GHz, 32 nodes per decade,
+fluid to 3e6 and defect to 3e8 W/m²: 145 × 241 nodes × 19 classes, one block of 96 optical
+coherences and 10 populations, then `two_beam_medium` on 2048 radial nodes) took 20.3 s at
+d47d738, under cProfile: the kernel 6.9 s, `numpy.linalg.eigvals` 8.7 s (the growth test
+of `pumping._growing`, twice over the 656 640 generators) and 2.3 s of JAX for the plain
+Schur complement of the 14 894 growing items (2.3 %). The kernel (ABI 28) now returns each
+item's growth rate (LAPACK `dgeev`, 10 × 10, on its own threads) and computes the growing
+items again with K = 1:
+
+| Tree | Table | Kernel | Growth test | Plain items |
+|---|---|---|---|---|
+| d47d738 | 20.3 s | 6.9 s | 8.7 s (numpy) | 2.3 s (JAX) |
+| growth test in the kernel | 9.5 s | 7.5 s, both included | – | – |
+
+M3 Max, 16 threads, one run each through the job queue, nothing else queued, load average
+4.0 at the second. Raw output: [2026-12-11-table-growth.log](2026-12-11-table-growth.log).
+Without the library the JAX path keeps the numpy test.

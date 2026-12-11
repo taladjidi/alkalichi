@@ -1,0 +1,133 @@
+== d47d738 (before) ==
+wall 20.32 s
+         1358259 function calls (1315755 primitive calls) in 20.321 seconds
+
+   Ordered by: internal time
+   List reduced from 3303 to 22 due to restriction <22>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        4    8.756    2.189    8.778    2.194 .venv/lib/python3.13/site-packages/numpy/linalg/_linalg.py:1181(eigvals)
+       93    7.064    0.076    7.069    0.076 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:399(__call__)
+      838    2.247    0.003    2.247    0.003 {built-in method numpy.asarray}
+       90    0.643    0.007    0.643    0.007 .venv/lib/python3.13/site-packages/jax/_src/compiler.py:341(backend_compile_and_load)
+        2    0.375    0.187    7.459    3.729 alkalichi/elimination.py:632(native_nodes)
+       12    0.304    0.025    0.306    0.026 alkalichi/liouvillian.py:165(to_real)
+        1    0.053    0.053    0.060    0.060 alkalichi/ballistic.py:417(radial_grid)
+      103    0.050    0.000    0.078    0.001 .venv/lib/python3.13/site-packages/numpy/lib/_shape_base_impl.py:1038(kron)
+        1    0.046    0.046    0.046    0.046 alkalichi/pumping.py:977(_two_beam_grid)
+      107    0.037    0.000    7.359    0.069 .venv/lib/python3.13/site-packages/jax/_src/dispatch.py:82(apply_primitive)
+      824    0.033    0.000    0.033    0.000 {built-in method numpy.array}
+      832    0.028    0.000    0.028    0.000 {method 'reshape' of 'numpy.ndarray' objects}
+        1    0.028    0.028    0.028    0.028 alkalichi/ballistic.py:104(_convolution_matrix)
+      577    0.027    0.000    0.027    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+        1    0.026    0.026   20.151   20.151 alkalichi/pumping.py:1027(build_two_beam_table)
+       30    0.022    0.001    0.082    0.003 alkalichi/liouvillian.py:156(dissipator)
+        4    0.019    0.005    0.022    0.005 .venv/lib/python3.13/site-packages/numpy/linalg/_linalg.py:260(_assert_finite)
+      187    0.017    0.000    0.017    0.000 {method 'ravel' of 'numpy.ndarray' objects}
+222517/220428    0.015    0.000    0.016    0.000 {built-in method builtins.isinstance}
+        2    0.014    0.007    0.083    0.041 alkalichi/liouvillian.py:224(trapping_complex)
+        6    0.014    0.002    0.014    0.002 .venv/lib/python3.13/site-packages/numpy/linalg/_linalg.py:1666(svd)
+    23348    0.013    0.000    0.023    0.000 .venv/lib/python3.13/site-packages/sympy/core/sympify.py:124(sympify)
+
+
+         1358259 function calls (1315755 primitive calls) in 20.321 seconds
+
+   Ordered by: cumulative time
+   List reduced from 3303 to 22 due to restriction <22>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   20.323   20.323 /private/tmp/claude-501/s/631683426585/scratchpad/profile_table.py:15(build)
+        1    0.026    0.026   20.151   20.151 alkalichi/pumping.py:1027(build_two_beam_table)
+        3    0.000    0.000   18.939    6.313 alkalichi/pumping.py:1133(<genexpr>)
+        2    0.000    0.000   18.933    9.466 alkalichi/pumping.py:944(_two_beam_nodes)
+        2    0.000    0.000   18.812    9.406 alkalichi/pumping.py:360(_split_nodes)
+        2    0.012    0.006   11.348    5.674 alkalichi/pumping.py:383(_plain_schur_where_growing)
+        4    0.000    0.000    8.799    2.200 alkalichi/pumping.py:83(_growing)
+        4    8.756    2.189    8.778    2.194 .venv/lib/python3.13/site-packages/numpy/linalg/_linalg.py:1181(eigvals)
+  308/115    0.000    0.000    8.015    0.070 .venv/lib/python3.13/site-packages/jax/_src/traceback_util.py:190(reraise_with_filtered_traceback)
+   252/93    0.001    0.000    8.013    0.086 .venv/lib/python3.13/site-packages/jax/_src/pjit.py:266(cache_miss)
+  252/208    0.001    0.000    7.913    0.038 .venv/lib/python3.13/site-packages/jax/_src/pjit.py:136(_run_python_pjit)
+  463/340    0.001    0.000    7.879    0.023 .venv/lib/python3.13/site-packages/jax/_src/profiler.py:571(wrapper)
+       93    0.000    0.000    7.876    0.085 .venv/lib/python3.13/site-packages/jax/_src/pjit.py:1151(_pjit_call_impl_python)
+        2    0.375    0.187    7.459    3.729 alkalichi/elimination.py:632(native_nodes)
+ 1557/711    0.005    0.000    7.438    0.010 .venv/lib/python3.13/site-packages/jax/_src/core.py:631(bind)
+      107    0.000    0.000    7.360    0.069 .venv/lib/python3.13/site-packages/jax/_src/core.py:1256(process_primitive)
+      107    0.037    0.000    7.359    0.069 .venv/lib/python3.13/site-packages/jax/_src/dispatch.py:82(apply_primitive)
+ 1482/662    0.001    0.000    7.312    0.011 .venv/lib/python3.13/site-packages/jax/_src/core.py:680(bind_with_trace)
+       93    7.064    0.076    7.069    0.076 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:399(__call__)
+        2    0.000    0.000    7.052    3.526 alkalichi/native.py:1375(pumping_nodes)
+        2    0.000    0.000    7.040    3.520 .venv/lib/python3.13/site-packages/jax/_src/ffi.py:506(wrapped)
+      838    2.247    0.003    2.247    0.003 {built-in method numpy.asarray}
+
+
+== d47d738 probe: kernel and numpy eigvals calls ==
+kernel: classes 19, factor size 73604, n_o 96, k 10, nodes 385: 0.11 s
+_growing: (385, 19, 10, 10), 0 growing, 0.04 s
+_growing: (385, 19, 10, 10), 0 growing, 0.04 s
+kernel: classes 19, factor size 73604, n_o 96, k 10, nodes 34560: 6.93 s
+_growing: (34560, 19, 10, 10), 14894 growing, 4.35 s
+_growing: (34560, 19, 10, 10), 0 growing, 4.34 s
+                                          4    0.000    0.000  alkalichi/pumping.py:83(_growing)
+                                          2    2.261    2.261  alkalichi/pumping.py:383(_plain_schur_where_growing)
+== perf/native-growth (after) ==
+wall 9.51 s
+         1054490 function calls (1026128 primitive calls) in 9.511 seconds
+
+   Ordered by: internal time
+   List reduced from 3120 to 22 due to restriction <22>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+       87    7.531    0.087    7.535    0.087 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:399(__call__)
+       84    0.513    0.006    0.513    0.006 .venv/lib/python3.13/site-packages/jax/_src/compiler.py:341(backend_compile_and_load)
+        3    0.396    0.132    7.930    2.643 alkalichi/elimination.py:644(native_nodes)
+       12    0.309    0.026    0.311    0.026 alkalichi/liouvillian.py:165(to_real)
+      103    0.052    0.001    0.080    0.001 .venv/lib/python3.13/site-packages/numpy/lib/_shape_base_impl.py:1038(kron)
+        1    0.051    0.051    0.058    0.058 alkalichi/ballistic.py:417(radial_grid)
+        1    0.050    0.050    0.050    0.050 alkalichi/pumping.py:1006(_two_beam_grid)
+      848    0.030    0.000    0.030    0.000 {method 'reshape' of 'numpy.ndarray' objects}
+        1    0.029    0.029    9.333    9.333 alkalichi/pumping.py:1056(build_two_beam_table)
+        1    0.029    0.029    0.029    0.029 alkalichi/ballistic.py:104(_convolution_matrix)
+      103    0.028    0.000    7.787    0.076 .venv/lib/python3.13/site-packages/jax/_src/dispatch.py:82(apply_primitive)
+       30    0.022    0.001    0.084    0.003 alkalichi/liouvillian.py:156(dissipator)
+      187    0.017    0.000    0.017    0.000 {method 'ravel' of 'numpy.ndarray' objects}
+        2    0.015    0.007    0.085    0.042 alkalichi/liouvillian.py:224(trapping_complex)
+    23358    0.014    0.000    0.024    0.000 .venv/lib/python3.13/site-packages/sympy/core/sympify.py:124(sympify)
+        6    0.014    0.002    0.014    0.002 .venv/lib/python3.13/site-packages/numpy/linalg/_linalg.py:1666(svd)
+174837/173610    0.012    0.000    0.013    0.000 {built-in method builtins.isinstance}
+        1    0.009    0.009    0.009    0.009 alkalichi/pumping.py:413(_put_plain)
+41204/39027    0.007    0.000    0.028    0.000 .venv/lib/python3.13/site-packages/sympy/core/cache.py:69(wrapper)
+        6    0.007    0.001    0.014    0.002 alkalichi/hierarchical.py:177(_sampled_range)
+       17    0.007    0.000    0.016    0.001 alkalichi/elimination.py:190(<genexpr>)
+        1    0.007    0.007    0.455    0.455 alkalichi/liouvillian.py:600(_axis_superoperators)
+
+
+         1054490 function calls (1026128 primitive calls) in 9.511 seconds
+
+   Ordered by: cumulative time
+   List reduced from 3120 to 22 due to restriction <22>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000    9.512    9.512 profile_table.py:15(build)
+        1    0.029    0.029    9.333    9.333 alkalichi/pumping.py:1056(build_two_beam_table)
+  187/104    0.000    0.000    8.244    0.079 .venv/lib/python3.13/site-packages/jax/_src/traceback_util.py:190(reraise_with_filtered_traceback)
+   161/87    0.000    0.000    8.242    0.095 .venv/lib/python3.13/site-packages/jax/_src/pjit.py:266(cache_miss)
+  161/148    0.001    0.000    8.182    0.055 .venv/lib/python3.13/site-packages/jax/_src/pjit.py:136(_run_python_pjit)
+       87    0.000    0.000    8.166    0.094 .venv/lib/python3.13/site-packages/jax/_src/pjit.py:1151(_pjit_call_impl_python)
+  388/291    0.001    0.000    8.147    0.028 .venv/lib/python3.13/site-packages/jax/_src/profiler.py:571(wrapper)
+        3    0.000    0.000    8.099    2.700 alkalichi/pumping.py:1162(<genexpr>)
+        2    0.000    0.000    8.093    4.046 alkalichi/pumping.py:973(_two_beam_nodes)
+        2    0.000    0.000    7.970    3.985 alkalichi/pumping.py:360(_split_nodes)
+        2    0.000    0.000    7.964    3.982 alkalichi/pumping.py:383(_native_split_nodes)
+        3    0.396    0.132    7.930    2.643 alkalichi/elimination.py:644(native_nodes)
+  685/378    0.002    0.000    7.820    0.021 .venv/lib/python3.13/site-packages/jax/_src/core.py:631(bind)
+      103    0.000    0.000    7.788    0.076 .venv/lib/python3.13/site-packages/jax/_src/core.py:1256(process_primitive)
+      103    0.028    0.000    7.787    0.076 .venv/lib/python3.13/site-packages/jax/_src/dispatch.py:82(apply_primitive)
+  599/328    0.001    0.000    7.703    0.023 .venv/lib/python3.13/site-packages/jax/_src/core.py:680(bind_with_trace)
+       87    7.531    0.087    7.535    0.087 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:399(__call__)
+        3    0.000    0.000    7.530    2.510 alkalichi/native.py:1386(pumping_nodes)
+        3    0.000    0.000    7.513    2.504 .venv/lib/python3.13/site-packages/jax/_src/ffi.py:506(wrapped)
+       87    0.000    0.000    0.540    0.006 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:1207(compile)
+       84    0.001    0.000    0.539    0.006 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:1696(from_hlo)
+       84    0.001    0.000    0.532    0.006 .venv/lib/python3.13/site-packages/jax/_src/interpreters/pxla.py:1509(_cached_compilation)
+
+

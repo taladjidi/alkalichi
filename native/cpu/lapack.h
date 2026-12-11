@@ -27,6 +27,10 @@ using zgecon_t = void(const char* norm, const int* n, std::complex<double>* a, c
 // dgetrf: LAPACK dgetrf, real LU factorisation with partial pivoting.
 using dgetrf_t = void(const int* m, const int* n, double* a, const int* lda, int* ipiv, int* info);
 
+constexpr int LAPACK_WORK_PER_RANK = 64; // lwork = 64 k: dgeev (>= 4 k); >= 2 k for schur.h
+constexpr int FORTRAN_ONE =
+    1; // 1-based index of the first row; LDVL, LDVR of a vector not computed
+
 struct ak_lapack {
     dgeev_t* dgeev;
     zgetrf_t* zgetrf;
