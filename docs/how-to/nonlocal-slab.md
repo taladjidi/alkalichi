@@ -439,8 +439,14 @@ Keep the coarse pixel at or below half the narrowest waist for an error under 0.
 error comes from the coarse solve, not only from the beam's sampling: on a 64² × 50 µm window
 with a 0.8 mm defect on a 0.8 mm fluid (tests/test_two_beam_undersampling.py) four coarse
 pixels a waist still give 1.5e-3 / 2.0e-3, so check a new regime against the fine solve once.
-At one coarse pixel a waist a propagation still keeps a filament (2048² × 5 µm, f = 4: exit
-FWHM 23 µm against 23 µm on the fine grid, peak within 2 %).
+The rule holds in a propagation, and below it a narrow beam drifts. On a 200 mm cell of
+0.5 mm slabs (2048² × 5 µm, both beams on a grid node, NLSE 0de89f27 with `method="metal"`)
+the defect self-focuses to a 23 µm filament. At f = 2, two coarse pixels a filament waist,
+its exit matches a full solve at 1536²: same centroid, FWHM 22.6 µm, peak within 1 %. At
+f = 4, one coarse pixel a waist, the centroid leaves the node by 15 µm on each axis, the
+FWHM is 21.1 µm and the peak 13 % higher. A node is an unstable place for a beam that
+narrow: with a 20 µm defect a quarter coarse pixel off the node, the centre of one slab's
+Re χ bump on D1 sits 1.4 µm beyond the beam at f = 4, against 0.3 µm at f = 1.
 
 One slab at 2048² × 5 µm with f = 4 (the fit's table, default tolerance, the 157 µm defect):
 on an M3 Max with `method="metal"` the solve takes 0.44 s cold and 0.22 s warm, the readout
