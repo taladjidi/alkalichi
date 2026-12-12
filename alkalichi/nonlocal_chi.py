@@ -190,8 +190,9 @@ class NonlocalMedium:
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
         slabs: Internal: the slab ids of the library methods ("native", "cuda", "metal"), {method: slab
-            id}, each created on first use and destroyed with the medium, and the fine masks of
-            chi_map's fine readouts, {("runs", f_x, f_y): runs}. Not carried by
+            id}, each created on first use and destroyed with the medium, the fine masks of
+            chi_map's fine readouts, {("runs", f_x, f_y): runs}, and the readout and trace
+            tables of method "cuda" on the GPU, {("tables", "cuda"): (readout, trace)}. Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
     """
 
@@ -676,10 +677,8 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
     )
 
 
-def _check_method(
-    grid: PlaneGrid | RadialGrid, method: str, methods: tuple[str, ...] = METHODS
-) -> None:
-    """Raise ValueError unless method is in methods and, for a library method, is available ("cuda" on a plane grid)."""
+def _check_method(method: str, methods: tuple[str, ...] = METHODS) -> None:
+    """Raise ValueError unless method is in methods and, for a library method, is available."""
     match method:
         case _ if method not in methods:
             raise ValueError(f"unknown method {method!r}; known: {methods}")
@@ -688,10 +687,6 @@ def _check_method(
         case "native" | "cuda" | "metal" if not SLAB_LIBRARIES[method].available():
             raise ValueError(
                 f"method {method!r} needs {LIBRARY_NEEDS[method]}; use 'jax'"
-            )
-        case "cuda" if not isinstance(grid, PlaneGrid):
-            raise ValueError(
-                f"method {method!r} needs a plane grid; use 'native', 'metal' or 'jax'"
             )
 
 
@@ -767,9 +762,7 @@ def _state_layout(
     Returns:
         "box" or "packed".
     """
-    packs = SLAB_LIBRARIES[method].available() and (
-        isinstance(medium.grid, PlaneGrid) or method in ("native", "metal")
-    )
+    packs = SLAB_LIBRARIES[method].available()
     match tuple(deviation.shape):
         case shape if shape == box:
             return "box"
@@ -861,8 +854,8 @@ def _block_pixels(medium: "NonlocalMedium | TwoBeamMedium") -> int:
 def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:
     """The slab of library method of a medium: created on first use, destroyed with the medium.
 
-    A two-beam medium's slab has two intensity axes (I_f, I_d). A radial medium's ("native"
-    and "metal") is laid out on rows (_slab_geometry).
+    A two-beam medium's slab has two intensity axes (I_f, I_d). A radial medium's is laid out
+    on rows (_slab_geometry).
     """
     library = SLAB_LIBRARIES[method]
     if method not in medium.slabs:
@@ -1207,6 +1200,7 @@ def _library_solve(
     match method:
         case "cuda":
             start = _device_initial(medium, initial, intensity_sum)
+            problem = _device_tables(medium, problem)
         case _:
             start = _native_initial(
                 medium, initial, intensity_sum, SLAB_LIBRARIES[method]
@@ -1222,6 +1216,28 @@ def _library_solve(
     )
     state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
     return _off_rows(medium, solution.chi), _converged(state, tolerance)
+
+
+def _device_tables(medium: "NonlocalMedium | TwoBeamMedium", problem: tuple) -> tuple:
+    """The solve's problem with the medium's readout and trace tables on the GPU.
+
+    Kept in medium.slabs by ("tables", "cuda") from the first call, so that no solve uploads
+    them again (265 MB, 62 ms a slab on the fit's 145 x 241 nodes, RTX 3050).
+
+    Args:
+        medium: The medium whose tables problem holds (_native_chi_map, _native_chi_maps).
+        problem: cuda.slab_solve's (intensity, thermal, readout, trace, ...) arguments.
+
+    Returns:
+        problem with readout and trace replaced by their device copies.
+    """
+    key = ("tables", "cuda")
+    if key not in medium.slabs:
+        medium.slabs[key] = (
+            cuda.DeviceArray.from_host(problem[2], np.complex128),
+            cuda.DeviceArray.from_host(problem[3], np.float64),
+        )
+    return (*problem[:2], *medium.slabs[key], *problem[4:])
 
 
 def _native_chi_map(
@@ -1723,7 +1739,7 @@ def chi_map(
             (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
             its history may mix methods.
         tolerance: Relative residual of the linear solve.
-        method: "native", "cuda", "metal" or "jax" ("cuda" on a plane grid only);
+        method: "native", "cuda", "metal" or "jax";
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
@@ -1761,7 +1777,7 @@ def chi_map(
             it, or finer than the window on a radial grid; if a device intensity is not
             float64, C-contiguous and of the window's shape (or its multiple); if the
             initial state does not fit the medium, or the method is unknown, or "native",
-            "cuda" or "metal" without its library (or device), or "cuda" on a radial grid.
+            "cuda" or "metal" without its library (or device).
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal" and "cuda":
             the tolerance itself, after their float32 corrections; "cuda" under
             set_precision("float32"): RESIDUAL_SLACK x tolerance on its float32 residual), or
@@ -1793,7 +1809,7 @@ def chi_map(
                 f"method {method!r} keeps v_z through collisions; axial_redistribution needs 'jax'"
             )
         case _:
-            _check_method(medium.grid, method)
+            _check_method(method)
     return _dispatch_chi_map(medium, intensity, initial, tolerance, method)
 
 
@@ -2074,8 +2090,7 @@ def chi_maps(
     Raises:
         ValueError: If the two maps differ in shape or are not the window's shape; if the
             initial state does not fit the medium, or the method is unknown, or a library
-            method without its library or with axial redistribution, or "cuda" or "metal" on
-            a radial grid.
+            method without its library or with axial redistribution.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
             the tolerance itself, after their float32 corrections).
     """
@@ -2097,7 +2112,7 @@ def chi_maps(
                 f"method {method!r} keeps v_z through collisions; axial_redistribution needs 'jax'"
             )
         case _:
-            _check_method(medium.grid, method, TWO_BEAM_METHODS)
+            _check_method(method, TWO_BEAM_METHODS)
     if method in SLAB_LIBRARIES:
         solve = functools.partial(
             _native_chi_maps,

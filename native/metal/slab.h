@@ -153,7 +153,7 @@ Geo geometry(const MetalSlab& s, int64_t v);
 // The window's interpolation (float64 on the host, float on the device) from the intensity
 // [axes][Wx][Wy] (node_lookup on each axis, node index i n_defect + k).
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads);
-// The node inverses at tau after lookup_nodes (invert_tables) and their float copies.
+// The node inverses at tau after lookup_nodes (invert_window) and their float copies.
 void finish_prepare(MetalSlab& s, double tau, int32_t threads);
 // lookup_nodes and finish_prepare on ctx.n_threads.
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);

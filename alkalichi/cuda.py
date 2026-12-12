@@ -152,8 +152,8 @@ def _check(function: str, status: int) -> None:
         case _ if status == AK_E_CONVERGE:
             raise RuntimeError(
                 f"{function} did not converge: a velocity class stays above the tolerance after "
-                "the float32 corrections of its float64 residual; loosen the tolerance or use "
-                "method 'native' (cuda.slab_solve(solver='float64') solves in float64)"
+                "the corrections of its float64 residual; loosen the tolerance or use method "
+                "'native' (cuda.slab_solve(solver='float64') solves in float64)"
             )
         case _:
             raise native._status_error(function, status)
@@ -208,11 +208,12 @@ class DeviceArray:
         return int(np.prod(self.shape, dtype=np.int64)) * self.dtype.itemsize
 
     @classmethod
-    def from_host(cls, values) -> "DeviceArray":
-        """A device copy of the host array values, as float64.
+    def from_host(cls, values, dtype=np.float64) -> "DeviceArray":
+        """A device copy of the host array values, as dtype.
 
         Args:
             values: Any array-like.
+            dtype: float64 or complex128.
 
         Returns:
             The new DeviceArray.
@@ -220,8 +221,8 @@ class DeviceArray:
         Raises:
             RuntimeError: If the CUDA library is not available or the copy fails.
         """
-        host = np.require(values, dtype=np.float64, requirements=native.HOST_LAYOUT)
-        array = cls(host.shape)
+        host = np.require(values, dtype=dtype, requirements=native.HOST_LAYOUT)
+        array = cls(host.shape, dtype)
         _check(
             "ak_cuda_copy",
             int(
@@ -308,15 +309,56 @@ def combine(
 
 
 def _context(
-    precision: int = native.PRECISIONS["float64"], stream: int | None = None
+    precision: int = native.PRECISIONS["float64"],
+    stream: int | None = None,
+    n_threads: int = native.N_THREADS,
 ) -> native._Context:
-    """ak_context of the CUDA calls: device memory, a stream (None: legacy default), an ak_precision."""
-    return native._Context(stream, AK_DEVICE, native.N_THREADS, precision, 0.0)
+    """ak_context of the CUDA calls: device memory, a stream (None: legacy default), an ak_precision, host threads."""
+    return native._Context(stream, AK_DEVICE, n_threads, precision, 0.0)
 
 
 def on_device(array) -> bool:
     """True iff array is in device memory: it has a __cuda_array_interface__."""
     return hasattr(array, "__cuda_array_interface__")
+
+
+def _c_contiguous(shape: tuple[int, ...], strides, itemsize: int) -> bool:
+    """Whether __cuda_array_interface__ strides (None: C-contiguous) are those of a C-contiguous shape."""
+    return strides is None or tuple(strides) == tuple(
+        itemsize * math.prod(shape[axis + 1 :]) for axis in range(len(shape))
+    )
+
+
+def _device_table(table, dtype) -> tuple[np.ndarray, int | None]:
+    """A slab_solve table as `native._slab_problem` checks it, and its device address.
+
+    Args:
+        table: A host array, or a device array (__cuda_array_interface__) of dtype,
+            C-contiguous and unmasked, written before the call (it is read on the solve's stream).
+        dtype: The table's dtype.
+
+    Returns:
+        (table, None) for a host table; for a device one, an unread host stand-in of its shape
+        (np.empty: no page is touched) and its address.
+
+    Raises:
+        ValueError: If a device table is not of dtype, C-contiguous and unmasked.
+    """
+    if not on_device(table):
+        return table, None
+    interface = table.__cuda_array_interface__
+    shape, strides = tuple(interface["shape"]), interface.get("strides")
+    if (
+        np.dtype(interface["typestr"]) != np.dtype(dtype)
+        or not _c_contiguous(shape, strides, np.dtype(dtype).itemsize)
+        or interface.get("mask") is not None
+    ):
+        raise ValueError(
+            f"a device table must be {np.dtype(dtype)}, C-contiguous and unmasked; got "
+            f"{interface['typestr']} {shape}, strides {strides}"
+        )
+    else:
+        return np.empty(shape, dtype), int(interface["data"][0])
 
 
 def _device_window(array, window_shape: tuple[int, ...]) -> tuple[int, int | None]:
@@ -331,14 +373,10 @@ def _device_window(array, window_shape: tuple[int, ...]) -> tuple[int, int | Non
     interface = array.__cuda_array_interface__
     shape = tuple(interface["shape"])
     strides = interface.get("strides")
-    contiguous = strides is None or tuple(strides) == tuple(
-        DEVICE_INTENSITY.itemsize * math.prod(window_shape[axis + 1 :])
-        for axis in range(len(window_shape))
-    )
     if (
         np.dtype(interface["typestr"]) != DEVICE_INTENSITY
         or shape != tuple(window_shape)
-        or not contiguous
+        or not _c_contiguous(shape, strides, DEVICE_INTENSITY.itemsize)
         or interface.get("mask") is not None
     ):
         raise ValueError(
@@ -373,13 +411,16 @@ def slab_create(
     offset: tuple[int, int],
     *,
     defect_nodes=None,
+    convolution=None,
+    weight=None,
+    block=0,
 ) -> int:
-    """Create the operator A M y of one plane slab medium on the GPU (ak_slab_create).
+    """Create the operator A M y of one slab medium on the GPU (ak_slab_create).
 
     Args:
         mask: Cell mask [Bx, By], 0 or 1, one run of 1s per row.
         multiplier: Kernel multiplier on the rfft2 grid [Bx, By // 2 + 1], unnormalised; even,
-            m(-k) = m(k), as kernel_multiplier's.
+            m(-k) = m(k), as kernel_multiplier's; None for a radial slab (convolution).
         rate: Velocity-randomising rate gamma_c, s^-1.
         nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
             (PumpingTable.intensities; TwoBeamTable.fluid_intensities).
@@ -390,6 +431,10 @@ def slab_create(
         offset: Box index of the window's first pixel.
         defect_nodes: The second intensity axis I_d [n_defect], W/m^2, as nodes
             (TwoBeamTable.defect_intensities); None for one axis (native.slab_create).
+        convolution: A radial slab's G * in HODLR form over the box pixels
+            (native.slab_create); its leaves a multiple of 64 pixels.
+        weight: Its dwell time's area weight on the box [Bx, By], or None.
+        block: Its coarse block's pixels, the first ones, g * block <= 2048.
 
     Returns:
         The slab id of the CUDA library; free it with `slab_destroy`.
@@ -400,14 +445,18 @@ def slab_create(
             AK_E_SHAPE for nodes that do not start at 0 or are not increasing and finite; out
             of device memory names the remedies).
     """
-    even = np.asarray(multiplier, dtype=np.float64)
-    native._check_even(even, "CUDA")
+    if multiplier is not None:
+        multiplier = np.asarray(multiplier, dtype=np.float64)
+        native._check_even(multiplier, "CUDA")
     return native._create_slab(
         _library(),
         _SLABS,
-        (mask, even, rate, nodes, generator, outside, window_shape, offset),
+        (mask, multiplier, rate, nodes, generator, outside, window_shape, offset),
         _check,
         defect_nodes=defect_nodes,
+        convolution=convolution,
+        weight=weight,
+        block=block,
     )
 
 
@@ -439,8 +488,9 @@ def slab_solve(
     *,
     overwrite: bool = False,
     solver: str | None = None,
+    n_threads: int = native.N_THREADS,
 ) -> native.SlabSolution:
-    """Solve every velocity class of a plane slab on the GPU and read chi out (ak_slab_solve).
+    """Solve every velocity class of a slab on the GPU and read chi out (ak_slab_solve).
 
     Args:
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
@@ -453,10 +503,13 @@ def slab_solve(
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [node axes..., V, g], complex (node axes
             (n_nodes,) or (n_nodes, n_defect)); or R tables [R, node axes..., V, g], whose chi
-            are [R, Wx, Wy] (native.slab_solve).
-        trace: Trace vectors at the table nodes [node axes..., V, g].
+            are [R, Wx, Wy] (native.slab_solve). A host array (uploaded on every call), or a
+            complex128 C-contiguous device array (__cuda_array_interface__, read as it is).
+        trace: Trace vectors at the table nodes [node axes..., V, g]: a host array, or a
+            float64 C-contiguous device array.
         tolerance: Relative residual of each class.
-        restart: Krylov dimension, at most AK_SLAB_MAX_RESTART (backend.h).
+        restart: Krylov dimension, at most AK_SLAB_MAX_RESTART (backend.h); on a radial slab
+            at most native/cpu/radial_control.h RADIAL_RESTART (32).
         max_restarts: Restarts at most.
         initial: Previous deviation packed [V, g, P], a DeviceArray (used in place) or a host
             array (uploaded), or None to start from 0.
@@ -468,7 +521,10 @@ def slab_solve(
             as every class at a tolerance under 3e-6, is certified by a float64 residual and
             corrected in float32 until it meets the tolerance), "float32" (float32 GMRES alone,
             its own residual reported) or "float64"; None follows the global precision:
-            "float32" under set_precision("float32"), else "mixed".
+            "float32" under set_precision("float32"), else "mixed". On a radial slab every
+            class is solved in float32 ("float64": in float64), checked in float64 and corrected
+            (no margin): the reported residual is the float64 one.
+        n_threads: Host threads of the node inverses and of a radial slab's dwell time.
 
     Returns:
         The SlabSolution; its deviation is a DeviceArray (initial itself with overwrite), chi a
@@ -478,8 +534,8 @@ def slab_solve(
         ValueError: If the slab is unknown, an array does not fit the slab (checked before any
             device allocation) or the solver is unknown.
         RuntimeError: If ak_slab_solve fails (status named; out of memory names the remedies), or
-            a "mixed" class stays above the tolerance after its corrections. A NaN residual is
-            returned, not raised.
+            a "mixed" class (any class on a radial slab) stays above the tolerance after its
+            corrections. A NaN residual is returned, not raised, on a plane slab.
     """
     precision = _solver_precision(solver)
     shape = slab_shape(slab_id)
@@ -487,6 +543,8 @@ def slab_solve(
     address, stream = (
         _device_window(intensity, shape.intensity_shape) if device else (None, None)
     )
+    readout, readout_address = _device_table(readout, np.complex128)
+    trace, trace_address = _device_table(trace, np.float64)
     problem = native._slab_problem(
         shape,
         None if initial is None else tuple(np.shape(initial)),
@@ -497,9 +555,13 @@ def slab_solve(
             trace,
         ),
         (tolerance, restart, max_restarts),
-    )  # a device intensity: an unread host stand-in checks the shape, its address is replaced
+    )  # a device array: an unread host stand-in checks the shape, its address is replaced
     if device:
         problem.struct.intensity = address
+    if readout_address is not None:
+        problem.struct.readout = readout_address
+    if trace_address is not None:
+        problem.struct.trace = trace_address
     start = (
         initial
         if initial is None or isinstance(initial, DeviceArray)
@@ -518,7 +580,9 @@ def slab_solve(
         host_chi = np.empty((*readouts, *shape.window_shape), dtype=np.complex128)
         chi, chi_address = host_chi, host_chi.ctypes.data
     report = native._solve_slab(
-        native._SlabCall(_library(), _context(precision, stream), slab_id, _check),
+        native._SlabCall(
+            _library(), _context(precision, stream, n_threads), slab_id, _check
+        ),
         problem.struct,
         None if start is None else start.address,
         deviation.address,

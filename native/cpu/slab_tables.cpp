@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_tables, invert_window
+constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_window
 
 // 0 = I_0 < I_1 < ... < I_(n-1) finite, as pumping.py interpolation_weights assumes; NaN fails.
 bool nodes_valid(const double* nodes, int64_t n_nodes) {
@@ -153,20 +153,6 @@ void invert_block(int64_t g, double tau, const double* src, double* dst) {
         std::fill(dst, dst + g * g, std::numeric_limits<double>::quiet_NaN());
     } else {
         small_getrs(n, n, a, pivots, dst);
-    }
-}
-
-void invert_tables(SlabTables& s, double tau, int32_t threads) {
-    const int64_t g = s.n_ground, gg = g * g;
-    s.inverse.resize(s.generator.size());
-    s.inverse_outside.resize(s.outside.size());
-    const double* generator = s.generator.data();
-    double* inverse = s.inverse.data();
-    parallel_for(
-        s.n_velocity * s.n_nodes * s.n_defect, threads, BLOCK_CHUNK,
-        [=](int64_t b, int32_t) { invert_block(g, tau, generator + b * gg, inverse + b * gg); });
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
     }
 }
 

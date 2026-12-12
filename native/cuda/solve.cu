@@ -1,4 +1,4 @@
-// Tier-2 plane slab solve on the GPU (ak_slab_solve of alkalichi/cuda.h): per velocity class,
+// Tier-2 slab solve on the GPU (ak_slab_solve of alkalichi/cuda.h): per velocity class,
 // right-preconditioned restarted GMRES with the semantics of the CPU solver
 // (native/cpu/slab_solve.cpp, jax.scipy.sparse.linalg.gmres): the vectors and their sweeps on the
 // device, the control on the host (native/cpu/gmres_control.h gmres_class, as the Metal solve). The
@@ -22,6 +22,9 @@
 // one float64 true residual of delta, and while it misses the tolerance (at most MAX_CORRECTIONS
 // times) a cold float32 GMRES of A M y_c = r to the same absolute tolerance (no lower than
 // STOP_FLOOR of r), delta += M y_c. A class still above it fails the solve (AK_E_CONVERGE).
+//
+// A radial slab (a HODLR convolution) runs every class at once on the device (radial.h): float32
+// GMRES, float64 under AK_F64, every class checked in float64 and corrected, no margin.
 #include <algorithm>
 #include <cmath>
 #include <mutex>
@@ -33,6 +36,8 @@
 #include "checks.h"
 #include "export.h"
 #include "gmres_control.h"
+#include "pool.h"
+#include "radial.h"
 #include "slab.h"
 #include "sweeps.h"
 
@@ -274,32 +279,57 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
 // Entries of one trace table, [n_nodes][n_defect][V][g] (a readout table has twice as many reals).
 int64_t table_size(const CudaSlab& s) { return s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; }
 
-// The problem's host arrays the kernels read, on the device, with its drive table.
+// `count` doubles at src as the kernels read them: src itself in device memory, else its device
+// copy, kept in `copy` (a table uploaded on every solve: 265 MB, 62 ms at the fit's 145 x 241
+// nodes on the RTX 3050).
+const double* on_device(const double* src, int64_t count, cudaStream_t stream,
+                        Device<double>& copy) {
+    cudaPointerAttributes attributes{};
+    check(cudaPointerGetAttributes(&attributes, src));
+    if (attributes.type == cudaMemoryTypeDevice || attributes.type == cudaMemoryTypeManaged) {
+        return src;
+    } else {
+        copy = device_copy(src, count, stream);
+        return copy.get();
+    }
+}
+
+// The problem's arrays the kernels read, on the device: readout and trace as given when on the
+// device already.
 struct ProblemTables {
-    Device<double> intensity, thermal, readout, trace; // readout: n_readouts tables
-    Device<double> wide_drive;                         // [V][n_nodes][n_defect][g] drive_table
-    Device<float> drive;                               // wide_drive narrowed
+    Device<double> intensity, thermal, readout_copy, trace_copy;
+    const double* readout; // n_readouts tables
+    const double* trace;
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
-        : ProblemTables(s, p, stream, drive_table(s, p.thermal)) {}
-    ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream,
-                  const std::vector<double>& table)
         : intensity(
               device_copy(p.intensity, (s.n_defect > 1 ? 2 : 1) * s.window_x * s.window_y, stream)),
           thermal(device_copy(p.thermal, s.n_ground, stream)),
-          readout(device_copy(p.readout, AK_COMPLEX_PARTS * p.n_readouts * table_size(s), stream)),
-          trace(device_copy(p.trace, table_size(s), stream)),
-          wide_drive(device_copy(table.data(), table_size(s), stream)),
-          drive(device_copy(std::vector<float>(table.begin(), table.end()).data(), table_size(s),
-                            stream)) {}
+          readout(on_device(p.readout, AK_COMPLEX_PARTS * p.n_readouts * table_size(s), stream,
+                            readout_copy)),
+          trace(on_device(p.trace, table_size(s), stream, trace_copy)) {}
 };
 
+// The slab's drive_table at p_th thermal (host) on the device in both precisions, formed and
+// uploaded again only when p_th differs from the last solve's (as native/cpu/slab_solve.cpp
+// slab_drives).
+void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
+    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
+        s.drives_thermal.empty()) {
+        const std::vector<double> table = drive_table(s, thermal);
+        s.wide_drive = device_copy(table.data(), table_size(s), stream);
+        s.drive = device_copy(std::vector<float>(table.begin(), table.end()).data(), table_size(s),
+                              stream);
+        s.drives_thermal.assign(thermal, thermal + s.n_ground);
+    }
+}
+
 // Class v's rows of the drive table in T: float64's, or narrowed to float32.
-template <class T> const T* table_of(const CudaSlab& s, const ProblemTables& tables, int64_t v) {
+template <class T> const T* table_of(const CudaSlab& s, int64_t v) {
     const int64_t rows = v * s.n_nodes * s.n_defect * s.n_ground;
     if constexpr (std::is_same_v<T, float>) {
-        return tables.drive.get() + rows;
+        return s.drive.get() + rows;
     } else {
-        return tables.wide_drive.get() + rows;
+        return s.wide_drive.get() + rows;
     }
 }
 
@@ -311,8 +341,8 @@ void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& table
     const int64_t count = n_readouts * window;
     Device<double> device_chi = device<double>(count);
     for (int64_t r = 0; r < n_readouts; ++r) {
-        const double* readout = tables.readout.get() + AK_COMPLEX_PARTS * r * table_size(s);
-        chi_readout(s, stream, {tables.thermal.get(), readout, tables.trace.get()}, deviation,
+        const double* readout = tables.readout + AK_COMPLEX_PARTS * r * table_size(s);
+        chi_readout(s, stream, {tables.thermal.get(), readout, tables.trace}, deviation,
                     device_chi.get() + r * window);
     }
     check(
@@ -322,9 +352,8 @@ void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& table
 
 // Every class in T; returns whether every class meets the tolerance (always, but for AK_MIXED).
 template <class T>
-bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
-                   const ProblemTables& tables, StageClock& clock, const double* initial,
-                   double* deviation, ak_slab_report& report) {
+bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, StageClock& clock,
+                   const double* initial, double* deviation, ak_slab_report& report) {
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
@@ -348,12 +377,12 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
         }
         Krylov<T> kr{s,         stream, clock,
                      sweeps,    v,      n,
-                     p.restart, basis,  table_of<T>(s, tables, v),
+                     p.restart, basis,  table_of<T>(s, v),
                      nullptr,   y,      stored,
                      x,         delta,  report.stage_ms};
         const ClassResult result =
             solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau,
-                        mixed ? table_of<double>(s, tables, v) : nullptr, rhs, margin);
+                        mixed ? table_of<double>(s, v) : nullptr, rhs, margin);
         report.residual = worst(report.residual, result.residual);
         met = met && result.met;
         report.checked_classes += result.checked ? 1 : 0;
@@ -364,6 +393,18 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     return met;
 }
 
+// tau of the intensity [Wx][Wy] (device): the HODLR product on the host for a radial slab, else
+// the box's transforms.
+double slab_dwell_time(const CudaSlab& s, const ak_context& ctx, const double* intensity) {
+    const auto stream = static_cast<cudaStream_t>(ctx.stream);
+    if (s.radial != nullptr) {
+        const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
+        return radial_dwell_time(s, stream, intensity, threads);
+    } else {
+        return dwell_time(s, stream, intensity);
+    }
+}
+
 // tau, then the prepared slab: tau of the intensity, or with two axes of the drive strength, which
 // needs the window's interpolation first (as native/cpu/slab_solve.cpp solve).
 double prepare_solve(CudaSlab& s, const ak_context& ctx, const ProblemTables& tables) {
@@ -371,15 +412,31 @@ double prepare_solve(CudaSlab& s, const ak_context& ctx, const ProblemTables& ta
     if (s.n_defect > 1) {
         lookup_nodes(s, stream, tables.intensity.get());
         const Device<double> strength = device<double>(s.window_x * s.window_y);
-        drive_strength(s, stream, tables.wide_drive.get(), strength.get());
-        const double tau = dwell_time(s, stream, strength.get());
+        drive_strength(s, stream, s.wide_drive.get(), strength.get());
+        const double tau = slab_dwell_time(s, ctx, strength.get());
         finish_prepare(s, ctx, tau);
         return tau;
     } else {
-        const double tau = dwell_time(s, stream, tables.intensity.get());
+        const double tau = slab_dwell_time(s, ctx, tables.intensity.get());
         prepare(s, ctx, tau, tables.intensity.get());
         return tau;
     }
+}
+
+// Every class of a radial slab (radial.h) in float32, or float64 for AK_F64; returns whether every
+// class meets the tolerance in float64.
+bool solve_radial(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, StageClock& clock,
+                  const double* initial, double* deviation, ak_slab_report& report) {
+    const auto stream = static_cast<cudaStream_t>(ctx.stream);
+    const double* table = s.wide_drive.get();
+    const RadialResult r =
+        ctx.precision == AK_F64
+            ? radial_solve<double>(s, stream, clock, p, table, report.tau, initial, deviation)
+            : radial_solve<float>(s, stream, clock, p, table, report.tau, initial, deviation);
+    report.residual = r.residual;
+    report.operator_calls = r.calls;
+    report.checked_classes = r.checks;
+    return r.residual <= p.tolerance;
 }
 
 // Every class, then chi; the slab's lock is held.
@@ -389,11 +446,16 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     StageClock clock(stream);
     clock.mark(STAGE_SETUP);
     const ProblemTables tables(s, p, stream);
+    slab_drives(s, p.thermal, stream);
     report.tau = prepare_solve(s, ctx, tables);
-    const bool met =
-        ctx.precision == AK_F64
-            ? solve_classes<double>(s, ctx, p, tables, clock, initial, deviation, report)
-            : solve_classes<float>(s, ctx, p, tables, clock, initial, deviation, report);
+    bool met = false;
+    if (s.radial != nullptr) {
+        met = solve_radial(s, ctx, p, clock, initial, deviation, report);
+    } else if (ctx.precision == AK_F64) {
+        met = solve_classes<double>(s, ctx, p, clock, initial, deviation, report);
+    } else {
+        met = solve_classes<float>(s, ctx, p, clock, initial, deviation, report);
+    }
     clock.mark(STAGE_READOUT);
     read_chi(s, stream, tables, p.n_readouts, deviation, chi);
     clock.mark(STAGE_END);

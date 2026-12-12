@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include "radial_control.h"
 #include "slab.h"
 
 // The radial slab solve on the Apple GPU (radial.cpp, radial.metal): a slab whose convolution is
@@ -12,9 +13,7 @@
 // one command buffer per GMRES cycle; its setup (tau, drives, warm start, coarse block), its
 // float64 check of each class and readout stay on the host.
 
-constexpr int32_t RADIAL_RESTART = 32;    // longest Krylov cycle (radial.metal state arrays)
-constexpr int64_t RADIAL_BLOCK = 2048;    // largest coarse block g p: 8 KiB of group memory
-constexpr uint32_t RADIAL_THREADS = 1024; // threads of a per-class group, at most
+constexpr uint32_t RADIAL_THREADS = 1024;              // threads of a per-class group, at most
 constexpr uint32_t RADIAL_SIMDS = RADIAL_THREADS / 32; // SIMD groups of 32 threads in it
 
 struct Radial; // radial.cpp
@@ -41,7 +40,7 @@ struct RadialResult {
 // Every class after prepare (or lookup_nodes and finish_prepare at tau) and radial_start: warm
 // from the start unless cold, delta = M y into `deviation` [V][g][P] in the state's T (float or
 // double), then each class checked in float64 as stored; a class above p.tolerance gets up to
-// AK_METAL_REFINEMENTS correction solves and keeps its residual if still above. table:
+// RADIAL_REFINEMENTS correction solves and keeps its residual if still above. table:
 // drive_table.
 template <typename T>
 RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* table, double tau,

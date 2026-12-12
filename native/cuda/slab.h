@@ -85,13 +85,21 @@ template <class T> struct Arithmetic {
     FftPlan plan;
 };
 
+struct Radial; // radial.cu
+
 struct CudaSlab : SlabTables {
-    int64_t fields = 0;
+    int64_t fields = 0; // 0 on a radial slab: no box
     Device<int32_t> packed_of;
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
-    std::mutex busy; // serialises the solves and fine readouts of this slab
+    // ak_slab_solve's drive_table [V][n_nodes][n_defect][g] in both precisions and the p_th it was
+    // formed for, kept for the next solve (solve.cu slab_drives)
+    Device<double> wide_drive;
+    Device<float> drive;
+    std::vector<double> drives_thermal;
+    std::shared_ptr<Radial> radial; // a slab with a HODLR convolution (radial.h), else null
+    std::mutex busy;                // serialises the solves and fine readouts of this slab
 };
 
 // The slab's arithmetic in T.
@@ -109,10 +117,11 @@ std::shared_ptr<CudaSlab> find_slab(ak_slab id);
 // solve, AK_F32 or AK_MIXED too (else AK_E_SHAPE).
 ak_status check_device_context(const ak_context* ctx, bool solve);
 // The window's interpolation from the intensity [axes][Wx][Wy] (device) on the GPU (lookup_nodes),
-// then finish_prepare, whose host inverses run beside it.
+// then finish_prepare.
 void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity);
-// The node inverses (invert_tables) on min(ctx.n_threads, the pool's) host threads, then their
-// device copies in both precisions, after the stream's work (the lookup).
+// After the stream's work (the lookup): the inverses of the nodes the window reads (window_nodes,
+// invert_window, as the CPU and Metal libraries) on min(ctx.n_threads, the pool's) host threads,
+// then their device copies in both precisions; the other nodes keep an earlier tau's, or 0.
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
