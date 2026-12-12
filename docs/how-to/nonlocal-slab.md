@@ -108,7 +108,8 @@ tighter one costs and buys is in {doc}`performance`).
 
 The extrapolation is linear in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
-summed over the window (`state.intensity_sums`). Where those sums show a sustained decay, as
+summed over the window, weighted by $r$ on a radial grid so that it follows the beam's power
+(`state.intensity_sums`). Where those sums show a sustained decay, as
 when an absorbing cell takes the beam's power, each deviation is divided by its slab's sum
 and the start multiplied by the new slab's: at weak pumping, where the deviation is linear
 in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing

@@ -471,7 +471,7 @@ def _expected_start(medium, state, held, method, intensity_sum):
         state: The state started from.
         held: Earlier deviations of the state combined.
         method: Layout of the result (_in_layout).
-        intensity_sum: Sum of the started slab's intensity, W/m^2: c_k from _start_coefficients.
+        intensity_sum: The started slab's _intensity_sum: c_k from _start_coefficients.
 
     Returns:
         The start formed in NumPy, in float64 (from float32 "metal" deviations too).

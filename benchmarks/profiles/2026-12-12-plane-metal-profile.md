@@ -285,9 +285,18 @@ on and off. Operator calls:
   quadratic on the benchmark's smooth analytic drift. The landed code reproduces the variant on
   every slab: 96,948 calls of slabs 3 on over the plane cell (solve 245.5 s, with the chi read-out
   of lever 6 landed too) and 76,500 on the radial march.
-- Open: the scaling by the intensity sums costs the radial march 37 % of its calls with the linear
-  start (76,500 against 48,567, 22.3 against 17.4 ms a slab). It was calibrated on an absorbed
-  single beam (`2026-12-03-march-growth.md`), which is not re-measured with the linear start.
+- The scaling by the intensity sums cost the radial march 37 % of its calls with the linear start
+  (76,500 against 48,567, 22.3 against 17.4 ms a slab) because the sum over the radial nodes was
+  unweighted by r: it followed the beam's shape near the axis (ratio of consecutive slabs 0.916 to
+  1.068) and the scaling fired on 179 of the 200 slabs. Weighted by r (the power: 0.979 to 0.984 a
+  slab) it never fires on that march, which now takes 48,567 calls with the scaling on
+  (`_intensity_sum`, `alkalichi/nonlocal_chi.py`).
+- The scaling itself stays. Re-measured with the linear start on an absorbed single beam
+  (Beer-Lambert march without diffraction, 200 slabs of 1 mm, 128², method native, restart 30,
+  tolerance 1e-5, M3 Max; the power falls by 0.946 a slab at slab 100), operator calls of the 200
+  slabs with the scaling on against off: 25,782 against 41,524 at 5 W (it fires on 125 slabs),
+  22,902 against 49,297 at 1 W (175 slabs). A repeat of the 5 W march gives 25,783 and 41,521: the
+  native march is not bitwise the same from run to run here (cause not looked for).
 
 ## Pipelined GMRES (follow-up of lever 4)
 

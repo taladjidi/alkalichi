@@ -34,6 +34,7 @@ from alkalichi.nonlocal_chi import (
     _drive_norms,
     _extrapolate,
     _extrapolation_coefficients,
+    _intensity_sum,
     _library_start,
     _next_state,
     _slab_data,
@@ -138,6 +139,12 @@ SUM_ATOL = (
 )
 CUT_PIXELS = 1  # pixels cut off the last box axis of the wrong-shape state
 START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured with the plain c_k, 7e-16 with the scaled ones (M3 Max)
+POWER_SUM_RTOL = 1e-3  # _intensity_sum of two Gaussians of one power, waists WAIST and 2 WAIST, on RADIAL: 2.2e-4 apart (r-weighted quadrature, measured 2026-12-12, M3 Max); their unweighted sums are in the ratio 0.504
+SHAPE_RATIO_ATOL = 0.01  # the unweighted sums' ratio is 0.504, measured 2026-12-12
+UNWEIGHTED_RATIO = 0.5  # the unweighted sums' ratio of the wide to the narrow Gaussian, to SHAPE_RATIO_ATOL
+PLANE_AXIS = np.linspace(
+    -1e-3, 1e-3, 4
+)  # m; a 4 x 4 window, any size does: only the sum's order is tested
 EXTRAPOLATORS = [
     pytest.param((jnp, _extrapolate), id="jax"),
     pytest.param(
@@ -211,6 +218,17 @@ def test_medium_exposes_chi_zero_and_wavelength():
     assert isinstance(medium.chi_zero, complex)
     np.testing.assert_allclose(medium.chi_zero, tier1(0.0), rtol=1e-12)
     assert medium.wavelength == pytest.approx(D2_WAVELENGTH, rel=1e-9)
+
+
+@pytest.mark.parametrize("method", RADIAL_METHODS)
+def test_radial_state_holds_the_weighted_sum(method):
+    """chi_map's state on a radial grid holds the sum of r I over the nodes, with every method."""
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    intensity = gaussian(RADIAL.r, 1.0, WAIST)
+    _, state = chi_map(medium, intensity, method=method)
+    assert state.intensity_sums == (float(np.sum(RADIAL.r * intensity)),)
 
 
 @pytest.mark.parametrize("method", RADIAL_METHODS)
@@ -424,7 +442,7 @@ def _start_error(start, state, held, intensity_sum) -> float:
         start: The start chi_map handed its solver.
         state: The state it started from.
         held: Earlier deviations of the state combined.
-        intensity_sum: Sum of the started slab's intensity, W/m^2: c_k from _start_coefficients.
+        intensity_sum: The started slab's _intensity_sum: c_k from _start_coefficients.
 
     Returns:
         max |start - expected| / max |expected|.
@@ -435,6 +453,24 @@ def _start_error(start, state, held, intensity_sum) -> float:
         c * np.asarray(d) for c, d in zip(coefficients, deviations, strict=True)
     )
     return np.abs(start - expected).max() / np.abs(expected).max()
+
+
+def test_intensity_sum_follows_the_power_not_the_shape():
+    """On a radial grid the sum is weighted by r, on a plane it is the plain sum.
+
+    Two Gaussians of one power, the second twice as wide: the same sum on RADIAL within
+    POWER_SUM_RTOL, where the unweighted sum of the nodes halves; twice the power doubles it.
+    """
+    narrow, wide = (gaussian(RADIAL.r, 1.0, width) for width in (WAIST, 2 * WAIST))
+    power = _intensity_sum(RADIAL, narrow)
+    assert abs(_intensity_sum(RADIAL, wide) / power - 1) <= POWER_SUM_RTOL
+    assert abs(np.sum(wide) / np.sum(narrow) - UNWEIGHTED_RATIO) < SHAPE_RATIO_ATOL
+    assert _intensity_sum(RADIAL, narrow, narrow) == 2 * power
+    plane = plane_grid(PLANE_AXIS, PLANE_AXIS, math.inf)
+    window = np.random.default_rng(0).random(plane.window_shape())
+    assert _intensity_sum(plane, window, window) == float(
+        np.sum(window) + np.sum(window)
+    )
 
 
 def test_radial_march_extrapolates_the_initial_guess():
@@ -453,7 +489,7 @@ def test_radial_march_extrapolates_the_initial_guess():
     *earlier, last = (
         gaussian(RADIAL.r, MARCH_DRIFT**k, WAIST) for k in range(MARCH_SLABS)
     )
-    intensity_sum = float(np.sum(np.asarray(last)))
+    intensity_sum = _intensity_sum(RADIAL, last)
     state = None
     for intensity in earlier:
         _, state, _ = _convolutions(counting, intensity, state)

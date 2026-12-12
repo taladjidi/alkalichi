@@ -41,6 +41,7 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     SlabState,
     _device_initial,
+    _intensity_sum,
     _native_initial,
     _slab,
     chi_map,
@@ -143,7 +144,7 @@ def _guesses(
     for held, name in enumerate(GUESSES):
         begin = time.perf_counter()
         cut = state._replace(history=state.history[:held])
-        initial = STARTS[method](medium, cut, float(np.sum(intensity)))
+        initial = STARTS[method](medium, cut, _intensity_sum(medium.grid, intensity))
         start_s = time.perf_counter() - begin
         row[name] = {
             **_timed(medium, intensity, initial, method, threads, tolerance),

@@ -107,7 +107,7 @@ FINE_STENCIL = (
 )  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
 EXTRAPOLATION_HISTORY = 1  # earlier deviations a SlabState keeps, so the start is linear, 2 x_n - x_(n-1). Operator calls of slabs 3 on with two earlier deviations (quadratic) against one (linear), Metal, M3 Max, SOLVE_TOLERANCE: 187,030 against 96,948 on the fit's plane two-beam cell (401 slabs, 768^2); 129,124 against 76,500 on a radial pair march (200 slabs, 2048 nodes); 71-83 against 104-110 a slab on the smooth 1 % drift of benchmarks/bench_slab_march.py at 256^2, the one case the quadratic wins (benchmarks/profiles/2026-12-12-plane-metal-profile.md "Warm start")
 SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march at sigma_vc = sigma_SE 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
-SUMS_HELD = 4  # intensity sums (W/m^2 each) a SlabState keeps: its slab's and the 3 before it, for the quadratic's miss on the sums on this slab and on the last (_scalable); independent of EXTRAPOLATION_HISTORY, so the scaling rule and SCALED_START_MISS keep their 2026-12-03 calibration
+SUMS_HELD = 4  # intensity sums (_intensity_sum each) a SlabState keeps: its slab's and the 3 before it, for the quadratic's miss on the sums on this slab and on the last (_scalable); independent of EXTRAPOLATION_HISTORY, so the scaling rule and SCALED_START_MISS keep their 2026-12-03 calibration
 START_SCALE_RANGE = 3.0  # a scaled start takes S / S_k in [1/3, 3]: the largest S_k / S of those marches, 1.45 four slabs back at 1 W, times 2; outside it (a jump to another beam, a subnormal sum) the start is unscaled
 
 
@@ -234,7 +234,8 @@ class SlabState(NamedTuple):
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
             in either form; chi_map starts the next slab from their extrapolation
             (see _start_coefficients).
-        intensity_sums: Sum of the intensity over the window, W/m^2, of the slab of deviation
+        intensity_sums: Power of the slab of deviation up to a constant of the grid (_intensity_sum: the sum of I
+            over a plane window, W/m^2; of r I over the radial nodes, W/m)
             and of the slabs before it, newest first, up to SUMS_HELD (more than the
             deviations held, whether or not the history is cut); () in a state built without
             them, whose start is then unscaled (_start_coefficients).
@@ -899,6 +900,25 @@ def _plain_miss(coefficients: tuple[float, ...], sums: tuple[float, ...]) -> flo
     return abs(sums[0] - guess) / sums[0]
 
 
+def _intensity_sum(grid: PlaneGrid | RadialGrid, *intensities) -> float:
+    """The power of a slab's beams up to a constant of the grid, for _start_coefficients.
+
+    Args:
+        grid: The medium's grid.
+        *intensities: I of each beam on the grid's window, W/m^2.
+
+    Returns:
+        On a plane the sum of I over the window, W/m^2 (the power over the pixel area); on a
+        radial grid the sum of r I over the nodes, W/m (the power over 2 pi times the node
+        spacing, to the quadrature's error), so that a change of the beam's shape at fixed
+        power leaves it unchanged. NumPy's pairwise sum on the host in both cases.
+    """
+    if isinstance(grid, RadialGrid):
+        return float(sum(np.sum(grid.r * np.asarray(x)) for x in intensities))
+    else:  # a plane: every pixel has the same area
+        return float(sum(np.sum(np.asarray(x)) for x in intensities))
+
+
 def _scalable(count: int, sums: tuple[float, ...]) -> bool:
     """Whether the start of count deviations is scaled by the intensity sums (_start_coefficients).
 
@@ -944,9 +964,11 @@ def _start_coefficients(
     sustained decay, not a saturated beam losing little power (the 5 W march's slabs 4-19), nor
     one uneven gap (NLSE's first slab middle, s / 2 after z = 0). One held deviation is never
     scaled: the start is then that deviation itself, with no pass over it, and a march holds
-    one only on its first slab, where too few sums are held for the rule anyway. On a radial
-    grid the sum is unweighted by r, so it is a proxy for the power, not the power: it follows
-    the power exactly on a beam of fixed shape, which is the case the scaling is exact for.
+    one only on its first slab, where too few sums are held for the rule anyway. The sums are
+    _intensity_sum's, weighted by r on a radial grid: the unweighted sum of the nodes follows
+    the beam's shape near the axis, which fired the scaling on 179 of the 200 slabs of the
+    fit's radial pair march (76,500 operator calls against 48,567 with the weighted sum,
+    Metal, 2048 nodes, 2026-12-12).
 
     Args:
         count: Deviations combined, the newest first (_extrapolation_coefficients).
@@ -1020,7 +1042,7 @@ def _next_state(
         initial: The state the slab was started from, or None.
         deviation: The slab's solution, box or packed.
         residual: Its relative residual.
-        intensity_sum: Sum of the slab's intensity over the window, W/m^2.
+        intensity_sum: The slab's _intensity_sum.
 
     Returns:
         The SlabState, whose history is the initial state's deviations, newest first, up to
@@ -1095,7 +1117,7 @@ def _native_initial(
     Args:
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
-        intensity_sum: Sum of the slab's intensity over the window, W/m^2 (_start_coefficients).
+        intensity_sum: The slab's _intensity_sum (_start_coefficients).
         library: alkalichi.native, or alkalichi.metal (_library_start).
 
     Returns:
@@ -1148,7 +1170,7 @@ def _device_initial(
     Args:
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
-        intensity_sum: Sum of the slab's intensity over the window, W/m^2 (_start_coefficients).
+        intensity_sum: The slab's _intensity_sum (_start_coefficients).
 
     Returns:
         None without a state; the state's deviation itself without a history (uploaded if on
@@ -1189,7 +1211,7 @@ def _library_solve(
         medium: The plane medium.
         problem: The library's slab_solve arguments from the intensity to max_restarts.
         initial: The previous slab's state, or None.
-        intensity_sum: Sum of the slab's intensities over the window, W/m^2 (_start_coefficients).
+        intensity_sum: The slab's _intensity_sum (_start_coefficients).
         method: The library method.
 
     Returns:
@@ -1261,7 +1283,7 @@ def _native_chi_map(
         MAX_RESTARTS,
     )
     chi, state = _library_solve(
-        medium, problem, initial, float(np.sum(intensity)), method
+        medium, problem, initial, _intensity_sum(medium.grid, intensity), method
     )
     return chi if isinstance(chi, cuda.DeviceArray) else jnp.asarray(chi), state
 
@@ -1335,8 +1357,7 @@ def _jax_chi_map(
         box_shape,
         offset,
     )
-    # NumPy's pairwise sum, as the library methods (np.sum would call the JAX array's own sum)
-    intensity_sum = float(np.sum(np.asarray(intensity)))
+    intensity_sum = _intensity_sum(grid, intensity)
     guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
         medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance
@@ -1367,7 +1388,7 @@ def _jax_state(
         tau: Dwell time of the preconditioner, s.
         guess: Initial deviation on the box.
         initial: Previous slab's state, or None.
-        intensity_sum: Sum of the slab's intensity over the window, W/m^2.
+        intensity_sum: The slab's _intensity_sum.
         tolerance: Relative residual of the linear solve.
 
     Returns:
@@ -2007,7 +2028,7 @@ def _native_chi_maps(
         TWO_BEAM_KRYLOV_DIMENSION,
         MAX_RESTARTS,
     )
-    intensity_sum = float(np.sum(fluid) + np.sum(defect))
+    intensity_sum = _intensity_sum(medium.grid, fluid, defect)
     chi, state = _library_solve(medium, problem, initial, intensity_sum, method)
     # chi_maps hands a host intensity, so every library's chi is on the host
     assert isinstance(chi, np.ndarray)
@@ -2040,7 +2061,7 @@ def _jax_chi_maps(
         tuple(grid.box_shape),
         offset,
     )
-    intensity_sum = float(np.sum(np.asarray(fluid)) + np.sum(np.asarray(defect)))
+    intensity_sum = _intensity_sum(grid, fluid, defect)
     guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
         medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance

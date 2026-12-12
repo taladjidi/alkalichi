@@ -16,6 +16,7 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE as CHI_TOLERANCE,
     Transport,
     _default_method,
+    _intensity_sum,
     chi_map,
     chi_maps,
     default_transport,
@@ -555,6 +556,8 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
     """A library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
     medium, fluid, defect = case()
     cold = {m: chi_maps(medium, fluid, defect, method=m) for m in (method, reference)}
+    for _, state in cold.values():
+        assert state.intensity_sums == (_intensity_sum(medium.grid, fluid, defect),)
     assert cold[method][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_KEPT)
     errors = _contrast_error(cold[method][0], cold[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
