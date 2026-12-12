@@ -103,20 +103,21 @@ def transit_rate(temperature, mass, waist):
     return SAGLE_TRANSIT_FACTOR * most_probable_speed(temperature, mass) / waist
 
 
-def spin_exchange_rate(temperature, mass, density):
+def spin_exchange_rate(
+    temperature, mass, density, cross_section=SPIN_EXCHANGE_CROSS_SECTION
+):
     """Spin-exchange rate R_SE = N sigma v_rel with v_rel = sqrt(16 k_B T / (pi m)).
 
     Args:
         temperature: Vapour temperature, K.
         mass: Atomic mass, kg.
         density: Number density N_Rb of all Rb atoms (every isotope perturbs), m^-3.
+        cross_section: sigma, m^2; SPIN_EXCHANGE_CROSS_SECTION by default.
 
     Returns:
         Spin-exchange rate, s^-1.
     """
-    return (
-        density * SPIN_EXCHANGE_CROSS_SECTION * mean_relative_speed(temperature, mass)
-    )
+    return density * cross_section * mean_relative_speed(temperature, mass)
 
 
 def mean_relative_speed(temperature, mass):

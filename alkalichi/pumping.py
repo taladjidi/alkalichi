@@ -26,7 +26,11 @@ from jax import Array
 
 from alkalichi import disk_cache, elimination, native
 from alkalichi.basis import Basis, build_basis
-from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
+from alkalichi.constants import (
+    DEFAULT_DETUNING_REFERENCE,
+    DETUNING_REFERENCES,
+    SPIN_EXCHANGE_CROSS_SECTION,
+)
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     SuperOperators,
@@ -1068,6 +1072,7 @@ class _TwoBeamSettings(NamedTuple):
     defect_range: tuple[float, float]
     points_per_decade: int
     n_velocity: int | None
+    spin_exchange_cross_section: float
 
 
 def build_two_beam_table(
@@ -1077,6 +1082,7 @@ def build_two_beam_table(
     *,
     basis: Basis | None = None,
     local_rate: float = 0.0,
+    spin_exchange_cross_section: float = SPIN_EXCHANGE_CROSS_SECTION,
     fluid_range: tuple[float, float] = (FLUID_INTENSITY_MIN, FLUID_INTENSITY_MAX),
     defect_range: tuple[float, float] = (DEFECT_INTENSITY_MIN, DEFECT_INTENSITY_MAX),
     points_per_decade: int = TWO_BEAM_POINTS_PER_DECADE,
@@ -1102,6 +1108,8 @@ def build_two_beam_table(
         basis: Rb87 D1 + D2 basis; defaults to the Zeeman one. A hyperfine basis keeps the
             populations of F = 1 and F = 2 only.
         local_rate: Gamma_loc, s^-1: relaxation to thermal of every coordinate.
+        spin_exchange_cross_section: sigma_SE, m^2, of R_SE in the generator;
+            SPIN_EXCHANGE_CROSS_SECTION by default.
         fluid_range: Lowest positive and highest fluid node, W/m^2; above it is clamped.
         defect_range: The same for the defect.
         points_per_decade: Nodes per decade on both axes.
@@ -1114,7 +1122,8 @@ def build_two_beam_table(
 
     Raises:
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
-            arguments, or a basis without both lines.
+            arguments, a non-positive or non-finite spin_exchange_cross_section, or a
+            basis without both lines.
     """
     _check_cell(temperature, fluid_detuning)
     _check_cell(temperature, defect_detuning)
@@ -1127,10 +1136,14 @@ def build_two_beam_table(
         (float(defect_range[0]), float(defect_range[1])),
         points_per_decade,
         n_velocity,
+        float(spin_exchange_cross_section),
     )
     if basis is None and cache:
         rates = _two_beam_rates(
-            _two_beam_basis(None), settings.temperature, settings.local_rate
+            _two_beam_basis(None),
+            settings.temperature,
+            settings.local_rate,
+            settings.spin_exchange_cross_section,
         )
         return _cached_two_beam_table(
             settings,
@@ -1141,13 +1154,20 @@ def build_two_beam_table(
 
 
 def _two_beam_rates(
-    basis: Basis, temperature: float, local_rate: float
+    basis: Basis,
+    temperature: float,
+    local_rate: float,
+    spin_exchange_cross_section: float,
 ) -> dict[str, Rates]:
     """collision_rates of each line of TWO_BEAM_LINES, Gamma_t replaced by local_rate."""
     return {
-        line: collision_rates(basis, line, temperature, WAIST_FOR_RATES)._replace(
-            transit=jnp.asarray(local_rate)
-        )
+        line: collision_rates(
+            basis,
+            line,
+            temperature,
+            WAIST_FOR_RATES,
+            spin_exchange_cross_section=spin_exchange_cross_section,
+        )._replace(transit=jnp.asarray(local_rate))
         for line in TWO_BEAM_LINES
     }
 
@@ -1179,9 +1199,10 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
         defect_range,
         points_per_decade,
         n_velocity,
+        spin_exchange_cross_section,
     ) = settings
     detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
-    rates = _two_beam_rates(basis, temperature, local_rate)
+    rates = _two_beam_rates(basis, temperature, local_rate, spin_exchange_cross_section)
     if n_velocity is None:
         n_velocity = _two_beam_velocity_points(basis, rates, delta)
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)

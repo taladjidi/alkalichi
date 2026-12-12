@@ -13,6 +13,8 @@ from alkalichi import cuda, native, nonlocal_chi
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
+    BOLTZMANN,
+    RB87,
     SPIN_EXCHANGE_CROSS_SECTION,
     VELOCITY_CHANGING_CROSS_SECTION,
 )
@@ -44,7 +46,8 @@ from alkalichi.nonlocal_chi import (
     default_transport,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table
+from alkalichi.pumping import build_pumping_table, build_two_beam_table
+from alkalichi.rates import number_density
 from conftest import (
     D2_WAVELENGTH,
     OWNER_DETUNING as DETUNING,
@@ -788,7 +791,7 @@ def test_weak_beam_follows_ballistic_green_function():
 
 
 def test_velocity_changing_default_is_skupins_cross_section():
-    """gamma_c = R_SE sigma_vc / sigma_SE, sigma_vc = Skupin's by default; sigma_SE gives R_SE bitwise."""
+    """gamma_c = N_Rb sigma_vc v_rel, sigma_vc = Skupin's by default; sigma_SE gives the default R_SE bitwise."""
     assert VELOCITY_CHANGING_CROSS_SECTION == SKUPIN_CROSS_SECTION
     transport = default_transport(CONSERVING_TABLE)
     assert transport.rate == pytest.approx(
@@ -804,6 +807,33 @@ def test_velocity_changing_default_is_skupins_cross_section():
     assert spin_exchange.rate == CONSERVING_TABLE.spin_exchange_rate
     with pytest.raises(ValueError, match="rate"):
         default_transport(CONSERVING_TABLE, velocity_changing_cross_section=0.0)
+
+
+def test_default_transport_ignores_the_tables_cross_section():
+    """gamma_c = N_Rb sigma_vc sqrt(16 k_B T / (pi m)) whatever sigma_SE built the table."""
+    detunings = (-8e9, 2e9)  # Hz from F2_F3p and D1_F2_F2p
+    kwargs = {
+        "fluid_range": NODES,
+        "defect_range": NODES,
+        "points_per_decade": 1,
+        "n_velocity": N_VELOCITY,
+        "cache": False,
+    }
+    default = build_two_beam_table(TEMPERATURE, *detunings, **kwargs)
+    doubled = build_two_beam_table(
+        TEMPERATURE,
+        *detunings,
+        spin_exchange_cross_section=2 * SPIN_EXCHANGE_CROSS_SECTION,
+        **kwargs,
+    )
+    rate = default_transport(doubled).rate
+    assert rate == pytest.approx(default_transport(default).rate, rel=1e-15)
+    closed_form = (
+        float(number_density(TEMPERATURE))
+        * VELOCITY_CHANGING_CROSS_SECTION
+        * math.sqrt(16 * BOLTZMANN * TEMPERATURE / (math.pi * RB87.mass))
+    )
+    assert rate == pytest.approx(closed_form, rel=1e-12)
 
 
 def _redistributed_tier1(table, node, rate):

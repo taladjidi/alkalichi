@@ -7,10 +7,10 @@ from unittest.mock import Mock
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, disk_cache, metal, native, nonlocal_chi, pumping, rates
+from alkalichi import cuda, disk_cache, metal, native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
-from alkalichi.constants import CELL_RADIUS, RB87
+from alkalichi.constants import CELL_RADIUS, RB87, SPIN_EXCHANGE_CROSS_SECTION
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE as CHI_TOLERANCE,
@@ -768,19 +768,23 @@ def test_equal_call_is_built_once_in_memory_and_on_disk(table_cache):
     assert not again.generator.flags.writeable
 
 
-def test_cache_key_follows_the_collision_rates(table_cache, monkeypatch):
-    """A patched cross-section changes the key, and the table follows it."""
+def test_cache_key_follows_the_cross_section(table_cache):
+    """The spin_exchange_cross_section keyword changes the key, and the table follows it."""
     first = _small_table()
-    monkeypatch.setattr(
-        rates,
-        "SPIN_EXCHANGE_CROSS_SECTION",
-        CROSS_SECTION_FACTOR * rates.SPIN_EXCHANGE_CROSS_SECTION,
+    second = _small_table(
+        spin_exchange_cross_section=CROSS_SECTION_FACTOR * SPIN_EXCHANGE_CROSS_SECTION
     )
-    second = _small_table()
     assert table_cache.call_count == 2
     assert second.spin_exchange_rate == pytest.approx(
         CROSS_SECTION_FACTOR * first.spin_exchange_rate, rel=1e-12
     )
+
+
+@pytest.mark.parametrize("value", [0.0, -1e-18, math.inf, math.nan])
+def test_cross_section_must_be_finite_and_positive(value):
+    """A non-positive or non-finite sigma_SE is refused."""
+    with pytest.raises(ValueError, match="spin-exchange cross-section"):
+        _small_table(spin_exchange_cross_section=value)
 
 
 def test_cache_key_follows_the_code(table_cache, monkeypatch):

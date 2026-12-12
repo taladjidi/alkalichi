@@ -19,6 +19,7 @@ from alkalichi.constants import (
     HBAR,
     ISOTOPES,
     SPEED_OF_LIGHT,
+    SPIN_EXCHANGE_CROSS_SECTION,
     VACUUM_PERMITTIVITY,
 )
 from alkalichi.doppler import velocity_points
@@ -89,6 +90,7 @@ def collision_rates(
     waist,
     *,
     isotope_fraction: float = PURE_ISOTOPE_FRACTION,
+    spin_exchange_cross_section: float = SPIN_EXCHANGE_CROSS_SECTION,
 ) -> Rates:
     """Density and all collision and Doppler rates at temperature T and beam waist w.
 
@@ -99,7 +101,7 @@ def collision_rates(
     scale with eta: density = eta N_Rb sets chi in every tier and the trapping optical
     depth (Siddons 2008 eq. 24, https://arxiv.org/pdf/0805.1139#page=9, and eq. A.3,
     https://arxiv.org/pdf/0805.1139#page=17). The perturbers are all Rb atoms: Gamma_self
-    and R_SE (so the tier-2 gamma_c = R_SE sigma_vc / sigma_SE) use N_Rb, as does
+    and R_SE (so does the tier-2 gamma_c = N_Rb sigma_vc v_rel) use N_Rb, as does
     transport.default_kinetics.
     Whether 85Rb-87Rb pairs broaden as resonantly as identical atoms is not settled: Weller
     2011 derives beta for identical atoms (eq. 1, https://arxiv.org/pdf/1107.3092#page=1).
@@ -121,24 +123,38 @@ def collision_rates(
         waist: Beam waist (1/e^2 intensity radius), m.
         isotope_fraction: Fraction eta of the Rb atoms that are the basis isotope, a
             scalar 0 < eta <= 1 (dimensionless); 1 (default) is an isotopically pure cell.
+        spin_exchange_cross_section: sigma_SE, m^2, of R_SE; SPIN_EXCHANGE_CROSS_SECTION
+            by default.
 
     Returns:
         The Rates of the cell.
 
     Raises:
-        ValueError: If isotope_fraction is not in (0, 1].
+        ValueError: If isotope_fraction is not in (0, 1], or spin_exchange_cross_section
+            is not finite and positive.
     """
     fraction = float(isotope_fraction)
     _check_isotope_fraction(fraction)
+    _check_cross_section(spin_exchange_cross_section)
     total_density = number_density(temperature)
     mass = basis.mass
     return Rates(
         fraction * total_density,
         self_broadening_rate(line, ISOTOPES[basis.isotope].lines[line], total_density),
         transit_rate(temperature, mass, waist),
-        spin_exchange_rate(temperature, mass, total_density),
+        spin_exchange_rate(
+            temperature, mass, total_density, spin_exchange_cross_section
+        ),
         2 * math.pi / basis.wavelength[line] * most_probable_speed(temperature, mass),
     )
+
+
+def _check_cross_section(value: float) -> None:
+    """Raise ValueError unless the spin-exchange cross-section is finite and > 0."""
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError(
+            f"need a finite spin-exchange cross-section > 0 (m^2), got {value}"
+        )
 
 
 def _check_isotope_fraction(isotope_fraction: float) -> None:

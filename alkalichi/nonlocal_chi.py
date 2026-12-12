@@ -38,11 +38,7 @@ from alkalichi.ballistic import (
     kernel_multiplier,
     plane_grid,
 )
-from alkalichi.constants import (
-    CELL_RADIUS,
-    SPIN_EXCHANGE_CROSS_SECTION,
-    VELOCITY_CHANGING_CROSS_SECTION,
-)
+from alkalichi.constants import CELL_RADIUS, ISOTOPES, VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.doppler import doppler_mesh
 from alkalichi.pumping import (
     TWO_BEAM_LINES,
@@ -52,6 +48,7 @@ from alkalichi.pumping import (
     interpolate_rows,
     interpolation_weights,
 )
+from alkalichi.rates import number_density, spin_exchange_rate
 
 RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes on RADIAL_THREADS 62.6 ms against 63.1 at 192, 76.5 at 256 (M3 Max, 2026-12-11, HODLR convolution: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes; at 16 threads 256 was fastest, 200 ms against 245 at 64, 214 at 512, 283 at 2048)
 RADIAL_THREADS = 10  # pool threads of a radial grid's "native" solve, at most native.N_THREADS: the M3 Max's 4 efficiency cores straggle in its short passes (P = 1858 pixels): warm slab 62.6 ms on 10 against 62.7 on 8, 65.8 on 12, 68.3 on 6, 149.8 on 16 at RADIAL_ROW (same configuration)
@@ -158,14 +155,15 @@ def default_transport(
     *,
     velocity_changing_cross_section: float = VELOCITY_CHANGING_CROSS_SECTION,
 ) -> Transport:
-    """Transport at the table's temperature, gamma_c = R_SE sigma_vc / sigma_SE, v_z kept.
+    """Transport at the table's temperature, gamma_c = N_Rb sigma_vc v_rel, v_z kept.
 
-    Both rates are N sigma <|v - w|> (alkalichi.rates.spin_exchange_rate), so gamma_c
-    scales R_SE by sigma_vc / SPIN_EXCHANGE_CROSS_SECTION (12.2 with the default sigma_vc;
-    velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION gives gamma_c = R_SE).
+    gamma_c is alkalichi.rates.spin_exchange_rate with sigma_vc at the table's
+    temperature, whatever sigma_SE the table was built with;
+    velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION gives the default
+    table's R_SE.
 
     Args:
-        table: One-beam or two-beam pumping table, for u and R_SE.
+        table: One-beam or two-beam pumping table, for u and the temperature.
         cell_radius: Inner cell radius, m.
         velocity_changing_cross_section: sigma_vc, m^2; by default
             VELOCITY_CHANGING_CROSS_SECTION, the Rb-Rb ground-ground value of Skupin et al.
@@ -177,8 +175,13 @@ def default_transport(
     Raises:
         ValueError: Unless sigma_vc > 0 (Transport needs gamma_c > 0).
     """
-    ratio = velocity_changing_cross_section / SPIN_EXCHANGE_CROSS_SECTION
-    return Transport(table.speed, table.spin_exchange_rate * ratio, cell_radius)
+    rate = spin_exchange_rate(
+        table.temperature,
+        ISOTOPES[table.isotope].mass,
+        number_density(table.temperature),
+        velocity_changing_cross_section,
+    )
+    return Transport(table.speed, float(rate), cell_radius)
 
 
 @dataclass(frozen=True)

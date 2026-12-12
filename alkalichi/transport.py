@@ -11,7 +11,7 @@ Over a time step each atom meets two kinds of event:
   frame (equal masses). Sampled exactly by thinning: candidates at the majorant rate
   N sigma_vc (|v| + w_mean), w drawn from (|v| + |w|) f(w), kept with probability
   |v - w| / (|v| + |w|) <= 1. Averaged over f, the rate is N sigma_vc <|v - w|>, which is
-  tier 2's gamma_c = R_SE sigma_vc / sigma_SE (alkalichi.rates.spin_exchange_rate).
+  tier 2's gamma_c (alkalichi.rates.spin_exchange_rate with sigma_vc).
   Kinetics.model replaces this by one of two simpler collisions at that mean rate for
   every atom, whatever its speed (CollisionModel): a fresh thermal velocity, or tier 2's
   closure, fresh v_x and v_y with v_z kept. All three keep the vapour thermal.

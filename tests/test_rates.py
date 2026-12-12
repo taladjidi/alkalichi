@@ -132,3 +132,14 @@ def test_fine_structure_detailed_balance_matches_rae_krause(temperature, measure
     down, up = fine_structure_rates(temperature, RB87, number_density(temperature))
     ratio, error = measured
     assert float(up / down) == pytest.approx(ratio, abs=error)
+
+
+def test_spin_exchange_rate_scales_with_the_cross_section():
+    density = number_density(T_OWNER)
+    default = float(spin_exchange_rate(T_OWNER, RB87.mass, density))
+    doubled = float(
+        spin_exchange_rate(
+            T_OWNER, RB87.mass, density, cross_section=2 * SPIN_EXCHANGE_CROSS_SECTION
+        )
+    )
+    assert doubled == pytest.approx(2 * default, rel=1e-15)
