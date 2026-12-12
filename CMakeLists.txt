@@ -58,8 +58,10 @@ if(ALKALICHI_CUDA)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
   file(GLOB CUDA_SOURCES CONFIGURE_DEPENDS native/cuda/*.cu)
-  # The host tables and the thread pool of the CPU library, compiled in (no link to it).
-  add_library(_alkalichi_cuda SHARED ${CUDA_SOURCES} native/cpu/slab_tables.cpp native/cpu/pool.cpp)
+  # The host tables, the HODLR factors and product and the thread pool of the CPU library,
+  # compiled in (no link to it); the radial solve's coarse block is inverted by cuBLAS.
+  add_library(_alkalichi_cuda SHARED ${CUDA_SOURCES} native/cpu/slab_tables.cpp native/cpu/pool.cpp
+              native/cpu/hierarchical.cpp native/cpu/radial_host.cpp)
   set_target_properties(_alkalichi_cuda PROPERTIES
     PREFIX ""
     CXX_VISIBILITY_PRESET hidden
@@ -68,7 +70,7 @@ if(ALKALICHI_CUDA)
     CUDA_STANDARD 20
     INSTALL_RPATH "${CUDAToolkit_LIBRARY_DIR}")
   target_include_directories(_alkalichi_cuda PRIVATE native/include native/cpu)
-  target_link_libraries(_alkalichi_cuda PRIVATE CUDA::cufft Threads::Threads)
+  target_link_libraries(_alkalichi_cuda PRIVATE CUDA::cufft CUDA::cublas Threads::Threads)
   # --expt-relaxed-constexpr: std::swap and std::abs of native/cpu/small.h in device code.
   target_compile_options(_alkalichi_cuda PRIVATE -O3
     $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
@@ -102,7 +104,7 @@ if(ALKALICHI_METAL)
   # link to it); the radial solve's coarse block is factored by Accelerate's LAPACK.
   add_library(_alkalichi_metal SHARED native/metal/slab.cpp native/metal/solve.cpp native/metal/fine.cpp
               native/metal/radial.cpp native/cpu/slab_tables.cpp native/cpu/hierarchical.cpp
-              native/cpu/pool.cpp)
+              native/cpu/radial_host.cpp native/cpu/pool.cpp)
   add_dependencies(_alkalichi_metal alkalichi_vkfft_source)
   set_target_properties(_alkalichi_metal PROPERTIES
     PREFIX ""

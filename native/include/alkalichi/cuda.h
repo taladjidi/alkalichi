@@ -15,9 +15,10 @@ extern "C" {
    slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_DEVICE (else AK_E_DEVICE): initial and deviation are device
-     pointers (ak_cuda_alloc); the intensity (of ak_slab_problem and ak_slab_fine)
-     and chi may be host or device memory (unified addressing tells which); every other array, the
-     report and the fine runs included, is host memory.
+     pointers (ak_cuda_alloc); the intensity (of ak_slab_problem and ak_slab_fine), ak_slab_solve's
+     readout and trace tables, and chi may be host or device memory (unified addressing tells which;
+     a host table is uploaded on every call); every other array, the report and the fine runs
+     included, is host memory.
    - ak_slab_fine_chi reads the fine rows in bands (native/cuda/fine.cu) and ignores ctx->n_threads. It also
      takes ctx->precision AK_F32 and AK_MIXED (both alike): the interpolation and the readout in float32, chi as
      chi_ref(0) plus its change in float32 from node tables formed in float64 and rounded once (as the Metal
@@ -45,8 +46,17 @@ extern "C" {
      tolerance, a cold float32 GMRES of A M y_c = r to the same absolute tolerance adds M y_c to delta, at most 3
      times; a class still above it returns AK_E_CONVERGE (deviation, chi and report filled). The float64 residuals
      are timed as setup and are not operator calls; report->checked_classes counts the certified classes.
+   - A slab with a convolution (a radial grid) solves every class at once (native/cuda/radial.h, as the Metal
+     library's radial solve): restarted GMRES preconditioned by the coarse block's direct inverse (ak_slab_medium
+     block, g p <= 2048, else AK_E_SHAPE; leaf a multiple of 64, else AK_E_SHAPE; restart <= 32, else AK_E_SHAPE),
+     in float32 (float64 under AK_F64); every class's residual is formed in float64 (the HODLR product on the
+     device) and corrected by a cold GMRES of A M y_c = r while it misses the tolerance, at most 3 times; no margin:
+     report->residual is the float64 residual of the deviation returned, checked_classes the float64 residuals
+     formed, and a class still above the tolerance returns AK_E_CONVERGE. ak_slab_fine_chi of such a slab is
+     AK_E_SHAPE.
    Errors as backend.h, and AK_E_DEVICE for a CUDA runtime error (no device, a failed launch),
-   AK_E_PLAN for a cuFFT failure, AK_E_MEMORY when device memory cannot be had. */
+   AK_E_PLAN for a cuFFT failure, AK_E_LAPACK for a singular coarse block (cuBLAS), AK_E_MEMORY when device memory
+   cannot be had. */
 int32_t ak_cuda_abi_version(void);  /* AK_ABI_VERSION of the loaded library */
 int32_t ak_cuda_device_count(void); /* CUDA devices; 0 without a device or driver */
 ak_status ak_cuda_alloc(int64_t bytes, void **out); /* device memory; *out = NULL for 0 bytes */

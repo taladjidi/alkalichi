@@ -5,11 +5,12 @@
 // device (radial.metal RadialClass), so a class that stops mid-cycle is skipped by the later
 // steps, and the host only reads the states between cycles. The HODLR product runs on every class
 // in the step at once as simdgroup GEMMs over the field [rows][ncol]. Basis, solution and products
-// are float32: a class stops at |r| <= aim tau |d| (AIM_FRACTION) or when a cycle no longer gains
-// (STALL_RATIO). Then each class is certified as solve.cpp's plane classes are: r =
-// b - A delta formed in float64 on the host (the host tables and the float64 HODLR factors, by the
-// CPU library's product) for the state as stored, and a class above the tolerance gets correction
-// solves A e = r on the device, delta += e summed in float64, up to AK_METAL_REFINEMENTS times.
+// are float32: a class stops at |r| <= aim tau |d| (RADIAL_AIM_FRACTION) or when a cycle no
+// longer gains (RADIAL_STALL_RATIO, native/cpu/radial_control.h). Then each class is certified as
+// solve.cpp's plane classes are: r = b - A delta formed in float64 on the host (the host tables and
+// the float64 HODLR factors, by the CPU library's product) for the state as stored, and a class
+// above the tolerance gets correction solves A e = r on the device, delta += e summed in float64,
+// up to RADIAL_REFINEMENTS times.
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
 
@@ -22,6 +23,7 @@
 
 #include "hierarchical.h"
 #include "pool.h"
+#include "radial_host.h"
 #include "slab_pixel.h"
 
 namespace {
@@ -30,23 +32,7 @@ constexpr uint32_t GEMM_ROWS = 64, GEMM_COLUMNS = 32; // radial.metal radial_gem
 constexpr uint32_t GEMM_THREADS = 128;                // its 4 SIMD groups
 constexpr uint32_t PIXEL_THREADS = 64;                // threads of a radial_pixels group
 constexpr uint32_t SIMD_WIDTH = 32;                   // threads of a SIMD group on Apple GPUs
-constexpr int64_t DWELL_COLUMNS = 2; // hierarchical.h `times` takes an even column count
-// The device's aim over the tolerance: of the aims tolerance and tolerance - 2.5e-6 at tolerance
-// 1e-5 (the latter the float32 margin it replaces), the lower one gave the lower warm median
-// slab_solve on the fit's 200-slab marches (2048 nodes, 19 x 10 classes, M3 Max, 2026-12-11):
-// 37.4 against 40.2 ms on the fluid alone, 37.6 against 40.1 ms on the pair, the higher one
-// sending about half the classes to a correction solve and a second check.
-constexpr double AIM_FRACTION = 0.75;
-// A cycle that keeps more than this of its first residual has stalled at the float32 floor and
-// ends the class, for the float64 check and its correction solves: on the fluid-alone march
-// above, cycles keeping 0.995 or more all ended within 1.06 times the aim, slower ones (0.9 to
-// 0.99) up to 4 times above it, where a stall of 0.9 ended classes that corrections could not
-// bring under the tolerance. 37.4 against 41.8 ms without a stall exit there.
-// shortcut: the ratio alone cannot tell the float32 floor from a class that truly converges
-// slower than this, which then gets a cycle or two per pass, not max_restarts, and may raise
-// "not certified"; measured on five 200-slab marches only (the benchmarks/profiles record
-// 2026-12-11-radial-native.md). If a row raises, exit on a stall only at or under the tolerance.
-constexpr float STALL_RATIO = 0.995f;
+static_assert(RADIAL_REFINEMENTS == AK_METAL_REFINEMENTS, "metal.h's count of the corrections");
 constexpr int64_t CHECK_PIXELS = 128; // pixels of a check task: 15 tasks per class at 1858 pixels
 constexpr int32_t PHASE_RESIDUAL = 0, PHASE_DONE = 3; // radial.metal phases
 constexpr int32_t MODE_ARNOLDI = 1;
@@ -97,21 +83,6 @@ struct Radial {
 };
 
 namespace {
-
-// rows and windows of every packed pixel; AK_E_SHAPE for a mask pixel off the window.
-void pixel_maps(const MetalSlab& s, Radial& r) {
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        for (int64_t j = span.start; j < span.end; ++j) {
-            const int64_t wx = x - s.offset_x, wy = j - s.offset_y;
-            if (wx < 0 || wx >= s.window_x || wy < 0 || wy >= s.window_y) {
-                throw Failure{AK_E_SHAPE};
-            }
-            r.rows.push_back(static_cast<int32_t>(x * s.box_y + j));
-            r.windows.push_back(static_cast<int32_t>(wx * s.window_y + wy));
-        }
-    }
-}
 
 // The float32 factors: the diagonal as is, left_l [size][k'] and right_l [2^(l+1)][k'][half]
 // with the rank padded to k' (zero columns and rows).
@@ -282,7 +253,7 @@ RadialGeo radial_geo(const MetalSlab& s, const Radial& r, const ak_slab_problem&
             static_cast<uint32_t>(std::max(p.max_restarts, 0)),
             0,
             static_cast<float>(s.rate),
-            STALL_RATIO};
+            static_cast<float>(RADIAL_STALL_RATIO)};
 }
 
 // Threads of a per-class group of `pipe`: RADIAL_THREADS, or fewer whole SIMD groups.
@@ -474,24 +445,6 @@ void pump_class(const MetalSlab& s, const Radial& r, const double* table, const 
     }
 }
 
-// out = G * in on [h.rows][width] fields (width even) by the CPU library's HODLR product, on
-// `threads`: each task one send or receive task of one block of MAX_PRODUCT_WIDTH columns.
-void convolve(const Hierarchical& h, const double* in, int64_t width, double* out,
-              int32_t threads) {
-    std::vector<double> sent(static_cast<std::size_t>(sent_size(h, width)), 0.0);
-    double* sends = sent.data();
-    const int64_t blocks = (width + MAX_PRODUCT_WIDTH - 1) / MAX_PRODUCT_WIDTH;
-    const auto columns = [width](int64_t c) { return std::min(MAX_PRODUCT_WIDTH, width - c); };
-    parallel_for(std::ssize(h.sends) * blocks, threads, 1, [&](int64_t task, int32_t) {
-        const int64_t c = task % blocks * MAX_PRODUCT_WIDTH;
-        send(h, in + c, width, columns(c), sends + c, task / blocks);
-    });
-    parallel_for(receive_tasks(h) * blocks, threads, 1, [&](int64_t task, int32_t) {
-        const int64_t c = task % blocks * MAX_PRODUCT_WIDTH;
-        receive(h, in + c, sends + c, width, columns(c), out + c, task / blocks);
-    });
-}
-
 // r = out - delta of the class in column `column` of the [h.rows][width] field `out`, into
 // `residual` [g][P]; returns |r|^2, summed in element order.
 template <typename T>
@@ -526,7 +479,7 @@ Residuals check_classes(const MetalSlab& s, const Radial& r, const double* table
         pump_class(s, r, table, deviation + v * n, v, begin,
                    std::min(begin + CHECK_PIXELS, s.pixels), k * g, width, u);
     });
-    convolve(r.h, u, width, out.data(), threads);
+    hodlr_product(r.h, u, width, out.data(), threads);
     Residuals c{std::vector<double>(static_cast<std::size_t>(count * n)),
                 std::vector<double>(static_cast<std::size_t>(count))};
     parallel_for(count, threads, 1, [&](int64_t k, int32_t) {
@@ -575,7 +528,7 @@ void correct(const MetalSlab& s, const Radial& r, RadialGeo geo,
 
 // The classes of `deviation` certified in float64: each class with drive checked, out.residual[v]
 // = |r| / (tau |d|); a class above the tolerance gets correction solves and is checked again, at
-// most AK_METAL_REFINEMENTS times, then keeps its residual (a NaN one is not refined).
+// most RADIAL_REFINEMENTS times, then keeps its residual (a NaN one is not refined).
 template <typename T>
 void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, const RadialGeo& geo,
              const double* table, const std::vector<double>& reference, double aim, T* deviation,
@@ -600,7 +553,7 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
                 failed.push_back(static_cast<int64_t>(k));
             }
         }
-        if (pass == AK_METAL_REFINEMENTS || failed.empty()) {
+        if (pass == RADIAL_REFINEMENTS || failed.empty()) {
             return;
         }
         correct(s, r, geo, classes, failed, c, reference, aim, p.max_restarts, deviation, threads,
@@ -618,7 +571,9 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
 
 std::shared_ptr<Radial> make_radial(const MetalSlab& s, const ak_slab_medium& m) {
     auto r = std::make_shared<Radial>();
-    pixel_maps(s, *r);
+    if (!pixel_maps(s, r->rows, r->windows)) {
+        throw Failure{AK_E_SHAPE};
+    }
     const int64_t rows = r->rows.empty() ? 0 : r->rows.back() + 1;
     const ak_status copied = copy_hierarchical(m, rows, r->h);
     r->block = m.block;
@@ -644,20 +599,7 @@ std::shared_ptr<Radial> make_radial(const MetalSlab& s, const ak_slab_medium& m)
 
 double radial_dwell_time(const MetalSlab& s, const double* intensity, int32_t threads) {
     const Radial& r = *s.radial;
-    std::vector<double> in(static_cast<std::size_t>(r.size * DWELL_COLUMNS), 0.0);
-    std::vector<double> out(in.size(), 0.0);
-    for (std::size_t p = 0; p < r.rows.size(); ++p) {
-        in[static_cast<std::size_t>(r.rows[p] * DWELL_COLUMNS)] = intensity[r.windows[p]];
-    }
-    convolve(r.h, in.data(), DWELL_COLUMNS, out.data(), threads);
-    double spread = 0.0, norm = 0.0;
-    for (std::size_t p = 0; p < r.rows.size(); ++p) {
-        const auto b = static_cast<std::size_t>(r.rows[p]);
-        const double i = in[b * DWELL_COLUMNS], a = r.weight.empty() ? 1.0 : r.weight[b];
-        spread += a * i * out[b * DWELL_COLUMNS];
-        norm += a * i * i;
-    }
-    return norm > 0.0 ? spread / norm : 0.0;
+    return hodlr_dwell_time(r.h, r.rows, r.windows, r.weight, intensity, threads);
 }
 
 float* radial_start(MetalSlab& s, int32_t restart) {
@@ -689,7 +631,7 @@ RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* 
     if (warm) {
         warm_start(s, r, threads);
     }
-    const double aim = AIM_FRACTION * p.tolerance;
+    const double aim = RADIAL_AIM_FRACTION * p.tolerance;
     start_states(s, r, reference, aim);
     out.drive_ms = now_ms() - start;
     start = now_ms();

@@ -1,0 +1,131 @@
+== cuda_pair_20_v4
+method cuda n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False solver None row 128 threads 8 restart 15 30 load (7.01708984375, 5.57568359375, 6.24755859375)
+waist 0.0017 order 1.0
+  z 10/20 mm, 4 s, ETA 4 s
+  z 20/20 mm, 5 s, ETA 0 s
+march 4.76 s
+slab  0 wall  1318.8 ms calls  807 formed  0 checked  19 res 7.62e-06 stages [ 65.4   0.    5.6   0.  436.7   0.8]
+slab  1 wall    91.1 ms calls  239 formed  0 checked  19 res 7.47e-06 stages [18.8  0.   5.3  0.  35.9  0.8]
+slab  2 wall    93.8 ms calls  308 formed  0 checked  19 res 7.47e-06 stages [23.9  0.   5.3  0.  31.   0.8]
+slab  3 wall    96.9 ms calls  323 formed  0 checked  19 res 7.56e-06 stages [25.5  0.   5.3  0.  31.   0.8]
+slab  4 wall    99.0 ms calls  286 formed  0 checked  19 res 7.49e-06 stages [22.7  0.   5.3  0.  31.1  0.7]
+slab  5 wall    91.8 ms calls  238 formed  0 checked  19 res 7.52e-06 stages [20.9  0.   5.3  0.  31.7  0.8]
+slab  6 wall    99.8 ms calls  292 formed  0 checked  19 res 7.49e-06 stages [26.7  0.   5.2  0.  31.3  0.7]
+slab  7 wall    97.6 ms calls  257 formed  0 checked  19 res 7.40e-06 stages [25.5  0.   5.2  0.  31.1  0.7]
+slab  8 wall    96.5 ms calls  274 formed  0 checked  19 res 7.44e-06 stages [24.6  0.   5.2  0.  31.2  0.7]
+slab  9 wall   101.6 ms calls  257 formed  0 checked  19 res 7.35e-06 stages [23.4  0.   5.2  0.  31.2  0.7]
+slab 10 wall    95.6 ms calls  272 formed  0 checked  19 res 7.49e-06 stages [25.2  0.   5.2  0.  30.9  0.7]
+slab 11 wall    94.3 ms calls  243 formed  0 checked  19 res 7.35e-06 stages [25.9  0.   5.2  0.  30.5  0.7]
+slab 12 wall    95.2 ms calls  243 formed  0 checked  19 res 7.49e-06 stages [26.8  0.   5.2  0.  31.9  0.7]
+slab 13 wall    90.2 ms calls  218 formed  0 checked  19 res 7.45e-06 stages [23.2  0.   5.2  0.  30.7  0.7]
+slab 14 wall    88.5 ms calls  234 formed  0 checked  19 res 7.53e-06 stages [21.4  0.   5.2  0.  30.8  0.7]
+slab 15 wall    94.6 ms calls  232 formed  0 checked  19 res 7.43e-06 stages [25.8  0.   5.2  0.  30.7  0.7]
+slab 16 wall    99.6 ms calls  245 formed  0 checked  19 res 7.45e-06 stages [29.5  0.   5.2  0.  31.1  0.7]
+slab 17 wall    87.9 ms calls  222 formed  0 checked  19 res 7.44e-06 stages [20.1  0.   5.2  0.  30.9  0.7]
+slab 18 wall    91.5 ms calls  236 formed  0 checked  19 res 7.46e-06 stages [21.1  0.   5.2  0.  31.   0.7]
+slab 19 wall    94.0 ms calls  230 formed  0 checked  19 res 7.53e-06 stages [22.6  0.   5.2  0.  31.   0.7]
+slab 20 wall    97.7 ms calls  241 formed  0 checked  19 res 7.38e-06 stages [22.5  0.   5.2  0.  30.9  0.7]
+warm median wall ms 95.2
+warm median slab_solve ms 61.2 stages median [23.85  0.    5.23  0.   31.    0.72] calls median 243.0
+== cuda_pair_20_f64
+method cuda n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False solver float64 row 128 threads 8 restart 15 30 load (10.25341796875, 7.8134765625, 6.99365234375)
+waist 0.0017 order 1.0
+  z 10/20 mm, 5 s, ETA 5 s
+  z 20/20 mm, 7 s, ETA 0 s
+march 6.73 s
+slab  0 wall  1451.7 ms calls  771 formed  0 checked  19 res 7.46e-06 stages [275.1   0.    5.3   0.  373.3   0.8]
+slab  1 wall   155.7 ms calls  231 formed  0 checked  19 res 7.47e-06 stages [80.8  0.   5.3  0.  34.7  0.7]
+slab  2 wall   177.5 ms calls  300 formed  0 checked  19 res 7.50e-06 stages [108.1   0.    5.3   0.   31.    0.7]
+slab  3 wall   190.2 ms calls  313 formed  0 checked  19 res 7.41e-06 stages [119.    0.    5.3   0.   30.9   0.7]
+slab  4 wall   177.6 ms calls  278 formed  0 checked  19 res 7.44e-06 stages [107.    0.    5.3   0.   30.9   0.7]
+slab  5 wall   160.9 ms calls  224 formed  0 checked  19 res 7.47e-06 stages [90.7  0.   5.3  0.  30.9  0.7]
+slab  6 wall   177.6 ms calls  276 formed  0 checked  19 res 7.47e-06 stages [101.7   0.    5.3   0.   32.1   0.7]
+slab  7 wall   175.9 ms calls  240 formed  0 checked  19 res 7.50e-06 stages [105.    0.    5.3   0.   30.9   0.7]
+slab  8 wall   173.2 ms calls  267 formed  0 checked  19 res 7.34e-06 stages [104.5   0.    5.3   0.   31.    0.7]
+slab  9 wall   173.2 ms calls  252 formed  0 checked  19 res 7.42e-06 stages [102.2   0.    5.3   0.   31.2   0.7]
+slab 10 wall   178.5 ms calls  261 formed  0 checked  19 res 7.42e-06 stages [107.8   0.    5.3   0.   31.    0.7]
+slab 11 wall   176.7 ms calls  241 formed  0 checked  19 res 7.47e-06 stages [107.9   0.    5.3   0.   31.1   0.7]
+slab 12 wall   192.5 ms calls  244 formed  0 checked  19 res 7.49e-06 stages [119.8   0.    5.3   0.   31.4   0.7]
+slab 13 wall   160.5 ms calls  218 formed  0 checked  19 res 7.50e-06 stages [88.7  0.   5.3  0.  31.2  0.8]
+slab 14 wall   171.2 ms calls  233 formed  0 checked  19 res 7.44e-06 stages [102.8   0.    5.3   0.   31.1   0.7]
+slab 15 wall   178.1 ms calls  235 formed  0 checked  19 res 7.49e-06 stages [106.7   0.    5.3   0.   31.    0.7]
+slab 16 wall   181.7 ms calls  240 formed  0 checked  19 res 7.42e-06 stages [114.    0.    5.3   0.   31.3   0.7]
+slab 17 wall   160.5 ms calls  222 formed  0 checked  19 res 7.47e-06 stages [92.1  0.   5.3  0.  31.3  0.7]
+slab 18 wall   174.5 ms calls  238 formed  0 checked  19 res 7.22e-06 stages [101.5   0.    5.3   0.   31.3   0.7]
+slab 19 wall   175.4 ms calls  234 formed  0 checked  19 res 7.44e-06 stages [104.1   0.    5.3   0.   31.3   0.7]
+slab 20 wall   189.6 ms calls  238 formed  0 checked  19 res 7.49e-06 stages [121.5   0.    5.3   0.   31.2   0.7]
+warm median wall ms 176.7
+warm median slab_solve ms 142.2 stages median [104.96   0.     5.27   0.    31.14   0.73] calls median 240.0
+== cuda_pair_20_hostcheck
+method cuda n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False solver None row 128 threads 8 restart 15 30 load (4.86767578125, 6.359375, 6.568359375)
+waist 0.0017 order 1.0
+  z 10/20 mm, 8 s, ETA 8 s
+  z 20/20 mm, 12 s, ETA 0 s
+march 12.36 s
+slab  0 wall  2784.5 ms calls  807 formed  0 checked  19 res 7.62e-06 stages [ 65.1   0.    5.7   0.  389.7   0.8]
+slab  1 wall   407.2 ms calls  239 formed  0 checked  19 res 7.47e-06 stages [18.8  0.   5.3  0.  35.2  0.7]
+slab  2 wall   466.2 ms calls  308 formed  0 checked  19 res 7.47e-06 stages [24.7  0.   5.6  0.  40.8  0.8]
+slab  3 wall   390.9 ms calls  323 formed  0 checked  19 res 7.56e-06 stages [25.5  0.   5.3  0.  43.5  0.7]
+slab  4 wall   533.4 ms calls  286 formed  0 checked  19 res 7.49e-06 stages [22.7  0.   5.3  0.  32.4  0.7]
+slab  5 wall   511.8 ms calls  238 formed  0 checked  19 res 7.52e-06 stages [21.   0.   5.3  0.  31.5  0.7]
+slab  6 wall   584.5 ms calls  292 formed  0 checked  19 res 7.49e-06 stages [27.   0.   5.3  0.  32.1  0.8]
+slab  7 wall   350.5 ms calls  257 formed  0 checked  19 res 7.40e-06 stages [25.6  0.   5.3  0.  42.8  0.7]
+slab  8 wall   338.8 ms calls  274 formed  0 checked  19 res 7.44e-06 stages [24.8  0.   5.3  0.  41.5  0.7]
+slab  9 wall   289.2 ms calls  257 formed  0 checked  19 res 7.35e-06 stages [23.6  0.   5.3  0.  35.2  0.7]
+slab 10 wall   316.8 ms calls  272 formed  0 checked  19 res 7.49e-06 stages [25.4  0.   5.3  0.  37.1  0.7]
+slab 11 wall   334.0 ms calls  243 formed  0 checked  19 res 7.35e-06 stages [26.   0.   5.3  0.  34.3  0.7]
+slab 12 wall   313.6 ms calls  243 formed  0 checked  19 res 7.49e-06 stages [27.2  0.   5.3  0.  40.7  0.7]
+slab 13 wall   438.4 ms calls  218 formed  0 checked  19 res 7.45e-06 stages [23.4  0.   5.3  0.  41.3  0.8]
+slab 14 wall   564.0 ms calls  234 formed  0 checked  19 res 7.53e-06 stages [21.6  0.   5.3  0.  41.2  0.7]
+slab 15 wall   526.9 ms calls  232 formed  0 checked  19 res 7.43e-06 stages [26.   0.   5.3  0.  41.1  0.8]
+slab 16 wall   357.8 ms calls  245 formed  0 checked  19 res 7.45e-06 stages [29.8  0.   5.3  0.  43.   0.7]
+slab 17 wall   383.4 ms calls  222 formed  0 checked  19 res 7.44e-06 stages [20.3  0.   5.3  0.  46.3  0.8]
+slab 18 wall   272.2 ms calls  236 formed  0 checked  19 res 7.46e-06 stages [21.3  0.   5.3  0.  38.8  0.7]
+slab 19 wall   288.9 ms calls  230 formed  0 checked  19 res 7.53e-06 stages [22.7  0.   5.3  0.  37.5  0.7]
+slab 20 wall   280.0 ms calls  241 formed  0 checked  19 res 7.38e-06 stages [22.6  0.   5.3  0.  40.5  0.7]
+warm median wall ms 357.8
+warm median slab_solve ms 69.5 stages median [24.67  0.    5.3   0.   40.68  0.73] calls median 243.0
+host check median ms 243.4 stages median [15.91 48.28  4.94  0.   88.1   3.79] calls 19 threads 4
+precision slab  0 r64 7.619e-06 reported 7.619e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +4.98e-18
+precision slab  1 r64 7.470e-06 reported 7.470e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -7.62e-18
+precision slab  2 r64 7.471e-06 reported 7.471e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -5.01e-18
+precision slab  3 r64 7.565e-06 reported 7.565e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +2.37e-18
+precision slab  4 r64 7.493e-06 reported 7.493e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -4.11e-19
+precision slab  5 r64 7.520e-06 reported 7.520e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -1.94e-18
+precision slab  6 r64 7.492e-06 reported 7.492e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -2.94e-18
+precision slab  7 r64 7.402e-06 reported 7.402e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -5.98e-18
+precision slab  8 r64 7.443e-06 reported 7.443e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +2.43e-18
+precision slab  9 r64 7.346e-06 reported 7.346e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +4.57e-19
+precision slab 10 r64 7.492e-06 reported 7.492e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +7.42e-18
+precision slab 11 r64 7.349e-06 reported 7.349e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +1.60e-18
+precision slab 12 r64 7.494e-06 reported 7.494e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -2.82e-19
+precision slab 13 r64 7.449e-06 reported 7.449e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -1.70e-18
+precision slab 14 r64 7.534e-06 reported 7.534e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -1.51e-17
+precision slab 15 r64 7.432e-06 reported 7.432e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -1.78e-18
+precision slab 16 r64 7.449e-06 reported 7.449e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +4.04e-19
+precision slab 17 r64 7.440e-06 reported 7.440e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported -4.51e-18
+precision slab 18 r64 7.458e-06 reported 7.458e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +2.04e-18
+precision slab 19 r64 7.529e-06 reported 7.529e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +3.43e-19
+precision slab 20 r64 7.382e-06 reported 7.382e-06 cpu nan r64-r32 +2.50e-06 chi_err nan r64-reported +2.82e-18
+precision max r64 7.619e-06 max r64-(reported-margin) 2.500e-06 max chi_err nan max |r64-reported| 1.507e-17
+== chi_alone_200
+method cuda n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False solver None row 128 threads 8 restart 15 30 load (7.3603515625, 7.427734375, 7.7333984375)
+waist 0.0016 order 1.15
+march 396.05 s
+warm median wall ms 1982.2
+warm median slab_solve ms 112.2 stages median [72.44  0.    5.61  0.   32.06  0.77] calls median 660.0
+precision max r64 9.994e-06 max r64-(reported-margin) 2.500e-06 max chi_err 5.437e-06 max |r64-reported| 1.423e-16
+== chi_pair_200
+method cuda n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False solver None row 128 threads 8 restart 15 30 load (11.49609375, 10.9140625, 9.330078125)
+waist 0.0016 order 1.15
+march 445.26 s
+warm median wall ms 2281.0
+warm median slab_solve ms 119.5 stages median [78.13  0.    5.65  0.   33.6   0.77] calls median 710.0
+precision max r64 9.561e-06 max r64-(reported-margin) 2.500e-06 max chi_err 8.262e-06 max |r64-reported| 1.452e-16
+== chi_default_200
+method cuda n 2048 P 1858 V,g (19, 10) nodes (145, 241) f32 False solver None row 128 threads 8 restart 15 30 load (11.72119140625, 12.22216796875, 10.73681640625)
+waist 0.0017 order 1.0
+march 431.36 s
+warm median wall ms 2236.9
+warm median slab_solve ms 118.1 stages median [77.78  0.    5.65  0.   33.29  0.77] calls median 691.0
+precision max r64 9.658e-06 max r64-(reported-margin) 2.500e-06 max chi_err 7.869e-06 max |r64-reported| 8.828e-17
