@@ -72,8 +72,12 @@ L3: 7803 x 589 KB / 0.339 s = 13.5 GB/s, far below L3 bandwidth. The kernel is c
 latency-bound inside the 96 x 96 pivoted LU (step 1's probe: a tuned 96 x 96 LU runs near the
 dgetrf rate, 10 GFLOP/s per box core, which 31.8 / 4 = 7.9 approaches).
 
-AVX2 dispatch (native/cpu/eval_avx2.cpp pattern) would raise the box ceiling 4x but at most
-saves the kernel's 0.39 s of a 2.06 s build; not done.
+AVX2 dispatch (added 2026-12-12: PumpingJobAvx2 in native/cpu/pumping.cpp, the items compiled
+for AVX2 and FMA) gains 13 to 17 % on the box, not the 4x of the vector width, the kernel
+being latency-bound: the two-beam table of the radial fit (32 nodes per decade, fluid to
+3e6 and defect to 3e8 W/m^2, 4 threads, second build of a process) takes 31.6 s against
+36.4 s with ALKALICHI_CPU_BASELINE=1 (load 4-5), and 33.5 against 40.3 s in an earlier run
+(load 5-6). The generator moves by 8.0e-13 of its largest entry, the rows by 6.3e-14.
 
 Threads on the box (same build, Pool::max_threads() = 8 in place of physical_cores() = 4,
 one run): kernel interior 314.62 ms against 339.47 ms at 4 threads, edge 43.75 against

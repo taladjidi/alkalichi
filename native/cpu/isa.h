@@ -16,7 +16,8 @@ inline bool baseline_forced() {
 }
 
 // True when the AVX2 and FMA kernels run: the CPU has both and the baseline is not forced. Read at
-// every dispatch (LU in direct.cpp, Omega evaluation in eval.cpp).
+// every dispatch (LU in direct.cpp, Omega evaluation in eval.cpp, pumping items in
+// pumping.cpp).
 inline bool avx2_selected() {
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && !baseline_forced();
 }

@@ -9,6 +9,7 @@
 #include <limits>
 #include <vector>
 
+#include "isa.h"
 #include "pool.h"
 #include "small.h"
 
@@ -335,6 +336,19 @@ struct PumpingJob {
     }
 };
 
+#if defined(AK_HAVE_AVX2)
+// PumpingJob's items compiled for AVX2 and FMA: flatten inlines pumping_item and the small.h
+// kernels into this clone, so their loops take 256-bit registers and fused multiply-adds.
+struct PumpingJobAvx2 {
+    const PumpingJob& job;
+
+    __attribute__((target("avx2,fma"), flatten)) void operator()(int64_t item,
+                                                                 int32_t thread) const {
+        job(item, thread);
+    }
+};
+#endif
+
 } // namespace
 
 int64_t pumping_factor_size(int32_t n_o, int32_t k, int32_t n_lines) {
@@ -355,6 +369,12 @@ int64_t pumping_nodes(const PumpingShape& shape, const double* factors, const do
     std::atomic<int64_t> failed{-1};
     const PumpingJob job{l,         shape, factors, rows_o, rabi, mode,
                          generator, rows,  growth,  lap,    work, failed};
+#if defined(AK_HAVE_AVX2)
+    if (avx2_selected()) {
+        parallel_for(n_items, n_work, ITEMS_PER_CHUNK, PumpingJobAvx2{job});
+        return failed.load();
+    }
+#endif
     parallel_for(n_items, n_work, ITEMS_PER_CHUNK, job);
     return failed.load();
 }

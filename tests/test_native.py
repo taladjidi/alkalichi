@@ -31,6 +31,8 @@ from alkalichi.susceptibility import (
 from alkalichi.table import table_intensities
 from conftest import (
     ATOM_RESONANCE,
+    BASELINE_ENV,
+    BASELINE_ON,
     OWNER_DETUNING as DELTA_LAB,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
@@ -121,8 +123,6 @@ TRAPPING_RATE = (
 THETA_JIT_RTOL = (
     1e-15  # relative; jit rounds delta - k u x differently from eager, measured 2.0e-16
 )
-BASELINE_ENV = "ALKALICHI_CPU_BASELINE"  # BASELINE_ON: baseline kernels on an AVX2 CPU (native/cpu/isa.h)
-BASELINE_ON = "1"  # BASELINE_ON in native/cpu/isa.h; any other value keeps AVX2
 BASELINE_OFF_VALUES = ("0", "")  # values that must not force the baseline
 # (chi, dchi) relative to max |chi|, max |dchi| between the AVX2 and baseline kernels: 10-15x the
 # agreement measured on the box (Ryzen 3 4100, Zen 2): float64 4.81e-16, 3.21e-16; float32

@@ -22,7 +22,7 @@ from alkalichi.pumping import (
 from alkalichi.steady import Drive
 from alkalichi.susceptibility import collision_rates
 from alkalichi.table import production_basis
-from conftest import OWNER_TEMPERATURE as TEMPERATURE
+from conftest import BASELINE_ENV, BASELINE_ON, OWNER_TEMPERATURE as TEMPERATURE
 from jax import Array
 
 LOCAL_RATE = 1e4  # s^-1; Gamma_loc, nonzero so the transit term enters
@@ -39,6 +39,7 @@ RABI = (
 )  # rad/s; Omega of each line, from the Omega = 0 edge to saturation
 GROWTH_RTOL = 1e-9  # of the item's largest |eigenvalue|; per-block against embedded-generator eigenvalues differ by 8.6e-12 of max(|Re|, 1 s^-1) (measured at d47d738, M3 Max)
 SPLIT_RTOL = 1e-11  # of max |dense|; measured worst 1.5e-13 (generator), 1.2e-14 (edge slopes) (M3 Max)
+ISA_RTOL = 8e-12  # of max |baseline|, generator and rows, AVX2 + FMA kernel against the baseline one; measured 8.0e-13 (generator), 6.3e-14 (rows) on the box (Ryzen 3 4100, Zen 2)
 TABLE_RTOL = (
     1e-11  # of max |dense| per item; the same items as SPLIT_RTOL, through the builders
 )
@@ -470,6 +471,26 @@ def test_native_growth_of_a_non_finite_generator_is_infinite():
     mode = np.full((rabi.shape[0], packed.shape[0]), native.PumpingMode.CORRECTED)
     growth = native.pumping_nodes(packed, rows_o, rabi, block.a.shape[-1], mode)[2]
     assert (growth == np.inf).all()
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("reduce", [True, False])
+def test_native_baseline_kernel_matches(reduce, monkeypatch):
+    """The AVX2 and baseline pumping kernels agree; skipped where AVX2 cannot run."""
+    monkeypatch.delenv(BASELINE_ENV, raising=False)
+    if not native.avx2_selected():
+        pytest.skip("CPU or build without AVX2 and FMA: one path only")
+    split, factors, rabi = _native_setup(reduce)
+    default = elimination.native_nodes(rabi, factors, split.blocks)
+    monkeypatch.setenv(BASELINE_ENV, BASELINE_ON)
+    assert not native.avx2_selected()
+    baseline = elimination.native_nodes(rabi, factors, split.blocks)
+    for new, old in zip(default[:2], baseline[:2], strict=True):
+        assert _deviation(new, old) < ISA_RTOL
+    # the FMA clone ran: both arms baseline would agree exactly
+    assert _deviation(default[0], baseline[0]) > 0
+    scale = np.abs(np.linalg.eigvals(baseline[0])).max(-1)
+    assert (np.abs(default[2] - baseline[2]) <= GROWTH_RTOL * scale).all()
 
 
 def _no_split(*args, **kwargs):
