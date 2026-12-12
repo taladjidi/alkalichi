@@ -1,0 +1,416 @@
+# analyze.py (Q/plane): every full-cell replay and variant, windows 3-20, 21-39, 191-210, 361-390, 392-400
+== runs (summary lines of each log)
+stock1    replay 474.36 s load (3.55078125, 4.26416015625, 4.1884765625)
+stock1    window slabs 3-20: median calls 186 wall_ms 511.05 chi_maps 514.28 slab_solve 511.99 ctypes 511.08 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock1    window slabs 21-39: median calls 274 wall_ms 740.02 chi_maps 743.31 slab_solve 740.97 ctypes 740.07 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock1    window slabs 191-210: median calls 542 wall_ms 1324.36 chi_maps 1330.34 slab_solve 1325.32 ctypes 1324.40 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock1    window slabs 361-390: median calls 424 wall_ms 1065.07 chi_maps 1070.70 slab_solve 1066.13 ctypes 1065.11 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock1    window slabs 392-400: median calls 1281 wall_ms 3229.53 chi_maps 3235.68 slab_solve 3230.66 ctypes 3229.58 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock1    warm median slab_solve ms 1169.71 chi_maps 1174.21 calls 470 sum slab_solve s 469.77 sum chi_maps s 471.68 slabs 401
+stock1    check passed: 0 mismatches over 401 slabs
+stock2    replay 469.28 s load (5.798828125, 5.19921875, 4.845703125)
+stock2    window slabs 3-20: median calls 186 wall_ms 512.94 chi_maps 516.20 slab_solve 513.90 ctypes 512.98 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock2    window slabs 21-39: median calls 274 wall_ms 745.93 chi_maps 749.05 slab_solve 746.89 ctypes 745.96 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock2    window slabs 191-210: median calls 542 wall_ms 1342.90 chi_maps 1348.49 slab_solve 1343.86 ctypes 1342.94 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock2    window slabs 361-390: median calls 424 wall_ms 1035.37 chi_maps 1038.55 slab_solve 1036.32 ctypes 1035.41 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock2    window slabs 392-400: median calls 1281 wall_ms 3210.04 chi_maps 3213.22 slab_solve 3210.97 ctypes 3210.08 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+stock2    warm median slab_solve ms 1163.63 chi_maps 1165.92 calls 470 sum slab_solve s 465.74 sum chi_maps s 466.80 slabs 401
+stock2    check passed: 0 mismatches over 401 slabs
+instr1    replay 489.68 s load (4.71533203125, 4.423828125, 4.26611328125)
+instr1    window slabs 3-20: median calls 186 wall_ms 510.77 chi_maps 516.70 slab_solve 511.77 ctypes 510.87 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr1    window slabs 21-39: median calls 274 wall_ms 754.96 chi_maps 760.57 slab_solve 756.03 ctypes 755.13 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr1    window slabs 191-210: median calls 542 wall_ms 1428.77 chi_maps 1434.37 slab_solve 1429.84 ctypes 1428.90 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr1    window slabs 361-390: median calls 424 wall_ms 1048.21 chi_maps 1053.82 slab_solve 1049.22 ctypes 1048.31 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr1    window slabs 392-400: median calls 1298 wall_ms nan chi_maps 3528.64 slab_solve 3523.77 ctypes 3522.86 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr1    warm median slab_solve ms 1198.38 chi_maps 1203.11 calls 469 sum slab_solve s 479.69 sum chi_maps s 486.82 slabs 401
+instr1    check FAILED: 8 mismatches over 401 slabs
+instr2    replay 478.00 s load (4.56689453125, 4.734375, 4.77587890625)
+instr2    window slabs 3-20: median calls 186 wall_ms 504.65 chi_maps 507.83 slab_solve 505.65 ctypes 504.76 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr2    window slabs 21-39: median calls 274 wall_ms 737.01 chi_maps 740.32 slab_solve 738.01 ctypes 737.12 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr2    window slabs 191-210: median calls 542 wall_ms 1357.56 chi_maps 1363.43 slab_solve 1358.61 ctypes 1357.69 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr2    window slabs 361-390: median calls 424 wall_ms 1035.87 chi_maps 1041.64 slab_solve 1036.89 ctypes 1035.99 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr2    window slabs 392-400: median calls 1281 wall_ms 3221.00 chi_maps 3226.72 slab_solve 3222.04 ctypes 3221.13 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+instr2    warm median slab_solve ms 1188.47 chi_maps 1193.21 calls 470 sum slab_solve s 473.64 sum chi_maps s 475.25 slabs 401
+instr2    check passed: 0 mismatches over 401 slabs
+passes1   replay 478.00 s load (5.06298828125, 4.3251953125, 4.25146484375)
+passes1   window slabs 3-20: median calls 186 wall_ms 547.80 chi_maps 553.48 slab_solve 548.87 ctypes 547.91 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passes1   window slabs 21-39: median calls 274 wall_ms 788.66 chi_maps 794.78 slab_solve 789.76 ctypes 788.80 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passes1   window slabs 191-210: median calls 542 wall_ms 1348.20 chi_maps 1353.74 slab_solve 1349.25 ctypes 1348.34 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passes1   window slabs 361-390: median calls 424 wall_ms 1057.20 chi_maps 1063.00 slab_solve 1058.29 ctypes 1057.36 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passes1   window slabs 392-400: median calls 1281 wall_ms 3286.80 chi_maps 3292.68 slab_solve 3287.93 ctypes 3287.00 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passes1   warm median slab_solve ms 1174.97 chi_maps 1179.76 calls 470 sum slab_solve s 473.19 sum chi_maps s 475.05 slabs 401
+passes1   check passed: 0 mismatches over 401 slabs
+passesl1  replay 547.38 s load (2.7568359375, 3.2255859375, 3.91943359375)
+passesl1  window slabs 3-20: median calls 186 wall_ms 594.52 chi_maps 597.77 slab_solve 595.55 ctypes 594.63 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passesl1  window slabs 21-39: median calls 274 wall_ms 862.30 chi_maps 865.53 slab_solve 863.33 ctypes 862.42 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passesl1  window slabs 191-210: median calls 542 wall_ms 1560.87 chi_maps 1566.74 slab_solve 1561.92 ctypes 1561.00 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passesl1  window slabs 361-390: median calls 424 wall_ms 1213.93 chi_maps 1217.34 slab_solve 1214.97 ctypes 1214.07 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passesl1  window slabs 392-400: median calls 1281 wall_ms 3506.55 chi_maps 3510.03 slab_solve 3507.63 ctypes 3506.71 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+passesl1  warm median slab_solve ms 1358.37 chi_maps 1361.17 calls 470 sum slab_solve s 542.94 sum chi_maps s 544.44 slabs 401
+passesl1  check passed: 0 mismatches over 401 slabs
+coarse2   replay 43.38 s load (3.85205078125, 2.7939453125, 3.2705078125)
+coarse2   window slabs 3-20: median calls 116 wall_ms 86.85 chi_maps 89.06 slab_solve 87.16 ctypes 86.90 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+coarse2   window slabs 21-39: median calls 153 wall_ms 108.91 chi_maps 111.10 slab_solve 109.22 ctypes 108.95 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+coarse2   window slabs 191-210: median calls 392 wall_ms 248.52 chi_maps 250.77 slab_solve 248.82 ctypes 248.55 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+coarse2   warm median slab_solve ms 218.61 chi_maps 220.54 calls 338 sum slab_solve s 41.99 sum chi_maps s 42.39 slabs 211
+coarse2   check FAILED: 633 mismatches over 211 slabs
+restart30 replay 262.28 s load (5.677734375, 4.22216796875, 3.8037109375)
+restart30 window slabs 3-20: median calls 188 wall_ms 522.96 chi_maps 526.21 slab_solve 523.92 ctypes 523.01 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+restart30 window slabs 21-39: median calls 266 wall_ms 746.54 chi_maps 749.72 slab_solve 747.51 ctypes 746.58 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+restart30 window slabs 191-210: median calls 466 wall_ms 1491.51 chi_maps 1495.99 slab_solve 1492.46 ctypes 1491.55 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+restart30 warm median slab_solve ms 1353.64 chi_maps 1355.84 calls 418 sum slab_solve s 259.18 sum chi_maps s 259.78 slabs 211
+restart30 check FAILED: 593 mismatches over 211 slabs
+restart8  replay 240.22 s load (5.587890625, 5.91455078125, 5.42919921875)
+restart8  window slabs 3-20: median calls 216 wall_ms 518.21 chi_maps 521.52 slab_solve 519.17 ctypes 518.27 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+restart8  window slabs 21-39: median calls 338 wall_ms 748.96 chi_maps 752.34 slab_solve 749.95 ctypes 749.03 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+restart8  window slabs 191-210: median calls 694 wall_ms 1406.60 chi_maps 1412.12 slab_solve 1407.57 ctypes 1406.64 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+restart8  warm median slab_solve ms 1267.96 chi_maps 1272.73 calls 609 sum slab_solve s 236.99 sum chi_maps s 237.87 slabs 211
+restart8  check FAILED: 611 mismatches over 211 slabs
+history0  replay 177.85 s load (5.9638671875, 5.26904296875, 4.4228515625)
+history0  window slabs 3-20: median calls 180 wall_ms 492.16 chi_maps 495.39 slab_solve 493.12 ctypes 492.19 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history0  window slabs 21-39: median calls 191 wall_ms 513.94 chi_maps 517.11 slab_solve 514.86 ctypes 513.97 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history0  window slabs 191-210: median calls 444 wall_ms 1184.08 chi_maps 1187.30 slab_solve 1185.08 ctypes 1184.10 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history0  warm median slab_solve ms 774.75 chi_maps 776.89 calls 292 sum slab_solve s 175.05 sum chi_maps s 175.61 slabs 211
+history0  check FAILED: 608 mismatches over 211 slabs
+history1  replay 118.22 s load (4.42236328125, 4.369140625, 3.92724609375)
+history1  window slabs 3-20: median calls 96 wall_ms 292.67 chi_maps 295.75 slab_solve 293.62 ctypes 292.72 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1  window slabs 21-39: median calls 133 wall_ms 368.89 chi_maps 372.05 slab_solve 369.82 ctypes 368.92 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1  window slabs 191-210: median calls 322 wall_ms 813.50 chi_maps 816.76 slab_solve 814.48 ctypes 813.56 _native_initial 0.02 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1  warm median slab_solve ms 446.17 chi_maps 448.47 calls 164 sum slab_solve s 115.54 sum chi_maps s 116.01 slabs 211
+history1  check FAILED: 591 mismatches over 211 slabs
+history1full replay 271.08 s load (6.8759765625, 6.43505859375, 5.208984375)
+history1full window slabs 3-20: median calls 96 wall_ms 297.23 chi_maps 300.41 slab_solve 298.21 ctypes 297.26 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1full window slabs 21-39: median calls 133 wall_ms 379.12 chi_maps 382.20 slab_solve 380.07 ctypes 379.15 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1full window slabs 191-210: median calls 322 wall_ms 833.45 chi_maps 836.69 slab_solve 834.41 ctypes 833.49 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1full window slabs 361-390: median calls 221 wall_ms 641.43 chi_maps 647.44 slab_solve 642.57 ctypes 641.47 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1full window slabs 392-400: median calls 248 wall_ms 688.69 chi_maps 694.20 slab_solve 689.76 ctypes 688.74 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+history1full warm median slab_solve ms 650.20 chi_maps 654.30 calls 231 sum slab_solve s 266.53 sum chi_maps s 268.23 slabs 401
+history1full check FAILED: 1075 mismatches over 401 slabs
+v40-lanes1 replay 28.97 s load (8.30029296875, 6.6953125, 5.35595703125)
+v40-lanes1 window slabs 3-20: median calls 186 wall_ms 570.16 chi_maps 576.17 slab_solve 571.14 ctypes 570.20 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes1 window slabs 21-39: median calls 274 wall_ms 847.99 chi_maps 853.65 slab_solve 848.95 ctypes 848.03 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes1 warm median slab_solve ms 773.55 chi_maps 778.01 calls 250 sum slab_solve s 26.38 sum chi_maps s 26.56 slabs 40
+v40-lanes1 check passed: 0 mismatches over 40 slabs
+v40-lanes2 replay 25.75 s load (6.6552734375, 6.45263671875, 5.31298828125)
+v40-lanes2 window slabs 3-20: median calls 186 wall_ms 530.00 chi_maps 533.22 slab_solve 530.95 ctypes 530.04 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes2 window slabs 21-39: median calls 274 wall_ms 753.92 chi_maps 757.12 slab_solve 754.88 ctypes 753.96 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes2 warm median slab_solve ms 696.15 chi_maps 698.38 calls 250 sum slab_solve s 23.57 sum chi_maps s 23.65 slabs 40
+v40-lanes2 check passed: 0 mismatches over 40 slabs
+v40-lanes3 replay 26.32 s load (6.81201171875, 6.509765625, 5.36572265625)
+v40-lanes3 window slabs 3-20: median calls 186 wall_ms 541.34 chi_maps 544.64 slab_solve 542.41 ctypes 541.38 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes3 window slabs 21-39: median calls 274 wall_ms 761.33 chi_maps 764.73 slab_solve 762.35 ctypes 761.37 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes3 warm median slab_solve ms 717.33 chi_maps 719.62 calls 250 sum slab_solve s 24.02 sum chi_maps s 24.11 slabs 40
+v40-lanes3 check passed: 0 mismatches over 40 slabs
+v40-lanes4 replay 26.14 s load (6.45068359375, 6.431640625, 5.37451171875)
+v40-lanes4 window slabs 3-20: median calls 186 wall_ms 530.55 chi_maps 533.88 slab_solve 531.56 ctypes 530.60 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes4 window slabs 21-39: median calls 274 wall_ms 764.95 chi_maps 768.40 slab_solve 765.94 ctypes 765.03 _native_initial 0.03 _next_state 0.00 _converged 0.00 _off_rows 0.00
+v40-lanes4 warm median slab_solve ms 711.26 chi_maps 713.50 calls 250 sum slab_solve s 23.84 sum chi_maps s 23.92 slabs 40
+v40-lanes4 check passed: 0 mismatches over 40 slabs
+
+== stock1: chi_maps, slab_solve, ctypes, calls per window (medians, ms)
+3-20: chi_maps 514.29 solve 511.99 ctypes 511.09 calls 186.50 wall_ms 511.04 checks 0.00 refinements 0.00
+21-39: chi_maps 743.31 solve 740.97 ctypes 740.07 calls 274.00 wall_ms 740.02 checks 0.00 refinements 0.00
+191-210: chi_maps 1330.34 solve 1325.32 ctypes 1324.41 calls 542.50 wall_ms 1324.37 checks 0.00 refinements 0.00
+361-390: chi_maps 1070.70 solve 1066.12 ctypes 1065.11 calls 424.50 wall_ms 1065.07 checks 0.00 refinements 0.00
+392-400: chi_maps 3235.68 solve 3230.66 ctypes 3229.58 calls 1281.00 wall_ms 3229.53 checks 2.00 refinements 1.00
+
+== instr2 stages per window, medians (ms; lane timers summed over the lanes)
+3-20: setup 11.62 unattributed 0.01 entry 504.66 drives 0.00 lookup 0.96 strength 6.98 dwell 2.52 inv_window 0.95 inv_narrow 0.18 vectors 0.00 checker 0.00 lanes 438.43 refine 0.00 harvest 0.23 read_chi 53.94 gmres_t 841.71 spin_t 836.07 encode_t 1.78 commit_t 0.79 batch_t 1.05 post_t 0.06 table_t 2.02 prep_first_t 5.91 form_start_t 27.56 reference_t 10.91 prep_wait_t 0.02 slot_wait_t 0.00 check_idle 425.56 widen 12.90 true_res 0.00 calls 186.50 trips 187.50 checks 0.00 refinements 0.00 gpu_ms 778.06 exposed_ms 0.45 convert_ms 40.20 check_ms 12.91
+21-39: setup 11.71 unattributed 0.02 entry 737.02 drives 0.00 lookup 0.98 strength 6.99 dwell 2.48 inv_window 0.97 inv_narrow 0.19 vectors 0.00 checker 0.00 lanes 671.54 refine 0.00 harvest 0.32 read_chi 54.02 gmres_t 1296.03 spin_t 1284.73 encode_t 2.24 commit_t 1.27 batch_t 1.46 post_t 0.07 table_t 2.10 prep_first_t 5.99 form_start_t 28.41 reference_t 11.99 prep_wait_t 0.01 slot_wait_t 0.00 check_idle 653.21 widen 15.76 true_res 0.00 calls 274.00 trips 279.00 checks 0.00 refinements 0.00 gpu_ms 1175.98 exposed_ms 0.43 convert_ms 44.42 check_ms 15.77
+191-210: setup 11.35 unattributed 0.02 entry 1357.57 drives 0.00 lookup 0.84 strength 6.90 dwell 2.49 inv_window 0.93 inv_narrow 0.19 vectors 0.00 checker 0.00 lanes 1291.83 refine 0.00 harvest 0.64 read_chi 53.76 gmres_t 2457.63 spin_t 2445.34 encode_t 3.12 commit_t 1.94 batch_t 2.17 post_t 0.06 table_t 1.98 prep_first_t 5.97 form_start_t 28.55 reference_t 11.63 prep_wait_t 0.02 slot_wait_t 0.01 check_idle 1275.74 widen 15.55 true_res 0.00 calls 542.50 trips 567.50 checks 0.00 refinements 0.00 gpu_ms 2137.95 exposed_ms 0.46 convert_ms 43.59 check_ms 15.59
+361-390: setup 11.30 unattributed 0.01 entry 1035.88 drives 0.00 lookup 0.82 strength 6.87 dwell 2.48 inv_window 0.92 inv_narrow 0.20 vectors 0.00 checker 0.00 lanes 970.62 refine 0.00 harvest 0.48 read_chi 53.54 gmres_t 1854.08 spin_t 1843.72 encode_t 2.57 commit_t 1.55 batch_t 1.77 post_t 0.06 table_t 1.96 prep_first_t 5.92 form_start_t 27.58 reference_t 11.85 prep_wait_t 0.02 slot_wait_t 5.97 check_idle 956.39 widen 14.79 true_res 0.00 calls 424.50 trips 443.50 checks 0.00 refinements 0.00 gpu_ms 1594.56 exposed_ms 6.66 convert_ms 42.19 check_ms 14.82
+392-400: setup 11.41 unattributed 0.02 entry 3221.01 drives 0.00 lookup 0.81 strength 6.87 dwell 2.54 inv_window 0.93 inv_narrow 0.20 vectors 0.00 checker 0.00 lanes 3136.22 refine 18.75 harvest 1.44 read_chi 53.40 gmres_t 4239.87 spin_t 4215.53 encode_t 5.17 commit_t 3.72 batch_t 4.11 post_t 0.07 table_t 2.01 prep_first_t 5.93 form_start_t 28.45 reference_t 14.85 prep_wait_t 0.02 slot_wait_t 1757.90 check_idle 3108.29 widen 13.08 true_res 14.84 calls 1281.00 trips 1353.00 checks 2.00 refinements 1.00 gpu_ms 3619.47 exposed_ms 1777.69 convert_ms 41.35 check_ms 28.70
+
+== instr2 round trips per window (medians per solve, ms): union = GPU busy on any lane; launch = commit to GPUStart, seen = GPUEnd to the host seeing it (summed over trips)
+3-20: lanes 438.43 GPU idle in lanes 13.11 union 425.695 gpu 778.061 launch 36.859 seen 26.712 launch_med 0.108 seen_med 0.054 gap_med 0.010 gaps 2.670 trips 186.500
+21-39: lanes 671.54 GPU idle in lanes 15.39 union 654.547 gpu 1175.978 launch 52.253 seen 30.907 launch_med 0.100 seen_med 0.054 gap_med 0.011 gaps 3.727 trips 278.000
+191-210: lanes 1291.83 GPU idle in lanes 28.31 union 1258.359 gpu 2137.947 launch 204.811 seen 71.248 launch_med 0.108 seen_med 0.052 gap_med 0.008 gaps 5.686 trips 566.500
+361-390: lanes 970.62 GPU idle in lanes 25.41 union 950.562 gpu 1594.561 launch 100.550 seen 53.145 launch_med 0.102 seen_med 0.054 gap_med 0.010 gaps 10.425 trips 442.500
+392-400: lanes 3136.22 GPU idle in lanes 157.77 union 2977.885 gpu 3619.468 launch 232.863 seen 112.034 launch_med 0.094 seen_med 0.055 gap_med 0.009 gaps 1822.794 trips 1352.000
+
+== passesl1 (1 lane): GPU passes per window (pass mode; medians per solve)
+3-20: pass sum 514.3 ms; operator 218.2 (42.4%) ortho 223.7 (43.5%) start 73.3 (14.2%)
+   update           89.11 ms  17.3%    437.9 us x 203.5
+   dots             73.13 ms  14.2%    353.3 us x 207.0
+   pump             69.22 ms  13.5%    371.1 us x 186.5
+   fft_fwd          67.12 ms  13.0%    328.2 us x 204.5
+   coeffs           42.35 ms   8.2%    249.8 us x 169.5
+   warm             41.95 ms   8.2%   2467.5 us x 17.0
+   fft_inv          35.57 ms   6.9%    173.9 us x 204.5
+   drain            30.94 ms   6.0%    165.9 us x 186.5
+   assign           19.12 ms   3.7%   1124.4 us x 17.0
+   precondition     17.45 ms   3.4%   1026.8 us x 17.0
+   multiply         15.31 ms   3.0%     74.9 us x 204.5
+   drive            11.37 ms   2.2%    668.9 us x 17.0
+   drain_rhs         1.35 ms   0.3%     79.1 us x 17.0
+   start_scale       1.00 ms   0.2%     59.0 us x 17.0
+   intensity         0.09 ms   0.0%     88.0 us x 1.0
+   dwell             0.07 ms   0.0%     67.9 us x 1.0
+21-39: pass sum 747.9 ms; operator 297.8 (39.8%) ortho 381.1 (51.0%) start 74.9 (10.0%)
+   update          158.65 ms  21.2%    537.8 us x 295
+   dots            137.57 ms  18.4%    382.1 us x 360
+   pump             99.82 ms  13.3%    364.3 us x 274
+   fft_fwd          80.44 ms  10.8%    275.5 us x 292
+   coeffs           64.10 ms   8.6%    254.4 us x 252
+   fft_inv          50.44 ms   6.7%    172.7 us x 292
+   drain            45.29 ms   6.1%    165.3 us x 274
+   warm             41.43 ms   5.5%   2436.8 us x 17
+   multiply         21.78 ms   2.9%     74.6 us x 292
+   assign           20.82 ms   2.8%   1224.8 us x 17
+   precondition     19.01 ms   2.5%   1117.9 us x 17
+   drive            11.90 ms   1.6%    700.2 us x 17
+   drain_rhs         1.36 ms   0.2%     80.2 us x 17
+   start_scale       1.00 ms   0.1%     58.8 us x 17
+   intensity         0.09 ms   0.0%     86.8 us x 1
+   dwell             0.07 ms   0.0%     67.5 us x 1
+191-210: pass sum 1353.0 ms; operator 548.6 (40.5%) ortho 729.6 (53.9%) start 75.4 (5.6%)
+   update          314.30 ms  23.2%    538.6 us x 583.5
+   dots            272.12 ms  20.1%    387.1 us x 703.0
+   pump            189.81 ms  14.0%    349.9 us x 542.5
+   fft_fwd         129.95 ms   9.6%    231.8 us x 560.5
+   coeffs          125.95 ms   9.3%    251.1 us x 501.5
+   fft_inv          96.58 ms   7.1%    172.3 us x 560.5
+   drain            90.14 ms   6.7%    166.2 us x 542.5
+   multiply         42.14 ms   3.1%     75.2 us x 560.5
+   warm             41.65 ms   3.1%   2450.2 us x 17.0
+   assign           17.24 ms   1.3%   1014.3 us x 17.0
+   precondition     15.82 ms   1.2%    930.6 us x 17.0
+   drive            15.45 ms   1.1%    908.8 us x 17.0
+   drain_rhs         1.35 ms   0.1%     79.3 us x 17.0
+   start_scale       1.00 ms   0.1%     59.0 us x 17.0
+   intensity         0.09 ms   0.0%     87.2 us x 1.0
+   dwell             0.07 ms   0.0%     68.2 us x 1.0
+361-390: pass sum 1045.5 ms; operator 416.2 (39.8%) ortho 561.6 (53.7%) start 69.5 (6.7%)
+   update          239.89 ms  22.9%    522.1 us x 459.5
+   dots            206.09 ms  19.7%    379.2 us x 543.5
+   pump            128.01 ms  12.2%    301.5 us x 424.5
+   fft_fwd         108.67 ms  10.4%    245.6 us x 442.5
+   coeffs           98.41 ms   9.4%    252.7 us x 389.5
+   fft_inv          76.03 ms   7.3%    171.8 us x 442.5
+   drain            70.19 ms   6.7%    165.3 us x 424.5
+   warm             40.56 ms   3.9%   2386.1 us x 17.0
+   multiply         33.34 ms   3.2%     75.3 us x 442.5
+   assign           17.19 ms   1.6%   1011.1 us x 17.0
+   precondition     15.85 ms   1.5%    932.2 us x 17.0
+   drive            10.61 ms   1.0%    624.0 us x 17.0
+   drain_rhs         1.36 ms   0.1%     80.1 us x 17.0
+   start_scale       1.00 ms   0.1%     58.9 us x 17.0
+   intensity         0.09 ms   0.0%     87.8 us x 1.0
+   dwell             0.07 ms   0.0%     68.0 us x 1.0
+392-400: pass sum 3011.3 ms; operator 1183.5 (39.3%) ortho 1754.5 (58.3%) start 71.0 (2.4%)
+   update          768.70 ms  25.5%    561.1 us x 1370
+   dots            670.26 ms  22.3%    391.3 us x 1713
+   pump            381.29 ms  12.7%    297.6 us x 1281
+   coeffs          300.22 ms  10.0%    251.7 us x 1193
+   fft_fwd         267.46 ms   8.9%    205.9 us x 1299
+   fft_inv         222.97 ms   7.4%    171.6 us x 1299
+   drain           213.77 ms   7.1%    166.9 us x 1281
+   multiply         98.03 ms   3.3%     75.5 us x 1299
+   warm             39.99 ms   1.3%   2352.3 us x 17
+   assign           15.35 ms   0.5%    902.9 us x 17
+   precondition     14.09 ms   0.5%    829.0 us x 17
+   drive            12.62 ms   0.4%    742.2 us x 17
+   drain_rhs         2.59 ms   0.1%    152.4 us x 17
+   start_scale       1.07 ms   0.0%     59.7 us x 18
+   fill              0.28 ms   0.0%    139.2 us x 2.0
+   copy              0.22 ms   0.0%    223.1 us x 1.0
+   intensity         0.09 ms   0.0%     86.6 us x 1
+   dwell             0.07 ms   0.0%     68.2 us x 1
+
+== passes1 (2 lanes): GPU passes per window (pass mode; medians per solve)
+3-20: pass sum 811.6 ms; operator 383.0 (47.2%) ortho 357.0 (44.0%) start 61.2 (7.5%)
+   update          156.17 ms  19.2%    767.4 us x 203.5
+   pump            112.28 ms  13.8%    602.0 us x 186.5
+   dots            112.02 ms  13.8%    541.1 us x 207.0
+   fft_fwd          83.33 ms  10.3%    407.5 us x 204.5
+   fft_inv          78.65 ms   9.7%    384.6 us x 204.5
+   drain            71.35 ms   8.8%    382.5 us x 186.5
+   coeffs           68.21 ms   8.4%    402.4 us x 169.5
+   multiply         37.37 ms   4.6%    182.7 us x 204.5
+   warm             36.74 ms   4.5%   2161.4 us x 17.0
+   assign           20.61 ms   2.5%   1212.2 us x 17.0
+   precondition     11.59 ms   1.4%    682.1 us x 17.0
+   drive             7.75 ms   1.0%    456.2 us x 17.0
+   drain_rhs         3.82 ms   0.5%    224.8 us x 17.0
+   start_scale       1.18 ms   0.1%     69.5 us x 17.0
+   intensity         0.06 ms   0.0%     59.1 us x 1.0
+   dwell             0.04 ms   0.0%     37.9 us x 1.0
+21-39: pass sum 1255.1 ms; operator 553.2 (44.1%) ortho 622.5 (49.6%) start 64.4 (5.1%)
+   update          271.83 ms  21.7%    921.5 us x 295
+   dots            211.89 ms  16.9%    588.6 us x 360
+   pump            172.91 ms  13.8%    631.1 us x 274
+   fft_fwd         125.81 ms  10.0%    430.8 us x 292
+   coeffs          116.06 ms   9.2%    460.5 us x 252
+   drain           104.72 ms   8.3%    382.2 us x 274
+   fft_inv         101.88 ms   8.1%    348.9 us x 292
+   multiply         47.86 ms   3.8%    163.9 us x 292
+   warm             37.01 ms   2.9%   2176.8 us x 17
+   assign           22.77 ms   1.8%   1339.6 us x 17
+   precondition     12.65 ms   1.0%    743.9 us x 17
+   drive             9.26 ms   0.7%    544.8 us x 17
+   drain_rhs         4.11 ms   0.3%    241.6 us x 17
+   start_scale       1.25 ms   0.1%     73.8 us x 17
+   intensity         0.06 ms   0.0%     57.9 us x 1
+   dwell             0.04 ms   0.0%     37.7 us x 1
+191-210: pass sum 2201.1 ms; operator 966.6 (43.9%) ortho 1180.9 (53.7%) start 64.2 (2.9%)
+   update          522.37 ms  23.7%    895.2 us x 583.5
+   dots            385.11 ms  17.5%    547.8 us x 703.0
+   pump            347.99 ms  15.8%    641.5 us x 542.5
+   coeffs          255.76 ms  11.6%    510.0 us x 501.5
+   fft_fwd         209.01 ms   9.5%    372.9 us x 560.5
+   drain           172.62 ms   7.8%    318.2 us x 542.5
+   fft_inv         166.69 ms   7.6%    297.4 us x 560.5
+   multiply         70.33 ms   3.2%    125.5 us x 560.5
+   warm             41.66 ms   1.9%   2450.3 us x 17.0
+   assign           17.69 ms   0.8%   1040.4 us x 17.0
+   precondition      9.20 ms   0.4%    541.4 us x 17.0
+   drive             8.77 ms   0.4%    515.9 us x 17.0
+   drain_rhs         2.99 ms   0.1%    175.7 us x 17.0
+   start_scale       1.45 ms   0.1%     85.2 us x 17.0
+   intensity         0.09 ms   0.0%     87.6 us x 1.0
+   dwell             0.07 ms   0.0%     66.6 us x 1.0
+361-390: pass sum 1694.5 ms; operator 712.0 (42.0%) ortho 905.5 (53.4%) start 66.0 (3.9%)
+   update          403.32 ms  23.8%    877.7 us x 459.5
+   dots            300.93 ms  17.8%    553.7 us x 543.5
+   pump            245.63 ms  14.5%    578.6 us x 424.5
+   coeffs          183.28 ms  10.8%    470.6 us x 389.5
+   fft_fwd         163.22 ms   9.6%    368.9 us x 442.5
+   drain           132.16 ms   7.8%    311.3 us x 424.5
+   fft_inv         118.94 ms   7.0%    268.8 us x 442.5
+   multiply         52.10 ms   3.1%    117.7 us x 442.5
+   warm             40.51 ms   2.4%   2382.6 us x 17.0
+   assign           17.99 ms   1.1%   1058.2 us x 17.0
+   precondition     10.46 ms   0.6%    615.1 us x 17.0
+   drive            10.11 ms   0.6%    594.9 us x 17.0
+   drain_rhs         3.35 ms   0.2%    197.1 us x 17.0
+   start_scale       1.38 ms   0.1%     81.4 us x 17.0
+   intensity         0.09 ms   0.0%     86.5 us x 1.0
+   dwell             0.07 ms   0.0%     66.8 us x 1.0
+392-400: pass sum 3840.3 ms; operator 1583.1 (41.2%) ortho 2201.2 (57.3%) start 64.6 (1.7%)
+   update          985.47 ms  25.7%    719.3 us x 1370
+   dots            790.01 ms  20.6%    461.2 us x 1713
+   pump            543.88 ms  14.2%    424.6 us x 1281
+   coeffs          409.02 ms  10.7%    342.9 us x 1193
+   fft_fwd         343.95 ms   9.0%    264.8 us x 1299
+   drain           287.27 ms   7.5%    224.3 us x 1281
+   fft_inv         285.84 ms   7.4%    220.0 us x 1299
+   multiply        122.11 ms   3.2%     94.0 us x 1299
+   warm             40.94 ms   1.1%   2408.0 us x 17
+   assign           16.70 ms   0.4%    982.6 us x 17
+   precondition      9.28 ms   0.2%    546.0 us x 17
+   drive             8.34 ms   0.2%    490.3 us x 17
+   drain_rhs         3.88 ms   0.1%    228.3 us x 17
+   start_scale       1.54 ms   0.0%     85.6 us x 18
+   fill              0.30 ms   0.0%    150.4 us x 2.0
+   copy              0.21 ms   0.0%    214.9 us x 1.0
+   intensity         0.09 ms   0.0%     89.1 us x 1
+   dwell             0.07 ms   0.0%     66.6 us x 1
+
+== lanes: passesl1 (1 lane) against passes1 (2 lanes), medians per window (ms)
+3-20: entry 1 lane 594.5 2 lanes 547.8 (x1.085); lanes stage 529.0 / 482.9; pass sum 514.3 / 811.6 (dispatches stretched x1.58 by sharing the GPU)
+21-39: entry 1 lane 862.3 2 lanes 788.7 (x1.093); lanes stage 796.4 / 723.4; pass sum 747.9 / 1255.1 (dispatches stretched x1.68 by sharing the GPU)
+191-210: entry 1 lane 1560.9 2 lanes 1348.2 (x1.158); lanes stage 1495.1 / 1282.8; pass sum 1353.0 / 2201.1 (dispatches stretched x1.63 by sharing the GPU)
+361-390: entry 1 lane 1213.9 2 lanes 1057.2 (x1.148); lanes stage 1148.8 / 992.2; pass sum 1045.5 / 1694.5 (dispatches stretched x1.62 by sharing the GPU)
+392-400: entry 1 lane 3506.6 2 lanes 3286.8 (x1.067); lanes stage 3420.5 / 3201.5; pass sum 3011.3 / 3840.3 (dispatches stretched x1.28 by sharing the GPU)
+
+== instr2 classes per window: calls per class (all classes of the window), cycles of 15 steps, classes done in one cycle; calls by class v (median over the window)
+3-20: calls median 11 max 19; cycles median 1 max 2; one cycle 98%; stagnated (641 calls) 0
+   by v: 0:6 1:8 2:8 3:10 4:12 5:13 6:14 7:12 8:12 9:12 10:12 11:11 12:11 13:11 14:11 15:11 16:11
+   per solve: basis vectors a step 6.141, dots dispatches a step 1.278 (DOT_BLOCK 8), vectors a formed update 9.97
+21-39: calls median 16 max 22; cycles median 1 max 2; one cycle 75%; stagnated (641 calls) 0
+   by v: 0:18 1:19 2:19 3:19 4:18 5:16 6:16 7:16 8:16 9:15 10:15 11:15 12:15 13:14 14:14 15:14 16:14
+   per solve: basis vectors a step 7.717, dots dispatches a step 1.442 (DOT_BLOCK 8), vectors a formed update 11.68
+191-210: calls median 32 max 55; cycles median 2 max 4; one cycle 3%; stagnated (641 calls) 0
+   by v: 0:34 1:35 2:40 3:39 4:39 5:40 6:36 7:33 8:32 9:30 10:32 11:31 12:28 13:28 14:27 15:28 16:26
+   per solve: basis vectors a step 7.465, dots dispatches a step 1.413 (DOT_BLOCK 8), vectors a formed update 12.32
+361-390: calls median 25 max 291; cycles median 2 max 19; one cycle 25%; stagnated (641 calls) 0
+   by v: 0:28 1:28 2:30 3:35 4:28 5:32 6:25 7:24 8:26 9:26 10:22 11:18 12:20 13:20 14:18 15:18 16:16
+   per solve: basis vectors a step 7.302, dots dispatches a step 1.399 (DOT_BLOCK 8), vectors a formed update 11.72
+392-400: calls median 27 max 641; cycles median 2 max 41; one cycle 14%; stagnated (641 calls) 8
+   by v: 0:28 1:26 2:34 3:468 4:50 5:275 6:27 7:24 8:27 9:32 10:27 11:25 12:27 13:25 14:27 15:22 16:25
+   per solve: basis vectors a step 7.754, dots dispatches a step 1.441 (DOT_BLOCK 8), vectors a formed update 13.65
+
+== calls against the recording's intensities: defect peak (W/m^2), fluid peak, defect miss of the constant, linear and quadratic extrapolation from the slabs before, per window medians
+3-20: calls 186 defect peak 2.420e+06 fluid peak 1.008e+06 miss 5.084e-03 / 1.696e-04 / 1.652e-05
+21-39: calls 274 defect peak 2.109e+06 fluid peak 8.986e+05 miss 4.968e-03 / 2.025e-04 / 2.178e-05
+191-210: calls 542 defect peak 3.152e+07 fluid peak 1.336e+05 miss 1.177e-01 / 1.720e-02 / 6.464e-03
+361-390: calls 424 defect peak 5.661e+06 fluid peak 1.303e+04 miss 8.902e-02 / 1.893e-02 / 3.410e-03
+392-400: calls 1281 defect peak 1.869e+07 fluid peak 9.947e+03 miss 6.248e-02 / 1.901e-02 / 5.343e-03
+corr(calls, log defect peak) over warm slabs 0.542
+corr(calls, log miss order 0) over warm slabs 0.341
+corr(calls, log miss order 1) over warm slabs 0.471
+corr(calls, log miss order 2) over warm slabs 0.517
+   slab 40: calls 283 defect peak 1.959e+06 misses 5.548e-03 / 2.984e-04 / 2.167e-05
+   slab 50: calls 292 defect peak 1.959e+06 misses 7.201e-03 / 4.797e-04 / 4.577e-05
+   slab 60: calls 421 defect peak 2.130e+06 misses 1.109e-02 / 8.141e-04 / 5.979e-05
+   slab 70: calls 485 defect peak 2.537e+06 misses 1.910e-02 / 1.461e-03 / 1.207e-04
+   slab 80: calls 465 defect peak 4.233e+06 misses 3.403e-02 / 2.856e-03 / 2.902e-04
+   slab 90: calls 511 defect peak 9.776e+06 misses 5.834e-02 / 5.480e-03 / 5.572e-04
+   slab 100: calls 574 defect peak 2.669e+07 misses 7.158e-02 / 4.731e-03 / 7.982e-04
+   slab 110: calls 571 defect peak 4.828e+07 misses 5.537e-03 / 1.244e-02 / 1.592e-03
+   slab 120: calls 496 defect peak 2.449e+07 misses 8.456e-02 / 5.202e-03 / 1.755e-03
+
+== exit slabs (instr2): stagnated classes (MAX_RESTARTS cycles, not accepted), refine stage, correction trips; wall from the stock1 slab lines
+slab 391: calls 740 stagnated [] (class wall summed 0 ms) checks 0 refinements 0 refine 0.0 ms true_res 0.0 ms correction trips 0 entry 1847 ms stock1 wall 1860 ms
+slab 392: calls 1024 stagnated [] (class wall summed 0 ms) checks 0 refinements 0 refine 0.0 ms true_res 0.0 ms correction trips 0 entry 2485 ms stock1 wall 2516 ms
+slab 393: calls 1298 stagnated [(3, 3.221e-05)] (class wall summed 1782 ms) checks 2 refinements 1 refine 18.7 ms true_res 16.4 ms correction trips 2 entry 3268 ms stock1 wall 3273 ms
+slab 394: calls 1044 stagnated [(3, 3.115e-05)] (class wall summed 1798 ms) checks 2 refinements 1 refine 19.1 ms true_res 15.1 ms correction trips 2 entry 2626 ms stock1 wall 2661 ms
+slab 395: calls 1281 stagnated [(5, 3.606e-05)] (class wall summed 1651 ms) checks 2 refinements 1 refine 18.8 ms true_res 14.6 ms correction trips 2 entry 3221 ms stock1 wall 3230 ms
+slab 396: calls 1208 stagnated [(3, 3.636e-05)] (class wall summed 1816 ms) checks 2 refinements 1 refine 18.9 ms true_res 14.8 ms correction trips 2 entry 3028 ms stock1 wall 3038 ms
+slab 397: calls 1785 stagnated [(3, 4.419e-05), (5, 3.799e-05)] (class wall summed 3632 ms) checks 4 refinements 2 refine 41.5 ms true_res 29.4 ms correction trips 6 entry 4431 ms stock1 wall 4488 ms
+slab 398: calls 2001 stagnated [(4, 2.503e-05), (5, 3.776e-05)] (class wall summed 5617 ms) checks 4 refinements 2 refine 37.5 ms true_res 28.8 ms correction trips 4 entry 4572 ms stock1 wall 4718 ms
+slab 399: calls 749 stagnated [] (class wall summed 0 ms) checks 0 refinements 0 refine 0.0 ms true_res 0.0 ms correction trips 0 entry 1823 ms stock1 wall 1839 ms
+slab 400: calls 1406 stagnated [] (class wall summed 0 ms) checks 0 refinements 0 refine 0.0 ms true_res 0.0 ms correction trips 0 entry 3485 ms stock1 wall 3510 ms
+stagnated classes over the run: 8, at slabs [393, 394, 395, 396, 397, 398]
+
+== exit slabs against the late rate (solve ms)
+stock1: late median 1066.1 ms; slabs 392-400 sum 29.28 s, excess over the late rate 19.69 s
+history1full: late median 642.6 ms; slabs 392-400 sum 6.63 s, excess over the late rate 0.85 s
+
+== variants against stock1: solve s over the same slabs, mid-window median solve ms and calls
+coarse2      slabs 0-210:   42.43 s against  231.34 s (-188.91 s, -81.7%) mid 248.8 ms 392 calls
+restart30    slabs 0-210:  260.92 s against  231.34 s ( +29.58 s, +12.8%) mid 1492.5 ms 466 calls
+restart8     slabs 0-210:  238.45 s against  231.34 s (  +7.11 s, +3.1%) mid 1407.6 ms 694 calls
+history0     slabs 0-210:  176.58 s against  231.34 s ( -54.75 s, -23.7%) mid 1185.1 ms 444 calls
+history1     slabs 0-210:  117.07 s against  231.34 s (-114.27 s, -49.4%) mid 814.5 ms 322 calls
+history1full slabs 0-400:  268.11 s against  471.30 s (-203.18 s, -43.1%) mid 834.4 ms 322 calls
+v40-lanes1   slabs 0-39:   28.22 s against   24.44 s (  +3.78 s, +15.5%) 
+v40-lanes2   slabs 0-39:   25.15 s against   24.44 s (  +0.71 s, +2.9%) 
+v40-lanes3   slabs 0-39:   25.72 s against   24.44 s (  +1.28 s, +5.2%) 
+v40-lanes4   slabs 0-39:   25.54 s against   24.44 s (  +1.10 s, +4.5%) 
+
+== non-determinism: instr1 against instr2 class lines (v lane calls trips residual formed accepted)
+first: solve 394 class 3: instr1 [3.0, 1.0, 582.0, 618.0, 7.951e-06, 1.0, 1.0] instr2 [3.0, 1.0, 641.0, 680.0, 3.115e-05, 0.0, 0.0]; own trips identical for 617, then instr1 [['k', 3.0], ['k', 4.0], ['F', 5.0]] instr2 [['k', 3.0], ['k', 4.0], ['k', 5.0], ['k', 6.0]]
+solve 394: classes [3]: 3 calls 582/641 r32 7.951e-06/3.115e-05 accepted 1/0
+solve 395: classes [3]: 3 calls 549/212 r32 7.758e-06/7.922e-06 accepted 1/1
+solve 396: classes [3, 5]: 3 calls 641/641 r32 3.770e-05/3.636e-05 accepted 0/0; 5 calls 277/100 r32 7.962e-06/7.471e-06 accepted 1/1
+solve 397: classes [3, 5]: 3 calls 641/641 r32 4.080e-05/4.419e-05 accepted 0/0; 5 calls 580/641 r32 7.850e-06/3.799e-05 accepted 1/0
+solve 398: classes [3, 5]: 3 calls 641/227 r32 4.189e-05/7.907e-06 accepted 0/1; 5 calls 343/641 r32 7.716e-06/3.776e-05 accepted 1/0
+solve 399: classes [3, 4, 5]: 3 calls 21/99 r32 7.556e-06/7.112e-06 accepted 1/1; 4 calls 83/276 r32 7.601e-06/7.778e-06 accepted 1/1; 5 calls 355/35 r32 5.990e-06/5.697e-06 accepted 1/1
+solve 400: classes [3, 4, 5]: 3 calls 641/468 r32 6.428e-05/7.315e-06 accepted 0/1; 4 calls 34/39 r32 7.924e-06/7.995e-06 accepted 1/1; 5 calls 641/532 r32 4.405e-05/7.065e-06 accepted 0/1
+
+# closed.py: closed forms of a mid solve (one lane) against 394 GB/s and 12.10 TFLOP/s
+n = 5898240 floats a class vector (23.59 MB); spectrum 23.65 MB; one mid solve: 542.5 steps, 7.465 basis vectors a step, 41 formed updates of 12.32 vectors
+dots      FMA   28.03 G  bytes  112.13 GB  time  272.12 ms    0.21 TFLOP/s   412.1 GB/s (104.6%)  floor  284.6 ms  above floor  -12.5 ms
+update    FMA   26.87 G  bytes  135.00 GB  time  314.30 ms    0.17 TFLOP/s   429.5 GB/s (109.0%)  floor  342.6 ms  above floor  -28.3 ms
+pump      FMA  255.98 G  bytes   38.43 GB  time  189.81 ms    2.70 TFLOP/s   202.5 GB/s (51.4%)  floor   97.5 ms  above floor   92.3 ms
+drain     FMA    0.00 G  bytes   38.43 GB  time   90.14 ms    0.00 TFLOP/s   426.3 GB/s (108.2%)  floor   97.5 ms  above floor   -7.4 ms
+fft_fwd   FMA   79.22 G  bytes   26.48 GB  time  129.95 ms    1.22 TFLOP/s   203.8 GB/s (51.7%)  floor   67.2 ms  above floor   62.7 ms
+fft_inv   FMA   79.22 G  bytes   26.48 GB  time   96.58 ms    1.64 TFLOP/s   274.2 GB/s (69.6%)  floor   67.2 ms  above floor   29.4 ms
+multiply  FMA    1.66 G  bytes   27.18 GB  time   42.14 ms    0.08 TFLOP/s   645.0 GB/s (163.7%)  floor   69.0 ms  above floor  -26.8 ms
+fft two passes (one an axis, VkFFT 2-D): 134.4 ms a direction, against 129.9 / 96.6 ms measured
+coeffs    21.5 kB of partials a dispatch: no bandwidth floor; 125.95 ms = 251 us x 501.5 (latency of a serial compensated sum of 720 terms a thread, slab.metal:463-488)
+
+streaming floor 1025.7 ms a mid solve (dots, update, pump, drain, ffts single pass, multiply); measured one lane 1353.0 ms, two lanes 1282.8 ms: 1.25x the floor
+one-lane pass time without coeffs 1227.0 ms: two lanes are 55.8 ms above it (the most the coeffs latency or more lanes can return at two lanes)
+one pass over the basis a step (dots fused into the update): saves the dots pass's basis reads, 95.5 GB = 242.5 ms at peak; measured dots 272.1 ms one lane, 258.0 ms scaled to two lanes
+
+# coarse_error.py: cold solves of recorded slabs on 768^2 and on 384^2 (x[::2], y[::2]), compared at the coarse pixels
+classes 17 table nodes (145, 241) window (768, 768) radius inf
+classes 17 table nodes (145, 241) window (384, 384) radius inf
+slab 30 D2: max|chi_c - chi_f| / max|chi_f| 2.502e-06 / max|chi_f - median chi_f| 1.032e-05 rms / rms(chi_f - median) 2.609e-06
+slab 30 D1: max|chi_c - chi_f| / max|chi_f| 1.214e-05 / max|chi_f - median chi_f| 1.109e-05 rms / rms(chi_f - median) 2.918e-06
+slab 200 D2: max|chi_c - chi_f| / max|chi_f| 7.382e-03 / max|chi_f - median chi_f| 3.710e-02 rms / rms(chi_f - median) 3.433e-03
+slab 200 D1: max|chi_c - chi_f| / max|chi_f| 3.505e-02 / max|chi_f - median chi_f| 3.592e-02 rms / rms(chi_f - median) 4.517e-03
+slab 380 D2: max|chi_c - chi_f| / max|chi_f| 5.276e-05 / max|chi_f - median chi_f| 6.150e-04 rms / rms(chi_f - median) 1.070e-04
+slab 380 D1: max|chi_c - chi_f| / max|chi_f| 3.040e-04 / max|chi_f - median chi_f| 6.757e-04 rms / rms(chi_f - median) 1.386e-04
