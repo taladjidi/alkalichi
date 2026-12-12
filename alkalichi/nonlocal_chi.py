@@ -234,11 +234,11 @@ class SlabState(NamedTuple):
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY, each
             in either form; chi_map starts the next slab from their extrapolation
             (see _start_coefficients).
-        intensity_sums: Power of the slab of deviation up to a constant of the grid (_intensity_sum: the sum of I
-            over a plane window, W/m^2; of r I over the radial nodes, W/m)
-            and of the slabs before it, newest first, up to SUMS_HELD (more than the
-            deviations held, whether or not the history is cut); () in a state built without
-            them, whose start is then unscaled (_start_coefficients).
+        intensity_sums: _intensity_sum of this slab and of the slabs before it, newest first, up
+            to SUMS_HELD (more than the deviations held, whether or not the history is cut):
+            the beams' power up to a constant of the grid (the sum of I over a plane window,
+            W/m^2; of r I over the radial nodes, W/m). () in a state built without them, whose
+            start is then unscaled (_start_coefficients).
     """
 
     deviation: Array | np.ndarray | cuda.DeviceArray
