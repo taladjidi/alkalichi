@@ -1,0 +1,270 @@
+===== instr2.log (progress lines dropped; prof solve and cycle lines kept for slabs 3, 100, 190 only)
+n 2048 P 1858 V,g (19, 10) nodes (145, 241) restart 15 max_restarts 40 march metal load (3.90283203125, 3.99365234375, 3.8642578125)
+prof radial leaf=512 levels=2 rows=1858 ranks=30,29, block=29 pixels=1858 classes=19 ground=10
+prof hodlr width=190 blocks=16 send_tasks=24 receive_tasks=59 threads=10 levels=2 leaf=512 rows=1858
+prof solve 1 total=19.571 drives=0.000 lookup=0.040 strength=0.276 dwell=0.108 inv_window=0.705 inv_narrow=0.148 rstart=0.000 form_start=0.160 fill=0.086 warm=1.102 states=0.004 blocks=2.543 block_mat_t=1.710 getrf_t=8.848 getri_t=11.683 cycles=10.219 batch=0.032 encode=0.075 run=10.090 gpu=8.905 between=0.000 widen=0.050 certify=3.653 check=3.649 chk_alloc=0.031 pump=0.396 pump_t=3.602 send=0.406 send_t=3.984 receive=2.590 receive_t=25.726 sent_alloc=0.002 residual=0.223 correct=0.000 corr_cycles=0.000 read_chi=0.617 dwell_product=0.103 entry=19.579 terms=0.000 threads=10 trips=2 checks=19 refinements=0 calls=324 class_calls=13,14,21,23,22,22,20,19,19,19,20,19,17,15,14,13,12,11,11 class_cycles=1,1,2,2,2,2,2,2,2,2,2,2,1,1,1,1,1,1,1
+prof cycle s=1 corr=0 i=0 active=19 dmax=17 dsum=290 batch=0.0210 encode=0.0413 run=7.8000 gpu=6.9239 kernel=0.0461 to_start=0.6712 to_return=0.2047
+prof cycle s=1 corr=0 i=1 active=10 dmax=6 dsum=34 batch=0.0105 encode=0.0332 run=2.2896 gpu=1.9815 kernel=0.0411 to_start=0.1498 to_return=0.1581
+prof solve 98 total=52.109 drives=0.001 lookup=0.038 strength=0.234 dwell=0.137 inv_window=0.804 inv_narrow=0.170 rstart=0.000 form_start=0.173 fill=0.117 warm=1.208 states=0.005 blocks=2.568 block_mat_t=1.995 getrf_t=8.835 getri_t=11.869 cycles=42.526 batch=0.069 encode=0.324 run=42.077 gpu=39.394 between=0.001 widen=0.141 certify=3.547 check=3.544 chk_alloc=0.032 pump=0.398 pump_t=3.659 send=0.387 send_t=3.770 receive=2.601 receive_t=25.772 sent_alloc=0.002 residual=0.122 correct=0.000 corr_cycles=0.000 read_chi=0.603 dwell_product=0.130 entry=52.111 terms=0.000 threads=10 trips=8 checks=19 refinements=0 calls=948 class_calls=126,83,65,32,80,35,46,36,62,31,48,27,67,67,21,24,22,56,20 class_cycles=8,6,4,3,6,3,4,3,5,2,3,2,5,5,2,2,2,4,2
+prof cycle s=98 corr=0 i=0 active=19 dmax=17 dsum=323 batch=0.0109 encode=0.0396 run=7.5686 gpu=6.7911 kernel=0.0410 to_start=0.6137 to_return=0.1633
+prof cycle s=98 corr=0 i=1 active=19 dmax=16 dsum=248 batch=0.0099 encode=0.0426 run=6.2660 gpu=5.9390 kernel=0.0461 to_start=0.1567 to_return=0.1703
+prof cycle s=98 corr=0 i=2 active=13 dmax=16 dsum=161 batch=0.0087 encode=0.0372 run=5.7483 gpu=5.4871 kernel=0.0341 to_start=0.1344 to_return=0.1266
+prof cycle s=98 corr=0 i=3 active=9 dmax=16 dsum=116 batch=0.0074 encode=0.0404 run=5.4614 gpu=5.1792 kernel=0.0279 to_start=0.1220 to_return=0.1599
+prof cycle s=98 corr=0 i=4 active=6 dmax=16 dsum=51 batch=0.0048 encode=0.0482 run=4.9794 gpu=4.7132 kernel=0.0278 to_start=0.1215 to_return=0.1443
+prof cycle s=98 corr=0 i=5 active=3 dmax=16 dsum=20 batch=0.0119 encode=0.0391 run=4.3667 gpu=4.0960 kernel=0.0451 to_start=0.1438 to_return=0.1266
+prof cycle s=98 corr=0 i=6 active=1 dmax=16 dsum=16 batch=0.0100 encode=0.0386 run=4.2788 gpu=4.0209 kernel=0.0394 to_start=0.1345 to_return=0.1233
+prof cycle s=98 corr=0 i=7 active=1 dmax=13 dsum=13 batch=0.0054 encode=0.0383 run=3.4074 gpu=3.1672 kernel=0.0302 to_start=0.1245 to_return=0.1155
+prof solve 188 total=34.559 drives=0.000 lookup=0.044 strength=0.255 dwell=0.116 inv_window=0.654 inv_narrow=0.130 rstart=0.000 form_start=0.180 fill=0.086 warm=1.185 states=0.005 blocks=2.700 block_mat_t=1.719 getrf_t=8.839 getri_t=11.943 cycles=25.204 batch=0.035 encode=0.234 run=24.901 gpu=23.082 between=0.001 widen=0.165 certify=3.348 check=3.346 chk_alloc=0.031 pump=0.346 pump_t=3.183 send=0.396 send_t=3.872 receive=2.461 receive_t=24.382 sent_alloc=0.002 residual=0.107 correct=0.000 corr_cycles=0.000 read_chi=0.610 dwell_product=0.109 entry=34.565 terms=0.000 threads=10 trips=5 checks=19 refinements=0 calls=729 class_calls=64,32,26,54,48,41,35,41,44,27,45,19,40,24,48,30,25,54,32 class_cycles=4,2,2,5,3,4,4,4,3,2,3,2,3,2,3,2,2,4,2
+prof cycle s=188 corr=0 i=0 active=19 dmax=17 dsum=323 batch=0.0090 encode=0.0418 run=7.4181 gpu=6.6677 kernel=0.0309 to_start=0.5478 to_return=0.2025
+prof cycle s=188 corr=0 i=1 active=19 dmax=16 dsum=253 batch=0.0069 encode=0.0472 run=6.4039 gpu=6.1013 kernel=0.0211 to_start=0.1212 to_return=0.1812
+prof cycle s=188 corr=0 i=2 active=11 dmax=16 dsum=122 batch=0.0073 encode=0.0472 run=5.7696 gpu=5.4799 kernel=0.0182 to_start=0.1175 to_return=0.1721
+prof cycle s=188 corr=0 i=3 active=6 dmax=15 dsum=29 batch=0.0071 encode=0.0530 run=4.3688 gpu=4.1249 kernel=0.0157 to_start=0.1106 to_return=0.1332
+prof cycle s=188 corr=0 i=4 active=1 dmax=2 dsum=2 batch=0.0051 encode=0.0450 run=0.9409 gpu=0.7085 kernel=0.0252 to_start=0.1154 to_return=0.1169
+march 9.54 s load (3.990234375, 4.01025390625, 3.87060546875)
+slab   0 loop    0.00 prop   0.00 chi_maps  308.98 solve   96.68 ctypes   96.58 calls  808 stages [23.96  0.    4.65  0.   49.99  0.83]
+slab   1 loop  176.70 prop   9.37 chi_maps  167.26 solve   19.19 ctypes   19.12 calls  238 stages [8.47 0.   3.72 0.   5.35 0.56]
+slab   2 loop   27.59 prop   7.34 chi_maps   20.18 solve   19.97 ctypes   19.90 calls  307 stages [9.48 0.   3.58 0.   4.92 0.6 ]
+slab   3 loop   27.34 prop   7.27 chi_maps   19.99 solve   19.76 ctypes   19.69 calls  324 stages [8.91 0.   3.65 0.   5.02 0.62]
+slab   4 loop   26.62 prop   7.66 chi_maps   18.88 solve   18.61 ctypes   18.54 calls  285 stages [7.46 0.   3.34 0.   5.29 0.6 ]
+slab   5 loop   25.80 prop   7.74 chi_maps   17.99 solve   17.78 ctypes   17.71 calls  237 stages [7.05 0.   3.41 0.   5.3  0.59]
+slab   6 loop   27.97 prop   7.64 chi_maps   20.27 solve   20.07 ctypes   20.01 calls  295 stages [8.99 0.   3.34 0.   5.24 0.6 ]
+slab   7 loop   27.55 prop   7.22 chi_maps   20.27 solve   20.05 ctypes   20.00 calls  255 stages [8.77 0.   3.35 0.   5.28 0.63]
+slab   8 loop   27.51 prop   7.61 chi_maps   19.83 solve   19.63 ctypes   19.57 calls  275 stages [8.45 0.   3.35 0.   5.25 0.64]
+slab   9 loop   26.86 prop   7.64 chi_maps   19.16 solve   18.97 ctypes   18.91 calls  255 stages [7.84 0.   3.37 0.   5.22 0.64]
+slab  10 loop   26.91 prop   7.59 chi_maps   19.18 solve   18.97 ctypes   18.91 calls  267 stages [8.15 0.   3.34 0.   5.41 0.62]
+slab  11 loop   27.21 prop   7.20 chi_maps   19.95 solve   19.74 ctypes   19.68 calls  241 stages [8.9  0.   3.34 0.   5.31 0.63]
+slab  12 loop   27.53 prop   7.66 chi_maps   19.81 solve   19.61 ctypes   19.56 calls  243 stages [8.85 0.   3.36 0.   5.32 0.61]
+slab  13 loop   27.08 prop   7.61 chi_maps   19.41 solve   19.22 ctypes   19.16 calls  217 stages [7.99 0.   3.32 0.   5.32 0.64]
+slab  14 loop   25.92 prop   7.14 chi_maps   18.71 solve   18.52 ctypes   18.42 calls  240 stages [7.21 0.   3.36 0.   5.36 0.65]
+slab  15 loop   27.34 prop   7.35 chi_maps   19.92 solve   19.71 ctypes   19.65 calls  235 stages [8.66 0.   3.33 0.   5.45 0.67]
+slab  16 loop   28.82 prop   7.65 chi_maps   21.10 solve   20.89 ctypes   20.81 calls  243 stages [9.86 0.   3.35 0.   5.52 0.62]
+slab  17 loop   26.74 prop   7.70 chi_maps   18.96 solve   18.74 ctypes   18.68 calls  224 stages [6.98 0.   3.35 0.   5.61 0.68]
+slab  18 loop   25.72 prop   7.63 chi_maps   18.02 solve   17.83 ctypes   17.76 calls  242 stages [7.25 0.   3.36 0.   5.11 0.65]
+slab  19 loop   26.07 prop   7.62 chi_maps   18.39 solve   18.20 ctypes   18.14 calls  228 stages [7.4  0.   3.35 0.   5.36 0.63]
+slab  20 loop   28.50 prop   7.62 chi_maps   20.74 solve   20.56 ctypes   20.49 calls  249 stages [9.17 0.   3.39 0.   5.37 0.66]
+slab  21 loop   28.11 prop   7.65 chi_maps   20.40 solve   20.21 ctypes   20.15 calls  242 stages [8.8  0.   3.33 0.   5.38 0.67]
+slab  22 loop   25.75 prop   7.15 chi_maps   18.53 solve   18.35 ctypes   18.28 calls  238 stages [7.48 0.   3.38 0.   5.39 0.67]
+slab  23 loop   27.93 prop   7.74 chi_maps   20.11 solve   19.85 ctypes   19.78 calls  244 stages [8.25 0.   3.74 0.   5.42 0.68]
+slab  24 loop   27.96 prop   7.72 chi_maps   20.16 solve   19.90 ctypes   19.81 calls  268 stages [8.75 0.   3.41 0.   5.42 0.69]
+slab  25 loop   27.68 prop   7.33 chi_maps   20.27 solve   20.00 ctypes   19.92 calls  249 stages [8.92 0.   3.72 0.   5.33 0.66]
+slab  26 loop   26.85 prop   7.37 chi_maps   19.40 solve   19.19 ctypes   19.10 calls  259 stages [7.71 0.   3.4  0.   5.69 0.67]
+slab  27 loop   26.45 prop   7.28 chi_maps   19.10 solve   18.88 ctypes   18.81 calls  258 stages [7.93 0.   3.45 0.   5.24 0.67]
+slab  28 loop   28.12 prop   7.75 chi_maps   20.29 solve   20.05 ctypes   19.96 calls  246 stages [8.61 0.   3.43 0.   5.37 0.68]
+slab  29 loop   28.60 prop   7.24 chi_maps   21.30 solve   21.11 ctypes   21.05 calls  298 stages [10.08  0.    3.46  0.    5.38  0.65]
+slab  30 loop   26.83 prop   7.21 chi_maps   19.48 solve   19.26 ctypes   19.19 calls  277 stages [8.33 0.   3.43 0.   5.38 0.61]
+slab  31 loop   28.41 prop   7.66 chi_maps   20.69 solve   20.50 ctypes   20.44 calls  284 stages [9.71 0.   3.37 0.   5.31 0.63]
+slab  32 loop   27.24 prop   7.24 chi_maps   19.93 solve   19.71 ctypes   19.63 calls  308 stages [8.82 0.   3.34 0.   5.33 0.66]
+slab  33 loop   27.91 prop   7.27 chi_maps   20.57 solve   20.37 ctypes   20.31 calls  299 stages [9.48 0.   3.34 0.   5.37 0.63]
+slab  34 loop   29.67 prop   7.58 chi_maps   22.02 solve   21.84 ctypes   21.77 calls  324 stages [9.97 0.   3.35 0.   5.47 0.67]
+slab  35 loop   27.70 prop   7.16 chi_maps   20.48 solve   20.29 ctypes   20.23 calls  305 stages [9.26 0.   3.33 0.   5.5  0.68]
+slab  36 loop   27.65 prop   7.71 chi_maps   19.88 solve   19.67 ctypes   19.60 calls  289 stages [8.19 0.   3.37 0.   5.44 0.67]
+slab  37 loop   26.99 prop   7.70 chi_maps   19.23 solve   19.03 ctypes   18.97 calls  273 stages [8.05 0.   3.38 0.   5.06 0.61]
+slab  38 loop   26.98 prop   7.61 chi_maps   19.31 solve   19.11 ctypes   19.04 calls  209 stages [7.65 0.   3.36 0.   5.42 0.63]
+slab  39 loop   28.31 prop   7.64 chi_maps   20.60 solve   20.41 ctypes   20.35 calls  281 stages [8.73 0.   3.76 0.   5.33 0.66]
+slab  40 loop   28.66 prop   7.59 chi_maps   20.95 solve   20.77 ctypes   20.70 calls  316 stages [9.13 0.   3.45 0.   5.47 0.66]
+slab  41 loop   27.74 prop   7.24 chi_maps   20.44 solve   20.25 ctypes   20.19 calls  306 stages [9.11 0.   3.46 0.   5.55 0.63]
+slab  42 loop   28.45 prop   7.68 chi_maps   20.71 solve   20.52 ctypes   20.45 calls  296 stages [8.94 0.   3.37 0.   5.55 0.63]
+slab  43 loop   28.71 prop   7.24 chi_maps   21.39 solve   21.14 ctypes   21.07 calls  302 stages [9.81 0.   3.37 0.   5.43 0.61]
+slab  44 loop   26.90 prop   7.24 chi_maps   19.59 solve   19.41 ctypes   19.34 calls  301 stages [8.53 0.   3.41 0.   5.4  0.6 ]
+slab  45 loop   27.07 prop   7.63 chi_maps   19.37 solve   19.18 ctypes   19.12 calls  291 stages [8.23 0.   3.35 0.   5.47 0.64]
+slab  46 loop   27.46 prop   7.66 chi_maps   19.74 solve   19.56 ctypes   19.49 calls  275 stages [8.24 0.   3.34 0.   5.37 0.63]
+slab  47 loop   29.43 prop   7.25 chi_maps   22.12 solve   21.93 ctypes   21.87 calls  286 stages [9.22 0.   3.87 0.   5.8  0.61]
+slab  48 loop   27.47 prop   7.74 chi_maps   19.67 solve   19.48 ctypes   19.41 calls  290 stages [8.55 0.   3.36 0.   5.44 0.66]
+slab  49 loop   31.79 prop   7.19 chi_maps   24.55 solve   24.36 ctypes   24.30 calls  320 stages [12.94  0.    3.42  0.    5.54  0.58]
+slab  50 loop   26.27 prop   7.28 chi_maps   18.79 solve   18.51 ctypes   18.43 calls  267 stages [7.5  0.   3.57 0.   5.37 0.55]
+slab  51 loop   30.19 prop   7.74 chi_maps   22.38 solve   22.15 ctypes   22.08 calls  287 stages [10.76  0.    3.57  0.    5.22  0.61]
+slab  52 loop   28.36 prop   7.43 chi_maps   20.87 solve   20.66 ctypes   20.60 calls  232 stages [9.74 0.   3.48 0.   5.32 0.6 ]
+slab  53 loop   32.12 prop   7.26 chi_maps   24.80 solve   24.60 ctypes   24.54 calls  331 stages [13.38  0.    3.53  0.    5.23  0.61]
+slab  54 loop   34.09 prop   7.12 chi_maps   26.89 solve   26.69 ctypes   26.62 calls  373 stages [15.21  0.    3.54  0.    5.45  0.63]
+slab  55 loop   30.36 prop   7.42 chi_maps   22.87 solve   22.66 ctypes   22.59 calls  369 stages [11.15  0.    3.56  0.    5.43  0.63]
+slab  56 loop   40.02 prop   7.14 chi_maps   32.82 solve   32.62 ctypes   32.54 calls  495 stages [20.59  0.    3.41  0.    5.46  0.68]
+slab  57 loop   37.69 prop   7.48 chi_maps   30.14 solve   29.96 ctypes   29.89 calls  482 stages [18.29  0.    3.44  0.    5.45  0.68]
+slab  58 loop   36.68 prop   7.12 chi_maps   29.48 solve   29.23 ctypes   29.14 calls  457 stages [17.61  0.    3.41  0.    5.52  0.62]
+slab  59 loop   43.37 prop   7.28 chi_maps   36.02 solve   35.79 ctypes   35.72 calls  556 stages [23.85  0.    3.44  0.    5.27  0.62]
+slab  60 loop   37.43 prop   7.35 chi_maps   29.94 solve   29.73 ctypes   29.65 calls  393 stages [17.95  0.    3.41  0.    5.5   0.62]
+slab  61 loop   37.23 prop   7.35 chi_maps   29.82 solve   29.62 ctypes   29.55 calls  468 stages [18.01  0.    3.4   0.    5.42  0.65]
+slab  62 loop   51.35 prop   7.24 chi_maps   44.03 solve   43.78 ctypes   43.69 calls  518 stages [30.92  0.    3.36  0.    5.61  0.67]
+slab  63 loop   51.99 prop   7.31 chi_maps   44.61 solve   44.41 ctypes   44.34 calls  569 stages [31.78  0.    3.34  0.    5.46  0.64]
+slab  64 loop   47.60 prop   7.23 chi_maps   40.30 solve   40.10 ctypes   40.01 calls  526 stages [27.74  0.    3.49  0.    5.42  0.58]
+slab  65 loop   56.12 prop   7.19 chi_maps   48.86 solve   48.64 ctypes   48.58 calls  573 stages [35.9   0.    3.38  0.    5.35  0.6 ]
+slab  66 loop   35.17 prop   7.27 chi_maps   27.84 solve   27.63 ctypes   27.56 calls  424 stages [16.03  0.    3.33  0.    5.39  0.65]
+slab  67 loop   48.48 prop   7.15 chi_maps   41.27 solve   41.08 ctypes   41.02 calls  542 stages [28.36  0.    3.35  0.    5.57  0.67]
+slab  68 loop   51.40 prop   7.23 chi_maps   44.10 solve   43.90 ctypes   43.83 calls  484 stages [31.2   0.    3.36  0.    5.45  0.66]
+slab  69 loop   64.15 prop   7.20 chi_maps   56.89 solve   56.69 ctypes   56.64 calls  768 stages [43.33  0.    3.33  0.    5.49  0.65]
+slab  70 loop   43.62 prop   7.33 chi_maps   36.14 solve   35.95 ctypes   35.88 calls  621 stages [23.43  0.    3.49  0.    5.44  0.65]
+slab  71 loop   68.09 prop   7.26 chi_maps   60.76 solve   60.57 ctypes   60.51 calls  986 stages [46.85  0.    3.34  0.    5.52  0.66]
+slab  72 loop   65.34 prop   7.22 chi_maps   58.06 solve   57.85 ctypes   57.77 calls  938 stages [44.39  0.    3.37  0.    5.4   0.66]
+slab  73 loop   63.39 prop   7.14 chi_maps   56.19 solve   56.00 ctypes   55.92 calls  855 stages [42.33  0.    3.42  0.    5.6   0.66]
+slab  74 loop   58.31 prop   7.17 chi_maps   51.07 solve   50.89 ctypes   50.82 calls  781 stages [37.74  0.    3.33  0.    5.43  0.66]
+slab  75 loop   76.27 prop   7.12 chi_maps   69.08 solve   68.88 ctypes   68.82 calls  750 stages [54.08  0.    3.33  0.    5.64  0.64]
+slab  76 loop   55.74 prop   7.18 chi_maps   48.49 solve   48.30 ctypes   48.22 calls  783 stages [35.56  0.    3.47  0.    5.44  0.63]
+slab  77 loop   53.54 prop   7.12 chi_maps   46.35 solve   46.14 ctypes   46.08 calls  902 stages [33.81  0.    3.38  0.    5.17  0.62]
+slab  78 loop   48.26 prop   7.10 chi_maps   41.09 solve   40.88 ctypes   40.80 calls  665 stages [28.49  0.    3.56  0.    5.25  0.59]
+slab  79 loop   51.40 prop   7.12 chi_maps   44.22 solve   44.00 ctypes   43.93 calls  738 stages [31.54  0.    3.39  0.    5.2   0.64]
+slab  80 loop   47.91 prop   7.17 chi_maps   40.58 solve   40.32 ctypes   40.24 calls  827 stages [28.04  0.    3.45  0.    5.29  0.67]
+slab  81 loop   60.12 prop   7.18 chi_maps   52.86 solve   52.66 ctypes   52.59 calls  798 stages [39.17  0.    3.35  0.    5.45  0.67]
+slab  82 loop   57.42 prop   7.18 chi_maps   50.18 solve   49.98 ctypes   49.90 calls  857 stages [37.26  0.    3.33  0.    5.4   0.66]
+slab  83 loop   72.87 prop   7.29 chi_maps   65.51 solve   65.26 ctypes   65.20 calls 1024 stages [51.17  0.    3.48  0.    5.38  0.63]
+slab  84 loop   63.99 prop   7.22 chi_maps   56.71 solve   56.52 ctypes   56.45 calls  946 stages [43.15  0.    3.35  0.    5.43  0.69]
+slab  85 loop   54.40 prop   7.13 chi_maps   47.20 solve   46.98 ctypes   46.92 calls  919 stages [33.73  0.    3.43  0.    5.47  0.63]
+slab  86 loop   82.47 prop   7.17 chi_maps   75.22 solve   74.97 ctypes   74.88 calls 1213 stages [60.58  0.    3.58  0.    5.39  0.53]
+slab  87 loop   52.25 prop   7.34 chi_maps   44.81 solve   44.47 ctypes   44.36 calls  747 stages [29.65  0.    5.89  0.    5.37  0.61]
+slab  88 loop   64.42 prop   7.33 chi_maps   56.99 solve   56.70 ctypes   56.62 calls 1053 stages [42.56  0.    3.83  0.    5.84  0.6 ]
+slab  89 loop   50.11 prop   7.22 chi_maps   42.80 solve   42.53 ctypes   42.42 calls  916 stages [29.8   0.    3.74  0.    5.4   0.59]
+slab  90 loop   60.97 prop   7.24 chi_maps   53.56 solve   53.27 ctypes   53.18 calls  824 stages [40.17  0.    3.47  0.    5.33  0.6 ]
+slab  91 loop   63.27 prop   7.27 chi_maps   55.92 solve   55.65 ctypes   55.55 calls 1045 stages [42.03  0.    3.65  0.    5.32  0.64]
+slab  92 loop   57.23 prop   7.35 chi_maps   49.79 solve   49.54 ctypes   49.45 calls  882 stages [36.84  0.    3.5   0.    5.34  0.65]
+slab  93 loop   61.83 prop   7.22 chi_maps   54.53 solve   54.27 ctypes   54.18 calls  847 stages [41.01  0.    3.66  0.    5.44  0.61]
+slab  94 loop   63.63 prop   7.40 chi_maps   56.16 solve   55.90 ctypes   55.82 calls 1149 stages [42.7   0.    3.54  0.    5.18  0.67]
+slab  95 loop   53.63 prop   7.32 chi_maps   46.23 solve   45.99 ctypes   45.90 calls 1007 stages [33.49  0.    3.49  0.    5.17  0.66]
+slab  96 loop   66.51 prop   7.10 chi_maps   59.34 solve   59.12 ctypes   59.04 calls 1130 stages [45.44  0.    3.46  0.    5.38  0.66]
+slab  97 loop   45.27 prop   7.32 chi_maps   37.87 solve   37.64 ctypes   37.55 calls  788 stages [25.61  0.    3.34  0.    5.42  0.65]
+slab  98 loop   65.11 prop   7.53 chi_maps   57.50 solve   57.23 ctypes   57.15 calls 1140 stages [44.06  0.    3.38  0.    5.41  0.62]
+slab  99 loop   49.47 prop   7.38 chi_maps   42.01 solve   41.72 ctypes   41.64 calls  825 stages [29.3   0.    3.5   0.    5.49  0.64]
+slab 100 loop   60.25 prop   7.49 chi_maps   52.58 solve   52.29 ctypes   52.20 calls  948 stages [39.39  0.    3.54  0.    5.29  0.6 ]
+slab 101 loop   60.72 prop   7.14 chi_maps   53.50 solve   53.25 ctypes   53.15 calls  913 stages [40.28  0.    3.38  0.    5.09  0.68]
+slab 102 loop   43.87 prop   7.14 chi_maps   36.66 solve   36.44 ctypes   36.36 calls  635 stages [24.75  0.    3.37  0.    5.14  0.63]
+slab 103 loop   57.70 prop   7.24 chi_maps   50.38 solve   50.11 ctypes   50.02 calls  937 stages [37.52  0.    3.28  0.    5.07  0.68]
+slab 104 loop   62.01 prop   7.25 chi_maps   54.69 solve   54.44 ctypes   54.37 calls 1210 stages [41.33  0.    3.88  0.    5.07  0.61]
+slab 105 loop   55.71 prop   7.18 chi_maps   48.43 solve   48.15 ctypes   48.04 calls 1049 stages [35.33  0.    3.57  0.    5.32  0.61]
+slab 106 loop   61.49 prop   7.25 chi_maps   54.14 solve   53.86 ctypes   53.77 calls 1053 stages [40.99  0.    3.48  0.    5.41  0.59]
+slab 107 loop   53.52 prop   7.25 chi_maps   46.19 solve   45.92 ctypes   45.83 calls  984 stages [33.3   0.    3.65  0.    5.13  0.63]
+slab 108 loop   63.20 prop   7.29 chi_maps   55.83 solve   55.58 ctypes   55.50 calls 1151 stages [42.7   0.    3.46  0.    5.27  0.6 ]
+slab 109 loop   53.93 prop   7.17 chi_maps   46.69 solve   46.43 ctypes   46.33 calls  846 stages [33.28  0.    3.44  0.    5.14  0.64]
+slab 110 loop   55.95 prop   7.22 chi_maps   48.58 solve   48.37 ctypes   48.29 calls 1074 stages [35.57  0.    3.33  0.    5.38  0.64]
+slab 111 loop   48.15 prop   6.79 chi_maps   41.29 solve   41.00 ctypes   40.91 calls  804 stages [28.49  0.    3.72  0.    5.47  0.59]
+slab 112 loop   58.20 prop   7.24 chi_maps   50.87 solve   50.63 ctypes   50.55 calls 1124 stages [37.66  0.    3.47  0.    5.3   0.64]
+slab 113 loop   53.46 prop   7.24 chi_maps   46.14 solve   45.84 ctypes   45.74 calls 1057 stages [32.93  0.    3.48  0.    5.55  0.63]
+slab 114 loop   61.56 prop   7.28 chi_maps   54.19 solve   53.93 ctypes   53.85 calls 1109 stages [40.61  0.    3.56  0.    5.39  0.6 ]
+slab 115 loop   57.60 prop   7.24 chi_maps   50.27 solve   50.00 ctypes   49.90 calls  903 stages [37.2   0.    3.5   0.    5.16  0.65]
+slab 116 loop   53.76 prop   7.40 chi_maps   46.28 solve   46.01 ctypes   45.92 calls  983 stages [33.51  0.    3.66  0.    5.45  0.6 ]
+slab 117 loop   44.72 prop   7.35 chi_maps   37.29 solve   37.02 ctypes   36.92 calls  847 stages [24.93  0.    3.51  0.    5.3   0.65]
+slab 118 loop   53.88 prop   7.27 chi_maps   46.54 solve   46.32 ctypes   46.26 calls 1032 stages [33.7   0.    3.43  0.    5.51  0.63]
+slab 119 loop   50.98 prop   7.32 chi_maps   43.59 solve   43.39 ctypes   43.31 calls  807 stages [30.7   0.    3.41  0.    5.47  0.63]
+slab 120 loop   48.37 prop   7.32 chi_maps   40.86 solve   40.56 ctypes   40.47 calls  746 stages [27.69  0.    3.82  0.    5.51  0.64]
+slab 121 loop   53.94 prop   7.37 chi_maps   46.47 solve   46.19 ctypes   46.08 calls  761 stages [31.54  0.    3.94  0.    5.55  0.58]
+slab 122 loop   51.48 prop   7.34 chi_maps   44.05 solve   43.78 ctypes   43.71 calls 1013 stages [30.34  0.    3.48  0.    6.26  0.64]
+slab 123 loop   53.95 prop   7.34 chi_maps   46.53 solve   46.27 ctypes   46.19 calls  924 stages [33.84  0.    3.53  0.    5.19  0.59]
+slab 124 loop   63.45 prop   7.28 chi_maps   56.07 solve   55.78 ctypes   55.67 calls 1077 stages [42.61  0.    3.44  0.    5.51  0.58]
+slab 125 loop   52.75 prop   7.22 chi_maps   45.44 solve   45.16 ctypes   45.07 calls  733 stages [32.53  0.    3.43  0.    5.42  0.62]
+slab 126 loop   57.73 prop   7.23 chi_maps   50.42 solve   50.12 ctypes   50.02 calls  959 stages [36.58  0.    3.41  0.    5.88  0.59]
+slab 127 loop   52.84 prop   7.26 chi_maps   45.49 solve   45.22 ctypes   45.13 calls  863 stages [32.41  0.    3.44  0.    5.09  0.6 ]
+slab 128 loop   46.00 prop   7.11 chi_maps   38.83 solve   38.60 ctypes   38.50 calls  727 stages [26.65  0.    3.43  0.    5.09  0.61]
+slab 129 loop   54.58 prop   7.25 chi_maps   47.25 solve   47.00 ctypes   46.92 calls  951 stages [33.86  0.    3.46  0.    5.36  0.66]
+slab 130 loop   44.07 prop   6.97 chi_maps   36.93 solve   36.67 ctypes   36.57 calls  694 stages [24.22  0.    3.42  0.    5.46  0.63]
+slab 131 loop   49.88 prop   6.75 chi_maps   43.04 solve   42.77 ctypes   42.67 calls  958 stages [30.24  0.    3.35  0.    5.27  0.71]
+slab 132 loop   58.60 prop   7.21 chi_maps   51.31 solve   51.05 ctypes   50.95 calls 1181 stages [38.6   0.    3.39  0.    5.32  0.56]
+slab 133 loop   58.33 prop   7.19 chi_maps   51.06 solve   50.83 ctypes   50.75 calls  922 stages [38.1   0.    3.32  0.    4.98  0.61]
+slab 134 loop   53.72 prop   7.26 chi_maps   46.37 solve   46.10 ctypes   46.00 calls  932 stages [33.38  0.    3.61  0.    5.05  0.64]
+slab 135 loop   49.00 prop   7.32 chi_maps   41.58 solve   41.29 ctypes   41.21 calls  865 stages [28.74  0.    3.75  0.    5.38  0.65]
+slab 136 loop   49.66 prop   7.24 chi_maps   42.34 solve   42.06 ctypes   41.97 calls  851 stages [29.81  0.    3.39  0.    5.27  0.63]
+slab 137 loop   46.82 prop   7.12 chi_maps   39.61 solve   39.34 ctypes   39.27 calls  856 stages [27.3   0.    3.67  0.    5.07  0.6 ]
+slab 138 loop   45.47 prop   7.17 chi_maps   38.22 solve   37.99 ctypes   37.92 calls  753 stages [25.95  0.    3.58  0.    5.23  0.59]
+slab 139 loop   45.62 prop   7.06 chi_maps   38.48 solve   38.24 ctypes   38.16 calls  735 stages [26.07  0.    3.49  0.    5.34  0.62]
+slab 140 loop   47.90 prop   7.16 chi_maps   40.57 solve   40.31 ctypes   40.24 calls  834 stages [28.18  0.    3.53  0.    5.16  0.59]
+slab 141 loop   49.33 prop   7.27 chi_maps   41.97 solve   41.69 ctypes   41.61 calls  995 stages [29.6   0.    3.47  0.    5.37  0.56]
+slab 142 loop   55.65 prop   7.22 chi_maps   48.34 solve   48.05 ctypes   47.96 calls  873 stages [35.51  0.    3.46  0.    5.35  0.58]
+slab 143 loop   52.27 prop   7.30 chi_maps   44.87 solve   44.59 ctypes   44.50 calls  870 stages [31.87  0.    3.73  0.    5.51  0.6 ]
+slab 144 loop   43.38 prop   7.36 chi_maps   35.92 solve   35.65 ctypes   35.57 calls  744 stages [23.24  0.    3.66  0.    5.38  0.63]
+slab 145 loop   53.76 prop   7.27 chi_maps   46.41 solve   46.14 ctypes   46.07 calls  753 stages [33.49  0.    3.51  0.    5.34  0.62]
+slab 146 loop   43.45 prop   7.30 chi_maps   36.07 solve   35.79 ctypes   35.71 calls  740 stages [23.53  0.    3.57  0.    5.28  0.6 ]
+slab 147 loop   46.75 prop   7.26 chi_maps   39.40 solve   39.12 ctypes   39.03 calls  783 stages [27.16  0.    3.42  0.    5.39  0.62]
+slab 148 loop   42.54 prop   7.19 chi_maps   35.26 solve   34.99 ctypes   34.92 calls  680 stages [23.18  0.    3.49  0.    5.21  0.57]
+slab 149 loop   48.62 prop   7.21 chi_maps   41.34 solve   41.07 ctypes   40.98 calls  850 stages [28.79  0.    3.34  0.    5.36  0.62]
+slab 150 loop   57.17 prop   7.20 chi_maps   49.83 solve   49.60 ctypes   49.53 calls  900 stages [36.77  0.    3.34  0.    5.42  0.66]
+slab 151 loop   51.99 prop   7.22 chi_maps   44.70 solve   44.45 ctypes   44.36 calls  854 stages [31.31  0.    3.96  0.    5.4   0.59]
+slab 152 loop   61.49 prop   7.21 chi_maps   54.20 solve   53.92 ctypes   53.84 calls  958 stages [40.78  0.    3.5   0.    5.35  0.61]
+slab 153 loop   46.33 prop   7.17 chi_maps   39.08 solve   38.82 ctypes   38.74 calls  689 stages [26.77  0.    3.69  0.    5.03  0.6 ]
+slab 154 loop   53.58 prop   7.21 chi_maps   46.28 solve   46.01 ctypes   45.93 calls  854 stages [32.85  0.    3.52  0.    5.33  0.62]
+slab 155 loop   37.15 prop   7.11 chi_maps   29.96 solve   29.70 ctypes   29.61 calls  630 stages [18.45  0.    3.38  0.    5.12  0.64]
+slab 156 loop   43.86 prop   7.11 chi_maps   36.68 solve   36.43 ctypes   36.36 calls  717 stages [24.99  0.    3.35  0.    5.04  0.62]
+slab 157 loop   41.39 prop   7.12 chi_maps   34.20 solve   33.98 ctypes   33.90 calls  651 stages [22.51  0.    3.35  0.    5.06  0.64]
+slab 158 loop   39.61 prop   7.20 chi_maps   32.32 solve   32.06 ctypes   31.98 calls  559 stages [20.5   0.    3.37  0.    5.07  0.65]
+slab 159 loop   45.83 prop   7.27 chi_maps   38.47 solve   38.20 ctypes   38.10 calls  842 stages [26.19  0.    3.64  0.    5.12  0.61]
+slab 160 loop   43.85 prop   7.33 chi_maps   36.36 solve   36.13 ctypes   36.06 calls  736 stages [24.24  0.    3.3   0.    5.39  0.63]
+slab 161 loop   57.83 prop   7.25 chi_maps   50.51 solve   50.25 ctypes   50.17 calls  867 stages [36.84  0.    3.45  0.    5.56  0.62]
+slab 162 loop   43.97 prop   7.18 chi_maps   36.72 solve   36.47 ctypes   36.40 calls  809 stages [24.62  0.    3.34  0.    5.3   0.62]
+slab 163 loop   56.01 prop   7.27 chi_maps   48.66 solve   48.42 ctypes   48.33 calls  729 stages [35.56  0.    3.31  0.    5.39  0.64]
+slab 164 loop   38.37 prop   7.24 chi_maps   31.06 solve   30.81 ctypes   30.74 calls  668 stages [19.28  0.    3.31  0.    5.48  0.61]
+slab 165 loop   47.74 prop   7.23 chi_maps   40.44 solve   40.23 ctypes   40.14 calls  764 stages [27.99  0.    3.3   0.    5.36  0.64]
+slab 166 loop   39.50 prop   7.24 chi_maps   32.20 solve   32.00 ctypes   31.93 calls  589 stages [19.96  0.    3.31  0.    5.52  0.62]
+slab 167 loop   45.30 prop   7.24 chi_maps   37.99 solve   37.77 ctypes   37.68 calls  650 stages [25.48  0.    3.4   0.    5.33  0.64]
+slab 168 loop   50.65 prop   7.15 chi_maps   43.42 solve   43.20 ctypes   43.14 calls  830 stages [30.75  0.    3.29  0.    5.3   0.63]
+slab 169 loop   45.39 prop   7.23 chi_maps   38.09 solve   37.90 ctypes   37.82 calls  754 stages [25.78  0.    3.29  0.    5.28  0.64]
+slab 170 loop   52.33 prop   7.13 chi_maps   45.06 solve   44.86 ctypes   44.79 calls  985 stages [32.7   0.    3.3   0.    5.33  0.59]
+slab 171 loop   43.48 prop   7.22 chi_maps   36.20 solve   35.97 ctypes   35.90 calls  662 stages [23.47  0.    3.43  0.    5.64  0.64]
+slab 172 loop   43.57 prop   7.27 chi_maps   36.23 solve   36.02 ctypes   35.95 calls  750 stages [24.56  0.    3.3   0.    5.09  0.61]
+slab 173 loop   36.05 prop   7.26 chi_maps   28.71 solve   28.45 ctypes   28.35 calls  601 stages [17.05  0.    3.53  0.    5.04  0.57]
+slab 174 loop   42.63 prop   7.14 chi_maps   35.42 solve   35.19 ctypes   35.11 calls  754 stages [23.9   0.    3.34  0.    4.95  0.62]
+slab 175 loop   39.89 prop   7.24 chi_maps   32.57 solve   32.33 ctypes   32.24 calls  605 stages [20.8   0.    3.42  0.    4.99  0.65]
+slab 176 loop   42.04 prop   7.31 chi_maps   34.66 solve   34.43 ctypes   34.36 calls  639 stages [22.62  0.    3.31  0.    5.35  0.64]
+slab 177 loop   40.54 prop   7.27 chi_maps   33.20 solve   32.95 ctypes   32.87 calls  618 stages [20.96  0.    3.33  0.    5.58  0.62]
+slab 178 loop   42.68 prop   7.26 chi_maps   35.35 solve   35.13 ctypes   35.06 calls  643 stages [23.18  0.    3.4   0.    5.4   0.62]
+slab 179 loop   43.11 prop   7.22 chi_maps   35.83 solve   35.62 ctypes   35.55 calls  700 stages [23.82  0.    3.3   0.    5.37  0.62]
+slab 180 loop   45.82 prop   7.25 chi_maps   38.43 solve   38.23 ctypes   38.16 calls  710 stages [26.12  0.    3.31  0.    5.29  0.62]
+slab 181 loop   51.93 prop   7.22 chi_maps   44.65 solve   44.45 ctypes   44.38 calls  824 stages [32.02  0.    3.31  0.    5.28  0.61]
+slab 182 loop   43.14 prop   7.24 chi_maps   35.84 solve   35.65 ctypes   35.59 calls  661 stages [23.59  0.    3.32  0.    5.25  0.62]
+slab 183 loop   48.06 prop   7.24 chi_maps   40.76 solve   40.57 ctypes   40.49 calls  700 stages [28.44  0.    3.31  0.    5.31  0.63]
+slab 184 loop   42.03 prop   7.16 chi_maps   34.80 solve   34.62 ctypes   34.56 calls  643 stages [23.01  0.    3.31  0.    5.28  0.6 ]
+slab 185 loop   41.65 prop   7.24 chi_maps   34.35 solve   34.16 ctypes   34.09 calls  680 stages [22.5   0.    3.34  0.    5.29  0.61]
+slab 186 loop   45.25 prop   7.27 chi_maps   37.91 solve   37.65 ctypes   37.59 calls  626 stages [25.71  0.    3.32  0.    5.26  0.6 ]
+slab 187 loop   42.56 prop   7.23 chi_maps   35.26 solve   35.00 ctypes   34.91 calls  653 stages [23.13  0.    3.3   0.    5.22  0.62]
+slab 188 loop   38.61 prop   7.24 chi_maps   31.30 solve   31.07 ctypes   31.01 calls  571 stages [19.51  0.    3.31  0.    5.28  0.61]
+slab 189 loop   41.30 prop   7.32 chi_maps   33.90 solve   33.68 ctypes   33.60 calls  668 stages [22.09  0.    3.34  0.    5.23  0.55]
+slab 190 loop   42.22 prop   7.18 chi_maps   34.90 solve   34.70 ctypes   34.63 calls  729 stages [23.08  0.    3.35  0.    5.23  0.61]
+slab 191 loop   40.42 prop   7.35 chi_maps   32.99 solve   32.75 ctypes   32.67 calls  639 stages [21.12  0.    3.37  0.    5.11  0.64]
+slab 192 loop   42.49 prop   7.27 chi_maps   35.14 solve   34.90 ctypes   34.83 calls  712 stages [23.49  0.    3.33  0.    5.19  0.5 ]
+slab 193 loop   41.03 prop   7.22 chi_maps   33.74 solve   33.52 ctypes   33.43 calls  570 stages [21.77  0.    3.3   0.    5.28  0.61]
+slab 194 loop   36.44 prop   6.78 chi_maps   29.59 solve   29.37 ctypes   29.30 calls  581 stages [17.96  0.    3.31  0.    5.36  0.6 ]
+slab 195 loop   38.21 prop   7.28 chi_maps   30.86 solve   30.64 ctypes   30.55 calls  616 stages [19.51  0.    3.34  0.    5.18  0.56]
+slab 196 loop   35.90 prop   7.14 chi_maps   28.69 solve   28.44 ctypes   28.37 calls  582 stages [17.38  0.    3.51  0.    4.95  0.55]
+slab 197 loop   39.57 prop   7.23 chi_maps   32.26 solve   32.04 ctypes   31.96 calls  597 stages [20.97  0.    3.44  0.    4.9   0.6 ]
+slab 198 loop   38.88 prop   7.31 chi_maps   31.49 solve   31.27 ctypes   31.19 calls  503 stages [20.    0.    3.32  0.    5.17  0.64]
+slab 199 loop   34.84 prop   7.34 chi_maps   27.43 solve   27.21 ctypes   27.13 calls  518 stages [16.22  0.    3.32  0.    5.18  0.6 ]
+slab 200 loop   38.92 prop   7.26 chi_maps   31.52 solve   31.32 ctypes   31.25 calls  486 stages [19.99  0.    3.3   0.    5.32  0.62]
+window slabs 3-20: median calls 243
+  loop                                                       27.15 ms
+  propagate (half + full)                                     7.62 ms
+  solved_chi                                                 19.66 ms
+  chi_maps                                                   19.61 ms
+  slab_solve                                                 19.42 ms
+  ctypes call                                                19.36 ms
+  slab_solve Python (before + after the call)                 0.06 ms
+  _native_initial (start, metal.Start)                        0.02 ms
+  _next_state + _converged                                    0.00 ms
+  _off_rows                                                   0.00 ms
+  chi_maps rest (stack, problem, jnp.asarray, block)          0.17 ms
+  solved_chi rest (intensity, chi - chi0, stack)              0.05 ms
+  loop rest (march body, density)                             0.01 ms
+  stage_ms median [8.3  0.   3.35 0.   5.31 0.63]
+window slabs 91-110: median calls 996
+  loop                                                       58.97 ms
+  propagate (half + full)                                     7.25 ms
+  solved_chi                                                 51.55 ms
+  chi_maps                                                   51.48 ms
+  slab_solve                                                 51.20 ms
+  ctypes call                                                51.11 ms
+  slab_solve Python (before + after the call)                 0.09 ms
+  _native_initial (start, metal.Start)                        0.03 ms
+  _next_state + _converged                                    0.00 ms
+  _off_rows                                                   0.01 ms
+  chi_maps rest (stack, problem, jnp.asarray, block)          0.22 ms
+  solved_chi rest (intensity, chi - chi0, stack)              0.06 ms
+  loop rest (march body, density)                             0.02 ms
+  stage_ms median [38.46  0.    3.49  0.    5.3   0.64]
+window slabs 181-200: median calls 632
+  loop                                                       41.16 ms
+  propagate (half + full)                                     7.24 ms
+  solved_chi                                                 33.88 ms
+  chi_maps                                                   33.82 ms
+  slab_solve                                                 33.60 ms
+  ctypes call                                                33.51 ms
+  slab_solve Python (before + after the call)                 0.07 ms
+  _native_initial (start, metal.Start)                        0.02 ms
+  _next_state + _converged                                    0.00 ms
+  _off_rows                                                   0.01 ms
+  chi_maps rest (stack, problem, jnp.asarray, block)          0.19 ms
+  solved_chi rest (intensity, chi - chi0, stack)              0.06 ms
+  loop rest (march body, density)                             0.01 ms
+  stage_ms median [21.93  0.    3.32  0.    5.24  0.61]
+warm median slab_solve ms 36.47 chi_maps 36.72 loop 43.97 calls 689.0
