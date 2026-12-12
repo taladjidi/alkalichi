@@ -317,6 +317,45 @@ No float64 check, refinement or error in any run. More calls, each cheaper: on o
 21–39 the orthogonalisation of a solve falls from 385.5 to 264.8 ms and the operator rises from
 305.0 to 334.1 ms (274 → 303 calls). Not measured: the radial march, CUDA (unchanged code there).
 
+## Re-profile at 7034c3a and the per-count Arnoldi kernel
+
+The profile above predates the linear start, the pipelined steps and the read-out. One pass-mode
+replay of the same recording at 7034c3a (instrument rebased onto it, one lane, 401 slabs, 768²,
+Metal, M3 Max, tolerance 1e-5): 262.2 s of solve, 228.4 s in GPU passes, no float64 check,
+refinement or stagnated class. Calls a slab: 170 (slabs 21–39), 358 (191–210), 287 (392–400).
+
+| Pass | GPU time | Share | A dispatch |
+|---|---|---|---|
+| `arnoldi` | 69.0 s | 30.2 % | 797 µs |
+| `pump` | 38.8 s | 17.0 % | 347 µs |
+| `fft_fwd` | 32.5 s | 14.2 % | 273 µs |
+| `drain` | 21.9 s | 9.6 % | 196 µs |
+| `fft_inv` | 21.0 s | 9.2 % | 176 µs |
+| `warm` (the start's LU per window pixel) | 14.6 s | 6.4 % | 2153 µs |
+| `update` | 10.1 s | 4.4 % | 401 µs |
+| `multiply` | 9.0 s | 4.0 % | 76 µs |
+| `arnoldi_last` | 3.7 s | 1.6 % | 1457 µs |
+| `drive`, `start_scale`, `dots`, `drain_rhs` | 7.6 s | 3.4 % | |
+
+Operator 54 %, orthogonalisation 37 %, start 9 %. The lookahead a converging cycle wastes is one
+operator call (1.07 ms) a class: 6,817 classes, 7.3 s, 3.2 %. The `arnoldi` sweep stood 19.4 s
+(8.5 %) above the 394 GB/s floor of the vectors it moves (count + 4 at 59.9 µs each): 1.08× at
+one basis vector, 1.47× at fourteen, 97 µs for each vector more.
+
+The kernel took its count at run time, with loops unrolled to 16 vectors and 19 sums whatever the
+count. It is now one instance a count (`arnoldi_1` … `arnoldi_16`, as `dots_1` … `dots_8`), the
+arithmetic unchanged. A dispatch, 40 slabs, pass mode, one lane (counts 9 and more: 19–57
+dispatches each):
+
+| Basis vectors | 1 | 4 | 8 | 14 | last (15) |
+|---|---|---|---|---|---|
+| before | 327 µs | 582 µs | 978 µs | 1586 µs | 1486 µs |
+| per count | 319 µs | 553 µs | 819 µs | 1190 µs | 1027 µs |
+
+Full cell, two lanes, no instrument, one run each: 228.34 → 219.58 s of solve (−3.8 %), the
+operator calls of every slab equal and every χ map's sum bitwise equal (401 slabs). Not measured:
+a second pair of runs, the compile time of the fifteen pipelines more per ground-state count.
+
 ## Levers
 
 Ceiling: the time saved on a mid slab (191–210: 1325 ms in stock1) and, beside it, on the whole cell

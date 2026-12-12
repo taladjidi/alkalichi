@@ -76,11 +76,11 @@ MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, 
 std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
            std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
-           "u\n#define ARNOLDI_DOTS " + std::to_string(ARNOLDI_DOTS) + "\n#define FINE_TAPS " +
-           std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " + std::to_string(FINE_FIRST) +
-           "\n#define RADIAL_RESTART " + std::to_string(RADIAL_RESTART) +
-           "\n#define RADIAL_BLOCK " + std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " +
-           std::to_string(RADIAL_SIMDS) + "\n";
+           "u\n#define FINE_TAPS " + std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " +
+           std::to_string(FINE_FIRST) + "\n#define RADIAL_RESTART " +
+           std::to_string(RADIAL_RESTART) + "\n#define RADIAL_BLOCK " +
+           std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " + std::to_string(RADIAL_SIMDS) +
+           "\n";
 }
 
 // slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
@@ -110,7 +110,6 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         k->intensity = Owned(pipeline(device, l, "intensity_field"));
         k->dwell = Owned(pipeline(device, l, "dwell_sums"));
         k->coefficients = Owned(pipeline(device, l, "coefficients"));
-        k->arnoldi = Owned(pipeline(device, l, "arnoldi"));
         k->start_scale = Owned(pipeline(device, l, "start_scale"));
         k->update = Owned(pipeline(device, l, "update"));
         k->fill = Owned(pipeline(device, l, "fill"));
@@ -120,6 +119,10 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         for (int32_t b = 0; b < DOT_BLOCK; ++b) {
             const std::string name = "dots_" + std::to_string(b + 1);
             k->dots[b] = Owned(pipeline(device, l, name.c_str()));
+        }
+        for (int32_t c = 0; c < ARNOLDI_DOTS; ++c) {
+            const std::string name = "arnoldi_" + std::to_string(c + 1);
+            k->arnoldi[c] = Owned(pipeline(device, l, name.c_str()));
         }
         k->radial_pixels = Owned(pipeline(device, l, "radial_pixels"));
         k->radial_block = Owned(pipeline(device, l, "radial_block"));

@@ -66,7 +66,8 @@ constexpr int64_t MOVED_COLD_START = 4, MOVED_WARM_START = 6, MOVED_STEP_W = 3, 
 // solve takes 1.27x the native calls at tolerance 1e-5 (stock 1.03x) and a cold 256^2 solve is
 // 3-6 % slower than the classical one, 3-7 % faster with restart 15 (M3 Max, 2026-12-12).
 constexpr int32_t PIPELINED_RESTART = 15;
-static_assert(PIPELINED_RESTART <= ARNOLDI_DOTS, "slab.metal arnoldi holds every basis vector");
+static_assert(PIPELINED_RESTART <= ARNOLDI_DOTS,
+              "slab.metal has an arnoldi instance for every pipelined count");
 constexpr int64_t DWELL_TRIPS = 1;   // command buffers of the dwell time (slab.cpp dwell_time)
 constexpr double BYTES_PER_MB = 1e6; // ak_metal_stats.device_mb is in MB of 1e6 bytes (metal.h)
 // Least float32 stopping tolerance: the float32 operator's floor is 1.6e-7 at 256^2 and a cold
@@ -264,9 +265,8 @@ void encode_arnoldi(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_
                     const std::array<float, 2>& scale) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const auto n = static_cast<uint32_t>(vec.n);
-    const uint32_t layout[4] = {static_cast<uint32_t>(count), static_cast<uint32_t>(vec.stride),
-                                last ? 1u : 0u, 0u};
-    e->setComputePipelineState(s.kernels->arnoldi.get());
+    const uint32_t layout[2] = {static_cast<uint32_t>(vec.stride), last ? 1u : 0u};
+    e->setComputePipelineState(s.kernels->arnoldi[count - 1].get());
     e->setBuffer(vec.basis.get(), 0, 0);
     e->setBytes(&n, sizeof(n), 1);
     e->setBuffer(vec.host_c.get(), C_UPDATE * vec.stride * sizeof(float), 2);
