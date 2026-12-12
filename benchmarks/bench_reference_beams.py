@@ -145,7 +145,7 @@ def _tier3(args: argparse.Namespace, grid, intensity, edges: np.ndarray):
 def _tier2(grid, intensity):
     """chi_maps of the same slab, line name to chi, and its wall time with the table build, s."""
     start = time.perf_counter()
-    table = build_two_beam_table(T_OWNER, BEAMS["D2"][0], BEAMS["D1"][0])
+    table = build_two_beam_table(T_OWNER, BEAMS["D2"][0], BEAMS["D1"][0], cache=False)
     medium = two_beam_medium(grid, table, default_transport(table, CELL_RADIUS))
     chi, _ = chi_maps(medium, *intensity)
     for value in chi.values():

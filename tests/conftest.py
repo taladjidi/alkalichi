@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, metal, native
+from alkalichi import cuda, disk_cache, metal, native
 from alkalichi.ballistic import _rfft_convolve, plane_grid
 from alkalichi.basis import Basis, Level, build_basis
 from alkalichi.constants import (
@@ -56,6 +56,10 @@ from alkalichi.susceptibility import (
 )
 from alkalichi.table import production_basis
 from jax import tree_util
+
+os.environ[disk_cache.CACHE_ENV] = (
+    ""  # the suite neither reads nor writes the user's table cache; the cache tests point it at tmp_path
+)
 
 TEST_CPU_DEVICES = (
     4  # CPU devices, so build_chi_table splits its intensities in the tests

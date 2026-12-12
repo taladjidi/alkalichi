@@ -541,6 +541,7 @@ def test_builders_fall_back_to_the_dense_elimination(build, monkeypatch):
                     2e9,
                     fluid_range=(1e3, 1e5),
                     defect_range=(1e3, 1e4),
+                    cache=False,
                     **TABLE_KWARGS,
                 )
             )

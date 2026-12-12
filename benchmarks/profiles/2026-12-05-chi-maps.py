@@ -212,7 +212,11 @@ def _two_beam_setup(window: int) -> tuple:
     """Table and medium (cold and warm builds timed) and the slab's two intensities."""
     for build in range(TABLE_BUILDS):
         table, seconds = _timed(
-            build_two_beam_table, TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING
+            build_two_beam_table,
+            TEMPERATURE,
+            FLUID_DETUNING,
+            DEFECT_DETUNING,
+            cache=False,
         )
         _emit({"call": f"table_build_{build}", "wall_s": round(seconds, 3)})
     axis = _axis(window)

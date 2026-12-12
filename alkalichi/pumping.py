@@ -24,7 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from alkalichi import elimination, native
+from alkalichi import disk_cache, elimination, native
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
@@ -76,6 +76,10 @@ DEFECT_INTENSITY_MIN = 1e1  # W/m^2; lowest positive defect node, 4e-7 of the 2.
 DEFECT_INTENSITY_MAX = 3e7  # W/m^2; above the 2.5e7 W/m^2 peak of 140 mW at 60 um
 TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
 PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
+TWO_BEAM_CACHE_SIZE = 2  # tables build_two_beam_table keeps in memory; the radial fit's is 0.8 GB (32 nodes per decade, fluid to 3e6 and defect to 3e8 W/m^2) and it alternates two
+TWO_BEAM_CACHE_PREFIX = (
+    "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
+)
 
 GROWTH_RATE_LIMIT = 1.0  # s^-1; an item grows when its generator has an eigenvalue with real part above this; stable items reach 2.2e-7 (float64 roundoff of the trace mode), growing ones 1.76e4 and up (150 C, -8 / +2 GHz two-beam table, measured 2026-12-05)
 
@@ -1053,6 +1057,19 @@ def _two_beam_velocity_points(basis: Basis, rates: Mapping, delta: Mapping) -> i
     )
 
 
+class _TwoBeamSettings(NamedTuple):
+    """build_two_beam_table's arguments as plain floats: hashable, and the cache key."""
+
+    temperature: float
+    fluid_detuning: float
+    defect_detuning: float
+    local_rate: float
+    fluid_range: tuple[float, float]
+    defect_range: tuple[float, float]
+    points_per_decade: int
+    n_velocity: int | None
+
+
 def build_two_beam_table(
     temperature: float,
     fluid_detuning: float,
@@ -1064,12 +1081,19 @@ def build_two_beam_table(
     defect_range: tuple[float, float] = (DEFECT_INTENSITY_MIN, DEFECT_INTENSITY_MAX),
     points_per_decade: int = TWO_BEAM_POINTS_PER_DECADE,
     n_velocity: int | None = None,
+    cache: bool = True,
 ) -> TwoBeamTable:
     """Tabulate the local pumping of a D2 fluid beam and a D1 defect beam on an (I_f, I_d) grid.
 
     Each axis is [0] + a log grid. Both beams are co-propagating with crossed linear
     polarisations (TWO_BEAM_POLARISATION); the rates are collision_rates of each line with
     Gamma_t replaced by local_rate, as build_pumping_table.
+
+    Without basis, the table is cached on the arguments, the collision rates and
+    alkalichi's code (disk_cache.code_digest): the TWO_BEAM_CACHE_SIZE latest in memory,
+    and on disk in the directory of disk_cache.CACHE_ENV, so an equal call, in this process
+    or a later one, returns the stored table, whose arrays are read-only. A module constant
+    patched at run time changes the key only through the collision rates.
 
     Args:
         temperature: Cell temperature, K.
@@ -1083,6 +1107,7 @@ def build_two_beam_table(
         points_per_decade: Nodes per decade on both axes.
         n_velocity: Doppler mesh size; defaults to the larger default_velocity_points of
             the two lines at the tier-1 doppler_tolerance, with Gamma_t replaced by local_rate.
+        cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
 
     Returns:
         The TwoBeamTable.
@@ -1093,14 +1118,70 @@ def build_two_beam_table(
     """
     _check_cell(temperature, fluid_detuning)
     _check_cell(temperature, defect_detuning)
-    basis = _two_beam_basis(basis)
-    detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
-    rates = {
+    settings = _TwoBeamSettings(
+        float(temperature),
+        float(fluid_detuning),
+        float(defect_detuning),
+        float(local_rate),
+        (float(fluid_range[0]), float(fluid_range[1])),
+        (float(defect_range[0]), float(defect_range[1])),
+        points_per_decade,
+        n_velocity,
+    )
+    if basis is None and cache:
+        rates = _two_beam_rates(
+            _two_beam_basis(None), settings.temperature, settings.local_rate
+        )
+        return _cached_two_beam_table(
+            settings,
+            tuple(float(value) for line in TWO_BEAM_LINES for value in rates[line]),
+        )
+    else:
+        return _solve_two_beam_table(_two_beam_basis(basis), settings)
+
+
+def _two_beam_rates(
+    basis: Basis, temperature: float, local_rate: float
+) -> dict[str, Rates]:
+    """collision_rates of each line of TWO_BEAM_LINES, Gamma_t replaced by local_rate."""
+    return {
         line: collision_rates(basis, line, temperature, WAIST_FOR_RATES)._replace(
             transit=jnp.asarray(local_rate)
         )
         for line in TWO_BEAM_LINES
     }
+
+
+@functools.lru_cache(maxsize=TWO_BEAM_CACHE_SIZE)
+def _cached_two_beam_table(
+    settings: _TwoBeamSettings, rate_values: tuple[float, ...]
+) -> TwoBeamTable:
+    """_solve_two_beam_table on the default basis: from memory, else the disk cache, else built and stored; its arrays are read-only."""
+    stem = disk_cache.key(TWO_BEAM_CACHE_PREFIX, settings, rate_values)
+    table = disk_cache.load(stem)
+    if not isinstance(table, TwoBeamTable):
+        table = _solve_two_beam_table(_two_beam_basis(None), settings)
+        disk_cache.store(stem, table)
+    for value in (*vars(table).values(), *table.readout.values()):
+        if isinstance(value, np.ndarray):
+            value.flags.writeable = False
+    return table
+
+
+def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTable:
+    """The TwoBeamTable of settings on basis (build_two_beam_table's computation)."""
+    (
+        temperature,
+        fluid_detuning,
+        defect_detuning,
+        local_rate,
+        fluid_range,
+        defect_range,
+        points_per_decade,
+        n_velocity,
+    ) = settings
+    detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
+    rates = _two_beam_rates(basis, temperature, local_rate)
     if n_velocity is None:
         n_velocity = _two_beam_velocity_points(basis, rates, delta)
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)

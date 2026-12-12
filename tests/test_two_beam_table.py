@@ -1,11 +1,13 @@
 """Two-beam pumping table and transport: one-beam limits, rate equations, bilinear nodes."""
 
+import dataclasses
 import math
+from unittest.mock import Mock
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, metal, native, nonlocal_chi, pumping
+from alkalichi import cuda, disk_cache, metal, native, nonlocal_chi, pumping, rates
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, RB87
@@ -44,6 +46,7 @@ from conftest import (
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
 NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
+CROSS_SECTION_FACTOR = 2  # sigma_SE scaling of the cache-key test
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 RADIAL = radial_grid(
     128, 25e-3
@@ -688,7 +691,7 @@ def test_table_has_no_growing_mode(native_available, monkeypatch):
         monkeypatch.setattr(native, "available", lambda: False)
     # 547 items grew before the fallback (measured 2026-12-05)
     table = build_two_beam_table(
-        TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING
+        TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING, cache=False
     )
     assert not pumping._growing(table.generator).any()
 
@@ -707,3 +710,90 @@ def test_strong_narrow_defect_converges(growth_table):
     )
     _, state = chi_maps(medium, fluid, defect)
     assert state.residual <= nonlocal_chi.SOLVE_TOLERANCE
+
+
+@pytest.fixture
+def table_cache(tmp_path, monkeypatch):
+    """An empty disk cache in tmp_path, an empty memory cache, and a spy on the build."""
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(tmp_path))
+    pumping._cached_two_beam_table.cache_clear()
+    spy = Mock(wraps=pumping._solve_two_beam_table)
+    monkeypatch.setattr(pumping, "_solve_two_beam_table", spy)
+    yield spy
+    pumping._cached_two_beam_table.cache_clear()
+
+
+def _small_table(**kwargs):
+    """TABLE's build, with extra keywords."""
+    return build_two_beam_table(
+        TEMPERATURE,
+        FLUID_DETUNING,
+        DEFECT_DETUNING,
+        fluid_range=NODES,
+        defect_range=NODES,
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+        **kwargs,
+    )
+
+
+def _same_fields(a, b):
+    """Whether every field of two TwoBeamTables is exactly equal."""
+    for field in dataclasses.fields(a):
+        x, y = getattr(a, field.name), getattr(b, field.name)
+        if isinstance(x, np.ndarray):
+            same = np.array_equal(x, y)
+        elif field.name == "readout":
+            same = x.keys() == y.keys() and all(np.array_equal(x[k], y[k]) for k in x)
+        else:
+            same = x == y
+        if not same:
+            return False
+    return True
+
+
+def test_equal_call_is_built_once_in_memory_and_on_disk(table_cache):
+    """An equal call hits the memory cache, then the disk cache after the memory one is cleared."""
+    first = _small_table()
+    assert _small_table() is first
+    assert table_cache.call_count == 1
+    pumping._cached_two_beam_table.cache_clear()
+    again = _small_table()
+    assert table_cache.call_count == 1
+    assert again is not first
+    assert _same_fields(first, again)
+    assert not again.generator.flags.writeable
+
+
+def test_cache_key_follows_the_collision_rates(table_cache, monkeypatch):
+    """A patched cross-section changes the key, and the table follows it."""
+    first = _small_table()
+    monkeypatch.setattr(
+        rates,
+        "SPIN_EXCHANGE_CROSS_SECTION",
+        CROSS_SECTION_FACTOR * rates.SPIN_EXCHANGE_CROSS_SECTION,
+    )
+    second = _small_table()
+    assert table_cache.call_count == 2
+    assert second.spin_exchange_rate == pytest.approx(
+        CROSS_SECTION_FACTOR * first.spin_exchange_rate, rel=1e-12
+    )
+
+
+def test_cache_key_follows_the_code(table_cache, monkeypatch):
+    """Another code digest is another key."""
+    _small_table()
+    monkeypatch.setattr(disk_cache, "code_digest", Mock(return_value="other code"))
+    pumping._cached_two_beam_table.cache_clear()
+    _small_table()
+    assert table_cache.call_count == 2
+
+
+def test_cache_false_builds_anew_and_stores_nothing(table_cache, tmp_path):
+    """cache=False skips both caches and leaves the table writable."""
+    first = _small_table(cache=False)
+    second = _small_table(cache=False)
+    assert second is not first
+    assert table_cache.call_count == 2
+    assert first.generator.flags.writeable
+    assert not list(tmp_path.iterdir())

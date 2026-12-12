@@ -42,6 +42,12 @@ Each axis is 0 then a log grid, to $10^6$ W/m² for the fluid and $3\times10^7$ 
 the defect by default (`fluid_range`, `defect_range`). Above the last node the slab solve
 clamps the intensity without a warning, so build the table past the peaks of your beams.
 
+The table is cached: an equal call returns the stored table, from memory within a process
+and from `~/.cache/alkalichi/tables` across processes (set `ALKALICHI_CACHE_DIR` to move
+it, or to an empty string to switch the disk cache off; at most 8 GiB are kept, the least
+recently used evicted). The key covers the arguments, the collision rates and alkalichi's
+code, so a new version rebuilds. The cached arrays are read-only; `cache=False` builds anew.
+
 ## Build the medium
 
 Describe the window with {func}`~alkalichi.ballistic.plane_grid`, take the transport of
