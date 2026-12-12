@@ -584,6 +584,94 @@ double residual_chunk(double* out, const double* u, const T* delta, int64_t n, i
     return sum;
 }
 
+// Class v's g deviations at packed pixel `at` as chi_term reads them, delta the class's first: a
+// float64 state in place (stride pixels), a float32 one widened into `column` (stride 1).
+const double* class_pixel(const double* delta, int64_t at, int64_t, int64_t, double*) {
+    return delta + at;
+}
+
+const double* class_pixel(const float* delta, int64_t at, int64_t pixels, int64_t g,
+                          double* column) {
+    for (int64_t c = 0; c < g; ++c) {
+        column[c] = delta[c * pixels + at];
+    }
+    return column;
+}
+
+// Class v's chi_term (slab_pixel.h) at window pixel w from one readout table, values as chi_term's.
+ChiTerm class_term(const MetalSlab& s, const ak_slab_problem& p, const double* readout,
+                   const double* values, int64_t stride, int64_t v, std::size_t w) {
+    const int64_t g = s.n_ground, n_v = s.n_velocity;
+    if (s.n_defect > 1) {
+        return chi_term(g, v, stride, p.thermal, corners(s, readout, 2 * n_v * g, w),
+                        corners(s, p.trace, n_v * g, w), values);
+    } else {
+        const int64_t node = s.host_index[w] * n_v * g;
+        return chi_term(g, n_v, v, stride, p.thermal, readout + 2 * node, p.trace + node,
+                        s.host_weight[w], values);
+    }
+}
+
+// Class v's terms at window pixel (wx, wy) of row span `span` added to chi [n_readouts][Wx][Wy]
+// (re, im interleaved), class 0 starting each sum from 0 as chi_pixel does, float64.
+template <typename T>
+void add_class_pixel(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, int64_t v,
+                     const RowSpan& span, int64_t wx, int64_t wy, double* chi) {
+    const int64_t g = s.n_ground, j = wy + s.offset_y, w = wx * s.window_y + wy;
+    const int64_t stride = std::is_same_v<T, double> ? s.pixels : 1;
+    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * g; // per readout
+    const int64_t map = s.window_x * s.window_y;
+    double column[MAX_GROUND];
+    const double* values = j >= span.start && j < span.end
+                               ? class_pixel(deviation + v * g * s.pixels,
+                                             span.packed + j - span.start, s.pixels, g, column)
+                               : nullptr;
+    for (int64_t r = 0; r < p.n_readouts; ++r) {
+        const ChiTerm term = class_term(s, p, p.readout + 2 * r * table, values, stride, v,
+                                        static_cast<std::size_t>(w));
+        double* sum = chi + 2 * (r * map + w);
+        sum[0] = (v == 0 ? 0.0 : sum[0]) + term.re;
+        sum[1] = (v == 0 ? 0.0 : sum[1]) + term.im;
+    }
+}
+
+// Classes [first, end) of window row wx added to chi in class order: chi_pixel's sum once every
+// class is in (as native/cpu/slab_operator.cpp chi_row).
+template <typename T>
+void read_classes_row(const MetalSlab& s, const ak_slab_problem& p, const T* deviation,
+                      int64_t first, int64_t end, double* chi, int64_t wx) {
+    const RowSpan& span = s.rows[static_cast<std::size_t>(wx + s.offset_x)];
+    for (int64_t wy = 0; wy < s.window_y; ++wy) {
+        for (int64_t v = first; v < end; ++v) {
+            add_class_pixel(s, p, deviation, v, span, wx, wy, chi);
+        }
+    }
+}
+
+// chi [n_readouts][Wx][Wy] of the deviation summed in class order, a range of classes at a time:
+// bit for bit chi_pixel's. Classes [0, read) are in chi; the plane solve adds each class as soon
+// as it is final (on the checker's thread, behind the device), the rest after the corrections.
+template <typename T> struct ChiSum {
+    const MetalSlab& s;
+    const ak_slab_problem& p;
+    const T* deviation;
+    double* chi;
+    int32_t threads;
+    int64_t read = 0;
+
+    // Adds classes [read, end) in one pass over the window rows on `threads`.
+    void through(int64_t end) {
+        const int64_t first = read;
+        if (first >= end) {
+            return;
+        }
+        parallel_for(s.window_x, threads, CHI_ROWS, [this, first, end](int64_t wx, int32_t) {
+            read_classes_row(s, p, deviation, first, end, chi, wx);
+        });
+        read = end;
+    }
+};
+
 // A class whose float64 check failed: its r and reference, for the correction solves.
 struct Failed {
     int64_t v;
@@ -612,6 +700,7 @@ template <typename T> struct Checker {
     std::vector<double> device;    // [V] device_bound of the class, NaN: checked in float64
     std::vector<double> partial;   // per conversion chunk: sum of r^2
     std::vector<Failed> failed;
+    ChiSum<T>& chi; // each class once final, while no class before it failed
     int64_t checks = 0;
     double check_ms = 0.0, convert_ms = 0.0;
     // overlap: the main thread posts solved classes, the checker reports widened ones
@@ -624,13 +713,14 @@ template <typename T> struct Checker {
 
     Checker(const MetalSlab& s_, const std::array<Vectors*, AK_METAL_LANES>& lane_vectors_,
             int32_t lanes_, const double* table_, T* deviation_, double tolerance_,
-            int32_t threads_, double tau_)
+            int32_t threads_, double tau_, ChiSum<T>& chi_)
         : s(s_), vec(*lane_vectors_[0]), u(lane_vectors_[0]->u), out(lane_vectors_[0]->out),
           lane_vectors{}, lanes(lanes_), deviation(deviation_), table(table_),
           tolerance(tolerance_), threads(threads_), tau(tau_),
           ready(static_cast<std::size_t>(s_.n_velocity), 0),
           reference(static_cast<std::size_t>(s_.n_velocity), 0.0), residual(reference.size(), 0.0),
-          device(reference.size(), NAN), partial(static_cast<std::size_t>(convert_chunks(vec.n))) {
+          device(reference.size(), NAN), partial(static_cast<std::size_t>(convert_chunks(vec.n))),
+          chi(chi_) {
         std::copy(lane_vectors_.begin(), lane_vectors_.end(), lane_vectors.begin());
     }
 
@@ -711,7 +801,18 @@ template <typename T> struct Checker {
         return std::sqrt(sum);
     }
 
-    // Class v: the widened solution (then `widened` moves on), r and its residual.
+    // Class v's residual in float64; a class above the tolerance joins `failed`.
+    void check_on_host(int64_t v) {
+        const double b = reference[static_cast<std::size_t>(v)], r_norm = true_residual(v);
+        const double relative = b > 0.0 ? r_norm / b : (r_norm > 0.0 ? INFINITY : 0.0);
+        residual[static_cast<std::size_t>(v)] = relative;
+        if (relative > tolerance && b > 0.0) {
+            failed.push_back({v, out, b, r_norm});
+        }
+    }
+
+    // Class v: the widened solution (then `widened` moves on), its residual (r too when checked
+    // here), then its chi while it and every class before it are final (none failed).
     void check(int64_t v) {
         const double started = now_ms();
         const Vectors& solved = *lane_vectors[static_cast<std::size_t>(v % lanes)];
@@ -726,16 +827,13 @@ template <typename T> struct Checker {
         const double bound = device[static_cast<std::size_t>(v)];
         if (!std::isnan(bound)) {
             residual[static_cast<std::size_t>(v)] = bound; // accepted on the device
-            check_ms += now_ms() - started;
-            return;
-        }
-        const double b = reference[static_cast<std::size_t>(v)], r_norm = true_residual(v);
-        const double relative = b > 0.0 ? r_norm / b : (r_norm > 0.0 ? INFINITY : 0.0);
-        residual[static_cast<std::size_t>(v)] = relative;
-        if (relative > tolerance && b > 0.0) {
-            failed.push_back({v, out, b, r_norm});
+        } else {
+            check_on_host(v);
         }
         check_ms += now_ms() - started;
+        if (failed.empty()) {
+            chi.through(v + 1);
+        }
     }
 
     // The checker thread: every class in order as the lanes post it.
@@ -839,62 +937,6 @@ void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker<T>& checker,
         f.r = checker.out;
     }
     checker.residual[static_cast<std::size_t>(f.v)] = r_norm / f.reference;
-}
-
-// The deviation of packed pixel `at` as chi_pixel reads it: a float64 state in place (stride
-// pixels), a float32 one widened into `column` (stride 1).
-const double* pixel_values(const double* deviation, int64_t at, int64_t, std::vector<double>&) {
-    return deviation + at;
-}
-
-const double* pixel_values(const float* deviation, int64_t at, int64_t pixels,
-                           std::vector<double>& column) {
-    for (std::size_t e = 0; e < column.size(); ++e) {
-        column[e] = deviation[static_cast<int64_t>(e) * pixels + at];
-    }
-    return column.data();
-}
-
-// chi of window row wx of the deviation from one readout table (as native/cpu/slab_operator.cpp
-// chi_row), float64.
-template <typename T>
-void read_chi_row(const MetalSlab& s, const ak_slab_problem& p, const double* readout,
-                  const T* deviation, double* chi, int64_t wx) {
-    const int64_t g = s.n_ground, n_v = s.n_velocity, x = wx + s.offset_x;
-    const int64_t stride = std::is_same_v<T, double> ? s.pixels : 1;
-    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-    std::vector<double> column(static_cast<std::size_t>(n_v * g));
-    for (int64_t wy = 0; wy < s.window_y; ++wy) {
-        const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
-        const bool on_mask = j >= span.start && j < span.end;
-        const double* values =
-            on_mask ? pixel_values(deviation, span.packed + j - span.start, s.pixels, column)
-                    : nullptr;
-        const auto at = static_cast<std::size_t>(w);
-        if (s.n_defect > 1) {
-            chi_pixel(g, n_v, stride, p.thermal, corners(s, readout, 2 * n_v * g, at),
-                      corners(s, p.trace, n_v * g, at), values, chi + 2 * w);
-        } else {
-            const int64_t node = s.host_index[at] * n_v * g;
-            chi_pixel(g, n_v, stride, p.thermal, readout + 2 * node, p.trace + node,
-                      s.host_weight[at], values, chi + 2 * w);
-        }
-    }
-}
-
-// chi [n_readouts][Wx][Wy] of the deviation, one map per readout table.
-template <typename T>
-void read_chi(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, double* chi,
-              int32_t threads) {
-    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // per readout
-    for (int64_t r = 0; r < p.n_readouts; ++r) {
-        const double* readout = p.readout + 2 * r * table;
-        double* map = chi + 2 * r * s.window_x * s.window_y;
-        parallel_for(s.window_x, threads, CHI_ROWS,
-                     [&s, &p, readout, deviation, map](int64_t wx, int32_t) {
-                         read_chi_row(s, p, readout, deviation, map, wx);
-                     });
-    }
 }
 
 // One lane: classes v = index, index + lanes, ... solved in float32 on its Vectors, each then
@@ -1133,7 +1175,8 @@ void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
     const RadialResult r =
         radial_solve(s, p, table, report.tau, start.count > 0, threads, deviation);
     const double solved = now_ms();
-    read_chi(s, p, deviation, chi, threads);
+    ChiSum<T> sum{s, p, deviation, chi, threads};
+    sum.through(s.n_velocity);
     report.stage_ms[STAGE_READOUT] = now_ms() - solved;
     const int64_t worst = worst_class(r.residual);
     report.residual = r.residual[static_cast<std::size_t>(worst)];
@@ -1151,8 +1194,9 @@ void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
     s.stats.worst_class = worst;
 }
 
-// Every class on the lanes (or the radial solve), the checks, the corrections, then chi; the
-// slab's lock is held. T: the state's float or double (ctx.precision AK_F32 or AK_F64).
+// Every class on the lanes (or the radial solve), the checks and the chi of each class once final,
+// the corrections, then the chi of the classes from the first corrected one on; the slab's lock is
+// held. T: the state's float or double (ctx.precision AK_F32 or AK_F64).
 template <typename T>
 void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const Start<T>& start,
            T* deviation, double* chi, ak_slab_report& report) {
@@ -1181,8 +1225,9 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     for (int32_t lane = 0; lane < lanes; ++lane) {
         vectors[lane] = &lane_vectors(s, p.restart, lane);
     }
+    ChiSum<T> sum{s, p, deviation, chi, threads};
     Checker<T> checker(s, vectors, lanes, table.data(), deviation, p.tolerance, check_threads,
-                       report.tau);
+                       report.tau, sum);
     const auto tau = static_cast<float>(report.tau);
     const double accept = device_threshold(opt, p.tolerance);
     const double inner =
@@ -1208,7 +1253,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int64_t worst = worst_class(checker.residual);
     report.residual = checker.residual[static_cast<std::size_t>(worst)];
     const double reading = now_ms();
-    read_chi(s, p, deviation, chi, threads);
+    sum.through(s.n_velocity);
     report.stage_ms[STAGE_READOUT] = now_ms() - reading;
     report.formed_classes = t.formed;
     report.operator_calls = t.calls;

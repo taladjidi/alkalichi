@@ -166,48 +166,78 @@ AK_HOST_DEVICE inline void unprecondition_outside(int64_t g, const double* outsi
     }
 }
 
-// chi (re, im) of one window pixel: sum_v (readout_v . F_v) / (trace_v . F_v), F = p_th + delta,
-// the tables taken at node row i (readout [V][g] complex interleaved, trace [V][g]) and row i + 1,
-// interpolated at weight t. deviation points at the pixel's packed index (delta[v][c] at
-// (v g + c) pixels), or is null off the mask (delta = 0).
+// One class's term (re, im) of a pixel's chi (chi_pixel): (readout_v . F_v) / (trace_v . F_v).
+struct ChiTerm {
+    double re, im;
+};
+
+// Class v's term of chi_pixel, F_v = p_th + delta_v, the tables taken at node row i (readout [V][g]
+// complex interleaved, trace [V][g]) and row i + 1 (n_v g entries on), interpolated at weight t.
+// values points at the class's delta_v[0] (delta_v[c] at c pixels), or is null (delta = 0).
+AK_HOST_DEVICE inline ChiTerm chi_term(int64_t g, int64_t n_v, int64_t v, int64_t pixels,
+                                       const double* thermal, const double* readout,
+                                       const double* trace, double t, const double* values) {
+    const int64_t next = n_v * g;
+    double num_re = 0.0, num_im = 0.0, den = 0.0;
+    for (int64_t c = 0; c < g; ++c) {
+        const int64_t e = v * g + c;
+        const double f = thermal[c] + (values != nullptr ? values[c * pixels] : 0.0);
+        num_re += ((1.0 - t) * readout[2 * e] + t * readout[2 * (next + e)]) * f;
+        num_im += ((1.0 - t) * readout[2 * e + 1] + t * readout[2 * (next + e) + 1]) * f;
+        den += ((1.0 - t) * trace[e] + t * trace[next + e]) * f;
+    }
+    return {num_re / den, num_im / den};
+}
+
+// chi_term on two axes: the readout and trace rows interpolated at the pixel (Corners of [V][g]
+// rows, readout complex interleaved).
+AK_HOST_DEVICE inline ChiTerm chi_term(int64_t g, int64_t v, int64_t pixels, const double* thermal,
+                                       const Corners<double>& readout, const Corners<double>& trace,
+                                       const double* values) {
+    double num_re = 0.0, num_im = 0.0, den = 0.0;
+    for (int64_t c = 0; c < g; ++c) {
+        const int64_t e = v * g + c;
+        const double f = thermal[c] + (values != nullptr ? values[c * pixels] : 0.0);
+        num_re += interpolate(readout, 2 * e) * f;
+        num_im += interpolate(readout, 2 * e + 1) * f;
+        den += interpolate(trace, e) * f;
+    }
+    return {num_re / den, num_im / den};
+}
+
+// Class v's values for chi_term from a pixel's deviation (delta[v][c] at (v g + c) pixels), or null
+// off the mask.
+AK_HOST_DEVICE inline const double* class_values(const double* deviation, int64_t g, int64_t v,
+                                                 int64_t pixels) {
+    return deviation != nullptr ? deviation + v * g * pixels : nullptr;
+}
+
+// chi (re, im) of one window pixel: sum_v chi_term in class order, from 0. deviation points at the
+// pixel's packed index (delta[v][c] at (v g + c) pixels), or is null off the mask (delta = 0).
 AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, const double* thermal,
                                      const double* readout, const double* trace, double t,
                                      const double* deviation, double* chi) {
-    const int64_t next = n_v * g;
     double re = 0.0, im = 0.0;
     for (int64_t v = 0; v < n_v; ++v) {
-        double num_re = 0.0, num_im = 0.0, den = 0.0;
-        for (int64_t c = 0; c < g; ++c) {
-            const int64_t e = v * g + c;
-            const double f = thermal[c] + (deviation != nullptr ? deviation[e * pixels] : 0.0);
-            num_re += ((1.0 - t) * readout[2 * e] + t * readout[2 * (next + e)]) * f;
-            num_im += ((1.0 - t) * readout[2 * e + 1] + t * readout[2 * (next + e) + 1]) * f;
-            den += ((1.0 - t) * trace[e] + t * trace[next + e]) * f;
-        }
-        re += num_re / den;
-        im += num_im / den;
+        const ChiTerm term = chi_term(g, n_v, v, pixels, thermal, readout, trace, t,
+                                      class_values(deviation, g, v, pixels));
+        re += term.re;
+        im += term.im;
     }
     chi[0] = re;
     chi[1] = im;
 }
 
-// chi_pixel on two axes: the readout and trace rows interpolated at the pixel (Corners of [V][g]
-// rows, readout complex interleaved).
+// chi_pixel on two axes (chi_term's Corners overload).
 AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, const double* thermal,
                                      const Corners<double>& readout, const Corners<double>& trace,
                                      const double* deviation, double* chi) {
     double re = 0.0, im = 0.0;
     for (int64_t v = 0; v < n_v; ++v) {
-        double num_re = 0.0, num_im = 0.0, den = 0.0;
-        for (int64_t c = 0; c < g; ++c) {
-            const int64_t e = v * g + c;
-            const double f = thermal[c] + (deviation != nullptr ? deviation[e * pixels] : 0.0);
-            num_re += interpolate(readout, 2 * e) * f;
-            num_im += interpolate(readout, 2 * e + 1) * f;
-            den += interpolate(trace, e) * f;
-        }
-        re += num_re / den;
-        im += num_im / den;
+        const ChiTerm term =
+            chi_term(g, v, pixels, thermal, readout, trace, class_values(deviation, g, v, pixels));
+        re += term.re;
+        im += term.im;
     }
     chi[0] = re;
     chi[1] = im;

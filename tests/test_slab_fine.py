@@ -32,10 +32,11 @@ from conftest import (
     OWNER_WINDOW_WIDTH as WIDTH,
     chi_error,
     gaussian,
+    library_solve,
     needs_cuda,
     slab_table,
 )
-from test_slab_metal import BEAMS, WEAK_POWER, _profile
+from test_slab_metal import BEAMS, FORCING_SCALE, WEAK_POWER, WORST_CLASS, _profile
 
 NEEDS_NATIVE = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
@@ -111,6 +112,7 @@ CUDA_CASES = [
     ("gaussian", WEAK_POWER, "edge"),
 ]  # (beam, power, window) of the CUDA readout tests: the Metal ones and the weak beam at the wall
 CUDA_READOUT_ERROR = 1e-6  # as CUDA_READOUT_RTOL, solver "mixed" (the float32 readout): METAL_READOUT_ERROR, the gate of the float32 readout; 1.1e-7 to 3.8e-7 measured over these cases (worst vortex, (8, 64); RTX 3050, n_e 115), 2.5e-7 to 2.7e-7 on the bench maps
+CORRECTED_READOUT_RTOL = 1e-12  # max |chi_metal - chi_native| / max |chi_native - chi_zero| of the Metal solve's chi against the CPU's float64 readout of its returned deviation: rounding only (the two libraries' contraction flags); 2.9e-16 measured (M3 Max), 1.0e-4 when the corrected class is read before its correction
 CUDA_SOLVER_BOUNDS = [
     ("float64", CUDA_READOUT_RTOL),
     ("mixed", CUDA_READOUT_ERROR),
@@ -439,6 +441,31 @@ def test_metal_chi_map_reads_chi_out_on_the_device():
     chi, state = chi_map(medium, intensity, method="metal")
     expected = _fine_chi(medium, intensity, (2, 3), state.deviation, method="metal")
     np.testing.assert_array_equal(np.asarray(chi), expected)
+
+
+@NEEDS_METAL
+def test_metal_chi_reads_a_corrected_class_after_its_correction():
+    """The Metal solve's chi is the float64 readout of the deviation it returns, corrected classes included.
+
+    The start is a certified solution with class WORST_CLASS zeroed and the float32 solve stops at
+    FORCING_SCALE x tolerance: the classes before it are final at their start (read out behind the
+    device), it fails its float64 check and is corrected after the lanes, and from it on the classes
+    are read out after the corrections. The reference is the CPU's readout (factor 1) of the
+    returned deviation; the window crosses the wall, so off-mask pixels are read too.
+    """
+    x = _edge()
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, (1, 1), centre=EDGE_BEAM)
+    start = np.array(library_solve(metal, medium, intensity).deviation)
+    start[WORST_CLASS] = 0.0
+    try:
+        metal.configure(inner_scale=FORCING_SCALE)
+        solved = library_solve(metal, medium, intensity, start)
+    finally:
+        metal.configure()
+    assert metal.slab_stats(_slab(medium, "metal")).refinements > 0
+    reference = _fine_chi(medium, intensity, (1, 1), solved.deviation)
+    assert chi_error(solved.chi, reference, medium.chi_zero) <= CORRECTED_READOUT_RTOL
 
 
 @NEEDS_NATIVE

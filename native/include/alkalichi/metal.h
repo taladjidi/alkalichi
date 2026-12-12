@@ -62,7 +62,9 @@ extern "C" {
      main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the lanes' drive tables, each class's
      reference and its start into the device's float32 buffers; summed over the lanes, and from a lane's second class
      on done while the device solves the class before, so it is work, not wall time),
-     [5] chi readout (float64, CPU).
+     [5] chi readout (float64, CPU) after the class solves: a plane slab sums each class's share of chi in class order
+     on the check's thread once it and every class before it are final (accepted, or checked within the tolerance),
+     behind the device, so [5] holds only the classes from the first corrected one on (none without corrections).
    - ak_slab_fine_chi (native/metal/fine.cpp): the host brings the deviation of the window's stencil rows and
      columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32 (a float32 state is copied); the device interpolates along x
      into a tile of fine rows (bands of at most 32 MB) and reads each fine pixel out in float32 (node lookup with float32
