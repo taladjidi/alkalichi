@@ -99,4 +99,25 @@ inline void residual_coefficients(const Hessenberg& hs, int64_t count, double* a
     }
 }
 
+// Pipelined Arnoldi step k (Ghysels et al. 2013, p(1)-GMRES; native/metal/solve.cpp) of the
+// unnormalised basis V_i = scale_i U_i, from the dots p_j = U_j . A M U_k (j <= k): column k of the
+// relation A M U_i = sum_(j <= i + 1) relation[i ld + j] U_j (a_j = scale_j^2 p_j, then
+// 1 / scale_k) and g_j = sum_(i < k) a_i relation[i ld + j] (j <= k), so that
+// U_(k+1) = scale_k (A M U_k - sum_j a_j U_j) and, by linearity,
+// A M U_(k+1) = scale_k (A M A M U_k - a_k A M U_k - sum_j g_j U_j).
+inline void pipelined_step(int64_t k, const double* scale, const double* p, int64_t ld,
+                           double* relation, double* g) {
+    double* a = relation + k * ld;
+    for (int64_t j = 0; j <= k; ++j) {
+        a[j] = scale[j] * scale[j] * p[j];
+    }
+    a[k + 1] = 1.0 / scale[k];
+    for (int64_t j = 0; j <= k; ++j) {
+        g[j] = 0.0;
+        for (int64_t i = j > 0 ? j - 1 : 0; i < k; ++i) { // column i holds j <= i + 1
+            g[j] += a[i] * relation[i * ld + j];
+        }
+    }
+}
+
 #endif // ALKALICHI_CPU_HESSENBERG_H

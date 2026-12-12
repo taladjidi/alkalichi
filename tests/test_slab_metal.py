@@ -89,6 +89,7 @@ FORCING_SCALE = (
 HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start or another stopping step, as device acceptance's (tests/test_slab_cuda.py CHI_SLACK; 1.8 measured, 128^2 to 512^2 vortex march)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
 DEVICE_MARGIN = 2e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
+PIPELINED_RESTART = 15  # native/metal/solve.cpp PIPELINED_RESTART: the largest restart the default solves with pipelined steps
 WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")
 MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it (at gamma_c = R_SE; at the default sigma_vc all 23 do)
 MATCHED_SCALE = (
@@ -284,7 +285,10 @@ def test_weak_beam_classes_are_device_accepted():
 
 
 @needs_metal
-def test_device_acceptance_takes_no_device_application():
+@pytest.mark.parametrize(
+    "restart", [1, 2, PIPELINED_RESTART, PIPELINED_RESTART + 1, KRYLOV_DIMENSION]
+)
+def test_device_acceptance_takes_no_device_application(restart):
     """Stopped where host_check stops, the default takes its float32 calls and its solution.
 
     Both float32 solves stop at MISS_SCALE x tolerance: the default accepts a class on the
@@ -294,6 +298,12 @@ def test_device_acceptance_takes_no_device_application():
     float64 residual meets the tolerance and the reported one bounds them. At gamma_c = R_SE
     (sigma_vc = sigma_SE), where MISS_SCALE leaves some classes on each side: at the default
     sigma_vc every class misses tolerance - DEVICE_MARGIN and none is accepted on the device.
+
+    That holds above PIPELINED_RESTART. Up to it the default takes pipelined steps (solve.cpp
+    PipelinedClass), which end on the operator's true residual: more operator calls than
+    host_check's stock GMRES (530 against 507 at restart 1, 341 against 309 at 2, 238 against 189
+    at 15, where 16 and 30 take 189 each; M3 Max, 2026-12-12) and another solution, within the
+    same bounds.
     """
     medium, radius = plane_medium(
         SMALL_WINDOW, cross_section=SPIN_EXCHANGE_CROSS_SECTION
@@ -306,17 +316,20 @@ def test_device_acceptance_takes_no_device_application():
             ("default", {"inner_scale": MATCHED_SCALE}),
         ):
             metal.configure(**options)
-            solved[name] = library_solve(metal, medium, intensity)
+            solved[name] = library_solve(metal, medium, intensity, restart=restart)
             checked[name] = metal.slab_stats(_slab(medium, "metal")).host_checked
     finally:
         metal.configure()
     n_velocity = solved["default"].deviation.shape[0]
     assert checked["host_check"] == n_velocity
-    assert 0 < checked["default"] < n_velocity
-    assert solved["default"].operator_calls == solved["host_check"].operator_calls
-    np.testing.assert_array_equal(
-        solved["default"].deviation, solved["host_check"].deviation
-    )
+    if restart <= PIPELINED_RESTART:
+        assert solved["default"].operator_calls > solved["host_check"].operator_calls
+    else:
+        assert 0 < checked["default"] < n_velocity
+        assert solved["default"].operator_calls == solved["host_check"].operator_calls
+        np.testing.assert_array_equal(
+            solved["default"].deviation, solved["host_check"].deviation
+        )
     residuals = operator_residuals(medium, intensity, solved["default"].deviation)
     assert residuals.max() <= SOLVE_TOLERANCE
     _assert_bound(solved["default"].residual, residuals.max(), 2 * DEVICE_MARGIN)

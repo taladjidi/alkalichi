@@ -1,7 +1,10 @@
 // Tier-2 plane slab solve on the Apple GPU (ak_slab_solve of alkalichi/metal.h): per class,
 // float32 restarted GMRES on the device with the host control of native/cpu/gmres_control.h (each
 // Arnoldi step is one command buffer: the operator, the dots, their coefficients and the update;
-// a class's first step is in its start's, which forms scale_0 on the device).
+// a class's first step is in its start's, which forms scale_0 on the device). A class of a solve
+// with device acceptance and restart <= PIPELINED_RESTART takes pipelined steps instead
+// (PipelinedClass): one sweep both orthogonalises and forms the operator's next input, and the
+// class ends on its true residual.
 // A class whose float32 residual (the one GMRES ended on: formed from its Krylov basis, or its
 // true one) passes device_bound is accepted on the device; any other has r = b - A delta formed in
 // float64 with one application of the CPU transport slab (slab.h), overlapped with the device's
@@ -42,17 +45,28 @@ static_assert(STAGE_READOUT + 1 == AK_SLAB_SOLVE_STAGES, "stage_ms layout of ak_
 // float32 solutions in flight per lane (the device's and the check's), and starts (the device's
 // and the next class's, formed during it)
 constexpr int32_t SLOTS = 2;
-constexpr int C_CORRECT = 0, C_FORMED = 1, C_ONE = 2; // rows of the host coefficients buffer
-constexpr int C_ROWS = C_ONE + 1;
+// rows of the host coefficients buffer; C_AHEAD follows C_UPDATE (slab.metal arnoldi reads both)
+constexpr int C_CORRECT = 0, C_FORMED = 1, C_ONE = 2, C_UPDATE = 3, C_AHEAD = 4;
+constexpr int C_ROWS = C_AHEAD + 1;
 // Float vectors of n that a solve's sweeps move, each distinct vector counted once per command
 // buffer (report->sweep_bytes): cold start b read, y, delta and U_0 written; warm start b and the
 // start read, y and delta written, U_0 written and then read and written by the update; an
 // Arnoldi step reads its k + 1 basis vectors twice (dots, update) and w three times (the dots,
 // the update's read and write); a correction reads `count` vectors and y, writes y; a formed
 // residual reads count + 1 vectors and y, writes r and delta; a true residual reads b and
-// reads and writes U_0.
+// reads and writes U_0. Pipelined (PipelinedClass): the dots of A M U_0 read U_0 and it; a step
+// reads its k + 1 basis vectors once, A M U_k and A M A M U_k, and writes U_(k + 1) and
+// A M U_(k + 1); a cycle's last step reads the k + 1 vectors and A M U_k.
 constexpr int64_t MOVED_COLD_START = 4, MOVED_WARM_START = 6, MOVED_STEP_W = 3, MOVED_CORRECT_Y = 2,
-                  MOVED_FORMED_FIXED = 3, MOVED_RESIDUAL = 3;
+                  MOVED_FORMED_FIXED = 3, MOVED_RESIDUAL = 3, MOVED_PRIME = 2, MOVED_ARNOLDI = 4,
+                  MOVED_LAST = 1;
+// Largest restart of a pipelined solve: the pipelined Arnoldi relation's float32 drift compounds
+// over a cycle's steps. A cold 128^2 class's true residual over its estimate at a cycle's end is
+// 1.003 median and 1.61 at most with restart 15, 15.8 median with restart 30, where the pipelined
+// solve takes 1.27x the native calls at tolerance 1e-5 (stock 1.03x) and a cold 256^2 solve is
+// 3-6 % slower than the classical one, 3-7 % faster with restart 15 (M3 Max, 2026-12-12).
+constexpr int32_t PIPELINED_RESTART = 15;
+static_assert(PIPELINED_RESTART <= ARNOLDI_DOTS, "slab.metal arnoldi holds every basis vector");
 constexpr int64_t DWELL_TRIPS = 1;   // command buffers of the dwell time (slab.cpp dwell_time)
 constexpr double BYTES_PER_MB = 1e6; // ak_metal_stats.device_mb is in MB of 1e6 bytes (metal.h)
 // Least float32 stopping tolerance: the float32 operator's floor is 1.6e-7 at 256^2 and a cold
@@ -104,12 +118,15 @@ struct Vectors {
     Buffer b, y, stored;
     Buffer start[SLOTS]; // per slot: a class's start, the next one formed while it solves
     Buffer delta[SLOTS];
-    Buffer partial;             // [groups][stride] dots
-    Buffer norms;               // [groups] w . w of an update
-    Buffer start_norms;         // [groups] the start's |U_0|^2: b . b cold, |A M y - b|^2 warm
-    Buffer scales;              // [restart + 1] scale_i
-    Buffer coeffs;              // [restart + 1] device coefficients
-    Buffer host_c;              // [3][restart + 2] host coefficients: correct, formed, one
+    Buffer partial;     // [groups][stride] dots
+    Buffer norms;       // [groups] w . w of an update
+    Buffer start_norms; // [groups] the start's |U_0|^2: b . b cold, |A M y - b|^2 warm
+    Buffer scales;      // [restart + 1] scale_i
+    Buffer coeffs;      // [restart + 1] device coefficients
+    Buffer ahead;       // [n] A M U_k, formed ahead of pipelined step k (PipelinedClass)
+    Buffer host_c;      // [C_ROWS][restart + 2] host coefficients
+    // [restart][restart + 1] column i: A M U_i = sum_(j <= i + 1) relation_ji U_j (PipelinedClass)
+    std::vector<double> relation;
     Buffer drive;               // [V][n_nodes][n_defect][g] D_k = (S_k - S0) p_th (drive_table)
     std::vector<double> u, out; // [n] the check's transport input and output (Checker)
 
@@ -117,7 +134,8 @@ struct Vectors {
     uint64_t signalled = 0;        // the event's last value
     Vectors(const MetalSlab& s, int32_t restart, int32_t lane_)
         : lane(lane_), n(s.n_ground * s.pixels), groups((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK),
-          stride(restart + 2), u(static_cast<std::size_t>(n)), out(u.size()) {
+          stride(restart + 2), u(static_cast<std::size_t>(n)), out(u.size()),
+          relation(static_cast<std::size_t>(restart) * static_cast<std::size_t>(restart + 1)) {
         const auto f = sizeof(float), un = static_cast<std::size_t>(n);
         const auto ug = static_cast<std::size_t>(groups), us = static_cast<std::size_t>(stride);
         basis = shared_buffer(s.device, (us - 1) * un * f);
@@ -135,6 +153,7 @@ struct Vectors {
         start_norms = shared_buffer(s.device, ug * f);
         scales = shared_buffer(s.device, us * f);
         coeffs = shared_buffer(s.device, us * f);
+        ahead = shared_buffer(s.device, un * f);
         host_c = shared_buffer(s.device, C_ROWS * us * f);
         drive = shared_buffer(s.device,
                               static_cast<std::size_t>(s.n_velocity * s.n_nodes * s.n_defect) *
@@ -149,7 +168,7 @@ struct Vectors {
         double total = 0.0;
         for (const Buffer* buffer :
              {&basis, &b, &y, &stored, &start[0], &start[1], &delta[0], &delta[1], &partial, &norms,
-              &start_norms, &scales, &coeffs, &host_c, &drive}) {
+              &start_norms, &scales, &coeffs, &ahead, &host_c, &drive}) {
             total += static_cast<double>(buffer->get()->length());
         }
         return total;
@@ -207,7 +226,7 @@ void encode_update(Batch& batch, const MetalSlab& s, const Vectors& vec, MTL::Bu
 
 // partial[group][i] = U_i . w for i < count in blocks of DOT_BLOCK, and w . w at stride - 1.
 void encode_dots(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t count,
-                 std::size_t w_at) {
+                 MTL::Buffer* w, std::size_t w_at) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const auto n = static_cast<uint32_t>(vec.n);
     for (int64_t first = 0; first < count; first += DOT_BLOCK) {
@@ -217,12 +236,17 @@ void encode_dots(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t c
         e->setComputePipelineState(s.kernels->dots[block - 1].get());
         e->setBuffer(vec.basis.get(), 0, 0);
         e->setBytes(&n, sizeof(n), 1);
-        e->setBuffer(vec.basis.get(), w_at, 2);
+        e->setBuffer(w, w_at, 2);
         e->setBuffer(vec.partial.get(), 0, 3);
         e->setBytes(layout, sizeof(layout), 4);
         e->dispatchThreadgroups(MTL::Size(static_cast<NS::UInteger>(vec.groups), 1, 1),
                                 MTL::Size(SWEEP_THREADS, 1, 1));
     }
+}
+
+// coeffs = the dots' update coefficients, with scales (slab.metal coefficients).
+void encode_coefficients(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t count) {
+    MTL::ComputeCommandEncoder* e = batch.encoder();
     const uint32_t layout[3] = {static_cast<uint32_t>(vec.groups),
                                 static_cast<uint32_t>(vec.stride), static_cast<uint32_t>(count)};
     e->setComputePipelineState(s.kernels->coefficients.get());
@@ -232,6 +256,27 @@ void encode_dots(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t c
     e->setBuffer(vec.coeffs.get(), 0, 3);
     e->dispatchThreads(MTL::Size(static_cast<NS::UInteger>(count), 1, 1),
                        MTL::Size(SWEEP_THREADS, 1, 1));
+}
+
+// One pipelined Arnoldi step over `count` basis vectors (slab.metal arnoldi): its coefficients in
+// host_c rows C_UPDATE and C_AHEAD, `scale` = {s, sa}; without a step after it if `last`.
+void encode_arnoldi(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t count, bool last,
+                    const std::array<float, 2>& scale) {
+    MTL::ComputeCommandEncoder* e = batch.encoder();
+    const auto n = static_cast<uint32_t>(vec.n);
+    const uint32_t layout[4] = {static_cast<uint32_t>(count), static_cast<uint32_t>(vec.stride),
+                                last ? 1u : 0u, 0u};
+    e->setComputePipelineState(s.kernels->arnoldi.get());
+    e->setBuffer(vec.basis.get(), 0, 0);
+    e->setBytes(&n, sizeof(n), 1);
+    e->setBuffer(vec.host_c.get(), C_UPDATE * vec.stride * sizeof(float), 2);
+    e->setBuffer(vec.ahead.get(), 0, 3);
+    e->setBuffer(vec.partial.get(), 0, 4);
+    e->setBuffer(vec.norms.get(), 0, 5);
+    e->setBytes(layout, sizeof(layout), 6);
+    e->setBytes(scale.data(), sizeof(float) * scale.size(), 7);
+    e->dispatchThreadgroups(MTL::Size(static_cast<NS::UInteger>(vec.groups), 1, 1),
+                            MTL::Size(SWEEP_THREADS, 1, 1));
 }
 
 // scales[0] = sign / |U_0| from the start's |U_0|^2 per chunk (slab.metal start_scale).
@@ -321,21 +366,7 @@ class DeviceClass {
     // not use that step.
     double start(bool warm) {
         Batch batch(s_);
-        if (drive_) {
-            encode_rhs(batch, s_, vec_, v_);
-        }
-        MTL::Buffer* b = vec_.b.get();
-        if (warm) {
-            encode_warm(batch, s_, vec_, v_, slot_, tau_);
-            encode_residual(batch, vec_.start_norms.get());
-        } else {
-            encode_update(batch, s_, vec_, b, vec_.coeffs.get(), 0, b, 0, 0, false,
-                          vec_.start_norms.get());
-            encode_fill(batch, s_, vec_.y.get(), vec_.n);
-            encode_fill(batch, s_, delta(), vec_.n);
-            encode_copy(batch, s_, b, vec_.basis.get(), vec_.n);
-        }
-        encode_start_scale(batch, s_, vec_, warm ? -1.0f : 1.0f);
+        encode_start(batch, warm);
         encode_step(batch, 0);
         run(batch, vec_, tally_);
         tally_.moved += (warm ? MOVED_WARM_START : MOVED_COLD_START) + 2 + MOVED_STEP_W; // step 0's
@@ -403,9 +434,29 @@ class DeviceClass {
         return std::sqrt(sum_column(vec_.norms, vec_.groups, 1, 0));
     }
 
-  private:
+  protected:
     std::size_t at(int64_t i) const { return static_cast<std::size_t>(i * vec_.n) * sizeof(float); }
     MTL::Buffer* delta() const { return vec_.delta[slot_].get(); }
+
+    // The class's drive (if drive_) and U_0 = b (cold) or A M y - b (warm), with |U_0|^2 per chunk
+    // in start_norms and scales[0] = sign / |U_0|.
+    void encode_start(Batch& batch, bool warm) {
+        if (drive_) {
+            encode_rhs(batch, s_, vec_, v_);
+        }
+        MTL::Buffer* b = vec_.b.get();
+        if (warm) {
+            encode_warm(batch, s_, vec_, v_, slot_, tau_);
+            encode_residual(batch, vec_.start_norms.get());
+        } else {
+            encode_update(batch, s_, vec_, b, vec_.coeffs.get(), 0, b, 0, 0, false,
+                          vec_.start_norms.get());
+            encode_fill(batch, s_, vec_.y.get(), vec_.n);
+            encode_fill(batch, s_, delta(), vec_.n);
+            encode_copy(batch, s_, b, vec_.basis.get(), vec_.n);
+        }
+        encode_start_scale(batch, s_, vec_, warm ? -1.0f : 1.0f);
+    }
 
     // U_0 = A M y - b, delta = M y; |U_0|^2 per chunk into `norms`.
     void encode_residual(Batch& batch, MTL::Buffer* norms) {
@@ -422,7 +473,8 @@ class DeviceClass {
         encode_operator(batch, s_, v_, vec_.basis.get(), at(k), vec_.scales.get(),
                         static_cast<std::size_t>(k) * sizeof(float), vec_.stored.get(), 0,
                         vec_.basis.get(), w_at, vec_.lane);
-        encode_dots(batch, s_, vec_, k + 1, w_at);
+        encode_dots(batch, s_, vec_, k + 1, vec_.basis.get(), w_at);
+        encode_coefficients(batch, s_, vec_, k + 1);
         encode_update(batch, s_, vec_, vec_.basis.get(), vec_.coeffs.get(), 0, vec_.basis.get(),
                       w_at, k + 1, false, vec_.norms.get());
         ++tally_.calls;
@@ -436,6 +488,108 @@ class DeviceClass {
     bool drive_;
     float tau_;
     bool stepped_ = false; // the start ran step 0
+};
+
+// A class of GMRES with pipelined Arnoldi steps (Ghysels et al. 2013, p(1)-GMRES), the operations
+// of gmres_control.h: A M U_k is in `ahead` with its dots against U_0 .. U_k (formed by step k - 1,
+// the start, or, after a restart, a round trip of step 0's own); the operator forms A M A M U_k
+// into U_(k+1), then one sweep (slab.metal arnoldi) forms U_(k+1) and, by the relation of the steps
+// before, A M U_(k+1) with its dots: the basis is read once a step, against twice by DeviceClass,
+// and the dots need no coefficients kernel. A cycle's last step only measures U_(k+1). The class
+// ends on its true residual: one formed from the basis would rest on the pipelined relation, whose
+// float32 error compounds over a cycle.
+class PipelinedClass : public DeviceClass {
+  public:
+    using DeviceClass::DeviceClass;
+
+    // Also the first cycle's A M U_0 with its dots and the device's scale_0 (DeviceClass::start).
+    double start(bool warm) {
+        Batch batch(s_);
+        encode_start(batch, warm);
+        encode_prime(batch);
+        run(batch, vec_, tally_);
+        tally_.moved += (warm ? MOVED_WARM_START : MOVED_COLD_START) + MOVED_PRIME;
+        primed_ = true;
+        return std::sqrt(sum_column(vec_.start_norms, vec_.groups, 1, 0));
+    }
+
+    GmresStep step(int64_t k, double* scale, double* h) {
+        if (k == 0 && primed_) {
+            scale[0] = host<float>(vec_.scales)[0]; // the start formed scale_0 on the device
+        } else {
+            for (int64_t i = 0; i <= k; ++i) {
+                scale[i] = static_cast<float>(scale[i]);
+            }
+        }
+        if (k == 0 && !primed_) {
+            Batch batch(s_);
+            encode_prime(batch);
+            run(batch, vec_, tally_);
+            tally_.moved += MOVED_PRIME;
+        }
+        primed_ = false;
+        const double before =
+            std::abs(scale[k]) *
+            std::sqrt(sum_column(vec_.partial, vec_.groups, vec_.stride, vec_.stride - 1));
+        const bool last = k + 3 == vec_.stride; // k + 1 = restart: U_(k+1) ends the cycle
+        const std::array<float, 2> sweep = project(k, scale, h);
+        Batch batch(s_);
+        if (!last) {
+            encode_operator(batch, s_, v_, vec_.ahead.get(), 0, 1.0f, vec_.stored.get(), 0,
+                            vec_.basis.get(), at(k + 1), vec_.lane);
+            ++tally_.calls;
+        }
+        encode_arnoldi(batch, s_, vec_, k + 1, last, sweep);
+        run(batch, vec_, tally_);
+        tally_.moved += k + 1 + (last ? MOVED_LAST : MOVED_ARNOLDI);
+        return {before, std::sqrt(sum_column(vec_.norms, vec_.groups, 1, 0))};
+    }
+
+    // y -= sum_i correct_i U_i; never a formed residual (nullopt): gmres_class then has the
+    // operator form the true one.
+    std::optional<double> finish(int64_t count, const double* correct, const double* /*formed*/) {
+        std::copy(correct, correct + count, host<float>(vec_.host_c) + C_CORRECT * vec_.stride);
+        Batch batch(s_);
+        encode_update(batch, s_, vec_, vec_.basis.get(), vec_.host_c.get(),
+                      C_CORRECT * vec_.stride * sizeof(float), vec_.y.get(), 0, count, false,
+                      vec_.norms.get());
+        run(batch, vec_, tally_);
+        tally_.moved += count + MOVED_CORRECT_Y;
+        return std::nullopt;
+    }
+
+  private:
+    // ahead = A M U_0 (unscaled) and its dots: U_0 . ahead, ahead . ahead.
+    void encode_prime(Batch& batch) {
+        encode_operator(batch, s_, v_, vec_.basis.get(), 0, 1.0f, vec_.stored.get(), 0,
+                        vec_.ahead.get(), 0, vec_.lane);
+        encode_dots(batch, s_, vec_, 1, vec_.ahead.get(), 0);
+        ++tally_.calls;
+    }
+
+    // h_i = scale_i scale_k p_i from the dots p_i = U_i . A M U_k (i <= k), relation column k and
+    // the sweep's coefficients (hessenberg.h pipelined_step): host_c row C_UPDATE scale_k a_j, row
+    // C_AHEAD scale_k g_j. Returns {scale_k, scale_k a_k} (slab.metal arnoldi).
+    std::array<float, 2> project(int64_t k, const double* scale, double* h) {
+        const auto count = static_cast<std::size_t>(k + 1);
+        const int64_t ld = vec_.stride - 1; // restart + 1
+        std::vector<double> p(count), g(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            p[i] = sum_column(vec_.partial, vec_.groups, vec_.stride, static_cast<int64_t>(i));
+            h[i] = scale[i] * scale[k] * p[i];
+        }
+        pipelined_step(k, scale, p.data(), ld, vec_.relation.data(), g.data());
+        const double* a = vec_.relation.data() + k * ld;
+        float* update = host<float>(vec_.host_c) + C_UPDATE * vec_.stride;
+        float* ahead = host<float>(vec_.host_c) + C_AHEAD * vec_.stride;
+        for (std::size_t j = 0; j < count; ++j) {
+            update[j] = static_cast<float>(scale[k] * a[j]);
+            ahead[j] = static_cast<float>(scale[k] * g[j]);
+        }
+        return {static_cast<float>(scale[k]), static_cast<float>(scale[k] * a[k])};
+    }
+
+    bool primed_ = false; // the start formed A M U_0 and scale_0
 };
 
 int64_t convert_chunks(int64_t n) { return (n + CONVERT_CHUNK - 1) / CONVERT_CHUNK; }
@@ -989,6 +1143,14 @@ double device_bound(const GmresResult& result, double reference, bool accepts, d
 
 // Runs a lane: its drive table, then its classes, each prepared during the one before it; an
 // exception stops the checker and the other lanes (Checker::abort).
+// Class v's GMRES with the operations of `Ops` (DeviceClass or PipelinedClass).
+template <class Ops, typename T>
+GmresResult solve_class(Lane<T>& lane, int64_t v, int32_t slot, double reference) {
+    Ops ops(lane.s, lane.vec, lane.tally, v, slot, true, lane.tau);
+    return gmres_class(ops, lane.inner, reference, lane.p.restart, lane.p.max_restarts,
+                       lane.start.count > 0);
+}
+
 template <typename T> void run_lane(Lane<T>& lane) noexcept {
     try {
         const double tabling = now_ms();
@@ -1013,10 +1175,10 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
                                   v + lane.lanes, static_cast<int32_t>((turn + 1) % SLOTS));
             }
             const double solving = now_ms();
-            DeviceClass ops(lane.s, lane.vec, lane.tally, v, slot, true, lane.tau);
             const double reference = lane.checker.reference[static_cast<std::size_t>(v)];
-            const GmresResult result = gmres_class(ops, lane.inner, reference, lane.p.restart,
-                                                   lane.p.max_restarts, lane.start.count > 0);
+            const GmresResult result = lane.accepts && lane.p.restart <= PIPELINED_RESTART
+                                           ? solve_class<PipelinedClass>(lane, v, slot, reference)
+                                           : solve_class<DeviceClass>(lane, v, slot, reference);
             lane.checker.device[static_cast<std::size_t>(v)] =
                 device_bound(result, reference, lane.accepts, lane.p.tolerance);
             lane.solve_ms += now_ms() - solving;

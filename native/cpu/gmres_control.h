@@ -26,6 +26,9 @@
 //   std::optional<double> finish(int64_t count, const double* correct, const double* formed):
 //     y -= sum_(i < count) correct_i U_i; if `formed` is not null, also r = -sum_(i <= count)
 //     formed_i U_i into the device's formed residual and delta = M y, returning |r|; else nullopt.
+//     A device may return nullopt with `formed` too (native/metal/solve.cpp, whose pipelined
+//     basis does not keep the relation a formed residual rests on): the operator then forms the
+//     true residual.
 //   double residual(): U_0 = A M y - b, delta = M y; returns |U_0|.
 // Counters (operator calls, round trips) are the device side's.
 

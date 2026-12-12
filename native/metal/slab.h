@@ -26,6 +26,9 @@ constexpr uint32_t SWEEP_THREADS = 256; // threads of a sweep group (defined for
 constexpr uint32_t SWEEP_CHUNK =
     8192;                        // entries of one float32 partial sum (defined for slab.metal)
 constexpr int32_t DOT_BLOCK = 8; // vectors per dots dispatch: slab.metal's dots_1 .. dots_8
+// basis vectors a pipelined Arnoldi sweep (slab.metal arnoldi) holds in registers for its dots:
+// at least the restart of a pipelined solve (solve.cpp PIPELINED_RESTART)
+constexpr int32_t ARNOLDI_DOTS = 16;
 
 // A failed Metal or VkFFT call, or a failed CPU slab call: its status.
 struct Failure {
@@ -56,7 +59,7 @@ using Buffer = Owned<MTL::Buffer>;
 // Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
 struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
-        dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi;
+        dwell, coefficients, arnoldi, start_scale, update, fill, copy, fine_rows, fine_chi;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK]; // dots_1 .. dots_8
     Owned<MTL::ComputePipelineState> radial_pixels, radial_block, radial_gemm, radial_arnoldi,
         radial_update, radial_residual; // radial.metal

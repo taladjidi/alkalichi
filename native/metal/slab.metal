@@ -3,10 +3,11 @@
 // class per dispatch. A slab of two intensity axes (n_defect > 1) interpolates its tables
 // bilinearly on node index i n_defect + k (slab_pixel.h Corners). The host prepends the defines G
 // (ground states), SWEEP_THREADS (threads of a sweep group) and SWEEP_CHUNK (entries of one float32
-// partial sum), from slab.h, and FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp
-// kernel_prelude), and compiles this source at run time with fast math off. Tables are column-major
-// g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P]; the box is
-// [G][Bx][row] floats, row = 2 (By / 2 + 1), transformed in place by VkFFT (real to complex).
+// partial sum) and ARNOLDI_DOTS, from slab.h, and FINE_TAPS and FINE_FIRST from
+// native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this source at run time with fast
+// math off. Tables are column-major g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed
+// vectors are [g][P]; the box is [G][Bx][row] floats, row = 2 (By / 2 + 1), transformed in place by
+// VkFFT (real to complex).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -515,6 +516,73 @@ update(device const float* vectors [[buffer(0)]], constant uint& n [[buffer(1)]]
     group_sums<1>(sums, scratch, lane, simd);
     if (simd == 0 && lane == 0) {
         partial[group] = sums[0];
+    }
+}
+
+// One pipelined Arnoldi step (solve.cpp PipelinedClass::step), count = k + 1, with W = A M U_k in
+// `ahead` and Z = A M W in U_(k+1): U_(k+1) = s W - sum_j cu_j U_j and, by linearity, ahead =
+// A M U_(k+1) = s Z - sa W - sum_j ca_j U_j (cu_j = c[j], ca_j = c[stride + j], j < count). Per
+// chunk of SWEEP_CHUNK entries: partial[group stride + j] = U_j . ahead for j < count (count <=
+// ARNOLDI_DOTS: the basis vectors held in registers), partial[group stride + count] = U_(k+1) .
+// ahead, partial[group stride + stride - 1] = ahead . ahead, norms[group] = U_(k+1) . U_(k+1).
+// With `last` (no step follows) only norms: nothing written, Z not read.
+kernel void arnoldi(device float* basis [[buffer(0)]], constant uint& n [[buffer(1)]],
+                    device const float* c [[buffer(2)]], device float* ahead [[buffer(3)]],
+                    device float* partial [[buffer(4)]], device float* norms [[buffer(5)]],
+                    constant uint3& layout [[buffer(6)]], // count, stride, last
+                    constant float2& scale [[buffer(7)]], // s, sa
+                    uint group [[threadgroup_position_in_grid]],
+                    uint local [[thread_position_in_threadgroup]],
+                    uint lane [[thread_index_in_simdgroup]],
+                    uint simd [[simdgroup_index_in_threadgroup]]) {
+    constexpr int UW = ARNOLDI_DOTS, WW = ARNOLDI_DOTS + 1, UU = ARNOLDI_DOTS + 2;
+    threadgroup float scratch[(SWEEP_THREADS / SIMD) * (UU + 1)];
+    float sums[UU + 1];
+    for (int i = 0; i <= UU; ++i) {
+        sums[i] = 0.0f;
+    }
+    const uint count = layout.x, stride = layout.y;
+    const bool last = layout.z != 0;
+    device const float* ca = c + stride;
+    device float* next = basis + count * n;
+    const uint end = min(n, (group + 1) * SWEEP_CHUNK);
+    for (uint e = group * SWEEP_CHUNK + local; e < end; e += SWEEP_THREADS) {
+        const float we = ahead[e];
+        float u = scale.x * we, w = last ? 0.0f : fma(-scale.y, we, scale.x * next[e]);
+        float held_u[ARNOLDI_DOTS];
+        for (int j = 0; j < ARNOLDI_DOTS; ++j) { // unrolled: held_u stays in registers
+            if (uint(j) < count) {
+                held_u[j] = basis[uint(j) * n + e];
+                u = fma(-c[j], held_u[j], u);
+                w = fma(-ca[j], held_u[j], w);
+            }
+        }
+        sums[UU] = fma(u, u, sums[UU]);
+        if (!last) {
+            next[e] = u;
+            ahead[e] = w;
+            for (int j = 0; j < ARNOLDI_DOTS; ++j) {
+                if (uint(j) < count) {
+                    sums[j] = fma(held_u[j], w, sums[j]);
+                }
+            }
+            sums[UW] = fma(u, w, sums[UW]);
+            sums[WW] = fma(w, w, sums[WW]);
+        }
+    }
+    group_sums<UU + 1>(sums, scratch, lane, simd);
+    if (simd != 0) {
+        return;
+    } else if (lane == uint(UU)) {
+        norms[group] = sums[0];
+    } else if (last) {
+        return;
+    } else if (lane < count) {
+        partial[group * stride + lane] = sums[0];
+    } else if (lane == uint(UW)) {
+        partial[group * stride + count] = sums[0];
+    } else if (lane == uint(WW)) {
+        partial[group * stride + stride - 1] = sums[0];
     }
 }
 

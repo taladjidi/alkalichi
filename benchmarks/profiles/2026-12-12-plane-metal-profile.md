@@ -289,6 +289,25 @@ on and off. Operator calls:
   start (76,500 against 48,567, 22.3 against 17.4 ms a slab). It was calibrated on an absorbed
   single beam (`2026-12-03-march-growth.md`), which is not re-measured with the linear start.
 
+## Pipelined GMRES (follow-up of lever 4)
+
+A class the device may accept, at a restart of at most 15 (`native/metal/solve.cpp`
+`PIPELINED_RESTART`; `chi_maps` solves at `TWO_BEAM_KRYLOV_DIMENSION` = 15), takes pipelined
+Arnoldi steps (p(1)-GMRES, Ghysels et al. 2013): one sweep over the basis both orthogonalises and
+forms the operator's next input, and the class is accepted on the operator's true float32 residual.
+Refinement and `host_check` solves, and any restart above 15, keep the stock steps (at restart 30
+the pipelined relation drifts: true over estimated residual 15.8 median, 1.003 at 15). Full cell
+replay, 401 slabs, 768², Metal, M3 Max, tolerance 1e-5, linear start, two runs each, alternated:
+
+| Build | Solve sum | Calls, slabs 3 on | chi against main, worst over its spread (slabs 200, 395, 400) | Device memory |
+|---|---|---|---|---|
+| main 3b5a0a0 | 250.4, 247.6 s | 96,948 | 0 (run to run) | 1666 MB |
+| pipelined | 229.2, 226.6 s (−8.5 %) | 110,953 (+14.4 %) | 9.4e-8 | 1713 MB |
+
+No float64 check, refinement or error in any run. More calls, each cheaper: on one lane over slabs
+21–39 the orthogonalisation of a solve falls from 385.5 to 264.8 ms and the operator rises from
+305.0 to 334.1 ms (274 → 303 calls). Not measured: the radial march, CUDA (unchanged code there).
+
 ## Levers
 
 Ceiling: the time saved on a mid slab (191–210: 1325 ms in stock1) and, beside it, on the whole cell
