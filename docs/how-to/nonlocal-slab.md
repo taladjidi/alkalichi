@@ -395,7 +395,7 @@ Do not use the mode:
 
 For two beams the medium and both intensities stay on the fine grid, and the keyword sets the
 factor. `chi_maps` builds the same medium on every `f`-th point of the fine axes once (it keeps
-it in `medium.slabs`), solves it from `fluid[::f, ::f]` and `defect[::f, ::f]` (point sampling),
+it in `medium.slabs`), solves it from `fluid[::f, ::f]` and `defect[::f, ::f]` (point sampling; `restriction="averaged"` below takes their averages),
 and reads both lines out on the fine grid in one pass, with the stencil, the wall handling and
 the fine pixels past the window's last pixel of `chi_map` above. Each row of the readout is
 bilinear in $(I_f, I_d)$ at the fine pixel's intensities, as in the solve.
@@ -447,6 +447,16 @@ f = 4, one coarse pixel a waist, the centroid leaves the node by 15 µm on each 
 FWHM is 21.1 µm and the peak 13 % higher. A node is an unstable place for a beam that
 narrow: with a 20 µm defect a quarter coarse pixel off the node, the centre of one slab's
 Re χ bump on D1 sits 1.4 µm beyond the beam at f = 4, against 0.3 µm at f = 1.
+
+`restriction="averaged"` solves the coarse medium on the mean of each intensity about the
+coarse pixel (the fine pixels within f / 2 of it along each axis, those at f / 2 at half
+weight, periodic in the window) instead of its value there; the readout keeps the fine
+intensities. It is for a beam about one coarse pixel wide in a propagation: on the cell above
+at f = 4 the filament stays within 1.2 µm of its node, with a FWHM of 21.9 µm and a peak 8 %
+above the full solve's (one run, the average taken in Python, 2026-12-12). On one slab it
+does not lower the error: for the 157 µm defect of the table above an averaged solve read out
+with a Catmull-Rom interpolation gives 1.6e-3 / 1.7e-3 at f = 2 where the sampled one gives
+3.8e-4 / 4.7e-4, so `"sampled"` stays the default.
 
 One slab at 2048² × 5 µm with f = 4 (the fit's table, default tolerance, the 157 µm defect):
 on an M3 Max with `method="metal"` the solve takes 0.44 s cold and 0.22 s warm, the readout

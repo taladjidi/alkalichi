@@ -106,6 +106,12 @@ FINE_STENCIL = (
     2,
     3,
 )  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
+RESTRICTIONS = (
+    "sampled",
+    "averaged",
+)  # chi_maps' restriction of the window's intensities to the coarse medium of an undersampled solve: its value at every f-th pixel, or _averaged
+AVERAGE_SIDES = 2  # ends of the centred average of _averaged: it reaches f / AVERAGE_SIDES window pixels each way
+AVERAGE_END_WEIGHT = 0.5  # weight of the two end pixels of an even f's average: each is shared with the next coarse pixel, so the weights of every window pixel sum to 1
 EXTRAPOLATION_HISTORY = 1  # earlier deviations a SlabState keeps, so the start is linear, 2 x_n - x_(n-1). Operator calls of slabs 3 on with two earlier deviations (quadratic) against one (linear), Metal, M3 Max, SOLVE_TOLERANCE: 187,030 against 96,948 on the fit's plane two-beam cell (401 slabs, 768^2); 129,124 against 76,500 on a radial pair march (200 slabs, 2048 nodes); 71-83 against 104-110 a slab on the smooth 1 % drift of benchmarks/bench_slab_march.py at 256^2, the one case the quadratic wins (benchmarks/profiles/2026-12-12-plane-metal-profile.md "Warm start")
 SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march at sigma_vc = sigma_SE 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
 SUMS_HELD = 4  # intensity sums (_intensity_sum each) a SlabState keeps: its slab's and the 3 before it, for the quadratic's miss on the sums on this slab and on the last (_scalable); independent of EXTRAPOLATION_HISTORY, so the scaling rule and SCALED_START_MISS keep their 2026-12-03 calibration
@@ -2134,9 +2140,43 @@ def _fine_grid_tables(
     return readouts, trace
 
 
+def _check_restriction(restriction) -> None:
+    """Raise ValueError unless restriction is one of RESTRICTIONS."""
+    if restriction not in RESTRICTIONS:
+        raise ValueError(
+            f"restriction must be one of {RESTRICTIONS}, got {restriction!r}"
+        )
+
+
+def _averaged(intensity, factor: int, axis: int):
+    """Mean of intensity about every factor-th pixel of an axis, periodic in the window.
+
+    The pixels within factor / 2 of the coarse one, those at exactly factor / 2 (an even
+    factor) at half weight: the weights a window pixel gets from the coarse ones sum to 1,
+    so the sum of the averages is the window's sum over factor.
+    """
+    xp = np if isinstance(intensity, np.ndarray) else jnp
+    centres = np.arange(0, intensity.shape[axis], factor)
+    half = factor // AVERAGE_SIDES
+    total = sum(
+        (AVERAGE_END_WEIGHT if AVERAGE_SIDES * abs(shift) == factor else 1.0)
+        * xp.take(intensity, centres + shift, axis=axis, mode="wrap")
+        for shift in range(-half, half + 1)
+    )
+    return total / factor
+
+
+def _restricted(intensity, undersampling: int, restriction: str):
+    """The window's intensity on the coarse medium's pixels, every undersampling-th of both axes."""
+    if restriction == "sampled":
+        return intensity[::undersampling, ::undersampling]
+    return _averaged(_averaged(intensity, undersampling, 0), undersampling, 1)
+
+
 def _native_fine_chi_maps(
     coarse: TwoBeamMedium,
     undersampling: int,
+    restriction: str,
     fluid: np.ndarray,
     defect: np.ndarray,
     initial: SlabState | None,
@@ -2145,14 +2185,19 @@ def _native_fine_chi_maps(
 ) -> tuple[dict[str, Array], SlabState]:
     """chi_maps of fine intensities by a library method: the solve on the coarse medium, the fine readout.
 
-    The slab of the coarse medium (_undersampled_medium) is solved on every f-th pixel of both
-    intensities (_native_chi_maps); its packed deviation is interpolated to each fine pixel and
+    The slab of the coarse medium (_undersampled_medium) is solved on both intensities restricted to
+    its pixels (_restricted, _native_chi_maps); its packed deviation is interpolated to each fine pixel and
     both lines read out there in one pass of the method's library (slab_fine_chi), as
     _native_fine_chi_map, with the rows bilinear in (I_f, I_d) at the fine intensities.
     """
     f = undersampling
     _, state = _native_chi_maps(
-        coarse, fluid[::f, ::f], defect[::f, ::f], initial, tolerance, method
+        coarse,
+        _restricted(fluid, f, restriction),
+        _restricted(defect, f, restriction),
+        initial,
+        tolerance,
+        method,
     )
     table = coarse.table
     chi = SLAB_LIBRARIES[method].slab_fine_chi(
@@ -2173,6 +2218,7 @@ def _native_fine_chi_maps(
 def _jax_fine_chi_maps(
     coarse: TwoBeamMedium,
     undersampling: int,
+    restriction: str,
     fluid: Array,
     defect: Array,
     initial: SlabState | None,
@@ -2180,7 +2226,7 @@ def _jax_fine_chi_maps(
 ) -> tuple[dict[str, Array], SlabState]:
     """chi_maps of fine intensities by "jax": the reference of _native_fine_chi_maps.
 
-    Solves as _jax_chi_maps on every f-th fine pixel, then forms the fine deviation
+    Solves as _jax_chi_maps on the intensities restricted to the coarse pixels (_restricted), then forms the fine deviation
     (_fine_deviation) and reads both lines out at the fine intensities. It holds the fine
     deviation, n_velocity n_g f^2 W_x W_y float64, both lines' fine readout rows and gathers of
     len(FINE_STENCIL) = 6 times the deviation.
@@ -2189,7 +2235,11 @@ def _jax_fine_chi_maps(
     grid = coarse.grid
     assert isinstance(grid, PlaneGrid)  # _check_undersampling
     _, state = _jax_chi_maps(
-        coarse, fluid[::f, ::f], defect[::f, ::f], initial, tolerance
+        coarse,
+        _restricted(fluid, f, restriction),
+        _restricted(defect, f, restriction),
+        initial,
+        tolerance,
     )
     box = _boxed(coarse, state.deviation, _box_state_shape(coarse))
     deviation = _fine_deviation(coarse, grid, box, (f, f))
@@ -2209,6 +2259,7 @@ def chi_maps(
     tolerance: float = SOLVE_TOLERANCE,
     method: str | None = None,
     undersampling: int = 1,
+    restriction: str = "sampled",
 ) -> tuple[dict[str, Array], SlabState]:
     """Nonlocal susceptibilities of both lines of one slab for two frozen intensity maps.
 
@@ -2225,8 +2276,8 @@ def chi_maps(
 
     With undersampling f > 1 the slab is solved on a grid f times coarser and chi read out on
     the window: the same medium on every f-th point of the window's axes (built on the first
-    such call and kept on the medium) is solved on the intensities at every f-th pixel
-    (sampled, not averaged), and its deviation is interpolated back to each window pixel as
+    such call and kept on the medium) is solved on the window's intensities restricted to it
+    (restriction: their value at every f-th pixel, or their average about it), and its deviation is interpolated back to each window pixel as
     chi_map's fine readout does (the FINE_STENCIL Lagrange interpolation along x then y,
     through the coarse pixels inside the cell; window pixel u lies at coarse pixel u / f, so
     the last f - 1 of each axis lie past the coarse window's last pixel), both lines read out
@@ -2265,6 +2316,13 @@ def chi_maps(
             undersampling, the box pixels are the coarse medium's.
         undersampling: f, window pixels per solved pixel along each axis: a whole number >= 1
             that divides both window sizes; f > 1 needs a plane grid. 1 solves on the window.
+        restriction: One of RESTRICTIONS, how an undersampled solve takes the window's
+            intensities: "sampled" at every f-th pixel; "averaged" over the pixels within
+            f / 2 of it along each axis (those at f / 2 at half weight), periodic in the
+            window. The readout uses the window's own intensities with either. "averaged"
+            keeps a beam about one coarse pixel wide on its place through a propagation
+            (docs/how-to/nonlocal-slab.md); on one slab "sampled" has the lower error. No
+            effect at undersampling 1.
 
     Returns:
         Line name ("D2", "D1") mapped to chi on the window, complex (with a library method,
@@ -2278,7 +2336,7 @@ def chi_maps(
             initial state does not fit the medium (the coarse one with undersampling), or the
             method is unknown, or a library method without its library or with axial
             redistribution; if undersampling is not a whole number >= 1 dividing both window
-            sizes, or is above 1 on a radial grid.
+            sizes, or is above 1 on a radial grid; or restriction is not one of RESTRICTIONS.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
             the tolerance itself, after their float32 corrections).
     """
@@ -2289,6 +2347,7 @@ def chi_maps(
             f"{np.shape(fluid_intensity)} and {np.shape(defect_intensity)}"
         )
     _check_undersampling(medium, undersampling)
+    _check_restriction(restriction)
     coarse = (
         medium if undersampling == 1 else _undersampled_medium(medium, undersampling)
     )
@@ -2319,6 +2378,7 @@ def chi_maps(
                 _native_fine_chi_maps,
                 coarse,
                 undersampling,
+                restriction,
                 fluid,
                 defect,
                 initial,
@@ -2335,6 +2395,12 @@ def chi_maps(
             _jax_chi_maps(medium, traced_fluid, traced_defect, initial, tolerance)
             if undersampling == 1
             else _jax_fine_chi_maps(
-                coarse, undersampling, traced_fluid, traced_defect, initial, tolerance
+                coarse,
+                undersampling,
+                restriction,
+                traced_fluid,
+                traced_defect,
+                initial,
+                tolerance,
             )
         )

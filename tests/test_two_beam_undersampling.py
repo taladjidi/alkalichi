@@ -2,6 +2,7 @@
 
 import math
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import native
@@ -13,6 +14,7 @@ from alkalichi.nonlocal_chi import (
     Transport,
     _fine_runs,
     _intensity_sum,
+    _restricted,
     _slab,
     _stacked_readout,
     chi_maps,
@@ -64,6 +66,8 @@ GPU_TOLERANCE = (
 )
 GPU_READOUT_ERROR = 1e-6  # max |chi_gpu - chi_native| / max |chi_native - chi_zero|: the float32 readout's gate (tests/test_slab_fine.py METAL_READOUT_ERROR); 1.8e-7 to 4.2e-7 measured (Metal, M3 Max), 1.4e-7 to 3.8e-7 (CUDA "mixed", RTX 3050)
 CUDA_FLOAT64_ERROR = 1e-12  # as GPU_READOUT_ERROR, solver "float64", same deviation: rounding only (tests/test_slab_fine.py CUDA_READOUT_RTOL); 5.2e-15 to 3.0e-14 measured (RTX 3050)
+AVERAGE_MODES = (1, 3)  # periods in the window of the test cosine along x and along y
+AVERAGE_ROUNDING = 1e-12  # the averaged restriction of an order-1 map against its closed form: round-off only
 WARM = 0.98  # power of the warm slab, as after 2 % absorption
 RADIAL_POINTS, RADIAL_RADIUS = (
     128,
@@ -158,6 +162,66 @@ def test_resolved_defect_reads_out_the_window_solve():
     chi, _ = chi_maps(medium, fluid, defect, undersampling=factor, **solve)
     errors = _contrast_error(chi, reference, medium.chi_zero)
     assert max(errors.values()) <= RESOLVED_ERROR, errors
+
+
+@pytest.mark.parametrize("asarray", [np.asarray, jnp.asarray])
+@pytest.mark.parametrize("factor", FACTORS)
+def test_averaged_restriction_of_a_cosine_is_its_closed_form(factor, asarray):
+    """The centred average of an even f, its ends at half weight, damps cos(k u) by sin(k f / 2) / (f tan(k / 2))."""
+    u = np.arange(WINDOW)
+    kx, ky = (2 * math.pi * mode / WINDOW for mode in AVERAGE_MODES)
+    wave = np.cos(kx * u)[:, None] * np.cos(ky * u)[None, :]
+    damping = math.prod(
+        math.sin(k * factor / 2) / (factor * math.tan(k / 2)) for k in (kx, ky)
+    )
+    averaged = np.asarray(_restricted(asarray(1 + wave), factor, "averaged"))
+    np.testing.assert_allclose(
+        averaged, 1 + damping * wave[::factor, ::factor], rtol=0, atol=AVERAGE_ROUNDING
+    )
+    assert math.isclose(
+        averaged.sum() * factor**2, (1 + wave).sum(), rel_tol=AVERAGE_ROUNDING
+    )
+    sampled = np.asarray(_restricted(asarray(1 + wave), factor, "sampled"))
+    np.testing.assert_array_equal(sampled, (1 + wave)[::factor, ::factor])
+
+
+@NEEDS_NATIVE
+@pytest.mark.parametrize("factor", FACTORS)
+def test_averaged_native_readout_is_the_jax_reference(factor):
+    """Both paths solve on the averaged intensities and keep their sum in the state."""
+    medium, fluid, defect = _inner()
+    solved = {
+        m: chi_maps(
+            medium,
+            fluid,
+            defect,
+            method=m,
+            undersampling=factor,
+            restriction="averaged",
+        )
+        for m in ("native", "jax")
+    }
+    errors = _contrast_error(solved["native"][0], solved["jax"][0], medium.chi_zero)
+    assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
+    expected = _intensity_sum(
+        medium.slabs[("undersampling", factor)].grid,
+        _restricted(fluid, factor, "averaged"),
+        _restricted(defect, factor, "averaged"),
+    )
+    for _, state in solved.values():
+        assert state.intensity_sums == pytest.approx((expected,), rel=AVERAGE_ROUNDING)
+    sampled, _ = chi_maps(medium, fluid, defect, method="native", undersampling=factor)
+    assert (
+        max(_contrast_error(solved["native"][0], sampled, medium.chi_zero).values()) > 0
+    )
+
+
+def test_restriction_is_checked():
+    medium, fluid, defect = _inner()
+    with pytest.raises(ValueError, match="restriction must be one of"):
+        chi_maps(
+            medium, fluid, defect, method="jax", undersampling=2, restriction="mean"
+        )
 
 
 @NEEDS_NATIVE
