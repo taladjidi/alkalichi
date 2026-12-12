@@ -825,4 +825,5 @@ each states at its top the later commit that landed or superseded it.
 | [mac-slab](profiles/2026-12-09-mac-slab.md) | slab times on the M3 Max at the default σ_vc, one beam and two ([raw](profiles/2026-12-09-mac-slab.log)) |
 | [radial-native](profiles/2026-12-11-radial-native.md) | radial two-beam slab solve on the CPU and Metal, and the fit's pair march |
 | [radial-cuda](profiles/2026-12-12-radial-cuda.md) | radial two-beam slab solve on CUDA |
+| [radial-cuda-profile](profiles/2026-12-12-radial-cuda-profile.md) | one warm radial slab on CUDA: stages, the GPU timeline, each kernel against the roofline, levers by ceiling ([wall](profiles/2026-12-12-radial-cuda-profile-wall.log), [nsys](profiles/2026-12-12-radial-cuda-profile-nsys.log), [ncu](profiles/2026-12-12-radial-cuda-profile-ncu.log)) |
 | [radial-metal-profile](profiles/2026-12-12-radial-metal-profile.md) | one warm radial slab on Metal: host stages, each kernel against the roofline, levers by ceiling ([raw](profiles/2026-12-12-radial-metal-profile.log)) |

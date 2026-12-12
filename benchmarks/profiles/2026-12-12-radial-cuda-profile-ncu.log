@@ -1,0 +1,65 @@
+# ncu --clock-control none --section SpeedOfLight Occupancy LaunchStats MemoryWorkloadAnalysis --nvtx --nvtx-include 'slab 4/'
+# over a 5-slab run (every kernel of slab 4, a warm 2-cycle slab, plus its propagation); LC_ALL=C ncu -i --csv --page details
+# summarised by ncu_sum.py: launches, total/max duration (us), duration-weighted means of each metric (% unless named)
+{"slabs": 5, "waist": 0.0016, "order": 1.15, "nodes": 2048, "load": [1.4658203125, 1.291015625, 2.462890625], "prof": null, "sync": null}
+{"march_s": 198.96805668800516, "load": [1.66748046875, 1.35107421875, 2.25537109375]}
+slab 4 calls 287 stage_ms [147762.5, 0.0, 2673.53, 0.0, 12301.8, 762.8]
+kernels profiled (==PROF== Profiling lines): 519
+kernel,grid,block,launches,total us,max us,DRAM Throughput (duration-weighted),Memory Throughput (duration-weighted),Compute (SM) Throughput (duration-weighted),L1/TEX Cache Throughput (duration-weighted),L2 Cache Throughput (duration-weighted),Mem Pipes Busy (duration-weighted),L1/TEX Hit Rate (duration-weighted),L2 Hit Rate (duration-weighted),Achieved Occupancy (duration-weighted),Theoretical Occupancy (duration-weighted),Registers Per Thread (duration-weighted),Waves Per SM (duration-weighted),Static Shared Memory Per Block (duration-weighted)
+"void getri_panel<double, 4, 4, 3, 3, 4, 1>","(19, 1, 1)","(128, 1, 1)",1,15700.0,15700.0,16.9,16.9,50.4,13.7,6.31,19.8,66.3,55.2,8.33,100,40,0.08,3.09
+"internal::kernel<int, int, float2, float2, float","(512, 1, 2)","(16, 4, 1)",30,9686.5,324.2,96.4,96.4,9.16,18.1,50.3,9.16,29.8,5.12,24.4,25,166,8.53,0
+void <unnamed>::arnoldi_kernel<float>,"(19, 1, 1)","(256, 1, 1)",45,6437.7,594.9,33.2,33.2,3.86,11.2,12.9,3.57,21.3,33.8,16.6,100,40,0.16,1.22
+"void <unnamed>::pixels_kernel<0, float>","(8, 19, 1)","(256, 1, 1)",49,5231.7,349.3,51,51.2,19.9,37.8,31,19.9,79.8,76.1,68.3,100,40,1.27,0
+"void getrf_panel<double, double, 4, 4, 3, 3, 4, ","(19, 1, 1)","(128, 1, 1)",1,4890.0,4890.0,18.2,18.2,54,14.6,8.81,21.3,76.3,65.6,8.33,41.7,90,0.19,3.07
+void <unnamed>::gemm_kernel<float>,"(6, 8, 4)","(128, 1, 1)",98,4342.2,192.6,24.2,46,46.4,46.9,22.5,41.3,37.7,73.6,45.7,66.7,64,1.2,6.21
+void <unnamed>::gemm_kernel<float>,"(6, 1, 2)","(128, 1, 1)",49,3920.5,168.0,6.19,6.19,5.53,11.6,3.36,4.98,6.1,49.9,8.33,66.7,64,0.07,6.21
+void <unnamed>::form_block_kernel<0>,"(290, 19, 1)","(256, 1, 1)",1,3320.0,3320.0,4.17,11.4,84.3,11.5,9.76,26.6,87.2,97.1,66,66.7,64,68.9,512
+void <unnamed>::gemm_kernel<double>,"(6, 8, 4)","(128, 1, 1)",2,3092.9,2740.0,4.55,8.9,94.4,9.27,4.87,36,13.6,76.6,35.2,41.7,86,1.92,12.4
+"void <unnamed>::warm_kernel<0, float>","(8, 1, 1)","(256, 1, 1)",19,2508.3,133.7,24.5,24.5,24,15.4,14.7,8.81,73.6,83.5,15.1,66.7,56,0.1,0
+void <unnamed>::gemm_kernel<float>,"(6, 1, 4)","(128, 1, 1)",49,2114.4,89.8,11.4,11.4,10.6,12.8,6.28,9.47,11.2,52.8,9.66,66.7,64,0.15,6.21
+void <unnamed>::block_kernel<float>,"(19, 1, 1)","(256, 1, 1)",45,1152.4,63.9,37.9,37.9,4.25,10.1,10.8,4.24,18.3,6.92,11.6,100,38,0.16,8.19
+void <unnamed>::gemm_kernel<float>,"(6, 16, 2)","(128, 1, 1)",49,805.1,39.6,38.4,38.6,35.6,39.4,22,30.6,71.1,65.2,48.1,66.7,64,1.2,6.21
+<unnamed>::chi_kernel,"(8, 1, 1)","(256, 1, 1)",2,665.0,334.2,7.31,7.31,36,9.29,2.16,11.5,76.6,7.49,16.6,50,72,0.13,0
+void <unnamed>::gemm_kernel<double>,"(6, 1, 2)","(128, 1, 1)",1,634.6,634.6,3.53,4.66,51.3,7.8,2.32,19.5,2.07,58.7,8.33,41.7,86,0.12,12.4
+void <unnamed>::gemm_kernel<double>,"(6, 1, 4)","(128, 1, 1)",1,561.1,561.1,4.02,5.29,57.7,8.11,2.78,22,5.28,59.8,10.5,41.7,86,0.24,12.4
+void <unnamed>::check_pump_kernel<0>,"(8, 19, 1)","(256, 1, 1)",1,476.2,476.2,64.5,64.5,68,25.4,25.2,21.4,66.7,64.2,57.1,66.7,56,1.9,0
+void <unnamed>::update_kernel<float>,"(19, 1, 1)","(256, 1, 1)",3,472.8,238.8,31.8,31.8,3.83,8.89,9.74,3.69,19.4,14.7,14.7,100,40,0.16,8.32
+void <unnamed>::gemm_kernel<double>,"(6, 16, 2)","(128, 1, 1)",1,353.1,353.1,9.76,9.95,93.3,10.4,9.05,35.5,60,79.1,35.3,41.7,86,1.92,12.4
+void <unnamed>::residual_kernel<float>,"(19, 1, 1)","(256, 1, 1)",4,283.8,93.5,36.5,36.5,5.01,21.5,17.6,2.72,17.6,58.9,16.6,100,30,0.16,32
+<unnamed>::combine_kernel,"(1379, 1, 1)","(256, 1, 1)",1,191.1,191.1,90.4,90.4,7.28,25.6,29.4,6.06,51.6,76.1,84.2,100,36,11.5,0
+<unnamed>::strength_kernel,"(8, 1, 1)","(256, 1, 1)",1,115.6,115.6,4.2,5.03,33.8,11.5,5.03,10.6,90.8,82.7,16.5,83.3,48,0.08,0
+<unnamed>::check_residual_kernel,"(19, 1, 1)","(256, 1, 1)",1,96.8,96.8,82.8,82.8,10.4,23.9,25.4,3.9,9.56,18.5,16.6,100,24,0.16,64
+void <unnamed>::narrow_kernel<float>,"(6242, 1, 1)","(256, 1, 1)",1,92.8,92.8,94.7,94.7,22.9,14.3,34.5,8.57,0,33.4,82.3,100,16,52,0
+cupy_multiply__complex64_complex64_complex64,"(32, 1, 1)","(128, 1, 1)",30,75.1,2.7,14,14,2.3,4.58,6.64,1.27,0,38.9,12.5,100,24,0.13,0
+cupy_add__complex64_complex64_complex64,"(32, 1, 1)","(128, 1, 1)",30,74.6,2.6,14.3,14.3,2.26,4.63,6.72,1.29,0,38.5,12.4,100,24,0.13,0
+<unnamed>::scatter_kernel,"(2791, 1, 1)","(256, 1, 1)",1,72.7,72.7,90.2,90.2,18.6,25,39.9,10.1,35.1,63.7,78.5,100,28,23.3,0
+"void <unnamed>::drive_kernel<0, float>","(19, 1, 1)","(256, 1, 1)",1,55.5,55.5,26.3,26.3,77.3,17.2,15.9,22.3,78.1,88.7,16.6,66.7,64,0.24,64
+void <unnamed>::widen_kernel<float>,"(1379, 1, 1)","(256, 1, 1)",1,22.2,22.2,83.8,83.8,66.6,23.7,27.2,11.1,0,66.7,81.5,100,16,11.5,0
+<unnamed>::lookup_kernel,"(8, 1, 1)","(256, 1, 1)",1,14.8,14.8,1.86,1.86,9.89,2.76,1.4,2.77,43.5,59.1,15.9,100,35,0.07,0
+
+## closed forms (closed.py; peaks 9.1 TFLOPS f32, 0.14 TFLOPS f64, 224 GB/s from 2026-12-12-radial-cuda.md)
+# HODLR product, one pass, every column (float32)
+diagonal (4 leaves, k = 512): 402.7 MFLOP, 7.34 MB; compute roof 44.2 us, bandwidth roof 32.8 us
+send level 1 (2 x 64 x 1024, k = 1024): 50.3 MFLOP, 2.20 MB; compute roof 5.5 us, bandwidth roof 9.8 us
+send level 2 (4 x 64 x 512, k = 512): 50.3 MFLOP, 2.29 MB; compute roof 5.5 us, bandwidth roof 10.2 us
+receive level 1 (2 x 1024 x 64, k = 64): 50.3 MFLOP, 3.77 MB; compute roof 5.5 us, bandwidth roof 16.8 us
+receive level 2 (4 x 512 x 64, k = 64): 50.3 MFLOP, 3.87 MB; compute roof 5.5 us, bandwidth roof 17.3 us
+pass total 604.0 MFLOP: 66.4 us at the float32 peak, 4.31 ms at the float64 peak
+measured diagonal 191 us -> 2.11 TFLOPS; send level 1 165 us -> 0.31; send level 2 85 us -> 0.59
+
+# per class: n = P g = 18580, one vector 4 n = 74.3 kB
+Arnoldi step k, DRAM minimum: x, w written, 2 (k + 1) basis reads, conv gathered at a 768 B stride (32 B sector per float) = 4 n (2 k + 12) B
+slab 100: 850 class calls - (64 cycles + 19) residual passes = 767 Arnoldi class-steps, mean k ~ 7: 1.93 MB each, 1.48 GB, 6.62 ms at 224 GB/s (measured 27.35 ms)
+block_kernel: E^-1 read per class-step z^2 x 4 B = 336 kB; slab 100 258 MB, 1.15 ms (measured 4.22 ms)
+pixels: vectors per class-pass (in, x, field, drive) 16 g P = 0.30 MB; slab 100 DRAM at ncu's 51 % over 16.83 ms = 1.92 GB over 850 class-passes = 2.26 MB each
+
+# coarse block, 19 classes of z = 290, float64
+getrf 2/3 z^3: 309 MFLOP, 2.21 ms at the float64 peak, 0.034 ms at the float32 peak; measured 4.82 ms = 64 GFLOP/s (46 %)
+getri 4/3 z^3: 618 MFLOP, 4.41 ms at the float64 peak, 0.068 ms at the float32 peak; measured 15.71 ms = 39 GFLOP/s (28 %)
+E^-1 float32 6.4 MB, float64 12.8 MB
+
+# propagation: [2, 2048, 2048] complex64 matrix-vector product per substep
+67.1 MB per product, 300 us at 224 GB/s; measured 316.5 us = 212 GB/s; 30 per slab = 8.99 ms
+
+# lockstep: slab 100 pump kernels 87.85 ms, 850 class calls; cycle 0 (19 active, 17 passes) 22.44 ms
+69.5 us per class-pass at full activity -> 59.1 ms if the pump scaled with active class-passes; 28.8 ms does not shrink as classes finish

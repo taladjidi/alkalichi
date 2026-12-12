@@ -1,0 +1,528 @@
+# nsys 2026.1.3 --trace=cuda,nvtx,osrt --sample=none --cpuctxsw=none over 200 slabs (instrumented library, no sync);
+# per-slab analysis of the sqlite export by nsys_slab.py (kernels, copies, API, busy/idle, NVTX ranges, per lockstep cycle)
+{"slabs": 200, "waist": 0.0016, "order": 1.15, "nodes": 2048, "load": [4.0400390625, 4.30078125, 4.20556640625], "prof": null, "sync": null}
+{"march_s": 27.863774842000566, "load": [2.90869140625, 4.0, 4.107421875]}
+== slab 20: NVTX span 78.14 ms
+kernels: 391 launches, 70.14 ms GPU
+kernel | count | total ms | mean us | share of span | grids
+getri_panel<double,  | 1 | 15.803 | 15803.2 | 20.2 % | [(19, 1, 1)]
+<unnamed>::gemm_kernel<float> | 165 | 12.367 | 74.9 | 15.8 % | [(6, 1, 2), (6, 1, 4), (6, 8, 4)]
+std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, floa | 30 | 9.494 | 316.5 | 12.2 % | [(512, 1, 2)]
+<unnamed>::arnoldi_kernel<float> | 30 | 8.073 | 269.1 | 10.3 % | [(19, 1, 1)]
+<unnamed>::pixels_kernel< | 33 | 5.218 | 158.1 | 6.7 % | [(8, 19, 1)]
+getrf_panel<double, double,  | 1 | 4.890 | 4890.1 | 6.3 % | [(19, 1, 1)]
+<unnamed>::gemm_kernel<double> | 5 | 4.675 | 935.0 | 6.0 % | [(6, 1, 2), (6, 1, 4), (6, 8, 4)]
+<unnamed>::form_block_kernel< | 1 | 3.319 | 3318.8 | 4.2 % | [(290, 19, 1)]
+<unnamed>::warm_kernel< | 19 | 2.446 | 128.7 | 3.1 % | [(8, 1, 1)]
+<unnamed>::block_kernel<float> | 30 | 1.390 | 46.3 | 1.8 % | [(19, 1, 1)]
+<unnamed>::chi_kernel | 2 | 0.665 | 332.3 | 0.9 % | [(8, 1, 1)]
+<unnamed>::check_pump_kernel< | 1 | 0.472 | 472.3 | 0.6 % | [(8, 19, 1)]
+<unnamed>::update_kernel<float> | 2 | 0.377 | 188.7 | 0.5 % | [(19, 1, 1)]
+<unnamed>::residual_kernel<float> | 3 | 0.216 | 72.0 | 0.3 % | [(19, 1, 1)]
+<unnamed>::combine_kernel | 1 | 0.185 | 185.4 | 0.2 % | [(1379, 1, 1)]
+<unnamed>::strength_kernel | 1 | 0.116 | 116.1 | 0.1 % | [(8, 1, 1)]
+<unnamed>::check_residual_kernel | 1 | 0.100 | 100.4 | 0.1 % | [(19, 1, 1)]
+<unnamed>::narrow_kernel<float> | 1 | 0.092 | 91.7 | 0.1 % | [(6242, 1, 1)]
+<unnamed>::scatter_kernel | 1 | 0.078 | 78.0 | 0.1 % | [(3058, 1, 1)]
+<unnamed>::drive_kernel< | 1 | 0.058 | 57.7 | 0.1 % | [(19, 1, 1)]
+cupy_multiply__complex64_complex64_complex64 | 30 | 0.036 | 1.2 | 0.0 % | [(32, 1, 1)]
+cupy_add__complex64_complex64_complex64 | 30 | 0.035 | 1.2 | 0.0 % | [(32, 1, 1)]
+<unnamed>::widen_kernel<float> | 1 | 0.022 | 21.9 | 0.0 % | [(1379, 1, 1)]
+<unnamed>::lookup_kernel | 1 | 0.014 | 14.5 | 0.0 % | [(8, 1, 1)]
+kernel by grid | count | total ms | median us | min us | max us
+<unnamed>::arnoldi_kernel<float> (19, 1, 1) | 30 | 8.073 | 266.0 | 0.9 | 566.1
+<unnamed>::gemm_kernel<float> (6, 1, 2) | 33 | 4.781 | 164.6 | 1.5 | 166.6
+<unnamed>::gemm_kernel<float> (6, 8, 4) | 66 | 4.546 | 37.8 | 2.4 | 192.0
+<unnamed>::gemm_kernel<double> (6, 8, 4) | 2 | 3.117 | 2761.3 | 355.3 | 2761.3
+<unnamed>::gemm_kernel<float> (6, 1, 4) | 33 | 2.330 | 76.4 | 1.6 | 85.8
+<unnamed>::gemm_kernel<float> (6, 16, 2) | 33 | 0.710 | 16.0 | 2.4 | 38.2
+<unnamed>::gemm_kernel<double> (6, 1, 2) | 1 | 0.639 | 638.6 | 638.6 | 638.6
+<unnamed>::gemm_kernel<double> (6, 1, 4) | 1 | 0.565 | 564.8 | 564.8 | 564.8
+<unnamed>::gemm_kernel<double> (6, 16, 2) | 1 | 0.355 | 355.2 | 355.2 | 355.2
+copy | count | bytes | GPU ms
+DtoH device->pageable | 12 | 242060 | 0.046
+HtoD pageable->device | 8 | 6407224 | 0.972
+HtoD pinned->device | 6 | 196608 | 0.038
+memset | 1 | 3145728 | 0.016
+GPU busy 71.21 ms of span 78.14 (91.1 %); idle inside the GPU's span 6.48 ms in 417 gaps; before first 0.41 ms, after last 0.03 ms
+gaps us: median 0.6, p90 1.2, max 2402.3; sum of gaps > 100 us 5.75 ms
+largest gaps us: [177, 186, 227, 327, 369, 394, 1170, 2402]
+API | count | CPU ms
+cudaMemcpy2DAsync | 3 | 26.734
+cudaMemcpyAsync | 23 | 24.981
+cudaStreamSynchronize | 22 | 16.434
+cudaLaunchKernel | 331 | 1.369
+cudaMalloc | 8 | 0.444
+cudaFree | 8 | 0.294
+cuLaunchKernel | 60 | 0.288
+cudaEventRecord | 12 | 0.063
+cuKernelGetName | 331 | 0.061
+cudaStreamIsCapturing | 38 | 0.033
+cuStreamGetGreenCtx | 91 | 0.022
+cudaEventQuery | 10 | 0.019
+cudaEventCreate | 6 | 0.017
+cudaMemsetAsync | 1 | 0.012
+NVTX range | count | host ms | GPU kernel ms launched in it
+slab 20 | 1 | 78.135 | 0.000
+radial.solved_chi | 1 | 66.817 | 0.000
+radial.chi_maps | 1 | 66.710 | 0.000
+nonlocal_chi._native_chi_maps | 1 | 66.691 | 0.000
+nonlocal_chi._library_solve | 1 | 66.219 | 0.000
+cuda.slab_solve | 1 | 65.618 | 0.000
+native._solve_slab | 1 | 65.400 | 0.000
+pump.wait | 3 | 26.745 | 0.000
+solve.start_states | 1 | 15.928 | 0.000
+radial.propagate | 2 | 11.037 | 0.000
+block.getrf | 1 | 10.592 | 4.890
+check.norms | 1 | 5.262 | 0.000
+prepare.scatter | 1 | 2.463 | 0.078
+prepare.invert | 1 | 1.430 | 0.000
+pump.enqueue | 2 | 1.158 | 27.641
+readout.copy | 1 | 0.696 | 0.000
+nonlocal_chi._device_initial | 1 | 0.514 | 0.000
+cuda.combine | 1 | 0.454 | 0.000
+prepare.dwell_host | 1 | 0.349 | 0.000
+prepare.dwell_copy | 1 | 0.129 | 0.000
+solve.fill_drives | 1 | 0.093 | 0.058
+solve.warm_start | 1 | 0.084 | 2.446
+cuda._device_table | 2 | 0.071 | 0.000
+pump.read_states | 1 | 0.051 | 0.000
+radial.intensity | 2 | 0.049 | 0.000
+setup.tables | 1 | 0.048 | 0.000
+prepare.index | 1 | 0.048 | 0.000
+prepare.outside | 1 | 0.044 | 0.000
+native._slab_problem | 1 | 0.039 | 0.000
+native._slab_solution | 1 | 0.028 | 0.000
+nonlocal_chi._on_device | 3 | 0.027 | 0.000
+check.hodlr | 1 | 0.024 | 4.675
+prepare.window_nodes | 1 | 0.022 | 0.000
+pump.widen | 1 | 0.021 | 0.022
+check.pump | 1 | 0.019 | 0.472
+nonlocal_chi._start_coefficients | 1 | 0.018 | 0.000
+check.upload | 1 | 0.016 | 0.000
+readout.chi | 2 | 0.015 | 0.665
+nonlocal_chi._on_rows | 1 | 0.015 | 0.000
+prepare.lookup | 1 | 0.014 | 0.014
+nonlocal_chi._next_state | 1 | 0.011 | 0.000
+block.getri | 1 | 0.011 | 15.803
+prepare.strength | 1 | 0.011 | 0.116
+nonlocal_chi._off_rows | 1 | 0.010 | 0.000
+block.form | 1 | 0.010 | 3.319
+block.narrow | 1 | 0.010 | 0.092
+nonlocal_chi._deviations | 2 | 0.008 | 0.000
+cuda.slab_shape | 4 | 0.006 | 0.000
+nonlocal_chi._slab | 4 | 0.006 | 0.000
+check.residual | 1 | 0.006 | 0.100
+cuda._context | 1 | 0.004 | 0.000
+nonlocal_chi._device_tables | 1 | 0.003 | 0.000
+nonlocal_chi._stacked_readout | 1 | 0.002 | 0.000
+nonlocal_chi._slab_schedule | 1 | 0.002 | 0.000
+nonlocal_chi._converged | 1 | 0.002 | 0.000
+setup.drives | 1 | 0.001 | 0.000
+solve.workspace | 1 | 0.001 | 0.000
+cycle 0 kernels ms: gemm_kernel 8.02, arnoldi_kernel 5.75, pixels_kernel 4.44, block_kernel 0.86, update_kernel 0.24, residual_kernel 0.18
+cycle 0: enqueue 0.60 ms host, launches 135, wall to sync 19.61 ms, kernel GPU 19.48 ms
+cycle 1 kernels ms: gemm_kernel 4.34, arnoldi_kernel 2.33, pixels_kernel 0.78, block_kernel 0.53, update_kernel 0.14, residual_kernel 0.04
+cycle 1: enqueue 0.56 ms host, launches 128, wall to sync 8.27 ms, kernel GPU 8.16 ms
+== slab 100: NVTX span 138.28 ms
+kernels: 903 launches, 130.07 ms GPU
+kernel | count | total ms | mean us | share of span | grids
+<unnamed>::gemm_kernel<float> | 485 | 37.723 | 77.8 | 27.3 % | [(6, 1, 2), (6, 1, 4), (6, 8, 4)]
+<unnamed>::arnoldi_kernel<float> | 90 | 27.351 | 303.9 | 19.8 % | [(19, 1, 1)]
+<unnamed>::pixels_kernel< | 97 | 16.832 | 173.5 | 12.2 % | [(8, 19, 1)]
+getri_panel<double,  | 1 | 15.707 | 15707.2 | 11.4 % | [(19, 1, 1)]
+std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, floa | 30 | 9.494 | 316.5 | 6.9 % | [(512, 1, 2)]
+getrf_panel<double, double,  | 1 | 4.815 | 4815.0 | 3.5 % | [(19, 1, 1)]
+<unnamed>::gemm_kernel<double> | 5 | 4.638 | 927.5 | 3.4 % | [(6, 1, 2), (6, 1, 4), (6, 8, 4)]
+<unnamed>::block_kernel<float> | 90 | 4.223 | 46.9 | 3.1 % | [(19, 1, 1)]
+<unnamed>::form_block_kernel< | 1 | 3.274 | 3274.4 | 2.4 % | [(290, 19, 1)]
+<unnamed>::warm_kernel< | 19 | 2.420 | 127.4 | 1.8 % | [(8, 1, 1)]
+<unnamed>::update_kernel<float> | 6 | 1.219 | 203.2 | 0.9 % | [(19, 1, 1)]
+<unnamed>::chi_kernel | 2 | 0.661 | 330.5 | 0.5 % | [(8, 1, 1)]
+<unnamed>::residual_kernel<float> | 7 | 0.500 | 71.4 | 0.4 % | [(19, 1, 1)]
+<unnamed>::check_pump_kernel< | 1 | 0.477 | 477.4 | 0.3 % | [(8, 19, 1)]
+<unnamed>::combine_kernel | 1 | 0.185 | 185.4 | 0.1 % | [(1379, 1, 1)]
+<unnamed>::strength_kernel | 1 | 0.113 | 113.2 | 0.1 % | [(8, 1, 1)]
+<unnamed>::check_residual_kernel | 1 | 0.100 | 99.9 | 0.1 % | [(19, 1, 1)]
+<unnamed>::narrow_kernel<float> | 1 | 0.091 | 91.3 | 0.1 % | [(6242, 1, 1)]
+<unnamed>::scatter_kernel | 1 | 0.080 | 80.1 | 0.1 % | [(3155, 1, 1)]
+<unnamed>::drive_kernel< | 1 | 0.056 | 55.9 | 0.0 % | [(19, 1, 1)]
+cupy_multiply__complex64_complex64_complex64 | 30 | 0.036 | 1.2 | 0.0 % | [(32, 1, 1)]
+cupy_add__complex64_complex64_complex64 | 30 | 0.035 | 1.2 | 0.0 % | [(32, 1, 1)]
+<unnamed>::widen_kernel<float> | 1 | 0.021 | 20.7 | 0.0 % | [(1379, 1, 1)]
+<unnamed>::lookup_kernel | 1 | 0.015 | 15.4 | 0.0 % | [(8, 1, 1)]
+kernel by grid | count | total ms | median us | min us | max us
+<unnamed>::arnoldi_kernel<float> (19, 1, 1) | 90 | 27.351 | 306.5 | 0.9 | 694.7
+<unnamed>::gemm_kernel<float> (6, 8, 4) | 194 | 14.462 | 37.7 | 2.3 | 191.1
+<unnamed>::gemm_kernel<float> (6, 1, 2) | 97 | 13.849 | 164.5 | 1.5 | 166.1
+<unnamed>::gemm_kernel<float> (6, 1, 4) | 97 | 7.014 | 84.8 | 1.6 | 85.6
+<unnamed>::gemm_kernel<double> (6, 8, 4) | 2 | 3.091 | 2738.7 | 352.4 | 2738.7
+<unnamed>::gemm_kernel<float> (6, 16, 2) | 97 | 2.397 | 27.4 | 2.3 | 38.0
+<unnamed>::gemm_kernel<double> (6, 1, 2) | 1 | 0.634 | 633.7 | 633.7 | 633.7
+<unnamed>::gemm_kernel<double> (6, 1, 4) | 1 | 0.561 | 560.6 | 560.6 | 560.6
+<unnamed>::gemm_kernel<double> (6, 16, 2) | 1 | 0.352 | 352.3 | 352.3 | 352.3
+copy | count | bytes | GPU ms
+DtoH device->pageable | 16 | 242364 | 0.051
+HtoD pageable->device | 8 | 6604928 | 1.002
+HtoD pinned->device | 6 | 196608 | 0.038
+memset | 1 | 3145728 | 0.016
+GPU busy 131.17 ms of span 138.28 (94.9 %); idle inside the GPU's span 6.68 ms in 933 gaps; before first 0.39 ms, after last 0.04 ms
+gaps us: median 0.6, p90 1.0, max 2394.3; sum of gaps > 100 us 5.51 ms
+largest gaps us: [183, 191, 236, 309, 370, 386, 934, 2394]
+API | count | CPU ms
+cudaMemcpy2DAsync | 7 | 85.148
+cudaMemcpyAsync | 23 | 24.871
+cudaStreamSynchronize | 26 | 16.293
+cudaLaunchKernel | 843 | 3.125
+cudaMalloc | 8 | 0.417
+cudaFree | 8 | 0.295
+cuLaunchKernel | 60 | 0.286
+cuKernelGetName | 843 | 0.146
+cudaEventRecord | 12 | 0.060
+cudaStreamIsCapturing | 38 | 0.033
+cuStreamGetGreenCtx | 91 | 0.023
+cudaEventQuery | 10 | 0.020
+cudaEventCreate | 6 | 0.016
+cudaEventDestroy | 12 | 0.014
+NVTX range | count | host ms | GPU kernel ms launched in it
+slab 100 | 1 | 138.283 | 0.000
+radial.solved_chi | 1 | 126.945 | 0.000
+radial.chi_maps | 1 | 126.841 | 0.000
+nonlocal_chi._native_chi_maps | 1 | 126.824 | 0.000
+nonlocal_chi._library_solve | 1 | 126.574 | 0.000
+cuda.slab_solve | 1 | 125.965 | 0.000
+native._solve_slab | 1 | 125.749 | 0.000
+pump.wait | 7 | 85.177 | 0.000
+solve.start_states | 1 | 15.823 | 0.000
+radial.propagate | 2 | 11.060 | 0.000
+block.getrf | 1 | 10.448 | 4.815
+check.norms | 1 | 5.234 | 0.000
+pump.enqueue | 6 | 3.371 | 87.848
+prepare.scatter | 1 | 2.492 | 0.080
+prepare.invert | 1 | 1.406 | 0.000
+readout.copy | 1 | 0.688 | 0.000
+nonlocal_chi._device_initial | 1 | 0.498 | 0.000
+cuda.combine | 1 | 0.437 | 0.000
+prepare.dwell_host | 1 | 0.343 | 0.000
+prepare.dwell_copy | 1 | 0.127 | 0.000
+solve.fill_drives | 1 | 0.086 | 0.056
+solve.warm_start | 1 | 0.085 | 2.420
+cuda._device_table | 2 | 0.065 | 0.000
+radial.intensity | 2 | 0.048 | 0.000
+pump.read_states | 1 | 0.048 | 0.000
+setup.tables | 1 | 0.048 | 0.000
+prepare.index | 1 | 0.045 | 0.000
+prepare.outside | 1 | 0.043 | 0.000
+native._slab_problem | 1 | 0.038 | 0.000
+nonlocal_chi._on_device | 3 | 0.028 | 0.000
+native._slab_solution | 1 | 0.027 | 0.000
+check.hodlr | 1 | 0.023 | 4.638
+prepare.window_nodes | 1 | 0.023 | 0.000
+check.pump | 1 | 0.020 | 0.477
+nonlocal_chi._start_coefficients | 1 | 0.019 | 0.000
+pump.widen | 1 | 0.018 | 0.021
+readout.chi | 2 | 0.017 | 0.661
+nonlocal_chi._on_rows | 1 | 0.016 | 0.000
+prepare.lookup | 1 | 0.015 | 0.015
+check.upload | 1 | 0.014 | 0.000
+block.getri | 1 | 0.014 | 15.707
+prepare.strength | 1 | 0.012 | 0.113
+block.form | 1 | 0.010 | 3.274
+nonlocal_chi._off_rows | 1 | 0.010 | 0.000
+nonlocal_chi._next_state | 1 | 0.010 | 0.000
+nonlocal_chi._deviations | 2 | 0.007 | 0.000
+cuda.slab_shape | 4 | 0.007 | 0.000
+block.narrow | 1 | 0.007 | 0.091
+nonlocal_chi._slab | 4 | 0.007 | 0.000
+check.residual | 1 | 0.006 | 0.100
+cuda._context | 1 | 0.005 | 0.000
+nonlocal_chi._device_tables | 1 | 0.003 | 0.000
+nonlocal_chi._stacked_readout | 1 | 0.003 | 0.000
+nonlocal_chi._slab_schedule | 1 | 0.002 | 0.000
+nonlocal_chi._converged | 1 | 0.002 | 0.000
+solve.workspace | 1 | 0.001 | 0.000
+setup.drives | 1 | 0.001 | 0.000
+cycle 0 kernels ms: gemm_kernel 8.75, arnoldi_kernel 6.35, pixels_kernel 5.96, block_kernel 0.94, update_kernel 0.25, residual_kernel 0.18
+cycle 0: enqueue 0.60 ms host, launches 135, wall to sync 22.57 ms, kernel GPU 22.44 ms
+cycle 1 kernels ms: gemm_kernel 7.62, arnoldi_kernel 5.96, pixels_kernel 4.58, block_kernel 0.88, update_kernel 0.24, residual_kernel 0.09
+cycle 1: enqueue 0.58 ms host, launches 128, wall to sync 19.49 ms, kernel GPU 19.36 ms
+cycle 2 kernels ms: gemm_kernel 7.03, arnoldi_kernel 5.50, pixels_kernel 2.71, block_kernel 0.81, update_kernel 0.22, residual_kernel 0.07
+cycle 2: enqueue 0.55 ms host, launches 128, wall to sync 16.44 ms, kernel GPU 16.33 ms
+cycle 3 kernels ms: gemm_kernel 7.03, arnoldi_kernel 5.15, pixels_kernel 1.84, block_kernel 0.76, update_kernel 0.21, residual_kernel 0.07
+cycle 3: enqueue 0.55 ms host, launches 128, wall to sync 15.17 ms, kernel GPU 15.06 ms
+cycle 4 kernels ms: gemm_kernel 6.11, arnoldi_kernel 4.21, pixels_kernel 1.54, block_kernel 0.73, update_kernel 0.20, residual_kernel 0.06
+cycle 4: enqueue 0.55 ms host, launches 128, wall to sync 12.96 ms, kernel GPU 12.85 ms
+cycle 5 kernels ms: gemm_kernel 1.18, arnoldi_kernel 0.19, pixels_kernel 0.19, block_kernel 0.11, update_kernel 0.10, residual_kernel 0.04
+cycle 5: enqueue 0.55 ms host, launches 128, wall to sync 1.90 ms, kernel GPU 1.80 ms
+== slab 190: NVTX span 108.50 ms
+kernels: 775 launches, 100.82 ms GPU
+kernel | count | total ms | mean us | share of span | grids
+<unnamed>::gemm_kernel<float> | 405 | 26.517 | 65.5 | 24.4 % | [(6, 1, 2), (6, 1, 4), (6, 8, 4)]
+<unnamed>::arnoldi_kernel<float> | 75 | 17.393 | 231.9 | 16.0 % | [(19, 1, 1)]
+getri_panel<double,  | 1 | 15.711 | 15711.2 | 14.5 % | [(19, 1, 1)]
+<unnamed>::pixels_kernel< | 81 | 10.712 | 132.2 | 9.9 % | [(8, 19, 1)]
+std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, floa | 30 | 9.497 | 316.6 | 8.8 % | [(512, 1, 2)]
+getrf_panel<double, double,  | 1 | 4.805 | 4804.6 | 4.4 % | [(19, 1, 1)]
+<unnamed>::gemm_kernel<double> | 5 | 4.636 | 927.3 | 4.3 % | [(6, 1, 2), (6, 1, 4), (6, 8, 4)]
+<unnamed>::form_block_kernel< | 1 | 3.294 | 3294.0 | 3.0 % | [(290, 19, 1)]
+<unnamed>::block_kernel<float> | 75 | 2.699 | 36.0 | 2.5 % | [(19, 1, 1)]
+<unnamed>::warm_kernel< | 19 | 2.408 | 126.7 | 2.2 % | [(8, 1, 1)]
+<unnamed>::update_kernel<float> | 5 | 0.878 | 175.5 | 0.8 % | [(19, 1, 1)]
+<unnamed>::chi_kernel | 2 | 0.668 | 333.9 | 0.6 % | [(8, 1, 1)]
+<unnamed>::check_pump_kernel< | 1 | 0.462 | 461.9 | 0.4 % | [(8, 19, 1)]
+<unnamed>::residual_kernel<float> | 6 | 0.420 | 69.9 | 0.4 % | [(19, 1, 1)]
+<unnamed>::combine_kernel | 1 | 0.186 | 186.0 | 0.2 % | [(1379, 1, 1)]
+<unnamed>::strength_kernel | 1 | 0.114 | 114.1 | 0.1 % | [(8, 1, 1)]
+<unnamed>::check_residual_kernel | 1 | 0.095 | 95.0 | 0.1 % | [(19, 1, 1)]
+<unnamed>::narrow_kernel<float> | 1 | 0.092 | 91.7 | 0.1 % | [(6242, 1, 1)]
+<unnamed>::scatter_kernel | 1 | 0.069 | 68.7 | 0.1 % | [(2672, 1, 1)]
+<unnamed>::drive_kernel< | 1 | 0.057 | 56.5 | 0.1 % | [(19, 1, 1)]
+cupy_multiply__complex64_complex64_complex64 | 30 | 0.036 | 1.2 | 0.0 % | [(32, 1, 1)]
+cupy_add__complex64_complex64_complex64 | 30 | 0.035 | 1.2 | 0.0 % | [(32, 1, 1)]
+<unnamed>::widen_kernel<float> | 1 | 0.021 | 21.2 | 0.0 % | [(1379, 1, 1)]
+<unnamed>::lookup_kernel | 1 | 0.016 | 16.0 | 0.0 % | [(8, 1, 1)]
+kernel by grid | count | total ms | median us | min us | max us
+<unnamed>::arnoldi_kernel<float> (19, 1, 1) | 75 | 17.393 | 203.0 | 0.9 | 685.0
+<unnamed>::gemm_kernel<float> (6, 8, 4) | 162 | 11.181 | 37.3 | 2.3 | 191.1
+<unnamed>::gemm_kernel<float> (6, 1, 2) | 81 | 8.933 | 164.4 | 1.5 | 165.6
+<unnamed>::gemm_kernel<float> (6, 1, 4) | 81 | 4.538 | 84.5 | 1.6 | 85.4
+<unnamed>::gemm_kernel<double> (6, 8, 4) | 2 | 3.091 | 2738.8 | 352.4 | 2738.8
+<unnamed>::gemm_kernel<float> (6, 16, 2) | 81 | 1.865 | 36.8 | 2.3 | 38.2
+<unnamed>::gemm_kernel<double> (6, 1, 2) | 1 | 0.633 | 633.4 | 633.4 | 633.4
+<unnamed>::gemm_kernel<double> (6, 1, 4) | 1 | 0.559 | 559.5 | 559.5 | 559.5
+<unnamed>::gemm_kernel<double> (6, 16, 2) | 1 | 0.352 | 352.4 | 352.4 | 352.4
+copy | count | bytes | GPU ms
+DtoH device->pageable | 15 | 242288 | 0.049
+HtoD pageable->device | 8 | 5616408 | 0.853
+HtoD pinned->device | 6 | 196608 | 0.038
+memset | 1 | 3145728 | 0.016
+GPU busy 101.78 ms of span 108.50 (93.8 %); idle inside the GPU's span 6.28 ms in 804 gaps; before first 0.40 ms, after last 0.05 ms
+gaps us: median 0.6, p90 1.1, max 2004.8; sum of gaps > 100 us 5.37 ms
+largest gaps us: [181, 223, 226, 350, 395, 429, 961, 2005]
+API | count | CPU ms
+cudaMemcpy2DAsync | 6 | 56.369
+cudaMemcpyAsync | 23 | 24.680
+cudaStreamSynchronize | 25 | 16.285
+cudaLaunchKernel | 715 | 2.666
+cudaMalloc | 8 | 0.461
+cuLaunchKernel | 60 | 0.301
+cudaFree | 8 | 0.283
+cuKernelGetName | 715 | 0.129
+cudaEventRecord | 12 | 0.056
+cudaStreamIsCapturing | 38 | 0.034
+cuStreamGetGreenCtx | 91 | 0.024
+cudaEventQuery | 10 | 0.021
+cudaEventCreate | 6 | 0.015
+cudaEventDestroy | 12 | 0.014
+NVTX range | count | host ms | GPU kernel ms launched in it
+slab 190 | 1 | 108.502 | 0.000
+radial.solved_chi | 1 | 97.034 | 0.000
+radial.chi_maps | 1 | 96.929 | 0.000
+nonlocal_chi._native_chi_maps | 1 | 96.910 | 0.000
+nonlocal_chi._library_solve | 1 | 96.641 | 0.000
+cuda.slab_solve | 1 | 96.046 | 0.000
+native._solve_slab | 1 | 95.823 | 0.000
+pump.wait | 6 | 56.387 | 0.000
+solve.start_states | 1 | 15.825 | 0.000
+radial.propagate | 2 | 11.181 | 0.000
+block.getrf | 1 | 10.430 | 4.805
+check.norms | 1 | 5.207 | 0.000
+pump.enqueue | 5 | 2.778 | 58.619
+prepare.scatter | 1 | 2.200 | 0.069
+prepare.invert | 1 | 1.179 | 0.000
+readout.copy | 1 | 0.699 | 0.000
+nonlocal_chi._device_initial | 1 | 0.508 | 0.000
+cuda.combine | 1 | 0.446 | 0.000
+prepare.dwell_host | 1 | 0.349 | 0.000
+prepare.dwell_copy | 1 | 0.127 | 0.000
+solve.warm_start | 1 | 0.097 | 2.408
+solve.fill_drives | 1 | 0.091 | 0.057
+cuda._device_table | 2 | 0.069 | 0.000
+radial.intensity | 2 | 0.055 | 0.000
+prepare.index | 1 | 0.050 | 0.000
+setup.tables | 1 | 0.047 | 0.000
+pump.read_states | 1 | 0.046 | 0.000
+prepare.outside | 1 | 0.043 | 0.000
+native._slab_problem | 1 | 0.039 | 0.000
+native._slab_solution | 1 | 0.029 | 0.000
+nonlocal_chi._on_device | 3 | 0.028 | 0.000
+check.hodlr | 1 | 0.023 | 4.636
+prepare.window_nodes | 1 | 0.022 | 0.000
+check.pump | 1 | 0.019 | 0.462
+nonlocal_chi._start_coefficients | 1 | 0.019 | 0.000
+pump.widen | 1 | 0.016 | 0.021
+check.upload | 1 | 0.016 | 0.000
+nonlocal_chi._on_rows | 1 | 0.015 | 0.000
+prepare.lookup | 1 | 0.014 | 0.016
+readout.chi | 2 | 0.013 | 0.668
+prepare.strength | 1 | 0.012 | 0.114
+nonlocal_chi._next_state | 1 | 0.010 | 0.000
+block.form | 1 | 0.010 | 3.294
+nonlocal_chi._off_rows | 1 | 0.010 | 0.000
+block.getri | 1 | 0.009 | 15.711
+nonlocal_chi._deviations | 2 | 0.008 | 0.000
+cuda.slab_shape | 4 | 0.007 | 0.000
+nonlocal_chi._slab | 4 | 0.007 | 0.000
+block.narrow | 1 | 0.006 | 0.092
+check.residual | 1 | 0.006 | 0.095
+cuda._context | 1 | 0.004 | 0.000
+nonlocal_chi._device_tables | 1 | 0.003 | 0.000
+nonlocal_chi._stacked_readout | 1 | 0.002 | 0.000
+nonlocal_chi._slab_schedule | 1 | 0.002 | 0.000
+nonlocal_chi._converged | 1 | 0.002 | 0.000
+solve.workspace | 1 | 0.001 | 0.000
+setup.drives | 1 | 0.001 | 0.000
+cycle 0 kernels ms: gemm_kernel 8.75, arnoldi_kernel 6.35, pixels_kernel 5.49, block_kernel 0.94, update_kernel 0.25, residual_kernel 0.18
+cycle 0: enqueue 0.59 ms host, launches 135, wall to sync 22.07 ms, kernel GPU 21.95 ms
+cycle 1 kernels ms: gemm_kernel 8.22, arnoldi_kernel 5.71, pixels_kernel 3.32, block_kernel 0.84, update_kernel 0.23, residual_kernel 0.09
+cycle 1: enqueue 0.55 ms host, launches 128, wall to sync 18.52 ms, kernel GPU 18.40 ms
+cycle 2 kernels ms: gemm_kernel 7.43, arnoldi_kernel 5.05, pixels_kernel 1.58, block_kernel 0.76, update_kernel 0.21, residual_kernel 0.07
+cycle 2: enqueue 0.54 ms host, launches 128, wall to sync 15.20 ms, kernel GPU 15.09 ms
+cycle 3 kernels ms: gemm_kernel 1.26, pixels_kernel 0.20, arnoldi_kernel 0.19, block_kernel 0.11, update_kernel 0.10, residual_kernel 0.05
+cycle 3: enqueue 0.55 ms host, launches 128, wall to sync 2.01 ms, kernel GPU 1.91 ms
+cycle 4 kernels ms: gemm_kernel 0.86, pixels_kernel 0.13, update_kernel 0.09, arnoldi_kernel 0.09, block_kernel 0.06, residual_kernel 0.04
+cycle 4: enqueue 0.55 ms host, launches 128, wall to sync 1.36 ms, kernel GPU 1.26 ms
+## nsys stats --report cuda_gpu_kern_sum --format csv (whole 200-slab run)
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+28.5,6847217498,94365,72561.0,73504.0,1503,203199,63465.1,"void <unnamed>::gemm_kernel<float>(<unnamed>::Gemm, <unnamed>::Active<T1>, const T1 *, const T1 *, T1 *)"
+20.0,4802264638,17505,274336.7,263647.0,895,717821,190984.9,void <unnamed>::arnoldi_kernel<float>(<unnamed>::RadialArgs<T1>)
+13.2,3167803257,201,15760215.2,15714809.0,15695611,16747855,87173.3,"void getri_panel<double, (int)4, (int)4, (int)3, (int)3, (int)4, (bool)1>(int, const T1 *const *, int, const int *, T1 *const *, int, int *, int)"
+11.5,2759466552,18873,146212.4,111103.0,1536,420542,127316.0,"void <unnamed>::pixels_kernel<(int)0, float>(<unnamed>::RadialArgs<T2>, int)"
+7.9,1899356798,6000,316559.5,316511.0,315838,321631,350.3,"std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, float2, float2, float2, float2, (bool)0, (bool)1, (bool)1, (bool)0, (int)6, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const float2>, cublasGemvTensorStridedBatched<const float2>, cublasGemvTensorStridedBatched<float2>, float2>>(T13)"
+4.1,973893076,201,4845239.2,4812938.0,4795307,5219078,50885.8,"void getrf_panel<double, double, (int)4, (int)4, (int)3, (int)3, (int)4, (bool)1>(int, T1 *const *, int, int *, int *, int)"
+3.9,936061832,1005,931404.8,560574.0,351902,2975281,917091.6,"void <unnamed>::gemm_kernel<double>(<unnamed>::Gemm, <unnamed>::Active<T1>, const T1 *, const T1 *, T1 *)"
+3.2,772665679,17505,44139.7,50048.0,896,65088,20613.8,void <unnamed>::block_kernel<float>(<unnamed>::RadialArgs<T1>)
+2.8,663573368,201,3301360.0,3295666.0,3269905,3567119,23280.7,"void <unnamed>::form_block_kernel<(int)0>(<unnamed>::WideArgs, double *)"
+2.0,485364020,3800,127727.4,127647.0,125568,132256,969.7,"void <unnamed>::warm_kernel<(int)0, float>(Geometry, ClassArrays<double>, double, const double *, T2 *)"
+0.9,218423077,1167,187166.3,206463.0,85504,258270,54557.6,void <unnamed>::update_kernel<float>(<unnamed>::RadialArgs<T1>)
+0.6,134020486,402,333384.3,333183.0,329022,360575,2425.5,"<unnamed>::chi_kernel(Geometry, ChiTables, const double *, double *)"
+0.4,94164438,201,468479.8,468862.0,442302,495422,10350.7,"void <unnamed>::check_pump_kernel<(int)0>(<unnamed>::WideArgs, double *)"
+0.4,92378837,1368,67528.4,66543.5,37056,93280,19608.8,void <unnamed>::residual_kernel<float>(<unnamed>::RadialArgs<T1>)
+0.2,36922772,199,185541.6,185631.0,169471,186912,1199.4,"<unnamed>::combine_kernel(Terms, long, double *)"
+0.1,22900184,201,113931.3,113888.0,111328,122847,1208.6,"<unnamed>::strength_kernel(Geometry, const double *, long, double *)"
+0.1,19379136,201,96413.6,96192.0,90943,100927,1604.5,"<unnamed>::check_residual_kernel(<unnamed>::WideArgs, const double *, double *, double *)"
+0.1,18427569,201,91679.4,91680.0,91136,92128,167.3,"void <unnamed>::narrow_kernel<float>(const double *, T1 *, long)"
+0.1,16292918,201,81059.3,81536.0,61920,94463,6937.6,"<unnamed>::scatter_kernel(long, long, long, long, const long *, const double *, double *, float *)"
+0.0,11428395,201,56857.7,56768.0,55360,59583,701.8,"void <unnamed>::drive_kernel<(int)0, float>(<unnamed>::WideArgs, T2 *, double *)"
+0.0,7127998,6000,1188.0,1152.0,1119,1856,115.1,cupy_multiply__complex64_complex64_complex64
+0.0,7068412,6000,1178.1,1184.0,1120,1216,15.1,cupy_add__complex64_complex64_complex64
+0.0,4209578,201,20943.2,20832.0,20128,22048,398.7,"void <unnamed>::widen_kernel<float>(const T1 *, double, bool, double *, long)"
+0.0,3040945,201,15129.1,15136.0,13888,16192,634.5,"<unnamed>::lookup_kernel(long, const double *, long, const double *, long, const double *, int *, double *, double *)"
+
+## nsys stats --report cuda_gpu_mem_time_sum --format csv (whole 200-slab run)
+Time (%),Total Time (ns),Count,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Operation
+95.9,397681204,2826,140722.3,6240.0,320,80476860,1836665.4,[CUDA memcpy Host-to-Device]
+2.4,10126090,3175,3189.3,1344.0,960,13888,3646.0,[CUDA memcpy Device-to-Host]
+1.7,6933059,223,31090.0,15680.0,1056,2498132,185440.6,[CUDA memset]
+
+## nsys stats --report cuda_gpu_mem_size_sum --format csv (whole 200-slab run)
+Total (MB),Count,Avg (MB),Med (MB),Min (MB),Max (MB),StdDev (MB),Operation
+"2612,528",2826,"0,924","0,033","0,000","531,164","12,122",[CUDA memcpy Host-to-Device]
+"1432,022",223,"6,422","3,146","0,074","531,164","39,448",[CUDA memset]
+"48,647",3175,"0,015","0,000","0,000","0,086","0,026",[CUDA memcpy Device-to-Host]
+
+## nsys stats --report cuda_api_sum --format csv (whole 200-slab run)
+Time (%),Total Time (ns),Num Calls,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+61.0,14961122446,1368,10936493.0,11626438.5,12925,22754053,7697778.0,cudaMemcpy2DAsync
+21.0,5141478267,4631,1110230.7,21030.0,3026,80407662,2791702.3,cudaMemcpyAsync
+13.4,3290389227,5198,633010.6,3226.0,881,16818669,3052436.3,cudaStreamSynchronize
+2.5,622873262,164400,3788.8,3346.0,3226,1567266,6590.3,cudaLaunchKernel
+0.9,209329325,1665,125723.3,12013.0,1623,117728291,2884784.3,cudaMalloc
+0.3,71759844,1660,43228.8,5841.0,1603,2296777,110678.7,cudaFree
+0.2,55808844,12000,4650.7,4518.0,3687,23053,1138.7,cuLaunchKernel
+0.2,42174136,2,21087068.0,21087068.0,1687865,40486271,27434616.0,cudaHostAlloc
+0.2,40070713,2,20035356.5,20035356.5,7957379,32113334,17080839.6,cudaMemcpy
+0.1,28717167,164400,174.7,150.0,130,11803,108.9,cuKernelGetName
+0.0,12164442,2407,5053.8,5019.0,2094,200018,5047.8,cudaEventRecord
+0.0,6654098,7601,875.4,811.0,571,12604,420.7,cudaStreamIsCapturing
+0.0,4681705,18202,257.2,221.0,180,8486,154.5,cuStreamGetGreenCtx
+0.0,3790494,7,541499.1,325636.0,45516,1496803,521019.4,cuLibraryLoadData
+0.0,3548108,1912,1855.7,1492.0,902,15098,1025.7,cudaEventQuery
+0.0,3257717,1206,2701.3,2860.5,861,20639,1412.6,cudaEventCreate
+0.0,2712297,221,12272.8,12423.0,3377,76706,5167.7,cudaMemsetAsync
+0.0,2417481,2442,990.0,642.0,371,7715,800.3,cudaEventDestroy
+0.0,2053742,1237,1660.3,1142.0,591,14467,976.4,cudaEventCreateWithFlags
+0.0,528502,201,2629.4,2645.0,1753,7003,398.6,cudaEventSynchronize
+0.0,315486,1354,233.0,200.0,120,5661,188.4,cuGetProcAddress_v2
+0.0,220938,1,220938.0,220938.0,220938,220938,0.0,cudaMemGetInfo
+0.0,201051,2,100525.5,100525.5,77497,123554,32567.2,cuModuleLoadData
+0.0,41499,22,1886.3,816.0,391,11512,2712.1,cuLibraryGetKernel
+0.0,38373,8,4796.6,2750.0,1092,20880,6646.9,cudaDeviceSynchronize
+0.0,36920,2,18460.0,18460.0,9308,27612,12942.9,cudaMemset
+0.0,17783,6,2963.8,2870.0,1503,5320,1391.9,cuInit
+0.0,3376,3,1125.3,521.0,511,2344,1055.4,cudaGetDriverEntryPointByVersion
+0.0,3036,4,759.0,501.0,211,1823,742.6,cuModuleGetLoadingMode
+
+## nsys stats --report nvtx_sum --format csv (whole 200-slab run; top 45 rows)
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Style,Range
+12.3,24533979740,201,122059600.7,113750503.0,57604106,1224577444,87666303.1,PushPop,:radial.solved_chi
+12.3,24512348733,201,121951983.7,113646977.0,57482797,1224255845,87652727.0,PushPop,:radial.chi_maps
+12.3,24508427829,201,121932476.8,113628122.0,57458982,1224222863,87651790.3,PushPop,:nonlocal_chi._native_chi_maps
+12.3,24419784289,201,121491464.1,113368360.0,57194881,1188656935,85440095.6,PushPop,:nonlocal_chi._library_solve
+11.9,23564326340,201,117235454.4,112772201.0,57062912,453485662,46315510.4,PushPop,:cuda.slab_solve
+11.8,23519001649,201,117009958.5,112554038.0,56611568,453070216,46310835.1,PushPop,:native._solve_slab
+7.5,14967019759,1368,10940803.9,11629438.5,15068,22756897,7698721.7,PushPop,:pump.wait
+1.6,3191530002,201,15878258.7,15840438.0,15810151,16876329,88242.0,PushPop,:solve.start_states
+1.1,2270540238,400,5676350.6,7143524.0,3840047,60414234,3200057.7,PushPop,:radial.propagate
+1.1,2110103331,201,10498026.5,10461609.0,8945480,10623034,130074.0,PushPop,:block.getrf
+0.6,1285023259,1,1285023259.0,1285023259.0,1285023259,1285023259,0.0,PushPop,:slab 0
+0.5,1052872380,201,5238171.0,5236740.0,5191976,5629333,40769.5,PushPop,:check.norms
+0.4,695585525,798,871661.1,1593.0,1072,694173444,24573410.9,PushPop,:nonlocal_chi._slab
+0.3,662330966,1167,567550.1,555952.0,535033,1715316,51604.7,PushPop,:pump.enqueue
+0.3,537786221,201,2675553.3,1467638.0,1073452,242945695,17032682.9,PushPop,:prepare.invert
+0.3,517271047,201,2573487.8,2560265.0,2064247,4795445,281295.7,PushPop,:prepare.scatter
+0.1,234409921,1,234409921.0,234409921.0,234409921,234409921,0.0,PushPop,:slab 69
+0.1,226097280,1,226097280.0,226097280.0,226097280,226097280,0.0,PushPop,:slab 76
+0.1,217571354,1,217571354.0,217571354.0,217571354,217571354,0.0,PushPop,:slab 78
+0.1,216567234,1,216567234.0,216567234.0,216567234,216567234,0.0,PushPop,:slab 67
+0.1,210583710,1,210583710.0,210583710.0,210583710,210583710,0.0,PushPop,:slab 63
+0.1,208130808,1,208130808.0,208130808.0,208130808,208130808,0.0,PushPop,:slab 74
+0.1,204130588,1,204130588.0,204130588.0,204130588,204130588,0.0,PushPop,:slab 92
+0.1,199982918,1,199982918.0,199982918.0,199982918,199982918,0.0,PushPop,:slab 79
+0.1,199620513,1,199620513.0,199620513.0,199620513,199620513,0.0,PushPop,:slab 65
+0.1,197987212,1,197987212.0,197987212.0,197987212,197987212,0.0,PushPop,:slab 85
+0.1,196620876,1,196620876.0,196620876.0,196620876,196620876,0.0,PushPop,:slab 84
+0.1,194087601,1,194087601.0,194087601.0,194087601,194087601,0.0,PushPop,:slab 89
+0.1,193964528,1,193964528.0,193964528.0,193964528,193964528,0.0,PushPop,:slab 72
+0.1,191767761,1,191767761.0,191767761.0,191767761,191767761,0.0,PushPop,:slab 94
+0.1,190898054,1,190898054.0,190898054.0,190898054,190898054,0.0,PushPop,:slab 103
+0.1,189086837,1,189086837.0,189086837.0,189086837,189086837,0.0,PushPop,:slab 81
+0.1,187798278,1,187798278.0,187798278.0,187798278,187798278,0.0,PushPop,:slab 105
+0.1,187467062,1,187467062.0,187467062.0,187467062,187467062,0.0,PushPop,:slab 77
+0.1,183765026,1,183765026.0,183765026.0,183765026,183765026,0.0,PushPop,:slab 80
+0.1,181297786,1,181297786.0,181297786.0,181297786,181297786,0.0,PushPop,:slab 64
+0.1,180026621,1,180026621.0,180026621.0,180026621,180026621,0.0,PushPop,:slab 71
+0.1,179017942,1,179017942.0,179017942.0,179017942,179017942,0.0,PushPop,:slab 82
+0.1,178698287,1,178698287.0,178698287.0,178698287,178698287,0.0,PushPop,:slab 107
+0.1,177817069,1,177817069.0,177817069.0,177817069,177817069,0.0,PushPop,:slab 96
+0.1,176314035,1,176314035.0,176314035.0,176314035,176314035,0.0,PushPop,:slab 87
+0.1,175358296,1,175358296.0,175358296.0,175358296,175358296,0.0,PushPop,:slab 123
+0.1,174132846,1,174132846.0,174132846.0,174132846,174132846,0.0,PushPop,:slab 90
+0.1,172878923,1,172878923.0,172878923.0,172878923,172878923,0.0,PushPop,:slab 98
+0.1,171933093,1,171933093.0,171933093.0,171933093,171933093,0.0,PushPop,:slab 121
+
+## device memory: nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu -lms 50 over a 20-slab stock run (mem.sh)
+{"slabs": 20, "waist": 0.0016, "order": 1.15, "nodes": 2048, "load": [1.51220703125, 1.28955078125, 2.482421875], "prof": null, "sync": null}
+{"march_s": 4.218824292001955, "load": [1.55126953125, 1.3017578125, 2.4794921875]}
+idle before the run: 221 MiB; samples 203; peak memory.used 2586 MiB of 8192
+2026/12/12 08:46:33.024, 221 MiB, 0 %
+2026/12/12 08:46:33.532, 221 MiB, 0 %
+2026/12/12 08:46:34.036, 221 MiB, 0 %
+2026/12/12 08:46:34.539, 221 MiB, 0 %
+2026/12/12 08:46:35.102, 223 MiB, 0 %
+2026/12/12 08:46:35.605, 223 MiB, 0 %
+2026/12/12 08:46:36.108, 223 MiB, 0 %
+2026/12/12 08:46:36.613, 223 MiB, 0 %
+2026/12/12 08:46:37.119, 223 MiB, 0 %
+2026/12/12 08:46:37.622, 223 MiB, 0 %
+2026/12/12 08:46:38.134, 223 MiB, 0 %
+2026/12/12 08:46:38.641, 223 MiB, 0 %
+2026/12/12 08:46:39.145, 372 MiB, 0 %
+2026/12/12 08:46:39.648, 1138 MiB, 0 %
+2026/12/12 08:46:40.151, 2298 MiB, 46 %
+2026/12/12 08:46:40.654, 2586 MiB, 47 %
+2026/12/12 08:46:41.157, 2586 MiB, 94 %
+2026/12/12 08:46:41.660, 2586 MiB, 89 %
+2026/12/12 08:46:42.163, 610 MiB, 94 %
+2026/12/12 08:46:42.667, 600 MiB, 0 %
+2026/12/12 08:46:43.170, 598 MiB, 0 %

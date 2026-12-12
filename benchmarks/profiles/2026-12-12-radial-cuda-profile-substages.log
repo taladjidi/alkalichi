@@ -1,0 +1,77 @@
+# Library sub-stages (ms) from the instrumented build with a sync at each mark (inst_sync), 200 slabs; row i = slab i
+# prof::mark host time between consecutive marks after cudaStreamSynchronize; pump.enqueue holds the GPU time of each cycle's
+# 128 launches (the sync at the next mark); notes: active = classes active at each lockstep cycle, class_calls/class_cycles per class
+## medians per range
+key 3-20 90-110 180-200
+setup.tables 0.044 0.037 0.037
+setup.drives 0.001 0.001 0.001
+prepare.lookup 0.024 0.023 0.025
+prepare.strength 0.123 0.121 0.122
+prepare.dwell_copy 0.017 0.015 0.015
+prepare.dwell_host 0.422 0.327 0.324
+prepare.index 0.025 0.026 0.026
+prepare.window_nodes 0.022 0.022 0.021
+prepare.invert 1.510 1.488 1.224
+prepare.scatter 2.314 2.463 2.129
+prepare.outside 0.036 0.035 0.035
+solve.workspace 0.001 0.001 0.001
+solve.fill_drives 0.081 0.080 0.080
+solve.warm_start 2.441 2.438 2.431
+block.form 3.302 3.282 3.299
+block.getrf 4.877 4.835 4.823
+block.getri 15.718 15.708 15.708
+block.narrow 0.109 0.099 0.099
+solve.start_states 0.053 0.044 0.049
+pump.wait 0.064 0.096 0.056
+pump.enqueue 24.491 107.212 65.442
+pump.read_states 0.041 0.040 0.038
+pump.widen 0.030 0.029 0.029
+check.upload 0.007 0.007 0.007
+check.pump 0.486 0.491 0.485
+check.hodlr 4.646 4.643 4.643
+check.residual 0.107 0.102 0.101
+check.norms 0.038 0.025 0.023
+readout.chi 0.676 0.672 0.679
+readout.copy 0.036 0.033 0.033
+window_nodes 377.500 433.000 363.000
+block_z 290.000 290.000 290.000
+cycles 2.000 8.000 5.000
+passes 33.000 129.000 81.000
+active_sum 22.000 73.000 51.000
+calls 253.500 989.000 654.000
+max_class_calls 25.000 103.000 61.000
+setup_block 24.008 23.923 23.932
+pump_total 24.567 107.282 65.494
+ms_per_pass 0.743 0.880 0.813
+class_passes_used 0.402 0.402 0.430
+slab 3: active [19, 5] class_calls [12, 13, 15, 20, 23, 21, 20, 19, 17, 16, 16, 15, 15, 14, 13, 12, 11, 10, 10] class_cycles [1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+slab 10: active [19, 3] class_calls [23, 19, 19, 17, 17, 16, 15, 13, 13, 11, 11, 10, 9, 9, 8, 9, 9, 9, 6] class_cycles [2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+slab 20: active [19, 3] class_calls [29, 23, 17, 15, 12, 13, 16, 14, 13, 14, 13, 8, 9, 7, 11, 7, 11, 11, 11] class_cycles [2, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+slab 50: active [19, 8, 2, 1] class_calls [23, 23, 17, 18, 50, 45, 26, 33, 20, 15, 15, 14, 12, 12, 12, 12, 12, 13, 17] class_cycles [2, 2, 1, 2, 4, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+slab 98: active [19, 17, 12, 9, 6, 5, 1, 1] class_calls [127, 83, 28, 81, 82, 32, 31, 79, 51, 26, 63, 33, 39, 56, 31, 67, 17, 16, 47] class_cycles [8, 6, 2, 6, 6, 3, 2, 6, 4, 2, 4, 2, 3, 4, 2, 5, 1, 1, 3]
+slab 100: active [19, 18, 12, 9, 5, 1] class_calls [26, 84, 46, 26, 46, 67, 32, 36, 51, 66, 49, 78, 30, 31, 44, 74, 17, 25, 22] class_cycles [2, 6, 3, 2, 4, 5, 3, 3, 4, 5, 4, 5, 2, 2, 4, 5, 1, 2, 2]
+slab 150: active [19, 18, 11, 10, 4, 2, 1] class_calls [97, 83, 29, 30, 67, 41, 39, 31, 40, 65, 24, 52, 55, 30, 16, 33, 21, 45, 55] class_cycles [7, 6, 2, 2, 5, 4, 4, 2, 4, 5, 2, 4, 4, 2, 1, 2, 2, 3, 4]
+slab 190: active [19, 17, 7, 3, 1] class_calls [24, 23, 49, 49, 52, 23, 47, 22, 21, 17, 15, 25, 44, 25, 29, 30, 30, 37, 45] class_cycles [2, 2, 3, 4, 4, 2, 5, 2, 2, 1, 1, 2, 3, 2, 2, 2, 2, 3, 3]
+slab 200: active [19, 13, 6, 3] class_calls [22, 49, 25, 33, 35, 20, 48, 39, 43, 29, 17, 14, 12, 15, 41, 19, 16, 27, 16] class_cycles [2, 3, 2, 2, 3, 2, 4, 4, 4, 2, 1, 1, 1, 1, 3, 2, 1, 2, 1]
+calls by 10-slab block (median): [280, 249, 256, 257, 315, 404, 773, 861, 951, 987, 989, 953, 884, 881, 774, 742, 703, 727, 689, 650, 520]
+lockstep cycles by 10-slab block (median): [2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 10.5, 10.5, 9.0, 8.0, 7.5, 7.0, 7.0, 7.0, 7.0, 6.0, 6.0, 5.5, 5.0, 4.0, 4.0]
+warm median (slab 2 on) calls 710.0 cycles 6.0
+per class (velocity class index 0-18): median operator calls / median GMRES cycles per slab range
+3-20 calls 23 22 21 17 15.5 15 14.5 13 13 12 11 11 10.5 10.5 10 9.5 10 9.5 9
+3-20 cycles 2 2 2 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+3-20 lockstep cycles median 2, slowest class calls median 25, mean class calls median 13.3
+90-110 calls 66 60 63 50 48 51 44 50 51 43 51 33 48 47 37 58 27 31 43
+90-110 cycles 5 4 5 4 4 4 4 4 4 3 4 2 3 3 3 4 2 2 3
+90-110 lockstep cycles median 8, slowest class calls median 103, mean class calls median 52.1
+180-200 calls 30 29 33 31 32 27 37 35 31 33 28 27 29 32 28 32 25 33 31
+180-200 cycles 2 3 3 3 3 3 4 3 2 2 2 2 2 2 2 2 2 2 2
+180-200 lockstep cycles median 5, slowest class calls median 61, mean class calls median 34.4
+
+## raw PROF line, slab 20
+PROF sync=1 setup.tables=0.046 setup.drives=0.001 prepare.lookup=0.024 prepare.strength=0.123 prepare.dwell_copy=0.017 prepare.dwell_host=0.471 prepare.index=0.031 prepare.window_nodes=0.022 prepare.invert=1.662 prepare.scatter=2.491 prepare.outside=0.036 solve.workspace=0.001 solve.fill_drives=0.082 solve.warm_start=2.441 block.form=3.302 block.getrf=4.879 block.getri=15.711 block.narrow=0.105 solve.start_states=0.049 pump.wait=0.051 pump.enqueue=27.776 pump.read_states=0.042 pump.widen=0.032 check.upload=0.007 check.pump=0.480 check.hodlr=4.645 check.residual=0.108 check.norms=0.038 readout.chi=0.678 readout.copy=0.036 window_nodes=412 block_z=290 active=[19,3] class_calls=[29,23,17,15,12,13,16,14,13,14,13,8,9,7,11,7,11,11,11] class_cycles=[2,2,1,1,1,1,2,1,1,1,1,1,1,1,1,1,1,1,1] ranks=[30,29] padded=[64,64] leaf_levels_ncol=[512,2,192]
+
+## raw PROF line, slab 100
+PROF sync=1 setup.tables=0.038 setup.drives=0.001 prepare.lookup=0.024 prepare.strength=0.121 prepare.dwell_copy=0.014 prepare.dwell_host=0.328 prepare.index=0.025 prepare.window_nodes=0.021 prepare.invert=1.444 prepare.scatter=2.409 prepare.outside=0.035 solve.workspace=0.001 solve.fill_drives=0.082 solve.warm_start=2.438 block.form=3.277 block.getrf=4.828 block.getri=15.710 block.narrow=0.099 solve.start_states=0.048 pump.wait=0.067 pump.enqueue=88.547 pump.read_states=0.038 pump.widen=0.029 check.upload=0.006 check.pump=0.497 check.hodlr=4.643 check.residual=0.099 check.norms=0.023 readout.chi=0.671 readout.copy=0.032 window_nodes=425 block_z=290 active=[19,18,12,9,5,1] class_calls=[26,84,46,26,46,67,32,36,51,66,49,78,30,31,44,74,17,25,22] class_cycles=[2,6,3,2,4,5,3,3,4,5,4,5,2,2,4,5,1,2,2] ranks=[30,29] padded=[64,64] leaf_levels_ncol=[512,2,192]
+
+## raw PROF line, slab 190
+PROF sync=1 setup.tables=0.037 setup.drives=0.001 prepare.lookup=0.024 prepare.strength=0.122 prepare.dwell_copy=0.015 prepare.dwell_host=0.324 prepare.index=0.027 prepare.window_nodes=0.020 prepare.invert=1.191 prepare.scatter=2.112 prepare.outside=0.034 solve.workspace=0.001 solve.fill_drives=0.091 solve.warm_start=2.434 block.form=3.301 block.getrf=4.819 block.getri=15.706 block.narrow=0.100 solve.start_states=0.049 pump.wait=0.063 pump.enqueue=59.013 pump.read_states=0.038 pump.widen=0.029 check.upload=0.007 check.pump=0.486 check.hodlr=4.644 check.residual=0.100 check.norms=0.024 readout.chi=0.679 readout.copy=0.033 window_nodes=360 block_z=290 active=[19,17,7,3,1] class_calls=[24,23,49,49,52,23,47,22,21,17,15,25,44,25,29,30,30,37,45] class_cycles=[2,2,3,4,4,2,5,2,2,1,1,2,3,2,2,2,2,3,3] ranks=[30,29] padded=[64,64] leaf_levels_ncol=[512,2,192]
