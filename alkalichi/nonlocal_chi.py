@@ -1865,7 +1865,8 @@ class TwoBeamMedium:
         outside: S with both beams off per class, (n_velocity, n_s, n_s), applied off the window.
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Line name mapped to its total chi with both beams off (thermal state); complex.
-        slabs: Internal: method name mapped to its library's slab id, as NonlocalMedium.slabs.
+        slabs: Internal: method name mapped to its library's slab id, as NonlocalMedium.slabs,
+            and the stacked readout of the library methods, {("tables", "readout"): array}.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -1968,6 +1969,20 @@ def _two_beam_slab_data(
     return pixel_generator, pixel_readouts, pixel_trace, rhs, tau, drive
 
 
+def _stacked_readout(medium: "TwoBeamMedium") -> np.ndarray:
+    """The readout tables of both lines in one array [2, ...], in TWO_BEAM_LINES order.
+
+    Kept in medium.slabs by ("tables", "readout") from the first call: the stack copies the
+    whole table (212 MB, 5.2 ms a slab on the fit's 145 x 241 nodes, M3 Max, 10 % of a fit solve).
+    """
+    key = ("tables", "readout")
+    if key not in medium.slabs:
+        medium.slabs[key] = np.stack(
+            [medium.table.readout[line] for line in TWO_BEAM_LINES]
+        )
+    return medium.slabs[key]
+
+
 def _native_chi_maps(
     medium: TwoBeamMedium,
     fluid: np.ndarray,
@@ -1984,7 +1999,7 @@ def _native_chi_maps(
     problem = (
         np.stack((fluid, defect)),
         table.thermal,
-        np.stack([table.readout[line] for line in TWO_BEAM_LINES]),
+        _stacked_readout(medium),
         table.trace,
         tolerance,
         TWO_BEAM_KRYLOV_DIMENSION,
