@@ -279,15 +279,13 @@ ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double
                      const double* chi) {
     if (fine == nullptr || deviation == nullptr || chi == nullptr || fine->intensity == nullptr ||
         fine->runs == nullptr || fine->thermal == nullptr || fine->readout == nullptr ||
-        fine->trace == nullptr || fine->factor_x < 1 || fine->factor_y < 1) {
+        fine->trace == nullptr || fine->factor_x < 1 || fine->factor_y < 1 ||
+        fine->n_readouts < 1) {
         return AK_E_ARG;
     }
     if (!(aligned(fine->intensity) && aligned(fine->thermal) && aligned(fine->readout) &&
           aligned(fine->trace) && aligned(deviation) && aligned(chi))) {
         return AK_E_ALIGN;
-    }
-    if (s.n_defect > 1) {
-        return AK_E_SHAPE; // the fine readout of two axes is not ported
     }
     const int64_t rows = fine->factor_x * s.window_x, columns = fine->factor_y * s.window_y;
     for (int64_t u = 0; u < rows; ++u) {

@@ -2,7 +2,8 @@
 // interpolated to each fine pixel and chi read out there, in one pass that never stores the fine
 // deviation. A pool task takes one fine row and COLUMN_CHUNK coarse columns: it interpolates the
 // FINE_TAPS stencil rows along x into a tile of the chunk's columns and FINE_TAPS - 1 more, then
-// each fine pixel along y from the tile into V g doubles and reads chi out (chi_pixel, stride 1).
+// each fine pixel along y from the tile into V g doubles and reads chi of every readout table
+// out (chi_pixel, stride 1; on a slab of two intensity axes its Corners overload).
 // Only taps on the cell mask enter, each axis at the order they allow (slab_fine.h).
 #include <algorithm>
 #include <vector>
@@ -24,8 +25,10 @@ struct FinePass {
     const Slab& s;
     const ak_slab_fine& fine;
     const double* deviation; // [V][g][P]
-    double* chi;             // [fx Wx][fy Wy] complex interleaved
+    double* chi;             // [n_readouts][fx Wx][fy Wy] complex interleaved
     int64_t fine_y;          // fy Wy
+    int64_t fine_pixels;     // fx Wx fy Wy: the stride of the intensity axes and the chi planes
+    int64_t table;           // entries n_nodes n_defect V g of one readout table
     int64_t n_chunks;        // column chunks per fine row
     int64_t scratch;         // doubles per thread: the tile and one pixel's V g
 };
@@ -85,6 +88,43 @@ void interpolate_column(const double* tile, const unsigned char* valid, int64_t 
     }
 }
 
+// chi of fine pixel `pixel` of a slab of two intensity axes from its deviation (null off the fine
+// mask) for every readout table: the rows bilinear in (I_f, I_d) at its intensities.
+void read_grid_pixel(const FinePass& f, int64_t pixel, const double* delta) {
+    const Slab& s = f.s;
+    const int64_t g = s.n_ground, n_v = s.n_velocity, n_e = n_v * g;
+    int32_t i = 0, k = 0;
+    double t = 0.0, u = 0.0;
+    node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], i, t);
+    node_lookup(s.defect_nodes.data(), s.n_defect, f.fine.intensity[f.fine_pixels + pixel], k, u);
+    const int64_t low = (i * s.n_defect + k) * n_e;
+    const Corners<double> trace{f.fine.trace + low, s.n_defect * n_e, n_e, t, u};
+    for (int64_t r = 0; r < f.fine.n_readouts; ++r) {
+        const double* readout = f.fine.readout + 2 * (r * f.table + low);
+        const Corners<double> rows{readout, 2 * s.n_defect * n_e, 2 * n_e, t, u};
+        chi_pixel(g, n_v, 1, f.fine.thermal, rows, trace, delta,
+                  f.chi + 2 * (r * f.fine_pixels + pixel));
+    }
+}
+
+// chi of fine pixel `pixel` of a slab of one intensity axis, as read_grid_pixel. The first
+// table's call stands alone, in the form of chi_readout's (slab_operator.cpp), so that factor 1
+// gives its chi bit for bit under -ffp-contract=fast: one loop over every table did not (1 ulp).
+void read_pixel(const FinePass& f, int64_t pixel, const double* delta) {
+    const Slab& s = f.s;
+    const int64_t n_e = s.n_velocity * s.n_ground;
+    int32_t node = 0;
+    double t = 0.0;
+    node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], node, t);
+    chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal, f.fine.readout + 2 * node * n_e,
+              f.fine.trace + node * n_e, t, delta, f.chi + 2 * pixel);
+    for (int64_t r = 1; r < f.fine.n_readouts; ++r) {
+        chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal,
+                  f.fine.readout + 2 * (r * f.table + node * n_e), f.fine.trace + node * n_e, t,
+                  delta, f.chi + 2 * (r * f.fine_pixels + pixel));
+    }
+}
+
 // chi of fine row u over the fine columns of coarse window columns [first, last).
 void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
     const Slab& s = f.s;
@@ -102,18 +142,17 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
                   last - first + FINE_TAPS - 1, tile, valid);
     }
     for (int64_t w = begin; w < end; ++w) {
-        const int64_t pixel = u * f.fine_y + w;
-        int32_t node = 0;
-        double t = 0.0;
-        node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], node, t);
         const bool on_mask = w >= run_start && w < run_end;
         // else: off the fine mask: thermal populations, as chi_readout off the cell
         if (on_mask) {
             interpolate_column(tile, valid, n_e, w / fy - first,
                                static_cast<double>(w % fy) / static_cast<double>(fy), delta);
         }
-        chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal, f.fine.readout + 2 * node * n_e,
-                  f.fine.trace + node * n_e, t, on_mask ? delta : nullptr, f.chi + 2 * pixel);
+        if (s.n_defect > 1) {
+            read_grid_pixel(f, u * f.fine_y + w, on_mask ? delta : nullptr);
+        } else {
+            read_pixel(f, u * f.fine_y + w, on_mask ? delta : nullptr);
+        }
     }
 }
 
@@ -126,6 +165,8 @@ void fine_readout(const Slab& s, const ak_context& ctx, const ak_slab_fine& fine
                      deviation,
                      chi,
                      fine.factor_y * s.window_y,
+                     fine.factor_x * s.window_x * fine.factor_y * s.window_y,
+                     s.n_nodes * s.n_defect * n_e,
                      (s.window_y + COLUMN_CHUNK - 1) / COLUMN_CHUNK,
                      (COLUMN_CHUNK + FINE_TAPS) * n_e};
     std::vector<double> scratch(static_cast<std::size_t>(threads * f.scratch));

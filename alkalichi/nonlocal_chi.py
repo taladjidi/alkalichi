@@ -36,6 +36,7 @@ from alkalichi.ballistic import (
     crop,
     embed,
     kernel_multiplier,
+    plane_grid,
 )
 from alkalichi.constants import (
     CELL_RADIUS,
@@ -1468,7 +1469,9 @@ def _fine_axis(
     return box_axis[offset + fine // factor] + (fine % factor) * step
 
 
-def fine_mask(medium: NonlocalMedium, factors: tuple[int, ...]) -> np.ndarray:
+def fine_mask(
+    medium: "NonlocalMedium | TwoBeamMedium", factors: tuple[int, ...]
+) -> np.ndarray:
     """The cell on the window f_x x f_y times finer, as chi_map reads chi out on it.
 
     Fine pixel u of an axis lies u // f window pixels plus (u % f) / f of the spacing from the
@@ -1499,7 +1502,9 @@ def fine_mask(medium: NonlocalMedium, factors: tuple[int, ...]) -> np.ndarray:
         return np.hypot(fine_x[:, None], fine_y[None, :]) < medium.transport.cell_radius
 
 
-def _fine_runs(medium: NonlocalMedium, factors: tuple[int, ...]) -> np.ndarray:
+def _fine_runs(
+    medium: "NonlocalMedium | TwoBeamMedium", factors: tuple[int, ...]
+) -> np.ndarray:
     """The fine mask as runs [f_x W_x, 2] int32, columns [start, end) of each fine row; cached.
 
     A disk cut by the window holds one run per row. Kept in medium.slabs by ("runs", f_x, f_y).
@@ -1542,7 +1547,7 @@ def _lagrange_weights(t: Array, valid: Array) -> Array:
 
 
 def _fine_deviation(
-    medium: NonlocalMedium, grid: PlaneGrid, box: Array, factors
+    medium: "NonlocalMedium | TwoBeamMedium", grid: PlaneGrid, box: Array, factors
 ) -> Array:
     """The deviation on the fine window (n_velocity, n_g, f_x W_x, f_y W_y), as ak_slab_fine_chi.
 
@@ -2073,6 +2078,129 @@ def _jax_chi_maps(
     }, state
 
 
+def _check_undersampling(medium: TwoBeamMedium, undersampling) -> None:
+    """Raise ValueError unless undersampling is a whole f >= 1, 1 or a plane grid's, dividing the window."""
+    window_shape = tuple(medium.grid.window_shape())
+    whole = isinstance(undersampling, (int, np.integer)) and not isinstance(
+        undersampling, bool
+    )
+    if not whole or undersampling < 1:
+        raise ValueError(
+            f"undersampling must be a whole number >= 1, got {undersampling!r}"
+        )
+    elif undersampling > 1 and not isinstance(medium.grid, PlaneGrid):
+        raise ValueError(f"undersampling {undersampling} needs a plane grid")
+    elif any(size % undersampling for size in window_shape):
+        raise ValueError(
+            f"undersampling {undersampling} must divide both window sizes {window_shape}"
+        )
+
+
+def _undersampled_medium(medium: TwoBeamMedium, undersampling: int) -> TwoBeamMedium:
+    """The medium on every f-th point of its window's axes; kept in medium.slabs by ("undersampling", f)."""
+    key = ("undersampling", undersampling)
+    if key not in medium.slabs:
+        grid = medium.grid
+        assert isinstance(grid, PlaneGrid)  # _check_undersampling
+        coarse = plane_grid(
+            grid.x[::undersampling],
+            grid.y[::undersampling],
+            medium.transport.cell_radius,
+        )
+        medium.slabs[key] = two_beam_medium(coarse, medium.table, medium.transport)
+    return medium.slabs[key]
+
+
+def _fine_grid_tables(
+    table: TwoBeamTable, fluid: Array, defect: Array
+) -> tuple[tuple[Array, ...], Array]:
+    """Readouts (TWO_BEAM_LINES) and trace at each pixel's (I_f, I_d), (n_velocity, n_g, *grid).
+
+    Bilinear in (I_f, I_d) (interpolate_grid), as _two_beam_slab_data.
+    """
+    weights = (
+        interpolation_weights(jnp.asarray(table.fluid_intensities), fluid),
+        interpolation_weights(jnp.asarray(table.defect_intensities), defect),
+    )
+    readouts = tuple(
+        _move_grid_last(
+            interpolate_grid(jnp.asarray(table.readout[line]), *weights), fluid.ndim
+        )
+        for line in TWO_BEAM_LINES
+    )
+    trace = _move_grid_last(
+        interpolate_grid(jnp.asarray(table.trace), *weights), fluid.ndim
+    )
+    return readouts, trace
+
+
+def _native_fine_chi_maps(
+    coarse: TwoBeamMedium,
+    undersampling: int,
+    fluid: np.ndarray,
+    defect: np.ndarray,
+    initial: SlabState | None,
+    tolerance: float,
+    method: str,
+) -> tuple[dict[str, Array], SlabState]:
+    """chi_maps of fine intensities by a library method: the solve on the coarse medium, the fine readout.
+
+    The slab of the coarse medium (_undersampled_medium) is solved on every f-th pixel of both
+    intensities (_native_chi_maps); its packed deviation is interpolated to each fine pixel and
+    both lines read out there in one pass of the method's library (slab_fine_chi), as
+    _native_fine_chi_map, with the rows bilinear in (I_f, I_d) at the fine intensities.
+    """
+    f = undersampling
+    _, state = _native_chi_maps(
+        coarse, fluid[::f, ::f], defect[::f, ::f], initial, tolerance, method
+    )
+    table = coarse.table
+    chi = SLAB_LIBRARIES[method].slab_fine_chi(
+        _slab(coarse, method),
+        np.stack((fluid, defect)),
+        (f, f),
+        _fine_runs(coarse, (f, f)),
+        table.thermal,
+        _stacked_readout(coarse),
+        table.trace,
+        state.deviation,
+    )
+    # chi_maps hands a host intensity, so every library's chi is on the host
+    assert isinstance(chi, np.ndarray)
+    return {line: jnp.asarray(chi[r]) for r, line in enumerate(TWO_BEAM_LINES)}, state
+
+
+def _jax_fine_chi_maps(
+    coarse: TwoBeamMedium,
+    undersampling: int,
+    fluid: Array,
+    defect: Array,
+    initial: SlabState | None,
+    tolerance: float,
+) -> tuple[dict[str, Array], SlabState]:
+    """chi_maps of fine intensities by "jax": the reference of _native_fine_chi_maps.
+
+    Solves as _jax_chi_maps on every f-th fine pixel, then forms the fine deviation
+    (_fine_deviation) and reads both lines out at the fine intensities. It holds the fine
+    deviation, n_velocity n_g f^2 W_x W_y float64, both lines' fine readout rows and gathers of
+    len(FINE_STENCIL) = 6 times the deviation.
+    """
+    f = undersampling
+    grid = coarse.grid
+    assert isinstance(grid, PlaneGrid)  # _check_undersampling
+    _, state = _jax_chi_maps(
+        coarse, fluid[::f, ::f], defect[::f, ::f], initial, tolerance
+    )
+    box = _boxed(coarse, state.deviation, _box_state_shape(coarse))
+    deviation = _fine_deviation(coarse, grid, box, (f, f))
+    readouts, trace = _fine_grid_tables(coarse.table, fluid, defect)
+    thermal = jnp.asarray(coarse.table.thermal)
+    return {
+        line: _chi(deviation, thermal, readout, trace)
+        for line, readout in zip(TWO_BEAM_LINES, readouts, strict=True)
+    }, state
+
+
 def chi_maps(
     medium: TwoBeamMedium,
     fluid_intensity,
@@ -2080,12 +2208,13 @@ def chi_maps(
     initial: SlabState | None = None,
     tolerance: float = SOLVE_TOLERANCE,
     method: str | None = None,
+    undersampling: int = 1,
 ) -> tuple[dict[str, Array], SlabState]:
     """Nonlocal susceptibilities of both lines of one slab for two frozen intensity maps.
 
     The slow ground block (TwoBeamTable) of each class is transported and pumped by both
-    beams; chi of each line is read out with its own row, on the window only (no fine
-    readout). Method "native" runs the whole solve and both readouts in one call of the CPU
+    beams; chi of each line is read out with its own row. Method "native" runs the whole
+    solve and both readouts in one call of the CPU
     library (alkalichi.native.slab_solve on a slab of two intensity axes, float64), which
     interpolates S, its preconditioner and the readout rows bilinearly in (I_f, I_d) per pixel
     as it goes; "metal" runs the same solve on the Mac GPU in float32 (alkalichi.metal.slab_solve,
@@ -2093,6 +2222,20 @@ def chi_maps(
     float64 on the host); "cuda" on an NVIDIA GPU (alkalichi.cuda.slab_solve, chi_map's "cuda"
     scheme: each class accepted on the GPU or checked and corrected in float64 there); "jax" is the jitted JAX GMRES (chi_map's "jax"). All solve the same
     system to the same tolerance.
+
+    With undersampling f > 1 the slab is solved on a grid f times coarser and chi read out on
+    the window: the same medium on every f-th point of the window's axes (built on the first
+    such call and kept on the medium) is solved on the intensities at every f-th pixel
+    (sampled, not averaged), and its deviation is interpolated back to each window pixel as
+    chi_map's fine readout does (the FINE_STENCIL Lagrange interpolation along x then y,
+    through the coarse pixels inside the cell; window pixel u lies at coarse pixel u / f, so
+    the last f - 1 of each axis lie past the coarse window's last pixel), both lines read out
+    there with the readout rows bilinear in (I_f, I_d) at the window's own intensities. The
+    library methods do it in one pass that never stores the window's deviation
+    (native.slab_fine_chi; "metal" and "cuda" in float32, as chi_map's); "jax" is the reference
+    and holds it. The error is that of interpolating the deviation: keep the coarse pixel at or
+    below half the narrowest beam waist (docs/how-to/nonlocal-slab.md, "Read chi out on a
+    finer grid").
 
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
     and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 10 on the Zeeman basis): 0.89 GB
@@ -2111,24 +2254,31 @@ def chi_maps(
         defect_intensity: I_d, the same shape.
         initial: Previous slab's state; None starts from delta = 0. It is extrapolated as in
             chi_map, with the intensity sum of both beams; a state of either method is
-            accepted.
+            accepted. With undersampling f > 1 it must fit the coarse medium: a state of a
+            call with the same f.
         tolerance: Relative residual of the linear solve.
         method: One of TWO_BEAM_METHODS; None picks "metal" from
             TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels at a tolerance above metal.DEVICE_MARGIN
             when the Metal library is built, else "native" on either grid when the extension is
             built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
-            that finds no device memory (METAL_RETRY_STATUSES) retries on "native".
+            that finds no device memory (METAL_RETRY_STATUSES) retries on "native". With
+            undersampling, the box pixels are the coarse medium's.
+        undersampling: f, window pixels per solved pixel along each axis: a whole number >= 1
+            that divides both window sizes; f > 1 needs a plane grid. 1 solves on the window.
 
     Returns:
         Line name ("D2", "D1") mapped to chi on the window, complex (with a library method,
         views of one [2, n_x, n_y] complex128 array in TWO_BEAM_LINES order); and the
         SlabState (box deviation ``(n_velocity, n_s, *box_shape)`` with "jax", packed on the
-        cell's pixels ``(n_velocity, n_s, P)`` with a library method).
+        cell's pixels ``(n_velocity, n_s, P)`` with a library method), of the coarse medium
+        with undersampling f > 1.
 
     Raises:
         ValueError: If the two maps differ in shape or are not the window's shape; if the
-            initial state does not fit the medium, or the method is unknown, or a library
-            method without its library or with axial redistribution.
+            initial state does not fit the medium (the coarse one with undersampling), or the
+            method is unknown, or a library method without its library or with axial
+            redistribution; if undersampling is not a whole number >= 1 dividing both window
+            sizes, or is above 1 on a radial grid.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
             the tolerance itself, after their float32 corrections).
     """
@@ -2138,12 +2288,16 @@ def chi_maps(
             f"both intensities must have the window's shape {window_shape}, got "
             f"{np.shape(fluid_intensity)} and {np.shape(defect_intensity)}"
         )
+    _check_undersampling(medium, undersampling)
+    coarse = (
+        medium if undersampling == 1 else _undersampled_medium(medium, undersampling)
+    )
     defaulted = method is None
     match method:
         case None:
             traced = isinstance(defect_intensity, Tracer)  # either map traced: "jax"
             method = _default_method(
-                medium, defect_intensity if traced else fluid_intensity, tolerance
+                coarse, defect_intensity if traced else fluid_intensity, tolerance
             )
         case _ if medium.transport.axial_redistribution and method != "jax":
             raise ValueError(
@@ -2152,20 +2306,35 @@ def chi_maps(
         case _:
             _check_method(method, TWO_BEAM_METHODS)
     if method in SLAB_LIBRARIES:
-        solve = functools.partial(
-            _native_chi_maps,
-            medium,
-            np.asarray(fluid_intensity, dtype=float),
-            np.asarray(defect_intensity, dtype=float),
-            initial,
-            tolerance,
+        fluid, defect = (
+            np.asarray(intensity, dtype=float)
+            for intensity in (fluid_intensity, defect_intensity)
+        )
+        solve = (
+            functools.partial(
+                _native_chi_maps, medium, fluid, defect, initial, tolerance
+            )
+            if undersampling == 1
+            else functools.partial(
+                _native_fine_chi_maps,
+                coarse,
+                undersampling,
+                fluid,
+                defect,
+                initial,
+                tolerance,
+            )
         )
         return _defaulted(solve, method) if defaulted else solve(method)
     else:
-        return _jax_chi_maps(
-            medium,
-            jnp.asarray(fluid_intensity, dtype=float),
-            jnp.asarray(defect_intensity, dtype=float),
-            initial,
-            tolerance,
+        traced_fluid, traced_defect = (
+            jnp.asarray(intensity, dtype=float)
+            for intensity in (fluid_intensity, defect_intensity)
+        )
+        return (
+            _jax_chi_maps(medium, traced_fluid, traced_defect, initial, tolerance)
+            if undersampling == 1
+            else _jax_fine_chi_maps(
+                coarse, undersampling, traced_fluid, traced_defect, initial, tolerance
+            )
         )

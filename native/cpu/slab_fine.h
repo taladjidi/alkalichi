@@ -25,6 +25,9 @@
 // finer grid").
 constexpr int FINE_TAPS = 6;
 constexpr int FINE_FIRST = -2;
+// Readout tables of one GPU pass on two intensity axes (Metal fine_chi_grid, CUDA
+// chi32_grid_kernel), each a sum held per pixel: the two beams' lines.
+constexpr int FINE_READOUTS = 2;
 
 // Box indices of the stencil of one fine pixel along one axis and its fraction t in [0, 1).
 struct FineStencil {
@@ -72,16 +75,18 @@ AK_HOST_DEVICE inline int64_t fine_tap(const RowSpan& span, int64_t j) {
 }
 
 // The float64 sums behind the float32 readout tables of the GPU libraries (Metal and CUDA), each
-// rounding them into its own layout: N0 = r_i . p_th and D0 = tr_i . p_th of node i and class v at
-// [i n_v + v], and chi_ref(i) = sum_v N0 / D0.
+// rounding them into its own layout: N0 = r_i . p_th and D0 = tr_i . p_th of readout table
+// `table`, node i and class v at [i n_v + v], and chi_ref(i) = sum_v N0 / D0. Node i runs over
+// n_nodes n_defect: node (i, k) of two intensity axes is i n_defect + k.
 struct ClassSums {
     std::vector<std::complex<double>> num;       // [n_nodes][V] N0
     std::vector<double> den;                     // [n_nodes][V] D0
     std::vector<std::complex<double>> reference; // [n_nodes] chi_ref
 };
 
-inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine) {
-    const int64_t g = s.n_ground, n_v = s.n_velocity, n = s.n_nodes;
+inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine, int64_t table) {
+    const int64_t g = s.n_ground, n_v = s.n_velocity, n = s.n_nodes * s.n_defect;
+    const double* readout = fine.readout + AK_COMPLEX_PARTS * table * n * n_v * g;
     ClassSums sums{std::vector<std::complex<double>>(static_cast<std::size_t>(n * n_v)),
                    std::vector<double>(static_cast<std::size_t>(n * n_v)),
                    std::vector<std::complex<double>>(static_cast<std::size_t>(n))};
@@ -90,8 +95,8 @@ inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine) {
         double den = 0.0;
         for (int64_t c = 0; c < g; ++c) {
             const int64_t e = k * g + c;
-            num += std::complex<double>(fine.readout[AK_COMPLEX_PARTS * e],
-                                        fine.readout[AK_COMPLEX_PARTS * e + 1]) *
+            num += std::complex<double>(readout[AK_COMPLEX_PARTS * e],
+                                        readout[AK_COMPLEX_PARTS * e + 1]) *
                    fine.thermal[c];
             den += fine.trace[e] * fine.thermal[c];
         }

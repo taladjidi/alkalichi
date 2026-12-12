@@ -1,0 +1,282 @@
+"""chi_maps with undersampling: the two-beam solve on a coarser grid, chi read out on the window."""
+
+import math
+
+import numpy as np
+import pytest
+from alkalichi import native
+from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.constants import CELL_RADIUS
+from alkalichi.nonlocal_chi import (
+    SLAB_LIBRARIES,
+    SOLVE_TOLERANCE,
+    Transport,
+    _fine_runs,
+    _intensity_sum,
+    _slab,
+    _stacked_readout,
+    chi_maps,
+    two_beam_medium,
+)
+from alkalichi.pumping import TWO_BEAM_LINES, build_two_beam_table
+from conftest import (
+    CHI_SLACK,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    needs_cuda,
+    needs_metal,
+)
+
+FLUID_DETUNING = (
+    -8e9
+)  # Hz from F2_F3p; owner 2026-12-04, as tests/test_two_beam_table.py
+DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
+FLUID_NODES = (1e3, 1e6)  # W/m^2; 25 fluid nodes
+DEFECT_NODES = (1e3, 1e5)  # W/m^2; 17 defect nodes, so that a swapped axis cannot pass
+POINTS_PER_DECADE = 8  # table nodes a decade: the rows' kinks at the nodes stay below the resolved test's error; at 1 a decade they alone make 1.6e-3 (D2, f = 2)
+LOCAL_RATE = 1e4  # s^-1; Gamma_loc, as test_two_beam_table.py
+N_VELOCITY = 3  # Doppler nodes; the readout's scheme holds at any count
+FACTORS = (2, 4)  # undersampling of the tests
+WINDOW = 32  # window pixels per side
+FLUID = (5e5, 0.8e-3)  # W/m^2, m; peak and 1/e^2 radius of the fluid beam
+DEFECT = (
+    5e4,
+    0.3e-3,
+    0.4e-3,
+)  # W/m^2, m, m; peak, 1/e^2 radius and x offset of the defect
+INNER_SPACING = 62.5e-6  # m; window inside the cell, centred
+WALL_START = (
+    6e-3  # m; first x and y of the window across the wall (to 6 + 32 x 0.25 mm = 14 mm)
+)
+WALL_SPACING = 0.25e-3  # m
+WALL_BEAM = 8e-3  # m; x and y of the fluid's centre, 1.4 mm inside the wall (tests/test_slab_fine.py EDGE_BEAM)
+UNIFORM = (5e5, 5e4)  # W/m^2; (I_f, I_d) of the uniform-beam test
+UNIFORM_SLACK = 10  # chi of uniform beams on a periodic window against the window's solve, in tolerances of the contrast: the Lagrange weights sum to 1, so only rounding differs; 2.0e-10 tolerances measured (f = 4, M3 Max)
+RESOLVED_WINDOW = 64  # window pixels per side of the resolved-defect test
+RESOLVED_SPACING = 50e-6  # m
+RESOLVED_WAIST = 0.8e-3  # m; defect 1/e^2 radius: 8 coarse pixels at RESOLVED_FACTOR
+RESOLVED_FACTOR = (
+    2  # at 4 (4 coarse pixels a waist) this case's error is 1.5e-3 (D2) / 2.0e-3 (D1)
+)
+RESOLVED_ERROR = 1e-3  # max |chi - chi_window| / max |chi_window - chi_zero| the brief's gate; 5.7e-4 (D2) / 7.7e-4 (D1) measured (M3 Max)
+RESOLVED_TOLERANCE = 1e-8  # both solves, so that the error is the coarse grid's
+GPU_TOLERANCE = (
+    1e-9  # both solves of the GPU comparison, so that the float32 readout dominates
+)
+GPU_READOUT_ERROR = 1e-6  # max |chi_gpu - chi_native| / max |chi_native - chi_zero|: the float32 readout's gate (tests/test_slab_fine.py METAL_READOUT_ERROR); 1.8e-7 to 4.2e-7 measured (Metal, M3 Max), 1.4e-7 to 3.8e-7 (CUDA "mixed", RTX 3050)
+CUDA_FLOAT64_ERROR = 1e-12  # as GPU_READOUT_ERROR, solver "float64", same deviation: rounding only (tests/test_slab_fine.py CUDA_READOUT_RTOL); 5.2e-15 to 3.0e-14 measured (RTX 3050)
+WARM = 0.98  # power of the warm slab, as after 2 % absorption
+RADIAL_POINTS, RADIAL_RADIUS = (
+    128,
+    25e-3,
+)  # nodes, m; as test_two_beam_table.py RADIAL, 4 transport lengths beyond the cell
+NEEDS_NATIVE = pytest.mark.skipif(
+    not native.available(), reason="needs the native extension"
+)
+
+TABLE = build_two_beam_table(
+    TEMPERATURE,
+    FLUID_DETUNING,
+    DEFECT_DETUNING,
+    local_rate=LOCAL_RATE,
+    fluid_range=FLUID_NODES,
+    defect_range=DEFECT_NODES,
+    points_per_decade=POINTS_PER_DECADE,
+    n_velocity=N_VELOCITY,
+)
+
+
+def _medium(x, cell_radius=CELL_RADIUS):
+    """The two-beam medium on the square window of axis x."""
+    transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, cell_radius)
+    return two_beam_medium(plane_grid(x, x, cell_radius), TABLE, transport)
+
+
+def _beams(x, centre=0.0, defect_waist=DEFECT[1]):
+    """The fluid and defect maps on the square window of axis x, the fluid centred at centre."""
+    r2 = (x[:, None] - centre) ** 2 + (x[None, :] - centre) ** 2
+    shifted = (x[:, None] - centre - DEFECT[2]) ** 2 + (x[None, :] - centre) ** 2
+    return (
+        FLUID[0] * np.exp(-2 * r2 / FLUID[1] ** 2),
+        DEFECT[0] * np.exp(-2 * shifted / defect_waist**2),
+    )
+
+
+def _inner():
+    """A window inside the cell, centred on its axis, and both beams on it."""
+    x = (np.arange(WINDOW) - WINDOW / 2) * INNER_SPACING
+    return _medium(x), *_beams(x)
+
+
+def _wall():
+    """A window across the cell wall, and both beams inside the cell near it."""
+    x = WALL_START + np.arange(WINDOW) * WALL_SPACING
+    return _medium(x), *_beams(x, WALL_BEAM)
+
+
+def _contrast_error(chi, reference, chi_zero):
+    """The largest |chi - reference| over the largest |reference - chi_zero|, per line."""
+    return {
+        line: np.abs(np.asarray(chi[line]) - np.asarray(reference[line])).max()
+        / np.abs(np.asarray(reference[line]) - chi_zero[line]).max()
+        for line in TWO_BEAM_LINES
+    }
+
+
+@pytest.mark.parametrize("method", [pytest.param("native", marks=NEEDS_NATIVE), "jax"])
+def test_undersampling_one_is_the_window_solve(method):
+    medium, fluid, defect = _inner()
+    chi, state = chi_maps(medium, fluid, defect, method=method)
+    same, same_state = chi_maps(medium, fluid, defect, method=method, undersampling=1)
+    for line in TWO_BEAM_LINES:
+        np.testing.assert_array_equal(np.asarray(same[line]), np.asarray(chi[line]))
+    np.testing.assert_array_equal(
+        np.asarray(same_state.deviation), np.asarray(state.deviation)
+    )
+
+
+@NEEDS_NATIVE
+@pytest.mark.parametrize("factor", FACTORS)
+def test_uniform_beams_read_out_the_window_solve(factor):
+    """On a periodic window uniform beams pump a uniform deviation: the readout reproduces it."""
+    x = np.arange(WINDOW) * INNER_SPACING
+    medium = _medium(x, math.inf)
+    fluid, defect = (np.full((WINDOW, WINDOW), value) for value in UNIFORM)
+    reference, _ = chi_maps(medium, fluid, defect, method="native")
+    chi, _ = chi_maps(medium, fluid, defect, method="native", undersampling=factor)
+    errors = _contrast_error(chi, reference, medium.chi_zero)
+    assert max(errors.values()) <= UNIFORM_SLACK * SOLVE_TOLERANCE, errors
+
+
+@NEEDS_NATIVE
+def test_resolved_defect_reads_out_the_window_solve():
+    factor = RESOLVED_FACTOR
+    x = (np.arange(RESOLVED_WINDOW) - RESOLVED_WINDOW / 2) * RESOLVED_SPACING
+    medium = _medium(x)
+    fluid, defect = _beams(x, defect_waist=RESOLVED_WAIST)
+    solve = {"method": "native", "tolerance": RESOLVED_TOLERANCE}
+    reference, _ = chi_maps(medium, fluid, defect, **solve)
+    chi, _ = chi_maps(medium, fluid, defect, undersampling=factor, **solve)
+    errors = _contrast_error(chi, reference, medium.chi_zero)
+    assert max(errors.values()) <= RESOLVED_ERROR, errors
+
+
+@NEEDS_NATIVE
+@pytest.mark.parametrize("case", [_inner, _wall])
+@pytest.mark.parametrize("factor", FACTORS)
+def test_native_readout_is_the_jax_reference(case, factor):
+    """Cold, then a warm slab from the other method's state; across the wall too."""
+    medium, fluid, defect = case()
+    cold = {
+        m: chi_maps(medium, fluid, defect, method=m, undersampling=factor)
+        for m in ("native", "jax")
+    }
+    errors = _contrast_error(cold["native"][0], cold["jax"][0], medium.chi_zero)
+    assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
+    coarse = (slice(None, None, factor),) * 2
+    for _, state in cold.values():
+        assert state.intensity_sums == (
+            _intensity_sum(
+                medium.slabs[("undersampling", factor)].grid,
+                fluid[coarse],
+                defect[coarse],
+            ),
+        )
+    warm = {
+        m: chi_maps(
+            medium,
+            WARM * fluid,
+            WARM * defect,
+            initial=cold[other][1],
+            method=m,
+            undersampling=factor,
+        )
+        for m, other in (("native", "jax"), ("jax", "native"))
+    }
+    errors = _contrast_error(warm["native"][0], warm["jax"][0], medium.chi_zero)
+    assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
+
+
+@pytest.mark.parametrize(
+    "method",
+    [pytest.param("metal", marks=needs_metal), pytest.param("cuda", marks=needs_cuda)],
+)
+@pytest.mark.parametrize("case", [_inner, _wall])
+@pytest.mark.parametrize("factor", FACTORS)
+def test_gpu_readout_is_the_native_one(method, case, factor):
+    medium, fluid, defect = case()
+    chi = {
+        m: chi_maps(
+            medium,
+            fluid,
+            defect,
+            tolerance=GPU_TOLERANCE,
+            method=m,
+            undersampling=factor,
+        )[0]
+        for m in (method, "native")
+    }
+    errors = _contrast_error(chi[method], chi["native"], medium.chi_zero)
+    assert max(errors.values()) <= GPU_READOUT_ERROR, errors
+
+
+@needs_cuda
+@pytest.mark.parametrize("case", [_inner, _wall])
+@pytest.mark.parametrize("factor", FACTORS)
+def test_cuda_float64_readout_is_the_native_one(case, factor):
+    """The float64 readout of one coarse deviation: both lines in one pass, as the CPU's."""
+    medium, fluid, defect = case()
+    _, state = chi_maps(medium, fluid, defect, method="native", undersampling=factor)
+    coarse = medium.slabs[("undersampling", factor)]
+    arguments = (
+        np.stack((fluid, defect)),
+        (factor, factor),
+        _fine_runs(coarse, (factor, factor)),
+        coarse.table.thermal,
+        _stacked_readout(coarse),
+        coarse.table.trace,
+        state.deviation,
+    )
+    native_chi = SLAB_LIBRARIES["native"].slab_fine_chi(_slab(coarse), *arguments)
+    cuda_chi = SLAB_LIBRARIES["cuda"].slab_fine_chi(
+        _slab(coarse, "cuda"), *arguments, solver="float64"
+    )
+    assert cuda_chi.shape == native_chi.shape == (len(TWO_BEAM_LINES), *fluid.shape)
+    errors = _contrast_error(
+        dict(zip(TWO_BEAM_LINES, cuda_chi, strict=True)),
+        dict(zip(TWO_BEAM_LINES, native_chi, strict=True)),
+        medium.chi_zero,
+    )
+    assert max(errors.values()) <= CUDA_FLOAT64_ERROR, errors
+
+
+@pytest.mark.parametrize(
+    ("undersampling", "message"),
+    [
+        (0, "whole number >= 1"),
+        (2.0, "whole number >= 1"),
+        (True, "whole number >= 1"),
+        (3, "must divide both window sizes"),
+    ],
+)
+def test_undersampling_is_checked(undersampling, message):
+    medium, fluid, defect = _inner()
+    with pytest.raises(ValueError, match=message):
+        chi_maps(medium, fluid, defect, method="jax", undersampling=undersampling)
+
+
+def test_undersampling_needs_a_plane_grid():
+    grid = radial_grid(RADIAL_POINTS, RADIAL_RADIUS)
+    medium = two_beam_medium(
+        grid, TABLE, Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
+    )
+    dark = np.zeros(grid.r.shape)
+    with pytest.raises(ValueError, match="needs a plane grid"):
+        chi_maps(medium, dark, dark, method="jax", undersampling=2)
+
+
+@pytest.mark.parametrize("method", [pytest.param("native", marks=NEEDS_NATIVE), "jax"])
+def test_initial_state_must_fit_the_coarse_medium(method):
+    medium, fluid, defect = _inner()
+    _, window_state = chi_maps(medium, fluid, defect, method=method)
+    with pytest.raises(ValueError):
+        chi_maps(medium, fluid, defect, window_state, method=method, undersampling=2)

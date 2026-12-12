@@ -74,7 +74,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 29  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 30  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -239,6 +239,7 @@ class _SlabFine(ctypes.Structure):
     _fields_ = [
         ("factor_x", ctypes.c_int32),
         ("factor_y", ctypes.c_int32),
+        ("n_readouts", ctypes.c_int32),
         ("intensity", ctypes.c_void_p),
         ("runs", ctypes.c_void_p),
         ("thermal", ctypes.c_void_p),
@@ -2274,8 +2275,9 @@ def _check_fine_arrays(
     """
     fx, fy = factors
     wx, wy = shape.window_shape
+    axes = shape.intensity_shape[:-2]  # () or (2,): I_f, I_d on a slab of two axes
     expected = [
-        (fx * wx, fy * wy),
+        (*axes, fx * wx, fy * wy),
         (fx * wx, 2),
         (shape.n_ground,),
         (shape.n_velocity, shape.n_ground, shape.pixels),
@@ -2302,7 +2304,7 @@ def _slab_fine(
 
     Returns:
         The struct, and the host arrays it points to (intensity, runs, thermal, readout, trace):
-        keep them alive while it is used.
+        keep them alive while it is used. Its chi is `_fine_chi_shape`.
 
     Raises:
         ValueError: If a factor is below 1 or an array does not fit the slab.
@@ -2318,10 +2320,24 @@ def _slab_fine(
         np.require(readout, dtype=np.complex128, requirements=HOST_LAYOUT),
         np.require(trace, dtype=np.float64, requirements=HOST_LAYOUT),
     ]
-    _check_readout(shape, *tables)
+    n_readouts = _check_readout(shape, *tables, readouts=True)
     kept = [*checked, *tables]
-    fine = _SlabFine(int(factors[0]), int(factors[1]), *(a.ctypes.data for a in kept))
+    fine = _SlabFine(
+        int(factors[0]),
+        int(factors[1]),
+        n_readouts,
+        *(a.ctypes.data for a in kept),
+    )
     return fine, kept
+
+
+def _fine_chi_shape(
+    shape: _SlabShape, factors: tuple[int, int], readout: np.ndarray
+) -> tuple[int, ...]:
+    """The chi of a fine readout: [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R stacked tables."""
+    readouts = readout.shape[: -len(shape.node_shape) - 2]  # () or (R,)
+    fine = (factors[0] * shape.window_shape[0], factors[1] * shape.window_shape[1])
+    return (*readouts, *fine)
 
 
 def slab_fine_chi(
@@ -2342,30 +2358,31 @@ def slab_fine_chi(
 
     Args:
         slab_id: From `slab_create`; it need not be prepared.
-        intensity: I on the fine window [fx Wx, fy Wy], W/m^2.
+        intensity: I on the fine window [fx Wx, fy Wy], W/m^2; [2, fx Wx, fy Wy] (I_f, I_d)
+            for a slab of two intensity axes, whose rows are then bilinear in (I_f, I_d).
         factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
         runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
         thermal: p_th [g].
-        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
-        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        readout: Readout vectors at the table nodes [node axes..., V, g], complex (node axes
+            (n_nodes,) or (n_nodes, n_defect)); or R tables [R, node axes..., V, g], whose chi
+            are read out in the same pass.
+        trace: Trace vectors at the table nodes [node axes..., V, g].
         deviation: The slab's deviation packed [V, g, P] (`slab_solve`).
         n_threads: Threads; clamped to [1, the pool's].
 
     Returns:
-        chi [fx Wx, fy Wy], complex128.
+        chi [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R tables, complex128.
 
     Raises:
         ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
         RuntimeError: If ak_slab_fine_chi fails (status named), e.g. a run outside the fine row.
     """
     deviation = np.require(deviation, dtype=np.float64, requirements=HOST_LAYOUT)
+    shape = slab_shape(slab_id)
     fine, kept = _slab_fine(
-        slab_shape(slab_id),
-        factors,
-        (intensity, runs, thermal, readout, trace),
-        deviation,
+        shape, factors, (intensity, runs, thermal, readout, trace), deviation
     )
-    chi = np.empty(kept[0].shape, dtype=np.complex128)
+    chi = np.empty(_fine_chi_shape(shape, factors, kept[3]), dtype=np.complex128)
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
     status = int(
         _library().ak_slab_fine_chi(

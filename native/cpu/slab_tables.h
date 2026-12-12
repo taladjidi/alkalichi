@@ -114,9 +114,9 @@ ak_status check_problem(const ak_slab_problem* p, const double* initial, const d
 // alignment, AK_E_SHAPE velocity outside [0, V), AK_E_PLAN not prepared.
 ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,
                       const double* stage_ms);
-// ak_slab_fine_chi's argument checks (runs on the host): AK_E_ARG null pointer or factor < 1,
-// AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a slab of two intensity axes or a
-// fine mask run outside [0, fy Wy] or reversed.
+// ak_slab_fine_chi's argument checks (runs on the host): AK_E_ARG null pointer, factor < 1 or
+// n_readouts < 1, AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a fine mask run
+// outside [0, fy Wy] or reversed.
 ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double* deviation,
                      const double* chi);
 

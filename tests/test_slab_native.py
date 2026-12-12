@@ -599,23 +599,6 @@ def test_solve_rejects_no_readout():
         native.slab_destroy(slab_id)
 
 
-def test_fine_chi_rejects_two_axes():
-    """The fine readout is not ported to two axes: AK_E_SHAPE, after the argument checks."""
-    slab_id = _create_two_axes(two_axis_case())
-    try:
-        dummy = np.zeros(SYNTHETIC_GROUND)
-        fine = native._SlabFine(1, 1, *(dummy.ctypes.data,) * 5)
-        context = native._Context(
-            None, native.AK_HOST, 1, native.PRECISIONS["float64"], 0.0
-        )
-        status = native._load().ak_slab_fine_chi(
-            slab_id, ctypes.pointer(context), ctypes.pointer(fine), dummy.ctypes.data, dummy.ctypes.data
-        )  # fmt: skip
-        assert status == _status("AK_E_SHAPE")
-    finally:
-        native.slab_destroy(slab_id)
-
-
 def test_two_axis_interpolation_is_pumping_interpolate_grid():
     """Flat node i n_d + k and weights [t, u] are interpolation_weights per axis; they rebuild interpolate_grid."""
     case = two_axis_case()

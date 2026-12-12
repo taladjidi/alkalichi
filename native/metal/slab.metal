@@ -633,6 +633,9 @@ struct FineGeo {
     uint first_row;        // fine row of the band's first tile row
     uint band_rows;        // fine rows of the band
     uint n_velocity, n_nodes;
+    uint n_defect;    // I_d nodes; 1: one intensity axis (fine_chi), else fine_chi_grid
+    uint n_readouts;  // readout tables of a fine_chi_grid dispatch, <= FINE_READOUTS
+    uint fine_pixels; // fx Wx fy Wy: the stride of the intensity axes and of the chi planes
 };
 
 // slab_fine.h lagrange_weights in float32.
@@ -751,4 +754,75 @@ fine_chi(constant FineGeo& fg [[buffer(0)]], device const float* intensity [[buf
         sum += (change.xy * n0.z - n0.xy * change.z) / (n0.z * (n0.z + change.z));
     }
     chi[pixel] = sum;
+}
+
+// fine_chi on a slab of two intensity axes, for n_readouts tables at once: node (i, k) of
+// (I_f, I_d) at weights (t, u), node index i n_defect + k, the rows bilinear in (t, u), and
+// dN = t (1 - u) (N0(i+1, k) - N0) + u (1 - t) (N0(i, k+1) - N0) + t u (N0(i+1, k+1) - N0)
+// + r(t, u) . delta (dD likewise), so that dN is 0 at a node. Per table [n_readouts]: entry
+// [n][V g], klass [4][n][V] (N0, then the along, across and diagonal steps), offset [n]
+// chi_ref(i, k) - chi_ref(0, 0), with n = n_nodes n_defect; intensity [2][fine_pixels]; chi
+// [n_readouts][fine_pixels]. Grid (fine_y, band_rows).
+kernel void fine_chi_grid(
+    constant FineGeo& fg [[buffer(0)]], device const float* intensity [[buffer(1)]],
+    device const int* runs [[buffer(2)]], device const float* tile [[buffer(3)]],
+    device const uchar* valid [[buffer(4)]], device const float* nodes [[buffer(5)]],
+    device const float* inverse_step [[buffer(6)]], device const float4* entry [[buffer(7)]],
+    device const float4* klass [[buffer(8)]], device const float2* offset [[buffer(9)]],
+    device float2* chi [[buffer(10)]], device const float* defect_nodes [[buffer(11)]],
+    device const float* defect_inverse_step [[buffer(12)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint w = gid.x, row = gid.y;
+    if (w >= fg.fine_y || row >= fg.band_rows) {
+        return;
+    }
+    const uint u_row = fg.first_row + row, pixel = u_row * fg.fine_y + w;
+    float t = 0.0f, u = 0.0f;
+    const uint i = node_lookup(nodes, fg.n_nodes, inverse_step, intensity[pixel], t);
+    const uint k = node_lookup(defect_nodes, fg.n_defect, defect_inverse_step,
+                               intensity[fg.fine_pixels + pixel], u);
+    const bool on = int(w) >= runs[2 * u_row] && int(w) < runs[2 * u_row + 1];
+    const uint column = w / fg.factor_y;
+    float wy[FINE_TAPS];
+    uint bits = 0u;
+    for (int j = 0; j < FINE_TAPS; ++j) {
+        bits |= on && valid[row * fg.patch_y + column + j] != 0 ? 1u << j : 0u;
+    }
+    lagrange_weights(float(w % fg.factor_y) / float(fg.factor_y), bits, wy);
+    const uint n_v = fg.n_velocity, n_e = n_v * G, n = fg.n_nodes * fg.n_defect;
+    const uint node = i * fg.n_defect + k;
+    const float w00 = (1.0f - t) * (1.0f - u), w10 = t * (1.0f - u), w01 = (1.0f - t) * u;
+    const float w11 = t * u;
+    device const float* source = tile + row * n_e * fg.patch_y + column;
+    float2 sum[FINE_READOUTS];
+    for (uint r = 0; r < fg.n_readouts; ++r) {
+        sum[r] = offset[r * n + node];
+    }
+    for (uint v = 0; v < n_v; ++v) {
+        float delta[G];
+        for (int c = 0; c < G; ++c) {
+            delta[c] = 0.0f;
+            for (int j = 0; j < FINE_TAPS && on; ++j) {
+                delta[c] += wy[j] != 0.0f ? wy[j] * source[(v * G + c) * fg.patch_y + j] : 0.0f;
+            }
+        }
+        for (uint r = 0; r < fg.n_readouts; ++r) {
+            device const float4* r00 = entry + (r * n + node) * n_e + v * G;
+            device const float4* r01 = r00 + n_e;
+            device const float4* r10 = r00 + fg.n_defect * n_e;
+            device const float4* r11 = r10 + n_e;
+            device const float4* row_klass = klass + 4 * r * n * n_v + node * n_v + v;
+            const float4 n0 = row_klass[0];
+            float3 change = w10 * row_klass[n * n_v].xyz + w01 * row_klass[2 * n * n_v].xyz +
+                            w11 * row_klass[3 * n * n_v].xyz; // (re dN, im dN, dD)
+            for (int c = 0; c < G && on; ++c) {
+                change +=
+                    (w00 * r00[c].xyz + w10 * r10[c].xyz + w01 * r01[c].xyz + w11 * r11[c].xyz) *
+                    delta[c];
+            }
+            sum[r] += (change.xy * n0.z - n0.xy * change.z) / (n0.z * (n0.z + change.z));
+        }
+    }
+    for (uint r = 0; r < fg.n_readouts; ++r) {
+        chi[r * fg.fine_pixels + pixel] = sum[r];
+    }
 }

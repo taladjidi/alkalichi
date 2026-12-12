@@ -59,7 +59,7 @@ using Buffer = Owned<MTL::Buffer>;
 // Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
 struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
-        dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi;
+        dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi, fine_chi_grid;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK];       // dots_1 .. dots_8
     Owned<MTL::ComputePipelineState> arnoldi[ARNOLDI_DOTS]; // arnoldi_1 .. arnoldi_16
     Owned<MTL::ComputePipelineState> radial_pixels, radial_block, radial_gemm, radial_arnoldi,

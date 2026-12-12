@@ -452,18 +452,20 @@ def slab_fine_chi(
 
     Args:
         slab_id: From `slab_create`; it need not be prepared.
-        intensity: I on the fine window [fx Wx, fy Wy], W/m^2.
+        intensity: I on the fine window [fx Wx, fy Wy], W/m^2; [2, fx Wx, fy Wy] (I_f, I_d)
+            for a slab of two intensity axes (as native.slab_fine_chi).
         factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
         runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
         thermal: p_th [g].
-        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
-        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        readout: Readout vectors at the table nodes [node axes..., V, g], complex, or R tables
+            [R, node axes..., V, g] (as native.slab_fine_chi).
+        trace: Trace vectors at the table nodes [node axes..., V, g].
         deviation: The slab's deviation packed [V, g, P] (`slab_solve`), float32 or float64
             (any other dtype is taken as float64).
         n_threads: Host threads of the conversions; clamped to [1, the pool's].
 
     Returns:
-        chi [fx Wx, fy Wy], complex128.
+        chi [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R tables, complex128.
 
     Raises:
         ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
@@ -471,13 +473,11 @@ def slab_fine_chi(
     """
     state = np.float32 if np.asarray(deviation).dtype == np.float32 else np.float64
     deviation = np.require(deviation, dtype=state, requirements=native.HOST_LAYOUT)
+    shape = slab_shape(slab_id)
     fine, kept = native._slab_fine(
-        slab_shape(slab_id),
-        factors,
-        (intensity, runs, thermal, readout, trace),
-        deviation,
+        shape, factors, (intensity, runs, thermal, readout, trace), deviation
     )
-    chi = np.empty(kept[0].shape, dtype=np.complex128)
+    chi = np.empty(native._fine_chi_shape(shape, factors, kept[3]), dtype=np.complex128)
     status = int(
         _library().ak_slab_fine_chi(
             slab_id,

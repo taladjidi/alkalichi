@@ -391,6 +391,62 @@ Do not use the mode:
   smooth beams;
 - for a radial grid.
 
+### Two beams: `chi_maps(..., undersampling=f)`
+
+For two beams the medium and both intensities stay on the fine grid, and the keyword sets the
+factor. `chi_maps` builds the same medium on every `f`-th point of the fine axes once (it keeps
+it in `medium.slabs`), solves it from `fluid[::f, ::f]` and `defect[::f, ::f]` (point sampling),
+and reads both lines out on the fine grid in one pass, with the stencil, the wall handling and
+the fine pixels past the window's last pixel of `chi_map` above. Each row of the readout is
+bilinear in $(I_f, I_d)$ at the fine pixel's intensities, as in the solve.
+
+```python
+f = 2  # a whole number that divides both window sizes
+medium = two_beam_medium(plane_grid(x_fine, y_fine, CELL_RADIUS), table, transport)
+chi, state = chi_maps(medium, fluid_fine, defect_fine, undersampling=f)
+chi, state = chi_maps(medium, fluid_next, defect_next, initial=state, undersampling=f)
+```
+
+`chi["D2"]` and `chi["D1"]` have the fine shape; the state is the coarse medium's, and starts
+the next call with the same `f` (a state of another `f`, or of `undersampling=1`, raises
+`ValueError`). `undersampling=1`, the default, is the solve on the window. An `f` that is not a
+whole number of at least 1, or that does not divide both window sizes, raises `ValueError`, as
+does `f > 1` on a radial grid. `method="native"` reads out in float64 without storing the fine
+populations; `"metal"` and `"cuda"` read out in float32 as for one beam (within 4.2 × 10⁻⁷ of
+max |χ − χ(0)| of `"native"`'s readout, both lines); `"jax"` is the plain reference. The fine
+medium is never solved: at 2048² it holds 80 MiB of arrays and takes 0.05 s to build.
+
+Error against the solve on the fine grid (max |χ − χ_fine| / max |χ_fine − χ(0)|, D2 / D1;
+the fit's table, 145 × 241 nodes and 17 classes, 512² × 20 µm, a 4.66 W fluid of waist
+1.64 mm and a 0.1 W defect 0.98 mm off its centre, one cold slab, fine solve at tolerance
+10⁻⁷):
+
+| defect waist | f = 2 | f = 4 |
+|---|---|---|
+| 157 µm | 8.7e-5 / 1.6e-4 (3.9 coarse pixels a waist) | 1.9e-3 / 2.6e-3 (2.0) |
+| 40 µm | 3.7e-2 / 5.3e-2 (1.0) | 1.0e-1 / 1.3e-1 (0.5) |
+
+so, in coarse pixels a beam waist:
+
+| coarse pixels a waist | error of the contrast |
+|---|---|
+| 4 | 0.01-0.02 % |
+| 2 | 0.2-0.3 % |
+| 1 | 1-6 % (depends on where the beam sits on the coarse grid) |
+| 0.5 | 10-22 % |
+
+Keep the coarse pixel at or below half the narrowest waist for an error under 0.5 %. The
+error comes from the coarse solve, not only from the beam's sampling: on a 64² × 50 µm window
+with a 0.8 mm defect on a 0.8 mm fluid (tests/test_two_beam_undersampling.py) four coarse
+pixels a waist still give 1.5e-3 / 2.0e-3, so check a new regime against the fine solve once.
+At one coarse pixel a waist a propagation still keeps a filament (2048² × 5 µm, f = 4: exit
+FWHM 23 µm against 23 µm on the fine grid, peak within 2 %).
+
+One slab at 2048² × 5 µm with f = 4 (the fit's table, default tolerance, the 157 µm defect):
+on an M3 Max with `method="metal"` the solve takes 0.44 s cold and 0.22 s warm, the readout
+0.049 s; on an RTX 3050 with `method="cuda"`, 1.63 s and 0.94 s, the readout 0.44 s, most of it
+the copies of the two tables and the maps between host and device.
+
 ## Pass the result to the propagation
 
 `chi` has the shape of the intensity map. Use it in the medium substep of your

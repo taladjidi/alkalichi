@@ -77,10 +77,10 @@ std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
            std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
            "u\n#define FINE_TAPS " + std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " +
-           std::to_string(FINE_FIRST) + "\n#define RADIAL_RESTART " +
-           std::to_string(RADIAL_RESTART) + "\n#define RADIAL_BLOCK " +
-           std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " + std::to_string(RADIAL_SIMDS) +
-           "\n";
+           std::to_string(FINE_FIRST) + "\n#define FINE_READOUTS " + std::to_string(FINE_READOUTS) +
+           "\n#define RADIAL_RESTART " + std::to_string(RADIAL_RESTART) +
+           "\n#define RADIAL_BLOCK " + std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " +
+           std::to_string(RADIAL_SIMDS) + "\n";
 }
 
 // slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
@@ -116,6 +116,7 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         k->copy = Owned(pipeline(device, l, "copy"));
         k->fine_rows = Owned(pipeline(device, l, "fine_rows"));
         k->fine_chi = Owned(pipeline(device, l, "fine_chi"));
+        k->fine_chi_grid = Owned(pipeline(device, l, "fine_chi_grid"));
         for (int32_t b = 0; b < DOT_BLOCK; ++b) {
             const std::string name = "dots_" + std::to_string(b + 1);
             k->dots[b] = Owned(pipeline(device, l, name.c_str()));

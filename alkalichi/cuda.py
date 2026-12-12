@@ -686,14 +686,16 @@ def slab_fine_chi(
 
     Args:
         slab_id: From `slab_create`; it need not be prepared.
-        intensity: I on the fine window [fx Wx, fy Wy], W/m^2: a host array, or a float64
-            C-contiguous device array (__cuda_array_interface__), read on the stream its
-            interface reports (as `slab_solve`).
+        intensity: I on the fine window [fx Wx, fy Wy], W/m^2, or [2, fx Wx, fy Wy] (I_f, I_d)
+            for a slab of two intensity axes (as native.slab_fine_chi): a host array, or a
+            float64 C-contiguous device array (__cuda_array_interface__), read on the stream
+            its interface reports (as `slab_solve`).
         factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
         runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
         thermal: p_th [g].
-        readout: Readout vectors at the table nodes [n_nodes, V, g], complex.
-        trace: Trace vectors at the table nodes [n_nodes, V, g].
+        readout: Readout vectors at the table nodes [node axes..., V, g], complex, or R tables
+            [R, node axes..., V, g] (as native.slab_fine_chi).
+        trace: Trace vectors at the table nodes [node axes..., V, g].
         deviation: The slab's deviation packed [V, g, P]: a DeviceArray (`slab_solve`), or a
             host array (uploaded).
         n_threads: Unused (the device ignores ctx->n_threads, alkalichi/cuda.h); the parameter
@@ -703,7 +705,8 @@ def slab_fine_chi(
             "float32": float32).
 
     Returns:
-        chi [fx Wx, fy Wy], complex128, a host array, or a DeviceArray for a device intensity.
+        chi [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R tables, complex128, a host array, or a
+        DeviceArray for a device intensity.
 
     Raises:
         ValueError: If the slab is unknown, a factor is below 1, an array does not fit or the
@@ -714,6 +717,7 @@ def slab_fine_chi(
     precision = _solver_precision(solver)
     shape = slab_shape(slab_id)
     fine_shape = (
+        *shape.intensity_shape[:-2],
         factors[0] * shape.window_shape[0],
         factors[1] * shape.window_shape[1],
     )
@@ -731,12 +735,13 @@ def slab_fine_chi(
         packed,
     )  # _kept holds what fine points to until return; a device intensity: an unread host
     # stand-in checks the shape, its address is replaced
+    chi_shape = native._fine_chi_shape(shape, factors, _kept[3])
     if device:
         fine.intensity = address
-        chi = DeviceArray(fine_shape, np.complex128)
+        chi = DeviceArray(chi_shape, np.complex128)
         chi_address = chi.address
     else:
-        chi = np.empty(fine_shape, dtype=np.complex128)
+        chi = np.empty(chi_shape, dtype=np.complex128)
         chi_address = chi.ctypes.data
     on_gpu = (
         packed if isinstance(packed, DeviceArray) else DeviceArray.from_host(packed)
