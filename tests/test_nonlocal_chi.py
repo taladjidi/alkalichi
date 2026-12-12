@@ -278,9 +278,12 @@ def test_warm_start_and_nonconvergence():
 
 @pytest.mark.parametrize("extrapolator", EXTRAPOLATORS)
 def test_extrapolation_is_exact_on_polynomials(extrapolator):
-    """Count deviations on a polynomial of degree count - 1 in k extrapolate to its next value."""
+    """Count deviations on a polynomial of degree count - 1 in k extrapolate to its next value.
+
+    Counts 1 to 3: _scalable still takes the quadratic's miss on the sums (SUMS_HELD - 1).
+    """
     module, extrapolate = extrapolator
-    for count in range(1, EXTRAPOLATION_HISTORY + 2):
+    for count in range(1, SUMS_HELD):
         values = np.polynomial.polynomial.polyval(
             np.arange(count + 1), POLYNOMIAL[:count]
         )
@@ -307,7 +310,7 @@ def _absorbed_sums(ratio: float, count: int) -> tuple[float, ...]:
 def test_start_coefficients_scale_by_the_intensity_sums_or_fall_back():
     """c_k q^(k+1) on a sustained decay with every sum held, finite, positive and in range.
 
-    Else, and for a single deviation (the start is then the deviation itself), the plain c_k.
+    Else, and for a single deviation (the start is then the deviation itself), the unscaled c_k.
     """
     count = EXTRAPOLATION_HISTORY + 1
     plain = _extrapolation_coefficients(count)
@@ -385,24 +388,24 @@ def test_restart_drops_the_history_and_waits_for_a_new_sequence_of_sums():
 
 
 def test_scaled_start_misses_a_saturated_deviation_by_the_closed_form():
-    """Saturation, a constant deviation: the plain start is exact, the scaled one misses by (1 - q)^3.
+    """Saturation, a constant deviation: the unscaled start is exact, the scaled one misses.
 
-    sum_k c_k q^(k+1) = 3 q - 3 q^2 + q^3 = 1 - (1 - q)^3 of the constant. On the 1 W march's
+    sum_k c_k q^(k+1) = 2 q - q^2 = 1 - (1 - q)^2 of the constant. On the 1 W march's
     decay the sums pass SCALED_START_MISS and the start is scaled, so it misses; on a beam losing
     1 % a slab they do not, and the start is plain, so it is exact.
     """
     count = EXTRAPOLATION_HISTORY + 1
     for ratio, miss in (
-        (ABSORBED_RATIO, (1 - ABSORBED_RATIO) ** count),
+        (ABSORBED_RATIO, (1 - ABSORBED_RATIO) ** 2),
         (SATURATED_RATIO, 0.0),
     ):
         sums = _absorbed_sums(ratio, SUMS_HELD)
         coefficients = _start_coefficients(count, sums, BEAM_SUM)
         assert 1 - sum(coefficients) == pytest.approx(miss, rel=SUM_RTOL, abs=SUM_ATOL)
     absorbed = _absorbed_sums(ABSORBED_RATIO, SUMS_HELD)
-    assert (
-        1 - ABSORBED_RATIO
-    ) ** count > SCALED_START_MISS  # the sums' own plain miss, scaled
+    assert (1 - ABSORBED_RATIO) ** (
+        SUMS_HELD - 1
+    ) > SCALED_START_MISS  # the sums' own plain miss, scaled
     assert absorbed[-1] < START_SCALE_RANGE * BEAM_SUM
 
 
@@ -437,9 +440,8 @@ def _start_error(start, state, held, intensity_sum) -> float:
 def test_radial_march_extrapolates_the_initial_guess():
     """The radial grid (method "jax") starts from the extrapolation too; chi stays the cold chi.
 
-    Kernel convolutions of the 7th slab, measured on this commit: 82 cold, 58 from the last
-    deviation, 45 linear, 32 quadratic (at the 5th slab 81, 58, 46, 56: a pure power drift on 3
-    classes needs a few slabs before the quadratic start pays).
+    Kernel convolutions of the 7th slab, measured on this commit: 171 cold, 123 from the last
+    deviation, 86 linear.
     """
     medium = nonlocal_medium(
         RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
@@ -465,8 +467,8 @@ def test_radial_march_extrapolates_the_initial_guess():
             np.asarray(chi), np.asarray(reference), rtol=WARM_RTOL
         )
         counts.append(convolutions)
-    previous, linear, quadratic = counts
-    assert quadratic < linear < previous < cold
+    previous, linear = counts
+    assert linear < previous < cold
     longer = state._replace(history=(*state.history, state.deviation))
     *_, start = _counted_start(counting, last, longer)
     assert (

@@ -97,7 +97,7 @@ NEEDS_METAL = pytest.mark.skipif(
 )  # marks a march that runs method "metal"
 PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
 WEAK_SCALE = 1e-8  # power of the weak march over POWER: peak 4e-4 W/m^2 on its last slab, linear pumping
-ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the plain quadratic misses by ((1 - q) / q)^3 = 1/64; q^-4 = 2.4 within START_SCALE_RANGE
+ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the unscaled start misses by ((1 - q) / q)^2 = 0.0625; q^-4 = 2.4 within START_SCALE_RANGE
 WEAK_TOLERANCE = 1e-10  # relative residual of the weak march's solves: far below the start errors compared
 WEAK_PLAIN_RTOL = 0.01  # plain start's error against the closed form, relative: 0.2 % measured (M3 Max), the pumping's nonlinearity
 FINE_FACTOR = (
@@ -140,7 +140,7 @@ COMBINE_COEFFICIENTS = (
     -3.0,
     1.0,
     0.5,
-)  # native.COMBINE_MAX_TERMS terms; the quadratic start's first 3
+)  # native.COMBINE_MAX_TERMS terms; the quadratic's coefficients (exact in float32)
 ALIGN_OFFSET = (
     4  # bytes; a pointer off the ABI's 8-byte alignment (tests/test_slab_native.py)
 )
@@ -529,9 +529,9 @@ def _chi_map_start(medium, intensity, state, method):
 def test_march_extrapolates_the_initial_guess(methods):
     """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
 
-    The 5th slab is started from the state cut to 0, 1, 2 earlier deviations: each start is the
-    NumPy sum (_expected_start), each more earlier deviation saves operator calls, and the cut
-    state keeps every intensity sum. At a 1 % loss a slab the start is the plain polynomial.
+    The 5th slab is started from the state cut to each count of earlier deviations up to EXTRAPOLATION_HISTORY: each start is the
+    NumPy sum (_expected_start), each extrapolated start takes fewer operator calls than the last deviation alone, and the cut
+    state keeps every intensity sum. At a 1 % loss a slab the start is unscaled.
     """
     medium, radius = plane_medium(SMALL_WINDOW)
     *earlier, last = (
@@ -554,13 +554,35 @@ def test_march_extrapolates_the_initial_guess(methods):
         assert solved.intensity_sums == (intensity_sum, *state.intensity_sums[:-1])
         packed = _in_layout(medium, start, "native")
         calls.append(_solve(medium, last, packed).operator_calls)
-    previous, linear, quadratic = calls
-    assert quadratic < linear < previous
+    previous, linear = calls
+    assert linear < previous
     cold, _ = chi_map(medium, last, method=method)
     assert chi_error(chi, cold, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     assert solved.residual <= SOLVE_TOLERANCE
     assert solved.history[0] is state.deviation
-    assert solved.history[1] is state.history[0]
+    assert len(solved.history) == EXTRAPOLATION_HISTORY
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "native",
+        "jax",
+        pytest.param("cuda", marks=NEEDS_DEVICE),
+        pytest.param("metal", marks=NEEDS_METAL),
+    ],
+)
+def test_state_with_a_longer_history_is_cut(method):
+    """A state from an older version, with two earlier deviations, is cut to EXTRAPOLATION_HISTORY."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    state = None
+    for k in range(MARCH_SLABS - 1):
+        intensity = gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
+        _, state = chi_map(medium, intensity, state, method=method)
+    longer = state._replace(history=(*state.history, state.deviation, state.deviation))
+    _, solved = chi_map(medium, intensity, longer, method=method)
+    assert len(solved.history) == EXTRAPOLATION_HISTORY
+    assert solved.history[0] is longer.deviation
 
 
 def _max_error(start, deviation) -> float:
@@ -610,8 +632,8 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
     """Weak pumping: the start scaled by the intensity sums is exact on an absorbed beam.
 
     The deviation is linear in I, so on a beam of fixed shape losing a factor q of its power per
-    slab the scaled start is exact, and the plain quadratic in the slab index misses by
-    ((1 - q) / q)^3 of the deviation (closed form, 1/64 at q = 0.8): the start of the same
+    slab the scaled start is exact, and the unscaled linear start misses by
+    ((1 - q) / q)^2 of the deviation (closed form, 0.0625 at q = 0.8): the start of the same
     state without its intensity sums, a three-field SlabState, end to end. The slabs before
     the last are solved on the window; the last is also passed f times finer, whose start must
     take the sum of the window's pixels (at f = 2 the fine sum, about 4 times more, would put
@@ -634,7 +656,7 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
     _, exact = chi_map(medium, last, None, WEAK_TOLERANCE, method)
     three_fields = SlabState(state.deviation, state.residual, state.history)
     _, _, plain = _chi_map_start(medium, passed, three_fields, method)
-    closed = ((1 - ABSORBED_DRIFT) / ABSORBED_DRIFT) ** 3
+    closed = ((1 - ABSORBED_DRIFT) / ABSORBED_DRIFT) ** 2
     plain_error = _max_error(plain, np.asarray(exact.deviation))
     assert abs(plain_error - closed) <= WEAK_PLAIN_RTOL * closed
     assert _max_error(start, np.asarray(exact.deviation)) <= WEAK_START_ERROR
@@ -1054,7 +1076,7 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     assert cold is None
     assert own is states[0].deviation
     assert from_own.deviation is not own
-    for start, solution in extrapolated:  # linear, then quadratic: new arrays
+    for start, solution in extrapolated:  # linear: new arrays
         assert solution.deviation is start
     intensity_sum = float(np.sum(last))
     numpy_start = _expected_start(

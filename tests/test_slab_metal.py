@@ -102,7 +102,7 @@ QUADRATIC = (
     3.0,
     -3.0,
     1.0,
-)  # plain quadratic start coefficients: a float32 value times each is exact in float64, so the sum's rounding does not depend on fused multiply-adds
+)  # quadratic start coefficients: a float32 value times each is exact in float64, so the sum's rounding does not depend on fused multiply-adds
 BROKEN_ENTRY = (
     1,
     0,

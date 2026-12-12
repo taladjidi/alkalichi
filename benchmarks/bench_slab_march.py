@@ -8,8 +8,8 @@ beam whose power is multiplied by --power-drift and whose waist by
 --waist-drift from one slab to the next is marched with chi_map (--method, "native", "cuda" or "metal"),
 each slab started from the state of the one before. Every slab whose state holds
 EXTRAPOLATION_HISTORY earlier deviations is also solved by the method's slab_solve cold and from
-the start chi_map builds out of the state with its history cut to 0, 1 and 2 entries
-("previous", "linear", "quadratic"): operator calls, wall s, the library's stage ms
+the start chi_map builds out of the state with its history cut to 0 and 1 entries
+("previous", "linear"): operator calls, wall s, the library's stage ms
 (STAGE_NAMES), the classes that ended on a formed residual, those whose residual was formed in
 float64 ("checked_classes": with "cuda", all of them with --certify, which turns the device
 acceptance off) and the sweep GB of each solve, and
@@ -68,8 +68,7 @@ WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs, as after 1 % diffraction
 GUESSES = (
     "previous",
     "linear",
-    "quadratic",
-)  # start from 0, 1, 2 earlier deviations held
+)  # start from 0, 1 earlier deviations held
 STARTS = {
     "native": _native_initial,
     "cuda": _device_initial,
@@ -139,7 +138,7 @@ def _timed(
 def _guesses(
     medium, intensity, state: SlabState, method: str, threads: int, tolerance: float
 ) -> dict:
-    """Cold, and from chi_map's start with the state's history cut to 0, 1, 2 entries."""
+    """Cold, and from chi_map's start with the state's history cut to 0 and 1 entries."""
     row = {"cold": _timed(medium, intensity, None, method, threads, tolerance)}
     for held, name in enumerate(GUESSES):
         begin = time.perf_counter()

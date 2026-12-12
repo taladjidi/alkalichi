@@ -62,7 +62,7 @@ COMBINE_COEFFICIENTS = (
     -3.0,
     1.0,
     0.5,
-)  # native.COMBINE_MAX_TERMS terms; the quadratic start's first 3
+)  # native.COMBINE_MAX_TERMS terms; the quadratic's coefficients (exact in float32)
 COPY_SHAPE = (3,)  # device arrays of the copy and out-of-memory tests
 ROUND_TRIP_SHAPE = (3, 5)  # device array of the round-trip test
 TAU_RTOL = 1e-12  # dwell time, cuda against native (rounding of the sums, tests/test_slab_solve_native.py)

@@ -148,8 +148,8 @@ times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier
 #### Slab times
 
 Each row against `"native"` on the same machine (M3 Max, 16 threads; RTX 3050 beside a
-Ryzen 3 4100, 8 threads). A march slab starts from the quadratic extrapolation, a cold one
-from zero. One beam: default reduced table (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with the current default, at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: default $\sigma_\mathrm{vc}$, 19 classes × 10
+Ryzen 3 4100, 8 threads). A march slab starts from the linear extrapolation of the last two slabs (the quadratic through three until 2026-12-12), a cold one
+from zero. The quadratic took 71–83 calls a slab at 256² on Metal on the smooth 1 % drift below against 104–110 for the linear start, and about twice the linear start's calls on the NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: default reduced table (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with the current default, at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: default $\sigma_\mathrm{vc}$, 19 classes × 10
 populations, a wall-less box the size of the window. Tolerance 10⁻⁵ unless stated.
 
 | `method=` | Beams, machine | Window | March slab | Cold slab | `"native"`, march; cold | Source |
@@ -193,8 +193,8 @@ about 5/8: 1.6 to 1.7 times faster cold on the CPU at 128² to 512² (Ryzen 3 41
 
 ### Pass the state from slab to slab
 
-With `initial=state`, the solve starts from the last three solutions extrapolated one slab
-ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
+With `initial=state`, the solve starts from the last two solutions extrapolated one slab
+ahead (the last three, quadratically, until 2026-12-12; the table below is that start) ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
 the GPU with `"cuda"`). Operator calls per slab on a drifting Gaussian beam at 256²
 (1 % less power and 1 % more waist per slab), at the default tolerance, with the default
 $\sigma_\mathrm{vc}$ (M3 Max under a load average of 8 to 10, at 0e23832:
@@ -228,7 +228,7 @@ floor 10⁻⁶), with `"metal"` at or below 2·10⁻⁶; every class is then che
 10⁻⁶ a warm 256² CUDA march slab costs 0.22–0.26 s against 0.08–0.095 s at 10⁻⁵ (RTX 3050;
 [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md), sections b and c).
 The error each tolerance leaves on $\delta\chi$ is in {ref}`tier2-solver-tolerance`. Below,
-the calls and seconds are the quadratic-start slab of the table above; the last column is a
+the calls and seconds are the quadratic-start (until 2026-12-12) slab of the table above; the last column is a
 200-slab march of a vortex pair over 20 cm at 512² on the same Mac (under intermittent load;
 its input field is not in the repository), with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
 ([README](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md) "Solve tolerance", 9752f48).

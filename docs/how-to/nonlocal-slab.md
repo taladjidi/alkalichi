@@ -68,9 +68,12 @@ print(f"{pumping.n_velocity} velocity classes, speed {transport.speed:.1f} m/s, 
 returns $\chi$ there and a state. The index change is measured from the dark cell, so
 compute $\chi$ at zero intensity once. Pass the state of one slab as `initial=` to the
 next: the solve starts from the previous solutions extrapolated one slab ahead (from the
-previous slab alone on the second slab, linearly on the third, quadratically from the
-fourth on) and converges in fewer iterations when the intensity changes smoothly from slab
-to slab.
+previous slab alone on the second slab, linearly from the third on) and converges in
+fewer iterations when the intensity changes smoothly from slab to slab. Since 2026-12-12
+the start is the linear extrapolation of the last two slabs: the quadratic through three took
+187,030 operator calls over 401 slabs of the fit's plane two-beam cell at 768² on Metal
+against 96,948, and 129,124 against 76,500 on a 200-slab radial pair march (M3 Max,
+tolerance 10⁻⁵; [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start").
 
 ```{code-cell} python
 radius = np.hypot(x[:, None], x[None, :])
@@ -103,47 +106,47 @@ tighter one costs and buys is in {doc}`performance`).
 `initial=` must come from a slab on the same medium: a state of another shape raises
 `ValueError`.
 
-The extrapolation is polynomial in the slab index, so it assumes evenly spaced slabs of
+The extrapolation is linear in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
 summed over the window (`state.intensity_sums`). Where those sums show a sustained decay, as
 when an absorbing cell takes the beam's power, each deviation is divided by its slab's sum
 and the start multiplied by the new slab's: at weak pumping, where the deviation is linear
 in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing
-little power the plain polynomial is kept, as on the first slabs of a march (too few sums).
-On a drifting Gaussian beam at 128² and 256² the start cuts the native solve from 238–244
+little power the unscaled start is kept, as on the first slabs of a march (too few sums).
+With the quadratic start (until 2026-12-12), on a drifting Gaussian beam at 128² and 256² the start cut the native solve from 238–244
 to 77–81 operator calls per slab (99 to about 38 at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) (`benchmarks/README.md`, section "Tier-2 march, initial
 guess"). On NLSE's 200-slab march with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the
-default until 2026-12-04) at 1 W, −2 GHz, losing 7–9 % of the power per slab, it
-takes 50–65 calls per slab from slab 20 on, where the plain polynomial climbs to 112; slabs
-1–3 take 126 and 4–19 take 65. At 5 W, −2.5 GHz it takes 41–59 from slab 4 on against 41–80
+default until 2026-12-04) at 1 W, −2 GHz, losing 7–9 % of the power per slab, the
+quadratic start took 50–65 calls per slab from slab 20 on, where the unscaled one climbed to 112; slabs
+1–3 took 126 and 4–19 took 65. At 5 W, −2.5 GHz it took 41–59 from slab 4 on against 41–80
 (`benchmarks/profiles/2026-12-03-march-growth.md`). Whatever the start, the solve stops
 with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
 10⁻⁵ of the contrast along those marches at the default tolerance ({doc}`performance`).
 Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
 extrapolated start may be further off than the last slab's solution. A state from a much
 dimmer beam is scaled up to the new one only if its sums lie within `START_SCALE_RANGE` of
-the new slab's and decay steadily; else the plain polynomial is taken. Where the spacing
+the new slab's and decay steadily; else the unscaled start is taken. Where the spacing
 changes, restart the state of the first slab of the new spacing before passing it on (in
 NLSE's march, $z = 0$ then the slab middles $s/2, 3s/2, \dots$, that is the $s/2$ slab's
 state: `state.restart()`). It keeps that slab's solution and drops the history and the older
 sums, so the next slab starts from that solution alone and extrapolates again as the new
 sequence's slabs accrue.
 
-The state holds the solutions of the last three slabs instead of one. Each is velocity
+The state holds the solutions of the last two slabs instead of one (three until 2026-12-12). Each is velocity
 classes × ground states × pixels of the cell on the box with `method="native"`, `"cuda"` or
 `"metal"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
 default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`; half as
 much in float32 with `"metal"` at a tolerance above 2·10⁻⁶), and ×
 pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more). With
 `method="native"` or `"cuda"` the extrapolated start is a new array, formed in one
-pass of the library, and the new solution is written over it, never over your state: four
+pass of the library, and the new solution is written over it, never over your state: three
 such arrays at the peak during a call (with `"metal"` each velocity class's start is summed
-as the class is solved, with no start array, into the GPU's float32 buffer: three and the
+as the class is solved, with no start array, into the GPU's float32 buffer: two and the
 new solution), beside the Krylov basis of one velocity class (with `"native"`,
 `KRYLOV_DIMENSION` + 1 = 31 float32 vectors and 2 float64 ones of ground states × cell
 pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB at
 512² × 25 µm, 0.85 GiB with 8 ground states). With `method="jax"` the start and the new solution are
-separate: about five.
+separate: about four.
 
 `chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten
 times faster than the JAX solve on a plane window; on a radial grid 12 times at 2048 and
@@ -203,13 +206,13 @@ for every later `uv run`, or run `uv run --no-sync`: `uv run` rebuilds the packa
 The state of `method="cuda"` stays on the GPU: its `deviation` and `history` are
 `alkalichi.cuda.DeviceArray`s, which `np.asarray` copies to the host (they cannot be
 copied or pickled as they are). The extrapolated start is formed on the GPU and the
-solution written over it, so the device holds your state's three solutions, one more for
+solution written over it, so the device holds your state's two solutions, one more for
 the start and the solution, the Krylov basis (`KRYLOV_DIMENSION` + 4 = 34 float32 vectors of
 ground states × cell pixels, 0.51 GiB at 512² × 25 µm on the default table) and the slab. A
 512² × 25 µm march took 3.0 GiB on the default table and 4.8 GiB with its 8 ground states
-(`benchmarks/profiles/2026-12-08-box-slab.md`); 3.5 and 5.5 GiB with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). A solve that runs out of device memory raises `RuntimeError` naming the
-remedies: start without the history (`state._replace(history=())`, 1.1 GiB less on the
-default table), keep the default reduced table, or use a smaller window. A state of
+(`benchmarks/profiles/2026-12-08-box-slab.md`); 3.5 and 5.5 GiB with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). These GiB figures were measured with two earlier solutions held, until 2026-12-12; one less is held now, 0.57 and 0.92 GiB (derived from the shape, not re-measured). A solve that runs out of device memory raises `RuntimeError` naming the
+remedies: start without the history (`state._replace(history=())`, 0.57 GiB less on the
+default table, 0.92 GiB with 8 ground states), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
 
 On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 2·10⁻⁶ below
@@ -233,7 +236,7 @@ three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4
 `host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
 one: 89 ms at 0.05 W and 0.01 W against 91 ms at 5 W at 512², where a drive formed in
 float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check
-(`bench_slab_march.py --power`, quadratic start, medians of 9 on an M3 Max,
+(`bench_slab_march.py --power`, quadratic start until 2026-12-12, medians of 9 on an M3 Max,
 `benchmarks/profiles/2026-12-03-metal-solve.md` "Drive", before the lanes of 9a293de). Its
 slab times against `"native"`, one beam and two, are in {ref}`slab-times`.
 `method=None` picks it from a box of 288² pixels (`METAL_MIN_BOX_PIXELS`, the smallest
