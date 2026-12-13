@@ -335,7 +335,7 @@ void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v)
     dispatch_pixels(batch, s, s.kernels->drain.get());
 }
 
-// y = M^-1 start of class v (in start[slot]).
+// y = M^-1 start of class v (in start[slot]) up to the interpolation (slab.metal warm).
 void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v, int32_t slot,
                  float tau) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
@@ -350,6 +350,8 @@ void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v
     e->setBuffer(vec.start[slot].get(), 0, 7);
     e->setBuffer(vec.y.get(), 0, 8);
     e->setBuffer(s.defect_weight.get(), 0, 9);
+    e->setBuffer(s.pixel_order.get(), 0, 10);
+    e->setBuffer(s.generator32.get(), 0, 11);
     dispatch_pixels(batch, s, s.kernels->warm.get());
 }
 

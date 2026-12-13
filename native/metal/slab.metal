@@ -277,85 +277,52 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
     }
 }
 
-// y = M^-1 delta (warm start): LU with partial pivoting of the interpolated M per window pixel (a
-// singular M gives y = 0, as slab_pixel.h unprecondition), (1 - tau S0) delta off the window. Grid
-// (By, Bx).
-kernel void warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
-                 device const int* node_index [[buffer(2)]],
-                 device const float* node_weight [[buffer(3)]],
-                 device const float* inverse [[buffer(4)]],
-                 device const float* outside [[buffer(5)]], constant float& tau [[buffer(6)]],
-                 device const float* delta [[buffer(7)]], device float* y [[buffer(8)]],
-                 device const float* defect_weight [[buffer(9)]],
-                 uint2 gid [[thread_position_in_grid]]) {
-    const uint j = gid.x, x = gid.y;
-    if (j >= geo.box_y || x >= geo.box_x) {
+// y = M^-1 delta (warm start) up to the interpolation, without a per-pixel solve: M and S are the
+// bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k, so y0 =
+// (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the correction
+// y = y0 + (1 - tau S)(delta - M y0) leaves M y = (1 - E^2) delta. Off the window y = (1 - tau S0)
+// delta, exact. Grid (By, Bx), the pixels in pixel_order.
+kernel void
+warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
+     device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
+     device const float* inverse [[buffer(4)]], device const float* outside [[buffer(5)]],
+     constant float& tau [[buffer(6)]], device const float* delta [[buffer(7)]],
+     device float* y [[buffer(8)]], device const float* defect_weight [[buffer(9)]],
+     device const int* order [[buffer(10)]], device const float* generator [[buffer(11)]],
+     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= geo.box_y || gid.y >= geo.box_x) {
         return;
     }
+    const uint2 at = ordered_pixel(geo, order, gid);
+    const uint x = at.x, j = at.y;
     const int p = packed_of[x * geo.box_y + j];
     if (p < 0) {
         return;
     }
-    float b[G];
+    float b[G], pumped[G];
     for (int c = 0; c < G; ++c) {
         b[c] = delta[uint(p) + c * geo.pixels];
     }
     const int w = window_of(geo, x, j);
     if (w < 0) {
-        float pumped[G];
         matvec(outside + geo.velocity * GG, b, pumped);
         for (int c = 0; c < G; ++c) {
             y[uint(p) + c * geo.pixels] = b[c] - tau * pumped[c];
         }
         return;
     }
-    const float t = node_weight[w];
-    device const float* a0 = inverse + node_at(geo, node_index, w, GG);
-    float a[GG];
-    if (geo.n_defect > 1) {
-        const float u = defect_weight[w];
-        for (int e = 0; e < GG; ++e) {
-            a[e] = interpolate(a0, geo.n_defect * GG, GG, t, u, uint(e));
-        }
-    } else {
-        for (int e = 0; e < GG; ++e) {
-            a[e] = (1.0f - t) * a0[e] + t * a0[GG + e];
-        }
-    }
-    bool singular = false;
-    for (int k = 0; k < G; ++k) {
-        int pivot = k;
-        for (int i = k + 1; i < G; ++i) {
-            pivot = fabs(a[k * G + i]) > fabs(a[k * G + pivot]) ? i : pivot;
-        }
-        for (int c = 0; c < G; ++c) {
-            const float swap = a[c * G + k];
-            a[c * G + k] = a[c * G + pivot];
-            a[c * G + pivot] = swap;
-        }
-        const float sb = b[k];
-        b[k] = b[pivot];
-        b[pivot] = sb;
-        singular = singular || a[k * G + k] == 0.0f;
-        const float inv = 1.0f / a[k * G + k];
-        for (int i = k + 1; i < G; ++i) {
-            const float l = a[k * G + i] * inv;
-            a[k * G + i] = l;
-            for (int c = k + 1; c < G; ++c) {
-                a[c * G + i] -= l * a[c * G + k];
-            }
-            b[i] -= l * b[k];
-        }
-    }
-    for (int k = G - 1; k >= 0; --k) {
-        float s = b[k];
-        for (int c = k + 1; c < G; ++c) {
-            s -= a[c * G + k] * b[c];
-        }
-        b[k] = s / a[k * G + k];
-    }
+    float y0[G], r[G];
+    matvec_pixel(geo, node_index, node_weight, defect_weight, generator, w, b, pumped);
     for (int c = 0; c < G; ++c) {
-        y[uint(p) + c * geo.pixels] = singular ? 0.0f : b[c];
+        y0[c] = b[c] - tau * pumped[c];
+    }
+    matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, w, y0, r);
+    for (int c = 0; c < G; ++c) {
+        r[c] = b[c] - r[c];
+    }
+    matvec_pixel(geo, node_index, node_weight, defect_weight, generator, w, r, pumped);
+    for (int c = 0; c < G; ++c) {
+        y[uint(p) + c * geo.pixels] = y0[c] + (r[c] - tau * pumped[c]);
     }
 }
 

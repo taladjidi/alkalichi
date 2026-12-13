@@ -415,6 +415,31 @@ Not taken:
   launch-offset patch;
 - the `coalescedMemory` sweep: 8, 16 and 32 give the same plan, and 16 is already alkalichi's.
 
+## Warm start without a per-pixel LU (2026-12-13)
+
+`warm` took 2154 us a dispatch, 7x `pump`, 17 a solve: 14 % of the pass sum at slabs 3-20. It formed y = M^-1 start
+with an LU of the interpolated 10 x 10 M in each thread. Microbenchmark (MLX, real node map, slab 200): the
+interpolation and streaming alone take 285 us, the elimination the other ~1500. It is not register spill: the
+fully unrolled register forms are slower at G = 6, 8 and 10 (2483 us at G = 10), the pivot-free elimination still
+costs ~1100 us above the floor, and threadgroup (5265 us) or SIMD-shuffle (8848 us) layouts are slower again. One
+thread eliminating a 10 x 10 system is issue/latency bound; sorting the pixels by node (`pixel_order`) saves 2 %.
+
+`warm` now forms y without a solve. M interpolates the node inverses (1 - tau S_k)^-1 and S the node generators, so
+y0 = (1 - tau S) start is exact at the nodes; between them M y0 = (1 + E) start. One correction
+y = y0 + (1 - tau S)(start - M y0) leaves M y = (1 - E^2) start: three bilinear matvecs, the pixels in
+`pixel_order`. Off the window y = (1 - tau S0) start as before. Without the correction the start costs ~1 operator
+call more a class (+10 % over slabs 0-39) and a converged state no longer costs one call a class.
+
+Pass mode, one lane, slabs 3-20 / 21-39, two alternated pairs: `warm` 2154 / 2153 -> 552 / 553 us, then
+2159 / 2148 -> 554 / 539 us; the wall a solve 289.5 / 361.3 -> 273.2 / 347.0 ms, then 298.8 / 376.3 -> 281.0 /
+350.4 ms.
+
+Full cell at 3e06253, two lanes, no instrument, base and patched alternated, two pairs, sum of solve:
+235.00 -> 221.20 s, then 221.40 -> 206.63 s (-5.9 %, -6.7 %); slabs 191-210 median 720.9 -> 701.9 ms, then
+697.8 -> 654.5 ms. The arithmetic changes at float32: operator calls differ at 134 of 401 slabs (-4 to +6 a slab,
+111777 -> 111768 in all), chi sums by at most 3.1e-8 relative, the chi maps at slabs 200, 395, 400 by at most
+9.9e-8 of their spread. No float64 check or refinement fires. The patched runs are bitwise equal to each other.
+
 ## Levers
 
 Ceiling: the time saved on a mid slab (191–210: 1325 ms in stock1) and, beside it, on the whole cell
