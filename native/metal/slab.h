@@ -89,6 +89,9 @@ struct MetalSlab : SlabTables {
     Buffer node_index;                   // [Wx][Wy] int, set by prepare
     Buffer node_weight;                  // [Wx][Wy] float, set by prepare
     Buffer defect_weight;                // [Wx][Wy] float u of two axes, set by prepare
+    // [Bx][By] int box index x By + j the pixel-kernel thread at (x, j) takes, set by prepare: each
+    // group's tile sorted by node, so that a SIMD group's lanes read the same table blocks
+    Buffer pixel_order;
     // per lane: [g][Bx][row] float, row = 2 half; lane 0's made with the slab, another's by
     // make_lane before its first solve, then kept
     Buffer box[AK_METAL_LANES];

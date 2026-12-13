@@ -195,6 +195,8 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     s.node_weight = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(float));
     s.defect_weight = shared_buffer(s.device, static_cast<std::size_t>(s.n_defect > 1 ? count : 0) *
                                                   sizeof(float));
+    s.pixel_order =
+        shared_buffer(s.device, static_cast<std::size_t>(s.box_x * s.box_y) * sizeof(int32_t));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
     s.inverse_outside32 = shared_buffer(s.device, s.outside.size() * sizeof(float));
     if (medium.convolution != nullptr) {
@@ -395,6 +397,39 @@ void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
     }
 }
 
+// pixel_order of the pixel-kernel group tiles (PIXEL_GROUP_Y box rows by PIXEL_GROUP_X columns,
+// clipped at the box edge) of tile row `tile_x`, after the node lookup: each tile's box indices in
+// order of (key, index), key the node index on the window, -1 on the mask off it, -2 off the mask.
+// A thread computes one pixel of its own tile either way: the order changes no arithmetic.
+void order_tile_row(MetalSlab& s, int64_t tile_x) {
+    const int32_t* packed = host<int32_t>(s.packed_of);
+    int32_t* order = host<int32_t>(s.pixel_order);
+    const int64_t x0 = tile_x * PIXEL_GROUP_Y, x1 = std::min<int64_t>(x0 + PIXEL_GROUP_Y, s.box_x);
+    std::vector<std::pair<int32_t, int32_t>> tile; // (key, box index)
+    for (int64_t j0 = 0; j0 < s.box_y; j0 += PIXEL_GROUP_X) {
+        const int64_t j1 = std::min<int64_t>(j0 + PIXEL_GROUP_X, s.box_y);
+        tile.clear();
+        for (int64_t x = x0; x < x1; ++x) {
+            for (int64_t j = j0; j < j1; ++j) {
+                const int64_t k = x * s.box_y + j, wx = x - s.offset_x, wy = j - s.offset_y;
+                const bool window = wx >= 0 && wx < s.window_x && wy >= 0 && wy < s.window_y;
+                const int32_t key =
+                    packed[k] < 0 ? -2
+                    : window      ? s.host_index[static_cast<std::size_t>(wx * s.window_y + wy)]
+                                  : -1;
+                tile.emplace_back(key, static_cast<int32_t>(k));
+            }
+        }
+        std::sort(tile.begin(), tile.end());
+        auto next = tile.begin();
+        for (int64_t x = x0; x < x1; ++x) {
+            for (int64_t j = j0; j < j1; ++j) {
+                order[x * s.box_y + j] = (next++)->second;
+            }
+        }
+    }
+}
+
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.host_index.resize(count);
@@ -402,6 +437,10 @@ void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
     s.host_defect_weight.resize(s.n_defect > 1 ? count : 0);
     parallel_for(s.window_x, threads, LOOKUP_ROWS,
                  [&s, intensity](int64_t x, int32_t) { lookup_row(s, intensity, x); });
+    if (s.radial == nullptr) { // a radial slab runs no pixel kernel
+        parallel_for((s.box_x + PIXEL_GROUP_Y - 1) / PIXEL_GROUP_Y, threads, 1,
+                     [&s](int64_t tile_x, int32_t) { order_tile_row(s, tile_x); });
+    }
 }
 
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity) {
@@ -475,6 +514,7 @@ void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Bu
     e->setBuffer(stored, stored_at, 10);
     e->setBuffer(s.box[lane].get(), 0, 11);
     e->setBuffer(s.defect_weight.get(), 0, 12);
+    e->setBuffer(s.pixel_order.get(), 0, 13);
     dispatch_pixels(batch, s, s.kernels->pump.get());
     encode_transform(batch, s, lane);
     e->setBytes(&geo, sizeof(geo), 0);
@@ -515,6 +555,7 @@ void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffe
     e->setBuffer(y, 0, 6);
     e->setBuffer(delta, delta_at, 7);
     e->setBuffer(s.defect_weight.get(), 0, 8);
+    e->setBuffer(s.pixel_order.get(), 0, 9);
     dispatch_pixels(batch, s, s.kernels->precondition.get());
 }
 

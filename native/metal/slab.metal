@@ -119,20 +119,30 @@ inline void precondition_pixel(constant Geo& geo, device const int* node_index,
     }
 }
 
+// Box pixel (x, j) of the pixel-kernel thread at grid (gx, gy): pixel_order[gy][gx] (slab.cpp
+// order_tile_row, a permutation within the thread's group tile).
+inline uint2 ordered_pixel(constant Geo& geo, device const int* order, uint2 gid) {
+    const uint k = uint(order[gid.y * geo.box_y + gid.x]);
+    return uint2(k / geo.box_y, k % geo.box_y);
+}
+
 // Pass 1 of A M (scale y): stored = x = M (scale y), box = (gamma_c + S) x, zero off the mask.
-// Grid (By, Bx).
-kernel void
-pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
-     device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
-     device const float* inverse [[buffer(4)]], device const float* generator [[buffer(5)]],
-     device const float* inverse_outside [[buffer(6)]], device const float* outside [[buffer(7)]],
-     device const float* y [[buffer(8)]], constant float& scale [[buffer(9)]],
-     device float* stored [[buffer(10)]], device float* box [[buffer(11)]],
-     device const float* defect_weight [[buffer(12)]], uint2 gid [[thread_position_in_grid]]) {
-    const uint j = gid.x, x = gid.y;
-    if (j >= geo.box_y || x >= geo.box_x) {
+// Grid (By, Bx), the pixels in pixel_order.
+kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
+                 device const int* node_index [[buffer(2)]],
+                 device const float* node_weight [[buffer(3)]],
+                 device const float* inverse [[buffer(4)]],
+                 device const float* generator [[buffer(5)]],
+                 device const float* inverse_outside [[buffer(6)]],
+                 device const float* outside [[buffer(7)]], device const float* y [[buffer(8)]],
+                 constant float& scale [[buffer(9)]], device float* stored [[buffer(10)]],
+                 device float* box [[buffer(11)]], device const float* defect_weight [[buffer(12)]],
+                 device const int* order [[buffer(13)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= geo.box_y || gid.y >= geo.box_x) {
         return;
     }
+    const uint2 at = ordered_pixel(geo, order, gid);
+    const uint x = at.x, j = at.y;
     const uint plane = geo.box_x * geo.row;
     device float* field = box + x * geo.row + j;
     const int p = packed_of[x * geo.box_y + j];
@@ -160,7 +170,7 @@ pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
     }
 }
 
-// delta = M y on the mask (apply_preconditioner). Grid (By, Bx).
+// delta = M y on the mask (apply_preconditioner). Grid (By, Bx), the pixels in pixel_order.
 kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                          device const int* node_index [[buffer(2)]],
                          device const float* node_weight [[buffer(3)]],
@@ -168,11 +178,13 @@ kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* pack
                          device const float* inverse_outside [[buffer(5)]],
                          device const float* y [[buffer(6)]], device float* delta [[buffer(7)]],
                          device const float* defect_weight [[buffer(8)]],
+                         device const int* order [[buffer(9)]],
                          uint2 gid [[thread_position_in_grid]]) {
-    const uint j = gid.x, x = gid.y;
-    if (j >= geo.box_y || x >= geo.box_x) {
+    if (gid.x >= geo.box_y || gid.y >= geo.box_x) {
         return;
     }
+    const uint2 at = ordered_pixel(geo, order, gid);
+    const uint x = at.x, j = at.y;
     const int p = packed_of[x * geo.box_y + j];
     if (p < 0) {
         return;

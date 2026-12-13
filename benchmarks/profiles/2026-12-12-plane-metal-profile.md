@@ -356,6 +356,22 @@ Full cell, two lanes, no instrument, one run each: 228.34 → 219.58 s of solve 
 operator calls of every slab equal and every χ map's sum bitwise equal (401 slabs). Not measured:
 a second pair of runs, the compile time of the fifteen pipelines more per ground-state count.
 
+## Pump pixels sorted by node (2026-12-13)
+
+`pump` stood 1.70× above its streaming floor (347 µs a dispatch against 204 µs): the lanes of a
+SIMD group read the tables at up to 32 different nodes. Each 32 × 8 tile now has its pixels sorted
+by node on the host (`pixel_order`, 0.7 ms a solve on 8 threads). `pump` and `precondition`
+compute the pixels in that order, with the same arithmetic. Microbenchmark of one dispatch (MLX,
+real node maps): 349 → 285 µs at slab 200, 354 → 299 at slab 30, 315 → 277 at slab 380. A 16 × 8
+threadgroup instead gives 311, 323 and 308; the sort and that group shape do not stack.
+
+Full cell at 78f1248, two lanes, no instrument, base and patched alternated, two pairs, sum of
+solve: 215.89 → 206.18 s, then 207.33 → 203.63 s (−4.5 %, −1.8 %); slabs 191–210 median
+684 → 653 ms, then 658 → 645 ms. The operator calls of every slab are equal and every χ map's sum
+is bitwise equal (401 slabs, both pairs). The replay passes σ_SE through
+`build_two_beam_table(spin_exchange_cross_section=)`, so the calls match the earlier sections
+(170 at slabs 21–39, 358 at 191–210).
+
 ## Levers
 
 Ceiling: the time saved on a mid slab (191–210: 1325 ms in stock1) and, beside it, on the whole cell
