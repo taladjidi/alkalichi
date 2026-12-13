@@ -701,7 +701,7 @@ Three more facts matter for its use:
 ## Fed back into tier 1
 
 The record script
-[`trapping_feed.py`](https://github.com/taladjidi/alkalichi/blob/21769e889913056220702172792316b73401798b/docs/research/checks/trapping_feed.py)
+[`trapping_feed.py`](https://github.com/taladjidi/alkalichi/blob/ba71b70ea55eafdee9dc7bc36c6bb88c2bb2763f/docs/research/checks/trapping_feed.py)
 does that first iteration at the working point (5 W, −2.5 GHz, entrance window, 128 radial
 nodes). It solves the Holstein equation for the F = 1 and F = 2 components of the line
 (`trapping.component_spectra`), each absorbed only by the atoms of its own ground F and
