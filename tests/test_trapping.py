@@ -142,6 +142,12 @@ MIXED_SHARES = tuple(
 MIXED_D1_SOURCE = 0.2  # D1 sources over the D2 component sources (both lines count)
 MIXED_RTOL = 1e-12  # mixed component solve vs component_holstein_solve, mixed_holstein_solve, photon balance; measured 2.2e-14, 1.2e-13, 1.6e-13
 STRONG_MIXED_RTOL = 2e-5  # sum_F e_D1 / sum_F e_D2 vs down / up at STRONG_MIXING, O(Gamma / k); measured 8.1e-6
+THIN_DEPTH_FACTOR = 1e-9  # on the component depths of the thin-limit check; the dropped reabsorption is O(depth), so the error is O(depth), measured 3.8e-9 (D1 split) and 9.6e-8 (D2 split), linear in the factor from 1e-3 to 1e-9 (1e-12 reaches the 1e-9 noise of P)
+MIXED_D1_TEST_SHARES = (
+    0.3,
+    0.7,
+)  # test value of the D1 beta_G, different from thermal (3/8, 5/8) and from uniform so a swap or a uniform beta fails
+THIN_SHARES_RTOL = 1e-6  # e / sum e vs C^T beta at THIN_DEPTH_FACTOR; measured 9.6e-8 (a swapped or uniform beta gives ~1e-1)
 COMPONENT_RTOL = 1e-12  # component solve vs holstein_solve, photon balance, one line, 2 x 2 closed form; measured 2.3e-15, 1.3e-13, 1.2e-13, 6.0e-15
 
 
@@ -929,6 +935,54 @@ def test_strong_mixed_component_solve_is_detailed_balance(mixed_component_cell):
     np.testing.assert_allclose(
         lower.sum(axis=0) / upper.sum(axis=0), down / up, rtol=STRONG_MIXED_RTOL
     )
+
+
+def test_thin_mixed_component_solve_splits_as_the_shares(mixed_component_cell):
+    """Optically thin, one line sourced: the other line's e_F / sum_F e_F = (C^T beta)_F.
+
+    With the reabsorption M -> 0, (Gamma_l + k_l) n_l,G = k_l' beta_l,G sum_G' n_l',G' for
+    the unsourced line l, so n_l is proportional to beta_l and e_l = C_l^T n_l splits as
+    C_l^T beta_l in every annulus.
+    """
+    radius, _, sources, transfers, _ = mixed_component_cell
+    thin = THIN_DEPTH_FACTOR
+    operators = (
+        tuple(
+            trapping.cylinder_operator(
+                radius, CELL_RADIUS, *_gaussian_line(thin * depth / CELL_RADIUS)
+            )
+            for depth in COMPONENT_DEPTHS
+        ),
+        tuple(
+            trapping.cylinder_operator(
+                radius,
+                CELL_RADIUS,
+                *_gaussian_line(
+                    thin * MIXING_DEPTHS[1] * THERMAL_SHARES[f] / CELL_RADIUS
+                ),
+            )
+            for f in (1, 2)
+        ),
+    )
+    shares = (np.array(MIXED_SHARES), np.array(MIXED_D1_TEST_SHARES))
+    # the fixture sources at the axis, uniform in r: the Gaussian ones fall to exp(-50) at the
+    # wall, where the 1e-9 quadrature noise of P outweighs the collisional n_l
+    flat = tuple(
+        np.repeat(source[:, :1], source.shape[1], axis=1) for source in sources
+    )
+    zeros = np.zeros_like(flat[0])
+    for level, driven in ((1, (flat[0], zeros)), (0, (zeros, flat[1]))):
+        excited = trapping.mixed_component_solve(
+            operators, driven, transfers, shares, MIXING_DECAY, _working_mixing()
+        )[level]
+        split = excited / excited.sum(axis=0)
+        np.testing.assert_allclose(
+            split,
+            np.broadcast_to(
+                (transfers[level].T @ shares[level])[:, None], excited.shape
+            ),
+            rtol=THIN_SHARES_RTOL,
+        )
 
 
 def test_mixed_component_solve_rejects_mismatched_inputs(mixed_component_cell):
