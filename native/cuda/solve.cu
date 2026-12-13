@@ -77,8 +77,8 @@ ak_cuda_options options() {
 // One class's GMRES in T: the slab, the stream, the vectors and the counters; the device side of
 // gmres_class (native/cpu/gmres_control.h, as native/metal/solve.cpp DeviceClass). U_0 holds the
 // residual its caller formed (true_residual_of, or a correction's right-hand side) and r0 its
-// norm, which start returns. A formed residual also gives delta = M y for double; float widens y
-// after the GMRES (solve_class).
+// norm, which start returns; start(false) after a warm one forms the cold start. A formed residual
+// also gives delta = M y for double; float widens y after the GMRES (solve_class).
 template <class T> struct Krylov {
     const CudaSlab& s;
     cudaStream_t stream;
@@ -95,8 +95,9 @@ template <class T> struct Krylov {
     T* stored; // M y of the operator calls; the formed residual
     T* x;      // M y of a true residual: delta for double, stored for float
     double* delta;
-    double* stage_ms; // report->stage_ms
-    double r0 = 0.0;  // |U_0| as the caller formed it
+    double* stage_ms;  // report->stage_ms
+    double r0 = 0.0;   // |U_0| as the caller formed it
+    bool warm = false; // U_0 is a warm start's residual
     int64_t calls = 0;
     int64_t moved = 0;   // vectors of n reals read or written by the sweeps
     bool formed = false; // the class ended on its formed residual
@@ -112,7 +113,21 @@ template <class T> struct Krylov {
         return true_residual<T, T>(s, stream, clock, sweeps, v, terms, from, x, column(0));
     }
 
-    double start(bool) const { return r0; }
+    // y = 0 and U_0 = b, x = M 0.
+    Residual cold_residual() {
+        const std::size_t bytes = static_cast<std::size_t>(n) * sizeof(T);
+        check(cudaMemsetAsync(y, 0, bytes, stream));
+        check(cudaMemsetAsync(x, 0, bytes, stream));
+        return true_residual_of(nullptr);
+    }
+
+    double start(bool from_warm) {
+        if (warm && !from_warm) { // gmres_class drops the warm start
+            r0 = cold_residual().norm;
+            warm = false;
+        }
+        return r0;
+    }
 
     void zero_delta() {
         check(cudaMemsetAsync(delta, 0, static_cast<std::size_t>(n) * sizeof(double), stream));
@@ -219,6 +234,7 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
         fix.table = nullptr;
         fix.rhs = rhs;
         fix.r0 = wide_norm;
+        fix.warm = false;
         check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
         check(cudaMemcpyAsync(fix.column(0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
         const GmresResult fixed = // reference 1: an absolute tolerance
@@ -242,16 +258,13 @@ template <class T>
 ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const double* initial,
                         double tau, const double* wide_table, T* rhs,
                         std::optional<double> margin) {
-    const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(T);
     if (initial != nullptr) {
         kr.clock.mark(STAGE_SETUP);
         warm_start<T>(kr.s, kr.stream, kr.v, tau, initial, kr.y);
-    } else {
-        check(cudaMemsetAsync(kr.y, 0, bytes, kr.stream));
-        check(cudaMemsetAsync(kr.x, 0, bytes, kr.stream)); // x = M 0
     }
-    const Residual first = kr.true_residual_of(initial != nullptr ? kr.y : nullptr);
+    const Residual first = initial != nullptr ? kr.true_residual_of(kr.y) : kr.cold_residual();
     kr.r0 = first.norm;
+    kr.warm = initial != nullptr;
     const double reference = tau * first.drive; // the deviation the drive builds in tau
     const double aim = problem.tolerance - margin.value_or(0.0);
     const GmresResult result = gmres_class(kr, std::max(aim, STOP_FLOOR<T>), reference, kr.restart,

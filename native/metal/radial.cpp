@@ -48,7 +48,7 @@ struct RadialGeo {
 // radial.metal RadialClass.
 struct RadialClass {
     int32_t phase, k, used, cycles, calls, pad;
-    float atol, beta;
+    float atol, beta, warm;
     float g[RADIAL_RESTART + 1], cs[RADIAL_RESTART], sn[RADIAL_RESTART];
     float r[RADIAL_RESTART * RADIAL_RESTART];
 };
@@ -350,6 +350,7 @@ void encode_residual(MTL::ComputeCommandEncoder* e, const MetalSlab& s, const Ra
                      const RadialGeo& geo) {
     encode_radial_operator(e, s, r, geo, PHASE_RESIDUAL);
     e->setBuffer(r.drive.get(), 0, 6);
+    e->setBuffer(r.y.get(), 0, 7);
     encode_finish(e, s, r, geo, s.kernels->radial_residual.get());
 }
 
@@ -384,14 +385,15 @@ bool all_done(const Radial& r, int64_t classes) {
 }
 
 // Each class's state for a slab solve that stops at aim tau |d| (`reference`): a class without
-// drive is done at delta 0, as the CPU's.
+// drive is done at delta 0, as the CPU's; a warm start whose residual exceeds tau |d| is dropped.
 void start_states(const MetalSlab& s, const Radial& r, const std::vector<double>& reference,
-                  double aim) {
+                  double aim, bool warm) {
     RadialClass* c = host<RadialClass>(r.state);
     const std::size_t n = static_cast<std::size_t>(s.n_ground) * s.pixels;
     for (std::size_t v = 0; v < reference.size(); ++v) {
         c[v] = RadialClass{};
         c[v].atol = static_cast<float>(aim * reference[v]);
+        c[v].warm = warm ? static_cast<float>(reference[v]) : 0.0f;
         if (reference[v] == 0.0) {
             c[v].phase = PHASE_DONE;
             std::fill_n(host<float>(r.x) + v * n, n, 0.0f);
@@ -632,7 +634,7 @@ RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* 
         warm_start(s, r, threads);
     }
     const double aim = RADIAL_AIM_FRACTION * p.tolerance;
-    start_states(s, r, reference, aim);
+    start_states(s, r, reference, aim, warm);
     out.drive_ms = now_ms() - start;
     start = now_ms();
     invert_blocks(s, r, threads);

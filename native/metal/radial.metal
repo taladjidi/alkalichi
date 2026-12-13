@@ -26,7 +26,8 @@ struct RadialGeo {
 // A class's GMRES state (radial.cpp RadialClass).
 struct RadialClass {
     int phase, k, used, cycles, calls, pad;
-    float atol, beta;            // the stopping residual and the last true one
+    float atol, beta; // the stopping residual and the last true one
+    float warm;       // a warm start's tau |d|: a first residual above it drops the start; 0: none
     float g[RADIAL_RESTART + 1]; // the rotated right-hand side
     float cs[RADIAL_RESTART], sn[RADIAL_RESTART];
     float r[RADIAL_RESTART * RADIAL_RESTART]; // the rotated Hessenberg, column k at r[j R + k]
@@ -353,13 +354,15 @@ radial_update(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state [
 // The true residual r = b - A M y of each class in its residual pass (one group per class): conv
 // - x, plus the drive in a correction solve. The class ends (delta = x) below its atol, after
 // max_cycles cycles or when the cycle before stalled (geo.stall), else its next cycle starts
-// from V_0 = r / |r|.
+// from V_0 = r / |r|. A warm start's first residual above c.warm sets y = 0 and keeps the class in
+// its residual pass, which the cycle's last kernel then forms from the cold start.
 kernel void
 radial_residual(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state [[buffer(1)]],
                 device const int* rows [[buffer(2)]], device float* basis [[buffer(3)]],
                 device const float* x [[buffer(4)]], device const float* conv [[buffer(5)]],
-                device const float* drive [[buffer(6)]], uint v [[threadgroup_position_in_grid]],
-                uint t [[thread_index_in_threadgroup]], uint threads [[threads_per_threadgroup]],
+                device const float* drive [[buffer(6)]], device float* y [[buffer(7)]],
+                uint v [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
+                uint threads [[threads_per_threadgroup]],
                 uint sg [[simdgroup_index_in_threadgroup]],
                 uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float scratch[RADIAL_SIMDS];
@@ -367,7 +370,7 @@ radial_residual(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state
     if (c.phase != PHASE_RESIDUAL) {
         return; // uniform over the group
     }
-    const float atol = c.atol, previous = c.beta; // read before thread 0 writes them
+    const float atol = c.atol, previous = c.beta, warm = c.warm; // read before thread 0 writes
     const int cycles = c.cycles;
     const uint n = geo.n, simds = (threads + SIMD - 1) / SIMD;
     device float* v0 = basis + v * (geo.restart + 1) * n;
@@ -379,9 +382,14 @@ radial_residual(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state
         squares += r * r;
     }
     const float beta = sqrt(group_sum(squares, scratch, sg, lane, simds));
+    const bool dropped = warm > 0.0f && beta > warm; // GMRES stagnates from a start that far off
     const bool stalled = cycles > 0 && beta > geo.stall * previous;
-    const bool ends = !(beta > atol) || cycles >= int(geo.max_cycles) || stalled;
-    if (!ends) {
+    const bool ends = !dropped && (!(beta > atol) || cycles >= int(geo.max_cycles) || stalled);
+    if (dropped) {
+        for (uint i = t; i < n; i += threads) {
+            y[v * n + i] = 0.0f;
+        }
+    } else if (!ends) {
         for (uint i = t; i < n; i += threads) {
             v0[i] /= beta;
         }
@@ -389,8 +397,11 @@ radial_residual(constant RadialGeo& geo [[buffer(0)]], device RadialClass* state
     if (t == 0) {
         c.calls += 1;
         c.beta = beta;
+        c.warm = 0.0f;
         if (ends) {
             c.phase = PHASE_DONE;
+        } else if (dropped) {
+            c.phase = PHASE_RESIDUAL; // the cold start's r = b, formed by the cycle's last pass
         } else {
             c.phase = PHASE_ARNOLDI;
             c.k = 0;

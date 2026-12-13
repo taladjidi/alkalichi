@@ -18,6 +18,7 @@
 // device side is the template argument Ops, with these members:
 //   double start(bool warm): b, then the cold start (y = 0, delta = M y = 0, U_0 = b) or the warm
 //     one (y from the caller's delta0, U_0 = A M y - b, delta = M y); returns r_norm = |U_0|.
+//     start(false) also follows a start(true) whose residual gmres_class drops.
 //   void zero_delta(): delta = 0 (a class without drive).
 //   GmresStep step(int64_t k, double* scale, double* h): w = A M (scale_k U_k) into U_(k+1),
 //     h_i = scale_i (U_i . w) for i <= k, then U_(k+1) -= sum_i h_i scale_i U_i; returns |w| before
@@ -99,7 +100,7 @@ std::optional<double> gmres_update(Ops& ops, const Hessenberg& hs, const std::ve
 // `restart` steps: a cycle whose formed residual meets the tolerance ends the class with no
 // operator call, else the operator recomputes the true residual. The reference is the caller's:
 // tau |m (S - S0) p_th| for a class (native/cpu/slab_solve.cpp), |b| for a correction solve; 0 (no
-// drive) gives delta = 0.
+// drive) gives delta = 0. A warm start whose residual exceeds the reference is dropped for y = 0.
 template <class Ops>
 GmresResult gmres_class(Ops& ops, double tolerance, double reference, int32_t restart,
                         int32_t max_restarts, bool warm) {
@@ -109,6 +110,10 @@ GmresResult gmres_class(Ops& ops, double tolerance, double reference, int32_t re
     }
     const double atol = tolerance * reference;
     double r_norm = ops.start(warm), sign = warm ? -1.0 : 1.0;
+    if (warm && r_norm > reference) { // GMRES stagnates from a start that far off
+        r_norm = ops.start(false);
+        sign = 1.0;
+    }
     bool formed = false;
     Hessenberg hs(restart);
     std::vector<double> scale(static_cast<std::size_t>(restart) + 1);

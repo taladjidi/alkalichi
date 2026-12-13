@@ -536,7 +536,7 @@ Residual true_residual(Krylov& kr, const double* y, double* r) {
 
 // GMRES for one class; returns its residual relative to tau |m (S - S0) p_th| (0 for a class
 // without drive): b - A M y from the operator, or formed from the last cycle's basis when that met
-// the tolerance.
+// the tolerance. A warm start whose residual exceeds that reference is dropped for y = 0.
 double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* initial, double tau) {
     clear_padding(kr.vec);
     if (initial != nullptr) {
@@ -555,6 +555,10 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     }
     const double atol = problem.tolerance * reference;
     double r_norm = first.norm;
+    if (initial != nullptr && r_norm > reference) { // GMRES stagnates from a start that far off
+        std::fill(kr.vec.y, kr.vec.y + kr.vec.n, 0.0);
+        r_norm = true_residual(kr, nullptr, r).norm;
+    }
     if (r_norm > atol) {
         form_block(kr);
     }

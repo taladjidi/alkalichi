@@ -40,7 +40,8 @@ constexpr int WARPS = THREADS / WARP; // warps of a per-class block
 // A class's GMRES state (native/metal/radial.metal RadialClass) in T.
 template <class T> struct RadialClass {
     int32_t phase, k, used, cycles, calls, pad;
-    T atol, beta;            // the stopping residual and the last true one
+    T atol, beta; // the stopping residual and the last true one
+    T warm;       // a warm start's tau |d|: a first residual above it drops the start; 0: none
     T g[RADIAL_RESTART + 1]; // the rotated right-hand side
     T cs[RADIAL_RESTART], sn[RADIAL_RESTART];
     T r[RADIAL_RESTART * RADIAL_RESTART]; // the rotated Hessenberg, column k at r[j R + k]
@@ -414,7 +415,8 @@ template <class T> __global__ void update_kernel(RadialArgs<T> a) {
 // The true residual r = b - A M y of each class in its residual pass (one block per class): conv
 // - x, plus the drive in a correction solve. The class ends (delta = x) below its atol, after
 // max_cycles cycles or when the cycle before stalled (a.stall), else its next cycle starts from
-// V_0 = r / |r|.
+// V_0 = r / |r|. A warm start's first residual above c.warm sets y = 0 and keeps the class in its
+// residual pass, which the cycle's last kernel then forms from the cold start.
 template <class T> __global__ void residual_kernel(RadialArgs<T> a) {
     __shared__ T scratch[WARPS];
     const int64_t v = blockIdx.x;
@@ -422,7 +424,7 @@ template <class T> __global__ void residual_kernel(RadialArgs<T> a) {
     if (c.phase != PHASE_RESIDUAL) {
         return; // uniform over the block
     }
-    const T atol = c.atol, previous = c.beta; // read before thread 0 writes them
+    const T atol = c.atol, previous = c.beta, warm = c.warm; // read before thread 0 writes them
     const int cycles = c.cycles;
     const int64_t n = a.n;
     T* v0 = a.basis + v * (a.restart + 1) * n;
@@ -434,9 +436,14 @@ template <class T> __global__ void residual_kernel(RadialArgs<T> a) {
         squares += r * r;
     }
     const T beta = sqrt(block_total(squares, scratch));
+    const bool dropped = warm > T(0) && beta > warm; // GMRES stagnates from a start that far off
     const bool stalled = cycles > 0 && beta > a.stall * previous;
-    const bool ends = !(beta > atol) || cycles >= a.max_cycles || stalled;
-    if (!ends) {
+    const bool ends = !dropped && (!(beta > atol) || cycles >= a.max_cycles || stalled);
+    if (dropped) {
+        for (int64_t i = threadIdx.x; i < n; i += blockDim.x) {
+            a.y[v * n + i] = T(0);
+        }
+    } else if (!ends) {
         for (int64_t i = threadIdx.x; i < n; i += blockDim.x) {
             v0[i] /= beta;
         }
@@ -444,8 +451,11 @@ template <class T> __global__ void residual_kernel(RadialArgs<T> a) {
     if (threadIdx.x == 0) {
         c.calls += 1;
         c.beta = beta;
+        c.warm = T(0);
         if (ends) {
             c.phase = PHASE_DONE;
+        } else if (dropped) {
+            c.phase = PHASE_RESIDUAL; // the cold start's r = b, formed by the cycle's last pass
         } else {
             c.phase = PHASE_ARNOLDI;
             c.k = 0;
@@ -934,14 +944,16 @@ void invert_blocks(const CudaSlab& s, cudaStream_t stream, Radial& r, Workspace<
 }
 
 // Each class's state for a slab solve that stops at aim tau |d| (`reference`), uploaded: a class
-// without drive is done at x = 0, as the CPU's.
+// without drive is done at x = 0, as the CPU's; a warm start whose residual exceeds tau |d| is
+// dropped.
 template <class T>
 void start_states(const CudaSlab& s, cudaStream_t stream, Workspace<T>& w,
-                  const std::vector<double>& reference, double aim) {
+                  const std::vector<double>& reference, double aim, bool warm) {
     const int64_t n = s.n_ground * s.pixels;
     std::vector<RadialClass<T>> states(reference.size(), RadialClass<T>{});
     for (std::size_t v = 0; v < reference.size(); ++v) {
         states[v].atol = static_cast<T>(aim * reference[v]);
+        states[v].warm = warm ? static_cast<T>(reference[v]) : T(0);
         states[v].phase = reference[v] == 0.0 ? PHASE_DONE : PHASE_RESIDUAL;
         if (reference[v] == 0.0) {
             check(cudaMemsetAsync(w.x.get() + v * n, 0, n * sizeof(T), stream));
@@ -1140,7 +1152,7 @@ RadialResult radial_solve(CudaSlab& s, cudaStream_t stream, StageClock& clock,
     }
     invert_blocks<T>(s, stream, r, w);
     const double aim = RADIAL_AIM_FRACTION * p.tolerance;
-    start_states<T>(s, stream, w, reference, aim);
+    start_states<T>(s, stream, w, reference, aim, initial != nullptr);
     const RadialArgs<T> a = radial_args<T>(s, r, w, p);
     RadialResult out;
     clock.mark(STAGE_PUMP);

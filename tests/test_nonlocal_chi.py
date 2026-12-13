@@ -58,6 +58,7 @@ from conftest import (
     TRANSIT_N_VELOCITY as N_VELOCITY,
     TRANSIT_NODES as NODES,
     gaussian,
+    needs_metal,
     tier1,
     transit_rate,
     transit_table,
@@ -81,6 +82,10 @@ PLANE_METHODS = [
     "jax",
 ]  # chi_map solvers of a plane grid
 RADIAL_METHODS = [PLANE_METHODS[0], "jax"]  # chi_map solvers of a radial grid
+FAR_START_METHODS = [
+    *PLANE_METHODS,
+    pytest.param("metal", marks=needs_metal),
+]  # every chi_map solver of a radial grid
 CONSERVATION_RTOL = {
     "jax": 1e-11,
     "native": 2e-6,
@@ -145,6 +150,16 @@ CUT_PIXELS = 1  # pixels cut off the last box axis of the wrong-shape state
 POWER_SUM_RTOL = 1e-3  # _intensity_sum of two Gaussians of one power, waists WAIST and 2 WAIST, on RADIAL: 2.2e-4 apart (r-weighted quadrature, measured 2026-12-12, M3 Max); their unweighted sums are in the ratio 0.504
 SHAPE_RATIO_ATOL = 0.01  # the unweighted sums' ratio is 0.504, measured 2026-12-12
 UNWEIGHTED_RATIO = 0.5  # the unweighted sums' ratio of the wide to the narrow Gaussian, to SHAPE_RATIO_ATOL
+FAR_START_TEMPERATURE = 453.15  # K; 180 C, the NLSE march whose absorbed slabs did not converge warm (2026-12-13)
+FAR_START_DETUNING = -1e9  # Hz from F=2 -> F'=3, that march's
+FAR_START_BEAM = (5.0, 1e-3)  # W, m; that march's power and waist
+FAR_START_TOP = 1.5  # table's top node over the peak intensity, as that march's
+FAR_START_VELOCITIES = 3  # Doppler nodes; the stagnation shows at any count
+FAR_START_WINDOW = np.linspace(
+    -4e-3, 4e-3, 64
+)  # m; plane window axis of the far-start test: 4 waists each side
+FAR_START_RATIO = 1e-24  # absorbed slab's intensity over the bright one's on RADIAL: 3e-18 W/m^2 at the peak, as that march's slab (4.4e-18); from the bright state b102bff did not converge with native (relative residual 1.6e6 to 3.6e6), jax (1.6e-3 to 2.8e-2), cuda or metal (RTX 3050 box, M3 Max, 2026-12-13)
+FAR_START_PLANE_RATIO = 1e-20  # that of the FAR_START_WINDOW plane: from 1e-24 the Metal plane solve fails cold, its far wings at 1e-32 W/m^2 near float32's range; b102bff did not converge warm at 1e-20 with native (6.4e3), jax (3.2e-3), cuda or metal (2026-12-13)
 PLANE_AXIS = np.linspace(
     -1e-3, 1e-3, 4
 )  # m; a 4 x 4 window, any size does: only the sum's order is tested
@@ -295,6 +310,54 @@ def test_warm_start_and_nonconvergence():
     assert repeat.residual <= 1e-9
     with pytest.raises(RuntimeError, match="did not converge"):
         chi_map(medium, intensity, tolerance=1e-30)
+
+
+@functools.cache
+def _far_start_table():
+    """The table of the 180 C, -1 GHz march, cut to 1 node a decade."""
+    return build_pumping_table(
+        FAR_START_TEMPERATURE,
+        FAR_START_DETUNING,
+        intensity_max=FAR_START_TOP * gaussian(0.0, *FAR_START_BEAM),
+        points_per_decade=1,
+        n_velocity=FAR_START_VELOCITIES,
+    )
+
+
+def _far_start_medium(grid: str):
+    """The far-start test's medium on RADIAL or on the FAR_START_WINDOW plane, and its radii."""
+    table = _far_start_table()
+    match grid:
+        case "radial":
+            return nonlocal_medium(RADIAL, table, default_transport(table)), RADIAL.r
+        case "plane":
+            x = FAR_START_WINDOW
+            medium = nonlocal_medium(
+                plane_grid(x, x, CELL_RADIUS), table, default_transport(table)
+            )
+            return medium, np.hypot(*np.meshgrid(x, x, indexing="ij"))
+        case _:
+            raise ValueError(f"no far-start grid {grid!r}")
+
+
+@pytest.mark.parametrize(
+    ("grid", "ratio"), [("radial", FAR_START_RATIO), ("plane", FAR_START_PLANE_RATIO)]
+)
+@pytest.mark.parametrize("method", FAR_START_METHODS)
+def test_absorbed_slab_converges_from_the_bright_slabs_state(method, grid, ratio):
+    """A slab absorbed to ratio of the one before converges from that slab's state.
+
+    Its start, the bright deviation, leaves a residual far above tau |m (S - S0) p_th|, from
+    which GMRES stagnates: every solver drops such a start for y = 0, so the slab is solved
+    as from no state, to the last bit.
+    """
+    medium, radius = _far_start_medium(grid)
+    bright = gaussian(radius, *FAR_START_BEAM)
+    _, state = chi_map(medium, bright, method=method)
+    cold_chi, cold = chi_map(medium, ratio * bright, method=method)
+    chi, absorbed = chi_map(medium, ratio * bright, state, method=method)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(cold_chi))
+    assert absorbed.residual == cold.residual
 
 
 @pytest.mark.parametrize("extrapolator", EXTRAPOLATORS)

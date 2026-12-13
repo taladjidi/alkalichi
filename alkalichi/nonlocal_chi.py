@@ -500,6 +500,21 @@ def _slab_data(
     return pixel_generator, pixel_readout, pixel_trace, rhs, tau, drive
 
 
+def _drop_far_start(system, rhs, start, reference) -> Array:
+    """The warm start y0, or 0 where its residual |b - A M y0| exceeds the reference.
+
+    GMRES stagnates from a start that far off (an absorbed slab started from the brighter
+    slab before it) and converges from 0, as the native libraries' solve_class. A zero start
+    (cold) skips the operator call.
+    """
+    far = jax.lax.cond(
+        jnp.any(start != 0),
+        lambda: jnp.linalg.norm(rhs - system(start)) > reference,
+        lambda: jnp.asarray(False),
+    )
+    return jnp.where(far, 0.0, start)
+
+
 def _solve_class(
     rhs,
     initial,
@@ -528,7 +543,8 @@ def _solve_class(
     tolerance tau |m (S - S0) p_th| (drive, the class's norm of _drive_norms), the deviation
     the drive builds in one dwell time (the native libraries' reference, which never form |b|). The system is solved for rhs / |rhs|:
     jax GMRES drops Krylov vectors below an absolute threshold, which would leave a class with
-    a rounding-level drive unsolved. A zero drive gives delta = 0 and residual 0.
+    a rounding-level drive unsolved. A zero drive gives delta = 0 and residual 0. A warm
+    start whose residual exceeds the reference is dropped (_drop_far_start).
     """
     norm = jnp.linalg.norm(rhs)
     reference = tau * jnp.linalg.norm(drive)
@@ -556,9 +572,10 @@ def _solve_class(
         preconditioner_outside=preconditioner_outside,
         **common,
     )
-    start = initial - tau * _apply_pixels(
+    warm = initial - tau * _apply_pixels(
         generator, outside, initial, window_shape, offset
     )
+    start = _drop_far_start(system, rhs, warm, reference)
     preconditioned, _ = gmres(
         system,
         rhs / scale,
