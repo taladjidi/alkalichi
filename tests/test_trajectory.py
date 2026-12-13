@@ -11,6 +11,7 @@ import pytest
 from alkalichi import trajectory
 from alkalichi.constants import HBAR, VACUUM_PERMITTIVITY
 from alkalichi.liouvillian import (
+    axis_dipole,
     build_superoperators,
     delta_m_sector,
     hermitian_maps,
@@ -18,13 +19,18 @@ from alkalichi.liouvillian import (
 from alkalichi.steady import assemble_liouvillian, steady_state
 from alkalichi.susceptibility import (
     Rates,
+    chi_prefactor,
     coherence,
+    coherence_slope,
     collision_rates,
     core_detuning,
 )
 from alkalichi.table import production_basis
 from alkalichi.trajectory import (
+    _excited_populations,
+    _optical_coordinates,
     advance,
+    emission_readout,
     matrix_exponential,
     readout,
     reset,
@@ -107,6 +113,15 @@ RAMP_AREA = pi / 2  # rad; A, where d rho_ee / dA = sin(A) / 2 is largest
 RAMP_STEPS = (8, 16, 32)  # steps over T
 MIDPOINT_ORDER = (1.9, 2.1)  # measured 2.000, 2.000
 START_ORDER = (0.9, 1.1)  # measured 0.955, 0.981
+# Emission susceptibility (emission_readout) against closed forms.
+EMISSION_RTOL = (
+    1e-13  # relative; Torrey transient, measured 2.0e-15 (steady: LONG_TIME_RTOL)
+)
+# Production atoms pumped for EMISSION_PUMP s at PRODUCTION_RABI: excited populations,
+# pumped ground populations and coherences, all of which the emission must ignore but rho_ee.
+EMISSION_PUMP = 30e-9  # s, about 1 / Gamma
+LINE_SHAPE_RTOL = 1e-13  # relative; Lorentzian lines of the pairs, measured 4.1e-16
+EMISSION_TRAPPING = 1e6  # s^-1; R_trap, as TIER3_TRAPPING
 # matrix_exponential against the damped rotation exp([[-a, -w], [w, -a]] t).
 ROTATION_DAMPING = 1.0  # a t
 ROTATION_ANGLE = (0.0, 0.5, 1e3, 1e6)  # w t; 1e6 needs 18 squarings
@@ -450,3 +465,163 @@ def test_matrix_exponential_rotation(angle):
     c, s = np.cos(angle), np.sin(angle)
     expected = np.exp(-a) * np.array([[c, -s], [s, c]])
     np.testing.assert_allclose(got, expected, rtol=0, atol=ROTATION_ATOL)
+
+
+def _pair_lines(basis, sup, detuning, rates):
+    """Weights |mu_ge|^2 gamma / (2 (gamma^2 + delta_ge^2)) of each (ground, excited) pair, s.
+
+    delta_ge = Delta - (E_e - E_g) at the atom's detuning, gamma = Gamma / 2 + Gamma_self / 2
+    + Gamma_t the width of the optical coherences without trapping (liouvillian.py), mu the
+    line's dipole along its polarisation; shape (count, n_g, n_e).
+    """
+    line = "D2"
+    mu = axis_dipole(basis, line, dict(sup.axes)[line])
+    ground, excited = basis.ground, basis.excited[line]
+    gamma = (
+        basis.decay_rate[line] / 2
+        + float(rates.self_broadening) / 2
+        + float(rates.transit)
+    )
+    splitting = basis.energy[excited][None, :] - basis.energy[ground][:, None]
+    delta = np.asarray(detuning)[:, None, None] - splitting[None]
+    return mu[np.ix_(ground, excited)] ** 2 * gamma / (2 * (gamma**2 + delta**2))
+
+
+@pytest.mark.parametrize("saturation", TWO_LEVEL_SATURATION)
+@pytest.mark.parametrize("ratio", TWO_LEVEL_DETUNING)
+def test_emission_two_level_steady(two_level, saturation, ratio):
+    """Two-level steady state: Im chi_em / Im chi = rho_ee / (rho_gg - rho_ee) = s / (2 (1 + delta^2)).
+
+    rho_ee = (s / 2) / (1 + delta^2 + s), s = Omega^2 / (Gamma gamma), delta = D / gamma,
+    and Im chi_em = N d^2 / (eps0 hbar gamma) rho_ee / (1 + delta^2): the line of the
+    absorption with rho_ee in place of rho_gg - rho_ee.
+    """
+    gamma_self = GAMMA / 2
+    gamma = GAMMA / 2 + gamma_self / 2
+    rabi = np.sqrt(saturation * GAMMA * gamma)
+    rates = NO_RATES._replace(self_broadening=gamma_self)
+    sup = build_superoperators(two_level)
+    x = _evolve(sup, rabi, [LONG_TIME_GAMMA / GAMMA], ratio * gamma, rates)
+    excited = saturation / 2 / (1 + ratio**2 + saturation)
+    prefactor = float(chi_prefactor(NUMBER_DENSITY, DIPOLE))
+    emission = prefactor * float(
+        emission_readout(
+            x, 0.0, sup=sup, line="D2", detuning=ratio * gamma, rates=rates
+        )[0]
+    )
+    absorption = chi_from_readout(complex(readout(x, sup, "D2")[0]), rabi).imag
+    expected = (
+        NUMBER_DENSITY
+        * DIPOLE**2
+        / (VACUUM_PERMITTIVITY * HBAR * gamma)
+        * excited
+        / (1 + ratio**2)
+    )
+    np.testing.assert_allclose(np.asarray(x)[0, 1], excited, rtol=LONG_TIME_RTOL)
+    assert abs(emission - expected) <= LONG_TIME_RTOL * expected
+    occupancy = saturation / (2 * (1 + ratio**2))
+    assert abs(emission / absorption - occupancy) <= LONG_TIME_RTOL * occupancy
+
+
+@pytest.mark.parametrize("ratio", TORREY_RABI)
+def test_emission_torrey(two_level, ratio):
+    """Resonant two-level atom from the ground state: emission = rho_ee(t) / Gamma at every t.
+
+    With gamma = Gamma / 2 the resonant line is 1 / (2 gamma) = 1 / Gamma per unit rho_ee,
+    rho_ee(t) Torrey's closed form (test_torrey), through the transient.
+    """
+    rabi = ratio * GAMMA
+    t = np.array(TORREY_TIMES) / GAMMA
+    sup = build_superoperators(two_level)
+    x = _evolve(sup, rabi, t, 0.0, NO_RATES)
+    lam = np.sqrt(complex(rabi**2 - GAMMA**2 / 16))
+    a = TORREY_DAMPING * GAMMA
+    decay = np.exp(-a * t)
+    excited = (
+        rabi**2
+        / (2 * rabi**2 + GAMMA**2)
+        * (1 - decay * (np.cos(lam * t) + a / lam * np.sin(lam * t)))
+    ).real
+    got = np.asarray(
+        emission_readout(x, 0.0, sup=sup, line="D2", detuning=0.0, rates=NO_RATES)
+    )
+    np.testing.assert_allclose(got, excited / GAMMA, rtol=EMISSION_RTOL)
+
+
+def test_emission_line_shapes():
+    """Production atoms pumped off their thermal state: emission = sum_ge |mu_ge|^2 rho_ee L_ge / 2.
+
+    The same pair lines with the thermal rho_gg give the exact linear coherence of the
+    absorption (coherence_slope): emission and absorption share line shapes and dipoles.
+    Ground populations and every coherence of the pumped states are ignored.
+    """
+    basis, sup, rates, delta = _production()
+    doppler = -2 * pi / basis.wavelength["D2"] * np.array(PRODUCTION_VELOCITY)
+    count = doppler.size
+    x = advance(
+        thermal_states(sup, count),
+        jnp.array(PRODUCTION_RABI),
+        doppler,
+        EMISSION_PUMP,
+        sup=sup,
+        line="D2",
+        detuning=delta,
+        rates=rates,
+    )
+    lines = _pair_lines(basis, sup, delta + doppler, rates)
+    populations = np.asarray(x)[:, : basis.energy.size]
+    expected = np.einsum("age,ae->a", lines, populations[:, basis.excited["D2"]])
+    got = np.asarray(
+        emission_readout(x, doppler, sup=sup, line="D2", detuning=delta, rates=rates)
+    )
+    np.testing.assert_allclose(got, expected, rtol=LINE_SHAPE_RTOL)
+    absorption = np.einsum("age,g->a", lines, basis.rho_thermal[basis.ground])
+    slope = np.array(
+        [
+            complex(coherence_slope(sup, "D2", delta + shift, rates)).imag
+            for shift in doppler
+        ]
+    )
+    np.testing.assert_allclose(absorption, slope, rtol=LINE_SHAPE_RTOL)
+
+
+def test_emission_without_excitation():
+    """Thermal atoms, every ground population and no excited one: no emission, exactly."""
+    basis, sup, rates, delta = _production()
+    doppler = -2 * pi / basis.wavelength["D2"] * np.array(PRODUCTION_VELOCITY)
+    got = emission_readout(
+        thermal_states(sup, doppler.size),
+        doppler,
+        sup=sup,
+        line="D2",
+        detuning=delta,
+        rates=rates._replace(trapping=EMISSION_TRAPPING),
+    )
+    assert np.all(np.asarray(got) == 0)
+
+
+def test_optical_block_invariant():
+    """Without a field, L maps the optical coherences onto themselves and nothing else onto them.
+
+    Every rate on, trapping too, so that emission_readout's solve on the block is exact; the
+    excited populations are the populations of the line's excited levels.
+    """
+    basis, sup, rates, delta = _production()
+    rates = rates._replace(trapping=EMISSION_TRAPPING)
+    field_free = np.asarray(
+        assemble_liouvillian(
+            sup,
+            "D2",
+            delta,
+            0.0,
+            rates.self_broadening,
+            rates.transit,
+            rates.ground_relaxation,
+            rates.trapping,
+        )
+    )
+    optical = _optical_coordinates(sup, "D2")
+    other = np.setdiff1d(np.arange(sup.thermal.size), optical)
+    assert np.all(field_free[np.ix_(other, optical)] == 0)
+    assert np.all(field_free[np.ix_(optical, other)] == 0)
+    np.testing.assert_array_equal(_excited_populations(sup, "D2"), basis.excited["D2"])

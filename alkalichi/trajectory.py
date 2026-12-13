@@ -17,10 +17,11 @@ from collections.abc import Sequence
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from alkalichi.liouvillian import SuperOperators
-from alkalichi.steady import Drive, assemble_drives
+from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
 from alkalichi.susceptibility import Rates
 
 # Dimensionless; Higham 2005, Algorithm 2.3 lines 1-5, b_0..b_13 of the [13/13] Padé
@@ -90,6 +91,96 @@ def readout(states, sup: SuperOperators, line: str) -> Array:
         chi_prefactor(density, reduced_dipole) * readout / rabi (alkalichi.susceptibility).
     """
     return states @ sup.readout[line]
+
+
+def _optical_coordinates(sup: SuperOperators, line: str) -> np.ndarray:
+    """Indices of x that the detuning superoperator of line moves: its optical coherences.
+
+    These are the coherences between an excited level of line and any other level. Without
+    a field no term of L mixes them with populations, ground or excited coherences
+    (tests/test_trajectory.py::test_optical_block_invariant), so the linear response of a
+    state with frozen populations is a solve on this block alone.
+    """
+    return np.flatnonzero(np.any(np.asarray(sup.detuning[line]) != 0, axis=1))
+
+
+def _excited_populations(sup: SuperOperators, line: str) -> np.ndarray:
+    """Indices of x that hold the populations of the excited levels of line.
+
+    The populations are where the trace row is non-zero; the emission rows sum over the
+    ground F to the excited population of the line (liouvillian.emission_rows), so that
+    their sum is non-zero on its excited populations and exactly zero on the ground ones.
+    """
+    decay = np.asarray(sup.emission[line]).sum(axis=0)
+    return np.flatnonzero((np.asarray(sup.trace_row) != 0) & (decay != 0))
+
+
+def emission_readout(
+    states,
+    doppler,
+    *,
+    sup: SuperOperators,
+    line: str,
+    detuning,
+    rates: Rates,
+) -> Array:
+    """Per-atom emission susceptibility per unit chi_prefactor: Im chi_em, the counterpart of readout.
+
+    The light an atom emits into the driven mode, as the absorption it would have with its
+    excited populations in place of its ground ones: with Im chi it sets the Langevin noise
+    a lossy medium adds to the field. The excited populations x_e of the line alone, frozen,
+    give the linear response -c per unit Omega, c = L0^-1 R x_e, R = sup.rabi[line] and L0
+    the generator without the field at the atom's detuning and rates, on the optical
+    coherences (_optical_coordinates); emission = Im(c . readout row) is minus their share
+    of the net absorption. This is
+    sum_ge |mu_ge|^2 rho_ee L_ge / 2, L_ge = gamma_ge / (gamma_ge^2 + delta_ge^2) the line of
+    the pair (g, e): the line shapes and dipoles of the absorption, whose linear response is
+    the same sum with rho_gg (tests/test_trajectory.py::test_emission_line_shapes). For a
+    two-level atom in its steady state Im chi_em / Im chi = rho_ee / (rho_gg - rho_ee), the
+    occupancy of the light it emits. Ground (Raman) and excited coherences, and the Mollow
+    line of a saturated atom, are left out. Radiation trapping enters through rates.trapping,
+    which widens the lines, and through the populations it gave the states.
+
+    sup must be concrete, not traced: the optical block is picked with numpy.
+
+    Args:
+        states: Real density vectors, shape (count, m).
+        doppler: Doppler shift -k v_z of each atom, rad/s, shape (count,) or scalar.
+        sup: Superoperators of the basis.
+        line: Driven line name.
+        detuning: Core detuning Delta of the laser, rad/s (core_detuning).
+        rates: The collision rates the states were advanced with (advance).
+
+    Returns:
+        Emission, shape (count,), s, >= 0: Im chi_em of an atom is
+        chi_prefactor(density, reduced_dipole) * emission (alkalichi.susceptibility). Unlike
+        readout it is not divided by Omega, so it holds without a field; Im chi of the atom
+        (from readout) is net of it.
+    """
+    optical = _optical_coordinates(sup, line)
+    excited = _excited_populations(sup, line)
+    states = jnp.asarray(states)
+    shifts = jnp.broadcast_to(
+        jnp.asarray(detuning) + jnp.asarray(doppler), states.shape[:1]
+    )
+    field_free = assemble_liouvillian(
+        sup,
+        line,
+        0.0,
+        0.0,
+        rates.self_broadening,
+        rates.transit,
+        rates.ground_relaxation,
+        rates.trapping,
+    )[np.ix_(optical, optical)]
+    blocks = field_free + shifts[:, None, None] * jnp.asarray(
+        sup.detuning[line][np.ix_(optical, optical)]
+    )
+    source = (
+        states[:, excited] @ jnp.asarray(sup.rabi[line][np.ix_(optical, excited)]).T
+    )
+    coherence = jnp.linalg.solve(blocks, source[..., None])[..., 0]
+    return jnp.imag(coherence @ jnp.asarray(sup.readout[line][optical]))
 
 
 def _pade13(matrix) -> tuple[Array, Array]:
