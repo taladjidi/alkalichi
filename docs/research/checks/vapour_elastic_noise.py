@@ -84,41 +84,44 @@ def polarisability_spread():
     return second / first**2
 
 
-def window_weight():
-    """Return <Phi^2>/<Phi> over the 6 mm square, in units of Phi0 (Gaussian beam)."""
-    # per axis, int exp(-4 x^2 / w^2) over int exp(-2 x^2 / w^2), |x| < WINDOW / 2
-    one = erf(WINDOW / WAIST) / (np.sqrt(2) * erf(WINDOW / (np.sqrt(2) * WAIST)))
+def window_weight(window=WINDOW):
+    """Return <Phi^2>/<Phi> over a centred square of side window, in units of Phi0 (Gaussian beam)."""
+    # per axis, int exp(-4 x^2 / w^2) over int exp(-2 x^2 / w^2), |x| < window / 2
+    one = erf(window / WAIST) / (np.sqrt(2) * erf(window / (np.sqrt(2) * WAIST)))
     return one**2
 
 
-def motion(q):
-    """Return the pulse average of the scatterers' field correlation exp(-(q u t)^2 / 2)."""
+def motion(q, held=HELD):
+    """Return the average over a square pulse of length held of the scatterers' field correlation exp(-(q u t)^2 / 2)."""
     s = np.linspace(0, 1, 20001)
-    return 2 * np.trapezoid((1 - s) * np.exp(-0.5 * (q * U1 * HELD * s) ** 2), s)
+    return 2 * np.trapezoid((1 - s) * np.exp(-0.5 * (q * U1 * held * s) ** 2), s)
 
 
-def spectra(k, source):
-    """Return S(k, tau) from the page's moment equations, with source(z) photons per m a mode.
+def spectra(k, source, taus=TAUS, dn_in=DN_IN, phase_only=True):
+    """Return S(k, tau) at each of taus from the page's moment equations, with source(z) photons per m a mode.
 
-    source adds 4 s to C_vv (a real delta chi only kicks the phase quadrature).
+    With phase_only the source adds 4 s to C_vv (a real delta chi only kicks the phase quadrature);
+    otherwise it adds 2 s to both C_uu and C_vv (an incoherent population, the same photon count).
     """
+    on_u, on_v = (0.0, 4.0) if phase_only else (2.0, 2.0)
     free = k**2 / (2 * K0)
 
     def rhs(z, m):
         cuu, cuv, cvv = m.reshape(3, -1)
-        inside = free + 2 * K0 * DN_IN * np.exp(-ALPHA * z)
+        inside = free + 2 * K0 * dn_in * np.exp(-ALPHA * z)
+        added = source(z)
         return np.concatenate(
             [
-                -ALPHA * cuu + 2 * free * cuv + ALPHA,
+                -ALPHA * cuu + 2 * free * cuv + ALPHA + on_u * added,
                 -ALPHA * cuv + free * cvv - inside * cuu,
-                -ALPHA * cvv - 2 * inside * cuv + ALPHA + 4 * source(z),
+                -ALPHA * cvv - 2 * inside * cuv + ALPHA + on_v * added,
             ]
         )
 
     start = np.concatenate([np.ones_like(k), np.zeros_like(k), np.ones_like(k)])
     end = solve_ivp(rhs, (0, L_CELL), start, method="DOP853", rtol=1e-10, atol=1e-12).y[:, -1]
     cuu, cuv, cvv = end.reshape(3, -1)
-    turn = free[None] * c * TAUS[:, None]
+    turn = free[None] * c * np.asarray(taus)[:, None]
     return np.cos(turn) ** 2 * cuu + np.sin(2 * turn) * cuv + np.sin(turn) ** 2 * cvv
 
 
