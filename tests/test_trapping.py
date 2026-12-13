@@ -136,6 +136,12 @@ COMPONENT_SOURCES = (
     2e-4,
     1e-3,
 )  # peak s_G through the F = 1 and F = 2 lines (both nonzero so both columns count)
+MIXED_SHARES = tuple(
+    THERMAL_SHARES[f] for f in (1, 2)
+)  # beta_G: a collisionally moved excitation decays as one excited from thermal ground F
+MIXED_D1_SOURCE = 0.2  # D1 sources over the D2 component sources (both lines count)
+MIXED_RTOL = 1e-12  # mixed component solve vs component_holstein_solve, mixed_holstein_solve, photon balance; measured 2.2e-14, 1.2e-13, 1.6e-13
+STRONG_MIXED_RTOL = 2e-5  # sum_F e_D1 / sum_F e_D2 vs down / up at STRONG_MIXING, O(Gamma / k); measured 8.1e-6
 COMPONENT_RTOL = 1e-12  # component solve vs holstein_solve, photon balance, one line, 2 x 2 closed form; measured 2.3e-15, 1.3e-13, 1.2e-13, 6.0e-15
 
 
@@ -828,3 +834,112 @@ def test_component_solve_rejects_mismatched_inputs(component_cell):
     ):
         with pytest.raises(ValueError, match="same annuli"):
             trapping.component_holstein_solve(*args)
+
+
+@pytest.fixture(scope="module")
+def mixed_component_cell():
+    """Radius, the D2 and D1 component operators, sources and transfers of the mixed checks."""
+    radius = radial_grid(RADIAL_NODES, CELL_RADIUS).r
+    d1 = tuple(
+        trapping.cylinder_operator(
+            radius,
+            CELL_RADIUS,
+            *_gaussian_line(MIXING_DEPTHS[1] * THERMAL_SHARES[f] / CELL_RADIUS),
+        )
+        for f in (1, 2)
+    )
+    sources = _component_sources(radius)
+    transfers = tuple(
+        component_transfer(build_basis("Rb87", (line,), "hyperfine"), line)
+        for line in ("D2", "D1")
+    )
+    shares = (np.array(MIXED_SHARES), np.array(MIXED_SHARES))
+    return (
+        radius,
+        (_component_operators(radius), d1),
+        (sources, MIXED_D1_SOURCE * sources),
+        transfers,
+        shares,
+    )
+
+
+def test_unmixed_component_solve_is_component_solve(mixed_component_cell):
+    """Mixing rates 0: each line is component_holstein_solve of its own components."""
+    _, operators, sources, transfers, shares = mixed_component_cell
+    got = trapping.mixed_component_solve(
+        operators, sources, transfers, shares, MIXING_DECAY, (0.0, 0.0)
+    )
+    for excited, line, source, transfer in zip(
+        got, operators, sources, transfers, strict=True
+    ):
+        np.testing.assert_allclose(
+            excited,
+            trapping.component_holstein_solve(line, source, transfer),
+            rtol=MIXED_RTOL,
+        )
+
+
+def test_one_component_lines_are_the_mixed_solve(mixing_cell):
+    """One component per line, C = [[1]], beta = [1]: mixed_holstein_solve."""
+    _, operators, sources = mixing_cell
+    want = trapping.mixed_holstein_solve(
+        operators, sources, MIXING_DECAY, _working_mixing()
+    )
+    got = trapping.mixed_component_solve(
+        tuple((operator,) for operator in operators),
+        tuple(source[None] for source in sources),
+        (np.eye(1), np.eye(1)),
+        (np.ones(1), np.ones(1)),
+        MIXING_DECAY,
+        _working_mixing(),
+    )
+    for excited, reference in zip(got, want, strict=True):
+        np.testing.assert_allclose(excited[0], reference, rtol=MIXED_RTOL)
+
+
+def test_mixed_component_solve_conserves_photons(mixed_component_cell):
+    """Escape on all components of both lines = both lines' sources, sum Gamma area."""
+    _, operators, sources, transfers, shares = mixed_component_cell
+    excited = trapping.mixed_component_solve(
+        operators, sources, transfers, shares, MIXING_DECAY, _working_mixing()
+    )
+    escaped = sum(
+        decay * sum((op.area * op.escape) @ e for op, e in zip(line, ex, strict=True))
+        for decay, line, ex in zip(MIXING_DECAY, operators, excited, strict=True)
+    )
+    emitted = sum(
+        decay * line[0].area @ source.sum(axis=0)
+        for decay, line, source in zip(MIXING_DECAY, operators, sources, strict=True)
+    )
+    assert escaped == pytest.approx(emitted, rel=MIXED_RTOL)
+
+
+def test_strong_mixed_component_solve_is_detailed_balance(mixed_component_cell):
+    """Mixing rates -> infinity: sum_F e_D1,F / sum_F e_D2,F = down / up in every annulus."""
+    _, operators, sources, transfers, shares = mixed_component_cell
+    down, up = _working_mixing()
+    upper, lower = trapping.mixed_component_solve(
+        operators,
+        sources,
+        transfers,
+        shares,
+        MIXING_DECAY,
+        (STRONG_MIXING * down, STRONG_MIXING * up),
+    )
+    np.testing.assert_allclose(
+        lower.sum(axis=0) / upper.sum(axis=0), down / up, rtol=STRONG_MIXED_RTOL
+    )
+
+
+def test_mixed_component_solve_rejects_mismatched_inputs(mixed_component_cell):
+    """Operators on other annuli, sources, transfers or shares of the wrong shape."""
+    radius, operators, sources, transfers, shares = mixed_component_cell
+    other = _component_operators(radius[: RADIAL_NODES // 2])
+    for args in (
+        ((operators[0], other), sources, transfers, shares),
+        (operators, (sources[0][:, :-1], sources[1]), transfers, shares),
+        (operators, sources, (transfers[0], np.eye(3)), shares),
+        (operators, sources, transfers, (shares[0], np.ones(3) / 3)),
+    ):
+        with pytest.raises(ValueError, match="same annuli"):
+            trapping.mixed_component_solve(*args, MIXING_DECAY, (0.0, 0.0))

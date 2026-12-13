@@ -668,6 +668,103 @@ def component_holstein_solve(
     return excited.reshape(count, size)
 
 
+def mixed_component_solve(
+    operators: tuple[Sequence[CylinderOperator], Sequence[CylinderOperator]],
+    sources: tuple[np.ndarray, np.ndarray],
+    transfers: tuple[np.ndarray, np.ndarray],
+    shares: tuple[np.ndarray, np.ndarray],
+    decay_rates: tuple[float, float],
+    mixing_rates: tuple[float, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Steady excitation of the hyperfine components of two lines whose upper levels mix.
+
+    component_holstein_solve on each line, coupled by the collisions of mixed_holstein_solve.
+    With n_l,G the excited fraction of level l excited from ground G and
+    e_l,F = sum_G C_l[G, F] n_l,G (the fraction decaying into F, Gamma_l e_l,F photons of
+    component F per atom), per annulus
+    (Gamma_l + k_l) n_l,G = Gamma_l (s_l,G + M_l,G e_l,G) + k_l' beta_l,G sum_G' n_l',G'.
+    A collision leaves the excitation it moves statistically spread over the level's
+    sublevels, which decays as one excited from ground G with the share beta_l,G: the
+    thermal ground shares (2 F + 1) / sum (2 F + 1) for a broadband excitation. With both
+    mixing rates zero it is component_holstein_solve on each line; with one component per
+    line (C = [[1]], beta = [1]) it is mixed_holstein_solve. Collisions move the excitation
+    without loss and the rows of C sum to 1, so the photons escaping on all components of
+    both lines equal the sources, sum_l Gamma_l area . sum_G s_l,G.
+
+    Args:
+        operators: Collision probabilities of each component of each line, ascending F, all
+            on the same annuli.
+        sources: Excited fraction s_l,G that the direct excitation gives through the
+            component G of line l, (n_F,l, n) each.
+        transfers: C_l[G, F] of each line (liouvillian.component_transfer), (n_F,l, n_F,l),
+            rows summing to 1.
+        shares: beta_l,G of each line, (n_F,l,), summing to 1.
+        decay_rates: Radiative decay rates Gamma_l, s^-1.
+        mixing_rates: Collisional rates k_l out of each level into the other, s^-1;
+            e.g. rates.fine_structure_rates for (5P3/2, 5P1/2).
+
+    Returns:
+        (e_0, e_1), e_l,F of each line, (n_F,l, n) each; Gamma_l reabsorbed(operators[l][G],
+        e_l[G]) is the net absorption rate of component G of line l per atom, s^-1.
+
+    Raises:
+        ValueError: If the operators are not all on the same annuli, or the sources, the
+            transfers or the shares do not match the number of components and annuli.
+    """
+    area = operators[0][0].area
+    size = area.size
+    counts = [len(line) for line in operators]
+    if not all(
+        np.array_equal(operator.area, area) for line in operators for operator in line
+    ) or [
+        (np.shape(source), np.shape(transfer), np.shape(share))
+        for source, transfer, share in zip(sources, transfers, shares, strict=True)
+    ] != [((count, size), (count, count), (count,)) for count in counts]:
+        raise ValueError(
+            f"need {counts} operators per line on the same annuli, sources (n_F, {size}), "
+            "transfers (n_F, n_F) and shares (n_F,) per line; got sources "
+            f"{[np.shape(s) for s in sources]}, transfers {[np.shape(t) for t in transfers]}, "
+            f"shares {[np.shape(b) for b in shares]}"
+        )
+    else:
+        identity = np.eye(size)
+    diagonal = [
+        (decay + mixing) * np.eye(count * size)
+        - decay
+        * np.block(
+            [
+                [
+                    transfer[origin, absorbed] * _reabsorption_matrix(line[absorbed])
+                    for origin in range(count)
+                ]
+                for absorbed in range(count)
+            ]
+        )
+        for line, transfer, decay, mixing, count in zip(
+            operators, transfers, decay_rates, mixing_rates, counts, strict=True
+        )
+    ]
+    # into level l from the other: - k_l' beta_l,G sum_G' n_l',G' in row block G of line l
+    arriving = [
+        -mixing_rates[1 - level]
+        * np.kron(np.outer(shares[level], np.ones(counts[1 - level])), identity)
+        for level in range(2)
+    ]
+    system = np.block([[diagonal[0], arriving[0]], [arriving[1], diagonal[1]]])
+    rhs = np.concatenate(
+        [
+            decay * np.ravel(source)
+            for decay, source in zip(decay_rates, sources, strict=True)
+        ]
+    )
+    excited = np.linalg.solve(system, rhs)
+    origins = (
+        excited[: counts[0] * size].reshape(counts[0], size),
+        excited[counts[0] * size :].reshape(counts[1], size),
+    )
+    return transfers[0].T @ origins[0], transfers[1].T @ origins[1]
+
+
 def reabsorbed(operator: CylinderOperator, excitation: np.ndarray) -> np.ndarray:
     """M n: excitations per atom by photons from the excited fraction n, in units of Gamma.
 
