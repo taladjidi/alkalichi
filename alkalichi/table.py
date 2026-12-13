@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.typing import ArrayLike
 
 from alkalichi import native
 from alkalichi.basis import Basis, build_basis
@@ -250,13 +251,14 @@ def _rank_fallback(method: str, sup: SuperOperators, line: str, basis: Basis) ->
         return method
 
 
-def _trapping_fallback(method: str, rates: Rates, trapping_factor: float) -> str:
+def _trapping_fallback(method: str, rates: Rates, trapping_factor: ArrayLike) -> str:
     """method, or "direct" with a UserWarning if it is "poles" and radiation trapping is on.
 
     The native pole kernels carry the six terms of native.velocity_theta, not R_trap.
     """
     if method == "poles" and (
-        trapping_factor > 0 or np.any(np.asarray(rates.trapping) != 0)
+        np.any(np.asarray(trapping_factor) > 0)
+        or np.any(np.asarray(rates.trapping) != 0)
     ):
         warnings.warn(
             "the pole method has no radiation-trapping term; build_chi_table uses the direct "
@@ -269,8 +271,8 @@ def _trapping_fallback(method: str, rates: Rates, trapping_factor: float) -> str
         return method
 
 
-def _check_trapping(rates: Rates, trapping_factor: float) -> None:
-    """Raise ValueError unless 0 <= trapping_factor < 1, every rates.trapping >= 0, and not both set.
+def _check_trapping(rates: Rates, trapping_factor: ArrayLike) -> None:
+    """Raise ValueError unless every 0 <= trapping_factor < 1, every rates.trapping >= 0, and not both set.
 
     A negative R_trap is not a physical (completely positive) generator; the traced
     assemble_liouvillian cannot check it, so every table builder checks it here.
@@ -282,7 +284,7 @@ def _check_trapping(rates: Rates, trapping_factor: float) -> None:
             f"need rates.trapping >= 0, got {trapping} s^-1: a negative "
             "radiation-trapping rate is not a physical generator"
         )
-    elif trapping_factor > 0 and np.any(trapping != 0):
+    elif np.any(np.asarray(trapping_factor) > 0) and np.any(trapping != 0):
         raise ValueError(
             "set either rates.trapping (a fixed R_trap) or trapping_factor (R_trap from the "
             f"closure), not both; got {trapping} s^-1 and {trapping_factor}"
@@ -298,8 +300,8 @@ def _check_converged(converged: np.ndarray) -> None:
         )
 
 
-def _closure_chi(intensity, *, factor: float, rates: Rates, **kwargs):
-    """Susceptibility at R_trap = f Gamma <n_e>(R_trap), and whether the fixed point converged."""
+def _closure_chi(intensity, *, factor: ArrayLike, rates: Rates, **kwargs):
+    """Susceptibility at R_trap,F <a_F> = f_F Gamma <e_F>, and whether the fixed point converged."""
     point = trapping_fixed_point(intensity, factor=factor, rates=rates, **kwargs)
     chi = susceptibility(intensity, rates=rates._replace(trapping=point.rate), **kwargs)
     return chi, point.converged
@@ -309,7 +311,7 @@ def _chunk_chi(
     intensities,
     *,
     batch_size: int | None,
-    trapping_factor: float,
+    trapping_factor: ArrayLike,
     basis: Basis,
     sup: SuperOperators,
     line: str,
@@ -332,7 +334,7 @@ def _chunk_chi(
         "mesh": mesh,
         "solver": solver,
     }
-    if trapping_factor > 0:
+    if np.any(np.asarray(trapping_factor) > 0):
         chi = functools.partial(_closure_chi, factor=trapping_factor, **common)
         return jax.lax.map(chi, intensities, batch_size=batch_size)
     else:
@@ -372,7 +374,7 @@ def _direct_chi(
     devices: Sequence[jax.Device],
     *,
     batch_size: int | None,
-    trapping_factor: float,
+    trapping_factor: ArrayLike,
     basis: Basis,
     sup: SuperOperators,
     line: str,
@@ -456,7 +458,7 @@ def build_chi_table(
     devices: Sequence[jax.Device] | None = None,
     batch_size: int | None = None,
     solver: str | None = None,
-    trapping_factor: float = 0.0,
+    trapping_factor: ArrayLike = 0.0,
 ) -> ChiTable:
     """Tabulate the Doppler-averaged chi(I) of one line on a log-I grid.
 
@@ -496,9 +498,11 @@ def build_chi_table(
         solver: steady_state solver; defaults to "float32" if get_precision() is "float32",
             else "mixed" on GPU and "float64" otherwise. The pole method uses only its
             precision: "float32" runs the native float32 kernels, the others float64.
-        trapping_factor: Trapping factor f, 0 <= f < 1, of the radiation-trapping closure
-            R_trap = f Gamma <n_e>(R_trap), solved at every intensity
-            (susceptibility.trapping_fixed_point); 0 (default) leaves rates.trapping as given.
+        trapping_factor: Trapping factor f_F, 0 <= f_F < 1, of the radiation-trapping
+            closure R_trap,F <a_F> = f_F Gamma <e_F> (net uptake of the trapped light of F,
+            susceptibility.TrappingBalance), solved at every intensity
+            (susceptibility.trapping_fixed_point): one per ground F in ascending F, (n_F,),
+            or a scalar for the same on every F; 0 (default) leaves rates.trapping as given.
             Not recorded in the table, like rates.
 
     Returns:

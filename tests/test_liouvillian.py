@@ -8,6 +8,8 @@ from alkalichi.liouvillian import (
     _axis_superoperators,
     build_full_superoperators,
     build_superoperators,
+    component_readouts,
+    component_transfer,
     delta_m_sector,
     dissipator,
     ground_projectors,
@@ -51,6 +53,11 @@ EMISSION_ATOL = 1e-14  # absolute, per unit Gamma; branching ratios of the emiss
 TRAPPING_ATOL = (
     1e-14  # absolute, per unit R_trap; measured max 4.4e-16 (Rb87 D2 Zeeman)
 )
+TRANSFER_ATOL = (
+    1e-14  # absolute, probability; C vs Steck, row sums, balance; measured max 1.4e-16
+)
+READOUT_ATOL = 1e-14  # absolute, units of <J||er||J'>; rows vs readout and direct sum; measured 0, 1.7e-16
+RANDOM_SEED = 0  # random density matrix of the readout check
 
 
 def _parts(sup, line):
@@ -281,3 +288,72 @@ def test_emission_rows_are_branching_ratios():
 def _sublevels(level):
     """Zeeman sublevels a basis level stands for."""
     return 1 if level.m is not None else 2 * level.f + 1
+
+
+def _d2_branching(fp, f):
+    """beta(F' -> F) = (2F + 1)(2J' + 1) S_FF' / ((2F' + 1)(2J + 1)) of Rb87 D2."""
+    return (2 * f + 1) * D2_J_RATIO * D2_STRENGTH.get((f, fp), 0.0) / (2 * fp + 1)
+
+
+@pytest.mark.parametrize("resolution", ["hyperfine", "zeeman"])
+def test_component_transfer_closed_form(resolution):
+    """Rb87 D2: C[G, F] = sum_F' S_GF' beta(F' -> F), from Steck's S_FF' (Table 8).
+
+    That is [[13/18, 5/18], [1/6, 5/6]]: an atom excited from F = 1 returns to F = 2 with
+    probability 5/18 (through F' = 1, 2), one excited from F = 2 to F = 1 with 1/6.
+    """
+    basis = build_basis("Rb87", ("D2",), resolution)
+    want = np.array(
+        [
+            [
+                sum(
+                    D2_STRENGTH.get((g, fp), 0.0) * _d2_branching(fp, f)
+                    for fp in range(4)
+                )
+                for f in (1, 2)
+            ]
+            for g in (1, 2)
+        ]
+    )
+    np.testing.assert_allclose(
+        component_transfer(basis, "D2"), want, rtol=0, atol=TRANSFER_ATOL
+    )
+
+
+@pytest.mark.parametrize(("isotope", "lines"), CONFIGS)
+def test_component_transfer_is_detailed_balance(isotope, lines):
+    """Rows sum to 1, and p_th,G C[G, F] = p_th,F C[F, G] with p_th,F the thermal share of F."""
+    basis = build_basis(isotope, lines, "hyperfine")
+    thermal = ground_projectors(basis).diagonal(axis1=1, axis2=2) @ basis.rho_thermal
+    for line in lines:
+        transfer = component_transfer(basis, line)
+        np.testing.assert_allclose(
+            transfer.sum(axis=1), 1.0, rtol=0, atol=TRANSFER_ATOL
+        )
+        flow = thermal[:, None] * transfer
+        np.testing.assert_allclose(flow, flow.T, rtol=0, atol=TRANSFER_ATOL)
+
+
+@pytest.mark.parametrize(("isotope", "lines", "resolution"), INVARIANT_CASES)
+def test_component_readouts_read_the_atoms_of_each_f(isotope, lines, resolution):
+    """Row F on a random Hermitian rho is sum_(g in F, e) mu_ge rho_eg; the rows sum to the readout."""
+    basis = build_basis(isotope, lines, resolution)
+    sup = build_full_superoperators(basis)
+    n = basis.energy.size
+    v, w = hermitian_maps(n)
+    rng = np.random.default_rng(RANDOM_SEED)
+    rho = rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))
+    rho = rho + rho.conj().T
+    x = (w @ rho.reshape(-1)).real
+    for line in lines:
+        rows = component_readouts(basis, line, v)
+        np.testing.assert_allclose(
+            rows.sum(axis=0), sup.readout[line], rtol=0, atol=READOUT_ATOL
+        )
+        dipole = basis.pi_dipole[line]
+        for row, projector in zip(rows, ground_projectors(basis), strict=True):
+            kept = [g for g in basis.ground if projector[g, g]]
+            want = sum(
+                dipole[g, e] * rho[e, g] for g in kept for e in basis.excited[line]
+            )
+            assert row @ x == pytest.approx(want, abs=READOUT_ATOL)

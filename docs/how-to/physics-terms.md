@@ -102,15 +102,14 @@ intensity, with $f$ the fraction of spontaneous photons absorbed again on the sp
 $0 \le f < 1$. The ground levels F = 1 and F = 2 are 6.8 GHz apart, eleven Doppler widths,
 so the photons of the lines F′ → F are absorbed only by the atoms in F: the closure has one
 rate per ground level, and each level balances its own photons,
-$R_{\mathrm{trap},F}\langle p_F\rangle = f\,\Gamma\langle e_F\rangle(R_\mathrm{trap})$,
-with $\langle p_F\rangle$ the population of F and $\langle e_F\rangle$ the excited
-population that decays into F ({func}`~alkalichi.susceptibility.trapping_balance`).
+$R_{\mathrm{trap},F}\langle a_F\rangle = f_F\,\Gamma\langle e_F\rangle(R_\mathrm{trap})$,
+with $\langle a_F\rangle$ the net uptake of F per unit rate (its population less the
+stimulated emission back into it), $\langle e_F\rangle$ the excited
+population that decays into F, and $f$ a scalar or one $f_F$ per F ({func}`~alkalichi.susceptibility.trapping_balance`).
 {func}`~alkalichi.susceptibility.trapping_fixed_point` solves it at one intensity, and
 {func}`~alkalichi.susceptibility.excited_population` reads $\langle n_e\rangle$ out.
-Summed over F it is the photon balance $\sum_F R_{\mathrm{trap},F}\langle p_F\rangle
-= f\Gamma\langle n_e\rangle$. It counts absorption only: the stimulated emission by the
-same light is first order in $\langle n_e\rangle$, which reaches a few per cent here
-({doc}`../explanation/obe`).
+With one $f$, summed over F it is the photon balance $\sum_F R_{\mathrm{trap},F}\langle a_F\rangle
+= f\Gamma\langle n_e\rangle$ ({doc}`../explanation/obe`).
 
 ```{code-cell} python
 import jax.numpy as jnp

@@ -19,10 +19,18 @@ lines through them, and the exact flight integrals S(s) = int_0^s T_perp along e
 with walls that absorb every photon reaching them. An optional radial scale b(r) of the
 absorption, k(r, nu) = b(r) k(nu) (a bleached vapour), enters the same flight integrals
 through the b-weighted lengths of the lines.
+
+The two hyperfine components of a line (the lines F' -> F of one ground F; 6.8 GHz apart on
+Rb87 D2, about 11 Doppler widths) trap as separate lines: component_spectra gives each its
+k_F(nu), absorbed only by atoms in F (bleached by the scale b_F(r) = a_F / p_th,F, the net
+uptake of susceptibility.TrappingBalance relative to thermal), and component_holstein_solve
+couples them through the decay branching of the excited levels.
 """
 
+import dataclasses
 import functools
 import math
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import jax
@@ -32,7 +40,12 @@ from scipy import interpolate
 
 from alkalichi.basis import Basis
 from alkalichi.doppler import convolution_grid, doppler_mesh
-from alkalichi.liouvillian import SuperOperators
+from alkalichi.liouvillian import (
+    SuperOperators,
+    component_readouts,
+    ground_projectors,
+    hermitian_maps,
+)
 from alkalichi.susceptibility import (
     Rates,
     chi_prefactor,
@@ -63,6 +76,7 @@ CHORD_POINTS = (
 CHORD_CHUNK = 200  # s points per flight_integral call while tabulating S (memory: CHORD_CHUNK x spectrum size)
 CHORD_NODES = 4  # Gauss-Legendre lines per annulus, in u with y = b_out - (b_out - b_in) u^2, which removes the sqrt(b_out - y) of the chord length
 UNIT_SCALE = 1.0  # dimensionless; absorption scale b of the unbleached vapour (k itself), the default of cylinder_operator
+READOUT_ATOL = 1e-12  # units of <J||er||J'>; component readout rows vs the line's readout (rounding of the same products, entries <= 1)
 
 
 class Spectrum(NamedTuple):
@@ -161,6 +175,51 @@ def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
     return np.concatenate([half, [0.0]]) + np.concatenate([[0.0], half])
 
 
+def component_spectra(
+    basis: Basis, sup: SuperOperators, line: str, rates: Rates
+) -> tuple[Spectrum, ...]:
+    """Absorption spectrum k_F(nu) of each hyperfine component of a line, ascending ground F.
+
+    Component F is the lines F' -> F, absorbed only by atoms in F. Each is absorption_spectrum
+    with the readout of liouvillian.component_readouts, the linear polarisation of the atoms
+    in F, so the components sum to absorption_spectrum on the same grid; their wings overlap,
+    which a cut in frequency would not keep.
+
+    Args:
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis on all real coordinates (a hyperfine basis, or
+            build_full_superoperators), with the line along the quantisation axis.
+        line: "D1" or "D2".
+        rates: Collision and Doppler rates.
+
+    Returns:
+        One Spectrum per ground F, ascending F, on the grid of absorption_spectrum.
+
+    Raises:
+        ValueError: If the component readouts do not sum to sup.readout[line] (restricted
+            coordinates, or a line not along the quantisation axis).
+    """
+    rows = component_readouts(basis, line, hermitian_maps(basis.energy.size)[0])
+    readout = np.asarray(sup.readout[line])
+    if readout.shape != rows.shape[1:] or not np.allclose(
+        rows.sum(axis=0), readout, rtol=0, atol=READOUT_ATOL
+    ):
+        raise ValueError(
+            f"the component readouts of {line} do not sum to its readout: need the "
+            "superoperators on all real coordinates, with the line along the quantisation axis"
+        )
+    else:
+        return tuple(
+            absorption_spectrum(
+                basis,
+                dataclasses.replace(sup, readout={**sup.readout, line: row}),
+                line,
+                rates,
+            )
+            for row in rows
+        )
+
+
 def voigt_emission(spectrum: Spectrum) -> np.ndarray:
     """CFR emission weights phi_j dnu_j proportional to k: the full Voigt profile.
 
@@ -179,7 +238,11 @@ def voigt_emission(spectrum: Spectrum) -> np.ndarray:
 
 
 def doppler_emission(
-    spectrum: Spectrum, basis: Basis, line: str, rates: Rates
+    spectrum: Spectrum,
+    basis: Basis,
+    line: str,
+    rates: Rates,
+    component: int | None = None,
 ) -> np.ndarray:
     """CFR emission weights of the Doppler core only: each hyperfine line a Gaussian of width k u.
 
@@ -193,6 +256,8 @@ def doppler_emission(
         basis: Level basis of the isotope.
         line: "D1" or "D2".
         rates: Collision and Doppler rates.
+        component: Index of a ground F in ascending F, to keep only its lines F' -> F (the
+            emission of that component, component_spectra), or None for every line.
 
     Returns:
         Emission weights, (m,), summing to 1.
@@ -202,8 +267,14 @@ def doppler_emission(
     excited = np.asarray(basis.excited[line])
     resonance = energy[excited][None, :] - energy[ground][:, None]  # rad/s
     centres = (resonance - core_detuning(basis, 0.0)) / (2 * math.pi)  # Hz, lab
+    populations = np.asarray(basis.rho_thermal)
+    kept = (
+        populations
+        if component is None
+        else ground_projectors(basis)[component].diagonal() * populations
+    )
     strengths = (
-        np.asarray(basis.rho_thermal)[ground][:, None]
+        kept[ground][:, None]
         * np.asarray(basis.pi_dipole[line])[np.ix_(ground, excited)] ** 2
     )
     width = float(rates.doppler_width) / (2 * math.pi)
@@ -537,6 +608,64 @@ def mixed_holstein_solve(
     rhs = np.concatenate([decay_rates[0] * sources[0], decay_rates[1] * sources[1]])
     excited = np.linalg.solve(system, rhs)
     return excited[:size], excited[size:]
+
+
+def component_holstein_solve(
+    operators: Sequence[CylinderOperator], sources: np.ndarray, transfer: np.ndarray
+) -> np.ndarray:
+    """Steady excitation of the hyperfine components of a line, coupled by the decay branching.
+
+    Component G (component_spectra) is absorbed only by atoms in ground G, and the atom it
+    excites decays into ground F with the probability C[G, F] (liouvillian.component_transfer),
+    re-emitting the photon on component F. With e_F the excited fraction that decays into F
+    (Gamma e_F photons of component F per atom) and M_G the reabsorption matrix of component G
+    (holstein_solve), per annulus
+    e_F = sum_G C[G, F] (s_G + M_G e_G).
+    With C the identity it is holstein_solve on each component. The rows of C sum to 1, so the
+    photons escaping on all components equal the sources. The map e -> C^T M e has the
+    area-weighted l1 norm max over components and annuli of 1 - escape < 1, so the system is
+    non-singular and its Neumann series (the scattering orders) converges; it is solved
+    directly. On one annulus M_G = 1 - g_G: the effective-rate model, each component decaying
+    at g_G Gamma.
+
+    Args:
+        operators: Collision probabilities of each component on the same annuli, ascending F.
+        sources: Excited fraction s_G that the direct excitation gives through the lines of each
+            component, (n_F, n).
+        transfer: C[G, F], (n_F, n_F), rows summing to 1.
+
+    Returns:
+        e_F, (n_F, n); Gamma reabsorbed(operators[G], e[G]) is the net absorption rate of
+        component G per atom, s^-1.
+
+    Raises:
+        ValueError: If the operators are not on the same annuli, or the sources or the transfer
+            do not match their number and size.
+    """
+    count, size = len(operators), operators[0].area.size
+    if not all(
+        np.array_equal(operator.area, operators[0].area) for operator in operators
+    ) or (np.shape(sources), np.shape(transfer)) != ((count, size), (count, count)):
+        raise ValueError(
+            f"need {count} operators on the same annuli, sources ({count}, {size}) and "
+            f"transfer ({count}, {count}); got sources {np.shape(sources)}, transfer "
+            f"{np.shape(transfer)}"
+        )
+    else:
+        reabsorption = [_reabsorption_matrix(operator) for operator in operators]
+    coupling = np.block(
+        [
+            [
+                transfer[absorbed, emitted] * reabsorption[absorbed]
+                for absorbed in range(count)
+            ]
+            for emitted in range(count)
+        ]
+    )
+    excited = np.linalg.solve(
+        np.eye(count * size) - coupling, (transfer.T @ sources).ravel()
+    )
+    return excited.reshape(count, size)
 
 
 def reabsorbed(operator: CylinderOperator, excitation: np.ndarray) -> np.ndarray:

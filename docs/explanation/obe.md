@@ -304,10 +304,13 @@ Radiation trapping
   relative at $10^8$ s⁻¹.
 
   The rates can be set by hand, or closed self-consistently, one photon balance per group,
-  $R_{\mathrm{trap},F}\langle p_F\rangle = f\,\Gamma\langle e_F\rangle$
-  (`build_chi_table(trapping_factor=f)`,
+  $R_{\mathrm{trap},F}\langle a_F\rangle = f_F\,\Gamma\langle e_F\rangle$
+  (`build_chi_table(trapping_factor=f)`, $f$ a scalar or one $f_F$ per ground F,
   {func}`~alkalichi.susceptibility.trapping_fixed_point`). Here
-  $\langle p_F\rangle$ is the Doppler-averaged population of F, $\langle e_F\rangle$ the
+  $\langle a_F\rangle$ is the Doppler-averaged net uptake of F per unit rate: absorption
+  less the stimulated emission by the same light, $\langle p_F\rangle -
+  (g_g/g_e)\langle e_F\rangle$ with $g_g/g_e = 2/4$ on D2
+  ([Hilborn 2002, eqs. 10–13](https://arxiv.org/pdf/physics/0202029#page=3)), and $\langle e_F\rangle$ the
   excited population weighted by its branching into F
   ({func}`~alkalichi.susceptibility.trapping_balance`), $\sum_F\langle e_F\rangle =
   \langle n_e\rangle$ ({func}`~alkalichi.susceptibility.excited_population`), and $f$ is the
@@ -315,10 +318,10 @@ Radiation trapping
   [Lancor & Walker 2010, eq. (19)](https://pages.physics.wisc.edu/~tgwalker/096.Quenching.pdf#page=6)
   (there $f = 1$). This $f$ plays the role of the ratio $r_a/r_e$ of
   [Matsko et al. 2001, eq. (3)](https://arxiv.org/pdf/quant-ph/0101147#page=5); it is not
-  Matsko's own $f$, defined by $r_a/r_e = f/(1+f)$. The photon balance is first order in
-  $\langle n_e\rangle$: the closure counts absorption and drops the stimulated emission by
-  the same light, of order $(g_g/g_e)\langle n_e\rangle$ ($\langle n_e\rangle$ reaches 0.02 at 150 °C and
-  $6.4\times10^5$ W/m², 0.04 with $f = 0.63$). At first order in $I$ it gives the photon balance
+  Matsko's own $f$, defined by $r_a/r_e = f/(1+f)$. The stimulated term is
+  $(g_g/g_e)R_{\mathrm{trap},F}/(f\Gamma)$ of the balance: 3.5 % (F = 1) and 25 % (F = 2) at
+  150 °C, −2.5 GHz, $6.4\times10^5$ W/m² and $f = 0.9$. At
+  first order in $I$ it gives the photon balance
   $\langle n_e\rangle(f) = \langle n_e\rangle(0)\,(\Gamma + \Gamma_t)/(\Gamma + \Gamma_t - f\Gamma)$,
   which is $\langle n_e\rangle(0)/(1-f)$ for $\Gamma_t = 0$. $f \ge 1$ has no steady state.
   The closure is local: it ignores where the photons travel and the spectrum they are
@@ -340,7 +343,7 @@ mystnb:
 ---
 from cartoons import trapping_figure
 
-trapping_figure(r"$R_{\mathrm{trap},F}\,\langle p_F\rangle = f\,\Gamma\langle e_F\rangle$", "isotropic, unpolarised, flat across each ground F")
+trapping_figure(r"$R_{\mathrm{trap},F}\,\langle a_F\rangle = f\,\Gamma\langle e_F\rangle$", "isotropic, unpolarised, flat across each ground F")
 plt.show()
 ```
 

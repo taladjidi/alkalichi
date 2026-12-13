@@ -1,5 +1,6 @@
 """Checks of the Doppler-averaged susceptibility: Voigt closed form, Zeeman agreement, autodiff and regression."""
 
+import functools
 import math
 
 import jax
@@ -9,7 +10,11 @@ import pytest
 from alkalichi.basis import build_basis
 from alkalichi.constants import HBAR, ISOTOPES, VACUUM_PERMITTIVITY
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_full_superoperators, build_superoperators
+from alkalichi.liouvillian import (
+    build_full_superoperators,
+    build_superoperators,
+    ground_projectors,
+)
 from alkalichi.rates import (
     most_probable_speed,
     number_density,
@@ -18,7 +23,13 @@ from alkalichi.rates import (
     transit_rate,
 )
 from alkalichi.susceptibility import (
+    TRAPPING_MAX_STEPS,
+    TRAPPING_RTOL,
     Rates,
+    TrappingBalance,
+    _Newton,
+    _newton_converged,
+    _newton_solve,
     check_trapping_factor,
     chi_prefactor,
     coherence_slope,
@@ -77,7 +88,30 @@ TRAPPING_RATES = (1e3, 1e6, 1e8)  # s^-1; laser-off trapping rates, weak to satu
 EXCITED_RTOL = (
     1e-12  # relative; laser-off <n_e>, measured 6.7e-16 (41 nodes sum to 1 to rounding)
 )
-BAD_FACTORS = (1.0, 1.5, -0.1, math.nan, math.inf)  # trapping factors outside [0, 1)
+BAD_FACTORS = (
+    1.0,
+    1.5,
+    -0.1,
+    math.nan,
+    math.inf,
+    (0.5, 1.0),
+)  # trapping factors outside [0, 1), scalar or per F
+UPTAKE_ATOL = 1e-14  # absolute, per thermal share; laser-off <a_F> / p_th,F vs 1 - 1.5 n_e; measured 1.2e-15
+PER_F_FACTORS = (0.9, 0.0)  # f_1, f_2 of the per-F closure check
+# f_1, f_2 two decades apart: R_2 / R_1 = 7.5e-3 and 2.2e-3 at -2 GHz, 1e4 W/m^2; measured
+# per-F balance at most 1.2e-13 (the Newton steps converge on both F together)
+SPREAD_FACTORS = ((0.99, 0.01), (0.01, 0.99))
+# Rates (s^-1) and last steps of a settled state: |step_2| / R_2 = 1e-3 > TRAPPING_RTOL, while
+# |step_2| / max R = 1e-9 < TRAPPING_RTOL (the criterion relative to the largest rate stops there)
+UNSETTLED_RATES = (1e6, 1.0)
+UNSETTLED_STEPS = (0.0, 1e-3)
+HELD_RATES = (1e6, 0.0)  # R_2 held at 0 by f_2 = 0, step 0: settled
+FAKE_FACTOR = 0.9  # dimensionless; f_F of the injected balance with <a_F> = 0 or < 0
+FAKE_UPTAKES = (
+    0.0,
+    -1.0,
+)  # <a_F>: fixed-point step to R = +inf, and a fixed point at R < 0
+D2_STIMULATED_RATIO = 2 / 4  # g_g / g_e = (2J + 1) / (2J' + 1) of D2
 CLOSURE_FACTOR = 0.9  # dimensionless; trapping factor f of the closure jvp check
 CLOSURE_STEP = (
     1e-5  # central-difference step in f; measured rel error 4.1e-9 (1.0e-9 at f = 0.5)
@@ -416,17 +450,79 @@ def test_closure_jvp_in_factor_matches_finite_difference():
 
 @pytest.mark.parametrize(("detuning_lab", "intensity", "factor"), CLOSURE_HARD_POINTS)
 def test_closure_holds_the_photon_balance(detuning_lab, intensity, factor):
-    """R_trap,F <p_F> = f Gamma <e_F> at the returned rates, which are positive and flagged converged."""
+    """R_trap,F <a_F> = f Gamma <e_F> at the returned rates, which are positive and flagged converged."""
     kwargs = _kwargs(detuning_lab)
     point = trapping_fixed_point(intensity, factor=factor, **kwargs)
     trapped = {**kwargs, "rates": RATES._replace(trapping=point.rate)}
-    populations, decays = trapping_balance(intensity, **trapped)
-    emitted = factor * RB87_D2.decay_rate["D2"] * np.asarray(decays)
+    balance = trapping_balance(intensity, **trapped)
+    emitted = factor * RB87_D2.decay_rate["D2"] * np.asarray(balance.decay)
     assert bool(point.converged)
     assert np.all(np.asarray(point.rate) > 0)
     np.testing.assert_allclose(
-        np.asarray(point.rate * populations), emitted, rtol=CLOSURE_BALANCE_RTOL
+        np.asarray(point.rate * balance.uptake), emitted, rtol=CLOSURE_BALANCE_RTOL
     )
+
+
+def test_closure_per_f_factor():
+    """Factors (f_1, 0): no trapped light on F = 2 (R_2 = 0), and F = 1 balanced at f_1."""
+    kwargs = _kwargs(-2e9)
+    point = trapping_fixed_point(TRAPPING_INTENSITY, factor=PER_F_FACTORS, **kwargs)
+    balance = trapping_balance(
+        TRAPPING_INTENSITY, **{**kwargs, "rates": RATES._replace(trapping=point.rate)}
+    )
+    assert bool(point.converged)
+    assert float(point.rate[1]) == 0.0
+    assert float(point.rate[0] * balance.uptake[0]) == pytest.approx(
+        PER_F_FACTORS[0] * RB87_D2.decay_rate["D2"] * float(balance.decay[0]),
+        rel=CLOSURE_BALANCE_RTOL,
+    )
+
+
+@pytest.mark.parametrize("factors", SPREAD_FACTORS)
+def test_closure_balances_every_f(factors):
+    """Each F balanced to CLOSURE_BALANCE_RTOL of its own f_F Gamma <e_F>, however small its rate."""
+    kwargs = _kwargs(-2e9)
+    point = trapping_fixed_point(TRAPPING_INTENSITY, factor=factors, **kwargs)
+    balance = trapping_balance(
+        TRAPPING_INTENSITY, **{**kwargs, "rates": RATES._replace(trapping=point.rate)}
+    )
+    emitted = np.asarray(factors) * RB87_D2.decay_rate["D2"] * np.asarray(balance.decay)
+    assert bool(point.converged)
+    np.testing.assert_allclose(
+        np.asarray(point.rate * balance.uptake), emitted, rtol=CLOSURE_BALANCE_RTOL
+    )
+
+
+def test_closure_settles_per_f():
+    """Every F's last step is judged against its own rate; a rate held at 0 counts as settled."""
+    rtol = TRAPPING_RTOL["float64"]
+    small = _Newton(
+        jnp.asarray(UNSETTLED_RATES), jnp.asarray(UNSETTLED_STEPS), jnp.asarray(1)
+    )
+    held = _Newton(jnp.asarray(HELD_RATES), jnp.zeros(2), jnp.asarray(1))
+    assert not bool(_newton_converged(small, rtol=rtol))
+    assert bool(_newton_converged(held, rtol=rtol))
+
+
+def _fake_balance(*, rate, uptake):
+    """TrappingBalance with p_F = e_F = 1 and a fixed <a_F> = uptake on two F."""
+    ones = jnp.ones_like(rate)
+    return TrappingBalance(ones, ones, ones * uptake + 0 * rate)
+
+
+@pytest.mark.parametrize("uptake", FAKE_UPTAKES)
+def test_closure_fallback_never_converges(uptake):
+    """<a_F> = 0 sends the fixed-point fallback to R = inf, which ends the loop; <a_F> < 0 settles at R < 0. Neither is converged."""
+    gamma = RB87_D2.decay_rate["D2"]
+    point = _newton_solve(
+        functools.partial(_fake_balance, uptake=uptake),
+        scale=gamma,
+        emission=jnp.full(2, FAKE_FACTOR * gamma),
+        rtol=TRAPPING_RTOL["float64"],
+        size=2,
+    )
+    assert not bool(point.converged)
+    assert int(point.steps) < TRAPPING_MAX_STEPS
 
 
 @pytest.mark.parametrize("trapping", TRAPPING_RATES)
@@ -437,6 +533,29 @@ def test_excited_population_laser_off(trapping):
     gamma = RB87_D2.decay_rate["D2"]
     expected = trapping / (gamma + float(RATES.transit) + 1.5 * trapping)
     assert float(population) == pytest.approx(expected, rel=EXCITED_RTOL)
+
+
+@pytest.mark.parametrize("trapping", TRAPPING_RATES)
+def test_uptake_laser_off(trapping):
+    """At I = 0, R on every F: <a_F> = p_th,F (1 - (1 + g_g / g_e) n_e), the one-line bleaching b.
+
+    The trapped light keeps the thermal shares of the ground levels (detailed balance of the
+    branching), so p_F = p_th,F (1 - n_e), e_F = p_th,F n_e and the net uptake
+    p_F - (g_g / g_e) e_F of TrappingBalance is the bleaching of trapping_profile.py.
+    """
+    rates = RATES._replace(trapping=trapping)
+    balance = trapping_balance(0.0, **_kwargs(-2e9, rates=rates))
+    thermal = ground_projectors(RB87_D2).diagonal(axis1=1, axis2=2) @ np.asarray(
+        RB87_D2.rho_thermal
+    )
+    gamma = RB87_D2.decay_rate["D2"]
+    excited = trapping / (gamma + float(RATES.transit) + 1.5 * trapping)
+    np.testing.assert_allclose(
+        np.asarray(balance.uptake) / thermal,
+        1 - (1 + D2_STIMULATED_RATIO) * excited,
+        rtol=0,
+        atol=UPTAKE_ATOL,
+    )
 
 
 @pytest.mark.parametrize("factor", BAD_FACTORS)

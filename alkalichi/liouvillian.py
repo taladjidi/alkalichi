@@ -271,6 +271,66 @@ def emission_rows(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
     return np.array(rows)
 
 
+def component_readouts(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
+    """Complex readout rows (n_F, n*n), ascending F, of the lines F' -> F of each ground F.
+
+    Row F gives sum_(g in F, e) mu_ge rho_eg with the dipole along the quantisation axis
+    (axis_dipole), so the rows sum over F to the readout of a line along it. In linear response
+    from a state diagonal in the ground levels a coherence rho_eg is driven by rho_gg alone,
+    so row F reads the polarisation of the atoms in F: the absorption of the component F
+    (trapping.component_spectra), the light that only atoms in F re-absorb (trapping_complex).
+    """
+    dipole = axis_dipole(basis, line, QUANTISATION_AXIS)
+    return np.array(
+        [
+            _line_readout(basis, line, projector @ dipole, v)
+            for projector in ground_projectors(basis)
+        ]
+    )
+
+
+def component_transfer(basis: Basis, line: str) -> np.ndarray:
+    """Probability C[G, F] that an atom excited by the light of group G decays into ground F.
+
+    The light of group G (the lines F' -> G, trapping_complex) is absorbed by the thermal
+    ground population of G, which fills the excited levels as
+    sum_K (K P_G rho_th P_G K^T)_ee, K from _absorption_jumps (Einstein relation, so the
+    strength of each line F' -> G); level e decays into F with the branching ratio
+    (A_F)_ee / sum_F (A_F)_ee, A_F = sum_J J^T P_F J (emission_rows). On a full J -> J' line
+    this is C[G, F] = sum_F' S_GF' beta_F'F, with Steck's relative strengths
+    S_GF' = (2F' + 1)(2J + 1) {J J' 1; F' G I}^2 (Steck Rb87 eqs. 40-41,
+    https://steck.us/alkalidata/rubidium87numbers.pdf#page=10; values in Table 8,
+    https://steck.us/alkalidata/rubidium87numbers.pdf#page=20) and the branching
+    ratios beta_F'F = S_FF' (2F + 1)(2J' + 1) / ((2F' + 1)(2J + 1)), which sum to 1 over F
+    (every excited sublevel decays at Gamma). Rows sum to 1, and
+    p_th,G C[G, F] = p_th,F C[F, G] (detailed balance, p_th,F the thermal share of F).
+
+    Returns:
+        C, shape (n_F, n_F), ascending F.
+    """
+    absorption = _absorption_jumps(basis, line)
+    thermal = np.diag(basis.rho_thermal)
+    projectors = ground_projectors(basis)
+    excitation = np.array(
+        [
+            sum(
+                k @ projector @ thermal @ projector @ k.T for k in absorption
+            ).diagonal()
+            for projector in projectors
+        ]
+    )
+    branching = np.array(
+        [
+            sum(
+                (projector @ j).T @ (projector @ j) for j in basis.decay[line]
+            ).diagonal()
+            for projector in projectors
+        ]
+    )
+    transfer = excitation @ branching.T
+    return transfer / transfer.sum(axis=1, keepdims=True)
+
+
 def _is_spin_exchange_pair(f_a: int, f_b: int, a: int, b: int) -> bool:
     """True if the ground pair (a, b), with hyperfine F values f_a and f_b, is an F != F' coherence."""
     return a != b and f_a != f_b

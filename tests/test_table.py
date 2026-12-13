@@ -115,6 +115,7 @@ TRAPPING_RATE = (
     1e6  # s^-1; fixed R_trap of the table checks, about the closure at f = 0.9
 )
 TRAPPING_FACTOR = 0.9  # dimensionless; trapping factor of the closure table
+TRAPPING_FACTORS = (0.9, 0.5)  # f_1, f_2 of the per-F closure table
 CLOSURE_GRID = {
     "intensity_min": 1e3,
     "intensity_max": 1e5,
@@ -625,7 +626,7 @@ def test_trapping_poles_falls_back_to_direct(trapping):
 
 
 def test_trapping_factor_table():
-    """Each node is chi at its fixed point R_trap,F <p_F> = f Gamma <e_F>; chi_zero is the f = 0 one."""
+    """Per-F factors: each node is chi at its fixed point R_trap,F <a_F> = f_F Gamma <e_F>; chi_zero is the f = 0 one."""
     kwargs = {
         "basis": HYPERFINE,
         "n_velocity": N_VELOCITY,
@@ -633,7 +634,7 @@ def test_trapping_factor_table():
         **CLOSURE_GRID,
     }
     trapped = _direct_table(
-        T_OWNER, WAIST, DETUNING, trapping_factor=TRAPPING_FACTOR, **kwargs
+        T_OWNER, WAIST, DETUNING, trapping_factor=TRAPPING_FACTORS, **kwargs
     )
     bare = _direct_table(T_OWNER, WAIST, DETUNING, **kwargs)
     assert trapped.chi_zero == bare.chi_zero
@@ -649,7 +650,7 @@ def test_trapping_factor_table():
         CLOSURE_GRID["intensity_min"], CLOSURE_GRID["intensity_max"], trapped.n_points
     )
     for intensity, chi in zip(grid, trapped.chi, strict=True):
-        point = trapping_fixed_point(intensity, factor=TRAPPING_FACTOR, **point_kwargs)
+        point = trapping_fixed_point(intensity, factor=TRAPPING_FACTORS, **point_kwargs)
         assert bool(point.converged)
         rates = point_kwargs["rates"]._replace(trapping=point.rate)
         expected = susceptibility(intensity, **{**point_kwargs, "rates": rates})
@@ -657,7 +658,7 @@ def test_trapping_factor_table():
     assert np.all(np.abs(trapped.chi - bare.chi) > 0)
 
 
-@pytest.mark.parametrize("factor", (1.0, -0.1, math.nan))
+@pytest.mark.parametrize("factor", (1.0, -0.1, math.nan, (0.5, 1.0)))
 def test_trapping_factor_outside_unit_interval_raises(factor):
     with pytest.raises(ValueError, match="no steady state"):
         build_chi_table(T_OWNER, WAIST, DETUNING, trapping_factor=factor, **SMALL)

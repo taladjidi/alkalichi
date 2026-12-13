@@ -79,7 +79,19 @@ TRAPPING_FACTORS = (
 PHOTON_BALANCE_RTOL = (
     1e-7  # relative; measured max 1.4e-8 (f = 0.9, Gamma_t = 0), 10x at 1e-2 W/m^2
 )
-GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <p_F> = f Gamma <e_F> at the fixed point of trapping_fixed_point; measured max 3.3e-16
+GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <a_F> = f Gamma <e_F> at the fixed point of trapping_fixed_point; measured max 3.3e-16
+SATURATING_INTENSITY = (
+    6.4e5  # W/m^2; top of the owner range, <n_e> ~ 0.06 at the working point
+)
+WORKING_DETUNING = -2.5e9  # Hz, lab; owner working point
+SATURATING_FACTOR = (
+    0.9  # dimensionless; trapping factor f of the saturating net-balance check
+)
+D2_STIMULATED_RATIO = (
+    2 / 4
+)  # g_g / g_e = (2J + 1) / (2J' + 1) of D2 (J = 1/2, J' = 3/2)
+NET_BALANCE_RTOL = 1e-12  # relative; R_F (<p_F> - (g_g / g_e) <e_F>) vs f Gamma <e_F>; measured 2.9e-15
+STIMULATED_SHARE = 0.01  # least R_F (g_g / g_e) <e_F> / (f Gamma <e_F>) = (g_g / g_e) R_F / (f Gamma) at the saturating point, 1e10 x NET_BALANCE_RTOL; measured 0.035 (F = 1), 0.25 (F = 2)
 HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
 ZEEMAN = build_basis("Rb87", ("D2",), "zeeman")
 SUP_HYPERFINE = build_superoperators(HYPERFINE)
@@ -641,12 +653,13 @@ def test_table_low_intensity_slope():
 @pytest.mark.parametrize("transit", (None, 0.0))
 @pytest.mark.parametrize("factor", TRAPPING_FACTORS)
 def test_trapping_photon_balance(factor, transit):
-    """At first order in I, R_trap,F <p_F> = f Gamma <e_F> gives <n_e>(f) = <n_e>(0) (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma).
+    """At first order in I, R_trap,F <a_F> = f Gamma <e_F> gives <n_e>(f) = <n_e>(0) (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma).
 
     Photon balance: the laser excites A atoms per second (O(I), from the thermal ground), the
-    trapping light another sum_F R_trap,F <p_F> = f Gamma <n_e> (the atoms in F absorb the
-    photons that decay into F), and they leave at Gamma + Gamma_t. With Gamma_t = 0 it is
-    <n_e>(0) / (1 - f). Each group F balances on its own at the fixed point.
+    trapping light another sum_F R_trap,F <a_F> = f Gamma <n_e> net (the atoms in F absorb the
+    photons that decay into F; <a_F> = <p_F> at first order), and they leave at
+    Gamma + Gamma_t. With Gamma_t = 0 it is <n_e>(0) / (1 - f). Each group F balances on its
+    own at the fixed point.
     """
     rates = RATES if transit is None else RATES._replace(transit=jnp.asarray(transit))
     kwargs: dict[str, Any] = {
@@ -665,11 +678,47 @@ def test_trapping_photon_balance(factor, transit):
     escape = GAMMA + float(rates.transit)
     expected = float(bare) * escape / (escape - factor * GAMMA)
     assert float(trapped) == approx(expected, rel=PHOTON_BALANCE_RTOL)
-    populations, decays = trapping_balance(
+    balance = trapping_balance(
         WEAK_INTENSITY, rates=rates._replace(trapping=point.rate), **kwargs
     )
     np.testing.assert_allclose(
-        np.asarray(point.rate * populations),
-        factor * GAMMA * np.asarray(decays),
+        np.asarray(point.rate * balance.uptake),
+        factor * GAMMA * np.asarray(balance.decay),
         rtol=GROUP_BALANCE_RTOL,
     )
+
+
+def test_trapping_net_balance_at_saturation():
+    """Saturating laser at the working point: R_trap,F (<p_F> - (g_g / g_e) <e_F>) = f Gamma <e_F>.
+
+    The closure balances the net uptake: absorption B_12 rho N_1 minus stimulated emission
+    B_21 rho N_2 with g_1 B_12 = g_2 B_21 (Hilborn, Am. J. Phys. 50, 982 (1982),
+    https://arxiv.org/pdf/physics/0202029#page=3 eqs. 10, 11 and 13), summed over the lines
+    F' -> F. The stimulated term is (g_g / g_e) R_trap,F / (f Gamma) of the balance: 3.5 %
+    (F = 1) and 25 % (F = 2) here, set by the rate of each F, so the gross balance
+    R_trap,F <p_F> = f Gamma <e_F> fails at this point.
+    """
+    kwargs: dict[str, Any] = {
+        "basis": HYPERFINE,
+        "sup": SUP_HYPERFINE,
+        "line": "D2",
+        "delta": core_detuning(HYPERFINE, WORKING_DETUNING),
+        "mesh": MESH,
+    }
+    point = trapping_fixed_point(
+        SATURATING_INTENSITY, factor=SATURATING_FACTOR, rates=RATES, **kwargs
+    )
+    assert bool(point.converged)
+    balance = trapping_balance(
+        SATURATING_INTENSITY, rates=RATES._replace(trapping=point.rate), **kwargs
+    )
+    rate, population, decay = (
+        np.asarray(q) for q in (point.rate, balance.population, balance.decay)
+    )
+    emitted = SATURATING_FACTOR * GAMMA * decay
+    np.testing.assert_allclose(
+        rate * (population - D2_STIMULATED_RATIO * decay),
+        emitted,
+        rtol=NET_BALANCE_RTOL,
+    )
+    assert np.all(rate * D2_STIMULATED_RATIO * decay > STIMULATED_SHARE * emitted)

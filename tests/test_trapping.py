@@ -21,7 +21,10 @@ from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, RB87
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_superoperators
+from alkalichi.liouvillian import (
+    build_superoperators,
+    component_transfer,
+)
 from alkalichi.rates import fine_structure_rates, number_density
 from alkalichi.susceptibility import (
     collision_rates,
@@ -123,6 +126,17 @@ MIXING_CONSERVATION_RTOL = 1e-12  # escaped vs source photons; measured 7.1e-14
 STRONG_MIXING = 1e6  # factor on both rates; n_D1 / n_D2 -> down / up up to ~Gamma / k
 STRONG_MIXING_RTOL = 1e-5  # n_D1 / n_D2 vs down / up at STRONG_MIXING; measured 3.9e-6
 SINGLE_ANNULUS_RTOL = 1e-12  # one annulus vs the 2 x 2 rate equations; measured 1.1e-13
+COMPONENT_SUM_RTOL = (
+    1e-12  # per grid point, k_1 + k_2 vs absorption_spectrum; measured 1.5e-15
+)
+COMPONENT_DEPTHS = tuple(
+    THICK_DEPTH * THERMAL_SHARES[f] for f in (1, 2)
+)  # k0 R of the F = 1 and F = 2 Gaussian lines: thermal shares of one line
+COMPONENT_SOURCES = (
+    2e-4,
+    1e-3,
+)  # peak s_G through the F = 1 and F = 2 lines (both nonzero so both columns count)
+COMPONENT_RTOL = 1e-12  # component solve vs holstein_solve, photon balance, one line, 2 x 2 closed form; measured 2.3e-15, 1.3e-13, 1.2e-13, 6.0e-15
 
 
 @pytest.fixture(scope="module")
@@ -158,14 +172,15 @@ def _line_centres():
     return {(f, fp): upper[fp] - lower[f] for f, fp in STRENGTH_FACTORS}
 
 
-def _reference_emission(detuning, weight, width):
-    """Sum over lines of (F share) S_FF' exp(-((nu - nu_FF') / width)^2), normalised."""
+def _reference_emission(detuning, weight, width, grounds=(1, 2)):
+    """Sum over the lines from the ground F in grounds of (F share) S_FF' exp(-((nu - nu_FF') / width)^2), normalised."""
     centres = _line_centres()
     profile = sum(
         THERMAL_SHARES[line[0]]
         * factor
         * np.exp(-(((detuning - centres[line]) / width) ** 2))
         for line, factor in STRENGTH_FACTORS.items()
+        if line[0] in grounds
     )
     weights = profile * weight
     return weights / weights.sum()
@@ -671,3 +686,145 @@ def test_mixed_solve_rejects_different_annuli(mixing_cell):
         trapping.mixed_holstein_solve(
             (operators[0], other), sources, MIXING_DECAY, (0.0, 0.0)
         )
+
+
+def test_component_spectra_sum_to_the_line(vapour):
+    """k_1 + k_2 = k on the same grid; component F has the share p_th,F of Hilborn's strength."""
+    basis, sup, rates, spectrum = vapour
+    components = trapping.component_spectra(basis, sup, "D2", rates)
+    for component in components:
+        np.testing.assert_array_equal(component.detuning, spectrum.detuning)
+    np.testing.assert_allclose(
+        sum(c.absorption for c in components),
+        spectrum.absorption,
+        rtol=COMPONENT_SUM_RTOL,
+    )
+    line = (
+        float(rates.density)
+        * basis.wavelength["D2"] ** 2
+        * D2_DEGENERACY_RATIO
+        * basis.decay_rate["D2"]
+        / (8 * math.pi)
+    )
+    for f, component in zip((1, 2), components, strict=True):
+        assert component.absorption @ component.weight == pytest.approx(
+            THERMAL_SHARES[f] * line, rel=STRENGTH_RTOL
+        )
+
+
+def test_component_spectra_reject_restricted_coordinates(vapour):
+    """The Delta m = 0 sector of the Zeeman basis has no full readout rows to split."""
+    _, _, rates, _ = vapour
+    basis = build_basis("Rb87", ("D2",), "zeeman")
+    with pytest.raises(ValueError, match="all real coordinates"):
+        trapping.component_spectra(basis, build_superoperators(basis), "D2", rates)
+
+
+@pytest.mark.parametrize(("component", "f"), [(0, 1), (1, 2)])
+def test_doppler_emission_of_one_component(vapour, component, f):
+    """Component F: the Gaussians of the lines F' -> F only, at Steck's centres and strengths."""
+    basis, _, rates, _ = vapour
+    detuning = np.linspace(*EMISSION_GRID)
+    weight = np.full(detuning.size, detuning[1] - detuning[0])
+    weight[[0, -1]] /= 2
+    grid = trapping.Spectrum(detuning, np.zeros(detuning.size), weight)
+    got = trapping.doppler_emission(grid, basis, "D2", rates, component)
+    want = _reference_emission(
+        detuning, weight, float(rates.doppler_width) / (2 * math.pi), (f,)
+    )
+    # one component normalised alone: its weights, and their error, are 1 / p_th,F larger
+    np.testing.assert_allclose(
+        got, want, rtol=0, atol=EMISSION_ATOL / THERMAL_SHARES[f]
+    )
+
+
+def _component_operators(radius):
+    """F = 1 and F = 2 Gaussian-line operators of the working cell on the given nodes."""
+    return tuple(
+        trapping.cylinder_operator(
+            radius, CELL_RADIUS, *_gaussian_line(depth / CELL_RADIUS)
+        )
+        for depth in COMPONENT_DEPTHS
+    )
+
+
+def _component_sources(radius):
+    """Gaussian sources through the F = 1 and F = 2 lines, (2, n)."""
+    shape = np.exp(-2 * radius**2 / (SOURCE_WIDTH * CELL_RADIUS) ** 2)
+    return np.array([peak * shape for peak in COMPONENT_SOURCES])
+
+
+@pytest.fixture(scope="module")
+def component_cell():
+    """Radius, the two operators, the sources and Rb87 D2's transfer C of the component checks."""
+    radius = radial_grid(RADIAL_NODES, CELL_RADIUS).r
+    transfer = component_transfer(build_basis("Rb87", ("D2",), "hyperfine"), "D2")
+    return radius, _component_operators(radius), _component_sources(radius), transfer
+
+
+def test_uncoupled_component_solve_is_holstein(component_cell):
+    """C = identity (no branching to the other F): each component is holstein_solve."""
+    _, operators, sources, _ = component_cell
+    got = trapping.component_holstein_solve(operators, sources, np.eye(2))
+    for excited, operator, source in zip(got, operators, sources, strict=True):
+        np.testing.assert_allclose(
+            excited, trapping.holstein_solve(operator, source), rtol=COMPONENT_RTOL
+        )
+
+
+def test_component_solve_conserves_photons(component_cell):
+    """Escape on both components = both sources: sum_F (area escape_F) . e_F = sum_G area . s_G."""
+    _, operators, sources, transfer = component_cell
+    excited = trapping.component_holstein_solve(operators, sources, transfer)
+    escaped = sum(
+        (op.area * op.escape) @ e for op, e in zip(operators, excited, strict=True)
+    )
+    emitted = operators[0].area @ sources.sum(axis=0)
+    assert escaped == pytest.approx(emitted, rel=COMPONENT_RTOL)
+
+
+def test_identical_components_are_one_line(component_cell):
+    """Both components on one operator: e_1 + e_2 is holstein_solve of s_1 + s_2."""
+    _, operators, sources, transfer = component_cell
+    excited = trapping.component_holstein_solve(
+        (operators[1], operators[1]), sources, transfer
+    )
+    np.testing.assert_allclose(
+        excited.sum(axis=0),
+        trapping.holstein_solve(operators[1], sources.sum(axis=0)),
+        rtol=COMPONENT_RTOL,
+    )
+
+
+def test_single_annulus_component_solve_is_the_rate_equations(component_cell):
+    """One annulus, M_G = 1 - g_G: Gamma e_F = Gamma sum_G C[G, F] (s_G + (1 - g_G) e_G).
+
+    Each component decays at g_G Gamma (effective-rate model, Huennekens & Gallagher,
+    Phys. Rev. A 27, 1851 (1983), eq. 5, https://doi.org/10.1103/PhysRevA.27.1851), and the
+    excitation it leaves branches by C; the 2 x 2 system solved by hand (Cramer).
+    """
+    *_, transfer = component_cell
+    operators = _component_operators(np.array([CELL_RADIUS / 2]))
+    q1, q2 = (1 - float(op.escape[0]) for op in operators)
+    s1, s2 = COMPONENT_SOURCES
+    (c11, c12), (c21, c22) = transfer
+    rhs1, rhs2 = c11 * s1 + c21 * s2, c12 * s1 + c22 * s2
+    det = (1 - c11 * q1) * (1 - c22 * q2) - c21 * q2 * c12 * q1
+    want1 = (rhs1 * (1 - c22 * q2) + c21 * q2 * rhs2) / det
+    want2 = ((1 - c11 * q1) * rhs2 + c12 * q1 * rhs1) / det
+    got = trapping.component_holstein_solve(operators, np.array([[s1], [s2]]), transfer)
+    assert float(got[0, 0]) == pytest.approx(want1, rel=COMPONENT_RTOL)
+    assert float(got[1, 0]) == pytest.approx(want2, rel=COMPONENT_RTOL)
+
+
+def test_component_solve_rejects_mismatched_inputs(component_cell):
+    """Operators on other annuli, sources of the wrong shape, a transfer of the wrong size."""
+    radius, operators, sources, transfer = component_cell
+    other = _component_operators(radius[: RADIAL_NODES // 2])[1]
+    for args in (
+        ((operators[0], other), sources, transfer),
+        (operators, sources[:, :-1], transfer),
+        (operators, sources, np.eye(3)),
+    ):
+        with pytest.raises(ValueError, match="same annuli"):
+            trapping.component_holstein_solve(*args)
