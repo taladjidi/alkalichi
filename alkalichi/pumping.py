@@ -17,7 +17,7 @@ PumpingTable.orbit maps them back to every sublevel.
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -36,6 +36,10 @@ from alkalichi.liouvillian import (
     SuperOperators,
     _superoperators,
     build_superoperators,
+    component_readouts,
+    delta_m_sector,
+    emission_rows,
+    hermitian_maps,
 )
 from alkalichi.rates import most_probable_speed
 from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
@@ -55,6 +59,7 @@ from alkalichi.table import (
     table_intensities,
     table_points,
 )
+from alkalichi.trapping import READOUT_ATOL
 
 PUMPING_POINTS_PER_DECADE = 64  # log-I nodes per decade; the interpolation error scales as h^2 and was measured at 1e-4 relative chi with 64 per decade (150 C, -2 GHz, w 2.23 mm chi(I) map)
 WAIST_FOR_RATES = 1.0  # m; collision_rates needs a waist for Gamma_t, which tier 2 replaces by local_rate
@@ -84,6 +89,11 @@ TWO_BEAM_CACHE_SIZE = 2  # tables build_two_beam_table keeps in memory; the radi
 TWO_BEAM_CACHE_PREFIX = (
     "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
 )
+TRAPPING_RATE_MAX = 7.2e8  # s^-1; largest trapping rate R_trap,F of a TrappedTable (design.md Q1; m1d-chebyshev.log: Chebyshev fit measured up to it)
+TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; worst probe chi error 1.4e-5 of max |chi - chi(0, 0)| at 21, 7.6e-5 at 17 (m1d, m1e)
+TRAPPED_GROUND_COUNT = 2  # ground hyperfine levels F of the production basis (Rb87 F = 1, 2); a TrappedTable serves no other count
+LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
+TRAPPING_POINTS_PER_DECADE = 8  # log-I nodes per decade of the coarse grid on which the R corrections are built; interpolation error 8.6e-4 worst (m1c)
 
 GROWTH_RATE_LIMIT = 1.0  # s^-1; an item grows when its generator has an eigenvalue with real part above this; stable items reach 2.2e-7 (float64 roundoff of the trace mode), growing ones 1.76e4 and up (150 C, -8 / +2 GHz two-beam table, measured 2026-12-05)
 
@@ -1363,4 +1373,348 @@ def interpolate_grid(
     s, t = s.reshape(shape), t.reshape(shape)
     return (1 - s) * ((1 - t) * table[i, k] + t * table[i, k + 1]) + s * (
         (1 - t) * table[i + 1, k] + t * table[i + 1, k + 1]
+    )
+
+
+def trapping_rate_nodes(decay_rate: float, rate_max: float, count: int) -> np.ndarray:
+    """Chebyshev-Lobatto nodes of the trapping rate on the variable s = R / (R + Gamma).
+
+    R_k = Gamma s_k / (1 - s_k) with s_k = s_max (1 - cos(pi k / (count - 1))) / 2 and
+    s_max = rate_max / (rate_max + Gamma): R_0 = 0 exactly, R_(count-1) = rate_max.
+
+    Args:
+        decay_rate: Natural decay rate Gamma of the line, s^-1.
+        rate_max: Largest rate, s^-1.
+        count: Number of nodes (at least 2).
+
+    Returns:
+        The node rates, s^-1, ascending, (count,).
+    """
+    s_max = rate_max / (rate_max + decay_rate)
+    s = s_max * (1 - np.cos(np.pi * np.arange(count) / (count - 1))) / 2
+    nodes = decay_rate * s / (1 - s)
+    nodes[-1] = rate_max  # the map s / (1 - s) can round above rate_max
+    return nodes
+
+
+def trapping_weights(nodes, rate, decay_rate: float) -> Array:
+    """Barycentric Chebyshev-Lobatto weights of the nodes of trapping_rate_nodes at the rates.
+
+    The polynomial is in s = R / (R + Gamma). Where s equals a node the weights are exactly
+    one-hot (no division by zero, finite gradients); traceable by jax.
+
+    Args:
+        nodes: Node rates from trapping_rate_nodes, s^-1, (count,).
+        rate: Rates, s^-1, any shape.
+        decay_rate: Gamma, s^-1.
+
+    Returns:
+        The weights, shape rate.shape + (count,), summing to 1 over the last axis.
+    """
+    nodes = jnp.asarray(nodes)
+    s_nodes = nodes / (nodes + decay_rate)
+    rate = jnp.asarray(rate)
+    difference = (rate / (rate + decay_rate))[..., None] - s_nodes
+    hit = difference == 0
+    sign = (-1.0) ** jnp.arange(nodes.size)
+    end = jnp.ones(nodes.size).at[jnp.array([0, -1])].set(0.5)
+    terms = sign * end / jnp.where(hit, 1.0, difference)
+    return jnp.where(
+        hit.any(axis=-1, keepdims=True),
+        hit.astype(terms.dtype),
+        terms / terms.sum(axis=-1, keepdims=True),
+    )
+
+
+@dataclass(frozen=True)
+class TrappedTable:
+    """One-beam pumping table with Chebyshev axes in the trapping rates R_1, R_2 of the two ground F.
+
+    The trapping term is linear in R_F, but the steady state is not: S(I, R_1, R_2) is tabulated on
+    Chebyshev nodes of each rate (trapping_rate_nodes) on a coarse intensity grid, as corrections
+    to the R = 0 table, and contracted at given rates by trapped_slice. The rows decay and laser
+    give the photon balance at each node.
+
+    Attributes:
+        table: The PumpingTable at R = 0 on the full grid.
+        intensities: Coarse nodes, W/m^2: 0, then TRAPPING_POINTS_PER_DECADE per decade on the same edges as table; (n_c,).
+        rates: Node rates of each ground F (the same for both), s^-1, (count,).
+        decay_rate: Natural decay rate Gamma of the line, s^-1.
+        rate_max: Largest rate, s^-1.
+        generator: S(I_c, R_a, R_b) - S(I_c, 0, 0), s^-1, (n_c, count, count, n_v, n_g, n_g).
+        readout: The readout likewise, (n_c, count, count, n_v, n_g), complex.
+        trace: The trace row likewise, (n_c, count, count, n_v, n_g).
+        decay: Decay into each ground F per unit Gamma (liouvillian.emission_rows), full values, eliminated
+            like readout and times the Doppler weight; (n_c, count, count, n_v, n_F, n_g).
+        laser: Rate of laser excitation through component F per unit Gamma, full values, eliminated
+            like readout, times Omega and the Doppler weight; (n_c, count, count, n_v, n_F, n_g).
+            At steady state sum_F decay_F . sigma = sum_F laser_F . sigma.
+    """
+
+    table: PumpingTable
+    intensities: np.ndarray
+    rates: np.ndarray
+    decay_rate: float
+    rate_max: float
+    generator: np.ndarray
+    readout: np.ndarray
+    trace: np.ndarray
+    decay: np.ndarray
+    laser: np.ndarray
+
+
+def _photon_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
+    """Real rows (2 n_F, n_x) on the coordinates of sup: decay into each ground F, then Im of the component readouts.
+
+    Both are restricted to the delta-m = 0 sector like sup.readout (liouvillian.component_readouts
+    sum to it, which is checked).
+
+    Raises:
+        ValueError: If the component readouts do not sum to sup.readout[line].
+    """
+    v = hermitian_maps(basis.energy.size)[0]
+    readout = np.asarray(sup.readout[line])
+    decay, components = (
+        emission_rows(basis, line, v),
+        component_readouts(basis, line, v),
+    )
+    if decay.shape[1] != readout.size:
+        keep = delta_m_sector(basis)
+        decay, components = decay[:, keep], components[:, keep]
+    if not np.allclose(components.sum(axis=0), readout, rtol=0, atol=READOUT_ATOL):
+        raise ValueError("component readouts do not sum to sup.readout")
+    else:
+        return np.concatenate([decay, components.imag])
+
+
+def _class_rows(omega, detuning, *, rows, rates: Rates, sup, line, slow, fast) -> Array:
+    """Rows (n_rows, n_slow) of one class at Rabi frequency omega, eliminated like readout (_eliminate)."""
+    liouvillian = assemble_liouvillian(
+        sup,
+        line,
+        detuning,
+        omega,
+        rates.self_broadening,
+        rates.transit,
+        rates.ground_relaxation,
+        rates.trapping,
+    )
+    return jnp.stack(_eliminate(liouvillian, tuple(rows), slow, fast)[1])
+
+
+@functools.partial(jax.jit, static_argnames=("line", "slow", "fast"))
+def _node_rows(rabi, *, detunings, rows, sup, rates, line, slow, fast) -> Array:
+    """_class_rows of every Rabi frequency (n_nodes,) and class: (n_nodes, n_velocity, n_rows, n_slow)."""
+    per_class = functools.partial(
+        _class_rows,
+        rows=rows,
+        rates=rates,
+        sup=sup,
+        line=line,
+        slow=np.asarray(slow),
+        fast=np.asarray(fast),
+    )
+    return jax.lax.map(
+        lambda omega: jax.vmap(per_class, in_axes=(None, 0))(omega, detunings), rabi
+    )
+
+
+def _check_trapped_basis(sup: SuperOperators, line: str) -> None:
+    """Raise ValueError unless the basis has the TRAPPED_GROUND_COUNT ground F of the production basis."""
+    n_f = sup.trapping[line].shape[0]
+    if n_f != TRAPPED_GROUND_COUNT:
+        raise ValueError(
+            f"TrappedTable serves {TRAPPED_GROUND_COUNT} ground F (Rb87 one-beam), the basis has {n_f}"
+        )
+
+
+def _photon_inputs(
+    basis: Basis, line: str, rates: Rates, table: PumpingTable, intensities
+) -> dict:
+    """Arguments of _node_rows (but the rates) for the Rabi frequencies of the intensities (n_c,), W/m^2."""
+    sup = _superoperators(basis)
+    slow, fast = slow_fast_indices(basis, sup)
+    delta = core_detuning(basis, table.detuning, table.detuning_reference)
+    velocities, _ = doppler_mesh(table.n_velocity)
+    return {
+        "rabi": rabi_frequency(jnp.asarray(intensities), basis.reduced_dipole[line]),
+        "detunings": _class_detunings(delta, rates, velocities),
+        "rows": jnp.asarray(_photon_rows(basis, sup, line)),
+        "sup": sup,
+        "line": line,
+        "slow": tuple(slow.tolist()),
+        "fast": tuple(fast.tolist()),
+    }
+
+
+def _coarse_rows(
+    coarse, pair, *, rates: Rates, photons: dict, weights, decay_rate: float
+):
+    """Decay and laser rows (n_c, n_v, n_F, n_g) of the coarse PumpingTable at the trapping rates pair."""
+    at_pair = rates._replace(trapping=jnp.asarray(pair))
+    rows = np.asarray(_node_rows(rates=at_pair, **photons)) @ coarse.orbit
+    n_f = TRAPPED_GROUND_COUNT
+    scale = weights[None, :, None, None]
+    decay = scale * rows[:, :, :n_f]
+    omega = photons["rabi"][:, None, None, None]
+    laser = LASER_FACTOR * scale * omega * rows[:, :, n_f:] / decay_rate
+    return decay, laser
+
+
+def build_trapped_table(
+    temperature: float,
+    detuning: float,
+    *,
+    rate_max: float = TRAPPING_RATE_MAX,
+    count: int = TRAPPING_NODES,
+    trapping_points_per_decade: int = TRAPPING_POINTS_PER_DECADE,
+    **kwargs: Any,
+) -> TrappedTable:
+    """The R = 0 PumpingTable plus its trapping corrections on count x count Chebyshev rate nodes.
+
+    Every coarse table is a build_pumping_table call at rates.trapping = [R_a, R_b] on the same
+    Doppler mesh (n_velocity of the R = 0 table), and must reduce like it.
+
+    Args:
+        temperature: Cell temperature, K.
+        detuning: Lab detuning from the reference, Hz.
+        rate_max: Largest trapping rate of either ground F, s^-1.
+        count: Chebyshev nodes per rate.
+        trapping_points_per_decade: Log-I nodes per decade of the coarse grid.
+        **kwargs: build_pumping_table's: basis, detuning_reference, local_rate, rates,
+            intensity_min, intensity_max, points_per_decade, n_velocity, use_reflection.
+
+    Returns:
+        The TrappedTable.
+
+    Raises:
+        ValueError: If the basis has other than two ground F, or a coarse table reduces
+            differently from the R = 0 one.
+    """
+    basis = kwargs.get("basis") or production_basis()
+    reference = kwargs.get("detuning_reference", DEFAULT_DETUNING_REFERENCE)
+    line = DETUNING_REFERENCES[reference].line
+    _check_trapped_basis(_superoperators(basis), line)
+    base = kwargs.get("rates") or collision_rates(
+        basis, line, temperature, WAIST_FOR_RATES
+    )
+    local_rate = kwargs.get(
+        "local_rate", 0.0
+    )  # build_pumping_table replaces transit by it, so do the rows
+    rates = base._replace(
+        trapping=jnp.zeros(TRAPPED_GROUND_COUNT), transit=jnp.asarray(local_rate)
+    )
+    at_zero: dict[str, Any] = kwargs | {"rates": rates}
+    table = build_pumping_table(temperature, detuning, **at_zero)
+    build: dict[str, Any] = kwargs | {
+        "points_per_decade": trapping_points_per_decade,
+        "n_velocity": table.n_velocity,
+    }
+    decay_rate = float(basis.decay_rate[line])
+    nodes = trapping_rate_nodes(decay_rate, rate_max, count)
+    weights = doppler_mesh(table.n_velocity)[1]
+    coarse_tables, decays, lasers, photons = [], [], [], None
+    for pair in [(a, b) for a in nodes for b in nodes]:
+        at_pair = rates._replace(trapping=jnp.asarray(pair))
+        build["rates"] = (
+            at_pair  # replaces a caller's rates (kwargs) instead of a duplicate keyword
+        )
+        coarse = build_pumping_table(temperature, detuning, **build)
+        if not np.array_equal(coarse.orbit, table.orbit):
+            raise ValueError("a coarse table reduces differently from the R = 0 table")
+        if photons is None:
+            photons = _photon_inputs(basis, line, rates, table, coarse.intensities)
+        decay, laser = _coarse_rows(
+            coarse,
+            pair,
+            rates=rates,
+            photons=photons,
+            weights=weights,
+            decay_rate=decay_rate,
+        )
+        coarse_tables.append(coarse)
+        decays.append(decay)
+        lasers.append(laser)
+    generator, readout, trace = (
+        _corrections([getattr(coarse, name) for coarse in coarse_tables], count)
+        for name in ("generator", "readout", "trace")
+    )
+    decay, laser = _stacked(decays, count), _stacked(lasers, count)
+    return TrappedTable(
+        table,
+        coarse_tables[0].intensities,
+        nodes,
+        decay_rate,
+        rate_max,
+        generator,
+        readout,
+        trace,
+        decay,
+        laser,
+    )
+
+
+def _stacked(values: list, count: int) -> np.ndarray:
+    """Per-pair arrays (n_c, ...) listed over (a, b) as one (n_c, count, count, ...)."""
+    stacked = np.stack(values).reshape(count, count, *np.shape(values[0]))
+    return np.moveaxis(stacked, (0, 1), (1, 2))
+
+
+def _corrections(values: list, count: int) -> np.ndarray:
+    """_stacked minus its (0, 0) node, which is exactly 0 there."""
+    stacked = _stacked(values, count)
+    return stacked - stacked[:, :1, :1]
+
+
+def _check_trapping_rates(rates: np.ndarray, rate_max: float) -> None:
+    """Raise ValueError if any rate is negative, non-finite or above rate_max, naming the largest."""
+    ok = np.isfinite(rates) & (rates >= 0) & (rates <= rate_max)
+    if not ok.all():
+        raise ValueError(
+            f"trapping rates must lie in [0, {rate_max:.3g}] s^-1, the largest is {np.nanmax(np.abs(rates)):.3g}"
+        )
+
+
+def _contracted(correction, first, second) -> Array:
+    """Sum_ab w1[r, a] w2[r, b] correction[c, a, b, ...] -> (n_c, n_r, ...)."""
+    flat = jnp.asarray(correction).reshape(*correction.shape[:3], -1)
+    contracted = jnp.einsum("cabx,ra,rb->crx", flat, first, second)
+    return contracted.reshape(
+        correction.shape[0], first.shape[0], *correction.shape[3:]
+    )
+
+
+def trapped_slice(trapped: TrappedTable, rates) -> tuple[Array, Array, Array, Array]:
+    """The pumping table at the trapping rates of each radial node, on the full grid of trapped.table.
+
+    The R = 0 table plus the Chebyshev contraction of the corrections on the coarse grid, which
+    interpolate_rows carries to the full grid. At rates 0 the corrections are exactly 0.
+
+    Args:
+        trapped: The TrappedTable.
+        rates: Trapping rates R_F of each ground F (ascending F) at each radial node, s^-1, (n_F, n_r).
+
+    Returns:
+        generator (n_nodes, n_r, n_v, n_g, n_g), readout (n_nodes, n_r, n_v, n_g), trace likewise
+        and drive (S - S(0, 0)) p_th, (n_nodes, n_r, n_v, n_g).
+
+    Raises:
+        ValueError: If a rate is negative, non-finite or above trapped.rate_max.
+    """
+    rates = np.asarray(rates, dtype=float)
+    _check_trapping_rates(rates, trapped.rate_max)
+    first, second = (
+        trapping_weights(trapped.rates, r, trapped.decay_rate) for r in rates
+    )
+    table = trapped.table
+    index, weight = interpolation_weights(trapped.intensities, table.intensities)
+    generator_c, readout_c, trace_c = (
+        interpolate_rows(_contracted(corr, first, second), index, weight)
+        for corr in (trapped.generator, trapped.readout, trapped.trace)
+    )
+    return (
+        jnp.asarray(table.generator)[:, None] + generator_c,
+        jnp.asarray(table.readout)[:, None] + readout_c,
+        jnp.asarray(table.trace)[:, None] + trace_c,
+        generator_c @ jnp.asarray(table.thermal),
     )

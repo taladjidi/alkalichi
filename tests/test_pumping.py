@@ -1,4 +1,5 @@
 import dataclasses
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -17,15 +18,19 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import (
+    TRAPPING_POINTS_PER_DECADE,
     _eliminate,
     _ground_reflection,
     _is_table_symmetric,
     _reflection_orbit,
     build_pumping_table,
+    build_trapped_table,
     interpolate_rows,
     interpolation_weights,
     slow_fast_indices,
+    trapped_slice,
 )
+from alkalichi.rates import transit_rate
 from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
@@ -69,6 +74,34 @@ REDUCTION_CASES = [
     "jax",
     "radial",
 ]  # chi_map methods on the plane window, then the radial grid (jax)
+
+TRAPPED_NODES = 21  # Chebyshev nodes per rate of the TrappedTable fixture (the default)
+TRAPPED_GRID: dict[str, Any] = {
+    "intensity_min": 1e3,
+    "intensity_max": 1e6,
+    "points_per_decade": 16,
+}  # full grid of the TrappedTable tests: 3 decades, every second node on the coarse grid (8 per decade)
+FULL_PER_COARSE = (
+    2  # full-grid nodes per coarse node in TRAPPED_GRID (16 against 8 per decade)
+)
+TRAPPED_NODE_PAIR = (3, 17)  # indices of the rates of the node test
+RECORD_RATES = (
+    2.5e7,
+    2.1e8,
+)  # s^-1; (R_1, R_2) of the Voigt-profile trapping record (m1b)
+RECORD_SCALE_RATES = [
+    (2.5e7, 2.1e8),
+    (3.4e7, 2.8e8),
+    (1.2e8, 6.4e8),
+]  # s^-1; rates over which the chi scale is taken (m1b records)
+TRAPPED_CHI_TOLERANCE = 2e-3  # of max |chi - chi(0, 0)|; measured 8.6e-4 coarse-I + 8e-8 Chebyshev (m1c, m1d)
+TRAPPED_NODE_RTOL = 1e-12  # relative; the same builds at the same nodes
+BALANCE_RTOL = 1e-9  # relative; excitation against decay of the steady state, roundoff of the elimination
+BALANCE_INTENSITY = 1e5  # W/m^2
+BALANCE_LOCAL_RATE = (
+    1e6  # s^-1; Gamma_loc of the second balance case (Gamma_loc / Gamma = 0.026)
+)
+TRANSIT_WAIST = 2.23e-3  # m; Sagle beam waist of the chi probe
 
 GAMMA = 2 * np.pi * 6e6  # rad/s; decay rate of the three-level model (D1 line scale)
 BRANCH = 1e-3  # dimensionless; fraction of the excited decay into the dark ground state
@@ -403,3 +436,140 @@ def test_slaving_of_a_leaky_three_level_atom(rabi_over_gamma):
     np.testing.assert_allclose(
         trace @ generator, 0, rtol=0, atol=1e-12 * np.abs(generator).max()
     )
+
+
+@pytest.fixture(scope="module")
+def trapped():
+    """TrappedTable at 150 C, -2 GHz on a 3-decade grid, with the default 21 rate nodes."""
+    return build_trapped_table(
+        TEMPERATURE, DETUNING, count=TRAPPED_NODES, **TRAPPED_GRID
+    )
+
+
+def _direct_build(trapped, pair, points_per_decade):
+    """build_pumping_table of the trapped table's grid edges and classes at trapping rates pair."""
+    rates = collision_rates(production_basis(), "D2", TEMPERATURE, 1.0)
+    grid = dict(
+        TRAPPED_GRID,
+        points_per_decade=points_per_decade,
+        n_velocity=trapped.table.n_velocity,
+    )
+    return build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        rates=rates._replace(trapping=jnp.asarray(pair)),
+        **grid,
+    )
+
+
+def _probe_chi(generator, readout, trace, thermal, transit):
+    """Chi at the nodes of ground relaxation `transit` to thermal (m1b chi_probe), summed over classes."""
+    identity = np.eye(thermal.size)
+    sigma = np.linalg.solve(
+        generator - transit * identity,
+        -transit * np.broadcast_to(thermal, generator.shape[:-1])[..., None],
+    )[..., 0]
+    return np.sum(np.sum(readout * sigma, -1) / np.sum(trace * sigma, -1), -1)
+
+
+def test_trapped_slice_at_zero_rate_is_the_table(trapped):
+    generator, readout, trace, drive = trapped_slice(trapped, np.zeros((2, 3)))
+    table = trapped.table
+    assert np.array_equal(
+        generator, np.broadcast_to(table.generator[:, None], generator.shape)
+    )
+    assert np.array_equal(
+        readout, np.broadcast_to(table.readout[:, None], readout.shape)
+    )
+    assert np.array_equal(trace, np.broadcast_to(table.trace[:, None], trace.shape))
+    assert not np.any(drive)
+
+
+def test_trapped_slice_at_nodes_is_the_direct_build(trapped):
+    pair = [trapped.rates[i] for i in TRAPPED_NODE_PAIR]
+    direct = _direct_build(trapped, pair, TRAPPING_POINTS_PER_DECADE)
+    generator, readout, trace, _ = trapped_slice(trapped, np.array(pair)[:, None])
+    on_coarse = np.concatenate(
+        [[0], 1 + np.arange(0, trapped.table.intensities.size - 1, FULL_PER_COARSE)]
+    )
+    generator, readout, trace = (a[on_coarse] for a in (generator, readout, trace))
+    for got, want in (
+        (generator[:, 0], direct.generator),
+        (readout[:, 0], direct.readout),
+        (trace[:, 0], direct.trace),
+    ):
+        scale = np.max(np.abs(want))
+        np.testing.assert_allclose(
+            got, want, rtol=TRAPPED_NODE_RTOL, atol=TRAPPED_NODE_RTOL * scale
+        )
+
+
+def test_trapped_slice_between_nodes(trapped):
+    basis = production_basis()
+    transit = float(transit_rate(TEMPERATURE, basis.mass, TRANSIT_WAIST))
+    thermal = trapped.table.thermal
+    zero = _direct_build(trapped, [0.0, 0.0], TRAPPED_GRID["points_per_decade"])
+    chi0 = _probe_chi(zero.generator, zero.readout, zero.trace, thermal, transit)[0]
+    direct = {
+        pair: _direct_build(trapped, list(pair), TRAPPED_GRID["points_per_decade"])
+        for pair in RECORD_SCALE_RATES
+    }
+    exact = {
+        pair: _probe_chi(t.generator, t.readout, t.trace, thermal, transit)
+        for pair, t in direct.items()
+    }
+    scale = max(np.max(np.abs(chi - chi0)) for chi in exact.values())
+    for pair, chi in exact.items():
+        got = trapped_slice(trapped, np.array(pair)[:, None])
+        approx = _probe_chi(*(np.asarray(a)[:, 0] for a in got[:3]), thermal, transit)
+        assert np.max(np.abs(approx - chi)) <= TRAPPED_CHI_TOLERANCE * scale
+
+
+def _steady(generator, trace, source):
+    """Per-class steady populations: G sigma + source = 0 with trace . sigma = 1; generator (n_v, n_g, n_g), trace and source (n_v, n_g)."""
+    return np.stack(
+        [
+            np.linalg.lstsq(np.vstack([g, t]), np.append(-src, 1.0), rcond=None)[0]
+            for g, t, src in zip(generator, trace, source, strict=True)
+        ]
+    )
+
+
+def _balance(trapped, local_rate):
+    """(laser, decay) rows of the table at R = 0, I = BALANCE_INTENSITY, per class, on its own steady state."""
+    coarse = int(np.argmin(np.abs(trapped.intensities - BALANCE_INTENSITY)))
+    full = int(np.argmin(np.abs(trapped.table.intensities - BALANCE_INTENSITY)))
+    assert np.isclose(trapped.intensities[coarse], BALANCE_INTENSITY, rtol=1e-9)
+    assert np.isclose(trapped.table.intensities[full], BALANCE_INTENSITY, rtol=1e-9)
+    generator, _, trace, _ = trapped_slice(trapped, np.zeros((2, 1)))
+    trace = np.asarray(trace)[full, 0]
+    source = np.broadcast_to(local_rate * trapped.table.thermal, trace.shape)
+    sigma = _steady(np.asarray(generator)[full, 0], trace, source)
+    decay = np.einsum("vfg,vg->v", trapped.decay[coarse, 0, 0], sigma)
+    laser = np.einsum("vfg,vg->v", trapped.laser[coarse, 0, 0], sigma)
+    return laser, decay
+
+
+def test_trapped_rows_balance_photons(trapped):
+    laser, decay = _balance(trapped, 0.0)
+    np.testing.assert_allclose(laser, decay, rtol=BALANCE_RTOL)
+
+
+def test_trapped_rows_balance_photons_with_local_rate():
+    small = build_trapped_table(
+        TEMPERATURE,
+        DETUNING,
+        count=2,
+        local_rate=BALANCE_LOCAL_RATE,
+        **TRAPPED_GRID,
+    )
+    laser, decay = _balance(small, BALANCE_LOCAL_RATE)
+    # the local rate removes excited atoms without a photon: laser = decay (1 + Gamma_loc / Gamma)
+    np.testing.assert_allclose(
+        laser, decay * (1 + BALANCE_LOCAL_RATE / small.decay_rate), rtol=BALANCE_RTOL
+    )
+
+
+def test_trapped_slice_rejects_rates_above_the_cap(trapped):
+    with pytest.raises(ValueError, match="largest"):
+        trapped_slice(trapped, np.full((2, 1), trapped.rate_max * 1.01))
