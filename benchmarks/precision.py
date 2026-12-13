@@ -26,7 +26,9 @@ def _arguments() -> argparse.Namespace:
 def main() -> None:
     """Print max |delta chi|, its phase over CELL_LENGTH and the chi_zero error per detuning."""
     args = _arguments()
-    os.environ["JAX_PLATFORMS"] = args.backend
+    os.environ["JAX_PLATFORMS"] = (
+        args.backend if args.backend == "cpu" else f"{args.backend},cpu"
+    )  # cpu stays reachable for jax.devices("cpu")
     import jax
 
     jax.config.update("jax_num_cpu_devices", args.devices)

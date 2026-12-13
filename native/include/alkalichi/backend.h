@@ -188,7 +188,7 @@ typedef struct {
 } ak_slab_fine;
 ak_status ak_slab_fine_chi(ak_slab slab, const ak_context *ctx, const ak_slab_fine *fine,
                            const double *deviation /*[V][g][P]*/, double *chi /*[n_readouts][fx Wx][fy Wy] complex interleaved*/);
-#define AK_COMBINE_MAX_TERMS 4 /* arrays of one ak_combine or ak_cuda_combine (cuda.h): the quadratic extrapolation of a march start sums 3 */
+#define AK_COMBINE_MAX_TERMS 4 /* capacity of one ak_combine or ak_cuda_combine (cuda.h): a march start sums EXTRAPOLATION_HISTORY + 1 = 2 arrays (the linear start, alkalichi/nonlocal_chi.py), the quadratic start of the tests 3 */
 /* out = sum_k coefficients[k] arrays[k] over n doubles, blocking; out may be one of the arrays (each element is read
    before it is written). Runs on the pool's threads in chunks of 2 MiB, the size of one transparent huge page, so a
    freshly allocated out is first touched in parallel, each huge page by at most two threads (out need not be 2

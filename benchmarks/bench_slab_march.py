@@ -12,16 +12,16 @@ the start chi_map builds out of the state with its history cut to 0 and 1 entrie
 ("previous", "linear"): operator calls, wall s, the library's stage ms
 (STAGE_NAMES), the classes that ended on a formed residual, those whose residual was formed in
 float64 ("checked_classes": with "cuda", all of them with --certify, which turns the device
-acceptance off) and the sweep GB of each solve, and
-the s to form the start (one pass of the library's combine: on the CPU library's threads with
-"native", on the GPU with "cuda"; the new array's page faults included; with "metal" the start
-is summed inside the solve, so it is in "s" and this is next to nothing). One timed solve each:
-on a loaded machine the calls are the robust number. With "cuda" each row also gives the device
-MiB in use at the peak of the chi_map call that solves the slab above the use before the march
-(the march's own step: 3 held deviations, the start the solution overwrites, the Krylov basis and
-the slab), polled with cudaMemGetInfo. With "metal" each solve also gives the library's costs
-(metal.slab_stats): command buffers waited for, float64 checks, refinement passes, GPU ms,
-check ms and their exposed part, and the classes checked in float64 ("host_checked"; all of them
+acceptance off) and the sweep GB of each solve, and the s to form the start (one pass of the
+library's combine: on the CPU library's threads with "native", on the GPU with "cuda"; the new
+array's page faults included; with "metal" the start is summed inside the solve, so it is in "s" and
+this is next to nothing). One timed solve each: on a loaded machine the calls are the robust number.
+With "cuda" each row also gives the device MiB in use at the peak of the chi_map call that solves
+the slab above the use before the march (the march's own step: 2 held deviations
+(EXTRAPOLATION_HISTORY + 1), the start the solution overwrites, the Krylov basis and the slab),
+polled with cudaMemGetInfo. With "metal" each solve also gives the library's costs
+(metal.slab_stats): command buffers waited for, float64 checks, refinement passes, GPU ms, check ms
+and their exposed part, and the classes checked in float64 ("host_checked"; all of them
 with --host-check, which turns the device acceptance off).
 """
 

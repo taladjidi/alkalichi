@@ -122,7 +122,8 @@ quadratic start took 50–65 calls per slab from slab 20 on, where the unscaled 
 1–3 took 126 and 4–19 took 65. At 5 W, −2.5 GHz it took 41–59 from slab 4 on against 41–80
 (`benchmarks/profiles/2026-12-03-march-growth.md`). Whatever the start, the solve stops
 with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
-10⁻⁵ of the contrast along those marches at the default tolerance ({doc}`performance`).
+10⁻⁵ of the contrast along those marches at the default tolerance, measured with the quadratic start on 2026-12-03
+({doc}`performance`; not re-measured with the linear start).
 Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
 extrapolated start may be further off than the last slab's solution. A state from a much
 dimmer beam is scaled up to the new one only if its sums lie within `START_SCALE_RANGE` of

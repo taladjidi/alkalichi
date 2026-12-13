@@ -32,7 +32,9 @@ def _arguments() -> argparse.Namespace:
 def main() -> None:
     """Build the table args.repeats times and print the configuration and wall times."""
     args = _arguments()
-    os.environ["JAX_PLATFORMS"] = args.backend
+    os.environ["JAX_PLATFORMS"] = (
+        args.backend if args.backend == "cpu" else f"{args.backend},cpu"
+    )  # cpu stays reachable for jax.devices("cpu")
     import jax
 
     jax.config.update("jax_num_cpu_devices", args.devices)

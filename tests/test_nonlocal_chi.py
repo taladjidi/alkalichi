@@ -54,6 +54,7 @@ from conftest import (
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH,
+    START_RTOL,
     TRANSIT_N_VELOCITY as N_VELOCITY,
     TRANSIT_NODES as NODES,
     gaussian,
@@ -141,7 +142,6 @@ SUM_ATOL = (
     1e-15  # 1 - sum c_k of the plain start: rounding of 3 - 3 + 1, exact in binary
 )
 CUT_PIXELS = 1  # pixels cut off the last box axis of the wrong-shape state
-START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured with the plain c_k, 7e-16 with the scaled ones (M3 Max)
 POWER_SUM_RTOL = 1e-3  # _intensity_sum of two Gaussians of one power, waists WAIST and 2 WAIST, on RADIAL: 2.2e-4 apart (r-weighted quadrature, measured 2026-12-12, M3 Max); their unweighted sums are in the ratio 0.504
 SHAPE_RATIO_ATOL = 0.01  # the unweighted sums' ratio is 0.504, measured 2026-12-12
 UNWEIGHTED_RATIO = 0.5  # the unweighted sums' ratio of the wide to the narrow Gaussian, to SHAPE_RATIO_ATOL
@@ -328,21 +328,22 @@ def _absorbed_sums(ratio: float, count: int) -> tuple[float, ...]:
     return tuple(BEAM_SUM / ratio**k for k in range(1, count + 1))
 
 
-def test_start_coefficients_scale_by_the_intensity_sums_or_fall_back():
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    (
+        (2, (2 * ABSORBED_RATIO, -(ABSORBED_RATIO**2))),
+        (3, (3 * ABSORBED_RATIO, -3 * ABSORBED_RATIO**2, ABSORBED_RATIO**3)),
+    ),
+)  # c_k S / S_k with S_k = S / q^(k+1)
+def test_start_coefficients_scale_by_the_intensity_sums_or_fall_back(count, expected):
     """c_k q^(k+1) on a sustained decay with every sum held, finite, positive and in range.
 
     Else, and for a single deviation (the start is then the deviation itself), the unscaled c_k.
     """
-    count = EXTRAPOLATION_HISTORY + 1
     plain = _extrapolation_coefficients(count)
     held = _absorbed_sums(ABSORBED_RATIO, SUMS_HELD)
     scaled = _start_coefficients(count, held, BEAM_SUM)
-    expected = [c * ABSORBED_RATIO ** (k + 1) for k, c in enumerate(plain)]
     np.testing.assert_allclose(scaled, expected, rtol=SUM_RTOL)
-    linear = (2 * ABSORBED_RATIO, -(ABSORBED_RATIO**2))  # (2 S / S_0, -S / S_1)
-    np.testing.assert_allclose(
-        _start_coefficients(2, held, BEAM_SUM), linear, rtol=SUM_RTOL
-    )
     assert _start_coefficients(1, held, BEAM_SUM) == _extrapolation_coefficients(1)
     dark, far = 0.0, BEAM_SUM * START_SCALE_RANGE**2
     fallbacks = {

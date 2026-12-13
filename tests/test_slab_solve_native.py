@@ -47,6 +47,7 @@ from conftest import (
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SLAB_MAX_RESTART,
+    START_RTOL,
     chi_error,
     gaussian,
     needs_cuda,
@@ -125,7 +126,6 @@ WEAK_CASES = {
     "jax-fine": ("jax", "plane", FINE_FACTOR),
 }  # method, grid and fine factor of the weak march's last slab
 WEAK_START_ERROR = 1e-3  # max |scaled start - deviation| / max |deviation|: 7.7e-5 measured at WEAK_SCALE, 7.7e-6 at 1e-9 (M3 Max)
-START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 7 times eps 2.2e-16 = 1.6e-15; 0 measured with the plain c_k, 7e-16 with the scaled ones (M3 Max)
 TAU_RTOL = (
     1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
 )

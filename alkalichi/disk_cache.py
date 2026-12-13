@@ -11,6 +11,7 @@ import os
 import pathlib
 import pickle
 import re
+import stat
 import tempfile
 import warnings
 
@@ -32,13 +33,56 @@ ENTRY_NAME = re.compile(
     r".+-[0-9a-f]{64}.*(\.pkl|\.tmp)"
 )  # a stored value or a write in progress: key()'s stem, then CACHE_SUFFIX or a random part and TEMPORARY_SUFFIX
 DIRECTORY_MODE = 0o700  # owner only: a pickle runs code when it is loaded
+SHARED_WRITE = (
+    stat.S_IWGRP | stat.S_IWOTH
+)  # mode bits that let others than the owner write the cache directory
 PICKLE_PROTOCOL = 5  # arrays reach the file without an intermediate copy
 
 
+def _owner_only(path: pathlib.Path) -> bool:
+    """Whether the cache directory can be trusted with pickles.
+
+    Args:
+        path: The cache directory.
+
+    Returns:
+        True when path does not exist, or is owned by this user and writable by no one else;
+        False also when the path cannot be examined.
+    """
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False  # unreadable: untrusted, the cache goes off with directory()'s warning
+    return info.st_uid == os.getuid() and not info.st_mode & SHARED_WRITE
+
+
 def directory() -> pathlib.Path | None:
-    """The cache directory, or None when CACHE_ENV is set to the empty string (disk cache off)."""
+    """The cache directory, or None (disk cache off).
+
+    None when CACHE_ENV is set to the empty string, when no home directory expands
+    the path, or when an existing directory is not owned by this user or is writable
+    by others (a pickle runs code when loaded).
+    """
     value = os.environ.get(CACHE_ENV, CACHE_DEFAULT)
-    return pathlib.Path(value).expanduser() if value else None
+    if not value:
+        return None
+    try:
+        path = pathlib.Path(value).expanduser()
+    except RuntimeError:
+        warnings.warn(
+            "no home directory to expand the table cache path; the disk cache is off",
+            UserWarning,
+        )
+        return None
+    if not _owner_only(path):
+        warnings.warn(
+            f"table cache {path} is not owned by this user or is writable by others (a pickle runs code when loaded); the disk cache is off",
+            UserWarning,
+        )
+        return None
+    return path
 
 
 @functools.cache

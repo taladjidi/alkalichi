@@ -264,7 +264,8 @@ class SlabSolution(NamedTuple):
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.
         formed_classes: Classes that ended on their formed residual, without a closing
-            operator call.
+            operator call. Always 0 on Metal's pipelined steps, which close every class on
+            the operator's true residual.
         checked_classes: Classes whose residual was formed in float64 (CUDA "mixed": those
             not accepted on the device); 0 from the CPU and Metal libraries.
         sweep_bytes: Bytes the vector sweeps read and write, each vector once a sweep, padding

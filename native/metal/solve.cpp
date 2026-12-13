@@ -1141,8 +1141,6 @@ double device_bound(const GmresResult& result, double reference, bool accepts, d
     }
 }
 
-// Runs a lane: its drive table, then its classes, each prepared during the one before it; an
-// exception stops the checker and the other lanes (Checker::abort).
 // Class v's GMRES with the operations of `Ops` (DeviceClass or PipelinedClass).
 template <class Ops, typename T>
 GmresResult solve_class(Lane<T>& lane, int64_t v, int32_t slot, double reference) {
@@ -1151,6 +1149,8 @@ GmresResult solve_class(Lane<T>& lane, int64_t v, int32_t slot, double reference
                        lane.start.count > 0);
 }
 
+// Runs a lane: its drive table, then its classes, each prepared during the one before it; an
+// exception stops the checker and the other lanes (Checker::abort).
 template <typename T> void run_lane(Lane<T>& lane) noexcept {
     try {
         const double tabling = now_ms();

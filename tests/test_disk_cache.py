@@ -1,6 +1,7 @@
 """disk_cache: round trip, the off switch, least-recently-used eviction, unreadable entries, failed writes."""
 
 import os
+import pathlib
 import pickle
 import warnings
 from unittest.mock import Mock
@@ -35,6 +36,51 @@ def test_empty_variable_switches_the_cache_off(tmp_path, monkeypatch):
     disk_cache.store(_stem(0), 1)
     assert disk_cache.load(_stem(0)) is None
     assert not list(tmp_path.iterdir())
+
+
+def test_directory_writable_by_others_switches_the_cache_off(tmp_path, monkeypatch):
+    """A directory others can write is not trusted: nothing is stored or loaded."""
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(tmp_path))
+    tmp_path.chmod(0o777)
+    with pytest.warns(UserWarning, match="writable by others"):
+        disk_cache.store(_stem(0), 1)
+        assert disk_cache.load(_stem(0)) is None
+    assert not list(tmp_path.glob("*.pkl"))
+
+
+def test_directory_of_another_user_switches_the_cache_off(tmp_path, monkeypatch):
+    """A directory owned by another user is not trusted."""
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(tmp_path))
+    other = os.getuid() + 1
+    monkeypatch.setattr(os, "getuid", lambda: other)
+    with pytest.warns(UserWarning, match="not owned"):
+        assert disk_cache.directory() is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the mode bits")
+def test_unsearchable_parent_switches_the_cache_off(tmp_path, monkeypatch):
+    """A cache directory that cannot be examined is not trusted."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(locked / "tables"))
+    locked.chmod(0o000)
+    try:
+        with pytest.warns(UserWarning):
+            assert disk_cache.directory() is None
+    finally:
+        locked.chmod(0o700)
+
+
+def test_no_home_switches_the_cache_off(monkeypatch):
+    """Without a home directory to expand, the cache is off."""
+    monkeypatch.delenv(disk_cache.CACHE_ENV, raising=False)
+
+    def no_home(self):
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(pathlib.Path, "expanduser", no_home)
+    with pytest.warns(UserWarning, match="no home directory"):
+        assert disk_cache.directory() is None
 
 
 def test_least_recently_used_entry_is_evicted(tmp_path, monkeypatch):
