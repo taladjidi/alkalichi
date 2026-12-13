@@ -1,6 +1,8 @@
 # VkFFT 1.3.4 (MIT, https://github.com/DTolm/VkFFT/blob/v1.3.4/LICENSE), header only, and the
 # metal-cpp its tarball ships (Apache-2.0, metal-cpp/LICENSE.txt), as NLSE's native/metal builds
-# them: patched for upstream issue 226 (vkfft_metal_autorelease.patch, NLSE's). Fetched at
+# them: patched for upstream issue 226 (vkfft_metal_autorelease.patch, NLSE's), and for the plane
+# slab's convolution (vkfft_metal_convolution.patch: normalize honoured in the fused inverse, one
+# kernel plane shared by the coordinate features). Fetched at
 # configure time, once per machine: the tarball is kept in ALKALICHI_VKFFT_DOWNLOAD_DIR and
 # fetched again only when its SHA-256 does not match. Without network, set ALKALICHI_VKFFT_URL to
 # a local copy, or build without Metal (ALKALICHI_METAL=0).
@@ -72,15 +74,30 @@ endfunction()
 
 alkalichi_vkfft_fetch("${ALKALICHI_VKFFT_TARBALL}")
 
-set(ALKALICHI_VKFFT_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/vkfft-src)
+set(ALKALICHI_VKFFT_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/vkfft_metal_autorelease.patch
+    ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/vkfft_metal_convolution.patch)
+# The source directory is named by the patches' digest, as NLSE's: another patch set extracts
+# afresh instead of patching a patched tree.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ALKALICHI_VKFFT_PATCHES})
 # patch: -N refuses a hunk already applied, -F 0 one that needs fuzz, -t asks nothing; any
 # refusal exits non-zero and fails the build.
+set(ALKALICHI_VKFFT_PATCHED "")
+set(ALKALICHI_VKFFT_PATCH_COMMAND "")
+foreach(patch_file IN LISTS ALKALICHI_VKFFT_PATCHES)
+  file(READ ${patch_file} patch_text)
+  string(APPEND ALKALICHI_VKFFT_PATCHED "${patch_text}")
+  list(APPEND ALKALICHI_VKFFT_PATCH_COMMAND COMMAND patch -p1 -N -F 0 -t -i ${patch_file})
+endforeach()
+list(REMOVE_AT ALKALICHI_VKFFT_PATCH_COMMAND 0) # the first is PATCH_COMMAND's own
+string(SHA256 ALKALICHI_VKFFT_DIGEST "${ALKALICHI_VKFFT_PATCHED}")
+string(SUBSTRING ${ALKALICHI_VKFFT_DIGEST} 0 12 ALKALICHI_VKFFT_DIGEST)
+set(ALKALICHI_VKFFT_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/vkfft-src-${ALKALICHI_VKFFT_DIGEST})
 ExternalProject_Add(alkalichi_vkfft_source
   URL ${ALKALICHI_VKFFT_TARBALL}
   URL_HASH SHA256=${ALKALICHI_VKFFT_SHA256}
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   SOURCE_DIR ${ALKALICHI_VKFFT_SOURCE}
-  PATCH_COMMAND patch -p1 -N -F 0 -t -i ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/vkfft_metal_autorelease.patch
+  PATCH_COMMAND ${ALKALICHI_VKFFT_PATCH_COMMAND}
   CONFIGURE_COMMAND ""
   BUILD_COMMAND ""
   INSTALL_COMMAND "")

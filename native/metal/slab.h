@@ -83,7 +83,7 @@ struct MetalSlab : SlabTables {
     MTL::CommandQueue* queue = nullptr; // the process's
     std::shared_ptr<const Kernels> kernels;
     Buffer packed_of;              // [Bx][By] int packed index of a box pixel, -1 off the mask
-    Buffer weight;                 // [Bx][half] float multiplier times 1 / (Bx By)
+    Buffer kernel;                 // [Bx][half] float2 (multiplier times 1 / (Bx By), 0)
     Buffer generator32, outside32; // float copies of the SlabTables arrays
     Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
     Buffer node_index;                   // [Wx][Wy] int, set by prepare
@@ -166,7 +166,8 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads);
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);
 // The lane's box and its transform, unless made already. Throws Failure (AK_E_MEMORY, AK_E_PLAN).
 void make_lane(MetalSlab& s, int32_t lane);
-// The lane's box: forward real-to-complex transform, the multiplier, the inverse, on the encoder.
+// The lane's box: forward real-to-complex transform, the multiplier, the inverse, on the encoder
+// (one VkFFT convolution where make_lane could plan one).
 void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane);
 // Grid (By, Bx) of a pixel kernel; dispatches `pipe` with the threads per group above.
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe);

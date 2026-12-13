@@ -372,6 +372,49 @@ is bitwise equal (401 slabs, both pairs). The replay passes σ_SE through
 `build_two_beam_table(spin_exchange_cross_section=)`, so the calls match the earlier sections
 (170 at slabs 21–39, 358 at 191–210).
 
+## The operator's transforms as one VkFFT convolution (2026-12-13)
+
+The forward transform looked 1.55x slower than the inverse (273 against 176 us a dispatch at 7034c3a).
+Its own work is not: alone, either direction takes 166 us at 768^2, G = 10; behind pump-like traffic
+the forward takes ~15 us more (system-level cache cold after the pump). The rest is the pump boundary
+in its pass interval: the pass intervals overlap, their sum 11 % above the solve span.
+
+Every operator call ran five passes over the 23.65 MB box (R2C rows, C2C columns, `multiply`, C2C,
+C2R): 600 us at 394 GB/s, measured 589-600 us (1.0x). VkFFT's convolution fuses the column C2C, the
+product by the multiplier and the inverse column C2C into one dispatch. That leaves three passes, a
+360 us floor. alkalichi now plans it with the G fields as coordinate features sharing one kernel plane,
+float2 (m / (Bx By), 0). Two changes to VkFFT 1.3.4's generator make it exact
+(`native/metal/vkfft_metal_convolution.patch`):
+- the fused inverse honours `normalize = 0` (NLSE's "1/ny trap");
+- the kernel is indexed once for all coordinate features.
+The result is bitwise equal to the separable transforms at 768^2.
+
+Pass mode, one lane, slabs 3-20 / 21-39: fwd + multiply + inv 600.1 / 589.4 us -> `fft_conv`
+461.3 / 435.2 us. The pass sum a solve goes 262.1 -> 242.3 ms and 322.6 -> 295.8 ms.
+
+Full cell at 3e06253, two lanes, no instrument, base and patched alternated, two pairs, sum of solve:
+203.94 -> 188.87 s, then 202.03 -> 190.19 s (-7.4 %, -5.9 %); slabs 191-210 median 654.8 -> 598.8 ms,
+then 638.1 -> 605.4 ms. Operator calls of every slab equal, every chi sum bitwise equal (401 slabs,
+both pairs), no float64 check or refinement fires.
+
+Other box sides were checked at every 5-smooth side from 6 to 2400:
+- bitwise at the powers of 2 and 3 and at many multiples of 5;
+- 1-2 ulp (2.4e-7 relative) at others, mostly multiples of 5;
+- no plan at 1458;
+- wrong where VkFFT splits an axis into two uploads (2250, 2400).
+`make_transform` takes the convolution only on 5-smooth sides that it plans in one upload an axis. Any
+other box keeps the separable transforms and `multiply`.
+
+Taken from NLSE's VkFFT-on-Metal work:
+- the convolution;
+- the normalize fix;
+- the patch-digest source directory in `vkfft.cmake`;
+- the refusal of a split axis.
+Not taken:
+- the per-field member convolution: 522 us against 417 for the separable path, and it needs the
+  launch-offset patch;
+- the `coalescedMemory` sweep: 8, 16 and 32 give the same plan, and 16 is already alkalichi's.
+
 ## Levers
 
 Ceiling: the time saved on a mid slab (191–210: 1325 ms in stock1) and, beside it, on the whole cell

@@ -223,15 +223,16 @@ kernel void drain(constant Geo& geo [[buffer(0)]], device const int* packed_of [
     }
 }
 
-// spectrum *= the real multiplier (times 1 / (Bx By)) in the `fields` fields. Grid (half, Bx).
-kernel void multiply(constant Geo& geo [[buffer(0)]], device const float* weight [[buffer(1)]],
+// spectrum *= the real multiplier (times 1 / (Bx By)), the real part of the slab's kernel, in the
+// `fields` fields: the separable transforms' product (slab.cpp make_transform). Grid (half, Bx).
+kernel void multiply(constant Geo& geo [[buffer(0)]], device const float2* multiplier [[buffer(1)]],
                      device float2* spectrum [[buffer(2)]], constant uint& fields [[buffer(3)]],
                      uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= geo.half_y || gid.y >= geo.box_x) {
         return;
     }
     const uint i = gid.y * geo.half_y + gid.x;
-    const float m = weight[i];
+    const float m = multiplier[i].x;
     const uint plane = geo.box_x * geo.half_y;
     for (uint f = 0; f < fields; ++f) {
         spectrum[f * plane + i] *= m;

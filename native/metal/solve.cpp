@@ -1294,7 +1294,7 @@ const std::vector<double>& slab_drives(MetalSlab& s, const double* thermal) {
 double slab_buffer_bytes(const MetalSlab& s, int32_t lanes) {
     double bytes = 0.0;
     for (const Buffer* buffer :
-         {&s.packed_of, &s.weight, &s.generator32, &s.outside32, &s.inverse32, &s.inverse_outside32,
+         {&s.packed_of, &s.kernel, &s.generator32, &s.outside32, &s.inverse32, &s.inverse_outside32,
           &s.node_index, &s.node_weight, &s.defect_weight, &s.pixel_order}) {
         bytes += static_cast<double>(buffer->get()->length());
     }

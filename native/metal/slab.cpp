@@ -187,7 +187,12 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const std::vector<int32_t> packed = packed_indices(s);
     s.packed_of = shared_buffer(s.device, packed.size() * sizeof(int32_t));
     std::copy(packed.begin(), packed.end(), host<int32_t>(s.packed_of));
-    s.weight = float_copy(s.device, s.multiplier);
+    s.kernel = shared_buffer(s.device, s.multiplier.size() * 2 * sizeof(float));
+    float* kernel = host<float>(s.kernel);
+    for (std::size_t i = 0; i < s.multiplier.size(); ++i) {
+        kernel[2 * i] = static_cast<float>(s.multiplier[i]);
+        kernel[2 * i + 1] = 0.0f;
+    }
     s.generator32 = float_copy(s.device, s.generator);
     s.outside32 = float_copy(s.device, s.outside);
     const int64_t count = s.window_x * s.window_y;
@@ -221,12 +226,17 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
 
 } // namespace
 
-// A VkFFT application on the box: g real fields of Bx x By, transformed in place.
+// A VkFFT application on the box: g real fields of Bx x By transformed in place, either a
+// convolution (the transforms and the product with the slab's kernel in one VkFFTAppend) or the
+// transforms alone (the product by the multiply kernel between them).
 struct Transform {
     VkFFTApplication app{};
-    MTL::Buffer* buffer = nullptr; // VkFFT keeps the address of this pointer and of `bytes`
+    MTL::Buffer* buffer = nullptr; // VkFFT keeps the address of these pointers and of the sizes
     uint64_t bytes = 0;
+    MTL::Buffer* kernel = nullptr;
+    uint64_t kernel_bytes = 0;
     bool made = false;
+    bool convolution = false;
     Transform() = default;
     Transform(const Transform&) = delete;
     Transform& operator=(const Transform&) = delete;
@@ -239,27 +249,65 @@ struct Transform {
 
 namespace {
 
+// Whether n has no prime factor above 5: the box sides whose convolution was checked against the
+// separable transforms (2026-12-13, sides 6 to 2400).
+bool five_smooth(int64_t n) {
+    for (const int64_t p : {2, 3, 5}) {
+        while (n % p == 0) {
+            n /= p;
+        }
+    }
+    return n == 1;
+}
+
+VkFFTResult initialize(VkFFTApplication& app, const VkFFTConfiguration& config) {
+    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    const VkFFTResult result = initializeVkFFT(&app, config);
+    pool->release();
+    return result;
+}
+
+// The convolution where VkFFT plans it in one upload an axis (one split into several gives wrong
+// sums) and its shaders compile (a 1458 side does not), else the separable transforms.
 void make_transform(MetalSlab& s, int32_t lane) {
     s.fft[lane] = std::make_unique<Transform>();
     Transform& t = *s.fft[lane];
     t.buffer = s.box[lane].get();
     t.bytes = t.buffer->length();
+    t.kernel = s.kernel.get();
+    t.kernel_bytes = t.kernel->length();
     VkFFTConfiguration config{};
     config.FFTdim = 2;
     config.size[0] = static_cast<uint64_t>(s.box_y); // contiguous axis
     config.size[1] = static_cast<uint64_t>(s.box_x);
-    config.numberBatches = static_cast<uint64_t>(s.n_ground);
     config.performR2C = 1; // in place: rows padded to 2 (By / 2 + 1) floats
     config.device = s.device;
     config.queue = s.queue;
     config.buffer = &t.buffer;
     config.bufferSize = &t.bytes;
-    config.normalize = 0; // the multiplier holds 1 / (Bx By)
+    config.normalize = 0; // the kernel holds 1 / (Bx By); vkfft_metal_convolution.patch keeps
+                          // the convolution's inverse unscaled too
     config.coalescedMemory = COALESCED_BYTES;
-    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-    const VkFFTResult result = initializeVkFFT(&t.app, config);
-    pool->release();
-    if (result != VKFFT_SUCCESS) {
+    if (five_smooth(s.box_x) && five_smooth(s.box_y)) {
+        VkFFTConfiguration convolution = config;
+        // the g fields as coordinate features share the kernel's one plane (the patch)
+        convolution.coordinateFeatures = static_cast<uint64_t>(s.n_ground);
+        convolution.performConvolution = 1;
+        convolution.kernel = &t.kernel;
+        convolution.kernelSize = &t.kernel_bytes;
+        if (initialize(t.app, convolution) != VKFFT_SUCCESS) {
+            // initializeVkFFT deleted (and zeroed) the application: the separable plan below
+        } else if (t.app.localFFTPlan->numAxisUploads[0] == 1 &&
+                   t.app.localFFTPlan->numAxisUploads[1] == 1) {
+            t.made = true;
+            t.convolution = true;
+            return;
+        } else {
+            deleteVkFFT(&t.app); // zeroes the application
+        }
+    }
+    config.numberBatches = static_cast<uint64_t>(s.n_ground);
+    if (initialize(t.app, config) != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
     } else {
         t.made = true;
@@ -477,12 +525,15 @@ void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
     if (VkFFTAppend(&s.fft[lane]->app, FFT_FORWARD, &launch) != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
     }
+    if (s.fft[lane]->convolution) {
+        return; // the product and the inverse ran in the append
+    }
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const Geo geo = geometry(s, 0);
     const auto fields = static_cast<uint32_t>(s.n_ground);
     e->setComputePipelineState(s.kernels->multiply.get());
     e->setBytes(&geo, sizeof(geo), 0);
-    e->setBuffer(s.weight.get(), 0, 1);
+    e->setBuffer(s.kernel.get(), 0, 1);
     e->setBuffer(s.box[lane].get(), 0, 2);
     e->setBytes(&fields, sizeof(fields), 3);
     e->dispatchThreads(

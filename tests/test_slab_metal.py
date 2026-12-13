@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 import pytest
-from alkalichi import metal, native, nonlocal_chi
+from alkalichi import ballistic, metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
@@ -222,6 +222,19 @@ def test_cold_and_warm_are_certified_and_match_native():
         )
         error = chi_error(chi, reference, medium.chi_zero)
         assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
+
+
+@needs_metal
+def test_box_without_convolution_matches_native(monkeypatch):
+    """A box side with a prime factor above 5 takes the separable transforms (native/metal/slab.cpp make_transform): chi is native's."""
+    monkeypatch.setattr(
+        ballistic, "_fast_size", lambda minimum: 14 * math.ceil(minimum / 14)
+    )
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    cpu, _ = chi_map(medium, intensity, method="native")
+    chi, _ = chi_map(medium, intensity, method="metal")
+    assert chi_error(chi, cpu, medium.chi_zero) <= HANDOVER_SLACK * SOLVE_TOLERANCE
 
 
 @needs_metal
