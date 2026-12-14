@@ -2528,6 +2528,10 @@ class PhotonSide(NamedTuple):
         transfer: q C[G, F]: component_transfer times q = Gamma / (Gamma + Gamma_loc), the
             share of excited atoms that decay before the table's local rate replaces them.
         thermal: Thermal population p_th,F of each ground F, (n_F,).
+        redistributed: p = Gamma_self / (Gamma + Gamma_self): the share of the laser
+            excitation's emission that self-broadening collisions redistribute onto the
+            line; the rest is Rayleigh light at the laser frequency, not trapped
+            (docs/explanation/radiation-trapping.md, The source).
     """
 
     trapped: TrappedTable
@@ -2540,6 +2544,7 @@ class PhotonSide(NamedTuple):
     chords: tuple[interpolate.CubicSpline, ...]
     transfer: np.ndarray
     thermal: np.ndarray
+    redistributed: float
 
 
 class TrappingClosure(NamedTuple):
@@ -2629,9 +2634,9 @@ def _photon_side(
     """
     table = trapped.table
     basis = build_basis(table.isotope, (table.line,), "hyperfine")
+    rates = collision_rates(basis, table.line, table.temperature, WAIST_FOR_RATES)
     if spectra is None:
         sup = build_superoperators(basis)
-        rates = collision_rates(basis, table.line, table.temperature, WAIST_FOR_RATES)
         spectra = trapping.component_spectra(basis, sup, table.line, rates)
     thermal = ground_projectors(basis).diagonal(axis1=1, axis2=2) @ np.asarray(
         basis.rho_thermal
@@ -2656,6 +2661,8 @@ def _photon_side(
         / (decay_rate + table.local_rate)
         * component_transfer(basis, table.line),
         thermal=thermal,
+        redistributed=float(rates.self_broadening)
+        / (decay_rate + float(rates.self_broadening)),
     )
 
 
@@ -2869,10 +2876,13 @@ def _photon_rates(
     b_F = a_F / p_th,F bleaches each component's operator. The slab's emission d_F (decay
     rows: its excited atoms, laser and trapping excited, decaying into F) less the share that
     the transfer T = q C gives the trapping excitation R_G a_G / Gamma is the emission of the
-    laser excitation alone; its sources s = T^-T d - R a / Gamma (T^T s = that emission) go
-    through component_holstein_solve, whose every further scattering branches by T. At the
-    closure's fixed point (R_G a_G = Gamma M_G e_G, trapped_rates) the solve returns e = d,
-    so the closed rates are R_F = Gamma M_F d_F / (p_th,F b_F), with no branching model:
+    laser excitation alone; its sources s = p (T^-T d - R a / Gamma) are p times that
+    emission (T^T s = p x emission), p = photon.redistributed, the share that self-broadening
+    redistributes onto the line (the rest is untrapped Rayleigh light). They go through
+    component_holstein_solve, whose every further scattering branches by T. At the closure's
+    fixed point (R_G a_G = Gamma M_G e_G, trapped_rates) the solve returns
+    e = p d + (1 - p) T^T R a / Gamma (p times the laser emission plus the whole
+    trapping-excited emission), so the closed rates need no branching model:
     T only carries the multiple scattering of the iterates, which keeps the residual's
     Jacobian away from the singular 1 - g of a thick vapour.
 
@@ -2898,7 +2908,9 @@ def _photon_rates(
             photon.absorption, photon.emission, bleach, photon.chords, strict=True
         )
     ]
-    sources = np.linalg.solve(photon.transfer.T, decay) - rates * uptake / decay_rate
+    sources = photon.redistributed * (
+        np.linalg.solve(photon.transfer.T, decay) - rates * uptake / decay_rate
+    )
     excitation = trapping.component_holstein_solve(operators, sources, photon.transfer)
     gross = trapping.trapped_rates(
         operators, excitation, bleach, photon.thermal, decay_rate

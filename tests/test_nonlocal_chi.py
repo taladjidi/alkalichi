@@ -195,6 +195,7 @@ LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 4.4e-5, 7.1e-5, 
 THIN_SCALE = 1e-8  # absorption scale of the thin-vapour test: k0 R ~ 1e-4
 THIN_PHOTON_NODES = 16  # photon nodes of the thin-vapour test
 THIN_RTOL = 3e-5  # closed R vs first flight; measured 9.3e-6 (O(k R) 7e-6 from 7.3e-4 at scale 1e-6, and the closure tolerance; s3-limits-emission.log)
+REDISTRIBUTED = 0.6319  # docs/explanation/radiation-trapping.md, The source (p = 0.63 at 150 C); Gamma 3.8118e7, Gamma_self 6.5441e7 s^-1 measured 2026-12-13
 TRAPPED_POWER = 5.0  # W; the record beam
 MARCH_PHOTON_NODES = 8  # photon nodes of the warm-march test: its cold slab takes 49-51 evaluations, 2 x 2 x 8 of them its Jacobian
 MARCH_SLABS = 3  # slabs of the warm-march test
@@ -1062,6 +1063,10 @@ def test_uniform_local_trapping_is_tier_one(trapped, node, method):
     medium = nonlocal_medium(
         TRAPPED_PIXELS, trapped.table, transport, trapping=trapped, photon_nodes=1
     )
+    # tier 1 has no Rayleigh share: p = 1
+    medium = dataclasses.replace(
+        medium, trapping=medium.trapping._replace(redistributed=1.0)
+    )
     _, state = chi_map(medium, np.full(TRAPPED_PIXELS.r.size, intensity), method=method)
     photon, closure = medium.trapping, state.trapping
     assert photon is not None and closure is not None
@@ -1092,8 +1097,57 @@ def test_uniform_local_trapping_is_tier_one(trapped, node, method):
     )
 
 
+def test_local_trapping_scales_only_the_laser_emission(trapped):
+    """One annulus, p < 1: R_F a_F = (1 - g_F) Gamma e_F with e = p d + (1 - p) T^T (R a / Gamma).
+
+    d is the slab's emission and a its uptake on the closed state, T the transfer, g_F the
+    escape factor at the closed bleach. Only the laser emission d - T^T (R a / Gamma) takes the
+    share p; the trapping-excited emission T^T (R a / Gamma) stays whole. At p = 1 this is
+    the tier-1 balance of test_uniform_local_trapping_is_tier_one.
+    """
+    intensity = float(trapped.table.intensities[LOCAL_NODES[0]])
+    transport = Transport(0.0, 1e5, CELL_RADIUS)
+    medium = nonlocal_medium(
+        TRAPPED_PIXELS, trapped.table, transport, trapping=trapped, photon_nodes=1
+    )
+    uniform = np.full(TRAPPED_PIXELS.r.size, intensity)
+    _, state = chi_map(medium, uniform, method="jax")
+    photon, closure = medium.trapping, state.trapping
+    assert photon is not None and closure is not None
+    rates = closure.rates
+    tables = trapped_slice(trapped, np.concatenate([rates[:, :1], rates], axis=1))[:3]
+    decay, uptake = _photon_sources(
+        medium,
+        photon,
+        uniform,
+        rates,
+        (state.deviation, tables),
+        (trapped.decay, trapped.uptake),
+    )
+    share = photon.redistributed
+    emission = (
+        share * decay
+        + (1 - share) * photon.transfer.T @ (rates * uptake) / trapped.decay_rate
+    )
+    escape = np.array(
+        [
+            trapping.escape_factor(
+                trapping.cylinder_operator(photon.radius, CELL_RADIUS, k, e, b)
+            )
+            for k, e, b in zip(
+                photon.absorption, photon.emission, closure.bleach, strict=True
+            )
+        ]
+    )
+    np.testing.assert_allclose(
+        rates * uptake,
+        (1 - escape)[:, None] * trapped.decay_rate * emission,
+        rtol=LOCAL_RTOL,
+    )
+
+
 def test_thin_vapour_trapping_is_first_flight(trapped):
-    """At k0 R << 1 each photon is absorbed at most once: R_F = Gamma M_F d_F / p_th,F, d the emission."""
+    """At k0 R << 1 each photon is absorbed at most once: R_F = p Gamma M_F d_F / p_th,F, d the emission."""
     basis = build_basis("Rb87", ("D2",), "hyperfine")
     spectra = trapping.component_spectra(
         basis,
@@ -1131,8 +1185,11 @@ def test_thin_vapour_trapping_is_first_flight(trapped):
             )
         ]
     )
+    assert photon.redistributed == pytest.approx(REDISTRIBUTED, rel=1e-3)
     np.testing.assert_allclose(
-        rates, trapped.decay_rate * first / photon.thermal[:, None], rtol=THIN_RTOL
+        rates,
+        photon.redistributed * trapped.decay_rate * first / photon.thermal[:, None],
+        rtol=THIN_RTOL,
     )
 
 

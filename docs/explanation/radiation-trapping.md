@@ -786,18 +786,22 @@ balance slab by slab, with the ballistic transport of the atoms, on a radial gri
 one-beam table (`pumping.build_trapped_table`). The unknowns are $\ln R_F$ on
 `photon_nodes` annuli (64 by default); each step of a quasi-Newton (Broyden) iteration is
 one slab solve at those rates (`pumping.trapped_slice`) and one photon solve. The photon
-side takes the slab's own decay into each F (the `decay` rows of the table) as the emission
-and bleaches each component by $b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows, so at
-the fixed point $R_F\,a_F = \Gamma\,M_F d_F$ holds with no branching model: $C$ only carries
-the multiple scattering of the iterates. The emission spectrum is the Voigt one. The closed
-rates go to `SlabState.trapping` and start the next slab. On eight slabs at the entrance of
-the working point (5 W, −2.5 GHz, 256 radial nodes) the first slab takes 139 evaluations, a
-finite-difference Jacobian among them (25 s on an M3 Max), and the next ones 3 to 7
-(0.5 to 1.2 s). On the axis $R_F$ = 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and
-$b_F$ = 0.577 / 0.064, near the upper end of the Voigt column above. With a uniform beam,
-no transport and one photon annulus, the closure gives the tier-1 fixed point
-(`susceptibility.trapping_fixed_point`) to 7 × 10⁻⁵. Plane grids and two beams are not
-trapped yet.
+side takes the slab's own decay into each F (the `decay` rows of the table), less the
+emission of its trapping-excited atoms, as the emission of the laser excitation, keeps the
+share $p$ of it (**The source**: the rest is Rayleigh light, not trapped), and bleaches each
+component by $b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows. At the fixed point the
+excitation is $p$ times the laser emission plus the whole trapping-excited emission, with no
+branching model: $C$ only carries the multiple scattering of the iterates. The emission
+spectrum is the Voigt one. The closed rates go to `SlabState.trapping` and start the next
+slab. On eight slabs at the entrance of the working point (5 W, −2.5 GHz, 256 radial nodes,
+64 photon nodes, $p$ = 0.632) the first slab takes 137 evaluations, a finite-difference
+Jacobian among them (26 s on an M3 Max), and the next ones 2 to 6 (0.4 to 1.1 s). On the
+axis $R_F$ = 1.87 × 10⁷ / 1.69 × 10⁸ s⁻¹ and $b_F$ = 0.839 / 0.091; without the Rayleigh
+share ($p$ = 1) they would be 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and 0.577 / 0.064. With $p$ = 1,
+a uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed
+point (`susceptibility.trapping_fixed_point`) to 7 × 10⁻⁵. Tier 1 (`Rates.trapping`, the
+fixed-$f$ closure) still counts the whole emission: its $f$ carries no Rayleigh share.
+Plane grids and two beams are not trapped yet.
 
 ## What is left out
 
