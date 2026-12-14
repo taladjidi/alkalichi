@@ -707,3 +707,23 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
         return AK_E_MEMORY;
     }
 }
+
+extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator) {
+    try {
+        const std::shared_ptr<MetalSlab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
+        std::lock_guard<std::mutex> hold(found->busy);
+        const ak_status status = set_generator(*found, generator);
+        if (status == AK_OK) {
+            std::copy(found->generator.begin(), found->generator.end(),
+                      host<float>(found->generator32));
+            found->drives.clear(); // formed again from the new S by the next solve
+            found->drives_thermal.clear();
+        }
+        return status;
+    } catch (...) { // std::bad_alloc, or std::system_error from the lock
+        return AK_E_MEMORY;
+    }
+}

@@ -610,6 +610,11 @@ def configure(certify: bool = False) -> None:
     )
 
 
+def slab_set_tables(slab_id: int, generator) -> None:
+    """Replace S at the nodes of a live CUDA slab and its device copies (native.slab_set_tables)."""
+    native._set_tables(_library(), _SLABS, slab_id, generator, _check)
+
+
 def slab_destroy(slab_id: int) -> int:
     """Destroy a CUDA slab and drop its shapes; returns the ak_status of ak_slab_destroy."""
     return native._destroy_slab(_library(), _SLABS, slab_id)

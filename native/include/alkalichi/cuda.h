@@ -11,7 +11,7 @@ extern "C" {
 
 // clang-format off
 /* The CUDA library _alkalichi_cuda (native/cuda, built when CMake's ALKALICHI_CUDA is ON) exports
-   ak_slab_create, ak_slab_destroy, ak_slab_solve and ak_slab_fine_chi with the semantics of backend.h, run on the current CUDA device in float64 (or float32, below), and the functions below. Its
+   ak_slab_create, ak_slab_destroy, ak_slab_set_tables, ak_slab_solve and ak_slab_fine_chi with the semantics of backend.h, run on the current CUDA device in float64 (or float32, below), and the functions below. Its
    slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_DEVICE (else AK_E_DEVICE): initial and deviation are device

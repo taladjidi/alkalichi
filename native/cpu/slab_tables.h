@@ -91,6 +91,12 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
             first.inverse_outside + v * gg};
 }
 
+// s.generator from S at the nodes [n_nodes][n_defect][V][g][g] row-major (ak_slab_medium
+// generator): [V][n_nodes][n_defect][g][g] column-major blocks, flat node k = i n_defect + j.
+void copy_generator(const double* generator, SlabTables& s);
+// ak_slab_set_tables's host part: AK_E_ARG null generator, AK_E_ALIGN off the ABI alignment, else
+// copy_generator and prepared false (the next prepare inverts the new nodes).
+ak_status set_generator(SlabTables& s, const double* generator);
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
 // column-major tables. A medium of two intensity axes is AK_E_SHAPE unless two_axes (every library

@@ -202,3 +202,30 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
         return AK_E_MEMORY;
     }
 }
+
+extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator) {
+    try {
+        const std::shared_ptr<CudaSlab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
+        std::lock_guard<std::mutex> hold(found->busy);
+        CudaSlab& s = *found;
+        const ak_status status = set_generator(s, generator);
+        if (status == AK_OK) {
+            // into the device tables of create: the radial state keeps their addresses
+            const cudaStream_t stream = nullptr;
+            upload(s.wide.blocks.generator.get(), s.generator.data(), std::ssize(s.generator),
+                   stream);
+            upload(s.narrow.blocks.generator.get(), narrowed(s.generator).data(),
+                   std::ssize(s.generator), stream);
+            // the drives are formed again from the new S by the next solve
+            s.drives_thermal.clear();
+        }
+        return status;
+    } catch (const Failure& failure) {
+        return failure.status;
+    } catch (...) { // std::bad_alloc, or std::system_error from the lock
+        return AK_E_MEMORY;
+    }
+}

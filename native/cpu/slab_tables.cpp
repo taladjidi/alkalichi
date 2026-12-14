@@ -97,17 +97,12 @@ void transpose_block(int64_t g, const double* src, double* dst) {
     }
 }
 
-// S nodes [n_nodes][n_defect][V][g][g] row-major -> [V][n_nodes][n_defect][g][g] column-major
-// (flat node k = i n_defect + j); S0 likewise.
+// S0 [V][g][g] row-major -> column-major, after the generator (copy_generator).
 void copy_tables(const ak_slab_medium& m, SlabTables& s) {
-    const int64_t gg = s.n_ground * s.n_ground, n_k = s.n_nodes * s.n_defect;
-    s.generator.resize(static_cast<std::size_t>(s.n_velocity * n_k * gg));
+    const int64_t gg = s.n_ground * s.n_ground;
+    copy_generator(m.generator, s);
     s.outside.resize(static_cast<std::size_t>(s.n_velocity * gg));
     for (int64_t v = 0; v < s.n_velocity; ++v) {
-        for (int64_t k = 0; k < n_k; ++k) {
-            transpose_block(s.n_ground, m.generator + (k * s.n_velocity + v) * gg,
-                            s.generator.data() + (v * n_k + k) * gg);
-        }
         transpose_block(s.n_ground, m.outside + v * gg, s.outside.data() + v * gg);
     }
 }
@@ -136,6 +131,29 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
 }
 
 } // namespace
+
+void copy_generator(const double* generator, SlabTables& s) {
+    const int64_t gg = s.n_ground * s.n_ground, n_k = s.n_nodes * s.n_defect;
+    s.generator.resize(static_cast<std::size_t>(s.n_velocity * n_k * gg));
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t k = 0; k < n_k; ++k) {
+            transpose_block(s.n_ground, generator + (k * s.n_velocity + v) * gg,
+                            s.generator.data() + (v * n_k + k) * gg);
+        }
+    }
+}
+
+ak_status set_generator(SlabTables& s, const double* generator) {
+    if (generator == nullptr) {
+        return AK_E_ARG;
+    } else if (!aligned(generator)) {
+        return AK_E_ALIGN;
+    } else {
+        copy_generator(generator, s);
+        s.prepared = false;
+        return AK_OK;
+    }
+}
 
 void invert_block(int64_t g, double tau, const double* src, double* dst) {
     double a[MAX_GROUND * MAX_GROUND];

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 30 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 31 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -98,6 +98,12 @@ typedef struct {
 } ak_slab_medium;
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE; none with convolution) */
 ak_status ak_slab_destroy(ak_slab slab);
+/* Replaces S at the nodes of a slab by generator, of ak_slab_medium generator's shape and layout at create (the outside S0, the
+   nodes, the geometry and the convolution stay): the slab then solves as one created with it, bit for bit. Clears the
+   prepare (the next ak_slab_solve or ak_slab_prepare inverts the new nodes) and the drive table kept for the next solve.
+   AK_E_PLAN unknown slab, AK_E_ARG null generator, AK_E_ALIGN generator off the ABI alignment; the caller's array may be
+   freed on return. Metal and CUDA also refresh their device copies (float32 and float64). */
+ak_status ak_slab_set_tables(ak_slab slab, const double *generator);
 /* Per slab: dwell time tau (s) and the window's interpolation from the intensity, as pumping.py interpolation_weights:
    pixel w = [Wx][Wy] takes (1 - t) X[i] + t X[i + 1], with c = intensity[w] clamped to [0, I_(n_nodes-1)] (NaN stays
    NaN), i the number of I_1 .. I_(n_nodes-2) at most c, t = c / I_1 for i = 0, else log(c / I_i) / log(I_(i+1) / I_i).

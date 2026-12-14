@@ -801,7 +801,11 @@ share ($p$ = 1) they would be 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and 0.577 / 0
 a uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed
 point (`susceptibility.trapping_fixed_point`) to 7 × 10⁻⁵. Tier 1 (`Rates.trapping`, the
 fixed-$f$ closure) still counts the whole emission: its $f$ carries no Rayleigh share.
-Plane grids and two beams are not trapped yet.
+On a plane grid the window must hold the whole cell; the slab's emission and uptake are
+averaged over the photon annuli. On a 768² plane (Metal, M3 Max) the first slab takes 101 s
+and the next ones 1.5 s (2 to 4 evaluations). The closed rates are not converged in the
+grid: $\ln R_F$ moves by 0.27 between 64 and 256 radial nodes, and $R_F(0)$ by 13 % between
+256² and 768² plane pixels. Two beams are not trapped yet.
 
 ## What is left out
 

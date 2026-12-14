@@ -11,7 +11,7 @@ extern "C" {
 
 // clang-format off
 /* The Metal library _alkalichi_metal (native/metal, built on Apple when CMake's ALKALICHI_METAL is ON, the default there)
-   exports ak_slab_create, ak_slab_destroy, ak_slab_solve and ak_slab_fine_chi with the semantics of backend.h, run on the system's default Metal device in float32 (each class accepted on the
+   exports ak_slab_create, ak_slab_destroy, ak_slab_set_tables, ak_slab_solve and ak_slab_fine_chi with the semantics of backend.h, run on the system's default Metal device in float32 (each class accepted on the
    device by a measured margin or checked in float64 on the CPU), and the functions below. Its slab ids are its own: a CPU library id is unknown to it and vice versa.
    Differences from the CPU library:
    - ctx->memory must be AK_HOST (else AK_E_DEVICE), ctx->precision AK_F64: every array is host float64 memory; the
