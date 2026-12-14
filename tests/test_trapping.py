@@ -103,6 +103,11 @@ UNIFORM_SCALES = (
     2.0,
 )  # uniform absorption scales b of the k -> b k check: bleached, and above 1 (S table beyond the diameter)
 UNIFORM_SCALE_ATOL = 1e-11  # scale b vs absorption b k, P and escape (two S tables); measured 7.2e-13 (b = 0.1), 5.5e-14 (b = 2)
+CHORD_TABLE_ATOL = 1e-11  # shared chord table vs one per scale, P and escape; measured 2.3e-12 (Gaussian line, bleached core), 8.6e-13 on the record's 64-annulus D2 operators (s3-chord-error.log)
+TRAPPED_RATES_RTOL = (
+    1e-13  # relative; one product and quotient of the same M e, measured 7.4e-16
+)
+SHORT_TABLE = 0.5  # reach of a too-short chord table over the 2 R max(b) it needs
 BLEACHED_DEPTH = 0.9  # bleached core of the non-uniform checks, b(r) = 1 - BLEACHED_DEPTH exp(-BLEACHED_EXPONENT r^2 / SOURCE_WIDTH^2)
 BLEACHED_EXPONENT = (
     2.0  # dimensionless; SOURCE_WIDTH is a 1/e^2 radius, as for the Gaussian source
@@ -508,6 +513,47 @@ def test_uniform_scale_is_scaled_absorption(scale):
         got.transfer, want.transfer, rtol=0, atol=UNIFORM_SCALE_ATOL
     )
     np.testing.assert_allclose(got.escape, want.escape, rtol=0, atol=UNIFORM_SCALE_ATOL)
+
+
+def test_shared_chord_table_is_the_operator_own():
+    """A table built to 2 R max(UNIFORM_SCALES) serves the bleached core as its own does."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    scale = _bleached_scale(radius)
+    table = trapping.chord_table(2 * max(UNIFORM_SCALES), absorption, emission)
+    got = trapping.cylinder_operator(radius, 1.0, absorption, emission, scale, table)
+    want = trapping.cylinder_operator(radius, 1.0, absorption, emission, scale)
+    np.testing.assert_allclose(
+        got.transfer, want.transfer, rtol=0, atol=CHORD_TABLE_ATOL
+    )
+    np.testing.assert_allclose(got.escape, want.escape, rtol=0, atol=CHORD_TABLE_ATOL)
+
+
+def test_short_chord_table_raises():
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    table = trapping.chord_table(2 * SHORT_TABLE, absorption, emission)
+    with pytest.raises(ValueError, match="chord table reaches"):
+        trapping.cylinder_operator(radius, 1.0, absorption, emission, None, table)
+
+
+def test_trapped_rates_invert_the_uptake():
+    """With no transfer between components, R_F p_th,F b_F / Gamma = M_F e_F = e_F - s_F."""
+    absorption, emission = _gaussian_line(THICK_DEPTH)
+    radius = radial_grid(RADIAL_NODES, 1.0).r
+    scale = _bleached_scale(radius)
+    operator = trapping.cylinder_operator(radius, 1.0, absorption, emission, scale)
+    sources = np.stack([np.exp(-2 * radius**2 / SOURCE_WIDTH**2), np.ones(radius.size)])
+    excitation = trapping.component_holstein_solve([operator] * 2, sources, np.eye(2))
+    bleach, thermal = np.stack([scale, scale]), np.array([0.375, 0.625])
+    rates = trapping.trapped_rates([operator] * 2, excitation, bleach, thermal, 1.0)
+    np.testing.assert_allclose(
+        thermal[:, None] * bleach * rates,
+        excitation - sources,
+        rtol=TRAPPED_RATES_RTOL,
+    )
+    with pytest.raises(ValueError, match="need excitation"):
+        trapping.trapped_rates([operator] * 2, excitation, bleach[:1], thermal, 1.0)
 
 
 def test_scaled_photon_conservation():

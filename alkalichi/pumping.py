@@ -39,6 +39,7 @@ from alkalichi.liouvillian import (
     component_readouts,
     delta_m_sector,
     emission_rows,
+    ground_projectors,
     hermitian_maps,
 )
 from alkalichi.rates import most_probable_speed
@@ -1449,6 +1450,9 @@ class TrappedTable:
         laser: Rate of laser excitation through component F per unit Gamma, full values, eliminated
             like readout, times Omega and the Doppler weight; (n_c, count, count, n_v, n_F, n_g).
             At steady state sum_F decay_F . sigma = sum_F laser_F . sigma.
+        uptake: Net uptake a_F of the trapped light of each ground F per unit R_trap,F
+            (susceptibility.state_balance), full values, eliminated like readout and times the
+            Doppler weight; (n_c, count, count, n_v, n_F, n_g).
     """
 
     table: PumpingTable
@@ -1461,13 +1465,15 @@ class TrappedTable:
     trace: np.ndarray
     decay: np.ndarray
     laser: np.ndarray
+    uptake: np.ndarray
 
 
 def _photon_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
-    """Real rows (2 n_F, n_x) on the coordinates of sup: decay into each ground F, then Im of the component readouts.
+    """Real rows (3 n_F, n_x) on the coordinates of sup: decay into each ground F, Im of the component readouts, then the net uptake.
 
-    Both are restricted to the delta-m = 0 sector like sup.readout (liouvillian.component_readouts
-    sum to it, which is checked).
+    The first two are restricted to the delta-m = 0 sector like sup.readout
+    (liouvillian.component_readouts sum to it, which is checked); the uptake
+    -sum_(g in F) (T_F x)_g of susceptibility.state_balance is formed on sup's own coordinates.
 
     Raises:
         ValueError: If the component readouts do not sum to sup.readout[line].
@@ -1484,7 +1490,10 @@ def _photon_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
     if not np.allclose(components.sum(axis=0), readout, rtol=0, atol=READOUT_ATOL):
         raise ValueError("component readouts do not sum to sup.readout")
     else:
-        return np.concatenate([decay, components.imag])
+        ground = ground_projectors(basis).diagonal(axis1=1, axis2=2)
+        change = np.asarray(sup.trapping[line])[:, : ground.shape[1]]
+        uptake = -np.einsum("fn,fnx->fx", ground, change)
+        return np.concatenate([decay, components.imag, uptake])
 
 
 def _class_rows(omega, detuning, *, rows, rates: Rates, sup, line, slow, fast) -> Array:
@@ -1550,15 +1559,15 @@ def _photon_inputs(
 def _coarse_rows(
     coarse, pair, *, rates: Rates, photons: dict, weights, decay_rate: float
 ):
-    """Decay and laser rows (n_c, n_v, n_F, n_g) of the coarse PumpingTable at the trapping rates pair."""
+    """Decay, laser and uptake rows (n_c, n_v, n_F, n_g) of the coarse PumpingTable at the trapping rates pair."""
     at_pair = rates._replace(trapping=jnp.asarray(pair))
     rows = np.asarray(_node_rows(rates=at_pair, **photons)) @ coarse.orbit
     n_f = TRAPPED_GROUND_COUNT
     scale = weights[None, :, None, None]
     decay = scale * rows[:, :, :n_f]
     omega = photons["rabi"][:, None, None, None]
-    laser = LASER_FACTOR * scale * omega * rows[:, :, n_f:] / decay_rate
-    return decay, laser
+    laser = LASER_FACTOR * scale * omega * rows[:, :, n_f : 2 * n_f] / decay_rate
+    return decay, laser, scale * rows[:, :, 2 * n_f :]
 
 
 def build_trapped_table(
@@ -1613,7 +1622,7 @@ def build_trapped_table(
     decay_rate = float(basis.decay_rate[line])
     nodes = trapping_rate_nodes(decay_rate, rate_max, count)
     weights = doppler_mesh(table.n_velocity)[1]
-    coarse_tables, decays, lasers, photons = [], [], [], None
+    coarse_tables, decays, lasers, uptakes, photons = [], [], [], [], None
     for pair in [(a, b) for a in nodes for b in nodes]:
         at_pair = rates._replace(trapping=jnp.asarray(pair))
         build["rates"] = (
@@ -1624,7 +1633,7 @@ def build_trapped_table(
             raise ValueError("a coarse table reduces differently from the R = 0 table")
         if photons is None:
             photons = _photon_inputs(basis, line, rates, table, coarse.intensities)
-        decay, laser = _coarse_rows(
+        decay, laser, uptake = _coarse_rows(
             coarse,
             pair,
             rates=rates,
@@ -1635,11 +1644,12 @@ def build_trapped_table(
         coarse_tables.append(coarse)
         decays.append(decay)
         lasers.append(laser)
+        uptakes.append(uptake)
     generator, readout, trace = (
         _corrections([getattr(coarse, name) for coarse in coarse_tables], count)
         for name in ("generator", "readout", "trace")
     )
-    decay, laser = _stacked(decays, count), _stacked(lasers, count)
+    decay, laser, uptake = (_stacked(rows, count) for rows in (decays, lasers, uptakes))
     return TrappedTable(
         table,
         coarse_tables[0].intensities,
@@ -1651,6 +1661,7 @@ def build_trapped_table(
         trace,
         decay,
         laser,
+        uptake,
     )
 
 
@@ -1696,7 +1707,8 @@ def trapped_slice(trapped: TrappedTable, rates) -> tuple[Array, Array, Array, Ar
 
     Returns:
         generator (n_nodes, n_r, n_v, n_g, n_g), readout (n_nodes, n_r, n_v, n_g), trace likewise
-        and drive (S - S(0, 0)) p_th, (n_nodes, n_r, n_v, n_g).
+        and the trapping part of the drive, (S(I, R) - S(I, 0)) p_th, (n_nodes, n_r, n_v, n_g);
+        the slab's drive (S(I, R) - S(0, 0)) p_th adds the R = 0 table's own.
 
     Raises:
         ValueError: If a rate is negative, non-finite or above trapped.rate_max.

@@ -535,23 +535,32 @@ def _steady(generator, trace, source):
     )
 
 
-def _balance(trapped, local_rate):
-    """(laser, decay) rows of the table at R = 0, I = BALANCE_INTENSITY, per class, on its own steady state."""
+def _balance(trapped, local_rate, pair=(0, 0)):
+    """(laser + uptake . R / Gamma, decay) rows at the node rates pair, I = BALANCE_INTENSITY, per class, on its own steady state."""
     coarse = int(np.argmin(np.abs(trapped.intensities - BALANCE_INTENSITY)))
     full = int(np.argmin(np.abs(trapped.table.intensities - BALANCE_INTENSITY)))
     assert np.isclose(trapped.intensities[coarse], BALANCE_INTENSITY, rtol=1e-9)
     assert np.isclose(trapped.table.intensities[full], BALANCE_INTENSITY, rtol=1e-9)
-    generator, _, trace, _ = trapped_slice(trapped, np.zeros((2, 1)))
+    rates = trapped.rates[list(pair)]
+    generator, _, trace, _ = trapped_slice(trapped, rates[:, None])
     trace = np.asarray(trace)[full, 0]
     source = np.broadcast_to(local_rate * trapped.table.thermal, trace.shape)
     sigma = _steady(np.asarray(generator)[full, 0], trace, source)
-    decay = np.einsum("vfg,vg->v", trapped.decay[coarse, 0, 0], sigma)
-    laser = np.einsum("vfg,vg->v", trapped.laser[coarse, 0, 0], sigma)
-    return laser, decay
+    rows = (trapped.decay, trapped.laser, trapped.uptake)
+    decay, laser, uptake = (
+        np.einsum("vfg,vg->vf", row[(coarse, *pair)], sigma) for row in rows
+    )
+    return laser.sum(-1) + uptake @ rates / trapped.decay_rate, decay.sum(-1)
 
 
 def test_trapped_rows_balance_photons(trapped):
     laser, decay = _balance(trapped, 0.0)
+    np.testing.assert_allclose(laser, decay, rtol=BALANCE_RTOL)
+
+
+def test_trapped_rows_balance_photons_with_trapping(trapped):
+    """Laser and trapping excitation R_F a_F / Gamma (the uptake rows) feed the decay at R > 0."""
+    laser, decay = _balance(trapped, 0.0, TRAPPED_NODE_PAIR)
     np.testing.assert_allclose(laser, decay, rtol=BALANCE_RTOL)
 
 

@@ -3,13 +3,14 @@ import functools
 import inspect
 import math
 import re
+from typing import Any
 from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, native, nonlocal_chi
+from alkalichi import cuda, native, nonlocal_chi, trapping
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
@@ -19,6 +20,7 @@ from alkalichi.constants import (
     VELOCITY_CHANGING_CROSS_SECTION,
 )
 from alkalichi.doppler import doppler_mesh
+from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     EXTRAPOLATION_HISTORY,
@@ -30,8 +32,10 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     START_SCALE_RANGE,
     SUMS_HELD,
+    TRAPPING_METHODS,
     SlabState,
     Transport,
+    TrappingClosure,
     _deviations,
     _drive_norms,
     _extrapolate,
@@ -39,6 +43,8 @@ from alkalichi.nonlocal_chi import (
     _intensity_sum,
     _library_start,
     _next_state,
+    _photon_side,
+    _photon_sources,
     _slab_data,
     _solve,
     _start_coefficients,
@@ -46,8 +52,20 @@ from alkalichi.nonlocal_chi import (
     default_transport,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table, build_two_beam_table
+from alkalichi.pumping import (
+    WAIST_FOR_RATES,
+    build_pumping_table,
+    build_trapped_table,
+    build_two_beam_table,
+    production_basis,
+    trapped_slice,
+)
 from alkalichi.rates import number_density
+from alkalichi.susceptibility import (
+    collision_rates,
+    core_detuning,
+    trapping_fixed_point,
+)
 from conftest import (
     D2_WAVELENGTH,
     OWNER_DETUNING as DETUNING,
@@ -163,6 +181,30 @@ FAR_START_PLANE_RATIO = 1e-20  # that of the FAR_START_WINDOW plane: from 1e-24 
 PLANE_AXIS = np.linspace(
     -1e-3, 1e-3, 4
 )  # m; a 4 x 4 window, any size does: only the sum's order is tested
+TRAPPED_COUNT = 21  # Chebyshev nodes per rate of the trapped tests' table; the JAX slab stalls at 3.7e-5 with 5 (s3-smoke.log)
+TRAPPED_VELOCITIES = 13  # Doppler nodes; their weights sum to 1 + 1e-4 (3.4 at 3, which stretches the chord tables)
+TRAPPED_GRID: dict[str, Any] = {
+    "intensity_min": 1e3,
+    "intensity_max": 1e6,
+    "points_per_decade": 1,
+    "trapping_points_per_decade": 1,
+}  # W/m^2; coarse and full grid share the nodes, so a node intensity reads no interpolation
+TRAPPED_PIXELS = radial_grid(64, 25e-3)  # m; radial grid of the trapped tests
+LOCAL_NODES = (1, 2, 3)  # table nodes (1e3, 1e4, 1e5 W/m^2) of the local-limit test
+LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 4.4e-5, 7.1e-5, 2.1e-5 at the LOCAL_NODES, native and jax alike (closure tolerance 1e-5 on ln Phi - ln R; s3-test-measure.log)
+THIN_SCALE = 1e-8  # absorption scale of the thin-vapour test: k0 R ~ 1e-4
+THIN_PHOTON_NODES = 16  # photon nodes of the thin-vapour test
+THIN_RTOL = 3e-5  # closed R vs first flight; measured 9.3e-6 (O(k R) 7e-6 from 7.3e-4 at scale 1e-6, and the closure tolerance; s3-limits-emission.log)
+TRAPPED_POWER = 5.0  # W; the record beam
+MARCH_PHOTON_NODES = 8  # photon nodes of the warm-march test: its cold slab takes 49-51 evaluations, 2 x 2 x 8 of them its Jacobian
+MARCH_SLABS = 3  # slabs of the warm-march test
+MARCH_POWER_RATIO = (
+    0.97  # power ratio of its consecutive slabs, as after 3 % absorption
+)
+WARM_CLOSURE_ATOL = (
+    2 * SOLVE_TOLERANCE
+)  # ln R of a warm closure vs a cold one, each to SOLVE_TOLERANCE; measured 1.95e-6 native, 1.50e-6 jax (s3-test-measure.log)
+DRIFT = 0.1  # ln R drift of the restart test
 EXTRAPOLATORS = [
     pytest.param((jnp, _extrapolate), id="jax"),
     pytest.param(
@@ -962,3 +1004,179 @@ def test_axial_redistribution_needs_jax(method):
     medium = nonlocal_medium(plane_grid(x, x, math.inf), CONSERVING_TABLE, transport)
     with pytest.raises(ValueError, match="axial_redistribution needs 'jax'"):
         chi_map(medium, np.ones((4, 4)), method=method)
+
+
+@pytest.fixture(scope="module")
+def trapped():
+    """TrappedTable at 150 C, -2.5 GHz on a 3-decade grid, local rate the transit at WAIST."""
+    local_rate = float(
+        collision_rates(production_basis(), "D2", TEMPERATURE, WAIST).transit
+    )
+    return build_trapped_table(
+        TEMPERATURE,
+        DETUNING,
+        count=TRAPPED_COUNT,
+        local_rate=local_rate,
+        n_velocity=TRAPPED_VELOCITIES,
+        **TRAPPED_GRID,
+    )
+
+
+@pytest.mark.parametrize("method", RADIAL_METHODS)
+def test_untrapped_medium_has_no_closure(method):
+    medium = nonlocal_medium(
+        RADIAL, transit_table(), default_transport(transit_table())
+    )
+    _, state = chi_map(medium, np.full(RADIAL.r.size, 1e4), method=method)
+    assert medium.trapping is None
+    assert state.trapping is None
+
+
+def test_trapped_medium_rejects_other_methods_and_grids(trapped):
+    transport = default_transport(trapped.table)
+    medium = nonlocal_medium(TRAPPED_PIXELS, trapped.table, transport, trapping=trapped)
+    with pytest.raises(ValueError, match="has no trapped slab"):
+        chi_map(medium, np.full(TRAPPED_PIXELS.r.size, 1e4), method="cuda")
+    x = np.linspace(-1e-3, 1e-3, 4)
+    with pytest.raises(ValueError, match="radial grid"):
+        nonlocal_medium(
+            plane_grid(x, x, math.inf),
+            trapped.table,
+            dataclasses.replace(transport, cell_radius=math.inf),
+            trapping=trapped,
+        )
+    with pytest.raises(ValueError, match=r"table = trapping\.table"):
+        nonlocal_medium(TRAPPED_PIXELS, transit_table(), transport, trapping=trapped)
+
+
+@pytest.mark.parametrize("method", TRAPPING_METHODS)
+@pytest.mark.parametrize("node", LOCAL_NODES)
+def test_uniform_local_trapping_is_tier_one(trapped, node, method):
+    """No transport, uniform beam, one photon annulus: the closed rates are tier 1's fixed point.
+
+    The one-annulus operator makes the trapping local, R_F a_F = (1 - g_F) Gamma e_F with g_F
+    its escape factor at the closed bleach; trapping_fixed_point solves the same balance.
+    """
+    intensity = float(trapped.table.intensities[node])
+    transport = Transport(0.0, 1e5, CELL_RADIUS)
+    medium = nonlocal_medium(
+        TRAPPED_PIXELS, trapped.table, transport, trapping=trapped, photon_nodes=1
+    )
+    _, state = chi_map(medium, np.full(TRAPPED_PIXELS.r.size, intensity), method=method)
+    photon, closure = medium.trapping, state.trapping
+    assert photon is not None and closure is not None
+    escape = [
+        trapping.escape_factor(
+            trapping.cylinder_operator(photon.radius, CELL_RADIUS, k, e, b)
+        )
+        for k, e, b in zip(
+            photon.absorption, photon.emission, closure.bleach, strict=True
+        )
+    ]
+    basis = production_basis()
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST_FOR_RATES)._replace(
+        transit=jnp.asarray(trapped.table.local_rate)
+    )
+    fixed = trapping_fixed_point(
+        intensity,
+        factor=jnp.asarray(1 - np.array(escape)),
+        basis=basis,
+        sup=build_superoperators(basis),
+        line="D2",
+        delta=core_detuning(basis, DETUNING),
+        rates=rates,
+        mesh=tuple(jnp.asarray(a) for a in doppler_mesh(TRAPPED_VELOCITIES)),
+    )
+    np.testing.assert_allclose(
+        closure.rates[:, 0], np.asarray(fixed.rate), rtol=LOCAL_RTOL
+    )
+
+
+def test_thin_vapour_trapping_is_first_flight(trapped):
+    """At k0 R << 1 each photon is absorbed at most once: R_F = Gamma M_F d_F / p_th,F, d the emission."""
+    basis = build_basis("Rb87", ("D2",), "hyperfine")
+    spectra = trapping.component_spectra(
+        basis,
+        build_superoperators(basis),
+        "D2",
+        collision_rates(basis, "D2", TEMPERATURE, WAIST_FOR_RATES),
+    )
+    thin = [
+        spectrum._replace(absorption=THIN_SCALE * spectrum.absorption)
+        for spectrum in spectra
+    ]
+    transport = default_transport(trapped.table)
+    medium = dataclasses.replace(
+        nonlocal_medium(TRAPPED_PIXELS, trapped.table, transport),
+        trapping=_photon_side(
+            trapped, THIN_PHOTON_NODES, TRAPPED_PIXELS, CELL_RADIUS, thin
+        ),
+    )
+    intensity = np.asarray(gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST))
+    _, state = chi_map(medium, intensity, method="jax")
+    photon, closure = medium.trapping, state.trapping
+    assert photon is not None and closure is not None
+    rates = closure.rates
+    tables = trapped_slice(trapped, np.concatenate([rates[:, :1], rates], axis=1))[:3]
+    (emission,) = _photon_sources(
+        medium, photon, intensity, rates, (state.deviation, tables), (trapped.decay,)
+    )
+    first = np.array(
+        [
+            trapping.reabsorbed(
+                trapping.cylinder_operator(photon.radius, CELL_RADIUS, k, e), d
+            )
+            for k, e, d in zip(
+                photon.absorption, photon.emission, emission, strict=True
+            )
+        ]
+    )
+    np.testing.assert_allclose(
+        rates, trapped.decay_rate * first / photon.thermal[:, None], rtol=THIN_RTOL
+    )
+
+
+def test_restart_keeps_the_trapping_closure_and_drops_its_drift():
+    rates = np.ones((2, 3))
+    closure = TrappingClosure(
+        rates, rates, 0.0, 1, 0.0, 0.0, np.eye(6), np.full((2, 3), DRIFT)
+    )
+    restarted = SlabState(np.ones(2), 0.0, trapping=closure).restart().trapping
+    assert restarted is not None
+    for got, want in zip(restarted[:-1], closure[:-1], strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert not np.any(restarted.drift)
+
+
+@pytest.mark.parametrize("method", TRAPPING_METHODS)
+def test_warm_trapped_march_closes_in_fewer_evaluations(trapped, method):
+    """Each slab started from the last one's rates, Jacobian and drift closes as a cold start does.
+
+    A dark slab after them has no trapping, as a cold dark slab.
+    """
+    medium = nonlocal_medium(
+        TRAPPED_PIXELS,
+        trapped.table,
+        default_transport(trapped.table),
+        trapping=trapped,
+        photon_nodes=MARCH_PHOTON_NODES,
+    )
+    state, closures = None, []
+    for slab in range(MARCH_SLABS):
+        intensity = gaussian(
+            TRAPPED_PIXELS.r, TRAPPED_POWER * MARCH_POWER_RATIO**slab, WAIST
+        )
+        _, state = chi_map(medium, intensity, state, method=method)
+        closures.append(state.trapping)
+    _, cold = chi_map(medium, intensity, method=method)
+    _, dark = chi_map(medium, np.zeros(TRAPPED_PIXELS.r.size), state, method=method)
+    assert cold.trapping is not None and dark.trapping is not None
+    assert all(c is not None and c.residual <= SOLVE_TOLERANCE for c in closures)
+    first, *warm = [c.evaluations for c in closures if c is not None]
+    assert max(warm) < first
+    last = closures[-1]
+    assert last is not None and np.all(last.drift != 0)
+    np.testing.assert_allclose(
+        np.log(last.rates), np.log(cold.trapping.rates), rtol=0, atol=WARM_CLOSURE_ATOL
+    )
+    assert not np.any(dark.trapping.rates)

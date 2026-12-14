@@ -75,6 +75,7 @@ CHORD_POINTS = (
 )
 CHORD_CHUNK = 200  # s points per flight_integral call while tabulating S (memory: CHORD_CHUNK x spectrum size)
 CHORD_NODES = 4  # Gauss-Legendre lines per annulus, in u with y = b_out - (b_out - b_in) u^2, which removes the sqrt(b_out - y) of the chord length
+CHORD_REACH_RTOL = 1e-12  # relative; a chord table built to 2 R max(b) serves that scale despite the rounding of exp(log(longest))
 UNIT_SCALE = 1.0  # dimensionless; absorption scale b of the unbleached vapour (k itself), the default of cylinder_operator
 READOUT_ATOL = 1e-12  # units of <J||er||J'>; component readout rows vs the line's readout (rounding of the same products, entries <= 1)
 
@@ -383,7 +384,12 @@ def _log_table(table: interpolate.CubicSpline, x) -> np.ndarray:
 
 
 def cylinder_operator(
-    radius: np.ndarray, cell_radius: float, absorption, emission, scale=None
+    radius: np.ndarray,
+    cell_radius: float,
+    absorption,
+    emission,
+    scale=None,
+    table: interpolate.CubicSpline | None = None,
 ) -> CylinderOperator:
     """Collision probabilities between the annuli centred on the radial nodes, absorbing wall.
 
@@ -409,13 +415,17 @@ def cylinder_operator(
         emission: Emission weights phi_j dnu_j, (m,), summing to 1.
         scale: Absorption scale b_i > 0 of each annulus, (n,), or None for UNIT_SCALE
             everywhere (absorption k itself).
+        table: S(s) of the same absorption and emission from chord_table, reused across
+            scales; None tabulates it up to 2 cell_radius max(b) (most of the cost: 0.30 of
+            0.34 s at 64 annuli on the 4717-frequency D2 grid, s3-chord-time.log).
 
     Returns:
         The CylinderOperator.
 
     Raises:
-        ValueError: If the nodes are not increasing inside (0, cell_radius), or the scale
-            is not finite and positive on every node.
+        ValueError: If the nodes are not increasing inside (0, cell_radius), the scale is
+            not finite and positive on every node, or a table stops short of
+            2 cell_radius max(b).
     """
     radius = np.asarray(radius, dtype=float)
     if not (radius[0] > 0 and radius[-1] < cell_radius and np.all(np.diff(radius) > 0)):
@@ -426,7 +436,12 @@ def cylinder_operator(
         bounds = np.concatenate([[0.0], (radius[1:] + radius[:-1]) / 2, [cell_radius]])
     scale = _absorption_scale(scale, radius.size)
     longest = 2 * cell_radius * np.max(scale, initial=UNIT_SCALE)
-    table = _chord_table(longest, absorption, emission)
+    if table is None:
+        table = chord_table(longest, absorption, emission)
+    elif longest > np.exp(table.x[-1]) * (1 + CHORD_REACH_RTOL):
+        raise ValueError(
+            f"the chord table reaches {np.exp(table.x[-1]):.6g} m, the operator needs {longest:.6g} m"
+        )
     n = radius.size
     nodes, weights = np.polynomial.legendre.leggauss(CHORD_NODES)
     flux = np.zeros((n, n + 1))  # emitter annulus x (absorber annulus, then the wall)
@@ -471,8 +486,21 @@ def _absorption_scale(scale, count: int) -> np.ndarray:
         return scale
 
 
-def _chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline:
-    """Cubic spline of ln S against ln s, s from CHORD_FLOOR to longest, from flight_integral."""
+def chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline:
+    """Cubic spline of ln S against ln s, s from CHORD_FLOOR to longest, from flight_integral.
+
+    cylinder_operator takes it for any scale with 2 R max(b) <= longest: on the 64-annulus
+    D2 operators, one table to 2 R W / p_th,F (W the Doppler weights' sum) against one per scale moves no probability by
+    more than CHORD_TABLE_ATOL (tests/test_trapping.py).
+
+    Args:
+        longest: Longest flight s, m.
+        absorption: Absorption coefficients k_j > 0, 1/m, (m,).
+        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
+
+    Returns:
+        The spline.
+    """
     distance = np.geomspace(CHORD_FLOOR, longest, CHORD_POINTS)
     flight = np.concatenate(
         [
@@ -489,7 +517,7 @@ def _line_probabilities(
     """Flux between the annuli crossed by the line of impact parameter y, and their lengths.
 
     Args:
-        table: S(s) spline from _chord_table.
+        table: S(s) spline from chord_table.
         bounds: Annulus boundaries from the innermost annulus the line crosses to the wall,
             (count + 1,), with bounds[0] <= y < bounds[1].
         y: Impact parameter, m.
@@ -763,6 +791,51 @@ def mixed_component_solve(
         excited[counts[0] * size :].reshape(counts[1], size),
     )
     return transfers[0].T @ origins[0], transfers[1].T @ origins[1]
+
+
+def trapped_rates(
+    operators: Sequence[CylinderOperator],
+    excitation: np.ndarray,
+    bleach: np.ndarray,
+    thermal: np.ndarray,
+    decay_rate: float,
+) -> np.ndarray:
+    """Gross trapping rates R_F = Gamma (M_F e_F) / (p_th,F b_F) of each component, per annulus.
+
+    Gamma M_F e_F is the net absorption rate of component F per atom (component_holstein_solve);
+    the atoms in F take it up at R_F a_F with a_F = p_th,F b_F (the net uptake,
+    susceptibility.TrappingBalance, and b_F the absorption scale of the bleached operator), so
+    R_F is the rate that rates.trapping takes.
+
+    Args:
+        operators: Collision probabilities of each component on the same annuli, ascending F,
+            built with the absorption scale bleach[F].
+        excitation: e_F from component_holstein_solve, (n_F, n).
+        bleach: Absorption scale b_F > 0 of each annulus, (n_F, n).
+        thermal: Thermal population p_th,F of each ground F, (n_F,).
+        decay_rate: Gamma of the line, s^-1.
+
+    Returns:
+        R_F, s^-1, (n_F, n).
+
+    Raises:
+        ValueError: If the excitation, bleach and thermal shapes do not match the operators.
+    """
+    count, size = len(operators), operators[0].area.size
+    if (np.shape(excitation), np.shape(bleach), np.shape(thermal)) != (
+        (count, size),
+        (count, size),
+        (count,),
+    ):
+        raise ValueError(
+            f"need excitation and bleach ({count}, {size}) and thermal ({count},); got "
+            f"{np.shape(excitation)}, {np.shape(bleach)}, {np.shape(thermal)}"
+        )
+    else:
+        net = np.array(
+            [reabsorbed(op, e) for op, e in zip(operators, excitation, strict=True)]
+        )
+    return decay_rate * net / (np.asarray(thermal)[:, None] * bleach)
 
 
 def reabsorbed(operator: CylinderOperator, excitation: np.ndarray) -> np.ndarray:

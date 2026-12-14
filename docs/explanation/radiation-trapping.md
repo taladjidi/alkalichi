@@ -781,6 +781,24 @@ infinite, so nothing depends on $z$. Tier 1 has no atomic transport, `Rates.trap
 the trapped light as flat across each ground F, and nothing here holds beyond the entrance,
 where the laser has decayed.
 
+**In tier 2.** `nonlocal_medium(..., trapping=trapped_table)` closes the same per-component
+balance slab by slab, with the ballistic transport of the atoms, on a radial grid and a
+one-beam table (`pumping.build_trapped_table`). The unknowns are $\ln R_F$ on
+`photon_nodes` annuli (64 by default); each step of a quasi-Newton (Broyden) iteration is
+one slab solve at those rates (`pumping.trapped_slice`) and one photon solve. The photon
+side takes the slab's own decay into each F (the `decay` rows of the table) as the emission
+and bleaches each component by $b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows, so at
+the fixed point $R_F\,a_F = \Gamma\,M_F d_F$ holds with no branching model: $C$ only carries
+the multiple scattering of the iterates. The emission spectrum is the Voigt one. The closed
+rates go to `SlabState.trapping` and start the next slab. On eight slabs at the entrance of
+the working point (5 W, −2.5 GHz, 256 radial nodes) the first slab takes 139 evaluations, a
+finite-difference Jacobian among them (25 s on an M3 Max), and the next ones 3 to 7
+(0.5 to 1.2 s). On the axis $R_F$ = 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and
+$b_F$ = 0.577 / 0.064, near the upper end of the Voigt column above. With a uniform beam,
+no transport and one photon annulus, the closure gives the tier-1 fixed point
+(`susceptibility.trapping_fixed_point`) to 7 × 10⁻⁵. Plane grids and two beams are not
+trapped yet.
+
 ## What is left out
 
 The model leaves out, by choice or because the needed data are missing:
@@ -852,8 +870,8 @@ The model leaves out, by choice or because the needed data are missing:
   $\chi_\mathrm{D1}$ changes sign in three of the four cases. The cross-F terms of the
   earlier whole-line operator moved $\chi$ by 6e-4 at most, so the difference is the
   per-component photon balance, which is larger than fine-structure mixing. The
-  per-component solve exists only in that record, at the working point; the tables carry
-  only the local closure at a fixed $f_F$.
+  per-component solve runs in that record and in a trapped tier-2 slab ("Fed back into
+  tier 1"); the pumping tables alone carry only the local closure at a fixed $f_F$.
 - **Wall reflections.** The walls absorb every photon here. A glass wall reflects
   $((n_\mathrm{g}-1)/(n_\mathrm{g}+1))^2$ = 4 % per surface at normal incidence for an index
   $n_\mathrm{g}$ = 1.5, more at grazing incidence, which would raise the
