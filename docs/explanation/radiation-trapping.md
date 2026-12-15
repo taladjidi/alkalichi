@@ -797,10 +797,8 @@ slab. On eight slabs at the entrance of the working point (5 W, −2.5 GHz, 256 
 64 photon nodes, $p$ = 0.632) the first slab takes 137 evaluations, a finite-difference
 Jacobian among them (26 s on an M3 Max), and the next ones 2 to 6 (0.4 to 1.1 s). On the
 axis $R_F$ = 1.87 × 10⁷ / 1.69 × 10⁸ s⁻¹ and $b_F$ = 0.839 / 0.091; without the Rayleigh
-share ($p$ = 1) they would be 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and 0.577 / 0.064. With $p$ = 1,
-a uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed
-point (`susceptibility.trapping_fixed_point`) to 7 × 10⁻⁵. Tier 1 (`Rates.trapping`, the
-fixed-$f$ closure) still counts the whole emission: its $f$ carries no Rayleigh share.
+share ($p$ = 1) they would be 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and 0.577 / 0.064. With a uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed
+point (`susceptibility.trapping_fixed_point`, the fixed-$f$ closure, which applies the same share $p$) to 3 × 10⁻⁵.
 On a plane grid the window must hold the whole cell; the slab's emission and uptake are
 averaged over the photon annuli. On a 768² plane (Metal, M3 Max) the first slab takes 101 s
 and the next ones 1.5 s (2 to 4 evaluations). The closed rates are not converged in the

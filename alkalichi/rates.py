@@ -89,6 +89,22 @@ def self_broadening_rate(line_name: str, line: LineData, density):
     )
 
 
+def redistributed_share(decay_rate, self_broadening):
+    """Share p = Gamma_self / (Gamma + Gamma_self) of the laser-excited emission that trapping takes.
+
+    Self-broadening collisions redistribute that share onto the line; the rest is Rayleigh light
+    at the laser frequency, not trapped (docs/explanation/radiation-trapping.md, The source).
+
+    Args:
+        decay_rate: Natural decay rate Gamma of the line, s^-1.
+        self_broadening: Self-broadening rate Gamma_self, rad/s (FWHM).
+
+    Returns:
+        p, between 0 and 1.
+    """
+    return self_broadening / (decay_rate + self_broadening)
+
+
 def transit_rate(temperature, mass, waist):
     """Transit rate of atoms crossing a Gaussian beam of waist w, 1/e^2 intensity radius (Sagle 1996).
 

@@ -191,7 +191,7 @@ TRAPPED_GRID: dict[str, Any] = {
 }  # W/m^2; coarse and full grid share the nodes, so a node intensity reads no interpolation
 TRAPPED_PIXELS = radial_grid(64, 25e-3)  # m; radial grid of the trapped tests
 LOCAL_NODES = (1, 2, 3)  # table nodes (1e3, 1e4, 1e5 W/m^2) of the local-limit test
-LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 4.4e-5, 7.1e-5, 2.1e-5 at the LOCAL_NODES, native and jax alike (closure tolerance 1e-5 on ln Phi - ln R; s3-test-measure.log)
+LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 1.8e-5, 8.6e-6, 2.8e-5 at the LOCAL_NODES with p = 0.632, native, jax and metal alike (closure tolerance 1e-5 on ln Phi - ln R; p2-tests.log, 2026-12-15)
 THIN_SCALE = 1e-8  # absorption scale of the thin-vapour test: k0 R ~ 1e-4
 THIN_PHOTON_NODES = 16  # photon nodes of the thin-vapour test
 THIN_RTOL = 3e-5  # closed R vs first flight; measured 9.3e-6 (O(k R) 7e-6 from 7.3e-4 at scale 1e-6, and the closure tolerance; s3-limits-emission.log)
@@ -1147,16 +1147,13 @@ def test_uniform_local_trapping_is_tier_one(trapped, node, method):
     """No transport, uniform beam, one photon annulus: the closed rates are tier 1's fixed point.
 
     The one-annulus operator makes the trapping local, R_F a_F = (1 - g_F) Gamma e_F with g_F
-    its escape factor at the closed bleach; trapping_fixed_point solves the same balance.
+    its escape factor at the closed bleach and e_F the emission with the Rayleigh share p;
+    trapping_fixed_point solves the same balance at f_F = 1 - g_F, with its own default p.
     """
     intensity = float(trapped.table.intensities[node])
     transport = Transport(0.0, 1e5, CELL_RADIUS)
     medium = nonlocal_medium(
         TRAPPED_PIXELS, trapped.table, transport, trapping=trapped, photon_nodes=1
-    )
-    # tier 1 has no Rayleigh share: p = 1
-    medium = dataclasses.replace(
-        medium, trapping=medium.trapping._replace(redistributed=1.0)
     )
     _, state = chi_map(medium, np.full(TRAPPED_PIXELS.r.size, intensity), method=method)
     photon, closure = medium.trapping, state.trapping
@@ -1193,7 +1190,7 @@ def test_local_trapping_scales_only_the_laser_emission(trapped):
 
     d is the slab's emission and a its uptake on the closed state, T the transfer, g_F the
     escape factor at the closed bleach. Only the laser emission d - T^T (R a / Gamma) takes the
-    share p; the trapping-excited emission T^T (R a / Gamma) stays whole. At p = 1 this is
+    share p; the trapping-excited emission T^T (R a / Gamma) stays whole. This is
     the tier-1 balance of test_uniform_local_trapping_is_tier_one.
     """
     intensity = float(trapped.table.intensities[LOCAL_NODES[0]])

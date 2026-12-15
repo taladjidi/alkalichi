@@ -62,7 +62,11 @@ from alkalichi.pumping import (
     trapped_slice,
     trapping_weights,
 )
-from alkalichi.rates import number_density, spin_exchange_rate
+from alkalichi.rates import (
+    number_density,
+    redistributed_share,
+    spin_exchange_rate,
+)
 from alkalichi.susceptibility import collision_rates
 
 RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes on RADIAL_THREADS 62.6 ms against 63.1 at 192, 76.5 at 256 (M3 Max, 2026-12-11, HODLR convolution: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes; at 16 threads 256 was fastest, 200 ms against 245 at 64, 214 at 512, 283 at 2048)
@@ -2676,8 +2680,9 @@ def _photon_side(
         / (decay_rate + table.local_rate)
         * component_transfer(basis, table.line),
         thermal=thermal,
-        redistributed=float(rates.self_broadening)
-        / (decay_rate + float(rates.self_broadening)),
+        redistributed=float(
+            redistributed_share(decay_rate, float(rates.self_broadening))
+        ),
         annuli=None
         if isinstance(grid, RadialGrid)
         else _annuli(pixels[pixels < cell_radius], radius, cell_radius),

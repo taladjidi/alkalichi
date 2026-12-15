@@ -13,11 +13,13 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     build_full_superoperators,
     build_superoperators,
+    component_transfer,
     ground_projectors,
 )
 from alkalichi.rates import (
     most_probable_speed,
     number_density,
+    redistributed_share,
     self_broadening_rate,
     spin_exchange_rate,
     transit_rate,
@@ -55,6 +57,9 @@ RB87_D2 = build_basis("Rb87", ("D2",), "hyperfine")
 RB85_D2 = build_basis("Rb85", ("D2",), "hyperfine")
 SUP = build_superoperators(RB87_D2)
 RATES = collision_rates(RB87_D2, "D2", T_OWNER, WAIST)
+SHARE = float(
+    redistributed_share(RB87_D2.decay_rate["D2"], RATES.self_broadening)
+)  # p of trapping_fixed_point's default at RATES
 NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 NATURAL_RATES = collision_rates(
     RB87_D2, "D2", T_OWNER, WAIST, isotope_fraction=NATURAL_FRACTION
@@ -429,6 +434,18 @@ def _closure_rate(factor):
     return point.rate
 
 
+def _trapped_emission(factor, point, balance, share):
+    """f_F Gamma (p <e_F> + (1 - p) sum_G T[G, F] R_G <a_G> / Gamma) at RATES on RB87_D2, T = q C."""
+    gamma = RB87_D2.decay_rate["D2"]
+    pumped = np.asarray(point.rate * balance.uptake)
+    transfer = (
+        gamma / (gamma + float(RATES.transit)) * component_transfer(RB87_D2, "D2")
+    )
+    return np.asarray(factor) * (
+        share * gamma * np.asarray(balance.decay) + (1 - share) * transfer.T @ pumped
+    )
+
+
 def _closure_total(factor):
     """Sum over F of the fixed-point R_trap,F, a scalar for jax.grad."""
     return jnp.sum(_closure_rate(factor))
@@ -448,14 +465,17 @@ def test_closure_jvp_in_factor_matches_finite_difference():
         jax.grad(_closure_total)(CLOSURE_FACTOR)
 
 
+@pytest.mark.parametrize("share", (1.0, SHARE))
 @pytest.mark.parametrize(("detuning_lab", "intensity", "factor"), CLOSURE_HARD_POINTS)
-def test_closure_holds_the_photon_balance(detuning_lab, intensity, factor):
-    """R_trap,F <a_F> = f Gamma <e_F> at the returned rates, which are positive and flagged converged."""
+def test_closure_holds_the_photon_balance(detuning_lab, intensity, factor, share):
+    """R_trap,F <a_F> = f Gamma e_F at the returned rates, with the whole emission (p = 1) and with the Rayleigh share; the rates are positive and flagged converged."""
     kwargs = _kwargs(detuning_lab)
-    point = trapping_fixed_point(intensity, factor=factor, **kwargs)
+    point = trapping_fixed_point(
+        intensity, factor=factor, redistributed=share, **kwargs
+    )
     trapped = {**kwargs, "rates": RATES._replace(trapping=point.rate)}
     balance = trapping_balance(intensity, **trapped)
-    emitted = factor * RB87_D2.decay_rate["D2"] * np.asarray(balance.decay)
+    emitted = _trapped_emission(factor, point, balance, share)
     assert bool(point.converged)
     assert np.all(np.asarray(point.rate) > 0)
     np.testing.assert_allclose(
@@ -473,20 +493,20 @@ def test_closure_per_f_factor():
     assert bool(point.converged)
     assert float(point.rate[1]) == 0.0
     assert float(point.rate[0] * balance.uptake[0]) == pytest.approx(
-        PER_F_FACTORS[0] * RB87_D2.decay_rate["D2"] * float(balance.decay[0]),
+        _trapped_emission(PER_F_FACTORS, point, balance, SHARE)[0],
         rel=CLOSURE_BALANCE_RTOL,
     )
 
 
 @pytest.mark.parametrize("factors", SPREAD_FACTORS)
 def test_closure_balances_every_f(factors):
-    """Each F balanced to CLOSURE_BALANCE_RTOL of its own f_F Gamma <e_F>, however small its rate."""
+    """Each F balanced to CLOSURE_BALANCE_RTOL of its own f_F Gamma (p <e_F> + (1 - p) <e_F^trap>), however small its rate."""
     kwargs = _kwargs(-2e9)
     point = trapping_fixed_point(TRAPPING_INTENSITY, factor=factors, **kwargs)
     balance = trapping_balance(
         TRAPPING_INTENSITY, **{**kwargs, "rates": RATES._replace(trapping=point.rate)}
     )
-    emitted = np.asarray(factors) * RB87_D2.decay_rate["D2"] * np.asarray(balance.decay)
+    emitted = _trapped_emission(factors, point, balance, SHARE)
     assert bool(point.converged)
     np.testing.assert_allclose(
         np.asarray(point.rate * balance.uptake), emitted, rtol=CLOSURE_BALANCE_RTOL
@@ -511,13 +531,16 @@ def _fake_balance(*, rate, uptake):
 
 
 @pytest.mark.parametrize("uptake", FAKE_UPTAKES)
-def test_closure_fallback_never_converges(uptake):
-    """<a_F> = 0 sends the fixed-point fallback to R = inf, which ends the loop; <a_F> < 0 settles at R < 0. Neither is converged."""
+@pytest.mark.parametrize("share", (1.0, SHARE))
+def test_closure_fallback_never_converges(uptake, share):
+    """<a_F> = 0 sends the fixed-point fallback to R = inf, which ends the loop; <a_F> < 0 settles at R < 0. Neither is converged. At p = 1 and at the vapour's p."""
     gamma = RB87_D2.decay_rate["D2"]
     point = _newton_solve(
         functools.partial(_fake_balance, uptake=uptake),
         scale=gamma,
         emission=jnp.full(2, FAKE_FACTOR * gamma),
+        share=share,
+        transfer=jnp.eye(2),
         rtol=TRAPPING_RTOL["float64"],
         size=2,
     )

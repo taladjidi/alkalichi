@@ -30,7 +30,8 @@ import pytest
 from alkalichi.basis import Level, build_basis
 from alkalichi.constants import GROUND_J, MHZ, RB87
 from alkalichi.doppler import doppler_mesh
-from alkalichi.liouvillian import build_superoperators
+from alkalichi.liouvillian import build_superoperators, component_transfer
+from alkalichi.rates import redistributed_share
 from alkalichi.susceptibility import (
     chi_prefactor,
     collision_rates,
@@ -79,7 +80,7 @@ TRAPPING_FACTORS = (
 PHOTON_BALANCE_RTOL = (
     1e-7  # relative; measured max 1.4e-8 (f = 0.9, Gamma_t = 0), 10x at 1e-2 W/m^2
 )
-GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <a_F> = f Gamma <e_F> at the fixed point of trapping_fixed_point; measured max 3.3e-16
+GROUP_BALANCE_RTOL = 1e-12  # relative; R_trap,F <a_F> = f Gamma (p <e_F> + (1 - p) <e_F^trap>) at the fixed point of trapping_fixed_point; measured max 3.3e-16
 SATURATING_INTENSITY = (
     6.4e5  # W/m^2; top of the owner range, <n_e> ~ 0.06 at the working point
 )
@@ -650,16 +651,21 @@ def test_table_low_intensity_slope():
     assert complex(fd) == approx(complex(slope), rel=3 * table.intensity_min / i_sat)
 
 
+@pytest.mark.parametrize("share", (1.0, None))
 @pytest.mark.parametrize("transit", (None, 0.0))
 @pytest.mark.parametrize("factor", TRAPPING_FACTORS)
-def test_trapping_photon_balance(factor, transit):
-    """At first order in I, R_trap,F <a_F> = f Gamma <e_F> gives <n_e>(f) = <n_e>(0) (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma).
+def test_trapping_photon_balance(factor, transit, share):
+    """At first order in I the closure gives <n_e>(f) = <n_e>(0) (1 - (1 - p) f q) / (1 - f q), q = Gamma / (Gamma + Gamma_t).
 
-    Photon balance: the laser excites A atoms per second (O(I), from the thermal ground), the
-    trapping light another sum_F R_trap,F <a_F> = f Gamma <n_e> net (the atoms in F absorb the
-    photons that decay into F; <a_F> = <p_F> at first order), and they leave at
-    Gamma + Gamma_t. With Gamma_t = 0 it is <n_e>(0) / (1 - f). Each group F balances on its
-    own at the fixed point.
+    At p = 1 this is (Gamma + Gamma_t) / (Gamma + Gamma_t - f Gamma), and <n_e>(0) / (1 - f)
+    with Gamma_t = 0.
+
+    Photon balance: the laser excites A atoms per second (O(I), from the thermal ground) and
+    the trapping light another sum_F R_trap,F <a_F> net (the atoms in F absorb the photons
+    that decay into F; <a_F> = <p_F> at first order); they leave at Gamma + Gamma_t. The
+    trapped photons are f times the share p of the laser-excited emission plus all the
+    trapping-excited emission q sum_F R_F <a_F>. Each group F balances on its own at the
+    fixed point.
     """
     rates = RATES if transit is None else RATES._replace(transit=jnp.asarray(transit))
     kwargs: dict[str, Any] = {
@@ -669,27 +675,40 @@ def test_trapping_photon_balance(factor, transit):
         "delta": core_detuning(HYPERFINE, -2e9),
         "mesh": MESH,
     }
-    point = trapping_fixed_point(WEAK_INTENSITY, factor=factor, rates=rates, **kwargs)
+    point = trapping_fixed_point(
+        WEAK_INTENSITY, factor=factor, rates=rates, redistributed=share, **kwargs
+    )
     assert bool(point.converged)
     trapped = excited_population(
         WEAK_INTENSITY, rates=rates._replace(trapping=point.rate), **kwargs
     )
     bare = excited_population(WEAK_INTENSITY, rates=rates, **kwargs)
     escape = GAMMA + float(rates.transit)
-    expected = float(bare) * escape / (escape - factor * GAMMA)
+    p = (
+        1.0
+        if share == 1.0
+        else float(redistributed_share(GAMMA, rates.self_broadening))
+    )
+    q = GAMMA / escape
+    expected = float(bare) * (1 - (1 - p) * factor * q) / (1 - factor * q)
     assert float(trapped) == approx(expected, rel=PHOTON_BALANCE_RTOL)
     balance = trapping_balance(
         WEAK_INTENSITY, rates=rates._replace(trapping=point.rate), **kwargs
     )
+    pumped = np.asarray(point.rate * balance.uptake)
     np.testing.assert_allclose(
-        np.asarray(point.rate * balance.uptake),
-        factor * GAMMA * np.asarray(balance.decay),
+        pumped,
+        factor
+        * (
+            p * GAMMA * np.asarray(balance.decay)
+            + (1 - p) * q * component_transfer(HYPERFINE, "D2").T @ pumped
+        ),
         rtol=GROUP_BALANCE_RTOL,
     )
 
 
 def test_trapping_net_balance_at_saturation():
-    """Saturating laser at the working point: R_trap,F (<p_F> - (g_g / g_e) <e_F>) = f Gamma <e_F>.
+    """Saturating laser at the working point (p = 1: the whole emission): R_trap,F (<p_F> - (g_g / g_e) <e_F>) = f Gamma <e_F>.
 
     The closure balances the net uptake: absorption B_12 rho N_1 minus stimulated emission
     B_21 rho N_2 with g_1 B_12 = g_2 B_21 (Hilborn, Am. J. Phys. 50, 982 (1982),
@@ -706,7 +725,11 @@ def test_trapping_net_balance_at_saturation():
         "mesh": MESH,
     }
     point = trapping_fixed_point(
-        SATURATING_INTENSITY, factor=SATURATING_FACTOR, rates=RATES, **kwargs
+        SATURATING_INTENSITY,
+        factor=SATURATING_FACTOR,
+        rates=RATES,
+        redistributed=1.0,
+        **kwargs,
     )
     assert bool(point.converged)
     balance = trapping_balance(

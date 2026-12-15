@@ -78,10 +78,9 @@ Without self-broadening both ratios fall well below 1; without transit the nonli
 index is about twice as large at low intensity, and without spin exchange larger by less;
 the hyperfine basis stays within a few per cent ({doc}`../explanation/obe` explains why).
 Do not switch off both transit and spin exchange: the steady state then no longer
-describes a vapour. Radiation trapping at $f = 0.63$, the fraction of the fluorescence
-that collisions redistribute to the line centre, raises the nonlinear index by 20 to
-40 % from $10^3$ to $6.4\times10^5$ W/m² (next section). This row runs at the
-page's −2.0 GHz; the trapping study below ran at −2.5 GHz.
+describes a vapour. Radiation trapping at $f = 0.63$, an example value (this model does not
+give $f$), raises the nonlinear index; at −2.5 GHz the rise is 18 to 24 % from $10^3$ to
+$6.4\times10^5$ W/m² (next section), while this row runs at the page's −2.0 GHz.
 
 ## Switch radiation trapping on
 
@@ -98,18 +97,19 @@ print(fixed.method, fixed.chi_zero, fixed.chi[-1])
 ```
 
 A trapping factor: `trapping_factor=f` closes the rates on the fluorescence at every
-intensity, with $f$ the fraction of spontaneous photons absorbed again on the spot,
+intensity, with $f$ the fraction of the trapped photons absorbed again on the spot,
 $0 \le f < 1$. The ground levels F = 1 and F = 2 are 6.8 GHz apart, eleven Doppler widths,
 so the photons of the lines F′ → F are absorbed only by the atoms in F: the closure has one
 rate per ground level, and each level balances its own photons,
-$R_{\mathrm{trap},F}\langle a_F\rangle = f_F\,\Gamma\langle e_F\rangle(R_\mathrm{trap})$,
+$R_{\mathrm{trap},F}\langle a_F\rangle = f_F\,\Gamma\,\big(p\,\langle e_F\rangle + (1-p)\,\langle e_F^\mathrm{trap}\rangle\big)$,
 with $\langle a_F\rangle$ the net uptake of F per unit rate (its population less the
-stimulated emission back into it), $\langle e_F\rangle$ the excited
-population that decays into F, and $f$ a scalar or one $f_F$ per F ({func}`~alkalichi.susceptibility.trapping_balance`).
+stimulated emission back into it), $\langle e_F\rangle$ the excited population that decays
+into F, $\langle e_F^\mathrm{trap}\rangle$ the part of it excited by the trapped light and $p$
+the share of the laser-excited rest that collisions redistribute onto the line
+({doc}`../explanation/obe`), and $f$ a scalar or one $f_F$ per F
+({func}`~alkalichi.susceptibility.trapping_balance`).
 {func}`~alkalichi.susceptibility.trapping_fixed_point` solves it at one intensity, and
 {func}`~alkalichi.susceptibility.excited_population` reads $\langle n_e\rangle$ out.
-With one $f$, summed over F it is the photon balance $\sum_F R_{\mathrm{trap},F}\langle a_F\rangle
-= f\Gamma\langle n_e\rangle$ ({doc}`../explanation/obe`).
 
 ```{code-cell} python
 import jax.numpy as jnp
@@ -144,24 +144,25 @@ call once compiled) such a table took 2.4 s on an M3 Max
 (`docs/research/checks/trapping_sweep.py`; it varies with load).
 
 Trapping changes $\chi_\mathrm{NL} = \chi(I) - \chi(0)$ in two ways, of opposite signs
-(150 °C, −2.5 GHz from the F = 2 → F′ = 3 line, $f = 0.63$, production basis, 19 velocity
+(150 °C, −2.5 GHz from the F = 2 → F′ = 3 line, $f = 0.63$, $p$ = 0.632, production basis, 19 velocity
 classes; changes relative to $\operatorname{Re}\chi_\mathrm{NL}$ at $f = 0$, both against
 the trapping-free $\chi(0)$ that `build_chi_table` stores as `chi_zero`):
 
 | I (W/m²) | linear shift $\chi(0, R) - \chi(0, 0)$ | saturation $\chi(I, R) - \chi(0, R)$ | total |
 |---|---|---|---|
-| $10^3$ | +39.3 % | −0.8 % | +38.5 % |
-| $10^4$ | +44.9 % | −7.1 % | +37.8 % |
-| $10^5$ | +70.8 % | −37.4 % | +33.3 % |
-| $6.4\times10^5$ | +94.2 % | −73.4 % | +20.9 % |
+| $10^3$ | +24.8 % | −0.5 % | +24.3 % |
+| $10^4$ | +28.7 % | −4.6 % | +24.1 % |
+| $10^5$ | +50.5 % | −27.6 % | +22.8 % |
+| $6.4\times10^5$ | +84.6 % | −66.9 % | +17.7 % |
 
 The linear shift is the linear $\chi$ at the rates $R_F(I)$ the closure reaches. It
 dominates at every intensity: the trapped light re-excites each atom on the lines of the
 level it decayed to, and the decays to the other level carry on the laser's pumping from
 F = 2 to F = 1. The saturation by the trapped light grows with $I$. A single rate on both
-levels (light flat across the whole line, before 2026-12) gave +6.1, +0.6, −20.1 and
-−27.6 %: it let the atoms in F = 1 absorb the photons of the F = 2 lines, a repumper that
-no photon balance supplies. $\operatorname{Re}\chi_\mathrm{NL}$ moves by 10 % at $f$ = 0.23, 0.23, 0.24 and 0.31
+levels (light flat across the whole line, before 2026-12, with the whole emission trapped, $p$ = 1)
+gave +6.1, +0.6, −20.1 and −27.6 %, against +38.5, +37.8, +33.3 and +20.9 % with one rate
+per level at $p$ = 1: it let the atoms in F = 1 absorb the photons of the F = 2 lines, a repumper that
+no photon balance supplies. $\operatorname{Re}\chi_\mathrm{NL}$ moves by 10 % at $f$ = 0.34, 0.34, 0.35 and 0.41
 at the four intensities.
 A fixed `Rates.trapping` table stores $\chi(0, R)$ as `chi_zero`, so its
 $\chi_\mathrm{NL}$ holds the saturation part only.

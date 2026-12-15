@@ -16,6 +16,7 @@ from alkalichi.rates import (
     fine_structure_rates,
     most_probable_speed,
     number_density,
+    redistributed_share,
     self_broadening_rate,
     spin_exchange_rate,
     transit_rate,
@@ -32,6 +33,8 @@ FD_STEP = 1e-3  # K
 FD_REL = 1e-7
 SELF_BROADENING_REL = 6e-3  # relative tolerance on Weller Table I
 HZ_CM3_PER_M3_PER_RAD = 1e6  # Hz cm^3 per (rad/s per m^-3) after dividing by 2 pi
+REDISTRIBUTED_SHARE_150C = 0.6319  # Gamma_self / (Gamma + Gamma_self), D2, 150 C: 6.5441e7 / (3.8118e7 + 6.5441e7) s^-1 (Steck Gamma; Gamma_self from collision_rates, 2026-12-15)
+REDISTRIBUTED_SHARE_REL = 1e-3  # relative; the four digits of REDISTRIBUTED_SHARE_150C
 TRANSIT_SPEED_REL = 1e-14
 TRANSIT_RATE_EXPECTED = 122283.79364404037  # s^-1
 TRANSIT_RATE_REL = 1e-12
@@ -78,6 +81,18 @@ def test_self_broadening_coefficient(line_name, expected):
     rate = float(self_broadening_rate(line_name, RB87.lines[line_name], 1.0))
     coefficient = rate / (2.0 * math.pi) * HZ_CM3_PER_M3_PER_RAD
     assert coefficient == pytest.approx(expected, rel=SELF_BROADENING_REL)
+
+
+def test_redistributed_share():
+    """Share p = Gamma_self / (Gamma + Gamma_self): 0 without self-broadening, 1/2 at Gamma_self = Gamma, 0.632 on D2 at 150 C."""
+    line = RB87.lines["D2"]
+    gamma = line.decay_rate
+    self_broadening = self_broadening_rate("D2", line, number_density(T_OWNER))
+    assert float(redistributed_share(gamma, 0.0)) == 0.0
+    assert float(redistributed_share(gamma, gamma)) == 0.5
+    assert float(redistributed_share(gamma, self_broadening)) == pytest.approx(
+        REDISTRIBUTED_SHARE_150C, rel=REDISTRIBUTED_SHARE_REL
+    )
 
 
 def test_transit_rate():

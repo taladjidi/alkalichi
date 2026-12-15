@@ -304,7 +304,7 @@ Radiation trapping
   relative at $10^8$ s⁻¹.
 
   The rates can be set by hand, or closed self-consistently, one photon balance per group,
-  $R_{\mathrm{trap},F}\langle a_F\rangle = f_F\,\Gamma\langle e_F\rangle$
+  $R_{\mathrm{trap},F}\langle a_F\rangle = f_F\,\Gamma\,\big(p\,\langle e_F\rangle + (1-p)\,\langle e_F^\mathrm{trap}\rangle\big)$, $\langle e_F^\mathrm{trap}\rangle = \sum_G T_{GF}\,R_{\mathrm{trap},G}\langle a_G\rangle/\Gamma$
   (`build_chi_table(trapping_factor=f)`, $f$ a scalar or one $f_F$ per ground F,
   {func}`~alkalichi.susceptibility.trapping_fixed_point`). Here
   $\langle a_F\rangle$ is the Doppler-averaged net uptake of F per unit rate: absorption
@@ -314,21 +314,27 @@ Radiation trapping
   excited population weighted by its branching into F
   ({func}`~alkalichi.susceptibility.trapping_balance`), $\sum_F\langle e_F\rangle =
   \langle n_e\rangle$ ({func}`~alkalichi.susceptibility.excited_population`), and $f$ is the
-  fraction of spontaneous photons absorbed again on the spot. Summed over F, this is the photon-number closure of
+  fraction of the trapped photons absorbed again on the spot. $\langle e_F^\mathrm{trap}\rangle$
+  is the part of it that the trapped light itself excited ($T = qC$, $C$ the decay branching of
+  {func}`~alkalichi.liouvillian.component_transfer`, $q = \Gamma/(\Gamma+\Gamma_t)$); the rest
+  is excited by the laser, and only its share
+  $p = \Gamma_\mathrm{self}/(\Gamma+\Gamma_\mathrm{self})$
+  ({func}`~alkalichi.rates.redistributed_share`) is trapped. At $p = 1$ and summed over F, this
+  is the photon-number closure of
   [Lancor & Walker 2010, eq. (19)](https://pages.physics.wisc.edu/~tgwalker/096.Quenching.pdf#page=6)
   (there $f = 1$). This $f$ plays the role of the ratio $r_a/r_e$ of
   [Matsko et al. 2001, eq. (3)](https://arxiv.org/pdf/quant-ph/0101147#page=5); it is not
   Matsko's own $f$, defined by $r_a/r_e = f/(1+f)$. The stimulated term is
   $(g_g/g_e)R_{\mathrm{trap},F}/(f\Gamma)$ of the balance: 3.5 % (F = 1) and 25 % (F = 2) at
-  150 °C, −2.5 GHz, $6.4\times10^5$ W/m² and $f = 0.9$. At
+  150 °C, −2.5 GHz, $6.4\times10^5$ W/m² and $f = 0.9$ with $p = 1$. At
   first order in $I$ it gives the photon balance
-  $\langle n_e\rangle(f) = \langle n_e\rangle(0)\,(\Gamma + \Gamma_t)/(\Gamma + \Gamma_t - f\Gamma)$,
-  which is $\langle n_e\rangle(0)/(1-f)$ for $\Gamma_t = 0$. $f \ge 1$ has no steady state.
+  $\langle n_e\rangle(f) = \langle n_e\rangle(0)\,(1 - (1-p) f q)/(1 - f q)$,
+  which is $\langle n_e\rangle(0)\,(1 - (1-p) f)/(1-f)$ for $\Gamma_t = 0$. $f \ge 1$ has no steady state.
   The closure is local: it ignores where the photons travel and the spectrum they are
   re-emitted with. Under collisions a fraction
   $\Gamma_\mathrm{self}/(\Gamma + \Gamma_\mathrm{self}) \approx 0.63$ of the fluorescence is
   redistributed to the line centre at 150 °C (impact limit), while the rest stays at the laser
-  frequency; $f$ lumps both together. The pole method has no trapping term, so
+  frequency and is not trapped: this is the share $p$ above. The pole method has no trapping term, so
   `build_chi_table` falls back to "direct" when trapping is on.
 
 ```{code-cell} python
@@ -343,7 +349,7 @@ mystnb:
 ---
 from cartoons import trapping_figure
 
-trapping_figure(r"$R_{\mathrm{trap},F}\,\langle a_F\rangle = f\,\Gamma\langle e_F\rangle$", "isotropic, unpolarised, flat across each ground F")
+trapping_figure(r"$R_{\mathrm{trap},F}\,\langle a_F\rangle = f\,\Gamma\,(p\,\langle e_F\rangle + (1-p)\,\langle e_F^\mathrm{trap}\rangle)$", "isotropic, unpolarised, flat across each ground F")
 plt.show()
 ```
 

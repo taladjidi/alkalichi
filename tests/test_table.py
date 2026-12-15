@@ -626,7 +626,7 @@ def test_trapping_poles_falls_back_to_direct(trapping):
 
 
 def test_trapping_factor_table():
-    """Per-F factors: each node is chi at its fixed point R_trap,F <a_F> = f_F Gamma <e_F>; chi_zero is the f = 0 one."""
+    """Per-F factors: each node is chi at the fixed point of trapping_fixed_point for its f_F; chi_zero is the f = 0 one."""
     kwargs = {
         "basis": HYPERFINE,
         "n_velocity": N_VELOCITY,

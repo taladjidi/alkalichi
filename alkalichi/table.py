@@ -301,7 +301,7 @@ def _check_converged(converged: np.ndarray) -> None:
 
 
 def _closure_chi(intensity, *, factor: ArrayLike, rates: Rates, **kwargs):
-    """Susceptibility at R_trap,F <a_F> = f_F Gamma <e_F>, and whether the fixed point converged."""
+    """Susceptibility at the fixed point of trapping_fixed_point, and whether it converged."""
     point = trapping_fixed_point(intensity, factor=factor, rates=rates, **kwargs)
     chi = susceptibility(intensity, rates=rates._replace(trapping=point.rate), **kwargs)
     return chi, point.converged
@@ -499,7 +499,9 @@ def build_chi_table(
             else "mixed" on GPU and "float64" otherwise. The pole method uses only its
             precision: "float32" runs the native float32 kernels, the others float64.
         trapping_factor: Trapping factor f_F, 0 <= f_F < 1, of the radiation-trapping
-            closure R_trap,F <a_F> = f_F Gamma <e_F> (net uptake of the trapped light of F,
+            closure R_trap,F <a_F> = f_F Gamma (p <e_F> + (1 - p) x trapping-excited emission)
+            (susceptibility.trapping_fixed_point, p the redistributed share of
+            rates.redistributed_share; net uptake of the trapped light of F,
             susceptibility.TrappingBalance), solved at every intensity
             (susceptibility.trapping_fixed_point): one per ground F in ascending F, (n_F,),
             or a scalar for the same on every F; 0 (default) leaves rates.trapping as given.
