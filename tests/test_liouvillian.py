@@ -12,6 +12,7 @@ from alkalichi.liouvillian import (
     component_transfer,
     delta_m_sector,
     dissipator,
+    electron_spin_operators,
     ground_projectors,
     half_turn_sector,
     hermitian_maps,
@@ -126,6 +127,13 @@ SECULAR_COHERENCE_RATES = [
     13 / 16,
     15 / 16,
 ]  # notes/research/collisions.md; measured for 13/16, 15/16
+VECTOR_COMMUTATOR = {
+    "D1": -4 / 3,
+    "D2": 2 / 3,
+}  # i [d_x, d_y] = c S_z on the ground block, units of <J||er||J'>^2; opposite signs as in the vector light shift, where D1 and D2 cancel far from both lines; measured -1.333333 and 0.666667 for Rb85 and Rb87 (2026-12-16)
+VECTOR_ATOL = (
+    1e-14  # absolute, units of <J||er||J'>^2; measured residual 6e-16 of the norm
+)
 SECTOR_CASES = [
     ("Rb87", ("D2",), 106),
     ("Rb85", ("D2",), 178),
@@ -171,6 +179,21 @@ def test_spin_exchange_secular_hyperfine_coherence_rates():
     block = spin_exchange_complex(basis)[np.ix_(idx, idx)]
     rates = np.sort(-np.linalg.eigvals(block).real)
     np.testing.assert_allclose(rates, SECULAR_COHERENCE_RATES, atol=1e-12)
+
+
+@pytest.mark.parametrize("isotope", ("Rb87", "Rb85"))
+@pytest.mark.parametrize("line", ("D1", "D2"))
+def test_electron_spin_follows_the_dipoles_coupling_order(isotope, line):
+    """Commutator i [d_x, d_y] on the ground block is c S_z, F = 1 - F = 2 blocks included."""
+    basis = build_basis(isotope, (line,), "zeeman")
+    ground = np.ix_(basis.ground, basis.ground)
+    d_x = basis.transverse_dipole[line]["x"]
+    d_y = basis.transverse_dipole[line]["y"]
+    vector = (1j * (d_x @ d_y - d_y @ d_x))[ground]
+    spin_z = electron_spin_operators(basis)[2][ground]
+    np.testing.assert_allclose(
+        vector, VECTOR_COMMUTATOR[line] * spin_z, rtol=0, atol=VECTOR_ATOL
+    )
 
 
 @pytest.mark.parametrize(("isotope", "lines", "size"), SECTOR_CASES)

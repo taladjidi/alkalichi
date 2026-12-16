@@ -522,14 +522,14 @@ def _uncoupled_spin_operators(
 def _coupling_matrix(
     basis: Basis, states: list[tuple[Rational, Rational]]
 ) -> np.ndarray:
-    """Clebsch-Gordan rows: one per ground Zeeman level, columns in the uncoupled basis."""
+    """Clebsch-Gordan rows <S m_S, I m_I | F m>: one per ground Zeeman level, columns in the uncoupled basis; the electron spin is coupled first, then the nucleus, as in the dipoles (Steck eqs. 35-36)."""
     spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
     u = np.zeros((basis.ground.size, len(states)))
     for row, index in enumerate(basis.ground):
         label = basis.labels[index]
         for col, (m_i, m_s) in enumerate(states):
             coupling = clebsch_gordan(
-                spin, Rational(1, 2), Rational(label.f), m_i, m_s, Rational(label.m)
+                Rational(1, 2), spin, Rational(label.f), m_s, m_i, Rational(label.m)
             )
             u[row, col] = float(coupling)
     return u
