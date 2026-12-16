@@ -13,6 +13,7 @@ from alkalichi import ballistic, metal, native, nonlocal_chi
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
+    VELOCITY_CHANGING_CROSS_SECTION,
 )
 from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
@@ -39,6 +40,7 @@ from conftest import (
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
+    SKUPIN_CROSS_SECTION,
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_TOLERANCE,
     chi_error,
@@ -82,7 +84,7 @@ TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TA
 TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
 TIER1_RTOL = 1e-6  # chi of the uniform beam against tier 1 at TIER1_TOLERANCE
 TIGHT_TOLERANCE = 1e-9  # below the float32 floor: met by the float64 refinements alone
-CORRECTED_TOLERANCE = 2.5e-6  # above metal.DEVICE_MARGIN so the state is float32, low enough that classes miss it on the device and are corrected (2 refinements on the 1024-node medium)
+CORRECTED_TOLERANCE = 2.5e-6  # above metal.DEVICE_MARGIN so the state is float32, low enough that classes miss it on the device and are corrected (2 refinements on the 1024-node medium at sigma_vc = SKUPIN_CROSS_SECTION)
 FORCING_SCALE = (
     1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
 )
@@ -700,11 +702,12 @@ def test_metal_without_library_raises(monkeypatch):
         metal.slab_stats(0)
 
 
-def _radial_medium(points):
-    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT, and its radius."""
+def _radial_medium(points, cross_section=VELOCITY_CHANGING_CROSS_SECTION):
+    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT at sigma_vc = cross_section (m^2), and its radius."""
     table = slab_table()
     grid = radial_grid(points, RADIAL_EXTENT)
-    return nonlocal_medium(grid, table, default_transport(table)), grid.r
+    transport = default_transport(table, velocity_changing_cross_section=cross_section)
+    return nonlocal_medium(grid, table, transport), grid.r
 
 
 @needs_metal
@@ -760,9 +763,13 @@ def test_radial_dark_slab_is_chi_zero():
     assert state.residual == 0.0
 
 
-def _record_lit_radial_solve(monkeypatch, points=RADIAL_POINTS_CASES[0]):
-    """Run a lit radial chi_map of `points` nodes on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
-    medium, radius = _radial_medium(points)
+def _record_lit_radial_solve(
+    monkeypatch,
+    points=RADIAL_POINTS_CASES[0],
+    cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+):
+    """Run a lit radial chi_map of `points` nodes at sigma_vc = `cross_section` on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
+    medium, radius = _radial_medium(points, cross_section)
     calls = []
     solve = metal.slab_solve
     monkeypatch.setattr(
@@ -840,9 +847,12 @@ def test_radial_tight_tolerance_is_met_by_corrections(monkeypatch):
 
 @needs_metal
 def test_radial_float32_state_is_corrected(monkeypatch):
-    """Above the device margin the state is float32, and the float64 check still sends missed classes to corrections."""
+    """Above the device margin the state is float32, and the float64 check still sends missed classes to corrections.
+
+    At sigma_vc = 2.5e-17 m^2: at the default every class meets CORRECTED_TOLERANCE on the device and none is refined (Mac push hook, 2026-12-16).
+    """
     medium, solve, args, kwargs, _ = _record_lit_radial_solve(
-        monkeypatch, RADIAL_POINTS_CASES[1]
+        monkeypatch, RADIAL_POINTS_CASES[1], SKUPIN_CROSS_SECTION
     )
     args = (
         *args[:RADIAL_TOLERANCE_ARGUMENT],
