@@ -674,7 +674,7 @@ DEFECT_PEAK_INTENSITY = (
 DEFECT_WAIST = 15e-6  # m; 1/e^2 radius of the defect, minimised from the NLSE run
 DEFECT_POINTS = 128  # pixels per side
 DEFECT_SPAN = 1.9125e-3 / 512  # m; pixel pitch of the 512^2 / 1.9125 mm NLSE run
-DEFECT_RESIDUAL_SLACK = 3.0  # residual over SOLVE_TOLERANCE the strong defect may end on: its GMRES stalls at restart TWO_BEAM_KRYLOV_DIMENSION = 15 in the ballistic regime, measured 1.49 after 40 restarts and 1.19 after 160 at sigma_vc = 1.0e-18 m^2, 1.00 at restart 60 in the same time; 1.00 at 2.5e-17 m^2 (box, native, p9c-defect-probe.log, 2026-12-16)
+DEFECT_RESIDUAL_SLACK = 3.0  # residual over SOLVE_TOLERANCE the strong defect may end on in the ballistic regime (sigma_vc = 1.0e-18 m^2): at restart TWO_BEAM_KRYLOV_DIMENSION = 30 "native" ends at 1.16 after 40 restarts (1.49 at restart 15, 1.00 at 60) and "metal" at 1.00; 1.00 at 2.5e-17 m^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, last section, 2026-12-16)
 
 
 @pytest.fixture(scope="module")

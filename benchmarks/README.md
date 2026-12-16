@@ -820,7 +820,7 @@ each states at its top the later commit that landed or superseded it.
 | [sigma-vc](profiles/2026-12-04-sigma-vc.md) | the solve at σ_vc = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16): tolerance, cost and accuracy ([cold](profiles/2026-12-04-sigma-vc-cold.py) and [tolerance](profiles/2026-12-04-sigma-vc-tolerance.py) scripts, [256² march log](profiles/2026-12-04-sigma-vc-march256.jsonl)) |
 | [chi-maps](profiles/2026-12-05-chi-maps.md) | two-beam `chi_maps` on the CPU, Metal and CUDA, and the device margin at g = 10 ([script](profiles/2026-12-05-chi-maps.py), [timers patch](profiles/2026-12-05-chi-maps-timers.patch)) |
 | [operator-reuse](profiles/2026-12-05-operator-reuse.md) | pass 3 of the slab operator reuses pass 1's M y |
-| [krylov-f32](profiles/2026-12-05-krylov-f32.md) | float32 Krylov basis and Krylov dimension 15 for two beams |
+| [krylov-f32](profiles/2026-12-05-krylov-f32.md) | float32 Krylov basis and the Krylov dimension for two beams (15, then 30 from 2026-12-16) |
 | [pumping-table](profiles/2026-12-05-pumping-table.md) | two-beam pumping table: profile and the structure of the fast block |
 | [pumping-native](profiles/2026-12-05-pumping-native.md) | two-beam pumping table: native per-item kernel and the reflection-reduced table |
 | [box-slab](profiles/2026-12-08-box-slab.md) | slab times on the box at σ_vc = 2.5e-17 m², one beam and two ([raw](profiles/2026-12-08-box-slab.log), [certify](profiles/2026-12-08-box-slab-certify.log)) |

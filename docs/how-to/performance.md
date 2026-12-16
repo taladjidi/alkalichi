@@ -134,7 +134,7 @@ are at −2.5 GHz, 5 W, 150 °C (19 velocity classes), each with the record in
 Unless stated they were measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; with
 $\sigma_\mathrm{vc}$ = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16) each class needs more calls, and a cold slab at 128² takes 4.1
 times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier2-accuracy`).
-No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m².
+No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m², nor at the two-beam restart length of 30 (`TWO_BEAM_KRYLOV_DIMENSION`, 15 when these were measured: on Metal a smooth 256² march then costs +69 % cold and +18 to +24 % warm and holds 1.75 × the Krylov basis, M3 Max, 2026-12-16).
 
 ### Choose the solver
 
