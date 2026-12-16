@@ -180,8 +180,9 @@ dark and the steady states are those of $S_0$, so a uniform beam gives tier 1's 
 Why $\sigma$ and not the Schur variable is explained in {doc}`two-beams`. The readout and trace of the full state become
 rows acting on $\sigma$ (the rows of the Schur variable times $K^{-1}$). At $\Gamma_\mathrm{loc} = 0$ the trace row is
 exactly one on every population, so $\sum\sigma$ is the atom number; with a local rate it
-deviates from that by up to 4e-4 at the default transit rate. Hyperfine populations alone are not enough. The Happer spin-exchange term conserves
-the nuclear-spin state, so nuclear alignment is a slow mode, and only the walls relax it.
+deviates from that by up to 4e-4 at the default transit rate. Hyperfine populations alone are not enough. The Happer spin-exchange term relaxes
+the hyperfine imbalance at $R_\mathrm{SE}$ but one alignment mode, shared by the two levels, only at
+$\tfrac38 R_\mathrm{SE}$ ({doc}`obe`), so the Zeeman populations carry a slower mode of their own.
 
 **Mirror symmetry.** A $\pi$-polarised drive, the thermal state and spin exchange are
 unchanged by the reflection $m \to -m$, so the populations of $m$ and $-m$ stay equal
@@ -450,14 +451,17 @@ The closure error is a property of the BGK model, not of how tier 2 solves it, a
 
 Tier 2 transports the ground state with the atoms. The fluorescence of the pumped atoms is a
 second transport, carried by photons, whose kernel has no single length and reaches the wall
-({doc}`radiation-trapping`). Tier 2 does not solve it.
+({doc}`radiation-trapping`). Tier 2 takes it in one of two ways.
 `build_pumping_table(..., rates=rates._replace(trapping=R))` adds a fixed trapping rate
 $R_\mathrm{trap}$ ({doc}`obe`) to the local generator $S$ at every node, so the same rate
 acts at every pixel and every intensity of the slab, and nothing ties it to the
-fluorescence: the closure on the local fluorescence ({doc}`obe`, radiation trapping) exists
-for the tier-1 tables only. A model that carries both transports needs a photon
-kernel next to $G$, with an absorption $k(\nu)$ set by the transported populations
-([Dependence on the populations](radiation-trapping.md#dependence-on-the-populations)).
+fluorescence. `nonlocal_medium(..., trapping=trapped_table)`, with the table of
+`pumping.build_trapped_table`, closes the rates $R_F(r)$ of each slab on a photon solve
+next to $G$, whose absorption $k(\nu)$ follows the transported populations
+([Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1), "In tier 2";
+[Dependence on the populations](radiation-trapping.md#dependence-on-the-populations)).
+That closure takes one beam, and its rates are not yet converged in the grid (same
+section).
 
 The two transports compete. Trapped light alone, with the laser off and without spin
 exchange, relaxes the internal state of an atom to its steady state; its slowest mode sets

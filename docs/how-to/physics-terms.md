@@ -78,8 +78,8 @@ Without self-broadening both ratios fall well below 1; without transit the nonli
 index is about twice as large at low intensity, and without spin exchange larger by less;
 the hyperfine basis stays within a few per cent ({doc}`../explanation/obe` explains why).
 Do not switch off both transit and spin exchange: the steady state then no longer
-describes a vapour. Radiation trapping at $f = 0.63$, an example value (this model does not
-give $f$), raises the nonlinear index; at −2.5 GHz the rise is 18 to 24 % from $10^3$ to
+describes a vapour. Radiation trapping at $f = 0.63$, an arbitrary example value (not a result, and not the
+share $p$ = 0.632 either), raises the nonlinear index; at −2.5 GHz the rise is 18 to 24 % from $10^3$ to
 $6.4\times10^5$ W/m² (next section), while this row runs at the page's −2.0 GHz.
 
 ## Switch radiation trapping on
@@ -167,8 +167,10 @@ at the four intensities.
 A fixed `Rates.trapping` table stores $\chi(0, R)$ as `chi_zero`, so its
 $\chi_\mathrm{NL}$ holds the saturation part only.
 
-Neither $f$ nor $R_\mathrm{trap}$ is known from this model: {doc}`../explanation/radiation-trapping`
-computes the photon transport that sets them, for the working cell.
+Tier 1 does not give $f$ or $R_\mathrm{trap}$: the photon transport sets them
+({doc}`../explanation/radiation-trapping`, for the working cell). Tier 2 solves that
+transport for the rates $R_F(r)$ of each slab (`nonlocal_medium(..., trapping=...)`, one
+beam, not yet converged in the grid; same page, "In tier 2").
 
 ## Rescale a rate
 

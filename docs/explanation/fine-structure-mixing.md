@@ -235,6 +235,8 @@ light bleaches and pumps where the beam itself does nothing.
 - **Energy pooling.** At the on-axis excited fraction of these runs, 5P + 5P → 5D, 7S
   collisions run at about 7 × 10⁴ s⁻¹ per excited atom, above $k_\downarrow$
   ({doc}`radiation-trapping`). They are not modelled.
-- **Reach.** The coupled solve is a photon-side tool. `build_two_beam_table` has no trapping
-  input, so tiers 2 and 3 see neither trapping nor mixing, and the native solvers refuse a
-  trapping rate.
+- **Reach.** The coupled solve is a photon-side tool. Tier 2 closes the trapping of
+  one D2 beam (`nonlocal_medium(..., trapping=...)`, {doc}`radiation-trapping`) without the
+  mixing, since its basis has no D1 level; `build_two_beam_table` has no trapping input, so
+  the two-beam tier 2 sees neither trapping nor mixing; and the pole method of the native
+  solver refuses a trapping rate.

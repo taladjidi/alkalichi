@@ -103,11 +103,12 @@ across each group of lines that ends on one ground level, one rate per level
 - tier 1 takes a fixed rate, or closes it on the local fluorescence at each intensity
   (`build_chi_table(trapping_factor=f)`; {doc}`obe` gives the closure and its limits,
   {doc}`../how-to/physics-terms` the call);
-- tier 2 takes a fixed rate only, the same at every pixel and every intensity of the slab
-  ({doc}`nonlocal`, radiation trapping);
+- tier 2 takes a fixed rate, the same at every pixel and every intensity of the slab, or,
+  with one beam, closes the rates $R_F(r)$ of each slab on a photon solve
+  (`nonlocal_medium(..., trapping=...)`; {doc}`nonlocal`, radiation trapping);
 - tier 3 takes the rate of each beam's line, the same for every test atom.
 
-Every one of these is a local rate. [The local limit](radiation-trapping.md#the-local-limit)
+Every one of these but tier 2's closure is a local rate. [The local limit](radiation-trapping.md#the-local-limit)
 explains why such a rate has to come from a solve of the photon transport and not from the
 local intensity, and [Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1)
 does that once: tier 1 evaluated, radius by radius, at the laser intensity and at the

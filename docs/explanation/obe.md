@@ -230,9 +230,12 @@ Spin exchange
   $\varphi = \operatorname{Tr}_S(\rho)\otimes\tfrac12$, each collision randomises the
   electron spin and keeps the nuclear spin: $m_I$ is conserved. An atom in F = 2, m = 2
   ($m_I = 3/2$), for instance, leaves at $\tfrac12 R_\mathrm{SE}$, three quarters of it to
-  F = 1, m = 1 and one quarter to F = 2, m = 1. The term relaxes the F = 1 / F = 2
-  population imbalance but not the nuclear spin, whose alignment only transit (and, in
-  tier 2, the walls) relaxes. It also mixes the F = 1 / F = 2 coherences with each other
+  F = 1, m = 1 and one quarter to F = 2, m = 1. One collision leaves the nuclear spin as it was, but the hyperfine coupling mixes it with
+  the electron spin before the next one, so the term relaxes the alignment too, only more
+  slowly: on the populations it relaxes the F = 1 / F = 2 imbalance at $R_\mathrm{SE}$ and
+  one alignment mode, shared by the two levels, at $\tfrac38 R_\mathrm{SE}$ (3.5e4 s⁻¹ at 150 °C, the
+  slowest dark eigenvalue in
+  [tier2_variants.py](https://github.com/taladjidi/alkalichi/blob/c9351476a6404d2523af6a9fe98c1706a662b954/docs/research/checks/tier2_variants.py#L18-L20)). It also mixes the F = 1 / F = 2 coherences with each other
   and with the populations, so they have no single decay rate. This is the operator of the
   production basis (Zeeman sublevels, {func}`~alkalichi.table.production_basis`).
 
@@ -333,7 +336,8 @@ Radiation trapping
   The closure is local: it ignores where the photons travel and the spectrum they are
   re-emitted with. Under collisions a fraction
   $\Gamma_\mathrm{self}/(\Gamma + \Gamma_\mathrm{self}) \approx 0.63$ of the fluorescence is
-  redistributed to the line centre at 150 °C (impact limit), while the rest stays at the laser
+  redistributed over the whole line at 150 °C (impact limit; the photon solves emit it with
+  the Voigt profile, {func}`~alkalichi.trapping.voigt_emission`), while the rest stays at the laser
   frequency and is not trapped: this is the share $p$ above. The pole method has no trapping term, so
   `build_chi_table` falls back to "direct" when trapping is on.
 

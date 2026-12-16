@@ -128,7 +128,10 @@ do not move. Two consequences:
 - The optical depth of the fluorescence scales with $\eta$ too, so a trapping factor
   `trapping_factor=f` computed for the pure cell overstates the trapping: compute $f$
   again from the $\eta$ rates ({func}`~alkalichi.trapping.absorption_spectrum`,
-  {doc}`../explanation/radiation-trapping`).
+  {doc}`../explanation/radiation-trapping`). A trapped tier-2 medium
+  (`nonlocal_medium(..., trapping=...)`) does not do this yet: its photon side always takes
+  the default rates of the pure cell, whatever `rates` its table was built with, so use it
+  with the pure cell and the default rates only.
 - `ChiTable` and `PumpingTable` record the temperature but not $\eta$, so the temperature
   alone no longer identifies the cell: alkalichi has no save function, so write $\eta$
   beside the table's fields when you save them (`np.savez`).
