@@ -10,7 +10,10 @@ Convolutions with G are Fourier multipliers: rfft2 on a periodic plane box, quas
 Hankel transform (QDHT) of order 0 on a radial grid
 (Guizar-Sicairos & Gutierrez-Vega, JOSA A 21, 53 (2004), eqs. 9-17). On the radial grid the
 transform, the multiplier and the inverse transform make one n x n matrix, held in
-hierarchical low-rank form (alkalichi.hierarchical).
+hierarchical low-rank form (alkalichi.hierarchical). The QDHT convolves the field's
+continuation beyond the grid radius, so in a cell the radial grid takes only the short flights
+through it, those that cannot cross the gap between the wall and the grid's edge, and adds the
+long ones by a quadrature over k in free space (RadialGrid.ballistic_convolver).
 """
 
 import functools
@@ -34,6 +37,11 @@ CONVOLUTION_RTOL = 1e-12  # ||C - C_H||_F / ||C||_F of the hierarchical radial c
 BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box, 10 l at the default sigma_vc; max delta chi error vs the radial grid 2.6e-5 at 0.1 to 1.0; at sigma_vc = sigma_SE 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
 FFT_LEVEL_NS = 2.05  # ns per box point and per log2(n) of one slab convolution's FFTW transforms at n^2 (g = 5: r2c and c2r rows, c2c column bands), fit with FFT_ODD_NS over the 5- and 7-smooth n in [240, 1300], rms 1.8 ns; M3 Max, one thread, MEASURE plans (benchmarks/profiles/2026-12-03-cpu-levers.md)
 FFT_ODD_NS = 8.5  # ns per box point added at odd n, where r2c lacks the half-length complex transform; same fit (1125: 27 ns per point measured, 1152: 20)
+SHORT_FLIGHT_REACH = 5.0  # widths u T of the short-flight kernel in the gap R_max - R of a radial grid (RadialGrid.ballistic_convolver): its Gaussian tail exp(-(d / (u T))^2) reaches the QDHT's continuation beyond R_max at exp(-25) = 1.4e-11; G * Gaussian against the closed form 2.1e-15 of the peak at 4 and at 5 on 2048 nodes on 16 mm, 60 and 150 C (measured 2026-12-16)
+LONG_FLIGHT_CUTOFF = 11.4  # k u T where the long-flight quadrature stops: G~_T(k) <= exp(-(k u T / 2)^2) G~_T(0) = 7.7e-15 G~_T(0) there (long_flight_multiplier)
+LONG_FLIGHT_PANEL_PERIODS = 8  # periods pi / R_max of the fastest oscillation of J0(k r) J0(k r') (r + r' <= 2 R_max) per Gauss-Legendre panel of the long-flight quadrature
+LONG_FLIGHT_PANEL_NODES = 32  # Gauss-Legendre nodes per panel, 4 per period: G * Gaussian 2.1e-15 of the peak as with 24 nodes on 4 periods (measured 2026-12-16)
+LONG_FLIGHT_GRADING = 2.0  # the first long-flight panel ends below 1 / (2 l), l = u / gamma: below 1 / l G~ turns from sqrt(pi) / (k u) to 1 / gamma, a feature panels of PANEL_PERIODS cannot hold when l >> R_max; the panels above it double up to the first uniform one
 
 
 def kernel(radius: float, speed: float, rate: float) -> float:
@@ -68,7 +76,8 @@ def _kernel_integrand(scaled_radius: float, xi: float) -> float:
 def kernel_multiplier(wavenumber, speed: float, rate: float) -> np.ndarray:
     """Fourier transform G~(k) of the ballistic kernel, s.
 
-    G~(0) = 1/gamma; speed = 0 (no transport) gives 1/gamma for every k.
+    G~(0) = 1/gamma; speed = 0 (no transport) gives 1/gamma for every k. It is
+    long_flight_multiplier with T = 0.
 
     Args:
         wavenumber: |k|, rad/m, any shape, non-negative.
@@ -81,12 +90,42 @@ def kernel_multiplier(wavenumber, speed: float, rate: float) -> np.ndarray:
     Raises:
         ValueError: If rate is not positive.
     """
+    return long_flight_multiplier(wavenumber, speed, rate, 0.0)
+
+
+def long_flight_multiplier(
+    wavenumber, speed: float, rate: float, flight_time: float
+) -> np.ndarray:
+    """Fourier transform of the part of the ballistic kernel from flights longer than T, s.
+
+    G~_T(k) = int_T^inf exp(-gamma t - k^2 u^2 t^2 / 4) dt
+    = (sqrt(pi) / (k u)) erfcx(k u T / 2 + gamma / (k u)) exp(-(k u T / 2)^2 - gamma T),
+    by completing the square; exp(-gamma T) / gamma at k u = 0. T = 0 gives G~(k), T = inf 0.
+
+    Args:
+        wavenumber: |k|, rad/m, any shape, non-negative.
+        speed: Most probable speed u, m/s.
+        rate: Event rate gamma > 0, s^-1.
+        flight_time: Shortest flight time T kept, s, >= 0 or math.inf.
+
+    Returns:
+        G~_T(k), same shape as wavenumber.
+
+    Raises:
+        ValueError: If rate is not positive.
+    """
     _check_rate(rate)
     ku = np.asarray(wavenumber, dtype=float) * speed
     local = ku == 0.0
     safe = np.where(local, 1.0, ku)
-    ballistic = math.sqrt(math.pi) / safe * special.erfcx(rate / safe)
-    return np.where(local, 1.0 / rate, ballistic)
+    spread = safe * flight_time / 2
+    ballistic = (
+        math.sqrt(math.pi)
+        / safe
+        * special.erfcx(spread + rate / safe)
+        * np.exp(-(spread**2) - rate * flight_time)
+    )
+    return np.where(local, math.exp(-rate * flight_time) / rate, ballistic)
 
 
 def _check_rate(rate: float) -> None:
@@ -99,6 +138,96 @@ def _rfft_convolve(field, multiplier) -> Array:
     """Periodic convolution over the last two axes, as a real multiplier on the rfft2 grid."""
     shape = field.shape[-2:]
     return jnp.fft.irfft2(jnp.fft.rfft2(field) * multiplier, s=shape)
+
+
+def _compressed(dense: np.ndarray) -> tree_util.Partial:
+    """Convolution field (..., n) -> C field, C compressed to CONVOLUTION_RTOL."""
+    return tree_util.Partial(
+        hierarchical.product,
+        matrix=tree_util.tree_map(
+            jnp.asarray, hierarchical.compress(dense, CONVOLUTION_RTOL)
+        ),
+    )
+
+
+def _bessel_weights(grid: "RadialGrid") -> np.ndarray:
+    """Weights w_n of int_0^inf f(r) r dr = sum_n w_n f(r_n) on the QDHT nodes, m^2.
+
+    w_n = 2 / (S J1(j_n))^2 with S = j_(N+1) / R_max: exact for f entire of exponential type
+    below 2 S, such as the band-limited interpolant of the nodes times J0(k r) for k <= S
+    (Frappier & Olivier, Math. Comp. 60, 303 (1993), https://doi.org/10.1090/S0025-5718-1993-1149290-5,
+    alpha = 0).
+    """
+    band = _band(grid)
+    return 2 * (grid.to_spectral / (grid.radius_max * band)) ** 2
+
+
+def _band(grid: "RadialGrid") -> float:
+    """Band S = j_(N+1) / R_max of a radial grid, rad/m: its nodes are r_n = j_n / S."""
+    return float(grid.k[0] / grid.r[0] * grid.radius_max)
+
+
+def _long_flight_quadrature(
+    radius_max: float, length: float, reach: float, band: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Nodes k and weights of the long-flight quadrature over [0, min(LONG_FLIGHT_CUTOFF / (u T), S)].
+
+    Uniform Gauss-Legendre panels of at most LONG_FLIGHT_PANEL_PERIODS periods pi / R_max; the
+    first is cut into panels halving toward k = 0 until one ends below
+    1 / (LONG_FLIGHT_GRADING l).
+
+    Args:
+        radius_max: Grid radius R_max, m.
+        length: Transport length l = u / gamma, m.
+        reach: Width u T of the shortest long flight, m.
+        band: Band S of the grid, rad/m: the nodes hold no k above it.
+
+    Returns:
+        Nodes k, rad/m, and weights, rad/m, (M,) each.
+    """
+    top = min(LONG_FLIGHT_CUTOFF / reach, band)
+    width = LONG_FLIGHT_PANEL_PERIODS * math.pi / radius_max
+    uniform = np.linspace(0.0, top, math.ceil(top / width) + 1)[1:]
+    halvings = max(0, math.ceil(math.log2(uniform[0] * length * LONG_FLIGHT_GRADING)))
+    graded = uniform[0] * 2.0 ** -np.arange(halvings, 0, -1)
+    edges = np.concatenate(([0.0], graded, uniform))
+    abscissae, weights = np.polynomial.legendre.leggauss(LONG_FLIGHT_PANEL_NODES)
+    lower, upper = edges[:-1, None], edges[1:, None]
+    nodes = (lower + upper) / 2 + (upper - lower) / 2 * abscissae
+    return nodes.ravel(), ((upper - lower) / 2 * weights).ravel()
+
+
+def _long_flight_matrix(
+    grid: "RadialGrid", speed: float, rate: float, reach: float
+) -> np.ndarray:
+    """Convolution with the flights longer than T = reach / u, as an n x n matrix in free space.
+
+    (G_T * f)(r_i) = (1 / 2 pi) int_0^inf G~_T(k) F(k) J0(k r_i) k dk with
+    F(k) = 2 pi int_0^inf f(r) J0(k r) r dr, the k integral by _long_flight_quadrature, F by
+    _bessel_weights: exact for the band-limited interpolant of the nodes, up to the quadrature
+    over k, with no continuation beyond R_max.
+
+    Args:
+        grid: Radial grid.
+        speed: Most probable speed u, m/s.
+        rate: Event rate gamma > 0, s^-1.
+        reach: Width u T of the shortest long flight, m, > 0.
+
+    Returns:
+        The matrix C_T, s: (G_T * f)(r_i) = sum_n C_T[i, n] f(r_n).
+    """
+    if speed == 0.0:  # no flight leaves its node: G is local, all of it on the QDHT
+        return np.zeros((grid.r.size, grid.r.size))
+    wavenumber, weight = _long_flight_quadrature(
+        grid.radius_max, speed / rate, reach, _band(grid)
+    )
+    bessel = special.j0(np.outer(grid.r, wavenumber))
+    spectral = (
+        weight
+        * wavenumber
+        * long_flight_multiplier(wavenumber, speed, rate, reach / speed)
+    )
+    return (bessel * spectral) @ (bessel * _bessel_weights(grid)[:, None]).T
 
 
 def _convolution_matrix(
@@ -148,6 +277,23 @@ class PlaneGrid:
     def convolver(self, multiplier: np.ndarray) -> tree_util.Partial:
         """Convolution field ``(..., *box_shape)`` -> G * field, for this grid's Fourier multiplier."""
         return tree_util.Partial(_rfft_convolve, multiplier=jnp.asarray(multiplier))
+
+    def ballistic_convolver(
+        self, speed: float, rate: float, cell_radius: float
+    ) -> tree_util.Partial:
+        """Convolution field ``(..., *box_shape)`` -> G * field with the ballistic kernel.
+
+        Args:
+            speed: Most probable speed u, m/s.
+            rate: Event rate gamma > 0, s^-1.
+            cell_radius: Inner cell radius R, m, or math.inf.
+
+        Raises:
+            ValueError: If the box does not hold the window and the cell (check_plane_box), or
+                rate is not positive.
+        """
+        check_plane_box(self, cell_radius)
+        return self.convolver(kernel_multiplier(self.wavenumber(), speed, rate))
 
     def window_shape(self) -> tuple[int, ...]:
         """Shape of the caller window."""
@@ -389,14 +535,44 @@ class RadialGrid:
         """
         if np.iscomplexobj(multiplier):
             raise ValueError("the radial convolution takes a real Fourier multiplier")
-        dense = _convolution_matrix(
-            self.matrix, self.to_spectral, np.asarray(multiplier, dtype=float)
+        return _compressed(
+            _convolution_matrix(
+                self.matrix, self.to_spectral, np.asarray(multiplier, dtype=float)
+            )
         )
-        return tree_util.Partial(
-            hierarchical.product,
-            matrix=tree_util.tree_map(
-                jnp.asarray, hierarchical.compress(dense, CONVOLUTION_RTOL)
-            ),
+
+    def ballistic_convolver(
+        self, speed: float, rate: float, cell_radius: float
+    ) -> tree_util.Partial:
+        """Convolution field (..., n) -> G * field with the ballistic kernel, in a cell of radius R.
+
+        The QDHT convolves the field's continuation beyond R_max (convolver), so it takes only
+        the flights shorter than T = (R_max - R) / (SHORT_FLIGHT_REACH u): from r < R they reach
+        R_max through a Gaussian tail of exp(-SHORT_FLIGHT_REACH^2). The longer flights spread
+        over u T or more, so their multiplier long_flight_multiplier falls as
+        exp(-(k u T / 2)^2): they are integrated over k in free space (_long_flight_matrix).
+        For a field that vanishes beyond R the sum is G * field at every node r < R, whatever
+        u / gamma; at nodes beyond R the short flights see the continuation. The sum is
+        compressed to CONVOLUTION_RTOL.
+
+        Args:
+            speed: Most probable speed u, m/s; 0 is local, G * f = f / gamma.
+            rate: Event rate gamma > 0, s^-1.
+            cell_radius: Inner cell radius R, m.
+
+        Raises:
+            ValueError: If the grid does not reach beyond the cell radius (check_radial_grid),
+                or rate is not positive.
+        """
+        check_radial_grid(self, cell_radius)
+        reach = (self.radius_max - cell_radius) / SHORT_FLIGHT_REACH
+        flight_time = reach / speed if speed > 0 else math.inf
+        short = kernel_multiplier(self.k, speed, rate) - long_flight_multiplier(
+            self.k, speed, rate, flight_time
+        )
+        return _compressed(
+            _convolution_matrix(self.matrix, self.to_spectral, short)
+            + _long_flight_matrix(self, speed, rate, reach)
         )
 
     def window_shape(self) -> tuple[int, ...]:
@@ -412,6 +588,23 @@ class RadialGrid:
     def offset(self) -> tuple[int, ...]:
         """Window offset in the box: (0,)."""
         return (0,)
+
+
+def check_radial_grid(grid: RadialGrid, cell_radius: float) -> None:
+    """Raise ValueError unless the radial grid reaches beyond the cell wall, R_max > R.
+
+    Args:
+        grid: Radial grid.
+        cell_radius: Inner cell radius R, m.
+
+    Raises:
+        ValueError: If R_max <= R, or R is infinite (a radial grid needs a wall).
+    """
+    if not grid.radius_max > cell_radius:
+        raise ValueError(
+            f"radial grid radius {grid.radius_max:.4g} m must reach beyond the cell radius "
+            f"{cell_radius:.4g} m"
+        )
 
 
 def radial_grid(n_points: int, radius_max: float) -> RadialGrid:

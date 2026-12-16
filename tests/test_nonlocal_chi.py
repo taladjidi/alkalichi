@@ -26,7 +26,6 @@ from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
-    RADIAL_WALL_MARGIN,
     RESIDUAL_SLACK,
     SCALED_START_MISS,
     SOLVE_TOLERANCE,
@@ -82,7 +81,7 @@ from conftest import (
     transit_table,
 )
 from jax import tree_util
-from scipy import integrate, special
+from scipy import integrate, interpolate, special
 
 PLANE_METHODS = [
     pytest.param(
@@ -111,6 +110,20 @@ CONSERVATION_RTOL = {
 SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
 AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
+REACH_CROSS_SECTION = (
+    1.0e-18  # m^2; sigma_vc of the grid-reach test, the owner's (M0 B, 2026-12-15)
+)
+REACH_TEMPERATURES = (
+    333.15,
+    TEMPERATURE,
+)  # K; 60 C (l = u / gamma_c = 1.86 m) and 150 C (6.21 mm) at REACH_CROSS_SECTION
+REACH_GRIDS = (
+    (1024, 16e-3),
+    (2048, 32e-3),
+)  # nodes, m; NLSE's grid radius, 3.3 mm beyond the wall, and twice it, both at 15.6 um spacing
+REACH_BEAM = (5.0, 8e-3)  # W, m; the wide beam of docs/reference/tier2-accuracy.md
+REACH_INNER = 1e-3  # m; compared on r < R - 1 mm, clear of the wall layer the two node sets interpolate differently
+REACH_TOLERANCE = 5e-5  # max |delta chi(16 mm) - delta chi(32 mm)| / max |delta chi|; measured 6.2e-6 at 60 C and 9.6e-6 at 150 C (native, RTX box, 2026-12-16), two solves at SOLVE_TOLERANCE (each 4.1e-6 to 2.0e-5); without the long flights 16 mm misses by 6.9e-3 and 1.7e-1 at w = 8 mm
 AXIAL_MIN_SHIFT = (
     1e-3  # redrawing v_z moves chi by more than this of |chi - chi(0)|; measured 5.9e-3
 )
@@ -132,9 +145,7 @@ AXIAL_TABLE = build_pumping_table(
     points_per_decade=1,
     n_velocity=AXIAL_VELOCITY,
 )
-RADIAL = radial_grid(
-    256, 25e-3
-)  # m; reaches 12.3 mm beyond the wall, past RADIAL_WALL_MARGIN l at sigma_vc = sigma_SE (12.1 mm) and at the default (0.99 mm)
+RADIAL = radial_grid(256, 25e-3)  # m; reaches 12.3 mm beyond the wall
 POLYNOMIAL = (
     0.5,
     -2.0,
@@ -721,6 +732,38 @@ def test_residual_is_the_worst_class():
     assert together == pytest.approx(max(alone), rel=1e-12)
 
 
+def _reach_delta_chi(table, nodes, radius_max):
+    """The change delta chi = chi - chi(I = 0) of REACH_BEAM on a radial grid, as a cubic spline of r."""
+    grid = radial_grid(nodes, radius_max)
+    transport = default_transport(
+        table, velocity_changing_cross_section=REACH_CROSS_SECTION
+    )
+    medium = nonlocal_medium(grid, table, transport)
+    chi, _ = chi_map(medium, gaussian(grid.r, *REACH_BEAM))
+    delta = np.asarray(chi) - medium.chi_zero
+    return interpolate.CubicSpline(grid.r, delta)
+
+
+@pytest.mark.parametrize("temperature", REACH_TEMPERATURES)
+def test_radial_delta_chi_does_not_depend_on_the_grid_reach(temperature):
+    # the long flights are integrated in free space: a grid 3.3 mm past the wall gives the
+    # delta chi of one 19.3 mm past it, at l = 0.5 to 570 times the gap
+    table = build_pumping_table(
+        temperature,
+        DETUNING,
+        intensity_min=NODES[0],
+        intensity_max=NODES[1],
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+    radius = np.linspace(0.0, CELL_RADIUS - REACH_INNER, 400)
+    near, far = (
+        _reach_delta_chi(table, nodes, radius_max)(radius)
+        for nodes, radius_max in REACH_GRIDS
+    )
+    assert np.abs(near - far).max() <= REACH_TOLERANCE * np.abs(far).max()
+
+
 def test_rejects_bad_shapes_and_grids():
     transport = default_transport(CONSERVING_TABLE)
     medium = nonlocal_medium(RADIAL, CONSERVING_TABLE, transport)
@@ -728,9 +771,8 @@ def test_rejects_bad_shapes_and_grids():
         chi_map(medium, np.zeros(RADIAL.r.size + 1))
     with pytest.raises(ValueError, match="beyond"):
         nonlocal_medium(radial_grid(16, 10e-3), CONSERVING_TABLE, transport)
-    reach = CELL_RADIUS + RADIAL_WALL_MARGIN * transport.speed / transport.rate
-    with pytest.raises(ValueError, match="transport lengths"):
-        nonlocal_medium(radial_grid(64, 0.99 * reach), CONSERVING_TABLE, transport)
+    with pytest.raises(ValueError, match="beyond"):
+        nonlocal_medium(radial_grid(64, CELL_RADIUS), CONSERVING_TABLE, transport)
     with pytest.raises(ValueError, match="beyond"):
         nonlocal_medium(RADIAL, CONSERVING_TABLE, Transport(1.0, 1.0, math.inf))
     window = np.linspace(-1e-3, 1e-3, 8)

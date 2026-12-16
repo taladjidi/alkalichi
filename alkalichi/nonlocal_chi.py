@@ -34,10 +34,8 @@ from alkalichi import cuda, metal, native, trapping
 from alkalichi.ballistic import (
     PlaneGrid,
     RadialGrid,
-    check_plane_box,
     crop,
     embed,
-    kernel_multiplier,
     plane_grid,
     radial_grid,
 )
@@ -73,7 +71,6 @@ RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" sla
 RADIAL_THREADS = 10  # pool threads of a radial grid's "native" solve, at most native.N_THREADS: the M3 Max's 4 efficiency cores straggle in its short passes (P = 1858 pixels): warm slab 62.6 ms on 10 against 62.7 on 8, 65.8 on 12, 68.3 on 6, 149.8 on 16 at RADIAL_ROW (same configuration)
 RADIAL_LANES = 10  # velocity classes of a radial grid's "native" solve solved at once, one pool thread each (ak_slab_problem lanes), at most RADIAL_THREADS: warm slab_solve 25.0 ms on 10 lanes against 34.8 serial on 10 threads, 24.2 on 12, 23.6 on 14, 23.3 on 16, the longest class the floor (same configuration, 2048 nodes, 2026-12-11); 10 leaves the efficiency cores and two performance cores free
 RADIAL_BLOCK_RADIUS = 2e-4  # m; the nodes with r below it are the coarse block of a radial grid's "native" solve (_block_pixels), an exact solve there inside the preconditioner for the slow mode a narrow on-axis beam pumps onto the smallest-r nodes: 0.2 mm = 0.8 u / gamma_c; warm two-beam march slab (radial.py's 80 um defect at 150 C) 217 and 242 operator calls at 2048 and 4096 nodes against 412 and 841 without, 397 and 628 at 0.1 mm, 200 and 221 at 0.4 mm (slower: 68 and 234 ms against 37 and 113, the LU of the larger block); 262 calls at 8192 against 1347 (M3 Max, 2026-12-11)
-RADIAL_WALL_MARGIN = 4.0  # transport lengths u / gamma_c a radial grid must reach beyond the wall; max delta chi error at 4 l, 5 W, 15 um nodes: 3.6e-6 at w = 2.23 mm, 4.5e-5 at w = 8 mm (r < R - 1 mm), set by the node spacing at the default sigma_vc; 6.8e-6 and 1.3e-4, set by the margin, at sigma_vc = sigma_SE (docs/reference/tier2-accuracy.md)
 SOLVE_TOLERANCE = 1e-5  # relative residual; delta chi error 4.1e-6 to 2.0e-5 of max |delta chi| at 5 W, cold (docs/reference/tier2-accuracy.md, benchmarks/profiles/2026-12-04-sigma-vc.md a); warm 200-slab march 1.3e-5 to 2.1e-5 (benchmarks/profiles/2026-12-03-march-growth.md); not lower: below 3e-6 (DEVICE_MARGIN + STOP_FLOOR) the GPU device acceptance is off, and 1e-6 costs 2.7x the warm 256^2 CUDA march slab (same profile, b and c)
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
 TWO_BEAM_KRYLOV_DIMENSION = 15  # GMRES restart length of chi_maps's native solve: more restarts than at KRYLOV_DIMENSION, but shorter Gram-Schmidt sweeps and half the float32 basis: cold -10 % and -8 %, warm -5 % and +4 % at 256^2 and 512^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, M3 Max)
@@ -340,8 +337,7 @@ def nonlocal_medium(
         The NonlocalMedium.
 
     Raises:
-        ValueError: If a radial grid does not reach RADIAL_WALL_MARGIN transport lengths beyond a
-            finite wall, or if a plane grid's box does not hold the window and the cell; with
+        ValueError: If a radial grid does not reach beyond a finite wall, or if a plane grid's box does not hold the window and the cell; with
             trapping, if table is not trapping.table, the cell is not finite, a plane window
             does not hold the cell, or a photon annulus of a plane grid holds no pixel.
     """
@@ -367,12 +363,17 @@ def nonlocal_medium(
 def _grid_parts(
     grid: PlaneGrid | RadialGrid, transport: Transport
 ) -> tuple[tree_util.Partial, Array, Array]:
-    """The convolution with G, the cell mask and the area weight of a grid, after _check_grid."""
-    _check_grid(grid, transport)
+    """The convolution with G, the cell mask and the area weight of a grid.
+
+    Raises:
+        ValueError: If a radial grid does not reach beyond the wall, or a plane grid's box does
+            not hold the window and the cell (the grids' ballistic_convolver).
+    """
     radius = grid.radius()
-    multiplier = kernel_multiplier(grid.wavenumber(), transport.speed, transport.rate)
     return (
-        grid.convolver(multiplier),
+        grid.ballistic_convolver(
+            transport.speed, transport.rate, transport.cell_radius
+        ),
         jnp.asarray(radius < transport.cell_radius, dtype=float),
         jnp.asarray(radius if isinstance(grid, RadialGrid) else np.ones_like(radius)),
     )
@@ -385,23 +386,6 @@ def _chi_zero(table: PumpingTable) -> complex:
     return complex(
         _chi(zero, thermal, jnp.asarray(table.readout[0]), jnp.asarray(table.trace[0]))
     )
-
-
-def _check_grid(grid: PlaneGrid | RadialGrid, transport: Transport) -> None:
-    """Raise ValueError unless the grid holds the cell of the transport (see nonlocal_medium)."""
-    if isinstance(grid, RadialGrid):
-        reach = (
-            transport.cell_radius
-            + RADIAL_WALL_MARGIN * transport.speed / transport.rate
-        )
-        if not reach <= grid.radius_max:
-            raise ValueError(
-                f"radial grid radius {grid.radius_max:.4g} m must reach beyond the cell radius "
-                f"{transport.cell_radius:.4g} m by {RADIAL_WALL_MARGIN} transport lengths "
-                f"(to {reach:.4g} m)"
-            )
-    else:
-        check_plane_box(grid, transport.cell_radius)
 
 
 def _move_grid_last(values: Array, n_grid: int) -> Array:

@@ -11,9 +11,12 @@ from alkalichi.ballistic import (
     embed,
     kernel,
     kernel_multiplier,
+    long_flight_multiplier,
     plane_grid,
     radial_grid,
 )
+from alkalichi.constants import BOLTZMANN, CELL_RADIUS, RB87
+from alkalichi.rates import number_density, spin_exchange_rate
 from conftest import OWNER_WAIST as BEAM_WAIST
 from scipy import integrate, special
 
@@ -44,6 +47,31 @@ SPREAD = 1e-3  # m; Gaussian multiplier exp(-k^2 b^2 / 4) of width b
 CLOSED_FORM_TOLERANCE = (
     1e-12  # of the peak; measured 8.9e-14 (Gaussian pair), 1.9e-14 (u = 0)
 )
+NLSE_NODES, NLSE_RADIUS = (
+    2048,
+    16e-3,
+)  # NLSE's radial grid: nodes, m; 3.3 mm beyond the wall
+FREE_FLIGHT_CROSS_SECTION = (
+    1.0e-18  # m^2; sigma_vc of the free-flight tests, the owner's (M0 B, 2026-12-15)
+)
+FREE_FLIGHT_TEMPERATURES = (
+    333.15,
+    423.15,
+)  # K; 60 and 150 C: l = u / gamma = 1.86 m and 6.21 mm at FREE_FLIGHT_CROSS_SECTION
+FREE_FLIGHT_WAIST = (
+    2e-3  # m; Gaussian source exp(-r^2 / w^2), 3e-18 of its peak at the wall
+)
+FREE_FLIGHT_STRIDE = 16  # every 16th node inside the cell is checked: 104 of 1663
+FREE_FLIGHT_TOLERANCE = 1e-11  # of the peak; measured 2.6e-13 at 60 C and 1.8e-13 at 150 C, the hierarchical compression (CONVOLUTION_RTOL: <= 3.4e-12 on random fields); the plain QDHT on the same grid misses by 6.4e-2 and 2.4e-3 (box, 2026-12-16)
+FLIGHT_SPAN = (
+    40.0  # event times 1 / gamma integrated past T: the rest weighs exp(-40) = 4e-18
+)
+FLIGHT_TIMES = (
+    0.0,
+    1e-6,
+    1e-5,
+)  # s; T of the long-flight multiplier test: 0, 0.29 and 2.9 times w / u at 150 C, SPEED
+MULTIPLIER_WAVENUMBERS = (0.0, 30.0, 3e3)  # rad/m; long-flight multiplier test
 DENSE_QDHT_TOLERANCE = (
     1e-10  # max |G * f - dense QDHT| / max |dense QDHT| per field; measured 3.4e-12
 )
@@ -160,6 +188,95 @@ def test_radial_convolver_matches_dense_qdht():
     result = np.asarray(grid.convolver(multiplier)(fields))
     error = np.max(np.abs(result - dense), axis=1) / np.max(np.abs(dense), axis=1)
     assert np.max(error) <= DENSE_QDHT_TOLERANCE
+
+
+def _free_flight_transport(temperature):
+    """Speed u and rate gamma_c of Rb87 at temperature with FREE_FLIGHT_CROSS_SECTION (default_transport)."""
+    speed = math.sqrt(2 * BOLTZMANN * temperature / RB87.mass)
+    rate = spin_exchange_rate(
+        temperature, RB87.mass, number_density(temperature), FREE_FLIGHT_CROSS_SECTION
+    )
+    return speed, float(rate)
+
+
+def _free_flight_integrand(theta, radius, speed, rate):
+    scale = FREE_FLIGHT_WAIST / speed  # s; t = scale tan(theta)
+    return scale * math.exp(
+        -rate * scale * math.tan(theta)
+        - (radius * math.cos(theta) / FREE_FLIGHT_WAIST) ** 2
+    )
+
+
+def _free_flight_gaussian(radius, speed, rate):
+    """G * exp(-r^2 / w^2) in free space, at radius.
+
+    An atom leaves the source and flies a time t with weight exp(-gamma t); after it the
+    Gaussian has spread to w^2 + u^2 t^2 with its area kept:
+    int_0^inf exp(-gamma t) w^2 / (w^2 + u^2 t^2) exp(-r^2 / (w^2 + u^2 t^2)) dt, here with
+    u t = w tan(theta).
+    """
+    value, _ = integrate.quad(
+        _free_flight_integrand,
+        0.0,
+        math.pi / 2,
+        args=(radius, speed, rate),
+        epsabs=0.0,
+        epsrel=1e-13,
+        limit=200,
+    )
+    return value
+
+
+def _flight_integrand(time, wavenumber, rate):
+    return math.exp(-rate * time - (wavenumber * SPEED * time) ** 2 / 4)
+
+
+@pytest.mark.parametrize("flight_time", FLIGHT_TIMES)
+def test_long_flight_multiplier_is_its_time_integral(flight_time):
+    for wavenumber in MULTIPLIER_WAVENUMBERS:
+        integral, _ = integrate.quad(
+            _flight_integrand,
+            flight_time,
+            flight_time + FLIGHT_SPAN / RATE,
+            args=(wavenumber, RATE),
+            epsabs=0.0,
+            epsrel=1e-12,
+            limit=200,
+        )
+        assert float(
+            long_flight_multiplier(wavenumber, SPEED, RATE, flight_time)
+        ) == pytest.approx(integral, rel=1e-10)
+    assert float(long_flight_multiplier(1e3, SPEED, RATE, math.inf)) == 0.0
+
+
+@pytest.mark.parametrize("temperature", FREE_FLIGHT_TEMPERATURES)
+def test_cell_convolution_is_free_flight_at_any_transport_length(temperature):
+    # the grid ends 3.3 mm beyond the wall, l = 0.5 to 570 times that: no image of the QDHT
+    # reaches the cell
+    speed, rate = _free_flight_transport(temperature)
+    grid = radial_grid(NLSE_NODES, NLSE_RADIUS)
+    source = np.exp(-(grid.r**2) / FREE_FLIGHT_WAIST**2)
+    result = np.asarray(grid.ballistic_convolver(speed, rate, CELL_RADIUS)(source))
+    nodes = np.flatnonzero(grid.r < CELL_RADIUS)[::FREE_FLIGHT_STRIDE]
+    expected = np.array([_free_flight_gaussian(grid.r[i], speed, rate) for i in nodes])
+    np.testing.assert_allclose(
+        result[nodes], expected, rtol=0, atol=FREE_FLIGHT_TOLERANCE * expected[0]
+    )
+
+
+def test_cell_convolution_without_motion_is_local():
+    grid = radial_grid(NLSE_NODES, NLSE_RADIUS)
+    source = np.exp(-(grid.r**2) / BEAM_WAIST**2)
+    result = np.asarray(grid.ballistic_convolver(0.0, RATE, CELL_RADIUS)(source))
+    np.testing.assert_allclose(
+        result, source / RATE, rtol=0, atol=CLOSED_FORM_TOLERANCE / RATE
+    )
+
+
+def test_cell_convolution_needs_the_grid_beyond_the_wall():
+    grid = radial_grid(64, CELL_RADIUS)
+    with pytest.raises(ValueError, match="beyond the cell radius"):
+        grid.ballistic_convolver(SPEED, RATE, CELL_RADIUS)
 
 
 def test_plane_convolution_matches_real_space_quadrature():
