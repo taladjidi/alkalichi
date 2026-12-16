@@ -100,6 +100,7 @@ CLOSED_FORM_RTOL = (
 TWO_LEVEL_TRANSFER = 2.0  # g_0 over Gamma of the two-level check
 TWO_LEVEL_INTENSITY = 30.0  # W/m^2; excited fraction 0.26 at the fixed point (measured)
 TWO_LEVEL_VELOCITIES = 9  # Doppler nodes of the two-level check
+TWO_LEVEL_START_FACTOR = 1.5  # dimensionless; factor on the excited share Y of the closure's start, 50 % off the fixed point
 TWO_LEVEL_TOP = (
     10.0  # top node of the two-level table over TWO_LEVEL_INTENSITY: one decade
 )
@@ -113,6 +114,7 @@ EXACT_TOLERANCE = (
 RADIAL_CLOSED_FORM_RTOL = (
     1e-12  # closed mu against the closed form; measured 2.2e-16, native and jax
 )
+RADIAL_ITERATED_ATOL = EXACT_TOLERANCE  # per atom; the shifted-start closure stops at a change of 0.1 x EXACT_TOLERANCE (TRANSFER_CLOSURE_SHARE): measured error 1.6e-11 native, <1e-15 jax (M3 Max, 2026-12-17)
 RADIAL_METHODS = [
     pytest.param(
         "native",
@@ -464,6 +466,7 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
     """A uniform beam on a radial grid without transport closes mu(r) on the two-level closed form.
 
     The table's Doppler weights are doppler_mesh's raw ones (W != 1), as the closed form allows.
+    A second solve starts 50 % off the fixed point and must iterate back to the closed form.
     """
     sup = two_level_superoperators(two_level)
     monkeypatch.setattr(pumping, "_superoperators", lambda basis: sup)
@@ -490,14 +493,32 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
         TWO_LEVEL_GRID, table, Transport(0.0, NO_TRANSPORT_RATE, CELL_RADIUS)
     )
     intensity = np.full(TWO_LEVEL_GRID.r.size, TWO_LEVEL_INTENSITY)
-    _, state = chi_map(medium, intensity, tolerance=EXACT_TOLERANCE, method=method)
-    fraction, _ = two_level_closed_form(
-        two_level, sup, off, doppler_mesh(TWO_LEVEL_VELOCITIES)
-    )
+    chi, state = chi_map(medium, intensity, tolerance=EXACT_TOLERANCE, method=method)
+    mesh = doppler_mesh(TWO_LEVEL_VELOCITIES)
+    fraction, _ = two_level_closed_form(two_level, sup, off, mesh)
     assert state.transfer is not None
     np.testing.assert_allclose(
         state.transfer.field[:, 1, 0], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
     )
+    shifted = np.array(state.transfer.field)
+    shifted[:, 1, 0] *= TWO_LEVEL_START_FACTOR
+    shifted[:, 0, 0] -= (TWO_LEVEL_START_FACTOR - 1.0) * state.transfer.field[:, 1, 0]
+    initial = state._replace(transfer=state.transfer._replace(field=shifted))
+    chi_again, again = chi_map(
+        medium, intensity, initial=initial, tolerance=EXACT_TOLERANCE, method=method
+    )
+    assert again.transfer.iterations > 1
+    np.testing.assert_allclose(
+        again.transfer.field[:, 1, 0], fraction, rtol=0, atol=RADIAL_ITERATED_ATOL
+    )
+    np.testing.assert_allclose(
+        again.transfer.field[:, 0, 0],
+        np.sum(mesh[1]) - fraction,
+        rtol=0,
+        atol=RADIAL_ITERATED_ATOL,
+    )
+    ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
+    assert ratio <= RADIAL_ITERATED_ATOL, ratio
 
 
 def test_table_dispatch_and_refusals():
