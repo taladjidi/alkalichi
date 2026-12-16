@@ -139,20 +139,24 @@ At this $\ell$ the error does not fall with the margin: it is set by the node sp
 ($\ell$ = 3.03 mm, $R + 4\ell$ = 24.8 mm) the margin set the error: 8.9e-4 and 1.1e-2 at 0.43ℓ,
 2.3e-5 and 2.7e-4 at 3ℓ, 6.8e-6 and 1.3e-4 at 4ℓ for $w$ = 2.23 and 8 mm.
 
-## Box margin
+## Plane box
 
-Error on $\delta\chi$ of the plane grid against the radial grid ($R + 4\ell$, 13.7 µm
-nodes), for a 64² window of 12 mm, 5 W and the default table.
+In a cell the plane grid's box has the period $4R + R/8$ (`BOX_MARGIN` = 1.0625) and the
+kernel is cut smoothly between the distances $2R$ and $2R + R/8$, so no periodic image
+couples two points of the cell and the box size is not an accuracy setting. $G$ applied to a
+Gaussian of waist 2 mm matches the free-flight closed form to 1.4e-15 of its peak at pixels
+of 0.1 to 0.4 mm, for $\ell$ from 0.25 mm to 1.9 m (4.5e-10 at 0.8 mm pixels; the test
+`test_plane_cell_convolution_is_free_flight_at_any_transport_length`). $\delta\chi$ moves by
+at most 2.9e-8 when the margin grows from 1.0625 to 2 (window of ±13 mm, pixels of 0.1 to
+0.84 mm, 60 and 150 °C, $w$ = 2.23 and 8 mm, $\sigma_\mathrm{vc}$ = 1.0e-18 m²). Until
+2026-12-16 the box had a margin of 0.1 and the plain periodic multiplier: at that
+$\sigma_\mathrm{vc}$ its $\delta\chi$ was off by 1.3e-3 and 1.1e-2 at 150 °C ($\ell$ = 6.2 mm)
+and by more than 1 at 60 °C ($\ell$ = 1.9 m). The larger box costs 1.6 to 3.1 times the solve
+time (Metal, M3 Max, 12.8 mm window: 0.03 → 0.05 s at 128², 0.08 → 0.17 s at 256²,
+0.36 → 1.12 s at 512²).
 
-| Box margin | Box (64² window) | Error on $\delta\chi$ | with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ |
-|---|---|---|---|
-| 0.1 (default) | 150² | 2.6e-5 | 2.2e-4 |
-| 0.25 | 180² | 2.6e-5 | 6.0e-5 |
-| 0.5 | 216² | 2.6e-5 | 1.6e-5 |
-| 1.0 | 288² | 2.6e-5 | 8.8e-6 |
-
-With the default $\sigma_\mathrm{vc}$ the periodic images, 2.5 mm or more apart (10ℓ), no
-longer reach the cell, and the error is that of the comparison.
+Without a wall (`cell_radius = math.inf`) the window itself is the periodic box: an atom that
+leaves on one side enters on the other, an error once $\ell$ is not small against the window.
 
 ## Closure error
 

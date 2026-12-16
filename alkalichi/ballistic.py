@@ -14,9 +14,13 @@ hierarchical low-rank form (alkalichi.hierarchical). The QDHT convolves the fiel
 continuation beyond the grid radius, so in a cell the radial grid takes only the short flights
 through it, those that cannot cross the gap between the wall and the grid's edge, and adds the
 long ones by a quadrature over k in free space (RadialGrid.ballistic_convolver).
+On a plane grid in a cell, the long flights' kernel is windowed beyond the cell diameter and the
+box holds twice the cell diameter, so no periodic image couples two points of the cell
+(PlaneGrid.ballistic_convolver).
 """
 
 import functools
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -34,10 +38,16 @@ AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; flo
 TIE_ULPS = 16.0  # tie band of _centred_offset, in eps (first^2 + |position|) pixels: x[0] / dx of an arange or linspace axis rounds by <= 2 eps first^2 (measured, |first| 0.5 to 1e6 pixels), adding (size - 1) / 2 by eps |position| / 2
 AXIS_ULPS = 4.0  # step rounding allowed on a float32 axis, in eps(dtype) max|x|: each coordinate rounds by <= eps max|x| / 2, a step by <= eps max|x|
 CONVOLUTION_RTOL = 1e-12  # ||C - C_H||_F / ||C||_F of the hierarchical radial convolution matrix; G * f then differs from the dense QDHT by <= 3.4e-12 of max|G * f| on random fields and 9.4e-13 on the slab solver's fields, n = 1024-4096 (measured); at 1e-14 the rounding of C sets the ranks (529 at n = 2048)
-BOX_MARGIN = 0.1  # fraction of the cell radius added around it in a padded plane box, 10 l at the default sigma_vc; max delta chi error vs the radial grid 2.6e-5 at 0.1 to 1.0; at sigma_vc = sigma_SE 2.2e-4 at 0.1, 6.0e-5 at 0.25 (1.44 x the pixels), 1.6e-5 at 0.5 (docs/reference/tier2-accuracy.md)
+KERNEL_TAPER = 0.125  # roll-off width of the plane kernel's window beyond the cell diameter, in cell radii: delta chi moves by <= 1.4e-8 between R/2 and R/16 (box, 2026-12-16)
+BOX_MARGIN = (
+    1 + KERNEL_TAPER / 2
+)  # fraction of the cell radius added around it in a padded plane box: the period 4R + taper keeps every periodic image of the windowed kernel (PlaneGrid.ballistic_convolver) off the pairs of points of the cell; the solve takes 1.8 x (128^2 window of 100 um) to 3.1 x the time of the margin 0.1 of before (box, native and CUDA, 2026-12-16)
+LONG_FLIGHT_LAYER = 40.0  # long_flight_kernel integrates v = 1 / t down to gamma / LAYER, where exp(-gamma / v) = exp(-40) = 4e-18
+LONG_FLIGHT_KERNEL_NODES = 16  # Gauss-Legendre nodes per dyadic panel in v of long_flight_kernel: G * Gaussian on a plane grid 1.4e-15 of the peak (box, 2026-12-16)
+KERNEL_PROFILE_NODES = 4097  # radii on [0, 2R + taper] of the cubic spline of the windowed long-flight kernel: 6.6 um apart at R = 12.7 mm, against its width u T = 5 mm
 FFT_LEVEL_NS = 2.05  # ns per box point and per log2(n) of one slab convolution's FFTW transforms at n^2 (g = 5: r2c and c2r rows, c2c column bands), fit with FFT_ODD_NS over the 5- and 7-smooth n in [240, 1300], rms 1.8 ns; M3 Max, one thread, MEASURE plans (benchmarks/profiles/2026-12-03-cpu-levers.md)
 FFT_ODD_NS = 8.5  # ns per box point added at odd n, where r2c lacks the half-length complex transform; same fit (1125: 27 ns per point measured, 1152: 20)
-SHORT_FLIGHT_REACH = 5.0  # widths u T of the short-flight kernel in the gap R_max - R of a radial grid (RadialGrid.ballistic_convolver): its Gaussian tail exp(-(d / (u T))^2) reaches the QDHT's continuation beyond R_max at exp(-25) = 1.4e-11; G * Gaussian against the closed form 2.1e-15 of the peak at 4 and at 5 on 2048 nodes on 16 mm, 60 and 150 C (measured 2026-12-16)
+SHORT_FLIGHT_REACH = 5.0  # widths u T of the short-flight kernel in the gap R_max - R of a radial grid (RadialGrid.ballistic_convolver): its Gaussian tail exp(-(d / (u T))^2) reaches the QDHT's continuation beyond R_max at exp(-25) = 1.4e-11; G * Gaussian against the closed form 2.1e-15 of the peak at 4 and at 5 on 2048 nodes on 16 mm, 60 and 150 C (measured 2026-12-16); on a plane grid T = 2R / (REACH u), the short flights then end within the window's flat part 2R
 LONG_FLIGHT_CUTOFF = 11.4  # k u T where the long-flight quadrature stops: G~_T(k) <= exp(-(k u T / 2)^2) G~_T(0) = 7.7e-15 G~_T(0) there (long_flight_multiplier)
 LONG_FLIGHT_PANEL_PERIODS = 8  # periods pi / R_max of the fastest oscillation of J0(k r) J0(k r') (r + r' <= 2 R_max) per Gauss-Legendre panel of the long-flight quadrature
 LONG_FLIGHT_PANEL_NODES = 32  # Gauss-Legendre nodes per panel, 4 per period: G * Gaussian 2.1e-15 of the peak as with 24 nodes on 4 periods (measured 2026-12-16)
@@ -126,6 +136,133 @@ def long_flight_multiplier(
         * np.exp(-(spread**2) - rate * flight_time)
     )
     return np.where(local, math.exp(-rate * flight_time) / rate, ballistic)
+
+
+def long_flight_kernel(
+    radius, speed: float, rate: float, flight_time: float
+) -> np.ndarray:
+    """Real-space kernel of the flights longer than T, G_T(r), by Gauss-Legendre quadrature.
+
+    G_T(r) = int_T^inf exp(-gamma t - r^2 / (u t)^2) / (pi u^2 t^2) dt
+    = (1 / (pi u^2)) int_0^{1/T} exp(-gamma / v - (r v / u)^2) dv, v = 1 / t:
+    the 2D transform pair of long_flight_multiplier, smooth on the width u T. The integral
+    runs over dyadic panels in v, down to gamma / LONG_FLIGHT_LAYER.
+
+    Args:
+        radius: r, m, any shape, non-negative.
+        speed: Most probable speed u > 0, m/s.
+        rate: Event rate gamma > 0, s^-1.
+        flight_time: Shortest flight time T > 0, s.
+
+    Returns:
+        G_T(r), s m^-2, same shape as radius.
+    """
+    top = 1 / flight_time
+    panels = max(1, math.ceil(math.log2(LONG_FLIGHT_LAYER * top / rate)))
+    edges = np.concatenate(([0.0], top * 0.5 ** np.arange(panels, -1, -1)))
+    nodes, weights = np.polynomial.legendre.leggauss(LONG_FLIGHT_KERNEL_NODES)
+    half = np.diff(edges) / 2
+    inverse_time = (
+        ((edges[1:] + edges[:-1]) / 2)[:, None] + half[:, None] * nodes
+    ).ravel()
+    decay = (half[:, None] * weights).ravel() * np.exp(-rate / inverse_time)
+    spread = np.exp(
+        -((np.asarray(radius, dtype=float)[..., None] * inverse_time / speed) ** 2)
+    )
+    return spread @ decay / (math.pi * speed**2)
+
+
+def _kernel_window(radius, flat: float, taper: float) -> np.ndarray:
+    """Window, 1 up to flat, 0 from flat + taper, C-infinity between.
+
+    e(1 - x) / (e(1 - x) + e(x)) with x = (r - flat) / taper and e(x) = exp(-1 / x).
+
+    Args:
+        radius: r, m, any shape.
+        flat: Radius up to which the window is 1, m.
+        taper: Roll-off width, m, > 0.
+
+    Returns:
+        Window values in [0, 1], same shape as radius.
+    """
+    x = np.clip((radius - flat) / taper, 0.0, 1.0)
+    rise = np.where(x > 0, np.exp(-1 / np.where(x > 0, x, 1.0)), 0.0)
+    fall = np.where(x < 1, np.exp(-1 / np.where(x < 1, 1 - x, 1.0)), 0.0)
+    return fall / (fall + rise)
+
+
+def _windowed_long_flight_multiplier(
+    grid: "PlaneGrid",
+    speed: float,
+    rate: float,
+    flight_time: float,
+    flat: float,
+    taper: float,
+) -> np.ndarray:
+    """rfft2 multiplier of G_T(r) window(r) summed over its periodic images on the box of a PlaneGrid.
+
+    Args:
+        grid: Plane grid whose box is the period.
+        speed: Most probable speed u > 0, m/s.
+        rate: Event rate gamma > 0, s^-1.
+        flight_time: Shortest long flight time T, s.
+        flat: Radius up to which the window is 1, m.
+        taper: Roll-off width of the window, m.
+
+    Returns:
+        Multiplier, s, of shape ``rfft2`` of the box.
+    """
+    # imported here, not at the top (as integrate in kernel): keeps scipy.interpolate off the package import
+    from scipy import interpolate
+
+    reach = flat + taper
+    radii = np.linspace(0.0, reach, KERNEL_PROFILE_NODES)
+    profile = interpolate.CubicSpline(
+        radii,
+        long_flight_kernel(radii, speed, rate, flight_time)
+        * _kernel_window(radii, flat, taper),
+    )
+    steps = (_spacing(grid.x), _spacing(grid.y))
+    offsets = [
+        np.fft.fftfreq(n) * n * h for n, h in zip(grid.box_shape, steps, strict=True)
+    ]
+    periods = [n * h for n, h in zip(grid.box_shape, steps, strict=True)]
+    kernel = np.zeros(grid.box_shape)
+    for shift_x, shift_y in itertools.product((-1, 0, 1), repeat=2):
+        distance = np.hypot(
+            offsets[0][:, None] + shift_x * periods[0],
+            offsets[1][None, :] + shift_y * periods[1],
+        )
+        kernel += np.where(distance < reach, profile(np.minimum(distance, reach)), 0.0)
+    multiplier = steps[0] * steps[1] * np.fft.rfft2(kernel).real
+    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
+    # even to the bit in kx, as the CUDA and Metal slabs need (native._check_even): rfft2 rounds kx and -kx apart
+    return (multiplier + multiplier[mirror]) / 2
+
+
+def _cell_multiplier(
+    grid: "PlaneGrid", speed: float, rate: float, cell_radius: float
+) -> np.ndarray:
+    """Multiplier of a PlaneGrid for a cell of radius R: G up to the distance 2R, 0 from 2R + taper.
+
+    Args:
+        grid: Plane grid.
+        speed: Most probable speed u > 0, m/s.
+        rate: Event rate gamma > 0, s^-1.
+        cell_radius: Inner cell radius R, m, finite.
+
+    Returns:
+        Multiplier, s, of shape ``rfft2`` of the box.
+    """
+    flat, taper = 2 * cell_radius, KERNEL_TAPER * cell_radius
+    flight_time = flat / (SHORT_FLIGHT_REACH * speed)
+    wavenumber = grid.wavenumber()
+    short = kernel_multiplier(wavenumber, speed, rate) - long_flight_multiplier(
+        wavenumber, speed, rate, flight_time
+    )
+    return short + _windowed_long_flight_multiplier(
+        grid, speed, rate, flight_time, flat, taper
+    )
 
 
 def _check_rate(rate: float) -> None:
@@ -288,12 +425,21 @@ class PlaneGrid:
             rate: Event rate gamma > 0, s^-1.
             cell_radius: Inner cell radius R, m, or math.inf.
 
+        In a cell the kernel is G up to the cell diameter 2R and windowed to 0 at
+        2R + KERNEL_TAPER R (short flights by their closed form, long ones by rfft2 of the
+        windowed G_T), exact for fields supported in the cell and read in the cell. Without a
+        wall (math.inf) or without motion it is the plain periodic multiplier.
+
         Raises:
             ValueError: If the box does not hold the window and the cell (check_plane_box), or
                 rate is not positive.
         """
         check_plane_box(self, cell_radius)
-        return self.convolver(kernel_multiplier(self.wavenumber(), speed, rate))
+        if math.isfinite(cell_radius) and speed > 0:
+            multiplier = _cell_multiplier(self, speed, rate, cell_radius)
+        else:
+            multiplier = kernel_multiplier(self.wavenumber(), speed, rate)
+        return self.convolver(multiplier)
 
     def window_shape(self) -> tuple[int, ...]:
         """Shape of the caller window."""

@@ -314,10 +314,11 @@ the row $t_j$ gives the trace of that state; both are interpolated at the local
 intensity.
 
 **Grids.** The convolution with $G$ is done on one of two grids. A plane grid
-({func}`~alkalichi.ballistic.plane_grid`) zero-pads the window into a periodic box
-centred on the cell axis that holds the cell plus a margin, and multiplies by
-$\tilde G(q)$ in Fourier space; the periodic images of the cell then sit $2R$ times
-(1 + margin) apart. A radial grid ({func}`~alkalichi.ballistic.radial_grid`), for round
+({func}`~alkalichi.ballistic.plane_grid`) zero-pads the window into a periodic box of
+period $4R + R/8$ centred on the cell axis and multiplies, in Fourier space, by the
+transform of $G$ cut smoothly between the distances $2R$ and $2R + R/8$: two points of the
+cell are at most $2R$ apart and their periodic images at least $2R + R/8$, so the result in
+the cell is that of free space. A radial grid ({func}`~alkalichi.ballistic.radial_grid`), for round
 beams and waist scans, uses an order-0 quasi-discrete Hankel transform
 ([Guizar-Sicairos & Gutiérrez-Vega, JOSA A 21, 53 (2004)](https://doi.org/10.1364/JOSAA.21.000053)),
 which treats the convolved field as zero beyond the grid radius, so the grid must reach

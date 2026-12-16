@@ -49,7 +49,7 @@ figstyle.apply()
 {func}`~alkalichi.ballistic.plane_grid` pads the window to the 5-smooth box (prime
 factors 2, 3 and 5 only) that holds the cell at the least modelled FFT cost, because the FFT
 of a 298² box takes 4.5× as long as that of a 300² box and an odd size costs 1.4× per point
-(1152² rather than 1125² at 512² pixels of 25 µm); the errors and run times of each grid are in
+(a least size of 1118 becomes 1152, not 1125); the errors and run times of each grid are in
 {doc}`../reference/tier2-accuracy`.
 
 ```{code-cell} python
@@ -139,7 +139,7 @@ classes × ground states × pixels of the cell on the box with `method="native"`
 `"metal"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
 default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`; half as
 much in float32 with `"metal"` at a tolerance above 2·10⁻⁶), and ×
-pixels of the padded box with `method="jax"` (1152² there, about 1.6 times more). With
+pixels of the padded box with `method="jax"` (2160² there, about 5.8 times more). With
 `method="native"` or `"cuda"` the extrapolated start is a new array, formed in one
 pass of the library, and the new solution is written over it, never over your state: three
 such arrays at the peak during a call (with `"metal"` each velocity class's start is summed

@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 import pytest
+from alkalichi import ballistic, native
 from alkalichi.ballistic import (
     PlaneGrid,
     _centred_offset,
@@ -11,6 +12,7 @@ from alkalichi.ballistic import (
     embed,
     kernel,
     kernel_multiplier,
+    long_flight_kernel,
     long_flight_multiplier,
     plane_grid,
     radial_grid,
@@ -40,7 +42,7 @@ NEAR_TIE_FIRST = (
 NEAR_TIE_BOX = (
     4003  # odd box: offset 0.5 + 1.5e-6, rounded as is to 1, half to even to 0
 )
-BOX_MARGIN = 0.1  # fraction of the cell radius around it; frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
+BOX_MARGIN = 1.0625  # fraction of the cell radius around it (period 4R + R/8); frozen copy of ballistic.BOX_MARGIN, so that shrinking the margin there fails here
 HIERARCHICAL_NODES = 2048  # radial nodes: 4 leaves of 512, two hierarchical levels
 RADIAL_REACH = 26e-3  # m; radial grid radius of the slab benchmark (cell 12.7 mm + 4 transport lengths)
 SPREAD = 1e-3  # m; Gaussian multiplier exp(-k^2 b^2 / 4) of width b
@@ -75,6 +77,28 @@ MULTIPLIER_WAVENUMBERS = (0.0, 30.0, 3e3)  # rad/m; long-flight multiplier test
 DENSE_QDHT_TOLERANCE = (
     1e-10  # max |G * f - dense QDHT| / max |dense QDHT| per field; measured 3.4e-12
 )
+
+
+CELL_PIXEL_AXIS = (
+    6.4e-3  # m; half-width of the plane cell test window, 64 pixels of 0.2 mm
+)
+CELL_PIXELS = 64  # pixels of the plane cell test window
+CELL_STRIDE = 4  # every 4th pixel of the box row inside the cell is checked
+PLANE_CELL_TOLERANCE = 1e-12  # of the peak; measured 1.4e-15 at 60 C and 9.8e-16 at 150 C on the box 2026-12-16 (p9_plane_gaussian_box.out); the plain periodic multiplier on the same box misses by 2.45 and 8.3e-5
+LONG_FLIGHT_TIME = 1.8e-5  # s; T = 2R / (5 u) at 150 C
+LONG_FLIGHT_RADII = (0.0, 1e-3, 2e-2)  # m; r of the long-flight kernel test
+KERNEL_QUAD_TOLERANCE = (
+    1e-10  # relative; long_flight_kernel against scipy quad of its time integral
+)
+KERNEL_CLOSED_TOLERANCE = (
+    1e-12  # relative; long_flight_kernel at r = 0 against its closed form
+)
+
+
+def _long_flight_integrand(t, radius):
+    return math.exp(-RATE * t - radius**2 / (SPEED * t) ** 2) / (
+        math.pi * SPEED**2 * t**2
+    )
 
 
 def _weighted_kernel(radius):
@@ -267,6 +291,82 @@ def test_cell_convolution_is_free_flight_at_any_transport_length(temperature):
 def test_cell_convolution_without_motion_is_local():
     grid = radial_grid(NLSE_NODES, NLSE_RADIUS)
     source = np.exp(-(grid.r**2) / BEAM_WAIST**2)
+    result = np.asarray(grid.ballistic_convolver(0.0, RATE, CELL_RADIUS)(source))
+    np.testing.assert_allclose(
+        result, source / RATE, rtol=0, atol=CLOSED_FORM_TOLERANCE / RATE
+    )
+
+
+EVEN_AXES = (
+    np.linspace(-6.4e-3, 6.4e-3, 80),
+    np.linspace(-4.8e-3, 4.8e-3, 48),
+)  # m; unequal pixels, non-square window of the evenness test
+
+
+def _plane_cell():
+    axis = np.linspace(-CELL_PIXEL_AXIS, CELL_PIXEL_AXIS, CELL_PIXELS)
+    grid = plane_grid(axis, axis, CELL_RADIUS)
+    return grid, np.exp(-(grid.radius() ** 2) / FREE_FLIGHT_WAIST**2)
+
+
+@pytest.mark.parametrize("temperature", FREE_FLIGHT_TEMPERATURES)
+def test_plane_cell_convolution_is_free_flight_at_any_transport_length(temperature):
+    speed, rate = _free_flight_transport(temperature)
+    grid, source = _plane_cell()
+    result = np.asarray(grid.ballistic_convolver(speed, rate, CELL_RADIUS)(source))
+    box_x, box_y = grid.box_axes()
+    row = np.argmin(np.abs(box_x))
+    columns = np.flatnonzero(np.hypot(box_x[row], box_y) < CELL_RADIUS)[::CELL_STRIDE]
+    expected = np.array(
+        [
+            _free_flight_gaussian(math.hypot(box_x[row], box_y[j]), speed, rate)
+            for j in columns
+        ]
+    )
+    np.testing.assert_allclose(
+        result[row, columns],
+        expected,
+        rtol=0,
+        atol=PLANE_CELL_TOLERANCE * expected.max(),
+    )
+
+
+def test_long_flight_kernel_is_its_time_integral():
+    for radius in LONG_FLIGHT_RADII:
+        reference, _ = integrate.quad(
+            _long_flight_integrand,
+            LONG_FLIGHT_TIME,
+            FLIGHT_SPAN / RATE,
+            args=(radius,),
+            epsabs=0,
+            epsrel=1e-12,
+            limit=200,
+        )
+        np.testing.assert_allclose(
+            long_flight_kernel(radius, SPEED, RATE, LONG_FLIGHT_TIME),
+            reference,
+            rtol=KERNEL_QUAD_TOLERANCE,
+        )
+    closed = (
+        math.exp(-RATE * LONG_FLIGHT_TIME) / LONG_FLIGHT_TIME
+        - RATE * special.exp1(RATE * LONG_FLIGHT_TIME)
+    ) / (math.pi * SPEED**2)
+    np.testing.assert_allclose(
+        long_flight_kernel(0.0, SPEED, RATE, LONG_FLIGHT_TIME),
+        closed,
+        rtol=KERNEL_CLOSED_TOLERANCE,
+    )
+
+
+def test_plane_cell_multiplier_is_even_to_the_bit():
+    speed, rate = _free_flight_transport(FREE_FLIGHT_TEMPERATURES[1])
+    for grid in (_plane_cell()[0], plane_grid(*EVEN_AXES, CELL_RADIUS)):
+        multiplier = ballistic._cell_multiplier(grid, speed, rate, CELL_RADIUS)
+        native._check_even(multiplier, "test")
+
+
+def test_plane_cell_convolution_without_motion_is_local():
+    grid, source = _plane_cell()
     result = np.asarray(grid.ballistic_convolver(0.0, RATE, CELL_RADIUS)(source))
     np.testing.assert_allclose(
         result, source / RATE, rtol=0, atol=CLOSED_FORM_TOLERANCE / RATE

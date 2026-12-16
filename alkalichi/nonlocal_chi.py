@@ -1872,9 +1872,9 @@ def chi_map(
         once: by default 4, 3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis
         and the start of one class, (KRYLOV_DIMENSION + 9) n_g P float32 (the pipelined steps'
         look-ahead vector included: +47 MB at 768², two lanes, measured 2026-12-12), and a
-        float32 transform box, beside its slab: 163, 486 and 1297 MB at 128^2, 256^2 and 512^2
-        (19 x 5, boxes 288^2, 576^2, 1152^2; ak_metal_stats.device_mb, measured before that
-        vector); its float64 check holds one CPU slab. Method "cuda" keeps its states on the GPU
+        float32 transform box, beside its slab: 163, 486 and 1297 MB at boxes of 288^2, 576^2 and
+        1152^2 (19 x 5; ak_metal_stats.device_mb, measured before that vector); its float64 check
+        holds one CPU slab. Method "cuda" keeps its states on the GPU
         (cuda.DeviceArray): its device peak is
         3 deviations, the Krylov basis and the slab. With the float64 solver
         (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 3) n_g P float64:
