@@ -135,19 +135,20 @@ NONLINEAR_REFERENCE_POINTS = (
 )
 NONLINEAR_INTENSITIES = (1e4, 6.4e5)  # W/m^2; owner range, low and peak
 NONLINEAR_DETUNINGS = (-2e9, -5e9)  # Hz; default mesh 21 and 17 nodes
-# Lab detuning -> (chi(1e4), chi(6.4e5)) for the Zeeman basis, reference F2_F3p (measured).
+# Lab detuning -> (chi(1e4), chi(6.4e5)) for the Zeeman basis, reference F2_F3p (measured at 33f5a8c,
+# after 10a5dee moved chi_NL by 3e-5).
 ZEEMAN_REGRESSION = {
     -2e9: (
-        0.002687288106751736 + 1.093570569351977e-05j,
-        0.0014834382874697471 + 4.28354241391444e-06j,
+        0.0026872876903716284 + 1.0935706366653916e-05j,
+        0.001483411520332503 + 4.28340333029078e-06j,
     ),
     -3.5e9: (
-        0.0016234929975478716 + 3.5283728363511224e-06j,
-        0.0012931402989887944 + 2.464583654151385e-06j,
+        0.0016234929719681466 + 3.5283730047975665e-06j,
+        0.001293126689356116 + 2.4645416156378867e-06j,
     ),
     -5e9: (
-        0.0011780207634788898 + 1.7586595172067453e-06j,
-        0.0010586335186911937 + 1.4809840767759662e-06j,
+        0.0011780207593087416 + 1.7586595601199583e-06j,
+        0.0010586278856338247 + 1.4809716498866805e-06j,
     ),
 }
 
