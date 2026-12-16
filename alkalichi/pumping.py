@@ -46,17 +46,21 @@ from alkalichi.rates import most_probable_speed
 from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
 from alkalichi.susceptibility import (
     Rates,
+    _transfer_coefficients,
     check_no_transfer,
     check_transfer_switch,
     chi_prefactor,
     collision_rates,
     core_detuning,
+    dark_transfer_field,
     rabi_frequency,
+    transfer_fixed_point,
 )
 from alkalichi.table import (
     INTENSITY_MAX,
     INTENSITY_MIN,
     _check_cell,
+    _check_converged,
     _default_n_velocity,
     production_basis,
     table_intensities,
@@ -117,11 +121,46 @@ class LocalPumping(NamedTuple):
         readout: Complex (n_g,); sum_ge mu_ge rho_eg of the full steady state per sigma component.
         trace: Real (n_g,); trace of the full state per sigma component (ones on the populations
             at Gamma_loc = 0).
+        fields: Real (2 n_F, n_g); the mean-field rows sup.transfer_rows[line] per sigma component
+            (P_F, then Y_F) when rates.transfer_field is set, else None.
     """
 
     generator: Array
     readout: Array
     trace: Array
+    fields: Array | None = None
+
+
+class TransferTerms(NamedTuple):
+    """Excitation-transfer terms of a PumpingTable, linearised about the tier-1 mean fields per node.
+
+    The table's generator, readout and trace at node i are taken at the tier-1 fixed point
+    mu*_i = reference[i] (transfer_fixed_point on the table's Doppler mesh, transit replaced
+    by Gamma_loc). At another mean field mu (Rates.transfer_field), each array X becomes
+    X_i + sum_j d_j dX_i/dd_j with d_j = (mu - mu*_i).ravel()[coordinates[j]]: the derivative
+    j is along e_c - e_last, c = coordinates[j] and last the P of the highest F, which keeps
+    sum mu (the Doppler weight sum; contract_transfer). The coordinates are every component
+    of the flattened (2, n_F) field but that P.
+
+    Attributes:
+        reference: mu*(I) per node, (n_nodes, 2, n_F): P_F, then Y_F; at I = 0 the dark field
+            times the sum of the Doppler weights.
+        coordinates: Indices of the free components in the flattened field, (n_dir,) =
+            (2 n_F - 1,).
+        generator: dS/dd_j per node and class, (n_nodes, n_dir, n_velocity, n_g, n_g), s^-1.
+        readout: d readout/dd_j, scaled as PumpingTable.readout, (n_nodes, n_dir, n_velocity, n_g).
+        trace: d trace/dd_j, (n_nodes, n_dir, n_velocity, n_g).
+        rows: Mean-field rows times the Doppler weight, (n_nodes, 1 + n_dir, n_velocity, 2 n_F,
+            n_g): at mu*, then d/dd_j. The mean fields of populations F_v are
+            sum_v (rows_v . F_v) / (trace_v . F_v), as chi.
+    """
+
+    reference: np.ndarray
+    coordinates: np.ndarray
+    generator: np.ndarray
+    readout: np.ndarray
+    trace: np.ndarray
+    rows: np.ndarray
 
 
 class _PumpingSettings(NamedTuple):
@@ -181,6 +220,10 @@ class PumpingTable:
         wavelength: Vacuum wavelength of the line, m.
         resolution: Level resolution of the basis.
         n_velocity: Number of Doppler nodes.
+        transfer: The excitation transfer linearised about mu*(I) (TransferTerms) when the
+            rates carry it (rates.transfer_field set); generator, readout and trace are then
+            those at mu*(I), so using them alone freezes the local mean fields at tier 1's.
+            None without the transfer.
     """
 
     intensities: np.ndarray
@@ -201,6 +244,7 @@ class PumpingTable:
     wavelength: float
     resolution: str
     n_velocity: int
+    transfer: TransferTerms | None = None
 
 
 def slow_fast_indices(
@@ -246,12 +290,18 @@ def local_pumping(
         fast: Indices of the other coordinates in x.
 
     Returns:
-        The LocalPumping of the class.
+        The LocalPumping of the class; with rates.transfer_field set, the excitation transfer
+        at that field and its mean-field rows (fields).
 
     Raises:
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+        ValueError: If rates.transfer_field is set and sup has no excitation-transfer terms
+            on line.
     """
-    check_no_transfer(rates, "local_pumping")
+    if rates.transfer_field is None:
+        relaxation, transfer, extra = rates.ground_relaxation, None, ()
+    else:
+        relaxation, transfer = _transfer_coefficients(sup, line, rates)
+        extra = tuple(sup.transfer_rows[line])
     liouvillian = assemble_liouvillian(
         sup,
         line,
@@ -259,13 +309,19 @@ def local_pumping(
         rabi,
         rates.self_broadening,
         rates.transit,
-        rates.ground_relaxation,
+        relaxation,
         rates.trapping,
+        transfer,
     )
-    generator, (readout, trace) = _eliminate(
-        liouvillian, (sup.readout[line], sup.trace_row), slow, fast
+    generator, (readout, trace, *fields) = _eliminate(
+        liouvillian, (sup.readout[line], sup.trace_row, *extra), slow, fast
     )
-    return LocalPumping(generator=generator, readout=readout, trace=trace)
+    return LocalPumping(
+        generator=generator,
+        readout=readout,
+        trace=trace,
+        fields=jnp.stack(fields) if fields else None,
+    )
 
 
 def _eliminate(
@@ -324,13 +380,13 @@ def zero_field_pumping(**kwargs) -> LocalPumping:
     slope = jax.jvp(
         functools.partial(_readout_only, **kwargs), (jnp.zeros(()),), (jnp.ones(()),)
     )[1]
-    return LocalPumping(at_zero.generator, slope, at_zero.trace)
+    return at_zero._replace(readout=slope)
 
 
 def _per_rabi(rabi, **kwargs) -> LocalPumping:
     """local_pumping with the readout divided by Omega (Omega > 0)."""
     local = local_pumping(rabi, **kwargs)
-    return LocalPumping(local.generator, local.readout / rabi, local.trace)
+    return local._replace(readout=local.readout / rabi)
 
 
 def _class_detunings(delta, rates: Rates, velocities) -> Array:
@@ -519,6 +575,225 @@ def _stack_nodes(
     return generator, readout, trace
 
 
+def _field_pumping(
+    field, *, rabi, rates: Rates, **kwargs
+) -> tuple[LocalPumping, LocalPumping]:
+    """_node_pumping (rabi > 0) or _zero_node_pumping (rabi None) of every class at rates.transfer_field = field, twice (jax.jacfwd's value and aux)."""
+    moved = rates._replace(transfer_field=field)
+    if rabi is None:
+        local = _zero_node_pumping(rates=moved, **kwargs)
+    else:
+        local = _node_pumping(rabi, rates=moved, **kwargs)
+    return local, local
+
+
+def _linearised(field, rabi, **kwargs) -> tuple[LocalPumping, LocalPumping]:
+    """The jax.jacfwd of _field_pumping in the field (trailing axes (2, n_F)), and its value."""
+    return jax.jacfwd(
+        functools.partial(_field_pumping, rabi=rabi, **kwargs), has_aux=True
+    )(field)
+
+
+@functools.partial(jax.jit, static_argnames=("line", "slow", "fast"))
+def _transfer_map(
+    rabi, fields, *, detunings, sup: SuperOperators, rates: Rates, line: str, slow, fast
+) -> tuple[tuple[LocalPumping, LocalPumping], tuple[LocalPumping, LocalPumping]]:
+    """_linearised at the I = 0 node and at each Rabi frequency, compiled once per shape and indices.
+
+    Args:
+        rabi: Rabi frequencies of the positive nodes, rad/s, (n_nodes - 1,).
+        fields: Mean fields of every node, the I = 0 node first, (n_nodes, 2, n_F).
+        detunings: Class detunings, rad/s, (n_velocity,).
+        sup: Superoperators of the basis, with transfer terms on line.
+        rates: Collision rates; transit = Gamma_loc.
+        line: Driven line.
+        slow: Indices of the ground populations in x, a tuple (static).
+        fast: Indices of the other coordinates in x, a tuple (static).
+
+    Returns:
+        (derivatives, values) at I = 0 (readout slopes) and at the positive nodes (readouts per
+        unit Omega), as _local_nodes.
+    """
+    kwargs = {
+        "sup": sup,
+        "line": line,
+        "rates": rates,
+        "detunings": detunings,
+        "slow": np.asarray(slow),
+        "fast": np.asarray(fast),
+    }
+    zero = _linearised(fields[0], None, **kwargs)
+    nodes = jax.lax.map(lambda pair: _linearised(*pair, **kwargs), (fields[1:], rabi))
+    return zero, nodes
+
+
+def _directional(zero, nodes, coordinates: np.ndarray, last: int) -> np.ndarray:
+    """Derivatives along e_c - e_last of the I = 0 node and the positive nodes, (n_nodes, n_dir, ...).
+
+    Args:
+        zero: jax.jacfwd at I = 0, (..., 2, n_F).
+        nodes: jax.jacfwd at the positive nodes, (n_nodes - 1, ..., 2, n_F).
+        coordinates: Free components c of the flattened field.
+        last: Flattened index of the constrained component.
+    """
+    stacked = np.concatenate([np.asarray(zero)[None], np.asarray(nodes)])
+    flat = stacked.reshape(*stacked.shape[:-2], -1)
+    return np.moveaxis(flat[..., coordinates] - flat[..., last, None], -1, 1)
+
+
+def _transfer_nodes(
+    positive: np.ndarray, *, basis: Basis, delta, mesh, **kwargs
+) -> tuple[LocalPumping, LocalPumping, TransferTerms]:
+    """Pumping at the tier-1 mean fields mu*(I) of each node, and its TransferTerms before scaling.
+
+    Args:
+        positive: Positive node intensities, W/m^2.
+        basis: Level basis.
+        delta: Core detuning, rad/s.
+        mesh: The table's Doppler nodes and weights.
+        **kwargs: The arguments of _node_map but rabi (rates with transit = Gamma_loc).
+
+    Returns:
+        The pumping at I = 0 and at the positive nodes (as _local_nodes, at mu*), and the
+        TransferTerms with readouts per unit Omega and rows without the Doppler weight.
+
+    Raises:
+        RuntimeError: If a fixed point did not converge (TRANSFER_MAX_STEPS).
+    """
+    sup, line, rates = kwargs["sup"], kwargs["line"], kwargs["rates"]
+    points = jax.lax.map(
+        functools.partial(
+            transfer_fixed_point,
+            basis=basis,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            mesh=tuple(jnp.asarray(a) for a in mesh),
+        ),
+        jnp.asarray(positive),
+    )
+    _check_converged(np.asarray(points.converged))
+    # the I = 0 fixed point on the mesh's raw weights (sum 1 + 1e-4 at 13 classes)
+    dark = np.asarray(dark_transfer_field(basis)) * float(np.sum(mesh[1]))
+    reference = np.concatenate([dark[None], np.asarray(points.field)])
+    rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
+    (zero_slope, zero), (slope, nodes) = _transfer_map(rabi, reference, **kwargs)
+    n_fields = reference.shape[1] * reference.shape[2]
+    last = reference.shape[2] - 1
+    coordinates = np.delete(np.arange(n_fields), last)
+    derivatives = [
+        _directional(a, b, coordinates, last)
+        for a, b in zip(
+            (
+                zero_slope.generator,
+                zero_slope.readout,
+                zero_slope.trace,
+                zero_slope.fields,
+            ),
+            (slope.generator, slope.readout, slope.trace, slope.fields),
+            strict=True,
+        )
+    ]
+    values = np.concatenate([np.asarray(zero.fields)[None], np.asarray(nodes.fields)])
+    return (
+        zero,
+        nodes,
+        TransferTerms(
+            reference,
+            coordinates,
+            *derivatives[:3],
+            np.concatenate([values[:, None], derivatives[3]], axis=1),
+        ),
+    )
+
+
+def _scaled_transfer(
+    terms: TransferTerms, scale: np.ndarray, weights: np.ndarray
+) -> TransferTerms:
+    """The readout derivatives times scale and the rows times the Doppler weights, per class."""
+    return terms._replace(
+        readout=scale[:, None] * terms.readout,
+        rows=weights[:, None, None] * terms.rows,
+    )
+
+
+def _reduced_transfer(
+    terms: TransferTerms, reps: np.ndarray, orbit: np.ndarray
+) -> TransferTerms:
+    """TransferTerms on the kept populations reps, the columns summed by orbit (as the table's)."""
+    return terms._replace(
+        generator=terms.generator[..., reps, :] @ orbit,
+        readout=terms.readout @ orbit,
+        trace=terms.trace @ orbit,
+        rows=terms.rows @ orbit,
+    )
+
+
+def _is_transfer_symmetric(
+    p: np.ndarray, terms: TransferTerms, generator, readout, trace
+) -> bool:
+    """True if p commutes with every derivative of S and fixes the derivative and mean-field rows.
+
+    Each derivative's residual is compared with native.REFLECTION_RTOL times the largest entry
+    of the table array it adds to (a step |d| <= 1): at Gamma_loc = 0 the trace derivatives
+    are rounding alone, so their own scale is no measure.
+    """
+    within = native.within_reflection_rtol
+    return (
+        within(p @ terms.generator - terms.generator @ p, generator)
+        and within(terms.readout @ p - terms.readout, readout)
+        and within(terms.trace @ p - terms.trace, trace)
+        and within(terms.rows @ p - terms.rows, terms.rows)
+    )
+
+
+def contract_transfer(table: PumpingTable, fields) -> tuple[Array, ...]:
+    """The table's generator, readout, trace and mean-field rows at given mean fields, per field.
+
+    X(I_i, mu_k) = X_i + sum_j (mu_k - mu*_i).ravel()[c_j] dX_i/dd_j (TransferTerms), for each
+    node i and each field k: the tables of a slab whose second node axis indexes the fields.
+
+    Args:
+        table: A PumpingTable with transfer terms.
+        fields: Mean fields (n_fields, 2, n_F).
+
+    Returns:
+        generator (n_nodes, n_fields, n_velocity, n_g, n_g), readout and trace (n_nodes,
+        n_fields, n_velocity, n_g) and rows (n_nodes, n_fields, n_velocity, 2 n_F, n_g).
+
+    Raises:
+        ValueError: If the table has no transfer terms.
+    """
+    terms = table.transfer
+    if terms is None:
+        raise ValueError(
+            "contract_transfer needs a table built with the excitation transfer"
+        )
+    else:
+        return _contracted_transfer(
+            jnp.asarray(fields),
+            jnp.asarray(terms.reference),
+            terms.coordinates,
+            (table.generator, table.readout, table.trace, terms.rows[:, 0]),
+            (terms.generator, terms.readout, terms.trace, terms.rows[:, 1:]),
+        )
+
+
+@jax.jit
+def _contracted_transfer(fields, reference, coordinates, values, derivatives):
+    """contract_transfer on arrays: each value (n_nodes, ...) plus its derivatives (n_nodes, n_dir, ...) times the steps."""
+    n_nodes, n_fields = reference.shape[0], fields.shape[0]
+    steps = (
+        fields.reshape(n_fields, -1)[None, :, coordinates]
+        - reference.reshape(n_nodes, -1)[:, None, coordinates]
+    )
+    return tuple(
+        value[:, None] + jnp.einsum("ikj,ij...->ik...", steps, derivative)
+        for value, derivative in zip(values, derivatives, strict=True)
+    )
+
+
 def _ground_reflection(basis: Basis, slow: np.ndarray) -> np.ndarray | None:
     """Permutation m -> -m of the ground populations, (n_g, n_g); None if a level has no m.
 
@@ -643,8 +918,9 @@ def build_pumping_table(
     Raises:
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
             arguments or a thermal source off the ground populations, or if a transfer rate
-            is set with transfer_field None (check_transfer_switch).
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+            is set with transfer_field None (check_transfer_switch), or if rates.transfer_field
+            is set and the basis has no transfer terms on the line.
+        RuntimeError: If a tier-1 excitation-transfer fixed point did not converge.
     """
     _check_cell(temperature, detuning)
     settings = _PumpingSettings(
@@ -698,7 +974,6 @@ def _pumping_table(
     if rates is None:
         rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
     check_transfer_switch(rates)
-    check_no_transfer(rates, "build_pumping_table")
     rates = rates._replace(transit=jnp.asarray(local_rate))
     if n_velocity is None:
         n_velocity = _default_n_velocity(basis, line, rates, delta)
@@ -714,27 +989,41 @@ def _pumping_table(
         "fast": tuple(fast.tolist()),
         "detunings": _class_detunings(delta, rates, velocities),
     }
-    rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
-    drive = Drive(line, 0.0, 0.0, rates.self_broadening, rates.trapping)
-    split = elimination.fast_split(
-        basis,
-        sup,
-        slow,
-        fast,
-        (drive,),
-        rates.transit,
-        rates.ground_relaxation,
-        reduce=use_reflection,
-    )
-    zero, nodes = _local_nodes(rabi, split, **kwargs)
     scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
+    if rates.transfer_field is None:
+        rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
+        drive = Drive(line, 0.0, 0.0, rates.self_broadening, rates.trapping)
+        split = elimination.fast_split(
+            basis,
+            sup,
+            slow,
+            fast,
+            (drive,),
+            rates.transit,
+            rates.ground_relaxation,
+            reduce=use_reflection,
+        )
+        zero, nodes = _local_nodes(rabi, split, **kwargs)
+        transfer = None
+    else:  # the JAX elimination: fast_split has no excitation-transfer term
+        split = None
+        zero, nodes, raw = _transfer_nodes(
+            positive, basis=basis, delta=delta, mesh=(velocities, weights), **kwargs
+        )
+        transfer = _scaled_transfer(raw, scale, weights)
     generator, readout, trace = _stack_nodes(zero, nodes, scale)
     thermal = np.asarray(sup.thermal[slow])
     if split is None:
         p = _ground_reflection(basis, slow) if use_reflection else None
+        if p is not None and transfer is not None:
+            symmetric = _is_transfer_symmetric(p, transfer, generator, readout, trace)
+            p = p if symmetric else None
         reps, orbit = _reflection_orbit(p, generator, readout, trace, thermal)
         generator = generator[..., reps, :] @ orbit
         readout, trace = readout @ orbit, trace @ orbit
+        transfer = (
+            None if transfer is None else _reduced_transfer(transfer, reps, orbit)
+        )
     else:
         reps, orbit = split.reps, split.orbit  # the split's nodes are already reduced
     return PumpingTable(
@@ -756,6 +1045,7 @@ def _pumping_table(
         wavelength=float(basis.wavelength[line]),
         resolution=basis.resolution,
         n_velocity=n_velocity,
+        transfer=transfer,
     )
 
 
@@ -1186,8 +1476,12 @@ def _two_beam_rates(
     local_rate: float,
     spin_exchange_cross_section: float,
 ) -> dict[str, Rates]:
-    """collision_rates of each line of TWO_BEAM_LINES, Gamma_t replaced by local_rate."""
-    return {
+    """collision_rates of each line of TWO_BEAM_LINES, Gamma_t replaced by local_rate.
+
+    Raises:
+        NotImplementedError: If collision_rates returns the excitation transfer (check_no_transfer).
+    """
+    rates = {
         line: collision_rates(
             basis,
             line,
@@ -1197,6 +1491,9 @@ def _two_beam_rates(
         )._replace(transit=jnp.asarray(local_rate))
         for line in TWO_BEAM_LINES
     }
+    for line_rates in rates.values():
+        check_no_transfer(line_rates, "build_two_beam_table")
+    return rates
 
 
 @functools.lru_cache(maxsize=TWO_BEAM_CACHE_SIZE)

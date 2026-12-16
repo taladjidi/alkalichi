@@ -1166,7 +1166,7 @@ def test_set_tables_solves_as_a_fresh_slab(trapped, method):
         ]
         for rate in SET_TABLES_RATES
     )
-    arguments = (photon, intensity)
+    arguments = ((photon.pixels, photon.nodes), intensity)
     _trapped_library_solve(medium, *arguments, first, None, SOLVE_TOLERANCE, method)
     created = medium.slabs[("trapped", method)]
     chi, state = _trapped_library_solve(

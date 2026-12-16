@@ -7,9 +7,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native
+from alkalichi import native, pumping
+from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
+    CELL_RADIUS,
     ISOTOPES,
     SUDDEN_TRANSFER_MODEL,
     TRANSFER_MODEL,
@@ -31,7 +33,8 @@ from alkalichi.liouvillian import (
     to_real,
     transfer_rows,
 )
-from alkalichi.pumping import build_pumping_table, build_trapped_table, local_pumping
+from alkalichi.nonlocal_chi import Transport, chi_map, nonlocal_medium
+from alkalichi.pumping import build_pumping_table, build_trapped_table
 from alkalichi.rates import transfer_rates
 from alkalichi.reference import reference_beam
 from alkalichi.steady import assemble_liouvillian
@@ -50,7 +53,13 @@ from alkalichi.susceptibility import (
 )
 from alkalichi.table import build_chi_table
 from alkalichi.trajectory import advance, emission_readout
-from conftest import OWNER_TEMPERATURE as T_OWNER, OWNER_WAIST as WAIST
+from conftest import (
+    ATOM_RESONANCE,
+    OWNER_TEMPERATURE as T_OWNER,
+    OWNER_WAIST as WAIST,
+    lab_detuning,
+    transit_rate,
+)
 
 LINE = "D2"
 DETUNING = (
@@ -91,6 +100,28 @@ CLOSED_FORM_RTOL = (
 TWO_LEVEL_TRANSFER = 2.0  # g_0 over Gamma of the two-level check
 TWO_LEVEL_INTENSITY = 30.0  # W/m^2; excited fraction 0.26 at the fixed point (measured)
 TWO_LEVEL_VELOCITIES = 9  # Doppler nodes of the two-level check
+TWO_LEVEL_TOP = (
+    10.0  # top node of the two-level table over TWO_LEVEL_INTENSITY: one decade
+)
+TWO_LEVEL_GRID = radial_grid(
+    8, 25e-3
+)  # m; radial grid of the two-level slab, 4 nodes in the cell
+NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value (test_nonlocal_chi.py)
+EXACT_TOLERANCE = (
+    1e-10  # chi_map tolerance of the exact-limit checks: closure to 1e-11 per atom
+)
+RADIAL_CLOSED_FORM_RTOL = (
+    1e-12  # closed mu against the closed form; measured 2.2e-16, native and jax
+)
+RADIAL_METHODS = [
+    pytest.param(
+        "native",
+        marks=pytest.mark.skipif(
+            not native.available(), reason="native extension not built"
+        ),
+    ),
+    "jax",
+]  # chi_map solvers of a radial grid (test_nonlocal_chi.py RADIAL_METHODS)
 SEED = 20261216
 
 BASIS = build_basis("Rb87", (LINE,), "zeeman")
@@ -343,12 +374,11 @@ def test_dipole_factorises_in_coupling_order():
     assert np.max(np.abs(electron)) > 0
 
 
-def test_two_level_closed_form(two_level):
-    """Two-level atom, hand-built terms: the fixed point and every class against the closed form.
+def two_level_superoperators(two_level):
+    """Superoperators of the two-level atom with hand-built transfer terms.
 
-    rho_ee(v) = (R_v + g_0 f) / (2 R_v + Gamma + g_0) with f = A / (1 - g_0 B), A = <R_v / (2 R_v
-    + Gamma + g_0)>, B = <1 / (2 R_v + Gamma + g_0)>; R_v from the state without the transfer,
-    rho_ee = R_v / (2 R_v + Gamma). The terms touch no optical coherence, so R_v is unchanged.
+    give takes rho_ee to rho_gg (coefficient g_0 P), take rho_gg to rho_ee (g_0 Y); the rows
+    read rho_gg and rho_ee.
     """
     n = 2
     v, w = hermitian_maps(n)
@@ -358,31 +388,57 @@ def test_two_level_closed_form(two_level):
     terms = np.array([to_real(t.astype(complex), v, w) for t in (give, take)])
     rows = np.array([(np.diag(d).reshape(-1) @ v).real for d in ([1, 0], [0, 1])])
     base = build_superoperators(two_level)
-    sup = dataclasses.replace(base, transfer={LINE: terms}, transfer_rows={LINE: rows})
-    decay = two_level.decay_rate[LINE]
-    off = collision_rates(two_level, LINE, T_OWNER, WAIST)._replace(
-        transit=0.0, ground_relaxation=0.0
-    )
-    rates = off._replace(
-        excitation_transfer=TWO_LEVEL_TRANSFER * decay,
-        transfer_field=dark_transfer_field(two_level),
-    )
-    nodes, weights = doppler_mesh(TWO_LEVEL_VELOCITIES)
-    weights = weights / weights.sum()  # P_g + f = 1, as in the closed form
+    return dataclasses.replace(base, transfer={LINE: terms}, transfer_rows={LINE: rows})
+
+
+def two_level_closed_form(two_level, sup, off, mesh):
+    """Excited mean field f and each class's rho_ee of the two-level atom at TWO_LEVEL_INTENSITY.
+
+    rho_ee(v) = (R_v + g_0 f) / (2 R_v + Gamma' + g_0 W) with Gamma' = Gamma + Gamma_t, W the
+    sum of the weights, f = A / (1 - g_0 B), A = <R_v / (...)>, B = <1 / (...)>; R_v from the
+    state without the transfer, rho_ee = R_v / (2 R_v + Gamma'). The terms touch no optical
+    coherence, so R_v is unchanged.
+
+    Args:
+        two_level: The two-level basis.
+        sup: Its superoperators (two_level_superoperators).
+        off: Rates without the transfer; g_0 = TWO_LEVEL_TRANSFER Gamma.
+        mesh: Doppler nodes and weights.
+    """
+    nodes, weights = mesh
+    decay = two_level.decay_rate[LINE] + off.transit
     rabi = rabi_frequency(TWO_LEVEL_INTENSITY, two_level.reduced_dipole[LINE])
-    kwargs = {"sup": sup, "line": LINE}
     plain = np.array(
         [
-            class_state(rabi, detuning=-off.doppler_width * u, rates=off, **kwargs)[1]
+            class_state(
+                rabi, detuning=-off.doppler_width * u, rates=off, sup=sup, line=LINE
+            )[1]
             for u in nodes
         ]
     )
     pump = decay * plain / (1 - 2 * plain)
-    g_0 = TWO_LEVEL_TRANSFER * decay
-    denominator = 2 * pump + decay + g_0
+    g_0 = TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE]
+    denominator = 2 * pump + decay + g_0 * weights.sum()
     fraction = (weights @ (pump / denominator)) / (
         1 - g_0 * (weights @ (1 / denominator))
     )
+    return fraction, (pump + g_0 * fraction) / denominator
+
+
+def test_two_level_closed_form(two_level):
+    """Two-level atom, hand-built terms: the fixed point and every class against the closed form."""
+    sup = two_level_superoperators(two_level)
+    off = collision_rates(two_level, LINE, T_OWNER, WAIST)._replace(
+        transit=0.0, ground_relaxation=0.0
+    )
+    rates = off._replace(
+        excitation_transfer=TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE],
+        transfer_field=dark_transfer_field(two_level),
+    )
+    nodes, weights = doppler_mesh(TWO_LEVEL_VELOCITIES)
+    weights = weights / weights.sum()  # P_g + f = 1
+    fraction, excited = two_level_closed_form(two_level, sup, off, (nodes, weights))
+    kwargs = {"sup": sup, "line": LINE}
     point = transfer_fixed_point(
         TWO_LEVEL_INTENSITY,
         basis=two_level,
@@ -395,16 +451,52 @@ def test_two_level_closed_form(two_level):
     np.testing.assert_allclose(point.field[1, 0], fraction, rtol=CLOSED_FORM_RTOL)
     np.testing.assert_allclose(point.field[0, 0], 1 - fraction, rtol=CLOSED_FORM_RTOL)
     solved = rates._replace(transfer_field=point.field)
-    excited = np.array(
-        [
-            class_state(rabi, detuning=-off.doppler_width * u, rates=solved, **kwargs)[
-                1
-            ]
-            for u in nodes
-        ]
+    rabi = rabi_frequency(TWO_LEVEL_INTENSITY, two_level.reduced_dipole[LINE])
+    state = [
+        class_state(rabi, detuning=-off.doppler_width * u, rates=solved, **kwargs)[1]
+        for u in nodes
+    ]
+    np.testing.assert_allclose(state, excited, rtol=CLOSED_FORM_RTOL)
+
+
+@pytest.mark.parametrize("method", RADIAL_METHODS)
+def test_two_level_radial_closed_form(two_level, monkeypatch, method):
+    """A uniform beam on a radial grid without transport closes mu(r) on the two-level closed form.
+
+    The table's Doppler weights are doppler_mesh's raw ones (W != 1), as the closed form allows.
+    """
+    sup = two_level_superoperators(two_level)
+    monkeypatch.setattr(pumping, "_superoperators", lambda basis: sup)
+    local_rate = transit_rate()
+    off = collision_rates(two_level, LINE, T_OWNER, WAIST)._replace(
+        transit=local_rate, ground_relaxation=0.0
     )
+    rates = off._replace(
+        excitation_transfer=TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE],
+        transfer_field=dark_transfer_field(two_level),
+    )
+    table = build_pumping_table(
+        T_OWNER,
+        lab_detuning(two_level, ATOM_RESONANCE),
+        basis=two_level,
+        rates=rates,
+        local_rate=local_rate,
+        intensity_min=TWO_LEVEL_INTENSITY,
+        intensity_max=TWO_LEVEL_TOP * TWO_LEVEL_INTENSITY,
+        points_per_decade=1,
+        n_velocity=TWO_LEVEL_VELOCITIES,
+    )
+    medium = nonlocal_medium(
+        TWO_LEVEL_GRID, table, Transport(0.0, NO_TRANSPORT_RATE, CELL_RADIUS)
+    )
+    intensity = np.full(TWO_LEVEL_GRID.r.size, TWO_LEVEL_INTENSITY)
+    _, state = chi_map(medium, intensity, tolerance=EXACT_TOLERANCE, method=method)
+    fraction, _ = two_level_closed_form(
+        two_level, sup, off, doppler_mesh(TWO_LEVEL_VELOCITIES)
+    )
+    assert state.transfer is not None
     np.testing.assert_allclose(
-        excited, (pump + g_0 * fraction) / denominator, rtol=CLOSED_FORM_RTOL
+        state.transfer.field[:, 1, 0], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
     )
 
 
@@ -437,12 +529,6 @@ def test_table_dispatch_and_refusals():
 # Calls of the functions that cannot model the transfer, by name; the guard fires before any
 # compute, so every other argument only has to be valid enough to reach it.
 GUARDED = {
-    "local_pumping": lambda sup, rates: local_pumping(
-        1.0, sup=sup, line=LINE, detuning=0.0, rates=rates, slow=None, fast=None
-    ),
-    "build_pumping_table": lambda sup, rates: build_pumping_table(
-        T_OWNER, DETUNING, basis=BASIS, rates=rates
-    ),
     "build_trapped_table": lambda sup, rates: build_trapped_table(
         T_OWNER, DETUNING, basis=BASIS, rates=rates
     ),
