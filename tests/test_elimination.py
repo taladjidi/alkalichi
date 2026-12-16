@@ -187,7 +187,8 @@ def test_one_beam_split_is_the_dense_elimination():
             generator, rows = elimination.node_pumping(
                 jnp.asarray([rabi]), _class(factors, k), split.blocks, rabi == 0
             )
-            for a, b in zip((generator, rows[0], rows[1].real), dense, strict=True):
+            reference = (dense.generator, dense.readout, dense.trace)
+            for a, b in zip((generator, rows[0], rows[1].real), reference, strict=True):
                 assert _deviation(a, b) < SPLIT_RTOL
 
 
@@ -295,7 +296,8 @@ def test_hyperfine_split_is_the_dense_elimination():
             generator, rows = elimination.node_pumping(
                 jnp.asarray([rabi]), _class(factors, k), split.blocks, rabi == 0
             )
-            for a, b in zip((generator, rows[0], rows[1].real), dense, strict=True):
+            reference = (dense.generator, dense.readout, dense.trace)
+            for a, b in zip((generator, rows[0], rows[1].real), reference, strict=True):
                 assert _deviation(a, b) < SPLIT_RTOL
 
 
