@@ -7,7 +7,8 @@ Configuration: Rb87 D1 + D2 Zeeman basis, 150 C (423.15 K), fluid on D2 5 W, w =
 from F = 2 -> F' = 3; defect on D1 90 mW, w = 80 um, +2 GHz from D1 F = 2 -> F' = 2; crossed
 linear polarisations. Table: build_two_beam_table, 8 nodes/decade, default Doppler mesh
 (17 classes), Gamma_loc = 0. Radial grid of 2048 nodes to 25 mm. Two rows: the default
-velocity-changing cross-section (2.5e-17 m^2) and SPIN_EXCHANGE_CROSS_SECTION.
+velocity-changing cross-section (1.0e-18 m^2 since 2026-12-16, 2.5e-17 m^2 before) and
+SPIN_EXCHANGE_CROSS_SECTION.
 
 Definitions: Delta n = Re(Delta chi) / 2 on axis (self: beam alone minus dark cell; added: both
 beams minus the other beam alone). The halo is Delta, the sum over the F = 1 populations of the
@@ -20,7 +21,7 @@ chi_D2(fluid alone), Delta chi_D1 is chi_D1(both) - chi_D1(fluid alone), radii o
 Usage (JAX x64; the table takes about 2 min on the GPU):
     uv run --no-sync python docs/research/checks/two_beam_reference.py
 
-Result (RTX 3050, box aladjidi, 2026-12-04):
+Result (RTX 3050, box aladjidi, 2026-12-04, default then 2.5e-17 m^2):
 table: build 105.9 s, generator (34, 54, 17, 18, 18), n_velocity 17
 sigma_vc 2.5e-17 m^2
   D2 self -1.7524e-05  D2 added -7.3525e-05  D1 self 3.3057e-04  D1 added 2.5691e-05
@@ -36,6 +37,24 @@ sigma_vc 2.05e-18 m^2
   defect alone: decay 0.702 mm, sqrt(r) decay 1.009 mm, r decay 1.791 mm
   with fluid: sqrt(r) decay 0.994 mm, r decay 1.743 mm
   axial_redistribution=True vs False (relative change): halo 1/e -0.0200, dchi_D2 HWHM +0.0003, dchi_D1 HWHM -0.0002
+
+Result (RTX 3050, box aladjidi, 2026-12-16, default 1.0e-18 m^2; chi_maps(method="jax") so that
+state.deviation stays on the grid's nodes):
+table: build 0.6 s, generator (34, 54, 17, 10, 10), n_velocity 17
+sigma_vc 1e-18 m^2
+  D2 self -1.2999e-05  D2 added -7.4782e-05  D1 self 3.1806e-04  D1 added 2.0218e-05
+  halo axis 2.4361: HWHM 146.5 um, 1/e 176.5 um, 1% 1.820 mm, decay 0.688 mm
+  dchi_D2 HWHM 69.9 um, dchi_D1 HWHM 84.4 um
+  defect alone: decay 0.695 mm, sqrt(r) decay 0.994 mm, r decay 1.745 mm
+  with fluid: sqrt(r) decay 0.980 mm, r decay 1.703 mm
+  axial_redistribution=True vs False (relative change): halo 1/e -0.0103, dchi_D2 HWHM +0.0001, dchi_D1 HWHM -0.0001
+sigma_vc 2.05e-18 m^2
+  D2 self -1.3489e-05  D2 added -7.4581e-05  D1 self 3.1873e-04  D1 added 2.1074e-05
+  halo axis 2.4220: HWHM 147.9 um, 1/e 178.7 um, 1% 1.896 mm, decay 0.695 mm
+  dchi_D2 HWHM 70.1 um, dchi_D1 HWHM 84.8 um
+  defect alone: decay 0.702 mm, sqrt(r) decay 1.009 mm, r decay 1.791 mm
+  with fluid: sqrt(r) decay 0.993 mm, r decay 1.743 mm
+  axial_redistribution=True vs False (relative change): halo 1/e -0.0202, dchi_D2 HWHM +0.0003, dchi_D1 HWHM -0.0002
 """
 
 import dataclasses
@@ -89,7 +108,7 @@ def solve(medium, f1, n, fluid, defect):
     """chi maps and the F = 1 deviation for the beams on, off."""
     out = {}
     for name, a, b in (("fluid", fluid, 0 * defect), ("defect", 0 * fluid, defect), ("both", fluid, defect)):
-        chi, state = chi_maps(medium, a, b)
+        chi, state = chi_maps(medium, a, b, method="jax")  # "jax" keeps state.deviation on the grid's nodes; "native" packs the cell's
         dev = np.asarray(state.deviation)[..., :n]
         out[name] = ({k: np.asarray(v) for k, v in chi.items()}, np.einsum("s,vs...->...", f1, dev))
     return out

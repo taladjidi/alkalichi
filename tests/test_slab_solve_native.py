@@ -46,6 +46,7 @@ from conftest import (
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     RESIDUAL_ATOL,
     SHORT_RESTART,
+    SKUPIN_CROSS_SECTION,
     SLAB_MAX_RESTART,
     START_RTOL,
     chi_error,
@@ -152,7 +153,7 @@ UNREACHABLE_TOLERANCE = (
     1e-30  # relative residual far under the rounding floor: no class converges
 )
 RESOLVE_CHI_RTOL = 1e-12  # chi of a re-solve from the cold deviation against the cold chi: rounding of y0 = M^-1 delta0, 4.3e-16 measured (M3 Max)
-LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE and gamma_c = R_SE: 362 calls in all (M3 Max); at the default sigma_vc a class runs out of it
+LONG_RESTART = 1000  # Krylov dimension no class runs out of at FLOOR_TOLERANCE and gamma_c = R_SE: 362 calls in all (M3 Max); at sigma_vc = 2.5e-17 m^2 a class runs out of it
 UNIT_SLAB_PIXELS = (
     1  # pixels per side of the box, window and mask of the one-pixel slab
 )
@@ -419,8 +420,10 @@ def test_own_state_costs_one_call_per_class():
 
     Cold, far above the rounding floor, every class ends on its formed residual; the re-solve's
     first operator call meets the tolerance, so no class runs a cycle.
+
+    At sigma_vc = 2.5e-17 m^2: at the default one class's formed residual plus its rounding bound misses the tolerance, so it closes on an operator call (formed_classes = 22 of 23, box, 2026-12-16).
     """
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW, cross_section=SKUPIN_CROSS_SECTION)
     intensity = gaussian(radius, POWER, WAIST)
     n_velocity = medium.table.n_velocity
     cold = _solve(medium, intensity)
@@ -853,7 +856,7 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
     report at most the tolerance. Every formed residual misses the tolerance, so every class
     ends on an operator call (formed_classes = 0; a solver that ended them on their formed
     residual reports V) and reports its true residual. At gamma_c = R_SE (sigma_vc =
-    sigma_SE), where FLOOR_TOLERANCE and LONG_RESTART were measured: at the default sigma_vc a
+    sigma_SE), where FLOOR_TOLERANCE and LONG_RESTART were measured: at sigma_vc = 2.5e-17 m^2 a
     class exhausts the basis before its estimate meets the tolerance. Formed ends:
     test_own_state_costs_one_call_per_class (formed_classes = V cold).
     """

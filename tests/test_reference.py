@@ -302,7 +302,7 @@ def test_steady_atoms_follow_their_doppler_class(two_level):
     """(a1) After a step, an atom whose last segment is long has chi_v at Delta - k v_z.
 
     Long: TRANSIENT_DECAYS over the slowest two-level decay, so populations have settled too.
-    At sigma_vc = sigma_SE, where most atoms fly that long: at the default sigma_vc the mean
+    At sigma_vc = sigma_SE, where most atoms fly that long: at sigma_vc = 2.5e-17 m^2 the mean
     time between collisions, 0.87 us, is under 30 / SLOWEST_DECAY = 1.6 us and 536 of 4096 do.
     """
     kinetics = _kinetics(SMALL_RADIUS, cross_section=SPIN_EXCHANGE_CROSS_SECTION)

@@ -91,13 +91,15 @@ for a, b in WING_BANDS:
     print(f"tier-2 wing, {a * 1e3:.0f}-{b * 1e3:.0f} mm from the axis: falls by e over {-1e3 / slope:.2f} mm")
 ```
 
-On axis tier 2 is 31 % stronger (printed above; 13 % at 5 W to 38 % at 0.5 W in the table
-below). Outside the beam the two
+On axis tier 2 is 2.6 % stronger (printed above; 0.8 % at 0.5 W to 4.3 % at 5 W in the
+table below). Outside the beam the two
 differ by orders of magnitude: tier 1 follows the local intensity and falls with the
 Gaussian, while in tier 2 atoms pumped in the beam fly out of it and carry their
-$\Delta n$ along (log panel). This wing falls by a factor e over 0.83 mm at 2–3 mm from
-the axis and over 0.63 to 0.66 mm beyond 3 mm (printed above), on the scale of the
-diffusion length $L$ = 0.61 mm of **Two collision channels** below.
+$\Delta n$ along (log panel). This wing is not exponential: its e-fold length grows from
+1.07 mm at 2–3 mm from the axis to 1.96 mm at 5–6 mm (printed above). The atoms leave the
+beam in straight flights ($\ell$ = 6.21 mm, **Two collision channels** below) and lose
+their pumping to spin exchange on the way, so the wing is the pumping spread by free
+flight, not a diffusive decay.
 
 ```{code-cell} python
 ---
@@ -108,9 +110,8 @@ mystnb:
     caption: |
       One atom pumped on the beam axis, moved by {func}`~alkalichi.transport.advance` with the
       collisions of tier 2 (fresh transverse velocity at the rate $\gamma_c$): it flies straight
-      between collisions until the wall makes it thermal again. Left, the whole path to the wall
-      (cross: the wall hit), with the window of the right panel, joined to it by two lines; right, its first 30
-      collisions (dots) to scale. Lengths to scale; the atom and the markers are not. One random path.
+      between collisions (dots) until the wall makes it thermal again (cross). Lengths to scale; the atom
+      and the markers are not. One random path.
 ---
 import dataclasses
 import math
@@ -125,8 +126,7 @@ from alkalichi.transport import advance as transport_advance
 from cartoons import transport_figure
 
 MM_PER_M = 1e3
-# the caption's "first 30 collisions" is cartoons.ZOOM_COLLISIONS
-PATH_SEED = 4  # one path; the mean number of flights to the wall is R^2/(2 ell^2), 1.3e3 at the default sigma_vc
+PATH_SEED = 4  # one path; at the default sigma_vc ell is half the cell radius, so the wall is a few flights away (R^2/(2 ell^2) = 1.3e3 flights at 2.5e-17 m^2, where ell << R)
 WALL_TIMES = 10  # the step lasts this many mean wall times R^2/(4D) from the axis, D = u^2/(2 gamma_c)
 RATE_RTOL = 1e-12  # the kinetics' mean collision rate is tier 2's gamma_c
 
@@ -214,36 +214,56 @@ Spin exchange ($\sigma_\mathrm{SE}$ = 2.05e-18 m²,
 towards thermal at $R_\mathrm{SE}$ and changes no velocity: it sits in $S$. A
 velocity-changing collision ($\sigma_\mathrm{vc}$) redraws the velocity and keeps the
 internal state: it is $\gamma_c$, in $G$ and in the reinjection $\gamma_c\delta$ below, and
-nowhere else. Its dephasing of the optical coherences, about $10^6$ s⁻¹ at the default
+nowhere else. Its dephasing of the optical coherences, about $5\times10^4$ s⁻¹ at the default
 value below, is already part of the measured self-broadening, so it is not added again. No
 thermal Rb–Rb value of $\sigma_\mathrm{vc}$ of its own is measured. The default
-({data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`) is the ground–ground Rb–Rb
-cross-section of [Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#page=2),
-2.5e-17 m², which they take from Bali et al., PRA 60, R29 (1999). It is likely a total
-cross-section, so an upper bound on $\sigma_\mathrm{vc}$. Then
-$\gamma_c = R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ = 12.2 $R_\mathrm{SE}$
-and $\ell = u/\gamma_c$ = 0.248 mm at 150 °C (printed above). At the other end,
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ counts only the collisions close enough to exchange
-spin, a lower bound: then $\gamma_c = R_\mathrm{SE}$ and $\ell$ = 3.03 mm (`default_transport(table,
-velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`).
+({data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, 1.0e-18 m²) is the rate that
+reproduces Rb self-diffusion: a collision that redraws the velocity at $\gamma_c$ gives
+$D = k_BT/(m\gamma_c)$, so $\sigma_\mathrm{vc} = \tfrac23\sigma_D$, with $\sigma_D$ the
+Chapman–Enskog diffusion cross-section. From the Rb₂ singlet and triplet potentials of
+[Strauss et al., PRA 82, 052514 (2010), Tables I–II](https://arxiv.org/pdf/1009.2075),
+$\sigma_D$ = 1.29e-18 m² and $\sigma_\mathrm{vc}$ = 0.86e-18 m² at 150 °C
+([`sigma_vc_transport.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/sigma_vc_transport.py)),
+rounded up to 1.0e-18 m²; it could reach 3.6e-18 m² if spin exchange, which swaps the
+electron spins, also counts as moving the spin label. Then
+$\gamma_c = R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ = 0.49 $R_\mathrm{SE}$
+and $\ell = u/\gamma_c$ = 6.21 mm at 150 °C (printed above). With
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, $\gamma_c = R_\mathrm{SE}$ and $\ell$ = 3.03 mm
+(`default_transport(table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`).
+The 2.5e-17 m² of [Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#page=2),
+from Bali et al., PRA 60, R29 (1999), the default from 2026-12-04 to 2026-12-16, is a total
+cross-section, dominated by glancing collisions that barely deflect: an upper bound on any
+collision rate, not a transport one ($\ell$ would be 0.248 mm).
 
 The vapour is dense, $N$ = 1.0e20 m⁻³: 47.9 atoms per (780 nm)³, 215 nm apart. The mean
-free path $1/(\sqrt2 N\sigma)$ is nevertheless 3.4 mm for $\sigma_\mathrm{SE}$ and 0.28 mm
-for 2.5e-17 m², because the target an atom must hit, $\sqrt{\sigma/\pi}$ = 0.8 nm and
-2.8 nm, is tiny next to the spacing. (These mean free paths use the mean speed
+free path $1/(\sqrt2 N\sigma)$ is nevertheless 7.0 mm for the default and 3.4 mm for
+$\sigma_\mathrm{SE}$, because the target an atom must hit, $\sqrt{\sigma/\pi}$ = 0.56 nm
+and 0.81 nm, is tiny next to the spacing. (These mean free paths use the mean speed
 $2u/\sqrt\pi$, so they are $2/\sqrt\pi$ times $\ell$.)
 
 Small $q$ gives diffusion, $1/\tilde G \approx \gamma_c + u^2q^2/2\gamma_c$: a transverse
 diffusion coefficient $D = u^2/2\gamma_c$. A deviation that relaxes at $R$ then spreads
 over $L = \sqrt{D/R} = u/\sqrt{2\gamma_c R} = \sqrt{\ell_\mathrm{vc}\,\ell_R/2}$, with
-$\ell_x = u/x$ for each rate; this holds when $\gamma_c \gg R$. With $R = R_\mathrm{SE}$ and
-2.5e-17 m², $L$ = 0.61 mm (the estimate $\sqrt{0.28 \times 3.4}$ mm = 0.98 mm uses mean free
-paths and drops the 1/2). Large $q$ gives free flight, $1/\tilde G \approx uq/\sqrt\pi$.
-With the default $\sigma_\mathrm{vc}$, $\ell$ is 9 times smaller than the 2.23 mm waist
-and $L$ is 3.7 times smaller: transport across the beam is diffusive, and flight matters
-only within $\ell$ of sharp features (a thin beam, the wall). With
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ there is no diffusive regime: $\ell$ is
-comparable to the waist, and transport is ballistic.
+$\ell_x = u/x$ for each rate; this holds only when $\gamma_c \gg R$, which fails at 150 °C
+for both values ($\gamma_c$ = 0.49 and 1 $R_\mathrm{SE}$). Large $q$ gives free flight,
+$1/\tilde G \approx uq/\sqrt\pi$. With the default $\sigma_\mathrm{vc}$, $\ell$ is 2.8
+times the 2.23 mm waist: an atom pumped in the beam leaves it in a straight line, and
+transport across the beam is ballistic. It turns diffusive only where $\ell$ is several
+times shorter than the beam: for much wider beams or above the temperatures of the table
+below, where $\ell$ at 180 °C is still 0.7 of this waist.
+
+| Temperature | $\gamma_c$ (s⁻¹) | $\gamma_c/R_\mathrm{SE}$ | $\ell$ |
+|---|---|---|---|
+| 60 °C | 1.36e2 | 0.49 | 1.86 m |
+| 100 °C | 2.56e3 | 0.49 | 104 mm |
+| 150 °C | 4.58e4 | 0.49 | 6.21 mm |
+| 180 °C | 1.90e5 | 0.49 | 1.55 mm |
+
+Default $\sigma_\mathrm{vc}$, density from {func}`~alkalichi.rates.number_density`.
+The ratio to $R_\mathrm{SE}$ is $\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ at every
+temperature. A radial grid of 1024 nodes to 16 mm reproduces one to 128 mm within 3.7e-6
+(150 °C) and 2.6e-6 (60 °C) of $\delta\chi$ at 5 W, −2.5 GHz, $w$ = 2.23 mm (**Grids**
+below).
 
 Each collision redraws the transverse velocity $v_\perp$ from the Maxwellian and keeps
 $v_z$ (BGK closure). Keeping $v_z$ is the limit of slow axial velocity changes: each
@@ -252,8 +272,9 @@ class. {class}`~alkalichi.nonlocal_chi.Transport` with `axial_redistribution=Tru
 the opposite limit: a collision redraws $v_z$ too, class $j$ receives
 $\gamma_c \sum_k w_k F_k$ ($w$ the normalised Doppler weights) instead of
 $\gamma_c F_j$, and the classes are solved together (method "jax"). At the working point
-(5 W, −2.5 GHz, 2.23 mm) this moves $\chi$ by 3.5e-3 of max$\lvert\chi - \chi(0)\rvert$ with
-the default $\sigma_\mathrm{vc}$ and by 1.5e-3 with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$. The populations $F_j(\mathbf{r})$ of class $j$ at the point
+(5 W, −2.5 GHz, 2.23 mm) this moves $\chi$ by 1.5e-3 of max$\lvert\chi - \chi(0)\rvert$ with
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ and by 3.5e-3 with 2.5e-17 m² (2026-12-04; not
+repeated at the default, whose $\gamma_c$ is half that of $\sigma_\mathrm{SE}$). The populations $F_j(\mathbf{r})$ of class $j$ at the point
 $\mathbf{r}$ of the slab, averaged over $v_\perp$, then obey
 
 $$
@@ -321,31 +342,37 @@ cell are at most $2R$ apart and their periodic images at least $2R + R/8$, so th
 the cell is that of free space. A radial grid ({func}`~alkalichi.ballistic.radial_grid`), for round
 beams and waist scans, uses an order-0 quasi-discrete Hankel transform
 ([Guizar-Sicairos & Gutiérrez-Vega, JOSA A 21, 53 (2004)](https://doi.org/10.1364/JOSAA.21.000053)),
-which treats the convolved field as zero beyond the grid radius, so the grid must reach
-a few transport lengths beyond the wall. The transform, the product with $\tilde G(q)$ and the
+which treats the convolved field as zero beyond the grid radius $R_\mathrm{max}$. Flights
+shorter than $T = (R_\mathrm{max} - R)/(5u)$ go through it; the longer ones, which would
+see that edge, are integrated over the wavenumber in free space, so the grid only has to
+reach beyond the wall. The transform, the product with $\tilde G(q)$ and the
 inverse transform make one matrix, applied in hierarchical low-rank form
 ({func}`~alkalichi.hierarchical.compress`). {doc}`../reference/tier2-accuracy` gives the
 errors and run times of both.
 
 ## Results at 150 °C, −2 GHz
 
-These results were measured once (2026-12-04) with the default tables (23 Doppler
+These results were measured once (2026-12-16) with the default tables (23 Doppler
 classes, 1 to 1e6 W/m²), the default transport ($u$ = 284.5 m/s,
-$\gamma_c$ = 1.15e6 s⁻¹, $\ell$ = 0.248 mm, $R$ = 12.7 mm) and a 128² window of 12 mm;
+$\gamma_c$ = 4.58e4 s⁻¹, $\ell$ = 6.21 mm, $R$ = 12.7 mm) and a 128² window of 12 mm;
 tier 1 takes the transit rate of the waist. They are not recomputed when the page is
-built. The last column is the ratio with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$.
+built. The last two columns are the ratio with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
+($\gamma_c$ = 9.39e4 s⁻¹) and with 2.5e-17 m² ($\gamma_c$ = 1.15e6 s⁻¹, the default from
+2026-12-04 to 2026-12-16), same window and tier 1.
 
-| $P$ (W), $w$ = 2.23 mm | tier-2 $\Delta n$ on axis | tier-1 $\Delta n$ | ratio | ratio at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ |
-|---|---|---|---|---|
-| 0.5 | −3.34e-4 | −2.42e-4 | 1.38 | 1.045 |
-| 1 | −4.77e-4 | −3.66e-4 | 1.30 | 1.054 |
-| 2 | −6.13e-4 | −5.01e-4 | 1.22 | 1.060 |
-| 5 | −7.38e-4 | −6.56e-4 | 1.13 | 1.054 |
+| $P$ (W), $w$ = 2.23 mm | tier-2 $\Delta n$ on axis | tier-1 $\Delta n$ | ratio | ratio at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ | ratio at 2.5e-17 m² |
+|---|---|---|---|---|---|
+| 0.5 | −2.44e-4 | −2.42e-4 | 1.008 | 1.049 | 1.38 |
+| 1 | −3.75e-4 | −3.66e-4 | 1.025 | 1.058 | 1.30 |
+| 2 | −5.21e-4 | −5.01e-4 | 1.039 | 1.063 | 1.22 |
+| 5 | −6.84e-4 | −6.56e-4 | 1.043 | 1.057 | 1.13 |
 
-On axis, tier 2 is 13 % (5 W) to 38 % (0.5 W) stronger than tier 1. Our reading is that
-an atom that diffuses stays longer in the beam than one that flies through it, so it is
-pumped more than tier 1's transit rate allows. With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the excess is about
-5 %.
+On axis, tier 2 is 0.8 % (0.5 W) to 4.3 % (5 W) stronger than tier 1. The excess grows with
+$\gamma_c$ at every power: 4.9–6.3 % at $\sigma_\mathrm{SE}$ and 13–38 % at 2.5e-17 m², where
+$\ell$ = 0.248 mm and transport across the beam is diffusive. Our reading is that an atom
+that diffuses stays longer in the beam than one that flies through it, so it is pumped more
+than tier 1's transit rate allows; with the default, most atoms cross the beam in one
+flight, as tier 1's transit rate assumes.
 
 The waist scans and the closure check below were measured with
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ = 2.05e-18 m² and have not been repeated at the
@@ -356,7 +383,7 @@ Waist scan, $w_0$ = 0.1–4 mm, $P$ = 0.04–0.56 W as in the experiment of
 we fit the on-axis
 $\Delta n = n_2 I/(1 + I/I_s)$ for each waist and then a power law in $w_0$. The scan uses
 9 waists in geometric steps and 14 equally spaced powers; tier 2 runs on a radial grid of
-radius $R + 4\ell$ (24.8 mm at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) with 9.1 µm node spacing, and tier 1 takes the peak intensity
+radius 24.8 mm (the wall plus four transport lengths at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the rule then) with 9.1 µm node spacing, and tier 1 takes the peak intensity
 $2P/(\pi w_0^2)$ with the transit rate of each waist. With 1σ fit errors:
 
 | | $n_2$ exponent | $I_s$ exponent |
@@ -452,9 +479,9 @@ for trapped in TRAPPED_ON_AXIS:
           f" flight u / rate = {UM_PER_M * transport.speed / slowest:.1f} um")
 ```
 
-The slowest mode is 0.094 to 0.111 $R_\mathrm{trap}$, 16 to 35 times $\gamma_c$: a pumped
+The slowest mode is 0.094 to 0.111 $R_\mathrm{trap}$, 388 to 884 times $\gamma_c$: a pumped
 atom loses its ground state within 7 to 16 µm of flight, long before its next
-velocity-changing collision ($\ell$ = 0.248 mm). There the ground state follows the local
+velocity-changing collision ($\ell$ = 6.21 mm). There the ground state follows the local
 light, laser and trapped, the atoms carry little of it, and the nonlocality of the pumping
 is the photons'. Tier 2 with a fixed $R_\mathrm{trap}$ keeps the short ground-state memory but
 not the photons' nonlocality; with the default $R_\mathrm{trap} = 0$ it has neither. Off the axis and deeper

@@ -81,7 +81,7 @@ DEVICE_PLATFORM = {
     "cpu": "cpu",
     "cuda": "gpu",
 }  # platform of the first jax device per backend
-RADIUS_MAX = 26e-3  # m; radial grid: cell radius 12.7 mm + 4 mean free paths (3.0 mm at 150 C) + margin
+RADIUS_MAX = 26e-3  # m; radial grid, beyond the cell wall (12.7 mm)
 RSS_UNIT = {"Darwin": 1, "Linux": 1024}  # bytes per ru_maxrss unit (getrusage(2))
 REAL_BYTES = {"float64": 8, "float32": 4}  # bytes per real number
 GIGA = 1e9  # flops per GFLOP, bytes per GB

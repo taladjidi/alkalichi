@@ -29,7 +29,6 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import (
     Arc,
     Circle,
-    ConnectionPatch,
     FancyArrowPatch,
     Rectangle,
     Wedge,
@@ -162,19 +161,19 @@ SCALE_RATIO_Y = (
 SCALE_MARKER_SIZE = 7
 
 # Transport: one atom's path in the cell cross-section, in mm.
-TRANSPORT_SIZE = (7.6, 4.2)  # in
-TRANSPORT_WIDTHS = (1.0, 1.0)  # widths of the cell and zoom columns
-TRANSPORT_HEIGHTS = (3.0, 1.0)  # heights of the zoom panel and the text below it
-TRANSPORT_MARGIN = 1.08  # drawn half height of the cell panel, in cell radii
+TRANSPORT_SIZE = (6.6, 3.6)  # in
+TRANSPORT_WIDTHS = (1.0, 1.0)  # widths of the cell and text columns
+TRANSPORT_MARGIN = 1.2  # drawn half height of the cell panel, in cell radii
 TRANSPORT_TEXT_X = 0.02  # x of the labels and equations, in text-panel widths
-TRANSPORT_TEXT_Y = (0.85, 0.6, 0.35, 0.1)  # y of the text lines, in text-panel heights
+TRANSPORT_TEXT_Y = (
+    0.62,
+    0.54,
+    0.46,
+    0.38,
+)  # y of the text lines, in text-panel heights
+TRANSPORT_BAR_X = 0.04  # scale-bar start from the panel's left edge, in cell radii
+TRANSPORT_BAR_Y = 0.08  # scale-bar height from the panel's bottom edge, in cell radii
 TRANSPORT_ATOM_RADIUS = 0.03  # start atom radius in the cell panel, in cell radii
-ZOOM_COLLISIONS = 30  # collisions in the zoom panel and its window; the cell panel draws the whole path
-WINDOW_COLOUR = "k"  # zoom window and its connectors in the cell panel
-WINDOW_LW = 1.2  # zoom window edge, pt
-ZOOM_ATOM_RADIUS = 0.025  # start atom radius in the zoom panel, in window sides
-ZOOM_BAR_X = 0.3  # scale-bar start, from the window's left edge, in transport lengths
-ZOOM_BAR_Y = 0.5  # scale-bar height, from the window bottom edge, in transport lengths
 WALL_MARKER_SIZE = 10  # wall hit "x" in the cell panel, pt
 
 # Saturated absorption: beams, velocity classes and hyperfine pumping.
@@ -1187,87 +1186,22 @@ def draw_scale_bar(ax, start, length, label, pad, style="|-|", colour=LEVEL_COLO
     ax.text(x + length + pad, y, label, va="center", fontsize=LABEL_SIZE, color=colour)
 
 
-def zoom_window(path, free_path):
-    """Square window around the first ZOOM_COLLISIONS collisions of path, with a margin of ell.
-
-    Args:
-        path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
-        free_path: Transport length ell, mm.
-
-    Returns:
-        (centre, half side) of the window, mm.
-    """
-    head = path[: ZOOM_COLLISIONS + 1]
-    low, high = head.min(axis=0), head.max(axis=0)
-    return (low + high) / 2, ((high - low).max() + 2 * free_path) / 2
-
-
-def draw_zoom_window(ax, window, zorder, colour, lw, ls="-"):
-    """Draws the square zoom window.
-
-    Args:
-        ax: Matplotlib axes.
-        window: (centre, half side) of the window, mm.
-        zorder: Drawing order.
-        colour: Edge colour.
-        lw: Edge width, pt.
-        ls: Line style.
-    """
-    centre, half = window
-    ax.add_patch(
-        Rectangle(
-            centre - half,
-            2 * half,
-            2 * half,
-            fill=False,
-            ls=ls,
-            lw=lw,
-            edgecolor=colour,
-            zorder=zorder,
-        )
-    )
-
-
-def draw_zoom_connectors(fig, ax_cell, ax_zoom, window):
-    """Draws two thin lines from the right corners of the window to the left corners of the zoom panel.
-
-    Args:
-        fig: Matplotlib figure.
-        ax_cell: Axes holding the window, data coordinates.
-        ax_zoom: Axes showing the window.
-        window: (centre, half side) of the window, mm.
-    """
-    centre, half = window
-    for sign in (-1, 1):
-        fig.add_artist(
-            ConnectionPatch(
-                (centre[0] + half, centre[1] + sign * half),
-                (0.0, 1.0 if sign > 0 else 0.0),
-                "data",
-                "axes fraction",
-                axesA=ax_cell,
-                axesB=ax_zoom,
-                color=WINDOW_COLOUR,
-                lw=GUIDE_LW,
-            )
-        )
-
-
-def draw_transport_cell(ax, path, waist, cell_radius, window):
-    """Whole cell: beam, wall, the full path without dots, the wall hit and the zoom window.
+def draw_transport_cell(ax, path, waist, cell_radius, free_path):
+    """Whole cell: beam, wall, the path with a dot at each collision, the wall hit and the ell scale bar.
 
     Args:
         ax: Matplotlib axes.
         path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
         waist: Beam waist w, mm.
         cell_radius: Inner cell radius R, mm.
-        window: (centre, half side) of the zoom window, mm.
+        free_path: Transport length ell, mm.
     """
     extent = TRANSPORT_MARGIN * cell_radius
     new_cartoon(ax, (-extent, extent), (-extent, extent))
     draw_beam_section(ax, waist, cell_radius)
     draw_wall(ax, cell_radius)
     ax.plot(*path.T, color=ATOM_COLOUR, lw=GUIDE_LW)
+    ax.plot(*path[1:-1].T, "o", color=COLLISION_COLOUR, ms=MARKER_SIZE, zorder=ATOM_Z)
     ax.plot(
         *path[-1],
         "x",
@@ -1277,44 +1211,20 @@ def draw_transport_cell(ax, path, waist, cell_radius, window):
         zorder=ATOM_Z,
     )
     draw_atom(ax, path[0], ATOM_COLOUR, TRANSPORT_ATOM_RADIUS * cell_radius)
-    draw_zoom_window(ax, window, SPIN_Z, WINDOW_COLOUR, WINDOW_LW)
-
-
-def draw_transport_zoom(ax, path, waist, cell_radius, free_path, window):
-    """Zoom: the first ZOOM_COLLISIONS collisions with their dots, the beam and the ell scale bar.
-
-    Args:
-        ax: Matplotlib axes.
-        path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
-        waist: Beam waist w, mm.
-        cell_radius: Inner cell radius R, mm.
-        free_path: Transport length ell, mm.
-        window: (centre, half side) of the zoom window, mm.
-    """
-    centre, half = window
-    new_cartoon(
-        ax, centre[0] + half * np.array([-1, 1]), centre[1] + half * np.array([-1, 1])
-    )
-    draw_beam_section(ax, waist, cell_radius)
-    head = path[: ZOOM_COLLISIONS + 1]
-    ax.plot(*head.T, color=ATOM_COLOUR, lw=ARROW_LW)
-    ax.plot(*head[1:].T, "o", color=COLLISION_COLOUR, ms=MARKER_SIZE, zorder=ATOM_Z)
-    draw_atom(ax, path[0], ATOM_COLOUR, 2 * half * ZOOM_ATOM_RADIUS)
-    draw_zoom_window(ax, window, GUIDE_Z, GUIDE_COLOUR, GUIDE_LW, "--")
     draw_scale_bar(
         ax,
         (
-            centre[0] - half + ZOOM_BAR_X * free_path,
-            centre[1] - half + ZOOM_BAR_Y * free_path,
+            (TRANSPORT_BAR_X - TRANSPORT_MARGIN) * cell_radius,
+            (TRANSPORT_BAR_Y - TRANSPORT_MARGIN) * cell_radius,
         ),
         free_path,
         rf"$\ell$ = {free_path:.2f} mm",
-        LABEL_PAD * 2 * half,
+        LABEL_PAD * extent * 2,
     )
 
 
 def draw_transport_text(ax, waist, cell_radius, rate_text):
-    """Text lines below the zoom panel, in axes coordinates.
+    """Text lines beside the cell panel, in axes coordinates.
 
     Args:
         ax: Matplotlib axes, blank.
@@ -1343,7 +1253,7 @@ def draw_transport_text(ax, waist, cell_radius, rate_text):
 def transport_figure(path, waist, cell_radius, free_path, rate_text):
     """Transport: an atom pumped in the beam flies out of it, colliding every ~ell, to the wall.
 
-    Left, the whole path to the wall; right, its first ZOOM_COLLISIONS collisions to scale.
+    Left, the whole path to the wall with its collisions; right, the legend.
 
     Args:
         path: Positions of the atom at its start, its collisions and the wall, mm, shape (n, 2).
@@ -1356,16 +1266,12 @@ def transport_figure(path, waist, cell_radius, free_path, rate_text):
         The figure.
     """
     fig, axes = plt.subplot_mosaic(
-        [["cell", "zoom"], ["cell", "text"]],
+        [["cell", "text"]],
         figsize=TRANSPORT_SIZE,
         layout="constrained",
         width_ratios=TRANSPORT_WIDTHS,
-        height_ratios=TRANSPORT_HEIGHTS,
     )
-    window = zoom_window(path, free_path)
-    draw_transport_cell(axes["cell"], path, waist, cell_radius, window)
-    draw_transport_zoom(axes["zoom"], path, waist, cell_radius, free_path, window)
-    draw_zoom_connectors(fig, axes["cell"], axes["zoom"], window)
+    draw_transport_cell(axes["cell"], path, waist, cell_radius, free_path)
     draw_transport_text(axes["text"], waist, cell_radius, rate_text)
     return fig
 

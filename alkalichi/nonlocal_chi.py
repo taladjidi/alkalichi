@@ -191,8 +191,8 @@ def default_transport(
         table: One-beam or two-beam pumping table, for u and the temperature.
         cell_radius: Inner cell radius, m.
         velocity_changing_cross_section: sigma_vc, m^2; by default
-            VELOCITY_CHANGING_CROSS_SECTION, the Rb-Rb ground-ground value of Skupin et al.
-            (PRL 98, 263902, p. 2), likely an upper bound (alkalichi.constants).
+            VELOCITY_CHANGING_CROSS_SECTION, the BGK value that reproduces Rb self-diffusion,
+            1.0e-18 (alkalichi.constants).
 
     Returns:
         The Transport.

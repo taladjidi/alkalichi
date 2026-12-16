@@ -221,9 +221,10 @@ assert SHARE_AT_TRANSPORT_LENGTH[0] < shares[1.0] < SHARE_AT_TRANSPORT_LENGTH[1]
 
 When the waist is of the order of $\ell$, the beam probes $q\ell \sim 1$, where
 diffusion misses about a third of the response: the transport has to keep the full
-$\tilde G(q)$. In {doc}`../explanation/nonlocal` at 150 °C this is the 2.23 mm waist with
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ($\ell$ = 3.03 mm), and beams a few times
-$\ell$ = 0.248 mm wide with the default $\sigma_\mathrm{vc}$.
+$\tilde G(q)$. In {doc}`../explanation/nonlocal` at 150 °C the 2.23 mm waist is of the
+order of $\ell$ = 3.03 mm with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ and below
+$\ell$ = 6.21 mm with the default $\sigma_\mathrm{vc}$; a beam diffusive at that $\ell$
+would be several times $\ell$ wide, wider than the 12.7 mm cell radius.
 
 ## Check against alkalichi
 
@@ -252,7 +253,7 @@ from alkalichi.ballistic import kernel, kernel_multiplier, radial_grid
 REFERENCE_DIGITS = 40  # decimal digits of the mpmath closed forms; float64 has 16
 RADII = np.logspace(-10, -2, 9)  # m; r gamma / u from 1e-10 for the speeds and rates below to r >> ell
 SPEEDS = (1e2, 3e2, 1e3)  # m/s; around the most probable speed u of an alkali vapour
-RATES = (1e3, 1e5, 1e7)  # s^-1; around tier 2's gamma_c at 150 C: 1.1e6 by default, R_SE = 9.4e4 with sigma_vc = sigma_SE
+RATES = (1e3, 1e5, 1e7)  # s^-1; around tier 2's gamma_c at 150 C: 4.6e4 by default, R_SE = 9.4e4 with sigma_vc = sigma_SE
 WAVENUMBERS = np.logspace(0, 7, 8)  # rad/m; q << 1/ell to q >> 1/ell
 GRID_SPEED, GRID_RATE = 3e2, 1e5  # m/s, s^-1; ell = 3 mm, of the order of the reference waist
 GRID_POINTS, GRID_REACH = 1024, 30.0  # nodes, radius / ell; error measured 1.1e-5 at reach 20

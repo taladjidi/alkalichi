@@ -33,9 +33,9 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $\langle e_F^\mathrm{trap}\rangle$ | part of $\langle e_F\rangle$ excited by the trapped light, $\sum_G T_{GF}\,R_{\mathrm{trap},G}\langle a_G\rangle/\Gamma$ with $T = qC$, $q = \Gamma/(\Gamma+\Gamma_t)$ | — | {func}`~alkalichi.liouvillian.component_transfer` |
 | $\langle n_e\rangle$ | Doppler-averaged excited population per atom | — | {func}`~alkalichi.susceptibility.excited_population` |
 | $\gamma_\perp$ | half width of the optical coherence, $(\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$ | s⁻¹ | — |
-| $\gamma_c$ | rate of velocity-changing collisions in tier 2, $N\sigma_\mathrm{vc}\langle v_\mathrm{rel}\rangle$ = $R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ (12.2 $R_\mathrm{SE}$ by default): the velocity is redrawn, the internal state kept | s⁻¹ | `Transport.rate`, {func}`~alkalichi.nonlocal_chi.default_transport` |
+| $\gamma_c$ | rate of velocity-changing collisions in tier 2, $N\sigma_\mathrm{vc}\langle v_\mathrm{rel}\rangle$ = $R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ (0.49 $R_\mathrm{SE}$ by default): the velocity is redrawn, the internal state kept | s⁻¹ | `Transport.rate`, {func}`~alkalichi.nonlocal_chi.default_transport` |
 | $\sigma_\mathrm{SE}$ | spin-exchange cross-section, 2.05e-18 | m² | {data}`~alkalichi.constants.SPIN_EXCHANGE_CROSS_SECTION` |
-| $\sigma_\mathrm{vc}$ | velocity-changing cross-section, default 2.5e-17; its source and uncertainty are in {doc}`approximations` (tier 3) | m² | {data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, `velocity_changing_cross_section` of {func}`~alkalichi.nonlocal_chi.default_transport` |
+| $\sigma_\mathrm{vc}$ | velocity-changing cross-section, default 1.0e-18; its source and uncertainty are in {doc}`approximations` (tier 3) | m² | {data}`~alkalichi.constants.VELOCITY_CHANGING_CROSS_SECTION`, `velocity_changing_cross_section` of {func}`~alkalichi.nonlocal_chi.default_transport` |
 | $T$ | cell temperature | K | `temperature` arguments |
 | $N$ | number density of the isotope, $\eta N_\mathrm{Rb}$ | m⁻³ | `Rates.density` |
 | $N_\mathrm{Rb}$ | number density of all Rb atoms, from the vapour pressure; sets $\Gamma_\mathrm{self}$, $R_\mathrm{SE}$ and $\gamma_c$ | m⁻³ | {func}`~alkalichi.rates.number_density`, `Kinetics.density` |
@@ -43,7 +43,7 @@ Arguments and attributes are SI, except the lab detuning, which is in Hz.
 | $u$ | most probable speed $\sqrt{2k_BT/m}$ | m/s | {func}`~alkalichi.rates.most_probable_speed`, `Transport.speed` |
 | $ku$ | Doppler width | rad/s | `Rates.doppler_width` |
 | $v$ | atomic velocity along the beam | m/s | velocity classes, `n_velocity` |
-| $\ell$ | transport length $u/\gamma_c$, the most probable speed times the mean time between collisions, 0.248 mm at 150 °C by default; the mean free path $1/(\sqrt2 N\sigma_\mathrm{vc})$, at the mean speed $2u/\sqrt\pi$, is $2/\sqrt\pi$ times longer (0.280 mm) | m | — |
+| $\ell$ | transport length $u/\gamma_c$, the most probable speed times the mean time between collisions, 6.21 mm at 150 °C by default; the mean free path $1/(\sqrt2 N\sigma_\mathrm{vc})$, at the mean speed $2u/\sqrt\pi$, is $2/\sqrt\pi$ times longer (7.01 mm) | m | — |
 | $F$, $F'$ | total angular momentum of a ground and of an excited hyperfine level, as in F = 2 → F′ = 3 | — | — |
 | $G$, $\tilde G(q)$ | transport kernel of tier 2, $F = G\circledast Q$ ([Skupin et al., eq. (10)](https://arxiv.org/pdf/physics/0612200v1#page=3)), and its Fourier transform, $\tilde G(0) = 1/\gamma_c$ | s/m², s | {func}`~alkalichi.ballistic.kernel`, {func}`~alkalichi.ballistic.kernel_multiplier` |
 | $S$, $S_j$ | local pumping generator of tier 2 at the intensity $I$, of the Doppler class $j$ | s⁻¹ | `generator` of {class}`~alkalichi.pumping.PumpingTable` |

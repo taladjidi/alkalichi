@@ -2,7 +2,9 @@
 
 Timing and precision scripts for the χ(I) table. Every result below names its
 configuration; rerun a script before quoting a number, and time under the machine's
-timing lock so two runs never share the cores.
+timing lock so two runs never share the cores. The tier-2 times were measured at
+σ_vc = σ_SE or 2.5e-17 m², as each section says; none was repeated at the default
+from 2026-12-16, 1.0e-18 m².
 
 | Script | Measures |
 |---|---|
@@ -308,7 +310,7 @@ Fourier transforms, and FFTLog (it changes the grid and is no faster at this siz
 
 ## Tier-2 march, initial guess
 
-At the default σ_vc = 2.5e-17 m² (the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`.
+At σ_vc = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16; the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`.
 
 `chi_map` starts each slab from the polynomial through the deviations its state holds: the
 last slab's alone, linear with one earlier deviation, quadratic with two
@@ -725,7 +727,7 @@ no class checked, |r32 − r64| ≤ 2.0e-7.
 
 ## Tier-2 GMRES preconditioner, `bench_slab_gmres.py`
 
-At the default σ_vc = 2.5e-17 m² (the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`; since 2026-12-04 the bench no longer measures τ = 0, which runs every restart and measures nothing.
+At σ_vc = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16; the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`; since 2026-12-04 the bench no longer measures τ = 0, which runs every restart and measures nothing.
 
 Operator calls per velocity class of one cold slab under `chi_map`'s JAX GMRES (each class its
 own GMRES, restart 30), with the right preconditioner M = (1 − τS)⁻¹ at τ = the dwell time
@@ -769,7 +771,7 @@ uv run python benchmarks/bench_transport.py --atoms 100000 --step 1e-6 --steps 5
 | Script | Configuration | Rate | Notes |
 |---|---|---|---|
 | `bench_trajectory.py` | 10⁴ atoms, sector basis (106 unknowns), h = 1e-7 s, −2 GHz, 5 W peak, best of 3 | 5.0e3 atom-steps/s (1.99 s per step) | 11 squarings; 4.5e7 flop per atom-step nominal, 226 GFLOP/s; max \|δx\| 6.1e-13 against the eigendecomposition |
-| `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | the rate and the widest record, 5 events, are of 2026-12-03 (4a1aae6), with 4 slots and before the default velocity-changing cross-section of f20d9ff; not re-timed since. At today's default the 10⁵-atom row of the [capacity profile](profiles/2026-12-09-event-capacity.md) (50 steps of 1 µs, slab 1 mm) has a widest record of 16 events and takes 220 ms per step with 8 slots, 282 ms with 4 |
+| `bench_transport.py` | 10⁵ atoms, 1 µs steps × 50, slab 1 mm, threefry2x32 | 1.29e6 atom-steps/s (77.6 ms per step) | the rate and the widest record, 5 events, are of 2026-12-03 (4a1aae6), with 4 slots and before the default velocity-changing cross-section of f20d9ff; not re-timed since. At 2.5e-17 m², the default from 2026-12-04 to 2026-12-16, the 10⁵-atom row of the [capacity profile](profiles/2026-12-09-event-capacity.md) (50 steps of 1 µs, slab 1 mm) has a widest record of 16 events and takes 220 ms per step with 8 slots, 282 ms with 4. At the default 1.0e-18 m² the widest record of that row is 8 events and no step is replayed (2026-12-16; not re-timed) |
 
 ## Pixel product, `pixel_product.cpp`
 
@@ -815,14 +817,14 @@ each states at its top the later commit that landed or superseded it.
 | [metal-solve](profiles/2026-12-03-metal-solve.md) | Metal slab solve and its device acceptance |
 | [march-growth](profiles/2026-12-03-march-growth.md) | why the calls per slab grow along z, and the power-scaled start |
 | [coarse-readout](profiles/2026-12-03-coarse-readout.md) | coarse populations with a fine readout: accuracy and cost |
-| [sigma-vc](profiles/2026-12-04-sigma-vc.md) | the solve at the default σ_vc: tolerance, cost and accuracy ([cold](profiles/2026-12-04-sigma-vc-cold.py) and [tolerance](profiles/2026-12-04-sigma-vc-tolerance.py) scripts, [256² march log](profiles/2026-12-04-sigma-vc-march256.jsonl)) |
+| [sigma-vc](profiles/2026-12-04-sigma-vc.md) | the solve at σ_vc = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16): tolerance, cost and accuracy ([cold](profiles/2026-12-04-sigma-vc-cold.py) and [tolerance](profiles/2026-12-04-sigma-vc-tolerance.py) scripts, [256² march log](profiles/2026-12-04-sigma-vc-march256.jsonl)) |
 | [chi-maps](profiles/2026-12-05-chi-maps.md) | two-beam `chi_maps` on the CPU, Metal and CUDA, and the device margin at g = 10 ([script](profiles/2026-12-05-chi-maps.py), [timers patch](profiles/2026-12-05-chi-maps-timers.patch)) |
 | [operator-reuse](profiles/2026-12-05-operator-reuse.md) | pass 3 of the slab operator reuses pass 1's M y |
 | [krylov-f32](profiles/2026-12-05-krylov-f32.md) | float32 Krylov basis and Krylov dimension 15 for two beams |
 | [pumping-table](profiles/2026-12-05-pumping-table.md) | two-beam pumping table: profile and the structure of the fast block |
 | [pumping-native](profiles/2026-12-05-pumping-native.md) | two-beam pumping table: native per-item kernel and the reflection-reduced table |
-| [box-slab](profiles/2026-12-08-box-slab.md) | slab times on the box at the default σ_vc, one beam and two ([raw](profiles/2026-12-08-box-slab.log), [certify](profiles/2026-12-08-box-slab-certify.log)) |
-| [mac-slab](profiles/2026-12-09-mac-slab.md) | slab times on the M3 Max at the default σ_vc, one beam and two ([raw](profiles/2026-12-09-mac-slab.log)) |
+| [box-slab](profiles/2026-12-08-box-slab.md) | slab times on the box at σ_vc = 2.5e-17 m², one beam and two ([raw](profiles/2026-12-08-box-slab.log), [certify](profiles/2026-12-08-box-slab-certify.log)) |
+| [mac-slab](profiles/2026-12-09-mac-slab.md) | slab times on the M3 Max at σ_vc = 2.5e-17 m², one beam and two ([raw](profiles/2026-12-09-mac-slab.log)) |
 | [radial-native](profiles/2026-12-11-radial-native.md) | radial two-beam slab solve on the CPU and Metal, and the fit's pair march |
 | [radial-cuda](profiles/2026-12-12-radial-cuda.md) | radial two-beam slab solve on CUDA |
 | [radial-cuda-profile](profiles/2026-12-12-radial-cuda-profile.md) | one warm radial slab on CUDA: stages, the GPU timeline, each kernel against the roofline, levers by ceiling ([wall](profiles/2026-12-12-radial-cuda-profile-wall.log), [nsys](profiles/2026-12-12-radial-cuda-profile-nsys.log), [ncu](profiles/2026-12-12-radial-cuda-profile-ncu.log)) |

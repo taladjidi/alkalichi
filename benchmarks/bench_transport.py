@@ -3,7 +3,7 @@
 Usage: uv run python benchmarks/bench_transport.py [--atoms 100000] [--step 1e-6] [--steps 50]
     [--prng threefry2x32|rbg|unsafe_rbg] [--backend cpu|cuda]
 A thermal ensemble of --atoms atoms in the default 87Rb cell (150 C, default_kinetics: hard-sphere
-velocity-changing collisions at sigma_SE, cell radius CELL_RADIUS, slab --length) is advanced
+velocity-changing collisions at the default sigma_vc, cell radius CELL_RADIUS, slab --length) is advanced
 --steps times by --step s after one step that compiles. Each step draws a new key and includes
 advance's capacity check (and its replay when an atom has more than EVENT_CAPACITY events).
 """

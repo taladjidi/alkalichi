@@ -140,10 +140,16 @@ SPIN_EXCHANGE_CROSS_SECTION = (
 )
 # Velocity-changing collisions keep the internal state and redraw the velocity; they set
 # ballistic vs diffusive transport (tier 2 gamma_c, tier 3 sigma_vc). No thermal Rb-Rb value of
-# their own is measured: the default is the ground-ground Rb-Rb cross section of Skupin et al.,
-# PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2), likely a total one.
+# their own is measured. The default is the BGK rate gamma_c = N sigma_vc v_rel that reproduces
+# Rb self-diffusion, sigma_vc = (2/3) sigma_D = 0.86e-18 m^2 at 150 C, rounded up; bracket
+# 0.8-3.6e-18 m^2 (the top adds spin-exchange label transport). sigma_D from the Rb2 potentials
+# of Strauss et al., PRA 82, 052514 (2010), Tables I-II (https://arxiv.org/pdf/1009.2075);
+# calculation: https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/sigma_vc_transport.py
+# The 2.5e-17 m^2 of Skupin et al., PRL 98, 263902 (2007), p. 2
+# (https://arxiv.org/pdf/physics/0612200v1#page=2), the default from 2026-12-04 to 2026-12-16,
+# is a total cross-section: an upper bound on any collision rate, not a transport one.
 VELOCITY_CHANGING_CROSS_SECTION = (
-    2.5e-17  # m^2; Skupin 2007 p. 2, likely an upper bound
+    1.0e-18  # m^2; Rb self-diffusion, sigma_vc_transport.py
 )
 # Fine-structure mixing 5P3/2 -> 5P1/2 in Rb*-Rb collisions (the excitation hops between the two
 # D lines). Rae & Krause, Can. J. Phys. 43, 1574 (1965), https://doi.org/10.1139/p65-149,

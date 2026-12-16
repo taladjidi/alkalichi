@@ -3,9 +3,11 @@
 Measured errors and run times of tier 2 ({doc}`../explanation/nonlocal`,
 {doc}`../how-to/nonlocal-slab`). Errors on $\delta\chi$ are fractions of
 $\max|\delta\chi|$. These values were measured once; they are not recomputed when the
-docs are built. Unless a section says otherwise they take the default
-$\sigma_\mathrm{vc}$ = 2.5e-17 m² ($\ell$ = 0.248 mm at 150 °C); the default until
-2026-12-04 was $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ($\ell$ = 3.03 mm).
+docs are built. Unless a section or row says otherwise they take
+$\sigma_\mathrm{vc}$ = 2.5e-17 m² ($\ell$ = 0.248 mm at 150 °C), the default from
+2026-12-04 to 2026-12-16, and were not repeated at the current default, 1.0e-18 m²
+($\ell$ = 6.21 mm); the default until 2026-12-04 was $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
+($\ell$ = 3.03 mm).
 
 ## Limits tested
 
@@ -24,15 +26,16 @@ The test suite checks tier 2 against these limits.
 | Ground population, $\Gamma_\mathrm{loc} = 0$ | $\sum_g \delta = 0$ over every sublevel (`np.einsum("sg,vg...->vs...", table.orbit, deviation)`); $\delta = 0$ outside the cell | 1e-11 |
 | Table reduced to 5 populations ($m \to -m$) against all 8, 5 W, GMRES tolerance 1e-10: plane 32² window (native and JAX), radial 256 nodes | $\chi$; every sublevel's $\delta$ | 1e-9 (measured 5.1e-11); 1e-8 of $\max\lvert\delta\rvert$ (measured 2.5e-9) |
 | Off-centre window, $x \in [-2, 9.8]$ mm | the same $\chi$ as a centred window on the same lattice | 1e-9 (measured 4e-16) |
-| Plane 64² window vs radial grid, 2.23 mm beam, 0.5 and 5 W, default table | $\max\lvert\Delta\,\delta\chi\rvert / \max\lvert\delta\chi\rvert$ | 3e-4 (measured 3.3e-5, 2.5e-5; 1.6e-4, 2.2e-4 with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) |
+| Plane 64² window vs radial grid, 2.23 mm beam, 0.5 and 5 W, default table | $\max\lvert\Delta\,\delta\chi\rvert / \max\lvert\delta\chi\rvert$ | 3e-4 (measured 3.4e-5, 2.5e-5 at the default $\sigma_\mathrm{vc}$, 1.0e-18 m²; 3.3e-5, 2.3e-5 with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; 3.3e-5, 2.7e-5 at 2.5e-17 m²; 2026-12-16) |
 
 ## Time per slab
 
 Measured on an Apple M3 Max, JAX 0.12.1 on CPU in float64, at 150 °C and −2 GHz with 23
 Doppler classes of 8 ground populations (before the table kept 5 of them).
 
-The README's timings up to 2026-12-04 take $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$. With
-the default $\sigma_\mathrm{vc}$ a cold slab at −2.5 GHz, 5 W, $w$ = 2.23 mm on a 128² window of
+The README's timings up to 2026-12-04 take $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the
+later ones 2.5e-17 m²; no time was repeated at 1.0e-18 m². With
+$\sigma_\mathrm{vc}$ = 2.5e-17 m² a cold slab at −2.5 GHz, 5 W, $w$ = 2.23 mm on a 128² window of
 100 µm takes 0.32 s native and 4.2 s with JAX, against 0.078 s and 1.70 s with
 $\sigma_\mathrm{SE}$ (M3 Max, 2026-12-04).
 
@@ -117,27 +120,24 @@ Time of an rfft2 + irfft2 of 184 fields.
 
 ## Radial grid radius
 
-Error on $\delta\chi$ at 5 W and −2 GHz with 15 µm node spacing, against a 60 mm grid;
-{func}`~alkalichi.nonlocal_chi.nonlocal_medium` requires $R_\mathrm{max} \ge R + 4\ell$
-(13.7 mm at 150 °C). For $w$ = 2.23 mm the error is the largest inside the cell; for
-$w$ = 8 mm it is the largest inside $R$ − 1 mm, because within a few nodes of the wall
-the comparison is set by interpolating the steep wall layer between two node sets (up to
-3.4e-3 there, at every margin, and not falling with it).
+A radial grid only has to reach beyond the wall, $R_\mathrm{max} > R$
+({func}`~alkalichi.ballistic.check_radial_grid`). Flights shorter than
+$T = (R_\mathrm{max} - R)/(5u)$ go through the quasi-discrete Hankel transform, which treats
+the field as zero beyond the grid; the longer ones are integrated over the wavenumber in free
+space, so no flight sees the grid's edge. Error on $\delta\chi$ at 5 W and −2.5 GHz,
+1024 nodes to 16 mm (15.6 µm spacing) against 8192 nodes to 128 mm, on $r < R$ − 1 mm,
+$\sigma_\mathrm{vc}$ = 1.0e-18 m² (commit 11e0cb4):
 
-| $R_\mathrm{max} - R$ | $w$ = 2.23 mm | $w$ = 8 mm, $r < R$ − 1 mm |
+| | $w$ = 2.23 mm | $w$ = 8 mm |
 |---|---|---|
-| 0.43ℓ (0.11 mm) | 4.4e-6 | — |
-| 2ℓ | 4.3e-6 | 1.2e-4 |
-| 3ℓ | 1.4e-6 | 3.6e-5 |
-| 4ℓ (required) | 3.6e-6 | 4.5e-5 |
-| 5ℓ | 6.3e-7 | 8.1e-6 |
-| 7ℓ | 4.6e-6 | 5.4e-5 |
-| 40 mm | 1.2e-6 | 1.2e-5 |
+| 150 °C ($\ell$ = 6.21 mm) | 3.7e-6 | 1.1e-5 |
+| 60 °C ($\ell$ = 1.86 m) | 2.6e-6 | 1.6e-5 |
 
-At this $\ell$ the error does not fall with the margin: it is set by the node spacing (at
-7.5 µm the $w$ = 8 mm error at 4ℓ is 2.6e-6). With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
-($\ell$ = 3.03 mm, $R + 4\ell$ = 24.8 mm) the margin set the error: 8.9e-4 and 1.1e-2 at 0.43ℓ,
-2.3e-5 and 2.7e-4 at 3ℓ, 6.8e-6 and 1.3e-4 at 4ℓ for $w$ = 2.23 and 8 mm.
+Until 2026-12-16 the transform carried every flight, so the grid had to reach a few
+transport lengths beyond the wall: on the same 16 mm grid the errors were 8.3e-4 and 6.9e-3
+at 150 °C, 5.0e-2 and 1.7e-1 at 60 °C. The comparison stops 1 mm inside the wall because
+within a few nodes of it the difference is set by interpolating the steep wall layer between
+two node sets (up to 3.4e-3 at $\sigma_\mathrm{vc}$ = 2.5e-17 m², at every grid radius).
 
 ## Plane box
 
@@ -164,7 +164,7 @@ The errors above are those of the numerical solve. The BGK closure of the model
 ({doc}`../explanation/nonlocal`) has its own error, measured once against "tier 2.5", test
 atoms that carry tier 2's pumping with tier 2's collision model and differ from tier 2 only
 by the closure. With $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the default until
-2026-12-04; not repeated with the new default), at −2.5 GHz from F = 2 → F′ = 3, 5 W,
+2026-12-04; not repeated at 2.5e-17 m² or at the current default), at −2.5 GHz from F = 2 → F′ = 3, 5 W,
 $w$ = 2.23 mm, 150 °C, one slab
 from a thermal start, ratios of $\operatorname{Re}\chi - \operatorname{Re}\chi(0)$ in bins
 of 0.558 mm (1σ on the last digits). Tier 3 ran with its default hard-sphere collisions

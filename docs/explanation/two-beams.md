@@ -264,8 +264,8 @@ What remains is smaller and has three sources.
 ## Effect on the one-beam tables
 
 The correction is in the elimination shared by both tables. At the working point of
-{doc}`nonlocal` (5 W, $w$ = 2.23 mm, −2.5 GHz from F = 2 → F′ = 3, 150 °C, default
-$\sigma_\mathrm{vc}$, radial grid of 2048 nodes to 25 mm, tolerance 1e-10) the axis
+{doc}`nonlocal` (5 W, $w$ = 2.23 mm, −2.5 GHz from F = 2 → F′ = 3, 150 °C,
+$\sigma_\mathrm{vc}$ = 2.5e-17 m², the default then, radial grid of 2048 nodes to 25 mm, tolerance 1e-10) the axis
 $\Delta n$ goes from −4.702086e-4 to −4.707466e-4, and the largest change of $\chi$ is
 1.14e-3 of max$\lvert\chi - \chi_0\rvert$, on axis (box GPU, 2026-12-04). The two-beam
 table costs more to build, 103 s against 72 s on the GPU (one more linear solve of the 18
@@ -334,15 +334,15 @@ for sigma in SIGMAS:
 
 At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
 ($w$ = 80 µm, +2 GHz from D1 F = 2 → F′ = 2) give the following on axis (radial grid of
-2048 nodes to 25 mm, 8 nodes per decade, 17 Doppler classes, box GPU, 2026-12-04,
-[`two_beam_reference.py`](https://github.com/taladjidi/alkalichi/blob/aa8a9945723a6bf0bf93df09a220fbe98c0cf956/docs/research/checks/two_beam_reference.py); the first row is the default, the second takes
+2048 nodes to 25 mm, 8 nodes per decade, 17 Doppler classes, box GPU, 2026-12-16,
+[`two_beam_reference.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/two_beam_reference.py); the first row is the default, the second takes
 `default_transport(table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`).
 $\Delta n$ is the real part of $\Delta\chi/2$; the defect's effect on the fluid is the
 $\Delta n$ of both beams minus the fluid alone, and the fluid's effect on the defect likewise:
 
 | $\sigma_\mathrm{vc}$ (m²) | D2 $\Delta n$, fluid alone | D2 $\Delta n$ added by the defect | D1 $\Delta n$, defect alone | D1 $\Delta n$ added by the fluid |
 |---|---|---|---|---|
-| 2.5e-17 (default) | −1.752e-5 | −7.353e-5 | 3.306e-4 | 2.57e-5 |
+| 1.0e-18 (default) | −1.300e-5 | −7.478e-5 | 3.181e-4 | 2.02e-5 |
 | 2.05e-18 ($\sigma_\mathrm{SE}$) | −1.349e-5 | −7.458e-5 | 3.187e-4 | 2.11e-5 |
 
 The on-axis values are the first point of the profiles below.
@@ -358,7 +358,7 @@ mystnb:
       alone and the change the defect adds. Right, D1 ($\Delta n$): the defect alone and the change
       the fluid adds; its rise off axis is the fluid's own pumping of D1. The page runs 4 table nodes
       per decade and a radial grid of 2048 nodes to 25 mm; its on-axis values differ from the table
-      above by at most 0.74 %.
+      above by at most 0.9 %.
 ---
 SIGMA_DEFAULT, SIGMA_SE = SIGMAS
 SCALE = 1e-5  # index unit of the axes
@@ -387,15 +387,15 @@ left.set(ylabel=r"D2 index change $-\Delta n$ ($10^{-5}$)")
 right.set(ylabel=r"D1 index change $\Delta n$ ($10^{-5}$)")
 plt.show()
 
-TABLE_AXIS = {"fluid alone": -1.752e-5, "added by the defect": -7.353e-5, "defect alone": 3.306e-4, "added by the fluid": 2.57e-5}  # table of the page, default sigma_vc
+TABLE_AXIS = {"fluid alone": -1.300e-5, "added by the defect": -7.478e-5, "defect alone": 3.181e-4, "added by the fluid": 2.02e-5}  # table of the page, default sigma_vc
 for label, value in (*d2.items(), *d1.items()):
     print(f"on axis, {label}: {value[0]:.4e}, table {TABLE_AXIS[label]:.4e}, relative difference {value[0] / TABLE_AXIS[label] - 1:+.1e}")
 ```
 
-On axis the defect's effect on the fluid's index is 4.2–5.5 times larger than the fluid's own, because the
+On axis the defect's effect on the fluid's index is 5.5–5.8 times larger than the fluid's own, because the
 defect pumps the atoms into F = 1, out of the fluid's resonance. The fluid changes the
-defect's index by 7–8 %. Against the plain slaving of the first version of this model the
-corrected transport changes these numbers by 0.2–6 % (the largest is the fluid's effect on the defect, which
+defect's index by 6–7 %. Against the plain slaving of the first version of this model the
+corrected transport changed these numbers by 0.2–6 % (measured at 2.5e-17 m² and $\sigma_\mathrm{SE}$; the largest is the fluid's effect on the defect, which
 the strong defect's over-pumping had understated).
 
 The pumped region outside the defect is the halo. Radii of the defect-induced change of
@@ -404,24 +404,26 @@ itself at 48 µm (HWHM):
 
 | $\sigma_\mathrm{vc}$ (m²) | HWHM | 1/e | 1 % | decay length, 0.5–2 mm | $\Delta\chi_{D2}$ HWHM | $\Delta\chi_{D1}$ HWHM |
 |---|---|---|---|---|---|---|
-| 2.5e-17 (default) | 168 µm | 216 µm | 1.67 mm | 0.49 mm | 72 µm | 91 µm |
-| 2.05e-18 ($\sigma_\mathrm{SE}$) | 147 µm | 178 µm | 1.89 mm | 0.70 mm | 70 µm | 85 µm |
+| 1.0e-18 (default) | 147 µm | 177 µm | 1.82 mm | 0.69 mm | 70 µm | 84 µm |
+| 2.05e-18 ($\sigma_\mathrm{SE}$) | 148 µm | 179 µm | 1.90 mm | 0.70 mm | 70 µm | 85 µm |
 
 The decay length is that of a log-linear fit between 0.5 and 2 mm. $\Delta\chi_{D2}$ is the
 change of the D2 susceptibility by the defect (both beams minus the fluid alone),
 $\Delta\chi_{D1}$ the same for D1. The core of the halo is the defect's own width plus one flight through its strong
-pumping; it is 14–21 % wider with the default $\sigma_\mathrm{vc}$ than with $\sigma_\mathrm{SE}$. The tail is the pumped
+pumping; it is about 1 % narrower with the default $\sigma_\mathrm{vc}$ than with $\sigma_\mathrm{SE}$. The tail is the pumped
 F = 1 population carried away from the defect and reset by spin exchange: the defect alone
-in a dark cell gives the same decay lengths (0.50 mm and 0.70 mm), so the fluid hardly
+in a dark cell gives the same decay lengths (0.70 mm for both $\sigma_\mathrm{vc}$), so the fluid hardly
 shortens it. With $\Delta$ that change of the F = 1 population, part of the decay is geometric: a deviation spreading from a thin beam is
-diluted as $1/r$ in free flight and as $1/\sqrt r$ in diffusion. With the default
-$\sigma_\mathrm{vc}$ the motion is diffusive: $\sqrt r\,\Delta$ decays over 0.62 mm (0.64 mm
-for the defect alone), against $\sqrt{\ell_\mathrm{vc}\,\ell_\mathrm{SE}/2}$ = 0.61 mm. With
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the motion is ballistic: $r\Delta$ decays over
-1.7 mm between 0.5 and 2 mm (1.8 mm for the defect alone), shorter than $u/R_\mathrm{SE}$ = 3.0 mm; our reading is that the atoms
-that get that far before a spin exchange are the slow ones. Redrawing $v_z$ in collisions (`axial_redistribution=True`)
-leaves the $\Delta\chi$ radii within 0.3 % and narrows the population halo's 1/e radius by
-16 % with the default $\sigma_\mathrm{vc}$ and 2 % with $\sigma_\mathrm{SE}$.
+diluted as $1/r$ in free flight and as $1/\sqrt r$ in diffusion. With both values the motion
+is ballistic ($\ell$ = 6.21 and 3.03 mm): $r\Delta$ decays over 1.70 mm with the default and
+1.74 mm with $\sigma_\mathrm{SE}$ between 0.5 and 2 mm (1.75 mm and 1.79 mm for the defect alone), shorter than $u/R_\mathrm{SE}$ = 3.0 mm; our reading is that the atoms
+that get that far before a spin exchange are the slow ones. With 2.5e-17 m² ($\ell$ =
+0.248 mm, the default from 2026-12-04 to 2026-12-16) the motion was diffusive: the halo was
+14–21 % wider and $\sqrt r\,\Delta$ decayed over 0.62 mm, against
+$\sqrt{\ell_\mathrm{vc}\,\ell_\mathrm{SE}/2}$ = 0.61 mm (2026-12-04 run of the same script).
+Redrawing $v_z$ in collisions (`axial_redistribution=True`)
+leaves the $\Delta\chi$ radii within 0.03 % and narrows the population halo's 1/e radius by
+1.0 % with the default $\sigma_\mathrm{vc}$ and 2.0 % with $\sigma_\mathrm{SE}$.
 
 The two decays are straightened by the weights of the paragraph above.
 
@@ -433,9 +435,9 @@ mystnb:
     name: fig-two-beams-halo
     caption: |
       Left, the defect-induced change $\Delta$ of the F = 1 population (both beams minus the fluid
-      alone), both $\sigma_\mathrm{vc}$. Right, $\sqrt{r}\,\lvert\Delta\rvert$ (default) and
-      $r\lvert\Delta\rvert$ ($\sigma_\mathrm{SE}$), each set to 1 at 0.5 mm and drawn over the
-      0.5 to 2 mm window of the decay fit: the diffusive and the ballistic decay.
+      alone), both $\sigma_\mathrm{vc}$. Right, $r\lvert\Delta\rvert$, each set to 1 at 0.5 mm and
+      drawn over the 0.5 to 2 mm window of the decay fit: the decay left once the free-flight
+      dilution is taken out.
 ---
 WINDOW_B = 3e-3  # m, radius shown in the halo figure
 NORMALISE_AT = FIT_RANGE[0]  # m, radius where the straightened curves are set to 1
@@ -446,7 +448,7 @@ fig, (left, right) = plt.subplots(1, 2, figsize=figstyle.PAIR_FIGSIZE, layout="c
 fit = (r >= FIT_RANGE[0]) & (r <= FIT_RANGE[1])
 for s, style, label in ((SIGMA_DEFAULT, "-", "default"), (SIGMA_SE, "--", r"$\sigma_\mathrm{SE}$")):
     left.plot(MM * r[far], np.abs(halo[s][far]), style, color=figstyle.ATOM_COLOUR, label=label)
-weights = ((SIGMA_DEFAULT, 0.5, "-", r"$\sqrt{r}\,|\Delta|$, default"), (SIGMA_SE, 1.0, "--", r"$r\,|\Delta|$, $\sigma_\mathrm{SE}$"))
+weights = ((SIGMA_DEFAULT, 1.0, "-", r"$r\,|\Delta|$, default"), (SIGMA_SE, 1.0, "--", r"$r\,|\Delta|$, $\sigma_\mathrm{SE}$"))
 for s, weight, style, label in weights:
     y = r**weight * np.abs(halo[s])
     right.plot(MM * r[fit], y[fit] / y[ref], style, color=figstyle.ATOM_COLOUR, label=label)

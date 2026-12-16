@@ -40,7 +40,7 @@ from jax import Array
 from alkalichi.constants import CELL_RADIUS, RB87, VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.rates import most_probable_speed, number_density
 
-EVENT_CAPACITY = 8  # event slots per atom and step; at 150 C, 1 us steps, default sigma_vc: of 50 steps, 0 had an atom with 9 or more events at 1e3 atoms, 27 at 1e5, 50 at 1e6 (seed 0; benchmarks/profiles/2026-12-09-event-capacity.md)
+EVENT_CAPACITY = 8  # event slots per atom and step; at 150 C, 1 us steps, sigma_vc = 2.5e-17 m^2 (the default until 2026-12-16): of 50 steps, 0 had an atom with 9 or more events at 1e3 atoms, 27 at 1e5, 50 at 1e6 (seed 0; benchmarks/profiles/2026-12-09-event-capacity.md); at 1.0e-18 m^2, 0 at every count (2026-12-16)
 SPACE = 3  # x, y, z
 TRANSVERSE_AXES = slice(0, 2)  # x, y components of a position or velocity
 AXIAL = 2  # index of the z component
@@ -128,9 +128,9 @@ class Kinetics:
 def default_kinetics(temperature: float, length: float) -> Kinetics:
     """Kinetics of the 87Rb cell at temperature T, sigma_vc = VELOCITY_CHANGING_CROSS_SECTION.
 
-    Tier 2's default_transport takes gamma_c from the same cross section (Skupin's
-    2.5e-17 m^2, alkalichi.constants), so both tiers have the same mean collision rate. Sweep
-    sigma_vc with dataclasses.replace.
+    Tier 2's default_transport takes gamma_c from the same cross section (1.0e-18 m^2,
+    alkalichi.constants), so both tiers have the same mean collision rate. Sweep sigma_vc
+    with dataclasses.replace.
 
     Args:
         temperature: Cell temperature, K.

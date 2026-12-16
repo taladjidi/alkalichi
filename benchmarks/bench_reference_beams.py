@@ -12,8 +12,9 @@ its compilation, tier 2 its table build) and, per beam and radial bin, tier-3 ch
 standard error beside the area mean of tier 2's chi over the bin's pixels. Cost: 63 matrix
 exponentials/s of the 512-unknown generator on an Apple M3 Max CPU (measured 2026-12-04 on
 128 atoms, one constant-field step of 1 us each), and 3.35 of them per atom-step in this cell at the default
-field tolerance (2.47 segments, measured on 8192 atoms): the default 1.2e5 atom-steps take
-about 1.8 h there. An RTX 3050 has 1/64-rate float64, slower than that CPU. --atoms 64
+field tolerance and sigma_vc = 2.5e-17 m^2, the default then (2.47 segments, measured on 8192
+atoms): the default 1.2e5 atom-steps took about 1.8 h there. Not re-measured at the current
+default, 1.0e-18 m^2, where collisions are 25 times rarer. An RTX 3050 has 1/64-rate float64, slower than that CPU. --atoms 64
 --burn-in 1 --samples 1 is a smoke run.
 """
 

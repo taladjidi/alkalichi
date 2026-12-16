@@ -405,7 +405,7 @@ def test_overflow_widens_the_record():
     """An atom with more events than capacity widens the record; the trajectory is unchanged.
 
     The width is the next power of two of the largest event count, so few widths compile.
-    At sigma_vc = sigma_SE, for which OVERFLOW_STEP is sized: at the default sigma_vc an atom
+    At sigma_vc = sigma_SE, for which OVERFLOW_STEP is sized: at sigma_vc = 2.5e-17 m^2 an atom
     has more than RUN_CAPACITY events in it.
     """
     kinetics = _kinetics(SPIN_EXCHANGE_CROSS_SECTION)

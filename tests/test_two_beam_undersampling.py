@@ -72,7 +72,7 @@ WARM = 0.98  # power of the warm slab, as after 2 % absorption
 RADIAL_POINTS, RADIAL_RADIUS = (
     128,
     25e-3,
-)  # nodes, m; as test_two_beam_table.py RADIAL, 4 transport lengths beyond the cell
+)  # nodes, m; the grid of test_two_beam_table.py RADIAL
 NEEDS_NATIVE = pytest.mark.skipif(
     not native.available(), reason="needs the native extension"
 )

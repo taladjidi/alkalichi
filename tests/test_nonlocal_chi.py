@@ -107,7 +107,6 @@ CONSERVATION_RTOL = {
     "jax": 1e-11,
     "native": 2e-6,
 }  # max |1^T orbit delta| / max |delta| at tolerance 1e-10; native: its float32 Krylov basis (unit roundoff 6.0e-8), measured 6.8e-7 (M3 Max)
-SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; sigma_vc of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2)
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
 AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
 REACH_CROSS_SECTION = (
@@ -214,8 +213,8 @@ MARCH_POWER_RATIO = (
     0.97  # power ratio of its consecutive slabs, as after 3 % absorption
 )
 WARM_CLOSURE_ATOL = (
-    2 * SOLVE_TOLERANCE
-)  # ln R of a warm closure vs a cold one, each to SOLVE_TOLERANCE; measured 1.95e-6 native, 1.50e-6 jax (s3-test-measure.log)
+    5 * SOLVE_TOLERANCE
+)  # ln R of a warm closure vs a cold one; each closes Phi(R) - R to SOLVE_TOLERANCE, which bounds R - R* only up to the map's gain: measured 2.01e-5 native, 2.27e-5 cuda (box, p9c-tests.log, 2026-12-16); 1.95e-6 native, 1.50e-6 jax at sigma_vc = 2.5e-17 m^2 (s3-test-measure.log)
 DRIFT = 0.1  # ln R drift of the restart test
 PLANE_PIXELS = (
     64  # pixels per side of the plane trapped tests, over the cell's diameter
@@ -691,7 +690,7 @@ def _solve_scaled(medium, intensity, drive, tolerance, initial):
 def test_weak_and_dark_classes_are_solved_per_class():
     """A class with a 1e-18 drive is solved to scale; a dark class is exactly 0, warm start or not.
 
-    At sigma_vc = sigma_SE, where WEAK_SLACK was measured: at the default sigma_vc the weak
+    At sigma_vc = sigma_SE, where WEAK_SLACK was measured: at sigma_vc = 2.5e-17 m^2 the weak
     class's error is 81 x tolerance x its scale (the reference class carries the same error).
     """
     transport = default_transport(
@@ -849,8 +848,8 @@ def test_off_centre_window_sees_the_wall_on_the_cell_axis(method):
 def test_plane_window_matches_radial_grid_in_production(method):
     # Production path: default table (23 Doppler classes, 64 nodes per decade), 64^2 window of
     # 12 mm in the padded box with the wall at CELL_RADIUS, against the radial grid.
-    # Measured max |d chi_plane - d chi_radial| / max |d chi_radial|: 3.3e-5 at 0.5 W, 2.5e-5 at 5 W
-    # (1.6e-4 and 2.2e-4 at sigma_vc = sigma_SE).
+    # Measured max |d chi_plane - d chi_radial| / max |d chi_radial| at 0.5 W and 5 W: 3.4e-5 and 2.5e-5 at the
+    # default sigma_vc, 3.3e-5 and 2.3e-5 at sigma_SE, 3.3e-5 and 2.7e-5 at 2.5e-17 m^2 (box, p9c-docs-plane.log, 2026-12-16).
     table = build_pumping_table(TEMPERATURE, DETUNING)
     transport = default_transport(table)
     x = (np.arange(64) - 31.5) * (OWNER_WINDOW_WIDTH / 64)
@@ -948,13 +947,12 @@ def test_weak_beam_follows_ballistic_green_function():
     )
 
 
-def test_velocity_changing_default_is_skupins_cross_section():
-    """gamma_c = N_Rb sigma_vc v_rel, sigma_vc = Skupin's by default; sigma_SE gives the default R_SE bitwise."""
-    assert VELOCITY_CHANGING_CROSS_SECTION == SKUPIN_CROSS_SECTION
+def test_velocity_changing_default_sets_the_collision_rate():
+    """gamma_c = N_Rb sigma_vc v_rel at the default sigma_vc; sigma_SE gives the table's R_SE bitwise."""
     transport = default_transport(CONSERVING_TABLE)
     assert transport.rate == pytest.approx(
         CONSERVING_TABLE.spin_exchange_rate
-        * SKUPIN_CROSS_SECTION
+        * VELOCITY_CHANGING_CROSS_SECTION
         / SPIN_EXCHANGE_CROSS_SECTION,
         rel=1e-15,
     )

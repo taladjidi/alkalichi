@@ -74,6 +74,9 @@ the start is the linear extrapolation of the last two slabs: the quadratic throu
 187,030 operator calls over 401 slabs of the fit's plane two-beam cell at 768² on Metal
 against 96,948, and 129,124 against 76,500 on a 200-slab radial pair march (M3 Max,
 tolerance 10⁻⁵; [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start").
+The operator calls and times on this page were measured before 2026-12-16, at
+$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ or 2.5e-17 m² (the default from 2026-12-04 to
+2026-12-16); none was repeated at the current default, 1.0e-18 m².
 
 ```{code-cell} python
 radius = np.hypot(x[:, None], x[None, :])
@@ -115,7 +118,7 @@ and the start multiplied by the new slab's: at weak pumping, where the deviation
 in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing
 little power the unscaled start is kept, as on the first slabs of a march (too few sums).
 With the quadratic start (until 2026-12-12), on a drifting Gaussian beam at 128² and 256² the start cut the native solve from 238–244
-to 77–81 operator calls per slab (99 to about 38 at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) (`benchmarks/README.md`, section "Tier-2 march, initial
+to 77–81 operator calls per slab at $\sigma_\mathrm{vc}$ = 2.5e-17 m² (99 to about 38 at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) (`benchmarks/README.md`, section "Tier-2 march, initial
 guess"). On NLSE's 200-slab march with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the
 default until 2026-12-04) at 1 W, −2 GHz, losing 7–9 % of the power per slab, the
 quadratic start took 50–65 calls per slab from slab 20 on, where the unscaled one climbed to 112; slabs

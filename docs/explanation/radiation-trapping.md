@@ -26,7 +26,7 @@ exactly as the laser does, and emits again. The excitation therefore spreads thr
 vapour as a random walk of photons, with steps from micrometres to centimetres.
 
 {doc}`nonlocal` (tier 2) moves the ground-state populations with the atoms, over the
-transport length $\ell$ = 0.248 mm. Radiation trapping is a second transport of the
+transport length $\ell$ = 6.21 mm. Radiation trapping is a second transport of the
 same kind, carried by photons instead of atoms. Its kernel is different: it has no single
 length, and a power-law tail reaches the walls. This page computes it for the working cell
 with {mod}`alkalichi.trapping`: a pure ⁸⁷Rb cell of radius $R$ = 12.7 mm
@@ -315,7 +315,7 @@ Markdown(
 
 Half of the photons land within about 6 µm of their emitter, the absorption length at line
 centre: the core of the photon kernel is ten times shorter than the 70 µm of Azam et al.
-and forty times shorter than the atoms' transport length. Its tail is heavy, though: a
+and a thousand times shorter than the atoms' transport length. Its tail is heavy, though: a
 few percent of the photons fly beyond 100 µm, and in the Voigt case 0.2 % fly beyond 1 cm,
 where the exponential kernel has nothing left. The local slope $\mathrm{d}\ln T_\perp/
 \mathrm{d}\ln s$ is −0.43 at 1 mm for Voigt emission, close to the Lorentz value −1/2, and
@@ -794,7 +794,8 @@ excitation is $p$ times the laser emission plus the whole trapping-excited emiss
 branching model: $C$ only carries the multiple scattering of the iterates. The emission
 spectrum is the Voigt one. The closed rates go to `SlabState.trapping` and start the next
 slab. On eight slabs at the entrance of the working point (5 W, −2.5 GHz, 256 radial nodes,
-64 photon nodes, $p$ = 0.632) the first slab takes 137 evaluations, a finite-difference
+64 photon nodes, $p$ = 0.632, $\sigma_\mathrm{vc}$ = 2.5e-17 m², the default when measured;
+not repeated at 1.0e-18 m²) the first slab takes 137 evaluations, a finite-difference
 Jacobian among them (26 s on an M3 Max), and the next ones 2 to 6 (0.4 to 1.1 s). On the
 axis $R_F$ = 1.87 × 10⁷ / 1.69 × 10⁸ s⁻¹ and $b_F$ = 0.839 / 0.091; without the Rayleigh
 share ($p$ = 1) they would be 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and 0.577 / 0.064. With a uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed

@@ -91,7 +91,7 @@ WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test:
 DEVICE_MARGIN = 2e-6  # native/metal/solve.cpp DEVICE_MARGIN: a device-accepted class reports r32 + this
 PIPELINED_RESTART = 15  # native/metal/solve.cpp PIPELINED_RESTART: the largest restart the default solves with pipelined steps
 WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")
-MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it (at gamma_c = R_SE; at the default sigma_vc all 23 do)
+MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it (at gamma_c = R_SE; at sigma_vc = 2.5e-17 m^2 all 23 do)
 MATCHED_SCALE = (
     MISS_SCALE * SOLVE_TOLERANCE / (SOLVE_TOLERANCE - DEVICE_MARGIN)
 )  # the default's inner_scale that stops float32 GMRES where host_check's stops: it aims at tolerance - DEVICE_MARGIN
@@ -309,8 +309,8 @@ def test_device_acceptance_takes_no_device_application(restart):
     is at most tolerance - DEVICE_MARGIN, and checks the others in float64 (some of each), where
     those above the tolerance are refined as with host_check (the same solution, bitwise). Every
     float64 residual meets the tolerance and the reported one bounds them. At gamma_c = R_SE
-    (sigma_vc = sigma_SE), where MISS_SCALE leaves some classes on each side: at the default
-    sigma_vc every class misses tolerance - DEVICE_MARGIN and none is accepted on the device.
+    (sigma_vc = sigma_SE), where MISS_SCALE leaves some classes on each side: at sigma_vc = 2.5e-17 m^2
+    every class misses tolerance - DEVICE_MARGIN and none is accepted on the device.
 
     That holds above PIPELINED_RESTART. Up to it the default takes pipelined steps (solve.cpp
     PipelinedClass), which end on the operator's true residual: more operator calls than
