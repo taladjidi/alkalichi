@@ -27,6 +27,7 @@ from alkalichi.pumping import (
     production_basis,
 )
 from alkalichi.susceptibility import (
+    chi_prefactor,
     collision_rates,
     core_detuning,
     dark_transfer_field,
@@ -67,7 +68,13 @@ SHIFTS = (
     (-0.2, 0.5),
 )  # (step in x_1 = P_1 / (P_1 + P_2), factor on Y) of the linearisation check (design_main.md 5 item 9)
 LINEARISATION_NODES = (2, 3, 4)  # table nodes 1e4, 1e5, 1e6 W/m^2
-LINEARISATION_RTOL = 1e-2  # max |G(mu) - G_lin(mu)| over max |G(mu) - G(mu*)|; measured 8.4e-3 at 1e6 W/m^2 (x_1 -0.2, Y x 0.5), 5.9e-3 at 1e5, 1.6e-3 at 1e4: second order, not design_main's 7e-5 estimate
+LINEARISATION_RTOL = 3e-5  # refined-shift error, max |linear - exact| over max |exact at the reference| per array; 2 x the measured 1.1e-5 (generator, node 4 = 1e6 W/m^2, x_1 +0.2, Y x 1.5 refined by 4; M3 Max, 2026-12-17)
+LINEARISATION_ZERO_RTOL = 1e-12  # exact vs table and vs contract_transfer at the reference field, max |a - b| over max |b|; measured 0.0 on all arrays and nodes (same computation), so a floor above rounding, not 10 x measured
+LINEARISATION_REFINEMENT = (
+    4  # the shift (step and Y - 1) is divided by this for the second-order check
+)
+LINEARISATION_ORDER_FLOOR = 8  # least error(full) / error(refined); exact second order gives 16, measured minimum 15.7
+LINEARISATION_ROUNDING = 1e-13  # error(refined) below which the ratio is rounding; measured minimum 1.5e-12 (trace, node 2), no array skipped
 DARK_ATOL = 1e-12  # closed mu of a dark slab against the dark field, per atom; measured 0 native and jax
 SWITCHES = (
     "excitation_transfer",
@@ -182,14 +189,15 @@ def _shifted(reference: np.ndarray, step: float, factor: float) -> np.ndarray:
     return np.stack([total * np.array([fraction, 1 - fraction]), factor * excited])
 
 
-@pytest.mark.parametrize("node", LINEARISATION_NODES)
-def test_transfer_linearisation_bound(node):
-    """S from TransferTerms against the direct elimination at shifted mean fields (design_main.md 5 item 9)."""
-    table = transfer_table(use_reflection=False)
-    assert table.transfer is not None
+def _linear_arrays(table, node: int, field: np.ndarray) -> tuple[np.ndarray, ...]:
+    """(generator, readout, trace, rows) of a node at a mean field (2, n_F) from contract_transfer."""
+    return tuple(np.asarray(a)[node, 0] for a in contract_transfer(table, field[None]))
+
+
+def _exact_arrays(table, node: int, field: np.ndarray) -> tuple[np.ndarray, ...]:
+    """(generator, readout, trace, rows) of a node at a mean field (2, n_F) from the direct elimination, in the table's units."""
     kwargs = _tier1_inputs()
-    sup, rates = kwargs["sup"], kwargs["rates"]
-    basis = kwargs["basis"]
+    sup, rates, basis = kwargs["sup"], kwargs["rates"], kwargs["basis"]
     slow, fast = pumping.slow_fast_indices(basis, sup)
     detunings = pumping._class_detunings(
         kwargs["delta"], rates, np.asarray(kwargs["mesh"][0])
@@ -197,25 +205,93 @@ def test_transfer_linearisation_bound(node):
     rabi = pumping.rabi_frequency(
         jnp.asarray(table.intensities[node : node + 1]), basis.reduced_dipole[LINE]
     )
+    _, (_, direct) = pumping._transfer_map(
+        rabi,
+        jnp.asarray(np.stack([field, field])),
+        detunings=detunings,
+        sup=sup,
+        rates=rates,
+        line=LINE,
+        slow=tuple(slow.tolist()),
+        fast=tuple(fast.tolist()),
+    )
+    weights = np.asarray(kwargs["mesh"][1])
+    scale = float(chi_prefactor(rates.density, basis.reduced_dipole[LINE])) * weights
+    return (
+        np.asarray(direct.generator)[0],
+        scale[:, None] * np.asarray(direct.readout)[0],
+        np.asarray(direct.trace)[0],
+        weights[:, None, None] * np.asarray(direct.fields)[0],
+    )
+
+
+def _table_arrays(table, node: int) -> tuple[np.ndarray, ...]:
+    """(generator, readout, trace, rows) of the table at its node, at the reference mean field."""
+    return (
+        table.generator[node],
+        table.readout[node],
+        table.trace[node],
+        table.transfer.rows[node, 0],
+    )
+
+
+def _relative_gaps(
+    first: tuple[np.ndarray, ...],
+    second: tuple[np.ndarray, ...],
+    scale: tuple[np.ndarray, ...],
+) -> list[float]:
+    """Per array, max |first - second| over max |scale|."""
+    return [
+        float(np.max(np.abs(a - b)) / np.max(np.abs(c)))
+        for a, b, c in zip(first, second, scale, strict=True)
+    ]
+
+
+def _refined_shift(step: float, factor: float) -> tuple[float, float]:
+    """The shift (step, factor) divided by LINEARISATION_REFINEMENT."""
+    return step / LINEARISATION_REFINEMENT, 1 + (factor - 1) / LINEARISATION_REFINEMENT
+
+
+def _linearisation_errors(table, node: int, step: float, factor: float) -> list[float]:
+    """Per array, max |linear - exact| over max |exact at the reference field| at a shift."""
     reference = table.transfer.reference[node]
-    ratios = []
+    field = _shifted(reference, step, factor)
+    return _relative_gaps(
+        _linear_arrays(table, node, field),
+        _exact_arrays(table, node, field),
+        _exact_arrays(table, node, reference),
+    )
+
+
+@pytest.mark.parametrize("node", LINEARISATION_NODES)
+def test_transfer_linearisation_zero_shift(node):
+    """At the reference field the direct elimination, the table and contract_transfer agree on all four arrays."""
+    table = transfer_table(use_reflection=False)
+    assert table.transfer is not None
+    reference = table.transfer.reference[node]
+    exact = _exact_arrays(table, node, reference)
+    linear = _linear_arrays(table, node, reference)
+    stored = _table_arrays(table, node)
+    assert max(_relative_gaps(exact, stored, stored)) <= LINEARISATION_ZERO_RTOL
+    assert max(_relative_gaps(exact, linear, stored)) <= LINEARISATION_ZERO_RTOL
+
+
+@pytest.mark.parametrize("node", LINEARISATION_NODES)
+def test_transfer_linearisation_second_order(node):
+    """All four arrays of contract_transfer against the direct elimination at shifted mean fields.
+
+    The error falls by 16 when the shift is divided by 4 (second order: the derivatives are
+    exact), and the refined error is small (design_main.md 5 item 9).
+    """
+    table = transfer_table(use_reflection=False)
+    assert table.transfer is not None
     for step, factor in SHIFTS:
-        field = _shifted(reference, step, factor)
-        linear = np.asarray(contract_transfer(table, field[None])[0])[node, 0]
-        _, (_, direct) = pumping._transfer_map(
-            rabi,
-            jnp.asarray(np.stack([field, field])),
-            detunings=detunings,
-            sup=sup,
-            rates=rates,
-            line=LINE,
-            slow=tuple(slow.tolist()),
-            fast=tuple(fast.tolist()),
-        )
-        exact = np.asarray(direct.generator)[0]
-        moved = np.max(np.abs(exact - table.generator[node]))
-        ratios.append(np.max(np.abs(linear - exact)) / moved)
-    assert max(ratios) <= LINEARISATION_RTOL
+        full = _linearisation_errors(table, node, step, factor)
+        refined = _linearisation_errors(table, node, *_refined_shift(step, factor))
+        assert max(refined) <= LINEARISATION_RTOL
+        for coarse, fine in zip(full, refined, strict=True):
+            if fine >= LINEARISATION_ROUNDING:
+                assert coarse / fine >= LINEARISATION_ORDER_FLOOR
 
 
 @pytest.mark.parametrize("switch", SWITCHES)
