@@ -116,6 +116,28 @@ def _add_trapping(total, sup: SuperOperators, drives: Sequence[Drive]):
     return total
 
 
+def check_transfer_line(sup: SuperOperators, line: str) -> None:
+    """Raise ValueError unless sup has excitation-transfer terms on line."""
+    if line not in sup.transfer:
+        raise ValueError(
+            f"no excitation-transfer terms on {line} in these superoperators: only the "
+            "TRANSFER_LINE of a TRANSFER_ISOTOPE Zeeman basis has them (constants.py)"
+        )
+
+
+def _add_transfer(total, sup: SuperOperators, line: str, transfer):
+    """Return total plus sum_j c_j*transfer[line][j], c = transfer; total itself if transfer is None.
+
+    Raises:
+        ValueError: If transfer is given and sup has no excitation-transfer terms on line.
+    """
+    if transfer is None:
+        return total
+    else:
+        check_transfer_line(sup, line)
+        return total + jnp.tensordot(jnp.asarray(transfer), sup.transfer[line], axes=1)
+
+
 def assemble_drives(
     sup: SuperOperators, drives: Sequence[Drive], transit, ground_relaxation
 ) -> Array:
@@ -157,11 +179,13 @@ def assemble_liouvillian(
     transit,
     ground_relaxation,
     trapping=0.0,
+    transfer=None,
 ) -> Array:
     """Assemble L = constant + Delta*detuning + Omega*rabi + Gamma_self*self + Gamma_t*transit + R_SE*ground + R_trap*trapping.
 
     One drive: assemble_drives with a single Drive. The trapping term is added last, so
-    R_trap = 0 gives the same L bit for bit as without it.
+    R_trap = 0 gives the same L bit for bit as without it; the excitation-transfer term
+    sum_j c_j*transfer[line][j] is added after it, and only when transfer is not None.
 
     Args:
         sup: Superoperators of the basis.
@@ -173,12 +197,19 @@ def assemble_liouvillian(
         ground_relaxation: R_SE, rad/s.
         trapping: R_trap, s^-1, on the driven line, per ground F or a scalar for all (Drive);
             0 is off.
+        transfer: Coefficients c_j, s^-1, of the excitation-transfer superoperators
+            sup.transfer[line], shape (2 n_F + 2J',) (susceptibility.class_state builds them
+            from the Rates); None (default) is off.
 
     Returns:
         Liouvillian of shape (..., n*n, n*n).
+
+    Raises:
+        ValueError: If transfer is given and sup has no excitation-transfer terms on line.
     """
     drive = Drive(line, detuning, rabi, self_broadening, trapping)
-    return assemble_drives(sup, (drive,), transit, ground_relaxation)
+    total = assemble_drives(sup, (drive,), transit, ground_relaxation)
+    return _add_transfer(total, sup, line, transfer)
 
 
 def _matvec(matrix, vector) -> Array:

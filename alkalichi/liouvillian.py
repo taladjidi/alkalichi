@@ -25,12 +25,15 @@ Conventions:
     - Equation of motion: dx/dt = L x + Gamma_t x_th, with
       L = constant + sum_l [Delta_l*detuning[l] + Omega_l*rabi[l]]
       + sum_l Gamma_self,l*self_broadening[l] + Gamma_t*transit + R_SE*ground_relaxation
-      + sum_l R_trap,l*trapping[l] (steady.assemble_drives).
+      + sum_l R_trap,l*trapping[l] (steady.assemble_drives), and, with excitation transfer on,
+      + sum_j c_j*transfer[l][j] (steady.assemble_liouvillian; excitation_transfer_complex).
 """
 
+import functools
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
+from typing import NamedTuple
 
 import numpy as np
 from jax import tree_util
@@ -38,7 +41,14 @@ from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
 
 from alkalichi.basis import Basis, Level, _to_rational
-from alkalichi.constants import ISOTOPES
+from alkalichi.constants import (
+    GROUND_J,
+    ISOTOPES,
+    TRANSFER_ISOTOPE,
+    TRANSFER_LINE,
+    TRANSFER_MODEL,
+    TransferModel,
+)
 
 ELECTRON_SPIN_CASIMIR = (
     0.75  # dimensionless; S(S+1) for S = 1/2, Happer form S.rho.S - 3/4 rho
@@ -79,6 +89,14 @@ class SuperOperators:
         trace_row: Row that returns the trace of x.
         readout: Line name mapped to the complex row giving sum_ge mu_ge rho_eg, with mu the
             line's dipole along its polarisation.
+        transfer: Line name mapped to its excitation-transfer superoperators per unit rate,
+            (2 n_F + 2 J', n*n, n*n): O_F (excited atom, partner in ground F), S_F (ground atom,
+            partner falling to ground F), each per ascending F, then E_k (excited multipole k
+            relaxed), k = 1..2J' (excitation_transfer_complex). Only TRANSFER_LINE of a
+            TRANSFER_ISOTOPE Zeeman basis has them; empty otherwise.
+        transfer_rows: Line name mapped to its mean-field rows (2 n_F, n*n): Tr[P_F rho] (the
+            ground population of F), then Tr[P_F Down(rho_e)] (the ground F an excited atom
+            falls into), per ascending F (transfer_rows); same lines as transfer.
         axes: (line, atom axis) pairs, one per line (quantisation_axes): the polarisation of
             each line in the atom frame, which fixes the sector (polarisation_sector). Empty
             for superoperators built by hand: every line along z.
@@ -95,6 +113,8 @@ class SuperOperators:
     thermal: np.ndarray
     trace_row: np.ndarray
     readout: dict[str, np.ndarray]
+    transfer: dict[str, np.ndarray] = field(default_factory=dict)
+    transfer_rows: dict[str, np.ndarray] = field(default_factory=dict)
     axes: tuple[tuple[str, str], ...] = ()
 
 
@@ -112,6 +132,8 @@ tree_util.register_dataclass(
         "thermal",
         "trace_row",
         "readout",
+        "transfer",
+        "transfer_rows",
     ],
     meta_fields=["axes"],
 )  # a pytree, so that jitted functions take it as an argument (pumping._node_map, pumping._zero_nodes)
@@ -580,6 +602,308 @@ def spin_exchange_complex(basis: Basis) -> np.ndarray:
     return total
 
 
+def _projections(spin: Rational) -> list[Rational]:
+    """Projections m = spin, spin - 1, ..., -spin."""
+    return [spin - k for k in range(int(2 * spin) + 1)]
+
+
+def electron_coupling(
+    basis: Basis, indices: np.ndarray, electron_spin: Rational
+) -> np.ndarray:
+    """Clebsch-Gordan matrix from the levels |F m> at indices to the uncoupled |m_I m_J>.
+
+    Rows: the levels; columns: (m_I, m_J), m_I outer, each descending. Coupling order J then
+    I, <J m_J I m_I | F m>, the order of the basis dipoles: in it the pi dipole of a Zeeman
+    basis is 1_I x d_J (tests/test_transfer.py).
+
+    Args:
+        basis: Zeeman basis.
+        indices: Level indices, all of one electronic manifold.
+        electron_spin: J of that manifold.
+
+    Returns:
+        Shape (len(indices), (2I+1)(2J+1)), orthogonal when indices is the whole manifold.
+    """
+    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
+    columns = [
+        (m_i, m_j) for m_i in _projections(spin) for m_j in _projections(electron_spin)
+    ]
+    u = np.zeros((len(indices), len(columns)))
+    for row, index in enumerate(indices):
+        label = basis.labels[index]
+        for col, (m_i, m_j) in enumerate(columns):
+            u[row, col] = float(
+                clebsch_gordan(
+                    electron_spin, spin, Rational(label.f), m_j, m_i, Rational(label.m)
+                )
+            )
+    return u
+
+
+def spherical_tensors(spin: Rational, rank: int) -> np.ndarray:
+    """Orthonormal spherical tensors T^k_q of one spin, q = -k..k, shape (2k+1, 2J+1, 2J+1).
+
+    (T^k_q)_ab = (-1)^(J - m_b) <J m_a J -m_b | k q> (real), so T^1_0 = J_z / |J_z|.
+    """
+    values = _projections(spin)
+    out = np.zeros((2 * rank + 1, len(values), len(values)))
+    for q in range(-rank, rank + 1):
+        for a, m_a in enumerate(values):
+            for b, m_b in enumerate(values):
+                sign = (-1) ** int(spin - m_b)
+                out[q + rank, a, b] = sign * float(
+                    clebsch_gordan(spin, spin, rank, m_a, -m_b, q)
+                )
+    return out
+
+
+def electron_map(
+    block: np.ndarray,
+    u_source: np.ndarray,
+    u_target: np.ndarray,
+    t_source: np.ndarray,
+    t_target: np.ndarray,
+    weight: float,
+) -> np.ndarray:
+    """Replace the electron of a block of one manifold by one of the target manifold.
+
+    The nucleus is kept; the new electron is isotropic plus weight times the orientation
+    (rank 1) of the old one, sum_q T^1_q(target) Tr_J[T^1_q(source) rho]. The map conserves
+    the trace.
+
+    Args:
+        block: Density-matrix block on the source levels (coupled basis).
+        u_source: electron_coupling of the source levels.
+        u_target: electron_coupling of the target levels.
+        t_source: spherical_tensors(J_source, 1).
+        t_target: spherical_tensors(J_target, 1).
+        weight: Orientation weight (memory times the ratio of the population normalisations).
+
+    Returns:
+        The block on the target levels (coupled basis).
+    """
+    n_source, n_target = t_source.shape[-1], t_target.shape[-1]
+    n_i = block.shape[0] // n_source
+    uncoupled = (u_source.T @ block @ u_source).reshape(n_i, n_source, n_i, n_source)
+    nuclear = np.einsum("iaja->ij", uncoupled)
+    out = np.einsum("ij,ab->iajb", nuclear, np.eye(n_target) / n_target)
+    orientation = np.einsum("qab,iajb->qij", t_source, uncoupled)
+    out = out + weight * np.einsum("qab,qij->iajb", t_target, orientation)
+    return u_target @ out.reshape(n_i * n_target, n_i * n_target) @ u_target.T
+
+
+def multipole_relaxation(
+    block: np.ndarray, u_excited: np.ndarray, tensors: np.ndarray
+) -> np.ndarray:
+    """-Pi_k(block): minus the projection of a block on the electron multipole k, nucleus kept."""
+    n_j = tensors.shape[-1]
+    n_i = block.shape[0] // n_j
+    uncoupled = (u_excited.T @ block @ u_excited).reshape(n_i, n_j, n_i, n_j)
+    nuclear = np.einsum("qab,iajb->qij", tensors, uncoupled)
+    out = -np.einsum("qab,qij->iajb", tensors, nuclear)
+    return u_excited @ out.reshape(block.shape) @ u_excited.T
+
+
+def block_superoperator(
+    n: int, source: np.ndarray, target: np.ndarray, block_map
+) -> np.ndarray:
+    """Complex superoperator (row-major vec) of rho[source, source] -> block_map(...) at [target, target]."""
+    out = np.zeros((n * n, n * n), dtype=complex)
+    rows = (target[:, None] * n + target[None, :]).reshape(-1)
+    for a, i in enumerate(source):
+        for b, j in enumerate(source):
+            unit = np.zeros((source.size, source.size))
+            unit[a, b] = 1.0
+            out[rows, i * n + j] = block_map(unit).reshape(-1)
+    return out
+
+
+def _project_after(block: np.ndarray, block_map, projector: np.ndarray) -> np.ndarray:
+    """P block_map(block) P."""
+    return projector @ block_map(block) @ projector
+
+
+def _project_before(block: np.ndarray, block_map, projector: np.ndarray) -> np.ndarray:
+    """block_map(P block P)."""
+    return block_map(projector @ block @ projector)
+
+
+def _anticommutator_loss(block: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """-1/2 {weight, block}."""
+    return -0.5 * (weight @ block + block @ weight)
+
+
+def _adjoint_weight(block_map, size: int, projector: np.ndarray) -> np.ndarray:
+    """M with Tr[M b] = Tr[P block_map(b)] for every block b of the given size (block_map adjoint at P)."""
+    out = np.zeros((size, size))
+    for a in range(size):
+        for b in range(size):
+            unit = np.zeros((size, size))
+            unit[a, b] = 1.0
+            out[b, a] = np.trace(projector @ block_map(unit))
+    return out
+
+
+class _TransferMaps(NamedTuple):
+    """Down (excited -> ground) and Up (ground -> excited) electron maps of one line, and the blocks they act on."""
+
+    excited: np.ndarray  # level indices
+    ground: np.ndarray  # level indices
+    u_excited: np.ndarray  # electron_coupling
+    down: functools.partial
+    up: functools.partial
+    projectors: np.ndarray  # P_F on the ground block, (n_F, n_g, n_g)
+
+
+def _transfer_maps(basis: Basis, line: str, memory: float) -> _TransferMaps:
+    """Electron maps of a Zeeman basis' line with memory m of the orientation.
+
+    The population-normalised orientation p = rho^1 / rho^0 is kept to m, with rho^0 =
+    Tr / sqrt(2J + 1): rho_g^1 = m sqrt(2) rho_e^1 falling (J' = 3/2 -> J = 1/2), and back
+    rho_e^1 = (m / sqrt(2)) rho_g^1; in general the weight is m sqrt((2J_s + 1) / (2J_t + 1)),
+    source s and target t.
+    """
+    excited, ground = np.asarray(basis.excited[line]), np.asarray(basis.ground)
+    j_excited = _to_rational(ISOTOPES[basis.isotope].lines[line].excited_j)
+    j_ground = _to_rational(GROUND_J)
+    u_excited = electron_coupling(basis, excited, j_excited)
+    u_ground = electron_coupling(basis, ground, j_ground)
+    t_excited, t_ground = (
+        spherical_tensors(j_excited, 1),
+        spherical_tensors(j_ground, 1),
+    )
+    ratio = float(np.sqrt(float((2 * j_ground + 1) / (2 * j_excited + 1))))
+    down = functools.partial(
+        electron_map,
+        u_source=u_excited,
+        u_target=u_ground,
+        t_source=t_excited,
+        t_target=t_ground,
+        weight=memory / ratio,
+    )
+    up = functools.partial(
+        electron_map,
+        u_source=u_ground,
+        u_target=u_excited,
+        t_source=t_ground,
+        t_target=t_excited,
+        weight=memory * ratio,
+    )
+    projectors = ground_projectors(basis)[:, ground][:, :, ground]
+    return _TransferMaps(excited, ground, u_excited, down, up, projectors)
+
+
+def excitation_transfer_complex(
+    basis: Basis, line: str, model: TransferModel = TRANSFER_MODEL
+) -> np.ndarray:
+    """Complex superoperators of the resonant collisions of one line per unit rate, s^-1.
+
+    An excited atom meets a ground atom of the same isotope; Down and Up replace the electron
+    (electron_map: isotropic plus model.memory of the orientation), the nucleus a spectator.
+    With F_B the partner's ground level and F_A the level an excited atom falls into, and the
+    defect weights s[B][A] (cross-F terms between two F_A dropped):
+        O_B rho = sum_A s[B][A] (P_A Down(rho_e) P_A - 1/2 {Down^+(P_A), rho_e}): the excited
+            atom hands its excitation to a partner in F_B and falls;
+        S_A rho = sum_B s[B][A] (Up(P_B rho_g P_B) - 1/2 {P_B, rho_g}): the ground atom in F_B
+            takes the excitation of a partner falling to F_A;
+        E_k rho = -Pi_k(rho_e): the excited J multipole k relaxes, the excitation kept.
+    None touches an optical coherence. Each conserves the trace; the mean fields that weight
+    them are the Doppler averages of transfer_rows (susceptibility.class_state).
+
+    Args:
+        basis: Zeeman basis containing line.
+        line: Line name.
+        model: Memory and defect weights.
+
+    Returns:
+        Shape (2 n_F + 2J', n*n, n*n): O_F, S_F per ascending F, then E_k, k = 1..2J'.
+    """
+    n = basis.energy.size
+    maps = _transfer_maps(basis, line, model.memory)
+    out_units, in_units = [], []
+    for projector in maps.projectors:
+        weight = _adjoint_weight(maps.down, maps.excited.size, projector)
+        gain = functools.partial(
+            _project_after, block_map=maps.down, projector=projector
+        )
+        loss = functools.partial(_anticommutator_loss, weight=weight)
+        out_units.append(
+            block_superoperator(n, maps.excited, maps.ground, gain)
+            + block_superoperator(n, maps.excited, maps.excited, loss)
+        )
+        gain = functools.partial(
+            _project_before, block_map=maps.up, projector=projector
+        )
+        loss = functools.partial(_anticommutator_loss, weight=projector)
+        in_units.append(
+            block_superoperator(n, maps.ground, maps.excited, gain)
+            + block_superoperator(n, maps.ground, maps.ground, loss)
+        )
+    defect = np.asarray(model.defect)
+    out_terms = np.tensordot(defect, np.array(out_units), axes=1)  # O_B, row B
+    in_terms = np.tensordot(defect.T, np.array(in_units), axes=1)  # S_A, row A
+    j_excited = _to_rational(ISOTOPES[basis.isotope].lines[line].excited_j)
+    elastic = [
+        block_superoperator(
+            n,
+            maps.excited,
+            maps.excited,
+            functools.partial(
+                multipole_relaxation,
+                u_excited=maps.u_excited,
+                tensors=spherical_tensors(j_excited, rank),
+            ),
+        )
+        for rank in range(1, int(2 * j_excited) + 1)
+    ]
+    return np.concatenate([out_terms, in_terms, np.array(elastic)])
+
+
+def transfer_rows(
+    basis: Basis, line: str, v: np.ndarray, model: TransferModel = TRANSFER_MODEL
+) -> np.ndarray:
+    """Real mean-field rows (2 n_F, n*n): Tr[P_F rho], then Tr[P_F Down(rho_e)], ascending F.
+
+    The first n_F give the ground population of F, the last n_F the ground F an excited atom
+    would fall into; on a state they sum to the population of the ground and line's levels.
+    """
+    n = basis.energy.size
+    maps = _transfer_maps(basis, line, model.memory)
+    rows = []
+    for projector in ground_projectors(basis):
+        rows.append((projector.T.reshape(-1) @ v).real)
+    for projector in maps.projectors:
+        weight = np.zeros((n, n))
+        weight[np.ix_(maps.excited, maps.excited)] = _adjoint_weight(
+            maps.down, maps.excited.size, projector
+        )
+        rows.append((weight.T.reshape(-1) @ v).real)
+    return np.array(rows)
+
+
+def _whole_manifolds(basis: Basis, line: str) -> bool:
+    """True if the basis holds every |F m> of the ground and of the line's excited manifold (electron_coupling is then orthogonal)."""
+    nuclear = int(2 * ISOTOPES[basis.isotope].nuclear_spin + 1)
+    excited = int(2 * ISOTOPES[basis.isotope].lines[line].excited_j + 1)
+    ground = int(2 * GROUND_J + 1)
+    return (
+        len(basis.excited[line]) == nuclear * excited
+        and len(basis.ground) == nuclear * ground
+    )
+
+
+def _transfer_lines(basis: Basis) -> list[str]:
+    """Lines of the basis with excitation-transfer terms: TRANSFER_LINE of a TRANSFER_ISOTOPE Zeeman basis with whole manifolds."""
+    if basis.resolution == "zeeman" and basis.isotope == TRANSFER_ISOTOPE:
+        return [
+            line
+            for line in basis.lines
+            if line == TRANSFER_LINE and _whole_manifolds(basis, line)
+        ]
+    else:
+        return []
+
+
 def delta_m_sector(basis: Basis) -> np.ndarray:
     """Indices of the delta-m = 0 sector in x: all populations, then pairs with equal m."""
     n = basis.energy.size
@@ -617,6 +941,8 @@ def restrict(sup: SuperOperators, keep: np.ndarray) -> SuperOperators:
         thermal=sup.thermal[keep],
         trace_row=sup.trace_row[keep],
         readout={line: row[keep] for line, row in sup.readout.items()},
+        transfer={line: m[:, keep][:, :, keep] for line, m in sup.transfer.items()},
+        transfer_rows={line: rows[:, keep] for line, rows in sup.transfer_rows.items()},
         axes=sup.axes,
     )
 
@@ -625,6 +951,7 @@ def build_full_superoperators(
     basis: Basis,
     coherence_factor: float | None = None,
     polarisation: Mapping[str, str] | None = None,
+    transfer_model: TransferModel = TRANSFER_MODEL,
 ) -> SuperOperators:
     """Build the fixed superoperators of a basis, on all real coordinates.
 
@@ -638,6 +965,8 @@ def build_full_superoperators(
         polarisation: Line name mapped to its lab polarisation, "x" or "y" (LAB_POLARISATIONS),
             the beams propagating along lab z; a line not given is parallel to the first one
             given; None puts every line along lab x (quantisation_axes).
+        transfer_model: Memory and defect weights of the excitation-transfer terms
+            (excitation_transfer_complex); TRANSFER_MODEL by default.
 
     Returns:
         The SuperOperators of the basis, in the real coordinates x. A hyperfine basis has no
@@ -654,11 +983,14 @@ def build_full_superoperators(
     if basis.resolution == "hyperfine":
         # isotropic coupling (axis_dipole): no sector, so every line is stored along z
         axes = dict.fromkeys(basis.lines, QUANTISATION_AXIS)
-    return _axis_superoperators(basis, factor, axes)
+    return _axis_superoperators(basis, factor, axes, transfer_model)
 
 
 def _axis_superoperators(
-    basis: Basis, coherence_factor: float, axes: Mapping[str, str]
+    basis: Basis,
+    coherence_factor: float,
+    axes: Mapping[str, str],
+    transfer_model: TransferModel = TRANSFER_MODEL,
 ) -> SuperOperators:
     """Superoperators on all real coordinates, each line along its atom axis in axes."""
     n = basis.energy.size
@@ -701,6 +1033,19 @@ def _axis_superoperators(
             line: _line_readout(basis, line, axis_dipole(basis, line, axes[line]), v)
             for line in basis.lines
         },
+        transfer={
+            line: np.array(
+                [
+                    to_real(term, v, w)
+                    for term in excitation_transfer_complex(basis, line, transfer_model)
+                ]
+            )
+            for line in _transfer_lines(basis)
+        },
+        transfer_rows={
+            line: transfer_rows(basis, line, v, transfer_model)
+            for line in _transfer_lines(basis)
+        },
         axes=tuple((line, axes[line]) for line in basis.lines),
     )
 
@@ -717,6 +1062,7 @@ def build_superoperators(
     basis: Basis,
     coherence_factor: float | None = None,
     polarisation: Mapping[str, str] | None = None,
+    transfer_model: TransferModel = TRANSFER_MODEL,
 ) -> SuperOperators:
     """Build the superoperators of a basis, restricted to an invariant sector for Zeeman.
 
@@ -730,6 +1076,8 @@ def build_superoperators(
             basis only), or None for (6I+1)/(8I+4).
         polarisation: Line name mapped to its lab polarisation, "x" or "y"; see
             build_full_superoperators.
+        transfer_model: Constants of the excitation-transfer terms; see
+            build_full_superoperators.
 
     Returns:
         The SuperOperators of the basis, in the real coordinates x.
@@ -737,7 +1085,9 @@ def build_superoperators(
     Raises:
         ValueError: If polarisation names a line not in the basis or an unknown axis.
     """
-    sup = build_full_superoperators(basis, coherence_factor, polarisation)
+    sup = build_full_superoperators(
+        basis, coherence_factor, polarisation, transfer_model
+    )
     if basis.resolution == "zeeman":
         return restrict(sup, polarisation_sector(basis, dict(sup.axes)))
     else:

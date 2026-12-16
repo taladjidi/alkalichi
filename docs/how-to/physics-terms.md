@@ -172,6 +172,40 @@ Tier 1 does not give $f$ or $R_\mathrm{trap}$: the photon transport sets them
 transport for the rates $R_F(r)$ of each slab (`nonlocal_medium(..., trapping=...)`, one
 beam, not yet converged in the grid; same page, "In tier 2").
 
+## Switch excitation transfer on
+
+Resonant excitation transfer is off by default. In a collision between an excited and a
+ground-state atom of the same isotope, the excitation can move to the partner. An excited atom
+can also lose the orientation and alignment of its electron. A ground-state atom can have its
+electron randomised by the excited partner. `collision_rates(..., transfer=True)` switches on all
+three terms. Each one has its own `Rates` field, in s⁻¹, and a rate of 0 switches that term off:
+
+| `Rates` field | term |
+|---|---|
+| `excitation_transfer` | the excitation moves to a ground partner, $g_0$ |
+| `excited_elastic` | the excited multipoles $k$ = 1, 2, 3 relax, $g_k$ |
+| `ground_depolarisation` | the ground electron is randomised, $g_d$ |
+| `transfer_field` | the mean fields that weight the three terms; `None` switches all three off |
+
+The rates are fixed ratios of the self-broadening rate. The constants exist for Rb87 D2 only, in
+the Zeeman basis (`alkalichi/constants.py`, `TRANSFER_MODEL`, which gives each source; the checks
+behind them are in `docs/research/checks/excitation_transfer/`). For any other isotope or line,
+`transfer=True` leaves the transfer off. A hyperfine basis has no transfer terms: building a table
+with the transfer on in a hyperfine basis raises `ValueError`.
+
+The mean fields depend on the intensity, so `build_chi_table` solves them at every intensity
+({func}`~alkalichi.susceptibility.transfer_fixed_point`) with the direct method. It falls back
+from the pole method without a warning. It raises `NotImplementedError` with a
+`trapping_factor`, and so does `collision_rates` in a cell that is not isotopically pure. Only
+tier 1 reads these fields so far: the tier-2 tables, the trajectory tier and the reference beam raise
+`NotImplementedError` when `transfer_field` is set.
+
+```{code-cell} python
+transfer = collision_rates(production_basis(), "D2", common["temperature"], common["waist"], transfer=True)
+with_transfer = nonlinear_and_absorption(build_chi_table(**common, rates=transfer))
+print(with_transfer[0] / full[0])
+```
+
 ## Rescale a rate
 
 For example, use the thesis transit rate $1.128\,u/w$ instead of alkalichi's

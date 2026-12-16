@@ -46,6 +46,8 @@ from alkalichi.rates import most_probable_speed
 from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
 from alkalichi.susceptibility import (
     Rates,
+    check_no_transfer,
+    check_transfer_switch,
     chi_prefactor,
     collision_rates,
     core_detuning,
@@ -245,7 +247,11 @@ def local_pumping(
 
     Returns:
         The LocalPumping of the class.
+
+    Raises:
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
+    check_no_transfer(rates, "local_pumping")
     liouvillian = assemble_liouvillian(
         sup,
         line,
@@ -636,7 +642,9 @@ def build_pumping_table(
 
     Raises:
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
-            arguments or a thermal source off the ground populations.
+            arguments or a thermal source off the ground populations, or if a transfer rate
+            is set with transfer_field None (check_transfer_switch).
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
     _check_cell(temperature, detuning)
     settings = _PumpingSettings(
@@ -689,6 +697,8 @@ def _pumping_table(
     delta = core_detuning(basis, detuning, detuning_reference)
     if rates is None:
         rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
+    check_transfer_switch(rates)
+    check_no_transfer(rates, "build_pumping_table")
     rates = rates._replace(transit=jnp.asarray(local_rate))
     if n_velocity is None:
         n_velocity = _default_n_velocity(basis, line, rates, delta)
@@ -1158,7 +1168,13 @@ def build_two_beam_table(
         )
         return _cached_two_beam_table(
             settings,
-            tuple(float(value) for line in TWO_BEAM_LINES for value in rates[line]),
+            tuple(
+                float(value)
+                for line in TWO_BEAM_LINES
+                for value in jax.tree.leaves(
+                    rates[line]
+                )  # None (transfer off) is no leaf
+            ),
         )
     else:
         return _solve_two_beam_table(_two_beam_basis(basis), settings)
@@ -1598,7 +1614,9 @@ def build_trapped_table(
 
     Raises:
         ValueError: If the basis has other than two ground F, or a coarse table reduces
-            differently from the R = 0 one.
+            differently from the R = 0 one, or if a transfer rate is set with transfer_field
+            None (check_transfer_switch).
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
     basis = kwargs.get("basis") or production_basis()
     reference = kwargs.get("detuning_reference", DEFAULT_DETUNING_REFERENCE)
@@ -1607,6 +1625,8 @@ def build_trapped_table(
     base = kwargs.get("rates") or collision_rates(
         basis, line, temperature, WAIST_FOR_RATES
     )
+    check_transfer_switch(base)
+    check_no_transfer(base, "build_trapped_table")
     local_rate = kwargs.get(
         "local_rate", 0.0
     )  # build_pumping_table replaces transit by it, so do the rows

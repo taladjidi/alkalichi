@@ -12,6 +12,9 @@ from alkalichi.constants import (
     SPEED_OF_LIGHT,
     SPIN_EXCHANGE_CROSS_SECTION,
     TORR,
+    TRANSFER_ISOTOPE,
+    TRANSFER_LINE,
+    TRANSFER_MODEL,
     VAPOUR_A_TORR,
     VAPOUR_LIQUID_A,
     VAPOUR_LIQUID_B,
@@ -19,6 +22,7 @@ from alkalichi.constants import (
     VAPOUR_SOLID_B,
     IsotopeData,
     LineData,
+    TransferModel,
 )
 
 LOG10_BASE = 10.0  # dimensionless; base of the Steck 2.3.4 eq. 1 power law
@@ -178,3 +182,34 @@ def fine_structure_rates(temperature, isotope: IsotopeData, density):
     degeneracy = (2 * upper.excited_j + 1) / (2 * lower.excited_j + 1)
     up = down * float(degeneracy) * jnp.exp(-splitting / (BOLTZMANN * temperature))
     return down, up
+
+
+def transfer_rates(
+    isotope: str, line: str, self_broadening, model: TransferModel = TRANSFER_MODEL
+):
+    """Rates of the resonant collisions of an excited atom with a ground atom of its isotope.
+
+    g_0 (excitation transfer), g_k (excited multipoles k = 1, 2, 3 relaxed with the excitation
+    kept) and g_d (ground electron randomised without a swap) are the ratios of model times
+    Gamma_self, used as rates in s^-1 like Gamma_self itself (constants.TransferModel). Only
+    TRANSFER_ISOTOPE on TRANSFER_LINE has constants: any other isotope or line gets 0 for all
+    three (the term is then off). The partners are atoms of the same isotope: a pure cell.
+
+    Args:
+        isotope: Isotope name, e.g. "Rb87".
+        line: "D1" or "D2".
+        self_broadening: Gamma_self of the line, rad/s.
+        model: Constants; TRANSFER_MODEL (defect model) by default.
+
+    Returns:
+        (g_0, g_k, g_d), s^-1; g_k of shape (3,).
+    """
+    if isotope == TRANSFER_ISOTOPE and line == TRANSFER_LINE:
+        scale = self_broadening
+    else:
+        scale = 0.0 * self_broadening
+    return (
+        model.transfer * scale,
+        jnp.asarray(model.elastic) * scale,
+        model.ground_depolarisation * scale,
+    )

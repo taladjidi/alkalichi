@@ -211,8 +211,13 @@ def test_collision_rates():
         93919.10396310066,
         2291381589.7607503,
         0.0,  # trapping, off by default
+        0.0,  # excitation transfer, off by default (transfer_field None is no leaf)
+        0.0,
+        0.0,
     )
-    assert [float(r) for r in RATES] == pytest.approx(expected, rel=1e-12)
+    assert [float(r) for r in jax.tree.leaves(RATES)] == pytest.approx(
+        expected, rel=1e-12
+    )
 
 
 def _cell_rates(fraction):
@@ -232,13 +237,17 @@ def test_collision_rates_default_is_the_pure_cell():
     """The default (eta = 1) gives the rates of the pure cell bit for bit, all from N_Rb."""
     explicit = collision_rates(RB87_D2, "D2", T_OWNER, WAIST, isotope_fraction=1.0)
     for rates in (RATES, explicit):
-        assert [float(r) for r in rates] == [float(r) for r in _cell_rates(1.0)]
+        assert [float(r) for r in jax.tree.leaves(rates)] == [
+            float(r) for r in jax.tree.leaves(_cell_rates(1.0))
+        ]
 
 
 def test_isotope_fraction_scales_only_the_density():
     """The fraction eta scales the absorbers; Gamma_self, R_SE and the Doppler width do not."""
     assert float(NATURAL_RATES.density) == NATURAL_FRACTION * float(RATES.density)
-    assert [float(r) for r in NATURAL_RATES[1:]] == [float(r) for r in RATES[1:]]
+    assert [float(r) for r in jax.tree.leaves(NATURAL_RATES[1:])] == [
+        float(r) for r in jax.tree.leaves(RATES[1:])
+    ]
 
 
 @pytest.mark.parametrize("fraction", BAD_ISOTOPE_FRACTIONS)

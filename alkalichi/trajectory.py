@@ -22,7 +22,7 @@ from jax import Array
 
 from alkalichi.liouvillian import SuperOperators
 from alkalichi.steady import Drive, assemble_drives, assemble_liouvillian
-from alkalichi.susceptibility import Rates
+from alkalichi.susceptibility import Rates, check_no_transfer
 
 # Dimensionless; Higham 2005, Algorithm 2.3 lines 1-5, b_0..b_13 of the [13/13] Padé
 # approximant to exp (https://doi.org/10.1137/04061101X, p. 1185).
@@ -156,7 +156,11 @@ def emission_readout(
         chi_prefactor(density, reduced_dipole) * emission (alkalichi.susceptibility). Unlike
         readout it is not divided by Omega, so it holds without a field; Im chi of the atom
         (from readout) is net of it.
+
+    Raises:
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
+    check_no_transfer(rates, "emission_readout")
     optical = _optical_coordinates(sup, line)
     excited = _excited_populations(sup, line)
     states = jnp.asarray(states)
@@ -362,7 +366,11 @@ def advance(
 
     Returns:
         States after the step, shape (count, m).
+
+    Raises:
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
+    check_no_transfer(rates, "advance")
     drive = Drive(
         line,
         jnp.asarray(detuning) + jnp.asarray(doppler),

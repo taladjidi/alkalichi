@@ -1,5 +1,6 @@
 """chi(I) table of one D line on a log-I grid, with its exact linear chi(0) and interpolation."""
 
+import enum
 import functools
 import math
 import warnings
@@ -17,17 +18,20 @@ from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import SuperOperators, _superoperators
 from alkalichi.precision import get_precision
-from alkalichi.steady import SOLVER_PRECISION, solver_precision
+from alkalichi.steady import SOLVER_PRECISION, check_transfer_line, solver_precision
 from alkalichi.susceptibility import (
     Rates,
+    check_transfer_switch,
     check_trapping_factor,
     chi_prefactor,
     collision_rates,
     core_detuning,
+    dark_transfer_field,
     default_velocity_points,
     linear_susceptibility,
     rabi_frequency,
     susceptibility,
+    transfer_fixed_point,
     trapping_fixed_point,
 )
 
@@ -227,12 +231,54 @@ def default_solver(platform: str) -> str:
         return "float64"
 
 
-def _default_method() -> str:
-    """Table algorithm: "poles" if the native extension is built, else "direct"."""
-    if native.available():
+class _Closure(enum.Enum):
+    """Fixed point solved at every intensity of a direct table."""
+
+    NONE = "none"  # rates used as given
+    TRAPPING = "trapping"  # trapping_fixed_point, trapping_factor > 0
+    TRANSFER = "transfer"  # transfer_fixed_point, rates.transfer_field set
+
+
+def _closure(rates: Rates, trapping_factor: ArrayLike) -> _Closure:
+    """The _Closure of a table (_check_transfer refuses both)."""
+    if rates.transfer_field is not None:
+        return _Closure.TRANSFER
+    elif np.any(np.asarray(trapping_factor) > 0):
+        return _Closure.TRAPPING
+    else:
+        return _Closure.NONE
+
+
+def _default_method(rates: Rates) -> str:
+    """Table algorithm: "poles" if the native extension is built and the excitation transfer off, else "direct".
+
+    The pole kernels have no excitation-transfer term (its mean fields change with I); the
+    direct method is then the default, without a warning.
+    """
+    if native.available() and rates.transfer_field is None:
         return "poles"
     else:
         return "direct"
+
+
+def _check_transfer(
+    rates: Rates, trapping_factor: ArrayLike, sup: SuperOperators, line: str
+) -> None:
+    """With the excitation transfer on, raise unless sup has its terms on line and the trapping closure is off.
+
+    Raises:
+        NotImplementedError: If rates.transfer_field and a trapping_factor > 0 are both set.
+        ValueError: If rates.transfer_field is set and sup has no transfer terms on line.
+    """
+    if rates.transfer_field is None:
+        return
+    elif np.any(np.asarray(trapping_factor) > 0):
+        raise NotImplementedError(
+            "the trapping closure (trapping_factor) with the excitation transfer "
+            "(rates.transfer_field) is not implemented"
+        )
+    else:
+        check_transfer_line(sup, line)
 
 
 def _rank_fallback(method: str, sup: SuperOperators, line: str, basis: Basis) -> str:
@@ -292,11 +338,12 @@ def _check_trapping(rates: Rates, trapping_factor: ArrayLike) -> None:
 
 
 def _check_converged(converged: np.ndarray) -> None:
-    """Raise RuntimeError if a trapping fixed point did not converge."""
+    """Raise RuntimeError if a trapping or excitation-transfer fixed point did not converge."""
     if not np.all(converged):
         raise RuntimeError(
-            f"the trapping fixed point did not converge at {np.sum(~converged)} intensities "
-            "within TRAPPING_MAX_STEPS Newton steps"
+            f"the fixed point did not converge at {np.sum(~converged)} intensities within "
+            "TRAPPING_MAX_STEPS (trapping) or TRANSFER_MAX_STEPS (excitation transfer) "
+            "Newton steps"
         )
 
 
@@ -304,6 +351,15 @@ def _closure_chi(intensity, *, factor: ArrayLike, rates: Rates, **kwargs):
     """Susceptibility at the fixed point of trapping_fixed_point, and whether it converged."""
     point = trapping_fixed_point(intensity, factor=factor, rates=rates, **kwargs)
     chi = susceptibility(intensity, rates=rates._replace(trapping=point.rate), **kwargs)
+    return chi, point.converged
+
+
+def _transfer_chi(intensity, *, rates: Rates, **kwargs):
+    """Susceptibility at the fixed point of transfer_fixed_point, and whether it converged."""
+    point = transfer_fixed_point(intensity, rates=rates, **kwargs)
+    chi = susceptibility(
+        intensity, rates=rates._replace(transfer_field=point.field), **kwargs
+    )
     return chi, point.converged
 
 
@@ -322,8 +378,8 @@ def _chunk_chi(
 ):
     """Susceptibility at each intensity of one device's chunk, batch_size per step.
 
-    Returns chi and, per intensity, whether the trapping fixed point converged (always True
-    at trapping_factor 0, where rates is used as given).
+    Returns chi and, per intensity, whether the trapping or excitation-transfer fixed point
+    converged (always True without a closure, where rates is used as given).
     """
     common = {
         "basis": basis,
@@ -334,13 +390,17 @@ def _chunk_chi(
         "mesh": mesh,
         "solver": solver,
     }
-    if np.any(np.asarray(trapping_factor) > 0):
-        chi = functools.partial(_closure_chi, factor=trapping_factor, **common)
-        return jax.lax.map(chi, intensities, batch_size=batch_size)
-    else:
-        chi = functools.partial(susceptibility, **common)
-        values = jax.lax.map(chi, intensities, batch_size=batch_size)
-        return values, jnp.ones(values.shape, dtype=bool)
+    match _closure(rates, trapping_factor):
+        case _Closure.TRAPPING:
+            chi = functools.partial(_closure_chi, factor=trapping_factor, **common)
+            return jax.lax.map(chi, intensities, batch_size=batch_size)
+        case _Closure.TRANSFER:
+            chi = functools.partial(_transfer_chi, **common)
+            return jax.lax.map(chi, intensities, batch_size=batch_size)
+        case _Closure.NONE:
+            chi = functools.partial(susceptibility, **common)
+            values = jax.lax.map(chi, intensities, batch_size=batch_size)
+            return values, jnp.ones(values.shape, dtype=bool)
 
 
 def _trim(values, n: int) -> np.ndarray:
@@ -385,7 +445,8 @@ def _direct_chi(
 ) -> tuple[np.ndarray, complex]:
     """Susceptibility at the intensities, sharded over devices, and chi_zero, by the JAX solvers.
 
-    chi_zero needs no closure: at I = 0 the fixed point is R_trap = 0 (no excited atoms).
+    chi_zero needs no closure: at I = 0 the fixed point is R_trap = 0 and the dark
+    excitation-transfer field (no excited atoms).
     """
     body = functools.partial(
         _chunk_chi,
@@ -401,13 +462,18 @@ def _direct_chi(
     )
     chi, converged = _sharded_chi(intensities, devices, body)
     _check_converged(converged)
+    dark = (
+        rates
+        if rates.transfer_field is None
+        else rates._replace(transfer_field=dark_transfer_field(basis))
+    )
     linear = functools.partial(
         linear_susceptibility,
         basis=basis,
         sup=sup,
         line=line,
         delta=delta,
-        rates=rates,
+        rates=dark,
         mesh=mesh,
         solver=solver,
     )
@@ -466,10 +532,13 @@ def build_chi_table(
     pole setup per velocity class, then a sum of poles per intensity, threaded over the CPU
     cores. The direct method solves every (intensity, velocity) steady state with the JAX
     solvers, the intensities split evenly over devices. The table uses the pole method
-    unless it cannot: without the native extension, with radiation trapping on
-    (rates.trapping or trapping_factor nonzero), or when the even-to-odd coupling rank r of
-    the basis is below native.min_rank() (r = 0: the light couples no level). The last two
-    fall back with a UserWarning; table.method records the method used. JAX exposes one
+    unless it cannot: without the native extension, with the excitation transfer on
+    (rates.transfer_field set, collision_rates(..., transfer=True)), with radiation trapping
+    on (rates.trapping or trapping_factor nonzero), or when the even-to-odd coupling rank r
+    of the basis is below native.min_rank() (r = 0: the light couples no level). The last two
+    fall back with a UserWarning; table.method records the method used. With the excitation
+    transfer on, the mean fields are solved at every intensity
+    (susceptibility.transfer_fixed_point) and rates.transfer_field is replaced. JAX exposes one
     CPU device by default; call jax.config.update("jax_num_cpu_devices", n) before the
     first JAX computation to get n of them (direct method only: measured 3.7x end to end on
     16 threads of an M3 Max, benchmarks/README.md; the pole method ignores devices).
@@ -515,20 +584,24 @@ def build_chi_table(
             edges or points_per_decade, an unknown reference, no devices, an unknown
             solver, a singular velocity class in the pole setup (rates.transit and
             rates.ground_relaxation both 0), a trapping_factor outside [0, 1), or both
-            trapping_factor and rates.trapping nonzero.
+            trapping_factor and rates.trapping nonzero, or the excitation transfer on with
+            a basis that has no transfer terms on the line, or a transfer rate set with
+            transfer_field None (check_transfer_switch).
+        NotImplementedError: If the excitation transfer and a trapping_factor > 0 are both
+            on.
         RuntimeError: If the table is not finite (without the native extension, what
-            rates.transit and rates.ground_relaxation both 0 raise), or a trapping fixed
-            point did not converge.
+            rates.transit and rates.ground_relaxation both 0 raise), or a trapping or
+            excitation-transfer fixed point did not converge.
     """
     _check_cell(temperature, detuning, waist)
     n_points = table_points(intensity_min, intensity_max, points_per_decade)
-    method = _default_method()
     if basis is None:
         basis = production_basis()
     delta = core_detuning(basis, detuning, detuning_reference)
     line = DETUNING_REFERENCES[detuning_reference].line
     if rates is None:
         rates = collision_rates(basis, line, temperature, waist)
+    check_transfer_switch(rates)
     _check_trapping(rates, trapping_factor)
     if n_velocity is None:
         n_velocity = _default_n_velocity(basis, line, rates, delta)
@@ -540,7 +613,8 @@ def build_chi_table(
         solver = default_solver(platform)
     mesh = _mesh_arrays(n_velocity)
     sup = _superoperators(basis)
-    method = _trapping_fallback(method, rates, trapping_factor)
+    _check_transfer(rates, trapping_factor, sup, line)
+    method = _trapping_fallback(_default_method(rates), rates, trapping_factor)
     method = _rank_fallback(method, sup, line, basis)
     intensities = table_intensities(intensity_min, intensity_max, n_points)
     if method == "poles":

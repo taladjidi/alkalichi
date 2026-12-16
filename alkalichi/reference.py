@@ -58,7 +58,12 @@ from alkalichi.basis import Basis
 from alkalichi.liouvillian import SuperOperators, build_superoperators
 from alkalichi.propagation import field_intensity, propagate_slab
 from alkalichi.steady import Drive, _check_drives
-from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
+from alkalichi.susceptibility import (
+    Rates,
+    check_no_transfer,
+    chi_prefactor,
+    rabi_frequency,
+)
 from alkalichi.trajectory import (
     advance_drives,
     readout,
@@ -138,7 +143,11 @@ def reference_beam(
 
     Returns:
         The ReferenceBeam.
+
+    Raises:
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
+    check_no_transfer(rates, "reference_beam")
     dipole = basis.reduced_dipole[line]
     return ReferenceBeam(
         line=line,

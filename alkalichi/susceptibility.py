@@ -20,6 +20,8 @@ from alkalichi.constants import (
     ISOTOPES,
     SPEED_OF_LIGHT,
     SPIN_EXCHANGE_CROSS_SECTION,
+    TRANSFER_ISOTOPE,
+    TRANSFER_LINE,
     VACUUM_PERMITTIVITY,
 )
 from alkalichi.doppler import velocity_points
@@ -34,11 +36,13 @@ from alkalichi.rates import (
     redistributed_share,
     self_broadening_rate,
     spin_exchange_rate,
+    transfer_rates,
     transit_rate,
 )
 from alkalichi.steady import (
     Drive,
     assemble_liouvillian,
+    check_transfer_line,
     solver_precision,
     steady_state,
 )
@@ -67,6 +71,17 @@ TRAPPING_MAX_STEPS = 32
 # table within 1.8e-5 of float64. With the Rayleigh share (p = 0.632, 2026-12-15, 19 nodes): 2-4
 # steps, R within 1.4e-3, the table within 2.3e-5.
 TRAPPING_RTOL = {"float64": 1e-8, "float32": 3e-3}
+# Steps of transfer_fixed_point. Measured on the production basis (201 velocity nodes, 100 and
+# 150 C, 0, -1, -2.5, -5 and -20 GHz, 1e-2 to 1e6 W/m^2, 2026-12-16): at most 11 (150 C, 0 GHz,
+# 1e5 W/m^2), 2 to 6 off resonance.
+TRANSFER_MAX_STEPS = 16
+# Dimensionless: |step| of a mean field over the field that ends transfer_fixed_point, per solver
+# precision, or below TRANSFER_ATOL (the mean fields are populations, at most 1). float64: as
+# TRAPPING_RTOL; the fixed point then holds to 7.3e-15 (150 C, -2.5 GHz, 1e3-6.4e5 W/m^2, 801
+# nodes), so 1e-14 ends where the iterate is at its floor. float32 (same points): 2-4 steps, the
+# fixed point to 2.3e-6, the Re chi_NL ratios of tests/test_transfer.py within 7e-4 of float64.
+TRANSFER_RTOL = {"float64": 1e-8, "float32": 3e-3}
+TRANSFER_ATOL = {"float64": 1e-14, "float32": 1e-6}
 # Dimensionless; fraction of the Rb atoms that are the basis isotope in an isotopically pure
 # cell, the default of collision_rates (owner's 87Rb cell, decision 2026-12-03).
 PURE_ISOTOPE_FRACTION = 1.0
@@ -90,6 +105,20 @@ class Rates(NamedTuple):
             spectrum over them (liouvillian.trapping_complex). One rate per ground F in
             ascending F, shape (n_F,), or a scalar for the same rate on every F; 0 (default)
             switches trapping off.
+        excitation_transfer: g_0, s^-1: the rate at which an excited atom hands its
+            excitation to a ground partner (liouvillian.excitation_transfer_complex, O_F and
+            S_F); 0 switches it off.
+        excited_elastic: g_k, s^-1, k = 1..2J': the rate at which the excited J multipole k
+            relaxes in the same collisions, the excitation kept (E_k); shape (2J',) or a
+            scalar for all; 0 switches it off.
+        ground_depolarisation: g_d, s^-1: the rate at which an excited partner randomises
+            the electron of a ground atom without a swap, through the spin-exchange term
+            (sup.ground_relaxation, the same operator at <S> = 0); 0 switches it off.
+        transfer_field: Mean fields per atom of the basis isotope, (2, n_F): the ground
+            populations P_F, then the ground F the excited atoms fall into, Y_F (Doppler
+            averages of sup.transfer_rows); they weight the three terms above (class_state).
+            None (default) switches all three off. dark_transfer_field is the field at I = 0;
+            transfer_fixed_point gives the self-consistent one at I.
     """
 
     density: Array
@@ -98,6 +127,10 @@ class Rates(NamedTuple):
     ground_relaxation: Array
     doppler_width: Array
     trapping: Array | float = 0.0
+    excitation_transfer: Array | float = 0.0
+    excited_elastic: Array | float = 0.0
+    ground_depolarisation: Array | float = 0.0
+    transfer_field: Array | None = None
 
 
 def collision_rates(
@@ -108,6 +141,7 @@ def collision_rates(
     *,
     isotope_fraction: float = PURE_ISOTOPE_FRACTION,
     spin_exchange_cross_section: float = SPIN_EXCHANGE_CROSS_SECTION,
+    transfer: bool = False,
 ) -> Rates:
     """Density and all collision and Doppler rates at temperature T and beam waist w.
 
@@ -142,6 +176,9 @@ def collision_rates(
             scalar 0 < eta <= 1 (dimensionless); 1 (default) is an isotopically pure cell.
         spin_exchange_cross_section: sigma_SE, m^2, of R_SE; SPIN_EXCHANGE_CROSS_SECTION
             by default.
+        transfer: Whether to switch the resonant excitation transfer on (default off): the
+            three rates of rates.transfer_rates and the dark_transfer_field. Only
+            TRANSFER_ISOTOPE on TRANSFER_LINE has constants; elsewhere the transfer stays off.
 
     Returns:
         The Rates of the cell.
@@ -149,21 +186,93 @@ def collision_rates(
     Raises:
         ValueError: If isotope_fraction is not in (0, 1], or spin_exchange_cross_section
             is not finite and positive.
+        NotImplementedError: If transfer is on in a cell that is not isotopically pure
+            (the partners of the transfer are atoms of the basis isotope only).
     """
     fraction = float(isotope_fraction)
     _check_isotope_fraction(fraction)
     _check_cross_section(spin_exchange_cross_section)
+    if transfer and fraction != PURE_ISOTOPE_FRACTION:
+        raise NotImplementedError(
+            f"excitation transfer needs an isotopically pure cell, got eta = {fraction}"
+        )
     total_density = number_density(temperature)
     mass = basis.mass
-    return Rates(
+    self_broadening = self_broadening_rate(
+        line, ISOTOPES[basis.isotope].lines[line], total_density
+    )
+    rates = Rates(
         fraction * total_density,
-        self_broadening_rate(line, ISOTOPES[basis.isotope].lines[line], total_density),
+        self_broadening,
         transit_rate(temperature, mass, waist),
         spin_exchange_rate(
             temperature, mass, total_density, spin_exchange_cross_section
         ),
         2 * math.pi / basis.wavelength[line] * most_probable_speed(temperature, mass),
     )
+    if transfer and basis.isotope == TRANSFER_ISOTOPE and line == TRANSFER_LINE:
+        g_0, g_k, g_d = transfer_rates(basis.isotope, line, self_broadening)
+        return rates._replace(
+            excitation_transfer=g_0,
+            excited_elastic=g_k,
+            ground_depolarisation=g_d,
+            transfer_field=dark_transfer_field(basis),
+        )
+    else:
+        return rates
+
+
+def dark_transfer_field(basis: Basis) -> Array:
+    """Mean fields of Rates.transfer_field at I = 0: the thermal ground populations, no excited atoms, (2, n_F)."""
+    population = ground_projectors(basis).diagonal(axis1=1, axis2=2) @ basis.rho_thermal
+    return jnp.stack([jnp.asarray(population), jnp.zeros_like(population)])
+
+
+def check_no_transfer(rates: Rates, where: str) -> None:
+    """Raise NotImplementedError if rates carry the excitation transfer, which only tier 1 models.
+
+    Structural check (transfer_field is None or not): no array value is read, so it is safe
+    under jit and vmap tracing.
+
+    Args:
+        rates: Collision rates of the call.
+        where: Name of the calling function, for the message.
+
+    Raises:
+        NotImplementedError: If rates.transfer_field is not None.
+    """
+    if rates.transfer_field is not None:
+        raise NotImplementedError(
+            f"{where} does not model the excitation transfer yet: pass rates with "
+            "transfer_field=None (collision_rates(..., transfer=False))"
+        )
+
+
+def check_transfer_switch(rates: Rates) -> None:
+    """Raise ValueError if a transfer rate is set while transfer_field is None, which switches it off.
+
+    For concrete rates only: the rate values are read.
+
+    Args:
+        rates: Collision rates of the call.
+
+    Raises:
+        ValueError: If transfer_field is None and excitation_transfer, excited_elastic or
+            ground_depolarisation is nonzero.
+    """
+    if rates.transfer_field is not None:
+        return
+    switches = (
+        rates.excitation_transfer,
+        rates.excited_elastic,
+        rates.ground_depolarisation,
+    )
+    if any(np.any(np.asarray(rate) != 0) for rate in switches):
+        raise ValueError(
+            "excitation_transfer, excited_elastic and ground_depolarisation need "
+            "transfer_field (dark_transfer_field) to act, and transfer_field=None switches "
+            "them off: set them to 0 with it"
+        )
 
 
 def _check_cross_section(value: float) -> None:
@@ -270,7 +379,15 @@ def class_state(
 
     Returns:
         The real coordinates x of the steady state (liouvillian.py).
+
+    Raises:
+        ValueError: If rates.transfer_field is set and sup has no excitation-transfer terms
+            on line.
     """
+    if rates.transfer_field is None:
+        relaxation, transfer = rates.ground_relaxation, None
+    else:
+        relaxation, transfer = _transfer_coefficients(sup, line, rates)
     return steady_state(
         assemble_liouvillian(
             sup,
@@ -279,13 +396,36 @@ def class_state(
             rabi,
             rates.self_broadening,
             rates.transit,
-            rates.ground_relaxation,
+            relaxation,
             rates.trapping,
+            transfer,
         ),
         rates.transit * sup.thermal,
         sup.trace_row,
         solver,
     )
+
+
+def _transfer_coefficients(sup: SuperOperators, line: str, rates: Rates):
+    """R_SE + g_d sum_F Y_F, and the coefficients of sup.transfer[line]: g_0 P_F, g_0 Y_F, (sum_F P_F) g_k.
+
+    The excited atom meets a ground partner with probability sum_F P_F, a ground atom an
+    excited one with probability sum_F Y_F; the defect weights are in the superoperators.
+    """
+    check_transfer_line(sup, line)
+    population, fall = jnp.asarray(rates.transfer_field)
+    ranks = sup.transfer[line].shape[0] - 2 * population.size
+    elastic = jnp.broadcast_to(rates.excited_elastic, (ranks,)) * jnp.sum(population)
+    coefficients = jnp.concatenate(
+        [
+            rates.excitation_transfer * population,
+            rates.excitation_transfer * fall,
+            elastic,
+        ]
+    )
+    return rates.ground_relaxation + rates.ground_depolarisation * jnp.sum(
+        fall
+    ), coefficients
 
 
 def coherence(
@@ -417,7 +557,9 @@ def susceptibility(
         sup: Superoperators of the basis.
         line: "D1" or "D2".
         delta: Core detuning of the laser at rest, rad/s.
-        rates: Collision and Doppler rates.
+        rates: Collision and Doppler rates. rates.transfer_field is used as given, not
+            solved: transfer_fixed_point gives the self-consistent one at this intensity
+            (build_chi_table solves it at every point).
         mesh: Doppler nodes and weights (x, w) from doppler_mesh.
         solver: steady_state solver; see steady_state.
 
@@ -929,6 +1071,208 @@ def trapping_fixed_point(
         rtol=TRAPPING_RTOL[solver_precision(solver)],
         size=sup.trapping[line].shape[0],
     )
+
+
+class TransferFixedPoint(NamedTuple):
+    """Self-consistent mean fields of the excitation transfer at one intensity (transfer_fixed_point).
+
+    Attributes:
+        field: Rates.transfer_field, (2, n_F): P_F, then Y_F.
+        steps: Steps taken.
+        converged: Whether every field is finite and >= 0 and its last step was within
+            TRANSFER_RTOL of itself or TRANSFER_ATOL.
+    """
+
+    field: Array
+    steps: Array
+    converged: Array
+
+
+def _velocity_mean_field(
+    rabi,
+    velocity,
+    *,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    solver: str | None,
+):
+    """sup.transfer_rows[line] on the state of the velocity class u * velocity, (2 n_F,)."""
+    x = class_state(
+        rabi,
+        sup=sup,
+        line=line,
+        detuning=delta - rates.doppler_width * velocity,
+        rates=rates,
+        solver=solver,
+    )
+    return sup.transfer_rows[line] @ x
+
+
+def transfer_mean_field(
+    intensity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str | None = None,
+):
+    """Doppler-averaged mean fields of the states that rates.transfer_field gives, (2, n_F).
+
+    P_F = <Tr[P_F rho_v]> and Y_F = <Tr[P_F Down(rho_v,e)]> (liouvillian.transfer_rows); the
+    excitation transfer is self-consistent where they equal rates.transfer_field.
+
+    Args:
+        intensity: Intensity I, W/m^2; 0 is allowed.
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis, with transfer rows on line.
+        line: "D1" or "D2".
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates.
+        mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        The mean fields, (2, n_F).
+    """
+    x, w = mesh
+    rabi = rabi_frequency(intensity, basis.reduced_dipole[line])
+    per_class = jax.vmap(
+        functools.partial(
+            _velocity_mean_field,
+            rabi,
+            sup=sup,
+            line=line,
+            delta=delta,
+            rates=rates,
+            solver=solver,
+        )
+    )(x)
+    return (w @ per_class).reshape(2, -1)
+
+
+class _TransferNewton(NamedTuple):
+    """State of the Newton iteration of transfer_fixed_point."""
+
+    field: Array  # current iterate, flattened (2 n_F,)
+    change: Array  # |last step|, (2 n_F,)
+    steps: Array
+
+
+def _transfer_residual(field, *, mean_field):
+    """Residual field - mean_field(field) on the flattened fields, with the aux of jax.jacfwd (residual, new field)."""
+    new = mean_field(field=field.reshape(2, -1)).reshape(-1)
+    residual = field - new
+    return residual, (residual, new)
+
+
+def _transfer_step(
+    state: _TransferNewton, *, mean_field, atol: float
+) -> _TransferNewton:
+    """One Newton step on field = mean_field(field); the fixed-point step if Newton ends below -atol or not finite."""
+    jacobian, (residual, new) = jax.jacfwd(
+        functools.partial(_transfer_residual, mean_field=mean_field), has_aux=True
+    )(state.field)
+    newton = state.field - jnp.linalg.solve(jacobian, residual)
+    usable = jnp.all(jnp.isfinite(newton) & (newton >= -atol))
+    field = jnp.where(usable, newton, new)
+    return _TransferNewton(field, jnp.abs(field - state.field), state.steps + 1)
+
+
+def _transfer_settled(state: _TransferNewton, *, rtol: float, atol: float):
+    """True if every field's last step is within rtol of the field or atol."""
+    return jnp.all(state.change <= jnp.maximum(rtol * jnp.abs(state.field), atol))
+
+
+def _transfer_continues(state: _TransferNewton, *, rtol: float, atol: float):
+    """True while steps remain, every field is finite and some last step exceeds its tolerance."""
+    return (
+        (state.steps < TRANSFER_MAX_STEPS)
+        & jnp.all(jnp.isfinite(state.field))
+        & ~_transfer_settled(state, rtol=rtol, atol=atol)
+    )
+
+
+def _mean_field_at(intensity, *, field, base: Rates, **kwargs):
+    """transfer_mean_field with base.transfer_field replaced by field, (2, n_F)."""
+    return transfer_mean_field(
+        intensity, rates=base._replace(transfer_field=field), **kwargs
+    )
+
+
+def transfer_fixed_point(
+    intensity,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    delta,
+    rates: Rates,
+    mesh,
+    solver: str | None = None,
+) -> TransferFixedPoint:
+    """Solve transfer_mean_field(field) = field at intensity I, by Newton from the dark field.
+
+    The excitation transfer couples the velocity classes through the mean fields alone (the
+    atoms keep their velocity, the excitation moves): Rates.transfer_field weights the terms
+    of every class (class_state), and the classes' Doppler average gives it back. The
+    Liouvillian of a class is affine in the field, its steady state is not: Newton (exact
+    Jacobian, forward mode) takes 2 to 11 steps (TRANSFER_MAX_STEPS); a
+    step that ends below -TRANSFER_ATOL or not finite is replaced by the fixed-point step
+    field <- mean_field(field). It ends when every field moved by at most TRANSFER_RTOL of
+    itself or TRANSFER_ATOL, or after TRANSFER_MAX_STEPS steps, or at a field that is not
+    finite; converged is False unless the first holds at finite fields >= -TRANSFER_ATOL
+    (build_chi_table then raises).
+
+    Traceable; forward-mode differentiable (jax.lax.while_loop has no reverse-mode rule).
+
+    Args:
+        intensity: Intensity I, W/m^2; 0 gives the dark field.
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis, with transfer terms on line.
+        line: "D1" or "D2".
+        delta: Core detuning of the laser at rest, rad/s.
+        rates: Collision and Doppler rates; rates.transfer_field is replaced (the iteration
+            starts from dark_transfer_field).
+        mesh: Doppler nodes and weights (x, w) from doppler_mesh.
+        solver: steady_state solver; see steady_state.
+
+    Returns:
+        The TransferFixedPoint.
+
+    Raises:
+        ValueError: If sup has no excitation-transfer terms on line.
+    """
+    check_transfer_line(sup, line)
+    precision = solver_precision(solver)
+    rtol, atol = TRANSFER_RTOL[precision], TRANSFER_ATOL[precision]
+    mean_field = functools.partial(
+        _mean_field_at,
+        intensity,
+        base=rates,
+        basis=basis,
+        sup=sup,
+        line=line,
+        delta=delta,
+        mesh=mesh,
+        solver=solver,
+    )
+    start = dark_transfer_field(basis).reshape(-1).astype(jnp.result_type(float))
+    state = jax.lax.while_loop(
+        functools.partial(_transfer_continues, rtol=rtol, atol=atol),
+        functools.partial(_transfer_step, mean_field=mean_field, atol=atol),
+        _TransferNewton(start, jnp.full_like(start, jnp.inf), jnp.zeros((), dtype=int)),
+    )
+    converged = (
+        jnp.all(jnp.isfinite(state.field))
+        & jnp.all(state.field >= -atol)
+        & _transfer_settled(state, rtol=rtol, atol=atol)
+    )
+    return TransferFixedPoint(state.field.reshape(2, -1), state.steps, converged)
 
 
 def default_velocity_points(

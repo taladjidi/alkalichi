@@ -39,7 +39,12 @@ from alkalichi.liouvillian import (
     to_real,
 )
 from alkalichi.steady import Drive, solver_precision
-from alkalichi.susceptibility import Rates, chi_prefactor, rabi_frequency
+from alkalichi.susceptibility import (
+    Rates,
+    check_no_transfer,
+    chi_prefactor,
+    rabi_frequency,
+)
 
 if TYPE_CHECKING:
     from alkalichi.cuda import DeviceArray
@@ -1477,7 +1482,9 @@ def velocity_theta(delta, rates: Rates, velocity) -> jax.Array:
 
     Raises:
         ValueError: If rates.trapping is concrete and not 0 (no pole term carries it).
+        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
+    check_no_transfer(rates, "velocity_theta")
     x = jnp.asarray(velocity, dtype=jnp.float64)
     one = jnp.ones_like(x)
     columns = (
@@ -1587,8 +1594,10 @@ def pole_susceptibility(
         ValueError: If the even-to-odd coupling rank r of the basis is below `min_rank()`
             (r = 0: the light couples no level), or if rates.trapping is concrete and
             not 0 (NaN if traced); use alkalichi.susceptibility instead.
-        NotImplementedError: When differentiated through the intensity or the mesh weights.
+        NotImplementedError: When differentiated through the intensity or the mesh weights,
+            or if rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
+    check_no_transfer(rates, "pole_susceptibility")
     with jax.default_device(_cpu_device()):
         x, w = mesh
         dipole = basis.reduced_dipole[line]
