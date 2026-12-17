@@ -195,7 +195,8 @@ against graded 128 nodes:
 
 ("uniform" here is $a$ = 0.01.) On a plane grid (64 photon nodes, Metal) the closure
 matches the radial one: $\ln R_F(0)$ = 16.933 / 19.158 at 512² (171 s) and
-16.934 / 19.158 at 768² (367 s), within 0.006 / 0.001 of radial; on the uniform nodes it
+16.934 / 19.158 at 768² (367 s; both cold with the plane's own finite-difference Jacobian,
+before the radial pre-closure), within 0.006 / 0.001 of radial; on the uniform nodes it
 was 17.002 / 19.080 at 512², 16.992 / 19.083 at 768² and 16.995 / 19.082 at 1024², 0.074 off
 radial for $F$ = 1.
 

@@ -37,6 +37,7 @@ from alkalichi.nonlocal_chi import (
     SlabState,
     Transport,
     TrappingClosure,
+    _annulus_mean,
     _deviations,
     _drive_norms,
     _extrapolate,
@@ -47,6 +48,7 @@ from alkalichi.nonlocal_chi import (
     _photon_radii,
     _photon_side,
     _photon_sources,
+    _radial_start,
     _slab_data,
     _solve,
     _start_coefficients,
@@ -225,6 +227,18 @@ PLANE_PIXELS = (
 )
 PLANE_PHI_RTOL = 0.065  # plane Phi at the radial closed rates vs those rates; measured 0.0588, native, jax and metal (p1-s3, 2026-12-17): 8 graded annuli 0.67 to 3.35 mm wide (1.11 mm at 3.5 mm) against the 2.23 mm waist, whose pixel means are not the radial path's values at the nodes (0.181 on radial_grid's 3.1 mm annuli, s4-trap.log)
 PLANE_RATES_ATOL = 0.75  # plane vs radial closed ln R; measured 0.702 at node 0 (0.099 at node 7), native, jax and metal, on the graded nodes (p1-s3, 2026-12-17; 0.698 on radial_grid's, s4-measure-64.log), the size of the radial closure's own grid dependence: 0.27 between 64 and 256 points, 0.98 between 32 and 256 (s4-radial-sens.log)
+PRECLOSURE_START_ATOL = 0.8  # radial pre-closure start vs closed plane ln R; measured 0.7649 at node 0 (native, jax 0.76487, metal 0.76485) on _trapped_plane(trapped, PLANE_PIXELS), 2026-12-17; ln R spans about 12-19, so a start off by orders of magnitude fails
+FALLBACK_JACOBIANS = 2  # finite-difference Jacobians of a failed pre-closure: one for the radial pre-closure, one for the plane fallback
+ANNULUS_LINEAR_RTOL = 1e-12  # _annulus_mean of a + b r vs a + b r at the nodes: rounding of the bin sums, measured 1.0e-15 (64^2 plane, l2, 2026-12-17)
+ANNULUS_LINEAR = (
+    1e5,
+    2e7,
+)  # a (W/m^2) and b (W/m^3) of that profile: positive across the 18 mm half-diagonal
+ANNULUS_NODE_SPAN = (
+    2,
+    0.9,
+)  # its nodes: from radial node 2 (above the midpoint of the first two, inside the first held annuli's mean radii) to 0.9 R (inside the last ones')
+PRECLOSURE_CHI_RTOL = SOLVE_TOLERANCE  # max|chi - chi_FD| / max|chi_FD - chi(0)| of a cold plane slab started from its radial pre-closure against one started by finite differences, both closed to SOLVE_TOLERANCE; measured 1.38e-6 native, 1.86e-6 jax, 1.32e-6 metal (64^2, 8 photon nodes, l2 test probe, 2026-12-17)
 GRADED_AXIS_SPACING = 0.5  # photon-node spacing on the axis, in R / K, the graded nodes stay below: a / sinh(a) = 0.41 at TRAPPING_NODE_STRETCH 2.5, 1 on uniform nodes
 ABUNDANCE_RTOL = 1e-14  # photon-side absorption at the natural-abundance rates vs eta times the pure cell's: rounding, measured 4.0e-16 (first F component; p1-rates, 2026-12-17)
 NODE_RTOL = 1e-14  # r_1 vs its closed form: rounding
@@ -1167,6 +1181,130 @@ def test_plane_trapping_closes_to_the_radial_rates(trapped, method):
     )
     phi = closure.evaluate(np.log(rates).ravel()).rates
     np.testing.assert_allclose(phi, rates, rtol=PLANE_PHI_RTOL)
+
+
+def test_annulus_mean_is_exact_on_linear_profiles():
+    """The annulus means of a + b r sit on the line at their mean radius: linear interpolation returns a + b r at the nodes."""
+    x = np.linspace(-CELL_RADIUS, CELL_RADIUS, PLANE_PIXELS)
+    pixels = np.hypot(x[:, None], x[None, :])
+    offset, slope = ANNULUS_LINEAR
+    first, last = ANNULUS_NODE_SPAN
+    nodes = TRAPPED_PIXELS.r
+    inside = (nodes >= nodes[first]) & (nodes <= last * CELL_RADIUS)
+    mean = _annulus_mean(pixels, offset + slope * pixels, nodes)
+    np.testing.assert_allclose(
+        mean[inside], offset + slope * nodes[inside], rtol=ANNULUS_LINEAR_RTOL
+    )
+
+
+def _difference_closed(closure, start):
+    """_preclosed_unknowns without the pre-closure: a radial slab's finite-difference start."""
+    return nonlocal_chi._closed_unknowns(closure, start, None)
+
+
+def _flipped_radial_start(closure):
+    """_radial_start with its Jacobian's sign flipped: each step of the started closure climbs."""
+    unknowns, jacobian = _radial_start(closure)
+    return unknowns, -jacobian
+
+
+class _RecordedRadialStart:
+    """_radial_start that keeps what it returned, one (unknowns, jacobian) per call."""
+
+    def __init__(self):
+        self.results = []
+
+    def __call__(self, closure):
+        result = _radial_start(closure)
+        self.results.append(result)
+        return result
+
+
+def _difference_reference(trapped, method):
+    """The ln R, chi and evaluation count of the cold trapped plane slab closed from Phi(0) by finite differences."""
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    with mock.patch.object(nonlocal_chi, "_preclosed_unknowns", _difference_closed):
+        chi, state = chi_map(medium, intensity, method=method)
+    assert state.trapping is not None
+    return (
+        np.log(state.trapping.rates),
+        np.asarray(chi),
+        medium.chi_zero,
+        state.trapping.evaluations,
+    )
+
+
+def _assert_difference_fixed_point(trapped, method, chi, closed):
+    """The closed ln R and chi of a cold plane slab against the finite-difference start's.
+
+    Returns the finite-difference closure's evaluation count.
+    """
+    log_rates, reference, chi_zero, evaluations = _difference_reference(trapped, method)
+    assert closed is not None
+    np.testing.assert_allclose(
+        np.log(closed.rates), log_rates, rtol=0, atol=WARM_CLOSURE_ATOL
+    )
+    contrast = np.max(np.abs(reference - chi_zero))
+    assert np.max(np.abs(np.asarray(chi) - reference)) <= PRECLOSURE_CHI_RTOL * contrast
+    return evaluations
+
+
+@pytest.mark.parametrize("method", FAR_START_METHODS)
+def test_plane_preclosure_reaches_the_difference_fixed_point(trapped, method, recwarn):
+    """A cold plane slab started from its radial pre-closure is started by it, and closes to the finite-difference start's fixed point in fewer evaluations.
+
+    The radial pre-closure runs once (_radial_start recorded) and is the only
+    finite-difference Jacobian (one _difference_jacobian call). Its ln R is the plane's within
+    PRECLOSURE_START_ATOL, so a skipped or garbage start fails. Both closures meet SOLVE_TOLERANCE:
+    their ln R agree within WARM_CLOSURE_ATOL, chi within PRECLOSURE_CHI_RTOL of the
+    light-induced change, and the pre-closed slab spends strictly fewer evaluations.
+    """
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    start = _RecordedRadialStart()
+    with (
+        mock.patch.object(nonlocal_chi, "_radial_start", start),
+        mock.patch.object(
+            nonlocal_chi,
+            "_difference_jacobian",
+            wraps=nonlocal_chi._difference_jacobian,
+        ) as differences,
+    ):
+        chi, state = chi_map(medium, intensity, method=method)
+    assert differences.call_count == 1
+    assert not [w for w in recwarn if "pre-closure" in str(w.message)]
+    assert len(start.results) == 1
+    assert state.trapping is not None
+    np.testing.assert_allclose(
+        start.results[0][0],
+        np.log(state.trapping.rates).ravel(),
+        rtol=0,
+        atol=PRECLOSURE_START_ATOL,
+    )
+    evaluations = _assert_difference_fixed_point(trapped, method, chi, state.trapping)
+    assert state.trapping.evaluations < evaluations
+
+
+def test_plane_preclosure_falls_back_to_differences(trapped):
+    """A start from the pre-closure that fails warns, then closes by finite differences to the same fixed point.
+
+    The flipped Jacobian points every step uphill: no shrunk step lowers the residual
+    (RuntimeError), so the plane builds its own Jacobian (a second _difference_jacobian call).
+    The fallback is solver-independent: "native", or "jax" without the extension.
+    """
+    method = "native" if native.available() else "jax"
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    with (
+        mock.patch.object(nonlocal_chi, "_radial_start", _flipped_radial_start),
+        mock.patch.object(
+            nonlocal_chi,
+            "_difference_jacobian",
+            wraps=nonlocal_chi._difference_jacobian,
+        ) as differences,
+        pytest.warns(RuntimeWarning, match="radial pre-closure failed"),
+    ):
+        chi, state = chi_map(medium, intensity, method=method)
+    assert differences.call_count == FALLBACK_JACOBIANS
+    _assert_difference_fixed_point(trapped, method, chi, state.trapping)
 
 
 @pytest.mark.parametrize("method", [m for m in FAR_START_METHODS if m != "jax"])

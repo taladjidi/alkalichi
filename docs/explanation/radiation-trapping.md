@@ -804,8 +804,14 @@ $b_F$ = 0.748 / 0.079; without the Rayleigh share ($p$ = 1) they would be 4.00 �
 closure gives the tier-1 fixed point (`susceptibility.trapping_fixed_point`, the fixed-$f$
 closure, which applies the same share $p$) to 3 × 10⁻⁵. On a plane grid the window must
 hold the whole cell; the slab's emission and uptake are averaged over the photon annuli. On
-a 768² plane at the same point (Metal, M3 Max) the cold first slab takes 367 s (137
-evaluations) and closes to the radial $\ln R_F(0)$ within 0.006 / 0.001. A march measured
+a 768² plane at the same point (Metal, M3 Max) the cold first slab took 367 s (137
+evaluations, its own finite-difference Jacobian) and closes to the radial $\ln R_F(0)$
+within 0.006 / 0.001. A cold plane slab now first closes a radial medium of 256 nodes on
+the annulus mean of its beam (the cold closure above), then starts from that closure's
+rates and Jacobian, which share its photon nodes: it closes to the same tolerance in 7
+evaluations, 30.4 s against 81.8 s at 256² (native) and 32.2 s against 124.4 s at 512²
+(Metal), $\chi$ within 2.5 × 10⁻⁶ of the finite-difference start (M3 Max, 2026-12-17). If
+that start fails, the slab warns and builds its own Jacobian. A march measured
 on 2026-12-14, at $\sigma_\mathrm{vc}$ = 2.5e-17 m² on the former nodes, took 101 s for its
 first 768² slab and 1.5 s (2 to 4 evaluations) for the next ones; it was not repeated. The
 closed rates converge to first order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.025

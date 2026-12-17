@@ -17,6 +17,7 @@ sum_j (readout_j . F_j) / (trace_j . F_j), as in tier 1.
 import functools
 import math
 import time
+import warnings
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ from alkalichi.ballistic import (
     crop,
     embed,
     plane_grid,
+    radial_grid,
 )
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, VELOCITY_CHANGING_CROSS_SECTION
@@ -101,6 +103,8 @@ TRANSFER_CLOSURE_ITERATIONS = (
 TRANSFER_SLAB_SHARE = 1e-1  # slab tolerance inside a transfer closure over chi_map's tolerance. With TRANSFER_CLOSURE_SHARE 1, the closed chi's distance to a 10x tighter closure, against a transfer-free slab's at tolerance 1e-5 to one at 1e-7 (of max|chi - chi0|): after an 8-slab march losing 1 % of the power per slab 4.1e-6 against 1.4e-5 (plane 256^2 at 50 um) and 5.9e-6 against 1.4e-5 (radial 1024); cold 1.1e-5 against 4.7e-6 and 1.5e-5 against 1.6e-5; shares 1, 1 give 6.9e-5 after the march on the radial grid. 0.61 s per plane slab against 2.27 s at shares 1e-2, 1e-1 without the drift (native CPU, M3 Max, 150 C, -2.5 GHz, 5 W, 2026-12-17)
 TRANSFER_BASE_TERMS = 1  # base terms of a transfer slab's table (native.slab_create n_base): X_i, then its 2 n_F - 1 slopes dX_i/dd_j (TransferTerms, _transfer_tables)
 TRANSFER_CLOSURE_SHARE = 1.0  # closure tolerance over chi_map's tolerance: max |mu(slab at mu) - mu| per atom on the transfer nodes (Doppler weights summing to ~1); measured with TRANSFER_SLAB_SHARE
+TRAPPING_PRECLOSURE_NODES = 256  # radial nodes of the radial pre-closure that starts a cold trapped plane slab (_radial_start): record table, -2.5 GHz, 5 W, w 2.23 mm, K 64, sigma_vc 1e-18 m^2, plane 256^2 native: from the closed ln R and Jacobian of radial 256 the plane closes in 8 evaluations, of radial 64 in 15, while the radial closure costs 26.7 s at 256 against 25.7 s at 64, its cost per evaluation K-bound (P3 jacobian-probe.log, M3 Max, 2026-12-17)
+TRAPPING_PRECLOSURE_EXTENT = 2.0  # radius_max of the pre-closure's radial grid over the cell radius, above 1 (check_radial_grid): 25.4 mm at R = 12.7 mm, the record radial grid's 25 mm (docs/explanation/two-beams.md RADIAL_EXTENT) to 2 %
 TRAPPING_BACKTRACK = 0.5  # factor of each shrinking; Phi(R) > 0 as R -> 0 (laser-excited emission alone), so the start rates shrink to where Phi is positive
 SLAB_LIBRARIES = {
     "native": native,
@@ -235,7 +239,9 @@ class NonlocalMedium:
         slabs: Internal: the slab ids of the library methods ("native", "cuda", "metal"), {method: slab
             id}, each created on first use and destroyed with the medium, the fine masks of
             chi_map's fine readouts, {("runs", f_x, f_y): runs}, and the readout and trace
-            tables of method "cuda" on the GPU, {("tables", "cuda"): (readout, trace)}. Not carried by
+            tables of method "cuda" on the GPU, {("tables", "cuda"): (readout, trace)}, and the
+            radial medium of a trapped plane medium's pre-closure, {("preclosure", "radial"):
+            medium} (_preclosure_medium). Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
         trapping: The photon side of a trapped medium (nonlocal_medium's trapping), or None:
             no trapping, every path as without the field.
@@ -370,12 +376,27 @@ def nonlocal_medium(
             "the excitation transfer is closed without trapping only: build the table from "
             "collision_rates(..., transfer=False) for trapping"
         )
-    convolve, mask, weight = _grid_parts(grid, transport)
     if trapping is None:
         photon = None
     else:
         _check_trapped(grid, table, transport, trapping)
         photon = _photon_side(trapping, photon_nodes, grid, transport.cell_radius)
+    return _medium(grid, table, transport, photon)
+
+
+def _medium(
+    grid: PlaneGrid | RadialGrid,
+    table: PumpingTable,
+    transport: Transport,
+    photon: "PhotonSide | None",
+) -> NonlocalMedium:
+    """The NonlocalMedium of a grid, a table, a transport and a checked photon side (or None).
+
+    Raises:
+        ValueError: If a radial grid does not reach beyond the wall, or a plane grid's box does
+            not hold the window and the cell (_grid_parts).
+    """
+    convolve, mask, weight = _grid_parts(grid, transport)
     return NonlocalMedium(
         grid=grid,
         table=table,
@@ -1828,9 +1849,13 @@ def chi_map(
 
     On a trapped medium (nonlocal_medium(..., trapping=...)) each call closes the slab's
     trapping rates: a quasi-Newton iteration of slab solves and photon solves
-    (_trapped_chi_map). A cold call (no initial state with closed rates) builds a
-    finite-difference Jacobian, 2 n_F photon_nodes evaluations (139 evaluations, 25 s, at 64
-    photon nodes on the record march); pass the previous slab's state as initial, whose
+    (_trapped_chi_map). A cold call (no initial state with closed rates) on a radial grid
+    builds a finite-difference Jacobian, n_F photon_nodes + 1 evaluations (137 evaluations
+    in all, 25 s, at 64 photon nodes on the record march); on a plane grid it first closes a
+    radial medium of TRAPPING_PRECLOSURE_NODES nodes (that cold closure; the medium is kept)
+    on the annulus mean of the intensity, then starts from its rates and Jacobian (7
+    evaluations at 256^2 and 512^2), falling back to the finite differences with a
+    RuntimeWarning if that start fails. Pass the previous slab's state as initial, whose
     rates and Jacobian start the closure in a few evaluations.
 
     Args:
@@ -2595,11 +2620,14 @@ class TrappingClosure(NamedTuple):
         rates: R_F on the photon nodes, s^-1, (n_F, n_k); the next slab's start.
         bleach: Absorption scale b_F = a_F / p_th,F on the photon nodes, (n_F, n_k).
         residual: Largest |ln Phi_F(R) - ln R_F| over F and photon nodes at rates.
-        evaluations: Closure evaluations (one slab solve and one photon side each).
-        slab_seconds: Wall time of the slab tables and solves, s.
-        photon_seconds: Wall time of the photon sides, s.
+        evaluations: Closure evaluations (one slab solve and one photon side each) on the
+            medium's grid; a cold plane slab's radial pre-closure is not counted.
+        slab_seconds: Wall time of the slab tables and solves, s (pre-closure not counted).
+        photon_seconds: Wall time of the photon sides, s (pre-closure not counted).
         jacobian: d(ln Phi - ln R) / d ln R at rates, flattened (n_F n_k, n_F n_k): finite
-            differences on a slab without one, then Broyden updates; the next slab's start.
+            differences on a radial slab without one, a cold plane slab's radial pre-closure's
+            (_preclosed_unknowns; finite differences if that fails), then Broyden updates;
+            the next slab's start.
         drift: ln R of this slab minus that of the slab it started from, (n_F, n_k); 0 on a
             slab started without closed rates. The next slab starts from ln R + drift.
     """
@@ -2688,7 +2716,7 @@ def _photon_side(
     )
     emission = tuple(trapping.voigt_emission(spectrum) for spectrum in spectra)
     radius = _photon_radii(photon_nodes, cell_radius)
-    pixels = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
+    pixels, annuli = _photon_pixels(grid, radius, cell_radius)
     decay_rate = trapped.decay_rate
     reach = 2 * cell_radius * float(np.sum(doppler_mesh(table.n_velocity)[1]))
     return PhotonSide(
@@ -2710,10 +2738,23 @@ def _photon_side(
         redistributed=float(
             redistributed_share(decay_rate, float(rates.self_broadening))
         ),
-        annuli=None
-        if isinstance(grid, RadialGrid)
-        else _annuli(pixels[pixels < cell_radius], radius, cell_radius),
+        annuli=annuli,
     )
+
+
+def _photon_pixels(
+    grid: PlaneGrid | RadialGrid, radius: np.ndarray, cell_radius: float
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """PhotonSide.pixels and .annuli of a grid: its window pixels' radii and, on a plane grid, their photon annuli.
+
+    Raises:
+        ValueError: If a photon annulus of a plane grid holds no pixel (_annuli).
+    """
+    pixels = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
+    if isinstance(grid, RadialGrid):
+        return pixels, None
+    else:
+        return pixels, _annuli(pixels[pixels < cell_radius], radius, cell_radius)
 
 
 def _photon_radii(count: int, cell_radius: float) -> np.ndarray:
@@ -3211,6 +3252,118 @@ def _closure_start(closure: _Closure) -> tuple[np.ndarray, np.ndarray | None]:
         )
 
 
+def _preclosure_medium(medium: NonlocalMedium, photon: PhotonSide) -> NonlocalMedium:
+    """The radial medium of a trapped plane medium's pre-closure: built on first use, kept in medium.slabs.
+
+    Same table, transport and photon side (photon nodes, spectra, chord tables) on a radial
+    grid of TRAPPING_PRECLOSURE_NODES nodes out to TRAPPING_PRECLOSURE_EXTENT cell radii,
+    whose nodes are the photon side's pixels.
+    """
+    key = ("preclosure", "radial")
+    if key not in medium.slabs:
+        grid = radial_grid(
+            TRAPPING_PRECLOSURE_NODES, TRAPPING_PRECLOSURE_EXTENT * photon.cell_radius
+        )
+        pixels, annuli = _photon_pixels(grid, photon.radius, photon.cell_radius)
+        medium.slabs[key] = _medium(
+            grid,
+            medium.table,
+            medium.transport,
+            photon._replace(pixels=pixels, annuli=annuli),
+        )
+    return medium.slabs[key]
+
+
+def _annulus_mean(
+    pixels: np.ndarray, intensity: np.ndarray, nodes: np.ndarray
+) -> np.ndarray:
+    """The intensity's mean over the annulus of each radial node, linear in r across annuli without a pixel.
+
+    The annulus of node j spans the midpoints to its neighbours (0 and infinity at the ends);
+    the means sit at their pixels' mean radius and are interpolated linearly to the nodes,
+    held constant beyond the first and last.
+
+    Args:
+        pixels: Radius of each pixel, m, (Wx, Wy).
+        intensity: I on the pixels, W/m^2, (Wx, Wy).
+        nodes: Radial nodes, m, increasing, (n,).
+
+    Returns:
+        I on the nodes, W/m^2, (n,).
+    """
+    annuli = np.searchsorted((nodes[1:] + nodes[:-1]) / 2, pixels.ravel(), side="right")
+    counts = np.bincount(annuli, minlength=nodes.size)
+    held = counts > 0
+    radius = np.bincount(annuli, pixels.ravel(), nodes.size)[held] / counts[held]
+    mean = np.bincount(annuli, intensity.ravel(), nodes.size)[held] / counts[held]
+    return np.interp(nodes, radius, mean)
+
+
+def _preclosure_method(method: str) -> str:
+    """The radial pre-closure's solver: "jax" for "jax" or without the CPU library, else "native" (radial grids have no "cuda"; "metal" is slower there)."""
+    match method:
+        case "jax":
+            return "jax"
+        case _ if native.available():
+            return "native"
+        case _:
+            return "jax"
+
+
+def _radial_start(closure: _Closure) -> tuple[np.ndarray, np.ndarray]:
+    """The closed ln R and Jacobian of the radial pre-closure of a cold plane slab.
+
+    The radial medium (_preclosure_medium) closes, cold, on the annulus mean of the plane
+    intensity (_annulus_mean) to the closure's tolerance. Its unknowns are the plane's: ln R_F
+    on the same photon nodes, in the same order.
+
+    Raises:
+        RuntimeError: If the radial closure fails (_trapped_chi_map) or closes to rates that
+            are not all positive.
+        ValueError: As _trapped_chi_map.
+    """
+    radial = _preclosure_medium(closure.medium, closure.photon)
+    intensity = _annulus_mean(
+        closure.photon.pixels, closure.intensity, np.asarray(radial.grid.radius())
+    )
+    _, state = chi_map(
+        radial, intensity, None, closure.tolerance, _preclosure_method(closure.method)
+    )
+    closed = state.trapping
+    if closed is None or not np.all(closed.rates > 0):
+        raise RuntimeError("the radial pre-closure did not close to positive rates")
+    else:
+        return np.log(closed.rates).ravel(), closed.jacobian
+
+
+def _preclosed_unknowns(
+    closure: _Closure, start: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """_closed_unknowns of a cold lit plane slab from its radial pre-closure (_radial_start), else from start by finite differences.
+
+    The pre-closure's ln R and Jacobian replace the n_F n_k + 1 evaluations of
+    _difference_jacobian; the fixed point is the same, closed to the same tolerance. If the
+    pre-closure or the closure started from it raises RuntimeError or ValueError, a
+    RuntimeWarning names the error and the closure runs from start (ln Phi(0)) with a
+    finite-difference Jacobian, as a radial slab's.
+
+    Returns:
+        The closed ln R and the updated Jacobian.
+
+    Raises:
+        RuntimeError, ValueError: As _closed_unknowns, from the finite-difference fallback.
+    """
+    try:
+        return _closed_unknowns(closure, *_radial_start(closure))
+    except (RuntimeError, ValueError) as error:
+        warnings.warn(
+            f"trapping closure: the start from the radial pre-closure failed ({error}); "
+            f"closing from Phi(0) with a finite-difference Jacobian",
+            RuntimeWarning,
+        )
+        return _closed_unknowns(closure, start, None)
+
+
 def _difference_jacobian(
     closure: _Closure, unknowns: np.ndarray, residual: np.ndarray
 ) -> np.ndarray:
@@ -3330,7 +3483,9 @@ def _trapped_chi_map(
     The unknowns are ln R_F on the photon nodes; each evaluation solves the slab at R (warm
     from the latest evaluation) and the photon side (_photon_rates), the residual being
     ln Phi(R) - ln R. Broyden's method (_closed_unknowns) runs from the initial state's rates
-    and Jacobian, else from Phi(0) and a finite-difference Jacobian. The slab solves run at
+    and Jacobian; else, on a lit plane grid, from the rates and Jacobian of a radial
+    pre-closure (_preclosed_unknowns, falling back to the next); else from Phi(0) and a
+    finite-difference Jacobian. The slab solves run at
     TRAPPING_SLAB_SHARE x tolerance, the closure to tolerance in ln R; chi and the
     deviation are those of the returned rates.
 
@@ -3347,6 +3502,8 @@ def _trapped_chi_map(
         np.isneginf(start)
     ):  # no light: Phi(0) = 0 is closed, and its slab is the last
         unknowns, jacobian = start, np.zeros((start.size, start.size))
+    elif jacobian is None and photon.annuli is not None:  # cold lit plane slab
+        unknowns, jacobian = _preclosed_unknowns(closure, start)
     else:
         unknowns, jacobian = _closed_unknowns(closure, start, jacobian)
     last = closure.last
