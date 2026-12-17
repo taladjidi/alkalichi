@@ -1815,13 +1815,15 @@ def _create_slab(
         convolution: G * in HODLR form over the box pixels (CPU and Metal libraries), else None.
         weight: The area weight of the dwell time on the box (CPU and Metal), else None.
         block: Pixels of the solve's coarse block (CPU and Metal, with a convolution), else 0.
-        n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (CPU library; generator
+        n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (CPU and Metal libraries; generator
             [n_nodes, K, V, g, g], no defect_nodes); 0 for AK_DEFECT_INTERPOLATE.
 
     Returns:
         The slab id.
     """
     mask, multiplier, rate, nodes, generator, outside, window_shape, offset = arguments
+    if n_base < 0:
+        raise ValueError(f"n_base {n_base} < 0: 0 for node interpolation, else >= 1")
     mask, nodes, generator, outside = (
         np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
         for a in (mask, nodes, generator, outside)
@@ -1910,7 +1912,7 @@ def slab_create(
         The slab id; free it with `slab_destroy`.
 
     Raises:
-        ValueError: If the arrays' shapes do not fit together.
+        ValueError: If the arrays' shapes do not fit together or n_base < 0.
         RuntimeError: If the library is not built, or ak_slab_create fails (status named;
             AK_E_SHAPE for nodes that do not start at 0 or are not increasing and finite).
     """

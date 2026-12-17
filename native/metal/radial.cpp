@@ -43,6 +43,7 @@ struct RadialGeo {
     uint32_t n_nodes, n_defect, block, restart;
     uint32_t max_cycles, correction;
     float rate, stall;
+    uint32_t n_base, stride;
 };
 
 // radial.metal RadialClass.
@@ -127,13 +128,16 @@ template <class T> void ensure(const MetalSlab& s, Buffer& b, int64_t count) {
     }
 }
 
-// out = A y of class v at window pixel w, A the float64 table `table` (S or M, [V] class-major).
-void host_matvec(const MetalSlab& s, const double* table, int64_t v, int32_t w, const double* y,
-                 double* out) {
+// out = A y of class v at window pixel w, A the float64 table `table` (S or M, [V] class-major) of
+// `terms` weighted terms with AK_DEFECT_WEIGHTS (K for S, n_base for M).
+void host_matvec(const MetalSlab& s, const double* table, int64_t terms, int64_t v, int32_t w,
+                 const double* y, double* out) {
     const int64_t gg = s.n_ground * s.n_ground;
     const double* rows = table + v * s.n_nodes * s.n_defect * gg;
     const auto at = static_cast<std::size_t>(w);
-    if (s.n_defect > 1) {
+    if (s.weights) {
+        matvec_terms<0>(s.n_ground, weighted(s, rows, gg, at, terms), y, out);
+    } else if (s.n_defect > 1) {
         matvec_bilinear<0>(s.n_ground, corners(s, rows, gg, at), y, out);
     } else {
         matvec_between<0>(s.n_ground, rows + s.host_index[at] * gg, s.host_weight[at], y, out);
@@ -151,8 +155,8 @@ void block_matrix(const MetalSlab& s, const Radial& r, int64_t v, double* e) {
         const int64_t box = r.rows[static_cast<std::size_t>(q)];
         for (int64_t c = 0; c < g; ++c) {
             unit[c] = 1.0;
-            host_matvec(s, s.inverse.data(), v, w, unit, xv);
-            host_matvec(s, s.generator.data(), v, w, xv, pv);
+            host_matvec(s, s.inverse.data(), s.n_base, v, w, unit, xv);
+            host_matvec(s, s.generator.data(), s.n_defect, v, w, xv, pv);
             unit[c] = 0.0;
             double* column = e + (c * p + q) * z;
             for (int64_t a = 0; a < g; ++a) {
@@ -229,7 +233,9 @@ void warm_start(const MetalSlab& s, const Radial& r, int32_t threads) {
             for (int64_t a = 0; a < g; ++a) {
                 values[a] = y[v * n + a * s.pixels + p];
             }
-            if (s.n_defect > 1) {
+            if (s.weights) {
+                unprecondition<0>(g, weighted(s, inverse, gg, w, s.n_base), values);
+            } else if (s.n_defect > 1) {
                 unprecondition<0>(g, corners(s, inverse, gg, w), values);
             } else {
                 unprecondition<0>(g, inverse + s.host_index[w] * gg, s.host_weight[w], values);
@@ -253,7 +259,9 @@ RadialGeo radial_geo(const MetalSlab& s, const Radial& r, const ak_slab_problem&
             static_cast<uint32_t>(std::max(p.max_restarts, 0)),
             0,
             static_cast<float>(s.rate),
-            static_cast<float>(RADIAL_STALL_RATIO)};
+            static_cast<float>(RADIAL_STALL_RATIO),
+            static_cast<uint32_t>(s.weights ? s.n_base : 0),
+            static_cast<uint32_t>(s.window_x * s.window_y)};
 }
 
 // Threads of a per-class group of `pipe`: RADIAL_THREADS, or fewer whole SIMD groups.
@@ -438,7 +446,7 @@ void pump_class(const MetalSlab& s, const Radial& r, const double* table, const 
         for (int64_t a = 0; a < g; ++a) {
             y[a] = static_cast<double>(delta[a * s.pixels + p]);
         }
-        host_matvec(s, s.generator.data(), v, w, y, z);
+        host_matvec(s, s.generator.data(), s.n_defect, v, w, y, z);
         pixel_drive(s, table + v * rows, static_cast<std::size_t>(w), d);
         double* u = in + r.rows[static_cast<std::size_t>(p)] * width + column;
         for (int64_t a = 0; a < g; ++a) {

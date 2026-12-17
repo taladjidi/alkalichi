@@ -21,6 +21,8 @@ struct RadialGeo {
     uint correction; // 1: b = drive (a correction solve), 0: b = G * drive
     float rate;      // gamma_c, s^-1
     float stall;     // a cycle that leaves more than this times its first residual ends the class
+    uint n_base;     // AK_DEFECT_WEIGHTS: the base terms M reads; 0: no term weights
+    uint stride;     // window pixels Wx Wy: between the term weights a_0, b_0, a_1, ...
 };
 
 // A class's GMRES state (radial.cpp RadialClass).
@@ -41,13 +43,16 @@ struct Gemm {
     int mode;                       // the phase whose classes the product serves
 };
 
-// M_p y or S_p y of class v at window pixel w (node tables, as slab.metal matvec_pixel).
+// M_p y or S_p y of class v at window pixel w (node tables, as slab.metal matvec_pixel; `terms`
+// weighted terms with AK_DEFECT_WEIGHTS).
 inline void class_matvec(constant RadialGeo& geo, uint v, device const int* node_index,
                          device const float* node_weight, device const float* defect_weight,
-                         device const float* table, int w, thread const float* y,
+                         device const float* table, uint terms, int w, thread const float* y,
                          thread float* out) {
     device const float* a0 = table + (v * geo.n_nodes * geo.n_defect + uint(node_index[w])) * GG;
-    if (geo.n_defect > 1) {
+    if (geo.n_base > 0) {
+        matvec_terms(a0, geo.n_defect * GG, defect_weight + w, geo.stride, terms, y, out);
+    } else if (geo.n_defect > 1) {
         matvec_bilinear(a0, geo.n_defect * GG, node_weight[w], defect_weight[w], y, out);
     } else {
         matvec_between(a0, node_weight[w], y, out);
@@ -85,8 +90,9 @@ radial_pixels(constant RadialGeo& geo [[buffer(0)]], constant int& mode [[buffer
         }
     }
     const int w = windows[p];
-    class_matvec(geo, v, node_index, node_weight, defect_weight, inverse, w, in, xv);
-    class_matvec(geo, v, node_index, node_weight, defect_weight, generator, w, xv, pv);
+    class_matvec(geo, v, node_index, node_weight, defect_weight, inverse, geo.n_base, w, in, xv);
+    class_matvec(geo, v, node_index, node_weight, defect_weight, generator, geo.n_defect, w, xv,
+                 pv);
     device float* out = field + uint(rows[p]) * geo.ncol + v * G;
     for (int a = 0; a < G; ++a) {
         x[at + a * geo.pixels] = xv[a];

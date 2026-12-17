@@ -1,13 +1,14 @@
 // float32 Metal kernels of the tier-2 plane slab (native/metal/slab.cpp, solve.cpp): ports of
 // native/cuda/pixels.cu and sweeps.cu with the arithmetic of native/cpu/slab_pixel.h, one velocity
 // class per dispatch. A slab of two intensity axes (n_defect > 1) interpolates its tables
-// bilinearly on node index i n_defect + k (slab_pixel.h Corners). The host prepends the defines G
-// (ground states), SWEEP_THREADS (threads of a sweep group) and SWEEP_CHUNK (entries of one float32
-// partial sum), from slab.h, and FINE_TAPS and FINE_FIRST from
-// native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this source at run time with fast
-// math off. Tables are column-major g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed
-// vectors are [g][P]; the box is [G][Bx][row] floats, row = 2 (By / 2 + 1), transformed in place by
-// VkFFT (real to complex).
+// bilinearly on node index i n_defect + k (slab_pixel.h Corners); one of AK_DEFECT_WEIGHTS
+// (n_base > 0) sums its n_defect terms at the caller's weights on node index i n_defect
+// (slab_pixel.h Weighted). The host prepends the defines G (ground states), SWEEP_THREADS (threads
+// of a sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, and
+// FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this
+// source at run time with fast math off. Tables are column-major g x g blocks, class-major
+// [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row] floats, row = 2
+// (By / 2 + 1), transformed in place by VkFFT (real to complex).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -20,7 +21,8 @@ struct Geo {
     uint window_x, window_y, offset_x, offset_y;
     uint pixels, n_nodes, velocity; // velocity: the class of the dispatch
     float rate;                     // gamma_c, s^-1
-    uint n_defect;                  // I_d nodes; 1: one intensity axis
+    uint n_defect;                  // I_d nodes or terms K; 1: one intensity axis
+    uint n_base;                    // AK_DEFECT_WEIGHTS: the base terms M reads; 0: no term weights
 };
 
 // Window index of box pixel (x, j), -1 off the window.
@@ -76,20 +78,56 @@ inline void matvec_bilinear(device const float* a00, uint along, float t, float 
     }
 }
 
+// Entry e of the pixel's weighted table: sum_(k < n) a_k X[i][k] + b_k X[i+1][k], term k of node i
+// at low[k across], of node i + 1 `along` floats on, a_k at weight[2 k stride] and b_k at
+// weight[(2 k + 1) stride] (slab_pixel.h interpolate of Weighted).
+inline float interpolate_terms(device const float* low, uint along, uint across,
+                               device const float* weight, uint stride, uint n, uint e) {
+    float sum = 0.0f;
+    for (uint k = 0; k < n; ++k) {
+        device const float* x = low + k * across + e;
+        sum += weight[2 * k * stride] * x[0] + weight[(2 * k + 1) * stride] * x[along];
+    }
+    return sum;
+}
+
+// out = A y, A the pixel's first n weighted g x g terms (laid out as interpolate_terms's, across
+// GG): per term, matvec_between's products at (a_k, b_k) (slab_pixel.h matvec_terms).
+inline void matvec_terms(device const float* low, uint along, device const float* weight,
+                         uint stride, uint n, thread const float* y, thread float* out) {
+    for (int i = 0; i < G; ++i) {
+        out[i] = 0.0f;
+    }
+    for (uint k = 0; k < n; ++k) {
+        device const float* a0 = low + k * GG;
+        device const float* a1 = a0 + along;
+        const float w0 = weight[2 * k * stride], w1 = weight[(2 * k + 1) * stride];
+        for (int j = 0; j < G; ++j) {
+            const float y0 = w0 * y[j], y1 = w1 * y[j];
+            for (int i = 0; i < G; ++i) {
+                out[i] += a0[j * G + i] * y0 + a1[j * G + i] * y1;
+            }
+        }
+    }
+}
+
 // Float offset of window pixel w's node block in class `velocity` of a table of `size` floats
 // per node.
 inline uint node_at(constant Geo& geo, device const int* node_index, int w, uint size) {
     return (geo.velocity * geo.n_nodes * geo.n_defect + uint(node_index[w])) * size;
 }
 
-// out = S y (or M y) at window pixel w of the table from `table`: between two nodes, or
-// bilinear on two axes.
+// out = S y (or M y) at window pixel w of the table from `table`: between two nodes, bilinear on
+// two axes, or its first `terms` weighted terms (AK_DEFECT_WEIGHTS: K for S, n_base for M).
 inline void matvec_pixel(constant Geo& geo, device const int* node_index,
                          device const float* node_weight, device const float* defect_weight,
-                         device const float* table, int w, thread const float* y,
+                         device const float* table, uint terms, int w, thread const float* y,
                          thread float* out) {
     device const float* a0 = table + node_at(geo, node_index, w, GG);
-    if (geo.n_defect > 1) {
+    if (geo.n_base > 0) {
+        matvec_terms(a0, geo.n_defect * GG, defect_weight + w, geo.window_x * geo.window_y, terms,
+                     y, out);
+    } else if (geo.n_defect > 1) {
         matvec_bilinear(a0, geo.n_defect * GG, node_weight[w], defect_weight[w], y, out);
     } else {
         matvec_between(a0, node_weight[w], y, out);
@@ -113,7 +151,7 @@ inline void precondition_pixel(constant Geo& geo, device const int* node_index,
                                device const float* inverse, device const float* inverse_outside,
                                int w, thread const float* y, thread float* x) {
     if (w >= 0) {
-        matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, w, y, x);
+        matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, geo.n_base, w, y, x);
     } else {
         matvec(inverse_outside + geo.velocity * GG, y, x);
     }
@@ -160,7 +198,8 @@ kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
     precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside, w, yv,
                        xv);
     if (w >= 0) {
-        matvec_pixel(geo, node_index, node_weight, defect_weight, generator, w, xv, pv);
+        matvec_pixel(geo, node_index, node_weight, defect_weight, generator, geo.n_defect, w, xv,
+                     pv);
     } else {
         matvec(outside + geo.velocity * GG, xv, pv);
     }
@@ -242,7 +281,7 @@ kernel void multiply(constant Geo& geo [[buffer(0)]], device const float2* multi
 // The drive (1 - t) D_i + t D_(i+1) on the window and the mask, zero elsewhere: D_k = (S_k - S0)
 // p_th formed in float64 on the host (native/cpu/slab_tables.h drive_table), so that S ~ S0 does
 // not cancel in float32; equal to slab_pixel.h drive in exact arithmetic. Two axes: the four nodes'
-// D bilinearly. Grid (By, Bx).
+// D bilinearly; AK_DEFECT_WEIGHTS its K terms' D weighted. Grid (By, Bx).
 kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                   device const int* node_index [[buffer(2)]],
                   device const float* node_weight [[buffer(3)]],
@@ -264,6 +303,13 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
     }
     const float t = node_weight[w];
     device const float* d0 = table + node_at(geo, node_index, w, G);
+    if (geo.n_base > 0) {
+        for (int c = 0; c < G; ++c) {
+            field[c * plane] = interpolate_terms(d0, geo.n_defect * G, G, defect_weight + w,
+                                                 geo.window_x * geo.window_y, geo.n_defect, c);
+        }
+        return;
+    }
     if (geo.n_defect > 1) {
         const float u = defect_weight[w];
         for (int c = 0; c < G; ++c) {
@@ -281,7 +327,8 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
 // bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k, so y0 =
 // (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the correction
 // y = y0 + (1 - tau S)(delta - M y0) leaves M y = (1 - E^2) delta. Off the window y = (1 - tau S0)
-// delta, exact. Grid (By, Bx), the pixels in pixel_order.
+// delta, exact. AK_DEFECT_WEIGHTS: S of the base terms, as M's. Grid (By, Bx), the pixels in
+// pixel_order.
 kernel void
 warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
      device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
@@ -312,15 +359,16 @@ warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
         return;
     }
     float y0[G], r[G];
-    matvec_pixel(geo, node_index, node_weight, defect_weight, generator, w, b, pumped);
+    const uint bases = geo.n_base; // AK_DEFECT_WEIGHTS: S of the bases, the S of M
+    matvec_pixel(geo, node_index, node_weight, defect_weight, generator, bases, w, b, pumped);
     for (int c = 0; c < G; ++c) {
         y0[c] = b[c] - tau * pumped[c];
     }
-    matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, w, y0, r);
+    matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, bases, w, y0, r);
     for (int c = 0; c < G; ++c) {
         r[c] = b[c] - r[c];
     }
-    matvec_pixel(geo, node_index, node_weight, defect_weight, generator, w, r, pumped);
+    matvec_pixel(geo, node_index, node_weight, defect_weight, generator, bases, w, r, pumped);
     for (int c = 0; c < G; ++c) {
         y[uint(p) + c * geo.pixels] = y0[c] + (r[c] - tau * pumped[c]);
     }

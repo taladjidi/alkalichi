@@ -152,6 +152,16 @@ std::shared_ptr<const Kernels> kernels_for(MTL::Device* device, int64_t g) {
     }
 }
 
+// Planes of defect_weight per window pixel: the 2K term weights of AK_DEFECT_WEIGHTS, u of two
+// axes, none with one axis.
+int64_t weight_axes(const SlabTables& s) {
+    if (s.weights) {
+        return 2 * s.n_defect;
+    } else {
+        return s.n_defect > 1 ? 1 : 0;
+    }
+}
+
 template <class T> Buffer float_copy(MTL::Device* device, const std::vector<T>& values) {
     Buffer b = shared_buffer(device, values.size() * sizeof(float));
     std::copy(values.begin(), values.end(), host<float>(b));
@@ -159,7 +169,7 @@ template <class T> Buffer float_copy(MTL::Device* device, const std::vector<T>& 
 }
 
 // The transport slab's medium (slab.h): rate -lambda, S = S0 = 0, one intensity axis (S = 0 needs
-// no second).
+// no second, nor term weights).
 struct TransportMedium {
     std::vector<double> zeros;
     ak_slab_medium medium;
@@ -169,6 +179,7 @@ struct TransportMedium {
         medium.rate = -lambda;
         medium.n_defect_nodes = 1;
         medium.defect_nodes = nullptr;
+        medium.defect_mode = AK_DEFECT_INTERPOLATE;
         medium.generator = zeros.data();
         medium.outside = zeros.data(); // its first V g g entries
     }
@@ -198,8 +209,8 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const int64_t count = s.window_x * s.window_y;
     s.node_index = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(int32_t));
     s.node_weight = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(float));
-    s.defect_weight = shared_buffer(s.device, static_cast<std::size_t>(s.n_defect > 1 ? count : 0) *
-                                                  sizeof(float));
+    s.defect_weight =
+        shared_buffer(s.device, static_cast<std::size_t>(weight_axes(s) * count) * sizeof(float));
     s.pixel_order =
         shared_buffer(s.device, static_cast<std::size_t>(s.box_x * s.box_y) * sizeof(int32_t));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
@@ -420,11 +431,12 @@ Geo geometry(const MetalSlab& s, int64_t v) {
             static_cast<uint32_t>(s.offset_x), static_cast<uint32_t>(s.offset_y),
             static_cast<uint32_t>(s.pixels),   static_cast<uint32_t>(s.n_nodes),
             static_cast<uint32_t>(v),          static_cast<float>(s.rate),
-            static_cast<uint32_t>(s.n_defect)};
+            static_cast<uint32_t>(s.n_defect), static_cast<uint32_t>(s.weights ? s.n_base : 0)};
 }
 
 // The node lookup of window row x: index and weights on the host (float64) and the device; two
-// axes read I_d at intensity[Wx Wy + w] (native/cpu/slab.cpp lookup_nodes).
+// axes read I_d at intensity[Wx Wy + w], AK_DEFECT_WEIGHTS its 2K term weights at intensity[(1 +
+// l) Wx Wy + w] on node index i K (native/cpu/slab.cpp lookup_nodes).
 void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
     int32_t* device_index = host<int32_t>(s.node_index);
     float* device_weight = host<float>(s.node_weight);
@@ -433,7 +445,14 @@ void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
     for (int64_t w = x * s.window_y; w < (x + 1) * s.window_y; ++w) {
         const auto k = static_cast<std::size_t>(w);
         node_lookup(s.nodes.data(), s.n_nodes, intensity[w], s.host_index[k], s.host_weight[k]);
-        if (s.n_defect > 1) {
+        if (s.weights) {
+            s.host_index[k] = static_cast<int32_t>(s.host_index[k] * s.n_defect);
+            for (int64_t l = 0; l < 2 * s.n_defect; ++l) {
+                const auto at = static_cast<std::size_t>((l * pixels) + w);
+                s.host_defect_weight[at] = intensity[((1 + l) * pixels) + w];
+                device_defect[at] = static_cast<float>(s.host_defect_weight[at]);
+            }
+        } else if (s.n_defect > 1) {
             int32_t d = 0;
             node_lookup(s.defect_nodes.data(), s.n_defect, intensity[pixels + w], d,
                         s.host_defect_weight[k]);
@@ -482,7 +501,7 @@ void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.host_index.resize(count);
     s.host_weight.resize(count);
-    s.host_defect_weight.resize(s.n_defect > 1 ? count : 0);
+    s.host_defect_weight.resize(static_cast<std::size_t>(weight_axes(s)) * count);
     parallel_for(s.window_x, threads, LOOKUP_ROWS,
                  [&s, intensity](int64_t x, int32_t) { lookup_row(s, intensity, x); });
     if (s.radial == nullptr) { // a radial slab runs no pixel kernel
@@ -686,7 +705,8 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<MetalSlab>();
-        const ak_status status = build_tables(*medium, *slab, true, medium->convolution != nullptr);
+        const ak_status status =
+            build_tables(*medium, *slab, true, medium->convolution != nullptr, true);
         if (status != AK_OK) {
             return status;
         }

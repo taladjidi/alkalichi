@@ -1,9 +1,11 @@
 """Per-pixel term weights of the slab kernels (AK_DEFECT_WEIGHTS) and the excitation-transfer closure on them."""
 
 import dataclasses
+import functools
 
 import numpy as np
 import pytest
+import test_transfer
 from alkalichi import native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
@@ -29,6 +31,7 @@ from conftest import (
     SYNTHETIC_TRACE,
     gaussian,
     lab_detuning,
+    needs_metal,
     synthetic_case,
     transit_rate,
 )
@@ -43,6 +46,7 @@ from test_transfer import (
     TWO_LEVEL_TOP,
     TWO_LEVEL_TRANSFER,
     TWO_LEVEL_VELOCITIES,
+    test_two_level_radial_closed_form,
     two_level_closed_form,
     two_level_superoperators,
 )
@@ -62,6 +66,10 @@ RADIAL_REFERENCE = radial_grid(
 )  # m; radial grid the plane window is compared with
 PLANE_RADIAL_RTOL = 4e-3  # max |d chi_plane - d chi_radial| / max |d chi_radial| on TABLE_GRID's 5 nodes; measured 3.15e-3 off and 2.95e-3 on, native, 3.24e-3 and 2.95e-3 jax (M3 Max 2026-12-17)
 TRANSFER_SLACK = 1.1  # the transfer's plane-radial difference over that without it, at most (measured 0.94 native, 0.91 jax)
+METHODS = ["native", "jax", pytest.param("metal", marks=needs_metal)]
+LIBRARY_METHODS = ["native", pytest.param("metal", marks=needs_metal)]
+CLOSURE_SPREAD = 4  # two closures stopped at a change below TRANSFER_CLOSURE_SHARE x SOLVE_TOLERANCE differ by up to 2 q / (1 - q) of it, q ~ 0.67 the closure's contraction on SLAB_GRID; measured 2.1 (metal against native, the native closure 2e-6 off its fixed point at 7 solves, M3 Max 2026-12-17)
+METAL_CHI_SHARE = SOLVE_TOLERANCE  # max |chi_metal - chi_native| / max |chi_native - chi(I = 0)|; measured 2.6e-6 radial (the native closure 2e-6 off its fixed point), 8.5e-7 plane (M3 Max 2026-12-17)
 TWO_LEVEL_AXIS = np.linspace(
     -6e-3, 6e-3, 8
 )  # m; plane window of the two-level slab, every pixel in the cell
@@ -167,9 +175,9 @@ def test_off_window_pixels_are_dark():
         native.slab_destroy(weighted)
 
 
-@pytest.mark.parametrize("method", ["native", "jax"])
+@pytest.mark.parametrize("method", METHODS)
 def test_weights_closure_is_the_node_closure(method):
-    """On a radial slab whose in-cell pixels are all transfer nodes, the per-pixel closure is the per-node one within the closure tolerance."""
+    """On a radial slab whose in-cell pixels are all transfer nodes, the per-pixel closure is the per-node one within CLOSURE_SPREAD closure tolerances."""
     table = transfer_table()
     transport = default_transport(table)
     intensity = beam(SLAB_GRID)
@@ -191,7 +199,7 @@ def test_weights_closure_is_the_node_closure(method):
         state.transfer.field,
         reference.transfer.field,
         rtol=0,
-        atol=TRANSFER_CLOSURE_SHARE * SOLVE_TOLERANCE,
+        atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * SOLVE_TOLERANCE,
     )
 
 
@@ -218,7 +226,7 @@ def _plane_radial_difference(table, method: str) -> float:
     return float(np.max(np.abs(lit - dark - on_window)) / np.max(np.abs(reference)))
 
 
-@pytest.mark.parametrize("method", ["native", "jax"])
+@pytest.mark.parametrize("method", METHODS)
 def test_plane_window_matches_the_radial_slab(method):
     """A round beam on a plane window closes to the radial slab within the grids' own difference (measured without the transfer)."""
     table = transfer_table()
@@ -230,7 +238,7 @@ def test_plane_window_matches_the_radial_slab(method):
     assert with_transfer <= TRANSFER_SLACK * without
 
 
-@pytest.mark.parametrize("method", ["native", "jax"])
+@pytest.mark.parametrize("method", METHODS)
 def test_two_level_plane_closed_form(two_level, monkeypatch, method):
     """A uniform beam on a plane window without transport closes mu on the two-level closed form at every pixel (test_two_level_radial_closed_form).
 
@@ -289,3 +297,76 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
     )
     ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
     assert ratio <= RADIAL_ITERATED_ATOL, ratio
+
+
+@needs_metal
+def test_two_level_radial_closed_form_metal(two_level, monkeypatch):
+    """test_two_level_radial_closed_form on the Metal weights slab, on SLAB_GRID: Metal's radial leaves take 64 rows (TWO_LEVEL_GRID has 8)."""
+    monkeypatch.setattr(test_transfer, "TWO_LEVEL_GRID", SLAB_GRID)
+    test_two_level_radial_closed_form(two_level, monkeypatch, "metal")
+
+
+def _metal_grids():
+    """SLAB_GRID and a PLANE_POINTS plane window of the 5 W beam: (grid, intensity)."""
+    x = (np.arange(PLANE_POINTS) - (PLANE_POINTS - 1) / 2) * (
+        OWNER_WINDOW_WIDTH / PLANE_POINTS
+    )
+    plane = plane_grid(x, x, CELL_RADIUS)
+    radius = np.hypot(x[:, None], x[None, :])
+    return [(SLAB_GRID, beam(SLAB_GRID)), (plane, gaussian(radius, OWNER_POWER, WAIST))]
+
+
+@needs_metal
+@pytest.mark.parametrize("case", [0, 1], ids=["radial", "plane"])
+def test_metal_closure_is_the_cpu_closure(case):
+    """The float32 Metal weights closure is the CPU float64 one: mu within CLOSURE_SPREAD closure tolerances, chi within METAL_CHI_SHARE of the beam's change."""
+    grid, intensity = _metal_grids()[case]
+    table = transfer_table()
+    transport = default_transport(table)
+    chi, state = chi_map(
+        nonlocal_medium(grid, table, transport), intensity, method="native"
+    )
+    got, metal = chi_map(
+        nonlocal_medium(grid, table, transport), intensity, method="metal"
+    )
+    dark, _ = chi_map(
+        nonlocal_medium(grid, table, transport),
+        np.zeros_like(intensity),
+        method="native",
+    )
+    assert state.transfer is not None and metal.transfer is not None
+    np.testing.assert_allclose(
+        metal.transfer.field,
+        state.transfer.field,
+        rtol=0,
+        atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * SOLVE_TOLERANCE,
+    )
+    change = np.max(np.abs(np.asarray(chi) - np.asarray(dark)))
+    share = np.max(np.abs(np.asarray(got) - np.asarray(chi))) / change
+    assert share <= METAL_CHI_SHARE, share
+
+
+def _recorded(raw: list, off_rows, medium, field):
+    """off_rows(medium, field), field appended to raw first."""
+    raw.append(np.asarray(field))
+    return off_rows(medium, field)
+
+
+@pytest.mark.parametrize("method", LIBRARY_METHODS)
+def test_padded_radial_pixels_are_finite(monkeypatch, method):
+    """SLAB_GRID's padding pixels on its 128-pixel row take base weight 1: the library's raw chi and mu are finite there too."""
+    raw = []
+    record = functools.partial(_recorded, raw, nonlocal_chi._off_rows)
+    monkeypatch.setattr(nonlocal_chi, "_off_rows", record)
+    table = transfer_table()
+    medium = nonlocal_medium(SLAB_GRID, table, default_transport(table))
+    chi_map(medium, beam(SLAB_GRID), method=method)
+    assert raw and raw[0].size > SLAB_GRID.r.size  # the padded box was read
+    assert all(np.all(np.isfinite(field)) for field in raw)
+
+
+def test_negative_n_base_raises():
+    """native.slab_create refuses n_base < 0 (0 is node interpolation, >= 1 the weights mode)."""
+    case = synthetic_case()
+    with pytest.raises(ValueError, match="n_base"):
+        _synthetic_slab(case, np.asarray(case["nodes"])[:, None], n_base=-1)

@@ -97,7 +97,7 @@ typedef struct {
                                       With p > 0 a convolution is required and the p-th pixel's box index < leaf (else AK_E_SHAPE): the
                                       block's G is the first diagonal block's. Metal and CUDA: g p <= 2048 (else AK_E_SHAPE) */
   int32_t defect_mode;             /* what the second table axis is: AK_DEFECT_INTERPOLATE (0, a zeroed medium's) or AK_DEFECT_WEIGHTS
-                                      (CPU library only: Metal and CUDA return AK_E_SHAPE until they take it, p2b_design.md); else AK_E_SHAPE */
+                                      (CPU and Metal libraries: CUDA returns AK_E_SHAPE until it takes it, p2b_design.md); else AK_E_SHAPE */
   int32_t n_base;                  /* AK_DEFECT_WEIGHTS: the first n_base in [1, K] terms are bases, the others slopes (else AK_E_SHAPE);
                                       not read with AK_DEFECT_INTERPOLATE */
 } ak_slab_medium;

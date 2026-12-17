@@ -636,11 +636,20 @@ Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, s
             s.host_defect_weight[w]};
 }
 
+// The first n terms of window pixel w (native/cpu/slab_operator.cpp pixel_terms): slab.h.
+Weighted<double> weighted(const MetalSlab& s, const double* table, int64_t size, std::size_t w,
+                          int64_t n) {
+    return {table + (s.host_index[w] * size), s.n_defect * size,      size, n,
+            s.host_defect_weight.data() + w,  s.window_x * s.window_y};
+}
+
 // d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
-// (slab_pixel.h drive on one or two axes).
+// (slab_pixel.h drive on one or two axes or the K terms).
 void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d) {
     const int64_t g = s.n_ground;
-    if (s.n_defect > 1) {
+    if (s.weights) {
+        drive(g, weighted(s, table, g, w, s.n_defect), d);
+    } else if (s.n_defect > 1) {
         drive(g, corners(s, table, g, w), d);
     } else {
         drive(g, table + s.host_index[w] * g, s.host_weight[w], d);
@@ -758,7 +767,10 @@ const double* class_pixel(const float* delta, int64_t at, int64_t pixels, int64_
 ChiTerm class_term(const MetalSlab& s, const ak_slab_problem& p, const double* readout,
                    const double* values, int64_t stride, int64_t v, std::size_t w) {
     const int64_t g = s.n_ground, n_v = s.n_velocity;
-    if (s.n_defect > 1) {
+    if (s.weights) {
+        return chi_term(g, v, stride, p.thermal, weighted(s, readout, 2 * n_v * g, w, s.n_defect),
+                        weighted(s, p.trace, n_v * g, w, s.n_defect), values);
+    } else if (s.n_defect > 1) {
         return chi_term(g, v, stride, p.thermal, corners(s, readout, 2 * n_v * g, w),
                         corners(s, p.trace, n_v * g, w), values);
     } else {
@@ -917,7 +929,9 @@ template <typename T> struct Checker {
             if (in_window) {
                 const auto w =
                     static_cast<std::size_t>((x - s.offset_x) * s.window_y + j - s.offset_y);
-                if (s.n_defect > 1) {
+                if (s.weights) {
+                    matvec_terms<0>(g, weighted(s, generator, gg, w, s.n_defect), y, z);
+                } else if (s.n_defect > 1) {
                     matvec_bilinear<0>(g, corners(s, generator, gg, w), y, z);
                 } else {
                     matvec_between<0>(g, generator + s.host_index[w] * gg, s.host_weight[w], y, z);
@@ -1371,7 +1385,8 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const bool overlap = opt.overlap != 0;
     const int32_t lanes = solve_lanes(s, opt);
     const std::vector<double>& table = slab_drives(s, p.thermal);
-    if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
+    // tau of the drive map (two axes): it needs the lookup first; term weights take I's
+    if (s.n_defect > 1 && !s.weights) {
         lookup_nodes(s, p.intensity, threads);
         report.tau = slab_dwell_time(s, drive_strength(s, table.data(), threads).data(), threads);
         finish_prepare(s, report.tau, threads);

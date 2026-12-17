@@ -369,16 +369,16 @@ def test_transfer_closure_limit_raises(monkeypatch):
 
 
 def test_transfer_refusals(monkeypatch):
-    """A plane grid by a method without per-pixel weights, trapping, fine intensities and two-beam tables refuse the transfer, naming the opt-out."""
+    """A plane grid by "cuda" (no per-pixel weights), trapping, fine intensities and two-beam tables refuse the transfer, naming the opt-out."""
     table = transfer_table()
     transport = default_transport(table)
     axis = np.linspace(-1e-3, 1e-3, 4)
     plane = nonlocal_medium(plane_grid(axis, axis, CELL_RADIUS), table, transport)
-    for method in ("metal", "cuda"):  # refused before their library is reached
-        with pytest.raises(NotImplementedError, match=r"transfer=False"):
-            nonlocal_chi._dispatch_chi_map(
-                plane, np.zeros((axis.size, axis.size)), None, SOLVE_TOLERANCE, method
-            )
+    # refused before the library is reached
+    with pytest.raises(NotImplementedError, match=r"transfer=False"):
+        nonlocal_chi._dispatch_chi_map(
+            plane, np.zeros((axis.size, axis.size)), None, SOLVE_TOLERANCE, "cuda"
+        )
     with pytest.raises(NotImplementedError, match=r"transfer=False"):
         nonlocal_medium(SLAB_GRID, table, transport, trapping=object())
     medium = nonlocal_medium(SLAB_GRID, table, transport)

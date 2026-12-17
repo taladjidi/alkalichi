@@ -276,6 +276,7 @@ def slab_create(
     convolution=None,
     weight=None,
     block=0,
+    n_base=0,
 ) -> int:
     """Create the operator A M y of one slab medium on the GPU (ak_slab_create).
 
@@ -287,7 +288,8 @@ def slab_create(
         The slab id of the Metal library; free it with `slab_destroy`.
 
     Raises:
-        ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
+        ValueError: If the arrays' shapes do not fit together, the multiplier is not even or
+            n_base < 0.
         RuntimeError: If the library is not available, or ak_slab_create fails (status named).
     """
     if multiplier is not None:
@@ -301,6 +303,7 @@ def slab_create(
         convolution=convolution,
         weight=weight,
         block=block,
+        n_base=n_base,
     )
 
 

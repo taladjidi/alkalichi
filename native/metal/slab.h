@@ -73,6 +73,7 @@ struct Geo {
     uint32_t pixels, n_nodes, velocity;
     float rate;
     uint32_t n_defect;
+    uint32_t n_base; // 0 unless AK_DEFECT_WEIGHTS
 };
 
 struct Transform; // a VkFFT application on the box (slab.cpp)
@@ -88,7 +89,8 @@ struct MetalSlab : SlabTables {
     Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
     Buffer node_index;                   // [Wx][Wy] int, set by prepare
     Buffer node_weight;                  // [Wx][Wy] float, set by prepare
-    Buffer defect_weight;                // [Wx][Wy] float u of two axes, set by prepare
+    Buffer defect_weight; // [Wx][Wy] float u of two axes, or [2K][Wx][Wy] the term weights of
+                          // AK_DEFECT_WEIGHTS, set by prepare
     // [Bx][By] int box index x By + j the pixel-kernel thread at (x, j) takes, set by prepare: each
     // group's tile sorted by node, so that a SIMD group's lanes read the same table blocks
     Buffer pixel_order;
@@ -98,7 +100,7 @@ struct MetalSlab : SlabTables {
     std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box
     std::vector<int32_t> host_index; // [Wx][Wy] the float64 interpolation of the last prepare
     std::vector<double> host_weight;
-    std::vector<double> host_defect_weight;        // empty with one axis
+    std::vector<double> host_defect_weight;        // as defect_weight; empty with one axis
     ak_slab transport = -1;                        // CPU slab (ak_metal_set_cpu)
     double transport_scale = 1.0;                  // its lambda, s^-1
     ak_metal_stats stats{};                        // of the last solve
@@ -193,8 +195,13 @@ void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double
 // The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
 // entries per node (slab_pixel.h Corners), after lookup_nodes (defined in solve.cpp).
 Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w);
+// The first n terms of window pixel w of a slab of AK_DEFECT_WEIGHTS on a class table of `size`
+// entries per node and term (slab_pixel.h Weighted; native/cpu/slab_operator.cpp pixel_terms),
+// after lookup_nodes (defined in solve.cpp).
+Weighted<double> weighted(const MetalSlab& s, const double* table, int64_t size, std::size_t w,
+                          int64_t n);
 // d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
-// (slab_pixel.h drive on one or two axes; defined in solve.cpp).
+// (slab_pixel.h drive on one or two axes or the K terms; defined in solve.cpp).
 void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d);
 // tau = <I, G * I> / <I, I> on the window and the mask (float32 sums per chunk, float64 over the
 // chunks), 0 for I = 0; one round trip on lane 0.

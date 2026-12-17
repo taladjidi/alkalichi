@@ -348,7 +348,7 @@ def nonlocal_medium(
             None: no trapping.
             A table with the excitation transfer (table.transfer) closes its mean fields
             mu on each slab instead (_transfer_chi_map): on a radial grid, or on a plane grid
-            with method "native" or "jax".
+            with method "native", "metal" or "jax".
         photon_nodes: Photon-grid nodes of a trapped medium.
 
     Returns:
@@ -794,8 +794,7 @@ def _default_method(
     On a plane grid "metal" from METAL_MIN_BOX_PIXELS box pixels for one beam
     (TWO_BEAM_METAL_MIN_BOX_PIXELS for two) at a tolerance above metal.DEVICE_MARGIN (where its
     state is float32 and classes are accepted on the GPU, the regime its timings were measured
-    in) when the Metal library is available and the table has no excitation transfer (Metal
-    closes it on a radial grid only); else "native" with the extension, on either grid.
+    in) when the Metal library is available; else "native" with the extension, on either grid.
     """
     concrete = (
         not isinstance(intensity, Tracer) and not medium.transport.axial_redistribution
@@ -807,10 +806,8 @@ def _default_method(
         if isinstance(medium, NonlocalMedium)
         else TWO_BEAM_METAL_MIN_BOX_PIXELS
     )
-    transfer = isinstance(medium, NonlocalMedium) and medium.table.transfer is not None
     gpu = (
         plane
-        and not transfer
         and math.prod(medium.grid.box_shape) >= smallest
         and tolerance > metal.DEVICE_MARGIN
         and metal.available()
@@ -873,10 +870,11 @@ def _state_layout(
             )
 
 
-def _on_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
+def _on_rows(medium: "NonlocalMedium | TwoBeamMedium", field, fill=0.0):
     """A field (..., n) of a radial medium on its slab's box (..., Bx, By); a plane medium's as is.
 
-    The nodes fill rows of RADIAL_ROW in order, the last row padded with zeros, so that the
+    The nodes fill rows of RADIAL_ROW in order, the last row padded with fill (broadcast on
+    (..., 1): a dark pixel's entries), so that the
     cell's nodes (r < R, the first ones) are the box's first pixels in row-major order: the
     slab's packed pixels are the nodes of a packed radial deviation, in the same order.
     """
@@ -885,8 +883,9 @@ def _on_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
     else:
         n = field.shape[-1]
         rows = -(-n // RADIAL_ROW)
-        padded = np.zeros((*field.shape[:-1], rows * RADIAL_ROW))
+        padded = np.empty((*field.shape[:-1], rows * RADIAL_ROW))
         padded[..., :n] = field
+        padded[..., n:] = fill
         return padded.reshape(*field.shape[:-1], rows, RADIAL_ROW)
 
 
@@ -1300,6 +1299,7 @@ def _library_solve(
     intensity_sum: float,
     method: str,
     slab: int | None = None,
+    fill=0.0,
 ) -> tuple[np.ndarray | cuda.DeviceArray, SlabState]:
     """ak_slab_solve of library method on the medium's slab: the whole solve and the readout in one call.
 
@@ -1316,6 +1316,7 @@ def _library_solve(
         method: The library method.
         slab: A slab of the method to solve on with the problem's own readout and trace
             (uploaded by each "cuda" solve), else None for the medium's (_slab) and tables.
+        fill: The intensity's entries on a radial box's padding pixels (_on_rows).
 
     Returns:
         The library's chi and the converged state (`_converged`).
@@ -1332,7 +1333,7 @@ def _library_solve(
     fresh = initial is not None and start is not initial.deviation
     solution = SLAB_LIBRARIES[method].slab_solve(
         _slab(medium, method) if slab is None else slab,
-        _on_rows(medium, problem[0]),
+        _on_rows(medium, problem[0], fill),
         *problem[1:],
         initial=start,
         overwrite=fresh,
@@ -3331,7 +3332,7 @@ class TransferClosure(NamedTuple):
         field: Mean fields mu = (P_F, Y_F) on the closure's nodes, (n, 2, n_F), per atom of
             the Doppler weights (Rates.transfer_field); the next slab's start.
         radius: Radius of the nodes, m, (n,): every in-cell window pixel in row-major order
-            ("native" and "jax", _transfer_pixel_step), else at most TRANSFER_NODES of them on
+            ("native", "metal" and "jax", _transfer_pixel_step), else at most TRANSFER_NODES of them on
             a radial grid (_transfer_node_step). A next slab on other nodes starts cold.
         intensity: I on the nodes, W/m^2, (n,): a next slab on the same nodes starts from
             field + mu*(I_next) - mu*(I) (_transfer_start).
@@ -3489,11 +3490,12 @@ def _transfer_tables(medium: NonlocalMedium) -> _TransferTables:
     return medium.slabs[key]
 
 
-def _transfer_slab(medium: NonlocalMedium) -> int:
-    """The term-axis slab of the CPU library (_transfer_tables, AK_DEFECT_WEIGHTS, which Metal and CUDA lack) of a medium: created on first use, kept in medium.slabs by ("transfer", "native"), destroyed with the medium."""
-    key = ("transfer", "native")
+def _transfer_slab(medium: NonlocalMedium, method: str) -> int:
+    """The term-axis slab of library method, "native" or "metal" (_transfer_tables, AK_DEFECT_WEIGHTS, which CUDA lacks) of a medium: created on first use, kept in medium.slabs by ("transfer", method), destroyed with the medium."""
+    key = ("transfer", method)
+    create = metal.slab_create if method == "metal" else native.slab_create
     if key not in medium.slabs:
-        slab_id = native.slab_create(
+        slab_id = create(
             rate=medium.transport.rate,
             nodes=medium.table.intensities,
             generator=_transfer_tables(medium).generator,
@@ -3502,7 +3504,7 @@ def _transfer_slab(medium: NonlocalMedium) -> int:
             n_base=TRANSFER_BASE_TERMS,
         )
         medium.slabs[key] = slab_id
-        weakref.finalize(medium, native.slab_destroy, slab_id)
+        weakref.finalize(medium, SLAB_LIBRARIES[method].slab_destroy, slab_id)
     return medium.slabs[key]
 
 
@@ -3642,9 +3644,16 @@ def _transfer_library_solve(
     weights: np.ndarray,
     initial: SlabState | None,
     tolerance: float,
+    method: str,
 ) -> tuple[np.ndarray, SlabState]:
-    """_transfer_jax_solve by the CPU library's ak_slab_solve on the term-axis slab (_transfer_slab), the weights after I on the intensity axis."""
+    """_transfer_jax_solve by library method's ak_slab_solve on the term-axis slab (_transfer_slab), the weights after I on the intensity axis.
+
+    A radial box's padding pixels take I = 0 and the base weight a_0 = 1, so that their base
+    weights sum to 1 as AK_DEFECT_WEIGHTS assumes (their chi is dropped).
+    """
     tables = _transfer_tables(medium)
+    fill = np.zeros((1 + weights.shape[0], 1))
+    fill[1] = 1.0  # a_0, after I
     problem = (
         np.concatenate([intensity[None], weights]),
         medium.table.thermal,
@@ -3659,8 +3668,9 @@ def _transfer_library_solve(
         problem,
         initial,
         _intensity_sum(medium.grid, intensity),
-        "native",
-        _transfer_slab(medium),
+        method,
+        _transfer_slab(medium, method),
+        fill,
     )
     return np.asarray(chi), state
 
@@ -3676,7 +3686,8 @@ def _transfer_pixel_step(
 ) -> tuple[Array, SlabState, np.ndarray]:
     """One slab of the closure with mu per in-cell pixel: chi, the state and mu(slab) on pixels.
 
-    The tables stay; mu sets the term weights (_transfer_weights) of a "native" or "jax" solve.
+    The tables stay; mu sets the term weights (_transfer_weights) of a "native", "metal" or
+    "jax" solve.
     """
     weights = _transfer_weights(medium.table, intensity.ravel(), field, pixels)
     window = weights.reshape(-1, *intensity.shape)
@@ -3685,9 +3696,9 @@ def _transfer_pixel_step(
             chi, state = _transfer_jax_solve(
                 medium, intensity, window, initial, tolerance
             )
-        case _:
+        case library:
             chi, state = _transfer_library_solve(
-                medium, intensity, window, initial, tolerance
+                medium, intensity, window, initial, tolerance, library
             )
     values = np.asarray(chi[1:]).reshape(len(chi) - 1, -1)[:, pixels]
     return (
@@ -3710,7 +3721,7 @@ def _transfer_node_step(
 
     The table is contracted at each node's mu (contract_transfer) on a radius axis, r = 0 taking
     the first node's, and solved as a trapped slab (linear in r between the nodes): the
-    closure of "metal" and "cuda", which have no AK_DEFECT_WEIGHTS.
+    closure of "cuda", which has no AK_DEFECT_WEIGHTS, and the tests' reference.
     """
     grid = medium.grid
     radius = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
@@ -3751,12 +3762,12 @@ def _transfer_chi_map(
 ) -> tuple[Array, SlabState]:
     """chi_map of a medium whose table has the excitation transfer: mu closed on the slab.
 
-    "native" and "jax" close mu on every in-cell window pixel (_transfer_pixel_step), on a
-    plane or radial grid; the other methods on at most TRANSFER_NODES radii of a radial grid
+    "native", "metal" and "jax" close mu on every in-cell window pixel (_transfer_pixel_step),
+    on a plane or radial grid; "cuda" on at most TRANSFER_NODES radii of a radial grid
     (_transfer_node_step). The closure is _transfer_closure's.
 
     Raises:
-        NotImplementedError: For "metal" or "cuda" on a plane grid.
+        NotImplementedError: For "cuda" on a plane grid.
         RuntimeError: As _transfer_closure.
     """
     grid = medium.grid
@@ -3765,14 +3776,14 @@ def _transfer_chi_map(
     ).ravel()
     cell = medium.transport.cell_radius
     match method:
-        case "native" | "jax":
+        case "native" | "metal" | "jax":
             closure = (_transfer_pixel_step, np.flatnonzero(radius < cell))
         case _ if isinstance(grid, RadialGrid):
             closure = (_transfer_node_step, _transfer_pixels(radius, cell))
         case _:
             raise NotImplementedError(
                 f"method {method!r} closes the excitation transfer on a radial grid only: use "
-                "'native' or 'jax' on a plane grid, or build the table from "
+                "'native', 'metal' or 'jax' on a plane grid, or build the table from "
                 "collision_rates(..., transfer=False)"
             )
     return _transfer_closure(
