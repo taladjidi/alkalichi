@@ -117,7 +117,7 @@ EXACT_TOLERANCE = (
 RADIAL_CLOSED_FORM_RTOL = (
     1e-12  # closed mu against the closed form; measured 2.2e-16, native and jax
 )
-RADIAL_ITERATED_ATOL = EXACT_TOLERANCE  # per atom; the shifted-start closure stops at a change of 0.1 x EXACT_TOLERANCE (TRANSFER_CLOSURE_SHARE): measured error 1.6e-11 native, <1e-15 jax (M3 Max, 2026-12-17)
+RADIAL_ITERATED_ATOL = EXACT_TOLERANCE  # per atom; the shifted-start closure stops at a change of TRANSFER_CLOSURE_SHARE x EXACT_TOLERANCE: measured error 1.6e-11 native, <1e-15 jax (M3 Max, 2026-12-17)
 RADIAL_METHODS = [
     pytest.param(
         "native",
@@ -538,6 +538,9 @@ def test_transfer_start_predictor(two_level, monkeypatch, method):
     b: from a prior field PREDICTOR_OFFSET off its fixed point, _transfer_start gives the new
     fixed point plus that offset on the same nodes, and the new fixed point alone on other nodes.
     c: chi_map from the first state at the top intensity converges in one iteration to the second field.
+    d: a prior whose field is the fixed point minus a known drift, with that drift recorded, starts on
+    the fixed point: one solve, and the new drift is the known one; without the drift it iterates and records the same drift (the converged field's distance from the start without drift);
+    restart() zeroes the drift and keeps the field.
     """
     medium, _, _ = two_level_radial_medium(two_level, monkeypatch)
     size = TWO_LEVEL_GRID.r.size
@@ -556,14 +559,17 @@ def test_transfer_start_predictor(two_level, monkeypatch, method):
         transfer=first.transfer._replace(field=first.transfer.field + offset)
     )
     kept = nonlocal_chi._transfer_start(
-        medium.table, prior, second.transfer.radius, second.transfer.intensity
-    )
+        medium.table,
+        nonlocal_chi._transfer_prior(prior, second.transfer.radius),
+        second.transfer.intensity,
+    )[0]
     np.testing.assert_allclose(
         kept, second.transfer.field + offset, rtol=0, atol=RADIAL_ITERATED_ATOL
     )
-    cold = nonlocal_chi._transfer_start(
-        medium.table, prior, 2 * second.transfer.radius, second.transfer.intensity
-    )
+    assert nonlocal_chi._transfer_prior(prior, 2 * second.transfer.radius) is None
+    cold = nonlocal_chi._transfer_start(medium.table, None, second.transfer.intensity)[
+        0
+    ]
     np.testing.assert_allclose(
         cold, second.transfer.field, rtol=0, atol=RADIAL_ITERATED_ATOL
     )
@@ -577,6 +583,42 @@ def test_transfer_start_predictor(two_level, monkeypatch, method):
         rtol=0,
         atol=RADIAL_ITERATED_ATOL,
     )
+    assert not first.transfer.drift.any()
+    drifted = second.transfer._replace(
+        field=second.transfer.field - offset, drift=offset
+    )
+    _, extrapolated = chi_map(
+        medium,
+        top,
+        initial=second._replace(transfer=drifted),
+        tolerance=EXACT_TOLERANCE,
+        method=method,
+    )
+    assert extrapolated.transfer.iterations == 1
+    np.testing.assert_allclose(
+        extrapolated.transfer.field,
+        second.transfer.field,
+        rtol=0,
+        atol=RADIAL_ITERATED_ATOL,
+    )
+    np.testing.assert_allclose(
+        extrapolated.transfer.drift, offset, rtol=0, atol=RADIAL_ITERATED_ATOL
+    )
+    still = drifted._replace(drift=np.zeros_like(offset))
+    _, iterated = chi_map(
+        medium,
+        top,
+        initial=second._replace(transfer=still),
+        tolerance=EXACT_TOLERANCE,
+        method=method,
+    )
+    assert iterated.transfer.iterations > 1
+    np.testing.assert_allclose(
+        iterated.transfer.drift, offset, rtol=0, atol=RADIAL_ITERATED_ATOL
+    )
+    restarted = second._replace(transfer=drifted).restart().transfer
+    assert not restarted.drift.any()
+    np.testing.assert_array_equal(restarted.field, drifted.field)
 
 
 def test_table_dispatch_and_refusals():

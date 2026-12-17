@@ -68,8 +68,11 @@ PLANE_RADIAL_RTOL = 4e-3  # max |d chi_plane - d chi_radial| / max |d chi_radial
 TRANSFER_SLACK = 1.1  # the transfer's plane-radial difference over that without it, at most (measured 0.94 native, 0.91 jax)
 METHODS = ["native", "jax", pytest.param("metal", marks=needs_metal)]
 LIBRARY_METHODS = ["native", pytest.param("metal", marks=needs_metal)]
-CLOSURE_SPREAD = 4  # two closures stopped at a change below TRANSFER_CLOSURE_SHARE x SOLVE_TOLERANCE differ by up to 2 q / (1 - q) of it, q ~ 0.67 the closure's contraction on SLAB_GRID; measured 2.1 (metal against native, the native closure 2e-6 off its fixed point at 7 solves, M3 Max 2026-12-17)
-METAL_CHI_SHARE = SOLVE_TOLERANCE  # max |chi_metal - chi_native| / max |chi_native - chi(I = 0)|; measured 2.6e-6 radial (the native closure 2e-6 off its fixed point), 8.5e-7 plane (M3 Max 2026-12-17)
+TIGHT_TOLERANCE = (
+    0.1 * SOLVE_TOLERANCE
+)  # chi_map tolerance of the closure comparisons: the closure's inner tolerances their bounds were measured at (slab 1e-2, closure 1e-1 of SOLVE_TOLERANCE, the shares before TRANSFER_SLAB_SHARE 1e-1 and TRANSFER_CLOSURE_SHARE 1)
+CLOSURE_SPREAD = 4  # two closures stopped at a change below TRANSFER_CLOSURE_SHARE x TIGHT_TOLERANCE differ by up to 2 q / (1 - q) of it, q ~ 0.67 the closure's contraction on SLAB_GRID; measured 2.1 (metal against native, the native closure 2e-6 off its fixed point at 7 solves, M3 Max 2026-12-17)
+METAL_CHI_SHARE = SOLVE_TOLERANCE  # max |chi_metal - chi_native| / max |chi_native - chi(I = 0)|; measured 2.6e-6 radial (the native closure 2e-6 off its fixed point), 8.5e-7 plane, closures at TIGHT_TOLERANCE (M3 Max 2026-12-17)
 TWO_LEVEL_AXIS = np.linspace(
     -6e-3, 6e-3, 8
 )  # m; plane window of the two-level slab, every pixel in the cell
@@ -182,14 +185,17 @@ def test_weights_closure_is_the_node_closure(method):
     transport = default_transport(table)
     intensity = beam(SLAB_GRID)
     _, state = chi_map(
-        nonlocal_medium(SLAB_GRID, table, transport), intensity, method=method
+        nonlocal_medium(SLAB_GRID, table, transport),
+        intensity,
+        tolerance=TIGHT_TOLERANCE,
+        method=method,
     )
     pixels = nonlocal_chi._transfer_pixels(SLAB_GRID.r, transport.cell_radius)
     assert np.array_equal(pixels, np.flatnonzero(SLAB_GRID.r < transport.cell_radius))
     _, reference = nonlocal_chi._transfer_closure(
         nonlocal_medium(SLAB_GRID, table, transport),
         intensity,
-        (None, SOLVE_TOLERANCE),
+        (None, TIGHT_TOLERANCE),
         method,
         (nonlocal_chi._transfer_node_step, pixels),
     )
@@ -199,7 +205,7 @@ def test_weights_closure_is_the_node_closure(method):
         state.transfer.field,
         reference.transfer.field,
         rtol=0,
-        atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * SOLVE_TOLERANCE,
+        atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * TIGHT_TOLERANCE,
     )
 
 
@@ -324,10 +330,16 @@ def test_metal_closure_is_the_cpu_closure(case):
     table = transfer_table()
     transport = default_transport(table)
     chi, state = chi_map(
-        nonlocal_medium(grid, table, transport), intensity, method="native"
+        nonlocal_medium(grid, table, transport),
+        intensity,
+        tolerance=TIGHT_TOLERANCE,
+        method="native",
     )
     got, metal = chi_map(
-        nonlocal_medium(grid, table, transport), intensity, method="metal"
+        nonlocal_medium(grid, table, transport),
+        intensity,
+        tolerance=TIGHT_TOLERANCE,
+        method="metal",
     )
     dark, _ = chi_map(
         nonlocal_medium(grid, table, transport),
@@ -339,7 +351,7 @@ def test_metal_closure_is_the_cpu_closure(case):
         metal.transfer.field,
         state.transfer.field,
         rtol=0,
-        atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * SOLVE_TOLERANCE,
+        atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * TIGHT_TOLERANCE,
     )
     change = np.max(np.abs(np.asarray(chi) - np.asarray(dark)))
     share = np.max(np.abs(np.asarray(got) - np.asarray(chi))) / change

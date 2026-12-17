@@ -100,9 +100,9 @@ TRANSFER_ANDERSON_DEPTH = (
 TRANSFER_CLOSURE_ITERATIONS = (
     30  # slab solves of a transfer closure before RuntimeError (design_main.md 3)
 )
-TRANSFER_SLAB_SHARE = 1e-2  # slab tolerance inside a transfer closure over chi_map's tolerance, as TRAPPING_SLAB_SHARE
+TRANSFER_SLAB_SHARE = 1e-1  # slab tolerance inside a transfer closure over chi_map's tolerance. With TRANSFER_CLOSURE_SHARE 1, the closed chi's distance to a 10x tighter closure, against a transfer-free slab's at tolerance 1e-5 to one at 1e-7 (of max|chi - chi0|): after an 8-slab march losing 1 % of the power per slab 4.1e-6 against 1.4e-5 (plane 256^2 at 50 um) and 5.9e-6 against 1.4e-5 (radial 1024); cold 1.1e-5 against 4.7e-6 and 1.5e-5 against 1.6e-5; shares 1, 1 give 6.9e-5 after the march on the radial grid. 0.61 s per plane slab against 2.27 s at shares 1e-2, 1e-1 without the drift (native CPU, M3 Max, 150 C, -2.5 GHz, 5 W, 2026-12-17)
 TRANSFER_BASE_TERMS = 1  # base terms of a transfer slab's table (native.slab_create n_base): X_i, then its 2 n_F - 1 slopes dX_i/dd_j (TransferTerms, _transfer_tables)
-TRANSFER_CLOSURE_SHARE = 1e-1  # closure tolerance over chi_map's tolerance: max |mu(slab at mu) - mu| per atom on the transfer nodes (Doppler weights summing to ~1)
+TRANSFER_CLOSURE_SHARE = 1.0  # closure tolerance over chi_map's tolerance: max |mu(slab at mu) - mu| per atom on the transfer nodes (Doppler weights summing to ~1); measured with TRANSFER_SLAB_SHARE
 TRAPPING_BACKTRACK = 0.5  # factor of each shrinking; Phi(R) > 0 as R -> 0 (laser-excited emission alone), so the start rates shrink to where Phi is positive
 SLAB_LIBRARIES = {
     "native": native,
@@ -293,7 +293,7 @@ class SlabState(NamedTuple):
             next slab's start; None without trapping. restart() keeps its rates and
             Jacobian and zeroes its drift: no extrapolation spans the change of spacing.
         transfer: The closed excitation-transfer mean fields of the slab (TransferClosure), the
-            next slab's start, kept by restart(); None on a table without the transfer.
+            next slab's start; restart() keeps its fields and zeroes its drift; None on a table without the transfer.
     """
 
     deviation: Array | np.ndarray | cuda.DeviceArray
@@ -316,15 +316,23 @@ class SlabState(NamedTuple):
         Returns:
             The state with no history and only its own slab's intensity sum (the older sums
             belong to the old spacing); a trapped slab's closure keeps its rates and Jacobian
-            and loses its drift (TrappingClosure).
+            and loses its drift (TrappingClosure); a transfer closure keeps its fields and loses its drift (TransferClosure).
         """
         closure = (
             None
             if self.trapping is None
             else self.trapping._replace(drift=np.zeros_like(self.trapping.drift))
         )
+        transfer = (
+            None
+            if self.transfer is None
+            else self.transfer._replace(drift=np.zeros_like(self.transfer.drift))
+        )
         return self._replace(
-            history=(), intensity_sums=self.intensity_sums[:1], trapping=closure
+            history=(),
+            intensity_sums=self.intensity_sums[:1],
+            trapping=closure,
+            transfer=transfer,
         )
 
 
@@ -3335,7 +3343,10 @@ class TransferClosure(NamedTuple):
             ("native", "metal" and "jax", _transfer_pixel_step), else at most TRANSFER_NODES of them on
             a radial grid (_transfer_node_step). A next slab on other nodes starts cold.
         intensity: I on the nodes, W/m^2, (n,): a next slab on the same nodes starts from
-            field + mu*(I_next) - mu*(I) (_transfer_start).
+            field + mu*(I_next) - mu*(I) + drift (_transfer_start).
+        drift: The nonlocal remainder field - mu*(I) of this slab minus that of the slab it
+            started from, (n, 2, n_F); 0 on a slab started cold. The next slab starts from
+            field + mu*(I_next) - mu*(I) + drift (_transfer_start); SlabState.restart() zeroes it.
         change: max |mu(slab at field) - field| of the last slab solve.
         iterations: Slab solves of the closure.
         seconds: Wall time of the closure, s.
@@ -3344,6 +3355,7 @@ class TransferClosure(NamedTuple):
     field: np.ndarray
     radius: np.ndarray
     intensity: np.ndarray
+    drift: np.ndarray
     change: float
     iterations: int
     seconds: float
@@ -3388,26 +3400,33 @@ def _tier1_fields(table: PumpingTable, intensity: np.ndarray) -> np.ndarray:
     return np.asarray(interpolate_rows(reference, index, weight))
 
 
-def _transfer_start(
-    table: PumpingTable,
-    initial: SlabState | None,
-    radius: np.ndarray,
-    intensity: np.ndarray,
-) -> np.ndarray:
-    """The closure's first mean fields on its nodes (radius, intensity), (n, 2, n_F).
-
-    mu*(I) of the table; from an initial state closed on the same nodes, its field moved by
-    mu*(I) - mu*(I_prev), the change of the local fixed point between the slabs.
-    """
+def _transfer_prior(
+    initial: SlabState | None, radius: np.ndarray
+) -> TransferClosure | None:
+    """The initial state's closure when it closed the same nodes (radius), else None: a cold start."""
     prior = None if initial is None else initial.transfer
     if prior is None or not np.array_equal(prior.radius, radius):
-        return _tier1_fields(table, intensity)
+        return None
     else:
-        return (
-            prior.field
-            + _tier1_fields(table, intensity)
-            - _tier1_fields(table, prior.intensity)
-        )
+        return prior
+
+
+def _transfer_start(
+    table: PumpingTable, prior: TransferClosure | None, intensity: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The closure's first mean fields on its nodes, and those fields without the drift, each (n, 2, n_F).
+
+    Cold (prior None): mu*(I) of the table, twice. From a prior closure on the same nodes
+    (_transfer_prior): moved = prior.field + mu*(I) - mu*(I_prev), the prior field moved by the
+    change of the local fixed point, and the start moved + prior.drift: the nonlocal remainder
+    mu - mu*(I) extrapolated linearly in the slab index.
+    """
+    local = _tier1_fields(table, intensity)
+    if prior is None:
+        return local, local
+    else:
+        moved = prior.field + local - _tier1_fields(table, prior.intensity)
+        return moved + prior.drift, moved
 
 
 def _transfer_fields(
@@ -3807,7 +3826,7 @@ def _transfer_closure(
     Each iteration solves the slab at mu (closure's step, at TRANSFER_SLAB_SHARE x tolerance,
     warm from the last solve) and reads mu back on the nodes; Anderson mixing (_anderson) takes
     the next mu, until max |mu(slab) - mu| <= TRANSFER_CLOSURE_SHARE x tolerance. The start is
-    _transfer_start's. chi and the deviation are those of the returned mu.
+    _transfer_start's; the closed mu's distance from the start without its drift is the next slab's drift (TransferClosure). chi and the deviation are those of the returned mu.
 
     Args:
         medium: The medium.
@@ -3829,7 +3848,8 @@ def _transfer_closure(
         crop(grid.radius(), grid.window_shape(), tuple(grid.offset))
     ).ravel()[pixels]
     local = intensity.ravel()[pixels]
-    field = _transfer_start(medium.table, initial, radius, local)
+    prior = _transfer_prior(initial, radius)
+    field, moved = _transfer_start(medium.table, prior, local)
     solve_start, fields, images = initial, [], []
     for iteration in range(1, TRANSFER_CLOSURE_ITERATIONS + 1):
         chi, state, image = step(
@@ -3843,8 +3863,15 @@ def _transfer_closure(
         )
         change = float(np.max(np.abs(image - field), initial=0.0))
         if change <= TRANSFER_CLOSURE_SHARE * tolerance:
+            drift = np.zeros_like(field) if prior is None else field - moved
             record = TransferClosure(
-                field, radius, local, change, iteration, time.perf_counter() - clock
+                field,
+                radius,
+                local,
+                drift,
+                change,
+                iteration,
+                time.perf_counter() - clock,
             )
             closed = _next_state(
                 initial,
