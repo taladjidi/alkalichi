@@ -414,6 +414,7 @@ def slab_create(
     convolution=None,
     weight=None,
     block=0,
+    n_base=0,
 ) -> int:
     """Create the operator A M y of one slab medium on the GPU (ak_slab_create).
 
@@ -435,12 +436,15 @@ def slab_create(
             (native.slab_create); its leaves a multiple of 64 pixels.
         weight: Its dwell time's area weight on the box [Bx, By], or None.
         block: Its coarse block's pixels, the first ones, g * block <= 2048.
+        n_base: With n_base >= 1, a slab of per-pixel term weights (AK_DEFECT_WEIGHTS,
+            native.slab_create); 0 for node interpolation.
 
     Returns:
         The slab id of the CUDA library; free it with `slab_destroy`.
 
     Raises:
-        ValueError: If the arrays' shapes do not fit together or the multiplier is not even.
+        ValueError: If the arrays' shapes do not fit together, the multiplier is not even or
+            n_base < 0.
         RuntimeError: If the library is not available, or ak_slab_create fails (status named;
             AK_E_SHAPE for nodes that do not start at 0 or are not increasing and finite; out
             of device memory names the remedies).
@@ -457,6 +461,7 @@ def slab_create(
         convolution=convolution,
         weight=weight,
         block=block,
+        n_base=n_base,
     )
 
 
@@ -496,7 +501,8 @@ def slab_solve(
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
             intensity, as native.slab_prepare).
         intensity: I on the window [Wx, Wy], or [2, Wx, Wy] (I_f, I_d) for a slab of two
-            axes, W/m^2: a host array, or a float64 C-contiguous device array
+            axes, or [1 + 2K, Wx, Wy] (I, then the term weights) for one of term weights
+            (native.slab_solve), W/m^2: a host array, or a float64 C-contiguous device array
             (__cuda_array_interface__). The solve runs on the stream that
             interface reports and has finished on return (chi reports no stream): work that
             fills the intensity on another stream must have finished before the call.

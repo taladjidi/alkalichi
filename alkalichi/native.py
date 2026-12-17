@@ -1815,7 +1815,7 @@ def _create_slab(
         convolution: G * in HODLR form over the box pixels (CPU and Metal libraries), else None.
         weight: The area weight of the dwell time on the box (CPU and Metal), else None.
         block: Pixels of the solve's coarse block (CPU and Metal, with a convolution), else 0.
-        n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (CPU and Metal libraries; generator
+        n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (any library; generator
             [n_nodes, K, V, g, g], no defect_nodes); 0 for AK_DEFECT_INTERPOLATE.
 
     Returns:

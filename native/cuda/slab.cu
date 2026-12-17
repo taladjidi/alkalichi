@@ -114,7 +114,10 @@ void build_device(CudaSlab& s, const ak_slab_medium& m) {
     s.device.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), stream);
     s.device.node_index = device<int32_t>(s.window_x * s.window_y);
     s.device.node_weight = device<double>(s.window_x * s.window_y);
-    if (s.n_defect > 1) {
+    if (s.weights) {
+        s.device.defect_weight = device<double>(2 * s.n_defect * s.window_x * s.window_y);
+        s.device.narrow_weight = device<float>(2 * s.n_defect * s.window_x * s.window_y);
+    } else if (s.n_defect > 1) {
         s.device.defect_nodes = device_copy(s.defect_nodes.data(), s.n_defect, stream);
         s.device.defect_weight = device<double>(s.window_x * s.window_y);
     }

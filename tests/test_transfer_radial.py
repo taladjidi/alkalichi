@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import native, nonlocal_chi, pumping
-from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.ballistic import radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
@@ -39,6 +39,7 @@ from conftest import (
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     gaussian,
+    needs_cuda,
     needs_metal,
     transit_rate,
 )
@@ -53,7 +54,7 @@ TABLE_GRID = {
 }  # W/m^2; nodes 0, 1e3, 1e4, 1e5, 1e6
 LOCAL_GRID = radial_grid(
     64, 25e-3
-)  # m; in-cell pixels each a transfer node (TRANSFER_NODES); "metal" needs 64 radial nodes (leaf of 64)
+)  # m; "metal" and "cuda" need 64 radial nodes (leaf of 64)
 SLAB_GRID = radial_grid(64, 25e-3)  # m; radial grid of the transported slabs
 NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value
 EXACT_TOLERANCE = 1e-10  # chi_map tolerance of the exact-limit check
@@ -90,7 +91,11 @@ RADIAL_METHODS = [
     ),
     "jax",
 ]  # chi_map solvers of a radial grid (test_nonlocal_chi.py)
-LOCAL_METHODS = [*RADIAL_METHODS, pytest.param("metal", marks=needs_metal)]
+LOCAL_METHODS = [
+    *RADIAL_METHODS,
+    pytest.param("metal", marks=needs_metal),
+    pytest.param("cuda", marks=needs_cuda),
+]
 
 
 @functools.cache
@@ -369,16 +374,9 @@ def test_transfer_closure_limit_raises(monkeypatch):
 
 
 def test_transfer_refusals(monkeypatch):
-    """A plane grid by "cuda" (no per-pixel weights), trapping, fine intensities and two-beam tables refuse the transfer, naming the opt-out."""
+    """Trapping, fine intensities and two-beam tables refuse the transfer, naming the opt-out."""
     table = transfer_table()
     transport = default_transport(table)
-    axis = np.linspace(-1e-3, 1e-3, 4)
-    plane = nonlocal_medium(plane_grid(axis, axis, CELL_RADIUS), table, transport)
-    # refused before the library is reached
-    with pytest.raises(NotImplementedError, match=r"transfer=False"):
-        nonlocal_chi._dispatch_chi_map(
-            plane, np.zeros((axis.size, axis.size)), None, SOLVE_TOLERANCE, "cuda"
-        )
     with pytest.raises(NotImplementedError, match=r"transfer=False"):
         nonlocal_medium(SLAB_GRID, table, transport, trapping=object())
     medium = nonlocal_medium(SLAB_GRID, table, transport)

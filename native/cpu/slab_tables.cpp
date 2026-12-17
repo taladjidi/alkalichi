@@ -27,10 +27,10 @@ bool terms_valid(const ak_slab_medium& m) {
     return m.n_defect_nodes <= AK_SLAB_MAX_TERMS && m.n_base >= 1 && m.n_base <= m.n_defect_nodes;
 }
 
-ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dense, bool weights) {
+ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dense) {
     const bool weighted = m.defect_mode == AK_DEFECT_WEIGHTS;
     if (m.n_defect_nodes < 1 || (m.defect_mode != AK_DEFECT_INTERPOLATE && !weighted) ||
-        (weighted && (!weights || !terms_valid(m)))) {
+        (weighted && !terms_valid(m))) {
         return AK_E_SHAPE;
     }
     const bool defect = m.n_defect_nodes != 1 && !weighted; // its nodes are read
@@ -224,9 +224,8 @@ void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool accepts_dense,
-                       bool weights) {
-    const ak_status checked = check_medium(m, two_axes, accepts_dense, weights);
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool accepts_dense) {
+    const ak_status checked = check_medium(m, two_axes, accepts_dense);
     if (checked != AK_OK) {
         return checked;
     }

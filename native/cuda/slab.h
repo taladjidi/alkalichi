@@ -8,6 +8,7 @@
 
 #include "alkalichi/backend.h"
 #include "device.h"
+#include "slab_pixel.h"
 #include "slab_tables.h"
 #include "sweeps.h"
 
@@ -29,6 +30,27 @@ constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1;
 // The complex type of a box in real type T: double2 (cufftDoubleComplex) or float2 (cufftComplex).
 template <class T> using Complex = std::conditional_t<std::is_same_v<T, float>, float2, double2>;
 
+// The per-pixel term weights of a slab of AK_DEFECT_WEIGHTS (slab_pixel.h Weighted), set by
+// lookup_nodes: a_k at [2k][Wx][Wy], b_k at [2k + 1][Wx][Wy], in float64 and float32.
+struct TermWeights {
+    const double* wide = nullptr;
+    const float* narrow = nullptr;
+    int64_t stride = 0;            // Wx Wy
+    int64_t terms = 0, n_base = 0; // K and the bases; n_base 0: no term weights
+};
+
+// The first n terms of window pixel w, `low` its node i's first term on a table of `size` entries
+// per node and term, with the weights of the solve's precision T.
+template <class T>
+__device__ inline Weighted<T> weighted(const TermWeights& tw, const T* low, int64_t size, int64_t n,
+                                       int64_t w) {
+    if constexpr (std::is_same_v<T, float>) {
+        return {low, tw.terms * size, size, n, tw.narrow + w, tw.stride};
+    } else {
+        return {low, tw.terms * size, size, n, tw.wide + w, tw.stride};
+    }
+}
+
 // What every pixel kernel reads, by value.
 struct Geometry {
     int64_t box_y = 0, plane = 0; // plane = Bx By
@@ -40,16 +62,19 @@ struct Geometry {
     const int32_t* node_index = nullptr;   // [Wx][Wy] flat node i n_defect + k
     const double* node_weight = nullptr;   // [Wx][Wy] t, along the I_f nodes
     const double* defect_weight = nullptr; // [Wx][Wy] u, along the I_d nodes; null with one axis
+    TermWeights terms;                     // AK_DEFECT_WEIGHTS: node_index is i K
 };
 
 // Device copies of the nodes (SlabTables nodes, defect_nodes) and the window's interpolation; the
-// defect arrays are allocated with two intensity axes only.
+// defect arrays are allocated with two intensity axes only, the term weights with AK_DEFECT_WEIGHTS
+// only.
 struct DeviceTables {
     Device<double> nodes;
     Device<double> defect_nodes;  // [n_defect]
     Device<int32_t> node_index;   // [Wx][Wy] set by prepare (lookup_nodes)
     Device<double> node_weight;   // [Wx][Wy]
-    Device<double> defect_weight; // [Wx][Wy]
+    Device<double> defect_weight; // [Wx][Wy] u, or [2K][Wx][Wy] the term weights a_k, b_k
+    Device<float> narrow_weight;  // [2K][Wx][Wy] the term weights in float32
 };
 
 // Device copies of the class blocks (SlabTables generator, outside, inverse, inverse_outside) in
@@ -127,8 +152,11 @@ void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
 // arithmetic (double or float); every deviation delta is float64.
 Geometry geometry(const CudaSlab& s);
-// node_index and node_weight (and defect_weight with two axes) of every window pixel from the
-// intensity [axes][Wx][Wy] (device), as native/cpu/slab.cpp lookup_nodes.
+// The slab's term weights on the device (TermWeights), n_base 0 unless AK_DEFECT_WEIGHTS.
+TermWeights term_weights(const CudaSlab& s);
+// node_index and node_weight (and defect_weight with two axes, the term weights with
+// AK_DEFECT_WEIGHTS) of every window pixel from the intensity [axes][Wx][Wy] (device), as
+// native/cpu/slab.cpp lookup_nodes.
 void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
 // The drive strength sqrt(sum_v |(S - S0) p_th|^2) [Wx][Wy] of every window pixel of a slab of two
 // axes, in float64 with S interpolated at the pixel (as native/cpu/slab_operator.h drive_strength):

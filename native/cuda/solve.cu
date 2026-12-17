@@ -307,6 +307,16 @@ const double* on_device(const double* src, int64_t count, cudaStream_t stream,
     }
 }
 
+// The intensity's [Wx][Wy] maps: I, then I_d with two axes or the 2K term weights (backend.h
+// ak_slab_problem).
+int64_t intensity_maps(const CudaSlab& s) {
+    if (s.weights) {
+        return 1 + 2 * s.n_defect;
+    } else {
+        return s.n_defect > 1 ? 2 : 1;
+    }
+}
+
 // The problem's arrays the kernels read, on the device: readout and trace as given when on the
 // device already.
 struct ProblemTables {
@@ -314,8 +324,7 @@ struct ProblemTables {
     const double* readout; // n_readouts tables
     const double* trace;
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
-        : intensity(
-              device_copy(p.intensity, (s.n_defect > 1 ? 2 : 1) * s.window_x * s.window_y, stream)),
+        : intensity(device_copy(p.intensity, intensity_maps(s) * s.window_x * s.window_y, stream)),
           thermal(device_copy(p.thermal, s.n_ground, stream)),
           readout(on_device(p.readout, AK_COMPLEX_PARTS * p.n_readouts * table_size(s), stream,
                             readout_copy)),
@@ -422,7 +431,7 @@ double slab_dwell_time(const CudaSlab& s, const ak_context& ctx, const double* i
 // needs the window's interpolation first (as native/cpu/slab_solve.cpp solve).
 double prepare_solve(CudaSlab& s, const ak_context& ctx, const ProblemTables& tables) {
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
-    if (s.n_defect > 1) {
+    if (s.n_defect > 1 && !s.weights) {
         lookup_nodes(s, stream, tables.intensity.get());
         const Device<double> strength = device<double>(s.window_x * s.window_y);
         drive_strength(s, stream, s.wide_drive.get(), strength.get());

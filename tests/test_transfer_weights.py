@@ -31,6 +31,7 @@ from conftest import (
     SYNTHETIC_TRACE,
     gaussian,
     lab_detuning,
+    needs_cuda,
     needs_metal,
     synthetic_case,
     transit_rate,
@@ -66,13 +67,17 @@ RADIAL_REFERENCE = radial_grid(
 )  # m; radial grid the plane window is compared with
 PLANE_RADIAL_RTOL = 4e-3  # max |d chi_plane - d chi_radial| / max |d chi_radial| on TABLE_GRID's 5 nodes; measured 3.15e-3 off and 2.95e-3 on, native, 3.24e-3 and 2.95e-3 jax (M3 Max 2026-12-17)
 TRANSFER_SLACK = 1.1  # the transfer's plane-radial difference over that without it, at most (measured 0.94 native, 0.91 jax)
-METHODS = ["native", "jax", pytest.param("metal", marks=needs_metal)]
-LIBRARY_METHODS = ["native", pytest.param("metal", marks=needs_metal)]
+GPU_METHODS = [
+    pytest.param("metal", marks=needs_metal),
+    pytest.param("cuda", marks=needs_cuda),
+]
+METHODS = ["native", "jax", *GPU_METHODS]
+LIBRARY_METHODS = ["native", *GPU_METHODS]
 TIGHT_TOLERANCE = (
     0.1 * SOLVE_TOLERANCE
 )  # chi_map tolerance of the closure comparisons: the closure's inner tolerances their bounds were measured at (slab 1e-2, closure 1e-1 of SOLVE_TOLERANCE, the shares before TRANSFER_SLAB_SHARE 1e-1 and TRANSFER_CLOSURE_SHARE 1)
 CLOSURE_SPREAD = 4  # two closures stopped at a change below TRANSFER_CLOSURE_SHARE x TIGHT_TOLERANCE differ by up to 2 q / (1 - q) of it, q ~ 0.67 the closure's contraction on SLAB_GRID; measured 2.1 (metal against native, the native closure 2e-6 off its fixed point at 7 solves, M3 Max 2026-12-17)
-METAL_CHI_SHARE = SOLVE_TOLERANCE  # max |chi_metal - chi_native| / max |chi_native - chi(I = 0)|; measured 2.6e-6 radial (the native closure 2e-6 off its fixed point), 8.5e-7 plane, closures at TIGHT_TOLERANCE (M3 Max 2026-12-17)
+GPU_CHI_SHARE = SOLVE_TOLERANCE  # max |chi_gpu - chi_native| / max |chi_native - chi(I = 0)|; measured metal 2.6e-6 radial (the native closure 2e-6 off its fixed point), 8.5e-7 plane, closures at TIGHT_TOLERANCE (M3 Max 2026-12-17); cuda 2.5e-6 radial, 2.9e-7 plane (RTX 3050 2026-12-17)
 TWO_LEVEL_AXIS = np.linspace(
     -6e-3, 6e-3, 8
 )  # m; plane window of the two-level slab, every pixel in the cell
@@ -190,8 +195,7 @@ def test_weights_closure_is_the_node_closure(method):
         tolerance=TIGHT_TOLERANCE,
         method=method,
     )
-    pixels = nonlocal_chi._transfer_pixels(SLAB_GRID.r, transport.cell_radius)
-    assert np.array_equal(pixels, np.flatnonzero(SLAB_GRID.r < transport.cell_radius))
+    pixels = np.flatnonzero(SLAB_GRID.r < transport.cell_radius)
     _, reference = nonlocal_chi._transfer_closure(
         nonlocal_medium(SLAB_GRID, table, transport),
         intensity,
@@ -305,14 +309,14 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
     assert ratio <= RADIAL_ITERATED_ATOL, ratio
 
 
-@needs_metal
-def test_two_level_radial_closed_form_metal(two_level, monkeypatch):
-    """test_two_level_radial_closed_form on the Metal weights slab, on SLAB_GRID: Metal's radial leaves take 64 rows (TWO_LEVEL_GRID has 8)."""
+@pytest.mark.parametrize("method", GPU_METHODS)
+def test_two_level_radial_closed_form_gpu(two_level, monkeypatch, method):
+    """test_two_level_radial_closed_form on a GPU weights slab, on SLAB_GRID: GPU radial leaves take 64 rows (TWO_LEVEL_GRID has 8)."""
     monkeypatch.setattr(test_transfer, "TWO_LEVEL_GRID", SLAB_GRID)
-    test_two_level_radial_closed_form(two_level, monkeypatch, "metal")
+    test_two_level_radial_closed_form(two_level, monkeypatch, method)
 
 
-def _metal_grids():
+def _gpu_grids():
     """SLAB_GRID and a PLANE_POINTS plane window of the 5 W beam: (grid, intensity)."""
     x = (np.arange(PLANE_POINTS) - (PLANE_POINTS - 1) / 2) * (
         OWNER_WINDOW_WIDTH / PLANE_POINTS
@@ -322,11 +326,11 @@ def _metal_grids():
     return [(SLAB_GRID, beam(SLAB_GRID)), (plane, gaussian(radius, OWNER_POWER, WAIST))]
 
 
-@needs_metal
+@pytest.mark.parametrize("method", GPU_METHODS)
 @pytest.mark.parametrize("case", [0, 1], ids=["radial", "plane"])
-def test_metal_closure_is_the_cpu_closure(case):
-    """The float32 Metal weights closure is the CPU float64 one: mu within CLOSURE_SPREAD closure tolerances, chi within METAL_CHI_SHARE of the beam's change."""
-    grid, intensity = _metal_grids()[case]
+def test_gpu_closure_is_the_cpu_closure(case, method):
+    """A float32 GPU weights closure is the CPU float64 one: mu within CLOSURE_SPREAD closure tolerances, chi within GPU_CHI_SHARE of the beam's change."""
+    grid, intensity = _gpu_grids()[case]
     table = transfer_table()
     transport = default_transport(table)
     chi, state = chi_map(
@@ -335,27 +339,27 @@ def test_metal_closure_is_the_cpu_closure(case):
         tolerance=TIGHT_TOLERANCE,
         method="native",
     )
-    got, metal = chi_map(
+    got, gpu = chi_map(
         nonlocal_medium(grid, table, transport),
         intensity,
         tolerance=TIGHT_TOLERANCE,
-        method="metal",
+        method=method,
     )
     dark, _ = chi_map(
         nonlocal_medium(grid, table, transport),
         np.zeros_like(intensity),
         method="native",
     )
-    assert state.transfer is not None and metal.transfer is not None
+    assert state.transfer is not None and gpu.transfer is not None
     np.testing.assert_allclose(
-        metal.transfer.field,
+        gpu.transfer.field,
         state.transfer.field,
         rtol=0,
         atol=CLOSURE_SPREAD * TRANSFER_CLOSURE_SHARE * TIGHT_TOLERANCE,
     )
     change = np.max(np.abs(np.asarray(chi) - np.asarray(dark)))
     share = np.max(np.abs(np.asarray(got) - np.asarray(chi))) / change
-    assert share <= METAL_CHI_SHARE, share
+    assert share <= GPU_CHI_SHARE, share
 
 
 def _recorded(raw: list, off_rows, medium, field):

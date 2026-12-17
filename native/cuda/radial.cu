@@ -53,6 +53,7 @@ struct Nodes {
     const double* weight; // [Wx][Wy] t
     const double* defect; // [Wx][Wy] u; null with one axis
     int64_t n_defect, g, class_block;
+    TermWeights terms; // AK_DEFECT_WEIGHTS: index is i K
 };
 
 // What the solve's kernels read, by value.
@@ -94,13 +95,16 @@ template <class T> struct Active {
 
 __device__ int64_t thread_index() { return int64_t{blockIdx.x} * blockDim.x + threadIdx.x; }
 
-// out = A in of class v at window pixel w, A a [V][...] node table (M or S), interpolated.
+// out = A in of class v at window pixel w, A a [V][...] node table (M or S), interpolated; with
+// term weights its first n terms (n_base for M, K for S).
 template <int G, class T>
-__device__ void node_matvec(const Nodes& nd, const T* table, int64_t v, int64_t w, const T* in,
-                            T* out) {
+__device__ void node_matvec(const Nodes& nd, const T* table, int64_t n, int64_t v, int64_t w,
+                            const T* in, T* out) {
     const int64_t gg = nd.g * nd.g;
     const T* a0 = table + v * nd.class_block + nd.index[w] * gg;
-    if (nd.n_defect > 1) {
+    if (nd.terms.n_base > 0) {
+        matvec_terms<G>(nd.g, weighted(nd.terms, a0, gg, n, w), in, out);
+    } else if (nd.n_defect > 1) {
         const Corners<T> c{a0, nd.n_defect * gg, gg, static_cast<T>(nd.weight[w]),
                            static_cast<T>(nd.defect[w])};
         matvec_bilinear<G>(nd.g, c, in, out);
@@ -112,7 +116,9 @@ __device__ void node_matvec(const Nodes& nd, const T* table, int64_t v, int64_t 
 // d = the drive at window pixel w from class rows `table` [n_nodes][n_defect][g] of drive_table.
 __device__ void node_drive(const Nodes& nd, const double* table, int64_t w, double* d) {
     const double* d0 = table + nd.index[w] * nd.g;
-    if (nd.n_defect > 1) {
+    if (nd.terms.n_base > 0) {
+        drive(nd.g, weighted(nd.terms, d0, nd.g, nd.n_defect, w), d);
+    } else if (nd.n_defect > 1) {
         drive(nd.g, Corners<double>{d0, nd.n_defect * nd.g, nd.g, nd.weight[w], nd.defect[w]}, d);
     } else {
         drive(nd.g, d0, nd.weight[w], d);
@@ -163,8 +169,8 @@ template <int G, class T> __global__ void pixels_kernel(RadialArgs<T> a, int32_t
         }
     }
     const int64_t w = a.windows[p];
-    node_matvec<G>(a.nodes, a.inverse, v, w, in, xv);
-    node_matvec<G>(a.nodes, a.generator, v, w, xv, pv);
+    node_matvec<G>(a.nodes, a.inverse, a.nodes.terms.n_base, v, w, in, xv);
+    node_matvec<G>(a.nodes, a.generator, a.nodes.n_defect, v, w, xv, pv);
     T* out = a.field + a.rows[p] * a.ncol + v * g;
     const bool driven = mode == PHASE_RESIDUAL && a.correction == 0;
     for (int64_t c = 0; c < g; ++c) {
@@ -492,8 +498,8 @@ template <int G> __global__ void form_block_kernel(WideArgs wa, double* e) {
         double unit[G > 0 ? G : MAX_GROUND] = {}, xv[G > 0 ? G : MAX_GROUND],
                                 pv[G > 0 ? G : MAX_GROUND];
         unit[column / p] = 1.0;
-        node_matvec<G>(wa.nodes, wa.inverse, v, wa.windows[q], unit, xv);
-        node_matvec<G>(wa.nodes, wa.generator, v, wa.windows[q], xv, pv);
+        node_matvec<G>(wa.nodes, wa.inverse, wa.nodes.terms.n_base, v, wa.windows[q], unit, xv);
+        node_matvec<G>(wa.nodes, wa.generator, wa.nodes.n_defect, v, wa.windows[q], xv, pv);
         for (int64_t c = 0; c < g; ++c) {
             xs[c] = xv[c];
             ps[c] = pv[c] + wa.rate * xv[c];
@@ -540,7 +546,7 @@ template <int G> __global__ void check_pump_kernel(WideArgs wa, double* field) {
     for (int64_t c = 0; c < g; ++c) {
         y[c] = wa.delta[v * wa.n + c * wa.pixels + p];
     }
-    node_matvec<G>(wa.nodes, wa.generator, v, w, y, u);
+    node_matvec<G>(wa.nodes, wa.generator, wa.nodes.n_defect, v, w, y, u);
     node_drive(wa.nodes, wa.table + v * wa.table_block, w, d);
     double* out = field + wa.rows[p] * wa.ncol + k * g;
     for (int64_t c = 0; c < g; ++c) {
@@ -729,7 +735,8 @@ Nodes nodes_of(const CudaSlab& s) {
             s.device.defect_weight.get(),
             s.n_defect,
             s.n_ground,
-            s.n_nodes * s.n_defect * s.n_ground * s.n_ground};
+            s.n_nodes * s.n_defect * s.n_ground * s.n_ground,
+            term_weights(s)};
 }
 
 template <class T>

@@ -104,10 +104,9 @@ ak_status set_generator(SlabTables& s, const double* generator);
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
 // column-major tables. A medium of two intensity axes is AK_E_SHAPE unless two_axes (every library
 // passes true); one with a convolution or a weight is AK_E_ARG unless accepts_dense (the library
-// takes them: the CPU library, which copies them itself); one of AK_DEFECT_WEIGHTS is AK_E_SHAPE
-// unless weights (the CPU and Metal libraries).
+// takes them: the CPU library, which copies them itself).
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false,
-                       bool accepts_dense = false, bool weights = false);
+                       bool accepts_dense = false);
 // Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners; the base
 // terms of nodes i and i + 1 with AK_DEFECT_WEIGHTS), ascending.
 std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index);
