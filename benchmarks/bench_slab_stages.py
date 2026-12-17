@@ -635,6 +635,9 @@ def _gpu_memory(medium, intensity, before: int, tolerance: float) -> dict[str, f
 def _native_main(args: argparse.Namespace) -> None:
     """Time chi_map's native solve cold and warm and print one JSON line."""
     medium, intensity = _medium(args)
+    intensity = nonlocal_chi._on_rows(
+        medium, np.asarray(intensity)
+    )  # a radial slab's layout
     grid = medium.grid
     window_shape, box_shape = grid.window_shape(), tuple(grid.box_shape)
     on_gpu = args.method == "cuda"
@@ -652,7 +655,7 @@ def _native_main(args: argparse.Namespace) -> None:
     shape = cold.deviation.shape
     call_bytes = (
         None
-        if on_gpu
+        if on_gpu or args.radial  # plane FFT byte model
         else sum(stage_bytes(shape[1], box_shape, shape[2], math.prod(window_shape)))
     )
     stages = STAGE_NAMES[args.method]
@@ -666,7 +669,7 @@ def _native_main(args: argparse.Namespace) -> None:
         "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling, stages),
         "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling, stages),
         "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
-        "memory_closed_form_gib": None if on_gpu else _native_memory_gib(medium, shape, args.threads),
+        "memory_closed_form_gib": None if on_gpu or args.radial else _native_memory_gib(medium, shape, args.threads),
         "gpu_mib": gpu_mib,
     }))  # fmt: skip
 
