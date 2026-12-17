@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <type_traits>
+#include <vector>
 
 #include "host_device.h"
+#include "pool.h"
 #include "slab_tables.h"
 #include "small.h"
 
@@ -311,6 +313,31 @@ AK_HOST_DEVICE inline void node_lookup(const T* nodes, int64_t n_nodes, T intens
     const int64_t i = low - 1;
     index = static_cast<int32_t>(i);
     weight = i == 0 ? c / nodes[1] : log(c / nodes[i]) / log(nodes[i + 1] / nodes[i]);
+}
+
+// The drive strength sqrt(sum over velocities of sum_c d_c^2) of each window pixel w (rows of
+// window_y), [window_x][window_y]; pixel(v, w, d) writes the g drive components d of class v at
+// pixel w (native/cpu/slab_operator.cpp and native/metal/solve.cpp drive_strength). The window
+// rows go to `threads` in chunks of `chunk`.
+template <class DrivePixel>
+std::vector<double> drive_strength_map(int64_t window_x, int64_t window_y, int64_t n_velocity,
+                                       int64_t g, int32_t threads, int64_t chunk,
+                                       DrivePixel&& pixel) {
+    std::vector<double> strength(static_cast<std::size_t>(window_x * window_y));
+    parallel_for(window_x, threads, chunk, [&](int64_t wx, int32_t) {
+        double d[MAX_GROUND];
+        for (int64_t w = wx * window_y; w < (wx + 1) * window_y; ++w) {
+            double squares = 0.0;
+            for (int64_t v = 0; v < n_velocity; ++v) {
+                pixel(v, w, d);
+                for (int64_t c = 0; c < g; ++c) {
+                    squares += d[c] * d[c];
+                }
+            }
+            strength[static_cast<std::size_t>(w)] = std::sqrt(squares);
+        }
+    });
+    return strength;
 }
 
 #endif // ALKALICHI_CPU_SLAB_PIXEL_H

@@ -37,7 +37,7 @@ template <class Y> class OperatorRows : public RowWork {
 // r = b - A M y = m G * [m (S - S0) p_th + (gamma_c + S) M y] - M y in one convolution
 // (convolve_box with g components): the right-hand side b = m G * [m (S - S0) p_th] is never
 // formed. y null is y = 0 (then r = b). y and out have `stride`; stores x = M y in `stored`
-// ([g][P]) unless it is null; per box row x, sums[2 x] = |r|^2 over the row's mask segment and
+// ([g][P]), always written; per box row x, sums[2 x] = |r|^2 over the row's mask segment and
 // sums[2 x + 1] = |m (S - S0) p_th|^2 over its window part.
 class ResidualRows : public RowWork {
   public:

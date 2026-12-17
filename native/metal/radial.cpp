@@ -17,7 +17,6 @@
 #include "radial.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <vector>
 
@@ -28,13 +27,11 @@
 
 namespace {
 
-constexpr uint32_t GEMM_ROWS = 64, GEMM_COLUMNS = 32; // radial.metal radial_gemm's tile
-constexpr uint32_t GEMM_THREADS = 128;                // its 4 SIMD groups
-constexpr uint32_t PIXEL_THREADS = 64;                // threads of a radial_pixels group
-constexpr uint32_t SIMD_WIDTH = 32;                   // threads of a SIMD group on Apple GPUs
+constexpr uint32_t GEMM_THREADS = 128; // radial_gemm: 4 SIMD groups
+constexpr uint32_t PIXEL_THREADS = 64; // threads of a radial_pixels group
+constexpr uint32_t SIMD_WIDTH = 32;    // threads of a SIMD group on Apple GPUs
 static_assert(RADIAL_REFINEMENTS == AK_METAL_REFINEMENTS, "metal.h's count of the corrections");
 constexpr int64_t CHECK_PIXELS = 128; // pixels of a check task: 15 tasks per class at 1858 pixels
-constexpr int32_t PHASE_RESIDUAL = 0, PHASE_DONE = 3; // radial.metal phases
 constexpr int32_t MODE_ARNOLDI = 1;
 
 // radial.metal RadialGeo.
@@ -60,14 +57,6 @@ struct Gemm {
     int32_t mode;
 };
 
-double now_ms() {
-    return std::chrono::duration<double, std::milli>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-
-int64_t round_up(int64_t a, int64_t b) { return (a + b - 1) / b * b; }
-
 } // namespace
 
 struct Radial {
@@ -89,16 +78,13 @@ namespace {
 // with the rank padded to k' (zero columns and rows).
 void float_factors(const MetalSlab& s, Radial& r) {
     const Hierarchical& h = r.h;
-    std::size_t floats = static_cast<std::size_t>(r.size * h.leaf), sent = 0;
-    for (int64_t l = 0; l < h.levels; ++l) {
-        const int64_t k = round_up(std::max<int64_t>(h.ranks[l], 1), GEMM_ROWS);
-        r.ranks.push_back(k);
-        r.left_at.push_back(floats);
-        r.right_at.push_back(floats + static_cast<std::size_t>(r.size * k));
-        r.sent_at.push_back(sent);
-        floats += static_cast<std::size_t>(2 * r.size * k);
-        sent += static_cast<std::size_t>((int64_t{2} << l) * k * r.ncol);
-    }
+    const FactorLayout layout = layout_factors(h, r.size, r.ncol);
+    const auto floats = static_cast<std::size_t>(layout.entries);
+    const auto sent = static_cast<std::size_t>(layout.sent);
+    r.ranks = layout.ranks;
+    r.left_at.assign(layout.left_at.begin(), layout.left_at.end());
+    r.right_at.assign(layout.right_at.begin(), layout.right_at.end());
+    r.sent_at.assign(layout.sent_at.begin(), layout.sent_at.end());
     r.factors = shared_buffer(s.device, floats * sizeof(float));
     r.sent = shared_buffer(s.device, std::max<std::size_t>(sent, 1) * sizeof(float));
     float* f = host<float>(r.factors);
@@ -289,9 +275,10 @@ void encode_gemm(MTL::ComputeCommandEncoder* e, const MetalSlab& s, const Radial
     e->setBuffer(a, a_at * sizeof(float), 3);
     e->setBuffer(b, b_at * sizeof(float), 4);
     e->setBuffer(c, c_at * sizeof(float), 5);
-    e->dispatchThreadgroups(MTL::Size(static_cast<NS::UInteger>(r.ncol / GEMM_COLUMNS),
-                                      q.m / GEMM_ROWS, static_cast<NS::UInteger>(batches)),
-                            MTL::Size(GEMM_THREADS, 1, 1));
+    e->dispatchThreadgroups(
+        MTL::Size(static_cast<NS::UInteger>(r.ncol / static_cast<uint32_t>(GEMM_COLUMNS)),
+                  q.m / static_cast<uint32_t>(GEMM_ROWS), static_cast<NS::UInteger>(batches)),
+        MTL::Size(GEMM_THREADS, 1, 1));
 }
 
 // conv = G * field on the column tiles of the classes in phase `mode`: the sends right_l field of
@@ -544,12 +531,7 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
              const double* table, const std::vector<double>& reference, double aim, T* deviation,
              int32_t threads, RadialResult& out) {
     out.residual.assign(reference.size(), 0.0); // a class without drive: residual 0
-    std::vector<int64_t> classes;
-    for (std::size_t v = 0; v < reference.size(); ++v) {
-        if (reference[v] > 0.0) {
-            classes.push_back(static_cast<int64_t>(v));
-        }
-    }
+    std::vector<int64_t> classes = driven_classes<int64_t>(reference);
     for (int32_t pass = 0; !classes.empty(); ++pass) {
         const double checking = now_ms();
         const Residuals c = check_classes(s, r, table, deviation, classes, threads);
@@ -569,11 +551,7 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
         correct(s, r, geo, classes, failed, c, reference, aim, p.max_restarts, deviation, threads,
                 out);
         out.refinements += std::ssize(failed);
-        std::vector<int64_t> next;
-        for (const int64_t k : failed) {
-            next.push_back(classes[static_cast<std::size_t>(k)]);
-        }
-        classes = std::move(next);
+        classes = classes_at(classes, failed);
     }
 }
 
@@ -589,9 +567,7 @@ std::shared_ptr<Radial> make_radial(const MetalSlab& s, const ak_slab_medium& m)
     r->block = m.block;
     if (copied != AK_OK) {
         throw Failure{copied};
-    } else if (r->h.leaf % GEMM_ROWS != 0 || m.block < 0 || m.block > s.pixels ||
-               s.n_ground * m.block > RADIAL_BLOCK ||
-               (m.block > 0 && r->rows[static_cast<std::size_t>(m.block - 1)] >= r->h.leaf)) {
+    } else if (!radial_shape_ok(r->h, r->rows, m.block, s.pixels, s.n_ground)) {
         throw Failure{AK_E_SHAPE};
     }
     r->size = r->h.leaf << r->h.levels;

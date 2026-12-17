@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "pool.h"
+#include "radial_control.h"
 
 namespace {
 
@@ -26,19 +27,41 @@ bool pixel_maps(const SlabTables& s, std::vector<int32_t>& rows, std::vector<int
     return true;
 }
 
+FactorLayout layout_factors(const Hierarchical& h, int64_t size, int64_t ncol) {
+    FactorLayout layout;
+    layout.entries = size * h.leaf;
+    for (int64_t l = 0; l < h.levels; ++l) {
+        const int64_t k = round_up(std::max<int64_t>(h.ranks[l], 1), GEMM_ROWS);
+        layout.ranks.push_back(k);
+        layout.left_at.push_back(layout.entries);
+        layout.right_at.push_back(layout.entries + size * k);
+        layout.sent_at.push_back(layout.sent);
+        layout.entries += 2 * size * k;
+        layout.sent += (int64_t{2} << l) * k * ncol;
+    }
+    return layout;
+}
+
+bool radial_shape_ok(const Hierarchical& h, const std::vector<int32_t>& rows, int64_t block,
+                     int64_t pixels, int64_t n_ground) {
+    return !(h.leaf % GEMM_ROWS != 0 || block < 0 || block > pixels ||
+             n_ground * block > RADIAL_BLOCK ||
+             (block > 0 && rows[static_cast<std::size_t>(block - 1)] >= h.leaf));
+}
+
 void hodlr_product(const Hierarchical& h, const double* in, int64_t width, double* out,
                    int32_t threads) {
     std::vector<double> sent(static_cast<std::size_t>(sent_size(h, width)), 0.0);
     double* sends = sent.data();
     const int64_t blocks = (width + MAX_PRODUCT_WIDTH - 1) / MAX_PRODUCT_WIDTH;
-    const auto columns = [width](int64_t c) { return std::min(MAX_PRODUCT_WIDTH, width - c); };
     parallel_for(std::ssize(h.sends) * blocks, threads, 1, [&](int64_t task, int32_t) {
         const int64_t c = task % blocks * MAX_PRODUCT_WIDTH;
-        send(h, in + c, width, columns(c), sends + c, task / blocks);
+        send(h, in + c, width, std::min(MAX_PRODUCT_WIDTH, width - c), sends + c, task / blocks);
     });
     parallel_for(receive_tasks(h) * blocks, threads, 1, [&](int64_t task, int32_t) {
         const int64_t c = task % blocks * MAX_PRODUCT_WIDTH;
-        receive(h, in + c, sends + c, width, columns(c), out + c, task / blocks);
+        receive(h, in + c, sends + c, width, std::min(MAX_PRODUCT_WIDTH, width - c), out + c,
+                task / blocks);
     });
 }
 

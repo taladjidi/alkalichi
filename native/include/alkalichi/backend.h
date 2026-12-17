@@ -133,7 +133,7 @@ ak_status ak_slab_set_tables(ak_slab slab, const double *generator);
    TWO AXES (n_defect_nodes >= 2): the intensity is [2][Wx][Wy], I_f then I_d; each is looked up on its own nodes as
    above, (i, t) on nodes and (k, u) on defect_nodes, and pixel w takes the bilinear (1 - u)((1 - t) X[i][k] + t
    X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1]) of S, of the node inverses and of the readout tables
-   (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1, bit for bit as ABI 20.
+   (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1.
    AK_DEFECT_WEIGHTS: the intensity is [1 + 2K][Wx][Wy], I then the term weights (ak_slab_medium defect_mode). */
 ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[axes][Wx][Wy] W/m^2*/);
 /* The interpolation of the last prepare or solve, as the pixel kernels read it: node index i n_defect_nodes + k and weights t (then u

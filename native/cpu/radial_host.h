@@ -8,8 +8,49 @@
 #include "slab_tables.h"
 
 // The host side the GPU radial solves share (native/metal/radial.cpp, native/cuda/radial.cu):
-// where each packed pixel sits on the HODLR rows and on the window, the float64 HODLR product on
-// the pool, and the dwell time.
+// the device factors' layout and its shape check, the driven classes, where each packed pixel sits
+// on the HODLR rows and on the window, the float64 HODLR product on the pool, and the dwell time.
+
+// a rounded up to a multiple of b.
+inline int64_t round_up(int64_t a, int64_t b) { return (a + b - 1) / b * b; }
+
+// The device factors' layout (native/cuda/radial.cu pad_factors, native/metal/radial.cpp
+// float_factors): each level's rank padded to k' = round_up(max(rank, 1), GEMM_ROWS), left_l
+// [size][k'] and right_l [2^(l+1)][k'][half] after the diagonal [size][leaf], offsets in entries
+// from the start of the factors; sent_at the offset of each level's block of the sent products
+// [2^(l+1)][k'][ncol] and `sent` their total entries.
+struct FactorLayout {
+    std::vector<int64_t> ranks, left_at, right_at, sent_at;
+    int64_t entries = 0, sent = 0;
+};
+FactorLayout layout_factors(const Hierarchical& h, int64_t size, int64_t ncol);
+
+// Whether the hierarchical matrix and the mask fit the device: leaf a multiple of GEMM_ROWS, the
+// coarse block in 0 .. pixels and g block <= RADIAL_BLOCK, and its last pixel's row inside the
+// leaf (the caller's AK_E_SHAPE).
+bool radial_shape_ok(const Hierarchical& h, const std::vector<int32_t>& rows, int64_t block,
+                     int64_t pixels, int64_t n_ground);
+
+// The classes with a drive (reference > 0), in order; I is the device's class index type.
+template <class I> std::vector<I> driven_classes(const std::vector<double>& reference) {
+    std::vector<I> classes;
+    for (std::size_t v = 0; v < reference.size(); ++v) {
+        if (reference[v] > 0.0) {
+            classes.push_back(static_cast<I>(v));
+        }
+    }
+    return classes;
+}
+
+// The classes at the indices `failed` of `classes`, in order.
+template <class I>
+std::vector<I> classes_at(const std::vector<I>& classes, const std::vector<int64_t>& failed) {
+    std::vector<I> next;
+    for (const int64_t k : failed) {
+        next.push_back(classes[static_cast<std::size_t>(k)]);
+    }
+    return next;
+}
 
 // Appends rows[p] = the box pixel (HODLR row) and windows[p] = the window pixel of each packed
 // pixel p; false for a mask pixel off the window (the caller's AK_E_SHAPE).

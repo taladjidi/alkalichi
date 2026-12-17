@@ -10,6 +10,7 @@
 #include "alkalichi/backend.h"
 #include "checks.h"
 #include "export.h"
+#include "hessenberg.h"
 #include "lapack.h"
 #include "plan.h"
 #include "poles.h"
@@ -388,7 +389,7 @@ double triangular_residues(Work& w) {
     double cond = 0.0;
     for (int j = 0; j < k; ++j) {
         const double residue = eigen_residue(w, j);
-        cond = std::isnan(residue) ? residue : std::max(cond, residue); // keep NaN: max drops it
+        cond = worst(residue, cond); // keeps NaN: max drops it
     }
     return cond;
 }

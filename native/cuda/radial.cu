@@ -30,10 +30,11 @@
 
 namespace {
 
-constexpr int32_t PHASE_RESIDUAL = 0, PHASE_ARNOLDI = 1, PHASE_UPDATE = 2, PHASE_DONE = 3;
-constexpr int64_t GEMM_ROWS = 64, GEMM_COLUMNS = 32; // a GEMM block's tile of C
-constexpr int GEMM_SPAN = 4;                         // rows and columns of C per thread
-constexpr int GEMM_DEPTH = 16;                       // inner entries per shared-memory step
+// PHASE_RESIDUAL, PHASE_DONE: radial_control.h
+constexpr int32_t PHASE_ARNOLDI = 1;
+constexpr int32_t PHASE_UPDATE = 2;
+constexpr int GEMM_SPAN = 4;   // rows and columns of C per thread
+constexpr int GEMM_DEPTH = 16; // inner entries per shared-memory step
 constexpr int GEMM_THREADS = (GEMM_ROWS / GEMM_SPAN) * (GEMM_COLUMNS / GEMM_SPAN); // 128
 constexpr int WARPS = THREADS / WARP; // warps of a per-class block
 
@@ -600,8 +601,6 @@ template <class T> __global__ void narrow_kernel(const double* in, T* out, int64
     }
 }
 
-int64_t round_up(int64_t a, int64_t b) { return (a + b - 1) / b * b; }
-
 // Throws Failure{AK_E_MEMORY} for CUBLAS_STATUS_ALLOC_FAILED, Failure{AK_E_DEVICE} for any other
 // error.
 void check(cublasStatus_t result) {
@@ -657,18 +656,13 @@ namespace {
 // [size][k'] and right_l [2^(l+1)][k'][half] (native/metal/radial.cpp float_factors).
 void pad_factors(Radial& r) {
     const Hierarchical& h = r.h;
-    int64_t entries = r.size * h.leaf, sent = 0;
-    for (int64_t l = 0; l < h.levels; ++l) {
-        const int64_t k = round_up(std::max<int64_t>(h.ranks[l], 1), GEMM_ROWS);
-        r.ranks.push_back(k);
-        r.left_at.push_back(entries);
-        r.right_at.push_back(entries + r.size * k);
-        r.sent_at.push_back(sent);
-        entries += 2 * r.size * k;
-        sent += (int64_t{2} << l) * k * r.ncol;
-    }
-    r.sent_size = std::max<int64_t>(sent, 1);
-    r.padded.assign(static_cast<std::size_t>(entries), 0.0);
+    FactorLayout layout = layout_factors(h, r.size, r.ncol);
+    r.ranks = std::move(layout.ranks);
+    r.left_at = std::move(layout.left_at);
+    r.right_at = std::move(layout.right_at);
+    r.sent_at = std::move(layout.sent_at);
+    r.sent_size = std::max<int64_t>(layout.sent, 1);
+    r.padded.assign(static_cast<std::size_t>(layout.entries), 0.0);
     std::copy(h.factors.begin(), h.factors.begin() + r.size * h.leaf, r.padded.begin());
     for (int64_t l = 0; l < h.levels; ++l) {
         const auto level = static_cast<std::size_t>(l);
@@ -1044,12 +1038,7 @@ void certify(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radial& 
              const std::vector<double>& reference, double aim, double* deviation,
              RadialResult& out) {
     std::vector<double> residual(reference.size(), 0.0); // a class without drive: residual 0
-    std::vector<int32_t> classes;
-    for (std::size_t v = 0; v < reference.size(); ++v) {
-        if (reference[v] > 0.0) {
-            classes.push_back(static_cast<int32_t>(v));
-        }
-    }
+    std::vector<int32_t> classes = driven_classes<int32_t>(reference);
     for (int32_t pass = 0; !classes.empty(); ++pass) {
         clock.mark(STAGE_DRAIN);
         const std::vector<double> norms = check_classes(s, stream, r, table, deviation, classes);
@@ -1069,11 +1058,7 @@ void certify(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radial& 
         out.calls += correct<T>(s, stream, clock, r, w, a, classes, failed, norms, reference, aim,
                                 p.max_restarts, deviation);
         out.refinements += std::ssize(failed);
-        std::vector<int32_t> next;
-        for (const int64_t k : failed) {
-            next.push_back(classes[static_cast<std::size_t>(k)]);
-        }
-        classes = std::move(next);
+        classes = classes_at(classes, failed);
     }
     for (const double e : residual) {
         out.residual = worst(out.residual, e);
@@ -1092,9 +1077,7 @@ std::shared_ptr<Radial> make_radial(const CudaSlab& s, const ak_slab_medium& m) 
     r->block = m.block;
     if (copied != AK_OK) {
         throw Failure{copied};
-    } else if (r->h.leaf % GEMM_ROWS != 0 || m.block < 0 || m.block > s.pixels ||
-               s.n_ground * m.block > RADIAL_BLOCK ||
-               (m.block > 0 && r->rows[static_cast<std::size_t>(m.block - 1)] >= r->h.leaf)) {
+    } else if (!radial_shape_ok(r->h, r->rows, m.block, s.pixels, s.n_ground)) {
         throw Failure{AK_E_SHAPE};
     }
     r->size = r->h.leaf << r->h.levels;

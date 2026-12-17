@@ -11,7 +11,6 @@
 // next class, and gets correction solves if that check fails.
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <exception>
@@ -70,21 +69,12 @@ static_assert(PIPELINED_RESTART <= ARNOLDI_DOTS,
               "slab.metal has an arnoldi instance for every pipelined count");
 constexpr int64_t DWELL_TRIPS = 1;   // command buffers of the dwell time (slab.cpp dwell_time)
 constexpr double BYTES_PER_MB = 1e6; // ak_metal_stats.device_mb is in MB of 1e6 bytes (metal.h)
-// Least float32 stopping tolerance: the float32 operator's floor is 1.6e-7 at 256^2 and a cold
-// 128^2 float32 solve reaches 1e-6 in 1.2x the float64 calls (benchmarks/profiles/
-// 2026-12-03-mixed-precision.md); a smaller tolerance is met by the float64 refinements.
-constexpr double INNER_FLOOR = 1e-6;
 // Relative margin taken off the residual's reference tau |m (S - S0) p_th|: tau is the device's
 // float32 dwell time, within 1.6e-7 of the CPU's float64 one on Gaussian, vortex and speckled
 // beams at 128^2 to 512^2 (benchmarks/profiles/2026-12-03-metal-solve.md, "Float32 error"), 60x
 // below this, so the reported residual bounds the float64 one from above.
 constexpr double TAU_MARGIN = 1e-5;
 constexpr int64_t CHECK_ROWS = 4; // box rows per pool chunk of the check's host pass
-// Margin (reference units) between a class's float32 residual r32 (the one GMRES ended on) and its
-// float64 residual r64: the float32 GMRES aims at tolerance - this, and a class with r32 +
-// DEVICE_MARGIN <= tolerance is accepted unchecked, reporting r32 + DEVICE_MARGIN. Measured, not
-// rigorous: 1.22 times the largest r64 - r32 (benchmarks/profiles/2026-12-05-chi-maps.md).
-constexpr double DEVICE_MARGIN = 2e-6;
 // The lanes of ak_metal_options.lanes 0 (default_lanes): {largest g P, lanes}, then
 // LARGE_GRID_LANES. 4, 3 and 2 lanes were the fastest at g P = 253065, 1013105 and 4053465 (warm
 // march slabs, M3 Max); the bounds are the geometric means of those lengths, nothing between them
@@ -102,11 +92,6 @@ ak_metal_options g_options{1, 0, 1.0, 0, 0};
 ak_metal_options options() {
     std::lock_guard<std::mutex> lock(g_options_lock);
     return g_options;
-}
-
-double now_ms() {
-    using clock = std::chrono::steady_clock;
-    return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
 }
 
 // A solve's device vectors (float32, shared storage) and the check's float64 scratch, kept on the
@@ -700,21 +685,10 @@ void form_start(const Start<T>& start, int64_t v, float* out, int64_t n, int32_t
 std::vector<double> drive_strength(const MetalSlab& s, const double* table, int32_t threads) {
     const int64_t g = s.n_ground, wy = s.window_y;
     const int64_t block = s.n_nodes * s.n_defect * g;
-    std::vector<double> strength(static_cast<std::size_t>(s.window_x * wy));
-    parallel_for(s.window_x, threads, CHECK_ROWS, [&](int64_t wx, int32_t) {
-        double d[MAX_GROUND];
-        for (int64_t w = wx * wy; w < (wx + 1) * wy; ++w) {
-            double squares = 0.0;
-            for (int64_t v = 0; v < s.n_velocity; ++v) {
-                pixel_drive(s, table + v * block, static_cast<std::size_t>(w), d);
-                for (int64_t c = 0; c < g; ++c) {
-                    squares += d[c] * d[c];
-                }
-            }
-            strength[static_cast<std::size_t>(w)] = std::sqrt(squares);
-        }
-    });
-    return strength;
+    return drive_strength_map(s.window_x, wy, s.n_velocity, g, threads, CHECK_ROWS,
+                              [&](int64_t v, int64_t w, double* d) {
+                                  pixel_drive(s, table + v * block, static_cast<std::size_t>(w), d);
+                              });
 }
 
 // sum of d^2 over the window pixels of box row x on the mask, d = m (S - S0) p_th of class v (the
@@ -1098,8 +1072,8 @@ void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker<T>& checker,
             rhs[i] = static_cast<float>(f.r[static_cast<std::size_t>(i)] / r_norm);
         }
         DeviceClass ops(s, vec, tally, f.v, 0, false, tau);
-        gmres_class(ops, std::max(p.tolerance * f.reference / r_norm, INNER_FLOOR), 1.0, p.restart,
-                    p.max_restarts, false); // |b| = 1
+        gmres_class(ops, std::max(p.tolerance * f.reference / r_norm, GMRES_FLOAT_FLOOR), 1.0,
+                    p.restart, p.max_restarts, false); // |b| = 1
         ++refinements;
         widen(host<float>(vec.delta[0]), checker.deviation + f.v * vec.n, vec.n, checker.threads,
               true, r_norm);
@@ -1410,7 +1384,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const auto tau = static_cast<float>(report.tau);
     const double accept = device_threshold(opt, p.tolerance);
     const double inner =
-        std::max((accept > 0.0 ? accept : p.tolerance) * opt.inner_scale, INNER_FLOOR);
+        std::max((accept > 0.0 ? accept : p.tolerance) * opt.inner_scale, GMRES_FLOAT_FLOOR);
     std::vector<Lane<T>> work;
     for (int32_t lane = 0; lane < lanes; ++lane) {
         work.push_back({s, p, start, *vectors[lane], checker, lane, lanes, threads, overlap, tau,

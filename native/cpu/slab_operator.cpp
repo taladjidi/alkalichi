@@ -191,8 +191,8 @@ void zero_off_segment(const Slab& s, int64_t x, int64_t components, double* rows
     }
 }
 
-// Pass 1 of A M y on the mask segment of row x: rows = (gamma_c + S) M y, stored = M y (unless
-// null); y_stride and stored_stride are the entries between their components.
+// Pass 1 of A M y on the mask segment of row x: rows = (gamma_c + S) M y, stored = M y; y_stride
+// and stored_stride are the entries between their components.
 template <int G, class Y>
 void pump_row(const Slab& s, const ClassTables& k, const Y* y, int64_t y_stride, double* stored,
               int64_t stored_stride, int64_t x, double* rows) {
@@ -209,10 +209,8 @@ void pump_row(const Slab& s, const ClassTables& k, const Y* y, int64_t y_stride,
         for (int64_t c = 0; c < g; ++c) {
             rows[c * stride + j] = pv[c];
         }
-        if (stored != nullptr) {
-            for (int64_t c = 0; c < g; ++c) {
-                stored[c * stored_stride + packed] = xv[c];
-            }
+        for (int64_t c = 0; c < g; ++c) {
+            stored[c * stored_stride + packed] = xv[c];
         }
     }
 }
@@ -232,16 +230,14 @@ void update_row(const Slab& s, double* out, int64_t stride, int64_t x, const dou
 }
 
 // rows = 0 on the mask segment of row x, and stored ([g][P], ResidualRows' delta) = M 0 = 0
-// there unless it is null.
+// there.
 void zero_segment(const Slab& s, int64_t x, double* rows, double* stored) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     const int64_t stride = row_stride(s), width = span.end - span.start;
     for (int64_t c = 0; c < s.n_ground; ++c) {
         std::fill(rows + c * stride + span.start, rows + c * stride + span.end, 0.0);
-        if (stored != nullptr) {
-            std::fill(stored + c * s.pixels + span.packed,
-                      stored + c * s.pixels + span.packed + width, 0.0);
-        }
+        std::fill(stored + c * s.pixels + span.packed, stored + c * s.pixels + span.packed + width,
+                  0.0);
     }
 }
 
@@ -270,25 +266,18 @@ double add_drive(const Slab& s, const double* table, int64_t x, double* rows) {
 }
 
 // Pass 3 of b - A M y on the mask segment of row x: out = rows (the convolution) - M y, with M y
-// from stored ([g][P]), recomputed from y, or 0 (both null); returns |out|^2 over the segment. y
-// and out have their components `stride` doubles apart.
+// from stored ([g][P]); returns |out|^2 over the segment. out has its components `stride`
+// doubles apart.
 template <int G>
-double residual_row(const Slab& s, const ClassTables& k, const double* y, const double* stored,
-                    double* out, int64_t stride, int64_t x, const double* rows) {
+double residual_row(const Slab& s, const double* stored, double* out, int64_t stride, int64_t x,
+                    const double* rows) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-    const Run run = window_run(s, x);
     const int64_t row = row_stride(s), g = width<G>(s.n_ground);
-    double yv[MAX_GROUND], xv[MAX_GROUND] = {};
+    double xv[MAX_GROUND] = {};
     double residual = 0.0;
     for (int64_t j = span.start; j < span.end; ++j) {
         const int64_t packed = span.packed + j - span.start;
-        if (stored != nullptr) {
-            gather<G>(s, stored, s.pixels, packed, xv);
-        } else if (y != nullptr) {
-            gather<G>(s, y, stride, packed, yv);
-            precondition<G>(s, k, j >= run.start && j < run.end ? window_index(s, x, j) : -1, yv,
-                            xv);
-        }
+        gather<G>(s, stored, s.pixels, packed, xv);
         for (int64_t c = 0; c < g; ++c) {
             const double convolved = rows[c * row + j];
             const double r = convolved - xv[c];
@@ -466,7 +455,7 @@ void ResidualRows::fill(int64_t x, double* rows) const {
 
 void ResidualRows::drain(int64_t x, const double* rows) const {
     with_ground(s_.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        sums_[RESIDUAL_SUMS * x] = residual_row<G>(s_, k_, y_, stored_, out_, stride_, x, rows);
+        sums_[RESIDUAL_SUMS * x] = residual_row<G>(s_, stored_, out_, stride_, x, rows);
     });
 }
 
@@ -484,21 +473,9 @@ double dwell_time(const Slab& s, const double* intensity, int32_t threads, doubl
 std::vector<double> drive_strength(const Slab& s, const double* table, int32_t threads) {
     const int64_t g = s.n_ground, wy = s.window_y;
     const int64_t block = s.n_nodes * s.n_defect * g;
-    std::vector<double> strength(static_cast<std::size_t>(s.window_x * wy));
-    parallel_for(s.window_x, threads, ROW_CHUNK, [&](int64_t wx, int32_t) {
-        double d[MAX_GROUND];
-        for (int64_t w = wx * wy; w < (wx + 1) * wy; ++w) {
-            double squares = 0.0;
-            for (int64_t v = 0; v < s.n_velocity; ++v) {
-                drive(g, corners(s, table + v * block, g, w), d);
-                for (int64_t c = 0; c < g; ++c) {
-                    squares += d[c] * d[c];
-                }
-            }
-            strength[static_cast<std::size_t>(w)] = std::sqrt(squares);
-        }
-    });
-    return strength;
+    return drive_strength_map(
+        s.window_x, wy, s.n_velocity, g, threads, ROW_CHUNK,
+        [&](int64_t v, int64_t w, double* d) { drive(g, corners(s, table + v * block, g, w), d); });
 }
 
 void apply_preconditioner(const Slab& s, ClassTables k, const double* y, int64_t stride,

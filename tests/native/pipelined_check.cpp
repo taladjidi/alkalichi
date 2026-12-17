@@ -19,7 +19,7 @@
 namespace {
 
 constexpr int64_t N = 64;       // operator size
-constexpr int64_t RESTART = 15; // steps a cycle, as TWO_BEAM_KRYLOV_DIMENSION (nonlocal_chi.py)
+constexpr int64_t RESTART = 15; // steps a cycle, as PIPELINED_RESTART (native/metal/solve.cpp)
 constexpr int64_t LD = RESTART + 1;
 constexpr double SPREAD = 0.3; // E entries N(0, SPREAD^2 / N): A = I + E, as u + m G * (lambda u)
 constexpr double SIGN = -1.0;  // scale_0 = SIGN / |U_0|, as a warm start

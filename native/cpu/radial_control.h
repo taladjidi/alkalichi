@@ -9,11 +9,15 @@
 
 constexpr int32_t RADIAL_RESTART = 32; // longest Krylov cycle (the device state arrays)
 constexpr int64_t RADIAL_BLOCK = 2048; // largest coarse block g p: 8 KiB of float group memory
-// The device's aim over the tolerance: of the aims tolerance and tolerance - 2.5e-6 at tolerance
-// 1e-5 (the latter the float32 margin it replaces), the lower one gave the lower warm median
-// slab_solve on the fit's 200-slab marches (2048 nodes, 19 x 10 classes, M3 Max, 2026-12-11):
-// 37.4 against 40.2 ms on the fluid alone, 37.6 against 40.1 ms on the pair, the higher one
-// sending about half the classes to a correction solve and a second check.
+// The GEMM block's tile of C (rows, columns of the field's matrix); the device copies in
+// native/cuda/radial.cu and native/metal/radial.metal must match.
+constexpr int64_t GEMM_ROWS = 64, GEMM_COLUMNS = 32;
+// The class phases of the device state, the first and the last (the device copies in
+// native/cuda/radial.cu and native/metal/radial.metal must match).
+constexpr int32_t PHASE_RESIDUAL = 0, PHASE_DONE = 3;
+// The device's aim is this fraction of the tolerance; measured against tolerance - 2.5e-6 (the
+// float32 margin of 2026-12-11), 37.4 against 40.2 ms on the fluid alone
+// (benchmarks/profiles/2026-12-11-radial-native.md).
 constexpr double RADIAL_AIM_FRACTION = 0.75;
 // A cycle that keeps more than this of its first residual has stalled at the float32 floor and
 // ends the class, for the float64 check and its correction solves: on the fluid-alone march

@@ -3,6 +3,7 @@
 
 #include <Metal/Metal.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,13 @@ constexpr int32_t DOT_BLOCK = 8; // vectors per dots dispatch: slab.metal's dots
 // counts with a slab.metal arnoldi instance (arnoldi_1 .. arnoldi_16): at least the restart of a
 // pipelined solve (solve.cpp PIPELINED_RESTART)
 constexpr int32_t ARNOLDI_DOTS = 16;
+
+// Milliseconds on the steady clock, for the stage timings.
+inline double now_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // A failed Metal or VkFFT call, or a failed CPU slab call: its status.
 struct Failure {

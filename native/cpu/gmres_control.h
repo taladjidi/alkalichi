@@ -33,6 +33,18 @@
 //   double residual(): U_0 = A M y - b, delta = M y; returns |U_0|.
 // Counters (operator calls, round trips) are the device side's.
 
+// Least relative residual a float32 GMRES is asked for (none in float64): below it the float32
+// operator stagnates on its rounding (1.6e-7 at 256^2 on Metal, a cold 128^2 float32 solve reaches
+// 1e-6 in 1.2x the float64 calls, benchmarks/profiles/2026-12-03-mixed-precision.md; not measured
+// with cuFFT); a smaller tolerance is met by the float64 corrections.
+constexpr double GMRES_FLOAT_FLOOR = 1e-6; // relative residual
+// The device margin, a bound on |r32 - r64| (r32 a mixed class's last float32 residual, r64 its
+// float64 true residual, both relative to tau |m (S - S0) p_th|): the float32 GMRES aims at
+// tolerance - this, and a class with r32 + this <= tolerance is accepted unchecked, reporting
+// r32 + this. Measured, not rigorous: 1.32 times the largest r64 - r32 (RTX 3050) and 1.22 times
+// it on Metal (benchmarks/profiles/2026-12-05-chi-maps.md).
+constexpr double DEVICE_MARGIN = 2e-6; // relative residual
+
 // What GmresOps::step reports: |w| before and after its Gram-Schmidt update.
 struct GmresStep {
     double before, after;
