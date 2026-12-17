@@ -16,6 +16,7 @@ from alkalichi.liouvillian import (
     ground_projectors,
     half_turn_sector,
     hermitian_maps,
+    load_transfer_kernel,
     spin_exchange_complex,
     trapping_complex,
 )
@@ -214,7 +215,7 @@ def test_delta_m_sector_is_invariant(isotope, lines, size):
 def test_half_turn_sector_is_invariant(isotope, lines, axes, size):
     """No part of L, built for these atom axes, leaks out of the half-turn sector."""
     basis = build_basis(isotope, lines, "zeeman")
-    full = _axis_superoperators(basis, 0.5, axes)
+    full = _axis_superoperators(basis, 0.5, axes, load_transfer_kernel())
     keep = half_turn_sector(basis, axes)
     assert keep.size == size
     drop = np.setdiff1d(np.arange(basis.energy.size**2), keep)

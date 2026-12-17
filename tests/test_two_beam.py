@@ -18,6 +18,7 @@ from alkalichi.liouvillian import (
     build_superoperators,
     electron_spin_operators,
     hermitian_maps,
+    load_transfer_kernel,
     polarisation_sector,
     restrict,
 )
@@ -126,7 +127,8 @@ def _atom_superoperators(basis, axes):
     """Sector superoperators with each line along a given atom axis, bypassing the lab choice."""
     factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
     return restrict(
-        _axis_superoperators(basis, factor, axes), polarisation_sector(basis, axes)
+        _axis_superoperators(basis, factor, axes, load_transfer_kernel()),
+        polarisation_sector(basis, axes),
     )
 
 
