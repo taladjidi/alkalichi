@@ -217,6 +217,7 @@ LOCAL_NODES = (1, 2, 3)  # table nodes (1e3, 1e4, 1e5 W/m^2) of the local-limit 
 LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 1.8e-5, 8.6e-6, 2.8e-5 at the LOCAL_NODES with p = 0.632, native, jax and metal alike (closure tolerance 1e-5 on ln Phi - ln R; p2-tests.log, 2026-12-15)
 SURVIVAL_RTOL = 1e-12  # _survival vs its closed form in the same variables (dropping Gamma_loc moves it by 8e-5)
 LOCAL_LOSS_SCALE = 30.0  # on the fine_structure and pooling of excitation_loss in the local-limit test, so that 1 - w (2.5e-2) is far above LOCAL_RTOL
+CLOSURE_LOSS_SCALE = 1.0  # the library loss itself in the plane and warm-march tests; measured native 2026-12-17 (~/plane_loss_measure.log): plane vs radial ln R 0.619 and Phi 0.0610 (a plane medium without the loss misses Phi by 0.51), warm vs cold ln R 2.17e-5, evaluations 24, 5, 3
 THIN_SCALE = 1e-8  # absorption scale of the thin-vapour test: k0 R ~ 1e-4
 THIN_PHOTON_NODES = 16  # photon nodes of the thin-vapour test
 THIN_RTOL = 3e-5  # closed R vs first flight; measured 9.3e-6 (O(k R) 7e-6 from 7.3e-4 at scale 1e-6, and the closure tolerance; s3-limits-emission.log)
@@ -1132,8 +1133,10 @@ def test_untrapped_medium_has_no_closure(method):
     assert state.trapping is None
 
 
-def _trapped_plane(trapped, pixels, photon_nodes=MARCH_PHOTON_NODES):
-    """A trapped medium on a pixels^2 plane window over the cell, and the trapped tests' beam on it."""
+def _trapped_plane(
+    trapped, pixels, photon_nodes=MARCH_PHOTON_NODES, excitation_loss=None
+):
+    """A trapped medium on a pixels^2 plane window over the cell, and the trapped tests' beam on it; excitation_loss as nonlocal_medium's."""
     x = np.linspace(-CELL_RADIUS, CELL_RADIUS, pixels)
     medium = nonlocal_medium(
         plane_grid(x, x, CELL_RADIUS),
@@ -1141,6 +1144,7 @@ def _trapped_plane(trapped, pixels, photon_nodes=MARCH_PHOTON_NODES):
         default_transport(trapped.table),
         trapping=trapped,
         photon_nodes=photon_nodes,
+        excitation_loss=excitation_loss,
     )
     return medium, gaussian(np.hypot(x[:, None], x[None, :]), TRAPPED_POWER, WAIST)
 
@@ -1172,24 +1176,29 @@ def test_trapped_medium_rejects_a_fine_intensity(trapped):
 
 
 @pytest.mark.parametrize("method", FAR_START_METHODS)
-def test_plane_trapping_closes_to_the_radial_rates(trapped, method):
+@pytest.mark.parametrize("scale", (None, CLOSURE_LOSS_SCALE))
+def test_plane_trapping_closes_to_the_radial_rates(trapped, method, scale):
     """A plane grid of the radial test's beam closes to the rates of the radial closure.
 
     At the radial closed rates the plane's Phi is the radial one within PLANE_PHI_RTOL (annulus
     means of the pixels against values at the nodes, Cartesian against radial transport). The thick
     vapour's closure amplifies that by 1 / (1 - dPhi/dR): the closed ln R agree within
     PLANE_RATES_ATOL, as the radial closure does with itself on a finer grid.
+    With the excitation loss on both grids the same holds; a plane medium that dropped the loss
+    would miss Phi by 0.51 (CLOSURE_LOSS_SCALE).
     """
+    loss = _scaled_loss(trapped, scale)
     radial = nonlocal_medium(
         TRAPPED_PIXELS,
         trapped.table,
         default_transport(trapped.table),
         trapping=trapped,
         photon_nodes=MARCH_PHOTON_NODES,
+        excitation_loss=loss,
     )
     beam = gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
     _, closed = chi_map(radial, beam, method=method)
-    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS, excitation_loss=loss)
     _, state = chi_map(medium, intensity, method=method)
     assert closed.trapping is not None and state.trapping is not None
     rates = closed.trapping.rates
@@ -1652,10 +1661,11 @@ def test_restart_keeps_the_trapping_closure_and_drops_its_drift():
 
 
 @pytest.mark.parametrize("method", FAR_START_METHODS)
-def test_warm_trapped_march_closes_in_fewer_evaluations(trapped, method):
+@pytest.mark.parametrize("scale", (None, CLOSURE_LOSS_SCALE))
+def test_warm_trapped_march_closes_in_fewer_evaluations(trapped, method, scale):
     """Each slab started from the last one's rates, Jacobian and drift closes as a cold start does.
 
-    A dark slab after them has no trapping, as a cold dark slab.
+    A dark slab after them has no trapping, as a cold dark slab. The same with the excitation loss.
     """
     medium = nonlocal_medium(
         TRAPPED_PIXELS,
@@ -1663,6 +1673,7 @@ def test_warm_trapped_march_closes_in_fewer_evaluations(trapped, method):
         default_transport(trapped.table),
         trapping=trapped,
         photon_nodes=MARCH_PHOTON_NODES,
+        excitation_loss=_scaled_loss(trapped, scale),
     )
     state, closures = None, []
     for slab in range(MARCH_SLABS):
