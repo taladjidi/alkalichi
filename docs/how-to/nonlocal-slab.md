@@ -73,7 +73,7 @@ fewer iterations when the intensity changes smoothly from slab to slab. Since 20
 the start is the linear extrapolation of the last two slabs: the quadratic through three took
 187,030 operator calls over 401 slabs of the fit's plane two-beam cell at 768² on Metal
 against 96,948, and 129,124 against 76,500 on a 200-slab radial pair march (M3 Max,
-tolerance 10⁻⁵; [profile](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start").
+tolerance 10⁻⁵; [profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start").
 The operator calls and times on this page were measured before 2026-12-16, at
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ or 2.5e-17 m² (the default from 2026-12-04 to
 2026-12-16); none was repeated at the current default, 1.0e-18 m².
@@ -156,7 +156,7 @@ separate: about four.
 `chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten
 times faster than the JAX solve on a plane window; on a radial grid 12 times at 2048 and
 4096 nodes, 8 times at 8192 and 7 times at 16384
-([radial-native](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-11-radial-native.md));
+([radial-native](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-11-radial-native.md));
 `method="jax"` is the fallback, and the only method with `axial_redistribution` or when the
 extension is not built; both agree to the tolerance, and a state from one method starts the
 other. Treat the state as opaque (cut its history with `state.restart()` as above): with

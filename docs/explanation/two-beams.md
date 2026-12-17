@@ -335,7 +335,7 @@ for sigma in SIGMAS:
 At 150 °C, a 5 W fluid ($w$ = 2.3 mm, −8 GHz from F = 2 → F′ = 3) and a 90 mW defect
 ($w$ = 80 µm, +2 GHz from D1 F = 2 → F′ = 2) give the following on axis (radial grid of
 2048 nodes to 25 mm, 8 nodes per decade, 17 Doppler classes, box GPU, 2026-12-16,
-[`two_beam_reference.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/two_beam_reference.py); the first row is the default, the second takes
+[`two_beam_reference.py`](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/docs/research/checks/two_beam_reference.py); the first row is the default, the second takes
 `default_transport(table, velocity_changing_cross_section=SPIN_EXCHANGE_CROSS_SECTION)`).
 $\Delta n$ is the real part of $\Delta\chi/2$; the defect's effect on the fluid is the
 $\Delta n$ of both beams minus the fluid alone, and the fluid's effect on the defect likewise:

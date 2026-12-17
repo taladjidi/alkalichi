@@ -224,7 +224,7 @@ $D = k_BT/(m\gamma_c)$, so $\sigma_\mathrm{vc} = \tfrac23\sigma_D$, with $\sigma
 Chapman–Enskog diffusion cross-section. From the Rb₂ singlet and triplet potentials of
 [Strauss et al., PRA 82, 052514 (2010), Tables I–II](https://arxiv.org/pdf/1009.2075),
 $\sigma_D$ = 1.29e-18 m² and $\sigma_\mathrm{vc}$ = 0.86e-18 m² at 150 °C
-([`sigma_vc_transport.py`](https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/sigma_vc_transport.py)),
+([`sigma_vc_transport.py`](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/docs/research/checks/sigma_vc_transport.py)),
 rounded up to 1.0e-18 m²; it could reach 3.6e-18 m² if spin exchange, which swaps the
 electron spins, also counts as moving the spin label. Then
 $\gamma_c = R_\mathrm{SE}\,\sigma_\mathrm{vc}/\sigma_\mathrm{SE}$ = 0.49 $R_\mathrm{SE}$

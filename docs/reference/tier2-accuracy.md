@@ -40,10 +40,10 @@ $\sigma_\mathrm{vc}$ = 2.5e-17 m² a cold slab at −2.5 GHz, 5 W, $w$ = 2.23 mm
 $\sigma_\mathrm{SE}$ (M3 Max, 2026-12-04).
 
 The run times of a slab solve change with the code and the machine, so they are kept in
-one place, [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md): sections
-[Tier-2 slab stages](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#tier-2-slab-stages-bench_slab_stagespy),
-[Tier-2 march, initial guess](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#tier-2-march-initial-guess) and
-[CUDA slab solve](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/README.md#cuda-slab-solve);
+one place, [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md): sections
+[Tier-2 slab stages](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md#tier-2-slab-stages-bench_slab_stagespy),
+[Tier-2 march, initial guess](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md#tier-2-march-initial-guess) and
+[CUDA slab solve](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md#cuda-slab-solve);
 the current figures per method are in {ref}`slab-times`.
 
 ## GMRES iterations
@@ -84,7 +84,7 @@ solve), "plane" a 128² window of 100 µm pixels (native solve).
 | 1e-8 | 1.5e-8 | 6.3e-9 | 1.3e-8 | 3.6e-9 | 3.9e-9 |
 
 All rows, with 1e-7, the calls and the times, are one logged run in
-[benchmarks/profiles/2026-12-04-sigma-vc.md](https://github.com/taladjidi/alkalichi/blob/main/benchmarks/profiles/2026-12-04-sigma-vc.md)
+[benchmarks/profiles/2026-12-04-sigma-vc.md](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-04-sigma-vc.md)
 (section a). The last column is a 2048-node radial grid to 25 mm. A class takes 16–28
 operator calls at 1e-5, 19–31 at 2e-6 and 21–32 at 1e-6, over the five cases.
 

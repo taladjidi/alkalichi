@@ -170,7 +170,7 @@ $\chi_\mathrm{NL}$ holds the saturation part only.
 Tier 1 does not give $f$ or $R_\mathrm{trap}$: the photon transport sets them
 ({doc}`../explanation/radiation-trapping`, for the working cell). Tier 2 solves that
 transport for the rates $R_F(r)$ of each slab (`nonlocal_medium(..., trapping=...)`, one
-beam, not yet converged in the grid; same page, "In tier 2").
+beam; the closed rates converge to first order in the photon nodes; same page, "In tier 2").
 
 Tier 2 can also let the trapped excitation be lost in collisions (fine-structure transfer,
 energy pooling, Penning ionisation; off by default). Give `nonlocal_medium` the rates of
@@ -226,6 +226,20 @@ transfer = collision_rates(production_basis(), "D2", common["temperature"], comm
 with_transfer = nonlinear_and_absorption(build_chi_table(**common, rates=transfer))
 print(with_transfer[0] / full[0])
 ```
+
+## Switch fine-structure mixing on
+
+The collisions with ground-state atoms that move an excitation between 5P₃/₂ and 5P₁/₂ are off
+by default. `collision_rates(basis, "D2", temperature, waist, fine_structure=True)` switches
+them on: it sets `Rates.fine_structure` ({func}`~alkalichi.rates.fine_structure_rates` at the
+cell's temperature and density) and the `transfer_field` of the fine-structure levels. The
+basis must hold the whole D1 and D2 manifolds, `build_basis(isotope, ("D1", "D2"), "zeeman")`,
+and the line must be D2: another line or basis raises `ValueError`, and a cell that is not
+isotopically pure raises `NotImplementedError`. `build_chi_table` and
+{func}`~alkalichi.pumping.build_pumping_table` take them as `rates=` with the same `basis=`;
+the trapping closure (`trapping_factor`, `build_trapped_table`) and `build_two_beam_table`
+raise `NotImplementedError` with them. {doc}`../explanation/fine-structure-mixing` gives the
+rates and their size at the working point.
 
 ## Rescale a rate
 
