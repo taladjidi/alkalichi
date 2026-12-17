@@ -543,7 +543,9 @@ def _uncoupled_states(nuclear_spin: Fraction) -> list[tuple[Rational, Rational]]
     spin = _to_rational(nuclear_spin)
     m_i_values = [spin - k for k in range(int(2 * spin) + 1)]
     return [
-        (m_i, m_s) for m_i in m_i_values for m_s in (Rational(1, 2), Rational(-1, 2))
+        (m_i, m_s)
+        for m_i in m_i_values
+        for m_s in (_to_rational(GROUND_J), -_to_rational(GROUND_J))
     ]
 
 
@@ -568,7 +570,12 @@ def _coupling_matrix(
         label = basis.labels[index]
         for col, (m_i, m_s) in enumerate(states):
             coupling = clebsch_gordan(
-                Rational(1, 2), spin, Rational(label.f), m_s, m_i, Rational(label.m)
+                _to_rational(GROUND_J),
+                spin,
+                Rational(label.f),
+                m_s,
+                m_i,
+                Rational(label.m),
             )
             u[row, col] = float(coupling)
     return u

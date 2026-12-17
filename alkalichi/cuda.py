@@ -604,7 +604,7 @@ def configure(certify: bool = False) -> None:
         certify: Form every "mixed" class's residual in float64 and correct it in float32 until
             it meets the tolerance (the residual is then certified); False accepts a class on the
             device when its float32 residual plus the measured margin (2e-6:
-            native/cuda/solve.cu DEVICE_MARGIN; measured, not rigorous) is within the
+            native/cpu/gmres_control.h DEVICE_MARGIN; measured, not rigorous) is within the
             tolerance, and reports that sum as its residual.
 
     Raises:

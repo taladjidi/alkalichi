@@ -87,7 +87,6 @@ TWO_BEAM_RESOLUTION = (
     "zeeman"  # crossed beams need the Zeeman half-turn sector (512 coordinates)
 )
 FLUID_INTENSITY_MIN = 1e2  # W/m^2; lowest positive fluid node, 1.7e-4 of the 6.0e5 W/m^2 peak (5 W, 2.3 mm)
-FLUID_INTENSITY_MAX = 1e6  # W/m^2; as INTENSITY_MAX, above the 6.0e5 W/m^2 peak
 DEFECT_INTENSITY_MIN = 1e1  # W/m^2; lowest positive defect node, 4e-7 of the 2.5e7 W/m^2 peak (140 mW, 60 um)
 DEFECT_INTENSITY_MAX = 3e7  # W/m^2; above the 2.5e7 W/m^2 peak of 140 mW at 60 um
 TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
@@ -1393,7 +1392,7 @@ def build_two_beam_table(
     basis: Basis | None = None,
     local_rate: float = 0.0,
     spin_exchange_cross_section: float = SPIN_EXCHANGE_CROSS_SECTION,
-    fluid_range: tuple[float, float] = (FLUID_INTENSITY_MIN, FLUID_INTENSITY_MAX),
+    fluid_range: tuple[float, float] = (FLUID_INTENSITY_MIN, INTENSITY_MAX),
     defect_range: tuple[float, float] = (DEFECT_INTENSITY_MIN, DEFECT_INTENSITY_MAX),
     points_per_decade: int = TWO_BEAM_POINTS_PER_DECADE,
     n_velocity: int | None = None,

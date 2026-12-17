@@ -120,12 +120,6 @@ LIBRARY_NEEDS = {
     "metal": "the Metal extension (built by default on Apple, ALKALICHI_METAL=0 leaves it out), "
     "the native extension and a Metal device",
 }  # what a library method needs, for its ValueError
-TWO_BEAM_METHODS = (
-    "native",
-    "cuda",
-    "metal",
-    "jax",
-)  # chi_maps solvers: ak_slab_solve of a library's two-axis slab (plane grids), or the jitted JAX GMRES
 METAL_MIN_BOX_PIXELS = (
     288 * 288
 )  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2, where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it
@@ -811,13 +805,11 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
     )
 
 
-def _check_method(method: str, methods: tuple[str, ...] = METHODS) -> None:
-    """Raise ValueError unless method is in methods and, for a library method, is available."""
+def _check_method(method: str) -> None:
+    """Raise ValueError unless method is in METHODS and, for a library method, is available."""
     match method:
-        case _ if method not in methods:
-            raise ValueError(f"unknown method {method!r}; known: {methods}")
-        case "jax":
-            pass
+        case _ if method not in METHODS:
+            raise ValueError(f"unknown method {method!r}; known: {METHODS}")
         case "native" | "cuda" | "metal" if not SLAB_LIBRARIES[method].available():
             raise ValueError(
                 f"method {method!r} needs {LIBRARY_NEEDS[method]}; use 'jax'"
@@ -1330,9 +1322,21 @@ def _box_state_shape(medium: "NonlocalMedium | TwoBeamMedium") -> tuple:
     return (*medium.outside.shape[:2], *medium.grid.box_shape)
 
 
+class _LibraryProblem(NamedTuple):
+    """The arguments of a library's ak_slab_solve, in its order (_library_solve)."""
+
+    intensity: object
+    thermal: object
+    readout: object
+    trace: object
+    tolerance: float
+    krylov_dimension: int
+    max_restarts: int
+
+
 def _library_solve(
     medium: "NonlocalMedium | TwoBeamMedium",
-    problem: tuple,
+    problem: _LibraryProblem,
     initial: SlabState | None,
     intensity_sum: float,
     method: str,
@@ -1359,7 +1363,7 @@ def _library_solve(
     Returns:
         The library's chi and the converged state (`_converged`).
     """
-    tolerance = problem[4]
+    tolerance = problem.tolerance
     match method:
         case "cuda":
             start = _device_initial(medium, initial, intensity_sum)
@@ -1381,7 +1385,9 @@ def _library_solve(
     return _off_rows(medium, solution.chi), _converged(state, tolerance)
 
 
-def _device_tables(medium: "NonlocalMedium | TwoBeamMedium", problem: tuple) -> tuple:
+def _device_tables(
+    medium: "NonlocalMedium | TwoBeamMedium", problem: _LibraryProblem
+) -> _LibraryProblem:
     """The solve's problem with the medium's readout and trace tables on the GPU.
 
     Kept in medium.slabs by ("tables", "cuda") from the first call, so that no solve uploads
@@ -1397,10 +1403,11 @@ def _device_tables(medium: "NonlocalMedium | TwoBeamMedium", problem: tuple) -> 
     key = ("tables", "cuda")
     if key not in medium.slabs:
         medium.slabs[key] = (
-            cuda.DeviceArray.from_host(problem[2], np.complex128),
-            cuda.DeviceArray.from_host(problem[3], np.float64),
+            cuda.DeviceArray.from_host(problem.readout, np.complex128),
+            cuda.DeviceArray.from_host(problem.trace, np.float64),
         )
-    return (*problem[:2], *medium.slabs[key], *problem[4:])
+    readout, trace = medium.slabs[key]
+    return problem._replace(readout=readout, trace=trace)
 
 
 def _native_chi_map(
@@ -1415,14 +1422,14 @@ def _native_chi_map(
     A device intensity ("cuda" only) gives chi on the device, complex128.
     """
     table = medium.table
-    problem = (
-        intensity,
-        table.thermal,
-        table.readout,
-        table.trace,
-        tolerance,
-        KRYLOV_DIMENSION,
-        MAX_RESTARTS,
+    problem = _LibraryProblem(
+        intensity=intensity,
+        thermal=table.thermal,
+        readout=table.readout,
+        trace=table.trace,
+        tolerance=tolerance,
+        krylov_dimension=KRYLOV_DIMENSION,
+        max_restarts=MAX_RESTARTS,
     )
     chi, state = _library_solve(
         medium, problem, initial, _intensity_sum(medium.grid, intensity), method
@@ -2205,14 +2212,14 @@ def _native_chi_maps(
     Both chi maps come from one allocation [2, Wx, Wy] complex128, in TWO_BEAM_LINES order.
     """
     table = medium.table
-    problem = (
-        np.stack((fluid, defect)),
-        table.thermal,
-        _stacked_readout(medium),
-        table.trace,
-        tolerance,
-        TWO_BEAM_KRYLOV_DIMENSION,
-        MAX_RESTARTS,
+    problem = _LibraryProblem(
+        intensity=np.stack((fluid, defect)),
+        thermal=table.thermal,
+        readout=_stacked_readout(medium),
+        trace=table.trace,
+        tolerance=tolerance,
+        krylov_dimension=TWO_BEAM_KRYLOV_DIMENSION,
+        max_restarts=MAX_RESTARTS,
     )
     intensity_sum = _intensity_sum(medium.grid, fluid, defect)
     chi, state = _library_solve(medium, problem, initial, intensity_sum, method)
@@ -2483,7 +2490,7 @@ def chi_maps(
             accepted. With undersampling f > 1 it must fit the coarse medium: a state of a
             call with the same f.
         tolerance: Relative residual of the linear solve.
-        method: One of TWO_BEAM_METHODS; None picks "metal" from
+        method: One of METHODS; None picks "metal" from
             TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels at a tolerance above metal.DEVICE_MARGIN
             when the Metal library is built, else "native" on either grid when the extension is
             built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
@@ -2538,7 +2545,7 @@ def chi_maps(
                 f"method {method!r} keeps v_z through collisions; axial_redistribution needs 'jax'"
             )
         case _:
-            _check_method(method, TWO_BEAM_METHODS)
+            _check_method(method)
     if method in SLAB_LIBRARIES:
         fluid, defect = (
             np.asarray(intensity, dtype=float)
@@ -2905,17 +2912,26 @@ def _trapped_slab(
     if key in medium.slabs:
         library.slab_set_tables(medium.slabs[key], generator)
     else:
-        slab_id = library.slab_create(
-            rate=medium.transport.rate,
-            nodes=medium.table.intensities,
-            generator=generator,
-            outside=np.asarray(medium.outside),
-            **_slab_geometry(medium),
-            defect_nodes=nodes,
-        )
-        medium.slabs[key] = slab_id
-        weakref.finalize(medium, library.slab_destroy, slab_id)
+        _keep_slab(medium, key, method, generator, defect_nodes=nodes)
     return medium.slabs[key]
+
+
+def _keep_slab(
+    medium: NonlocalMedium, key: tuple, method: str, generator: np.ndarray, **extra
+) -> int:
+    """Create library method's slab with generator and extra, keep it in medium.slabs[key], destroy it with the medium."""
+    library = SLAB_LIBRARIES[method]
+    slab_id = library.slab_create(
+        rate=medium.transport.rate,
+        nodes=medium.table.intensities,
+        generator=generator,
+        outside=np.asarray(medium.outside),
+        **_slab_geometry(medium),
+        **extra,
+    )
+    medium.slabs[key] = slab_id
+    weakref.finalize(medium, library.slab_destroy, slab_id)
+    return slab_id
 
 
 def _trapped_library_solve(
@@ -2930,14 +2946,14 @@ def _trapped_library_solve(
     """The chi and state of the slab of the tables by ak_slab_solve of library method (_trapped_slab); defect as _trapped_jax_solve's."""
     pixels, nodes = defect
     generator, readout, trace = (np.asarray(t) for t in tables)
-    problem = (
-        np.stack((intensity, pixels)),
-        medium.table.thermal,
-        readout,
-        trace,
-        tolerance,
-        KRYLOV_DIMENSION,
-        MAX_RESTARTS,
+    problem = _LibraryProblem(
+        intensity=np.stack((intensity, pixels)),
+        thermal=medium.table.thermal,
+        readout=readout,
+        trace=trace,
+        tolerance=tolerance,
+        krylov_dimension=KRYLOV_DIMENSION,
+        max_restarts=MAX_RESTARTS,
     )
     chi, state = _library_solve(
         medium,
@@ -3042,33 +3058,6 @@ def _on_photon_nodes(
         count = photon.radius.size
         pixels = np.bincount(photon.annuli, minlength=count)
         return np.array([np.bincount(photon.annuli, v, count) / pixels for v in values])
-
-
-def _photon_sources(
-    medium: NonlocalMedium,
-    photon: PhotonSide,
-    intensity: np.ndarray,
-    rates: np.ndarray,
-    evaluation: tuple,
-    rows: tuple[np.ndarray, ...],
-) -> list[np.ndarray]:
-    """sum_v (rows_v,F . F_v) / (trace_v . F_v) of each TrappedTable row set on the photon nodes.
-
-    Args:
-        medium: The trapped medium.
-        photon: Its PhotonSide.
-        intensity: I on the window, W/m^2, of photon.pixels' shape.
-        rates: Photon-node rates of the slab, (n_F, n_k).
-        evaluation: The slab's deviation and its tables (trapped_slice).
-        rows: TrappedTable row sets (decay, laser, uptake), each (n_c, count, count, n_v, n_F, n_g).
-
-    Returns:
-        Each row set's values per atom, (n_F, n_k): the emission d_F in units of Gamma for the
-        decay rows, s_G for the laser rows, a_F for the uptake.
-    """
-    return _node_values(
-        medium, photon, intensity, evaluation, _contracted_rows(photon, rates, rows)
-    )
 
 
 def _contracted_rows(
@@ -3764,16 +3753,13 @@ def _transfer_slab(medium: NonlocalMedium, method: str) -> int:
     """The term-axis slab of library method, "native", "metal" or "cuda" (_transfer_tables, AK_DEFECT_WEIGHTS) of a medium: created on first use, kept in medium.slabs by ("transfer", method), destroyed with the medium."""
     key = ("transfer", method)
     if key not in medium.slabs:
-        slab_id = SLAB_LIBRARIES[method].slab_create(
-            rate=medium.transport.rate,
-            nodes=medium.table.intensities,
-            generator=_transfer_tables(medium).generator,
-            outside=np.asarray(medium.outside),
-            **_slab_geometry(medium),
+        _keep_slab(
+            medium,
+            key,
+            method,
+            _transfer_tables(medium).generator,
             n_base=TRANSFER_BASE_TERMS,
         )
-        medium.slabs[key] = slab_id
-        weakref.finalize(medium, SLAB_LIBRARIES[method].slab_destroy, slab_id)
     return medium.slabs[key]
 
 
@@ -3923,14 +3909,14 @@ def _transfer_library_solve(
     tables = _transfer_tables(medium)
     fill = np.zeros((1 + weights.shape[0], 1))
     fill[1] = 1.0  # a_0, after I
-    problem = (
-        np.concatenate([intensity[None], weights]),
-        medium.table.thermal,
-        tables.readouts,
-        tables.trace,
-        tolerance,
-        KRYLOV_DIMENSION,
-        MAX_RESTARTS,
+    problem = _LibraryProblem(
+        intensity=np.concatenate([intensity[None], weights]),
+        thermal=medium.table.thermal,
+        readout=tables.readouts,
+        trace=tables.trace,
+        tolerance=tolerance,
+        krylov_dimension=KRYLOV_DIMENSION,
+        max_restarts=MAX_RESTARTS,
     )
     chi, state = _library_solve(
         medium,
