@@ -172,6 +172,22 @@ Tier 1 does not give $f$ or $R_\mathrm{trap}$: the photon transport sets them
 transport for the rates $R_F(r)$ of each slab (`nonlocal_medium(..., trapping=...)`, one
 beam, not yet converged in the grid; same page, "In tier 2").
 
+Tier 2 can also let the trapped excitation be lost in collisions (fine-structure transfer,
+energy pooling, Penning ionisation; off by default). Give `nonlocal_medium` the rates of
+{func}`~alkalichi.rates.excitation_loss`, and switch a channel off by setting its field to 0:
+
+```python
+from alkalichi.constants import RB87
+from alkalichi.rates import excitation_loss, number_density
+
+loss = excitation_loss(temperature, RB87, number_density(temperature))
+medium = nonlocal_medium(grid, trapped.table, transport, trapping=trapped, excitation_loss=loss)
+no_pooling = loss._replace(pooling=0.0)  # also switches the Penning ionisation off
+```
+
+Its model, rates and effect at the working point are in
+{doc}`../explanation/radiation-trapping` ("Collisional loss of the trapped excitation").
+
 ## Switch excitation transfer on
 
 Resonant excitation transfer is off by default. In a collision between an excited and a

@@ -818,6 +818,73 @@ closed rates converge to first order in the photon nodes: $\ln R_F(0)$ at 64 nod
 below its value at 128 for $F$ = 2 ({doc}`../reference/tier2-accuracy`). Two beams are not
 trapped yet.
 
+**Collisional loss of the trapped excitation.** Off by default.
+`nonlocal_medium(..., trapping=trapped_table, excitation_loss=loss)`, with `loss` from
+{func}`~alkalichi.rates.excitation_loss`, lets a trapped 5P₃/₂ excitation be lost at each
+scattering instead of re-emitted. The loss rate per excited atom is
+({func}`~alkalichi.rates.excitation_loss_rate`)
+
+$$
+\lambda(n) = k_\downarrow\,(1 - n) + k N n\,\big[(1 - i)(2 - \rho) + 3 i\big],
+\qquad i = \frac{x}{1 + x}, \quad x = k_P N \tau_{5D}\, n ,
+$$
+
+with $n$ the excited fraction of the slab. It has three channels:
+
+- **Fine-structure transfer.** A collision with a ground-state partner moves the atom to
+  5P₁/₂ at $k_\downarrow$ = 3.30 × 10⁴ s⁻¹ ({doc}`fine-structure-mixing`). Its D1 light is
+  counted as lost, since the tier-2 basis has no D1 level: an upper bound of this channel.
+- **Energy pooling.** 5P₃/₂ + 5P₃/₂ → 5D + 5S at $k$ = 1.5(6) × 10⁻⁹ cm³/s
+  ([Barbier & Chéret, J. Phys. B 16, 3213 (1983), eq. 10](https://hal.science/hal-04684233),
+  450 K), $kN$ = 1.51 × 10⁵ s⁻¹ at 150 °C. Each event consumes two excitations. The 5D atom
+  decays in 238.5 ns ([Sheng et al.](https://arxiv.org/abs/0811.4010)) and returns the share
+  $\rho$ = 0.60 to 5P₃/₂; the rest reaches 5S through 6P and a 420 nm photon, or lands in
+  5P₁/₂ (branching ratios of
+  [Safronova et al., PRA 69, 022509 (2004)](https://arxiv.org/abs/physics/0307057), Tables
+  I, II and IV).
+- **Penning ionisation.** 5D + 5P₃/₂ → Rb⁺ + e⁻ + 5S at $k_P$ = 3.5 × 10⁻⁸ cm³/s (the same
+  paper of Barbier & Chéret, reaction (e), no error bar) takes the 5D atom before it decays
+  with the probability $i$, $x$ = 0.84 $n$ at 150 °C: three excitations are lost.
+
+On the photon side every emission takes the survival
+$w = 1/\big(1 + \lambda/(\Gamma + \Gamma_\mathrm{loc})\big)$
+(`trapping.component_holstein_solve(..., survival=w)`), so that the fixed point becomes
+$e = w\,(p\,d + (1 - p)\,T^\mathsf{T} R a/\Gamma)$. The slab solve and the table are
+unchanged, and $n$ is the slab's, solved without the loss: $\lambda/\Gamma$ = 3.7 × 10⁻³ on
+the axis, so one decay is barely affected. The loss matters because a trapped excitation is
+re-emitted many times before it escapes. Cold closures at the working point (5 W, −2.5 GHz,
+150 °C, 256 radial nodes, 64 photon nodes, $p$ = 0.632, native, M3 Max;
+[`library_loss.py`](https://github.com/taladjidi/alkalichi/blob/49c1b1106be4d3eb40604de4152aa2d6f1a1ca98/docs/research/checks/excitation_budget/library_loss.py),
+[output](https://github.com/taladjidi/alkalichi/blob/49c1b1106be4d3eb40604de4152aa2d6f1a1ca98/docs/research/checks/excitation_budget/library_loss.out)):
+
+| loss | $R_F(0)$, s⁻¹, F = 1 / 2 | phase rate on the axis, rad/mm | at 2 mm | axis − 2 mm | $\operatorname{Im}\chi(0)$ |
+|---|---|---|---|---|---|
+| none | 2.25 × 10⁷ / 2.09 × 10⁸ | −7.439 | −6.411 | −1.028 | 2.339 × 10⁻⁶ |
+| fine structure | 2.10 × 10⁷ / 1.97 × 10⁸ | −7.399 | −6.272 | −1.126 | 2.332 × 10⁻⁶ |
+| pooling and Penning | 1.68 × 10⁷ / 1.62 × 10⁸ | −7.177 | −5.850 | −1.326 | 2.310 × 10⁻⁶ |
+| all | 1.60 × 10⁷ / 1.55 × 10⁸ | −7.140 | −5.734 | −1.407 | 2.307 × 10⁻⁶ |
+
+The full loss lowers the on-axis trapped rates by 29 and 26 %, and the phase rate by 4.0 %
+on the axis and 10.6 % at 2 mm, so the difference between the two grows by 37 %. Each
+closure takes the same 137 or 138 evaluations and 23 s as without the loss. A prototype of
+the same loss that lets 5P₁/₂ atoms return to 5P₃/₂
+([`closure_loss.py`](https://github.com/taladjidi/alkalichi/blob/8202d23b2339ede5f3f1f64b8fdc71eae432ed0b/docs/research/checks/excitation_budget/closure_loss.py),
+[output](https://github.com/taladjidi/alkalichi/blob/8202d23b2339ede5f3f1f64b8fdc71eae432ed0b/docs/research/checks/excitation_budget/closure_loss.out))
+gives −7.148 and −5.756 rad/mm, and −7.26 to −7.07 and −6.00 to −5.59 over the error bars
+of the rates.
+
+The loss does not model:
+
+- the ions and electrons that the Penning ionisation makes (no charge density, no
+  recombination);
+- the trapping of the 420 nm light of the cascade, which counts as escaped. A blue emission
+  is seen in the cell above a threshold temperature (not quantified), as this branch
+  predicts: its rate scales as $(N n)^2$;
+- the trapped D1 light;
+- partners other than at the excited fraction $n$ of the modelled atoms;
+- the dependence of the rates on the excited density: they were measured at 5P₃/₂ densities
+  of 10¹⁰ to 10¹¹ cm⁻³, against $N n$ = 4.5 × 10¹³ cm⁻³ on the axis here.
+
 ## What is left out
 
 The model leaves out, by choice or because the needed data are missing:
@@ -864,12 +931,15 @@ The model leaves out, by choice or because the needed data are missing:
   effect on $\chi$ are in {doc}`fine-structure-mixing`: on the axis D1 gets a trapped rate of
   2 to 4 % of the D2 one, $\chi_\mathrm{D2}$ moves by 5 % at most and the
   $\chi_\mathrm{D1}$ of a weak defect beam by 13 to 30 %.
-- **Energy pooling.** 5P + 5P → 5D, 7S with $\sigma$ ≈ 2.8e-14 cm² in total (±45 %; Mu et
-  al. 2006, [abstract](https://pubmed.ncbi.nlm.nih.gov/17112020/)) runs at
-  $\sigma \bar v_\mathrm{rel} N n$ per excited atom: 7.5e4 s⁻¹ at the on-axis $n$ = 0.58 of
-  the uniform-bleaching solve, comparable to the Voigt escape $g\Gamma$ = 8.9e4 s⁻¹ and above
-  the fine-structure rate. It is left out, so the on-axis excitation is an upper bound; the
-  products cascade back to 5P (and to 5P₁/₂ from 5D₃/₂) after a photon that escapes.
+  The opt-in loss above counts this transfer as a loss of the trapped D2 excitation in tier
+  2; the D1 light itself is not trapped there.
+- **Energy pooling, by default.** 5P + 5P → 5D, 7S with $\sigma$ ≈ 2.8e-14 cm² in total
+  (±45 %; Mu et al. 2006, [abstract](https://pubmed.ncbi.nlm.nih.gov/17112020/)) is
+  $\sigma \bar v_\mathrm{rel}$ = 1.3 × 10⁻⁹ cm³/s, consistent with the 1.5(6) × 10⁻⁹ cm³/s
+  of the opt-in loss ("Collisional loss of the trapped excitation" above). Without that loss
+  the on-axis excitation is an upper bound: it lowers the on-axis trapped rates by 26 to
+  29 %. The ions and electrons of the Penning ionisation and the trapping of the 420 nm
+  light of the cascade are left out in both cases.
 - **Hyperfine-resolved trapped light.** The F = 1 and F = 2 components are 6.8 GHz apart,
   about 11 Doppler widths, so each traps as its own line (Huennekens & Colbert, JQSRT 41,
   439 (1989), [pdf](https://www.lehigh.edu/~jph7/website/Publications/OnRadiativeTransport.pdf)):

@@ -233,8 +233,9 @@ light bleaches and pumps where the beam itself does nothing.
   and balancing each on its own moves $\chi_\mathrm{D2}$ by 14 to 48 %
   ({doc}`radiation-trapping`, "What is left out"), three to ten times the effect of mixing.
 - **Energy pooling.** At the on-axis excited fraction of these runs, 5P + 5P → 5D, 7S
-  collisions run at about 7 × 10⁴ s⁻¹ per excited atom, above $k_\downarrow$
-  ({doc}`radiation-trapping`). They are not modelled.
+  collisions run at about 7 × 10⁴ s⁻¹ per excited atom, above $k_\downarrow$. They are not
+  modelled here; tier 2 has them, with $k_\downarrow$, as an opt-in loss of the trapped
+  excitation ({doc}`radiation-trapping`, "Collisional loss of the trapped excitation").
 - **Reach.** The coupled solve is a photon-side tool. Tier 2 closes the trapping of
   one D2 beam (`nonlocal_medium(..., trapping=...)`, {doc}`radiation-trapping`) without the
   mixing, since its basis has no D1 level; `build_two_beam_table` has no trapping input, so
