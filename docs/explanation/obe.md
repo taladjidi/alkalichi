@@ -130,7 +130,10 @@ Self-broadening
 : resonant dipole–dipole collisions between Rb atoms damp the optical coherences
   $\rho_{ge}$ at $\Gamma_\mathrm{self}/2$, with
   $\Gamma_\mathrm{self} = 2\pi\sqrt2\,\Gamma(\lambda/2\pi)^3 N$ on D2
-  ([Weller et al. 2011, eqs. (1) and (3)](https://arxiv.org/abs/1107.3092)). Weller et al.
+  ([Weller et al. 2011, eqs. (1) and (3)](https://arxiv.org/abs/1107.3092)).
+  $N$ counts every Rb atom at any excitation: a ground-state partner perturbs the upper
+  level and an excited one the lower level, at equal rates per partner by exchange
+  symmetry (check record `docs/research/checks/excitation_transfer/coh_symmetry.py`). Weller et al.
   Table I quotes a measured $1.10 \pm 0.17$ (their ref. [24]) against the theoretical $1.03$ (×10⁻⁷ Hz cm³).
   This form holds in the impact regime, $|\Delta| \lesssim 2\pi \times 4$ GHz for the
   temperatures of Weller et al. (D1 data, up to about 170 °C;

@@ -150,6 +150,10 @@ def collision_rates(
     https://arxiv.org/pdf/0805.1139#page=17). The perturbers are all Rb atoms: Gamma_self
     and R_SE (so does the tier-2 gamma_c = N_Rb sigma_vc v_rel) use N_Rb, as does
     transport.default_kinetics.
+    Excited atoms are partners of Gamma_self like ground ones (they perturb the lower
+    level, at the same rate per atom by exchange symmetry:
+    docs/research/checks/excitation_transfer/coh_symmetry.py), so N_Rb holds at any
+    excitation of the line.
     Whether 85Rb-87Rb pairs broaden as resonantly as identical atoms is not settled: Weller
     2011 derives beta for identical atoms (eq. 1, https://arxiv.org/pdf/1107.3092#page=1).
     Their beta, fitted against N_Rb on the 87Rb D1 line of a natural cell, agrees with

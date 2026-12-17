@@ -78,7 +78,12 @@ def self_broadening_rate(line_name: str, line: LineData, density):
     Args:
         line_name: "D1" or "D2", selects the Weller 2011 prefactor.
         line: Line data of the transition.
-        density: Number density N_Rb of all Rb atoms (every isotope perturbs), m^-3.
+        density: Density of the perturbers, m^-3: every Rb atom (every isotope) in
+            either level of the line. A ground partner perturbs the upper level and
+            an excited one the lower level, at equal rates per partner by exchange
+            symmetry (docs/research/checks/excitation_transfer/coh_symmetry.py), so
+            in a basis holding only the line's two manifolds this is N_Rb at any
+            excitation.
 
     Returns:
         Gamma_self, rad/s (FWHM).
