@@ -28,8 +28,9 @@ it is what alkalichi computes.
 
 The reference regime used throughout these pages is a 20 cm cell
 at 150 °C, a Gaussian beam of waist $w = 2.23$ mm (1/e² intensity radius), linear
-polarisation, no applied magnetic field, and a laser detuned by −2 to −5 GHz from the
-F = 2 → F′ = 3 transition.
+polarisation, no applied magnetic field, and a laser detuned by −2 GHz from the
+F = 2 → F′ = 3 transition. The experiments run from −2 to −5 GHz; the working point of the
+fits is −2.5 GHz at 5 W ({doc}`dense-vapour`).
 
 ## Levels
 
