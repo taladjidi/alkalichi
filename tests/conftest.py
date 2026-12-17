@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import cuda, disk_cache, metal, native
-from alkalichi.ballistic import _rfft_convolve, plane_grid
+from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
 from alkalichi.basis import Basis, Level, build_basis
 from alkalichi.constants import (
     HBAR,
@@ -40,11 +40,14 @@ from alkalichi.nonlocal_chi import (
     _preconditioned,
     _slab,
     _slab_data,
+    chi_maps,
     default_transport,
     nonlocal_medium,
+    two_beam_medium,
 )
 from alkalichi.pumping import (
     build_pumping_table,
+    build_two_beam_table,
     interpolate_rows,
     interpolation_weights,
 )
@@ -92,6 +95,30 @@ RESIDUAL_ATOL = 1e-14  # |reported - max_v operator_residuals|: 4.4e-17 measured
 STATUS_POLES = 0  # ak_class_status AK_CLASS_POLES in backend.h: poles valid
 STATUS_FALLBACK = 1  # AK_CLASS_FALLBACK: LU at every node (NaN for a non-finite class)
 SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dimension
+SMALL_WINDOW = 32  # pixels per side of the window of the cheap slab tests
+WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption
+BROKEN_ENTRY = (
+    1,
+    0,
+)  # (kx, ky) multiplier index moved by one ulp; its mirror (-1, 0) is not
+TWO_BEAM_POINTS = (
+    2048  # nodes of the radial two-beam march: the fit's grid (profile_radial.py)
+)
+TWO_BEAM_RADIUS = 14e-3  # m; its radius (radial.py RADIUS)
+TWO_BEAM_DETUNINGS = (
+    -4e9,
+    2.5e9,
+)  # Hz; fluid and defect lines of profile_radial.py's table
+TWO_BEAM_FLUID_RANGE = (1e3, 3e6)  # W/m^2; its fluid axis (radial.py FLUID_TOP)
+TWO_BEAM_DEFECT_RANGE = (1e3, 3e8)  # W/m^2; its defect axis (radial.py DEFECT_TOP)
+TWO_BEAM_VELOCITIES = 3  # Doppler nodes: enough classes for the batched solve
+TWO_BEAM_FLUID = (4.5, 1.7e-3)  # W, m; radial.py FLUID_POWER, FLUID_WAIST
+TWO_BEAM_DEFECT = (
+    0.1,
+    80e-6,
+)  # W, m; radial.py DEFECT_WAIST at profile_radial.py's 0.1 W: it pumps the coarse block's nodes
+TWO_BEAM_ABSORPTION = 0.97  # power ratio of consecutive slabs
+TWO_BEAM_SLABS = 3  # slabs of the march: the cold one, then 2 warm
 # Even-to-odd coupling rank r of a fixture (test_native test_min_rank_between_fixtures)
 UNCOUPLED_RANK = 0  # no dipole: below MIN_RANK = 1 (native/cpu/checks.cpp)
 TWO_LEVEL_RANK = 1  # MIN_RANK
@@ -282,6 +309,25 @@ def chi_from_readout(readout_x, rabi):
 def gaussian(radius, power, waist):
     """Intensity (W/m^2) of a Gaussian beam of power (W) and waist (m) at radius (m)."""
     return 2 * power / (pi * waist**2) * np.exp(-2 * radius**2 / waist**2)
+
+
+def two_beam_march(method):
+    """Chi of each slab of a radial two-beam march whose narrow defect beam sits on the axis."""
+    table = build_two_beam_table(
+        OWNER_TEMPERATURE, *TWO_BEAM_DETUNINGS, fluid_range=TWO_BEAM_FLUID_RANGE,
+        defect_range=TWO_BEAM_DEFECT_RANGE, points_per_decade=1, n_velocity=TWO_BEAM_VELOCITIES,
+    )  # fmt: skip
+    grid = radial_grid(TWO_BEAM_POINTS, TWO_BEAM_RADIUS)
+    medium = two_beam_medium(grid, table, default_transport(table))
+    maps, state = [], None
+    for k in range(TWO_BEAM_SLABS):
+        drop = TWO_BEAM_ABSORPTION**k
+        fluid = gaussian(grid.r, TWO_BEAM_FLUID[0] * drop, TWO_BEAM_FLUID[1])
+        defect = gaussian(grid.r, TWO_BEAM_DEFECT[0] * drop, TWO_BEAM_DEFECT[1])
+        chi, state = chi_maps(medium, fluid, defect, state, method=method)
+        assert state.residual <= SOLVE_TOLERANCE
+        maps.append(chi)
+    return medium, maps
 
 
 def chi_error(chi, reference, chi_zero):

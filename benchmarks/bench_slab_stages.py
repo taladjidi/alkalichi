@@ -62,8 +62,8 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import build_pumping_table
 from jax import tree_util
+from reference_common import T_OWNER
 
-T_OWNER = 423.15  # K; owner 2026-12-01 (absorption-line fit)
 WAIST = 2.23e-3  # m; 1/e^2 intensity radius, owner 2026-12-01
 DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02
 POWER = 5.0  # W; owner working point 2026-12-02

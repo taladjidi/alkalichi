@@ -667,7 +667,7 @@ def test_native_defect_above_the_last_node_is_the_jax_clamp():
 
 GROWTH_FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-05
 GROWTH_DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-05
-DEFECT_FLUID_INTENSITY = 1e6  # W/m^2; uniform fluid, the table's FLUID_INTENSITY_MAX
+DEFECT_FLUID_INTENSITY = 1e6  # W/m^2; uniform fluid, table.py INTENSITY_MAX
 DEFECT_PEAK_INTENSITY = (
     1e7  # W/m^2; defect peak, inside the table (DEFECT_INTENSITY_MAX 3e7)
 )

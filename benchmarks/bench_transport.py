@@ -16,8 +16,8 @@ import time
 
 import jax
 from alkalichi import transport
+from reference_common import T_OWNER
 
-T_OWNER = 423.15  # K; owner 2026-12-01
 LENGTH = (
     1e-3  # m; slab length of the earlier figure, 1.17e6 atom-steps/s (README "Tier 3")
 )

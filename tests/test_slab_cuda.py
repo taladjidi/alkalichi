@@ -17,26 +17,25 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     _slab,
     chi_map,
-    chi_maps,
     default_transport,
     nonlocal_medium,
-    two_beam_medium,
 )
-from alkalichi.pumping import build_two_beam_table
 from conftest import (
+    BROKEN_ENTRY,
     CHI_SLACK,
     DARK_CHI_RTOL,
     LOOKUP_CASE_IDS,
     LOOKUP_CASES,
     OWNER_POWER as POWER,
-    OWNER_TEMPERATURE,
     OWNER_WAIST as WAIST,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SKUPIN_CROSS_SECTION,
     SLAB_MAX_RESTART,
+    SMALL_WINDOW,
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_TOLERANCE,
+    WARM_FACTOR,
     chi_error,
     even_case,
     gaussian,
@@ -48,10 +47,9 @@ from conftest import (
     slab_table,
     synthetic_case,
     synthetic_solve,
+    two_beam_march,
 )
 
-SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
-WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (tests/test_slab_solve_native.py)
 SEED = 20261202  # random y
 COMBINE_SHAPE = (
     3,
@@ -73,10 +71,6 @@ COMBINE_RTOL = (
 )
 TOO_MANY = 10**12  # float64 elements no device holds: 8 TB
 FAKE_SLAB = -1  # slab id no library returns
-BROKEN_ENTRY = (
-    1,
-    0,
-)  # (kx, ky) multiplier index moved by one ulp; its mirror (-1, 0) is not
 POWER_DRIFT = 0.99  # power ratio of consecutive slabs of the march test (tests/test_slab_solve_native.py)
 WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs of the march test (tests/test_slab_solve_native.py)
 MARCH_SLABS = (
@@ -84,11 +78,11 @@ MARCH_SLABS = (
 )
 TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
 FAINT = 1e-3  # intensity / first table node: formed from S and S0, a drive was off by up to 10.9 times itself in float32 (class 22) and by 3.4e-8 in float64; every method now interpolates the float64 table (native/cpu/slab_tables.h drive_table)
-VERY_FAINT = 1e-9  # intensity / first table node: the float64 drive from S and S0 was off by 3e-2 here at e13af42 (native/cuda/solve.cu DEVICE_MARGIN)
+VERY_FAINT = 1e-9  # intensity / first table node: the float64 drive from S and S0 was off by 3e-2 here at e13af42 (native/cpu/gmres_control.h DEVICE_MARGIN)
 LINEAR_FAINT = 1e-6  # intensity / first table node of the linearity test's reference: nonlinear by O(1e-6), below SOLVE_TOLERANCE
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
 FAINT_POWER = 0.01  # W; formed in float32 from S and S0, the drive cancelled where S ~ S0 and put up to 2.4e-5 between the weak classes' float32 and float64 residuals at 0.01 W (benchmarks/README.md "Device acceptance"); native/cpu/slab_tables.h drive_table keeps them within DEVICE_MARGIN
-DEVICE_MARGIN = 2e-6  # native/cuda/solve.cu DEVICE_MARGIN: a device-accepted class reports its float32 residual + this
+DEVICE_MARGIN = 2e-6  # native/cpu/gmres_control.h DEVICE_MARGIN: a device-accepted class reports its float32 residual + this
 RADIAL_EXTENT = (
     25e-3  # m; radius of the one-beam radial grids (tests/test_slab_metal.py)
 )
@@ -107,25 +101,13 @@ RADIAL_TOLERANCE_ARGUMENT = (
 RADIAL_MAX_RESTARTS_ARGUMENT = (
     7  # and of max_restarts (..., tolerance, restart, max_restarts)
 )
-RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cuda/radial.cu GEMM_ROWS)
+RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cpu/radial_control.h GEMM_ROWS)
 FULL_BLOCK_POINTS = (
     64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
 )
 FULL_BLOCK_CALLS = (
     4  # operator calls per class when Q = (A M)^-1 (tests/test_slab_metal.py)
 )
-TWO_BEAM_POINTS = 2048  # nodes of the radial two-beam march: the fit's grid (tests/test_slab_metal.py)
-TWO_BEAM_RADIUS = 14e-3  # m; its radius
-TWO_BEAM_DETUNINGS = (-4e9, 2.5e9)  # Hz; fluid and defect lines
-TWO_BEAM_FLUID_RANGE = (1e3, 3e6)  # W/m^2; its fluid axis
-TWO_BEAM_DEFECT_RANGE = (1e3, 3e8)  # W/m^2; its defect axis
-TWO_BEAM_VELOCITIES = 3  # Doppler nodes: enough classes for the batched solve
-TWO_BEAM_FLUID = (4.5, 1.7e-3)  # W, m; the fit's fluid power and waist
-TWO_BEAM_DEFECT = (0.1, 80e-6)  # W, m; a defect that pumps the coarse block's nodes
-TWO_BEAM_ABSORPTION = (
-    0.97  # power ratio of consecutive slabs (tests/test_slab_solve_native.py)
-)
-TWO_BEAM_SLABS = 3  # slabs of the march: the cold one, then 2 warm
 AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.h
 AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
@@ -168,7 +150,7 @@ def test_slab_solve_matches_native(use_reflection):
 
     Cold, warm and cold at SHORT_RESTART, where the classes restart.
 
-    At sigma_vc = 2.5e-17 m^2: at the default one class of the native solve misses its float32 rounding bound and closes on an operator call (249 calls against 248, box, 2026-12-16).
+    At sigma_vc = 2.5e-17 m^2 (the default until 2026-12-16): one class of the native solve misses its float32 rounding bound and closes on an operator call (249 calls against 248, box, 2026-12-16).
     """
     medium, radius = plane_medium(
         SMALL_WINDOW,
@@ -832,29 +814,10 @@ def test_radial_leaf_off_the_tile_raises():
         chi_map(medium, gaussian(radius, POWER, WAIST), method="cuda")
 
 
-def _two_beam_march(method):
-    """Chi of each slab of a radial two-beam march whose narrow defect beam sits on the axis."""
-    table = build_two_beam_table(
-        OWNER_TEMPERATURE, *TWO_BEAM_DETUNINGS, fluid_range=TWO_BEAM_FLUID_RANGE,
-        defect_range=TWO_BEAM_DEFECT_RANGE, points_per_decade=1, n_velocity=TWO_BEAM_VELOCITIES,
-    )  # fmt: skip
-    grid = radial_grid(TWO_BEAM_POINTS, TWO_BEAM_RADIUS)
-    medium = two_beam_medium(grid, table, default_transport(table))
-    maps, state = [], None
-    for k in range(TWO_BEAM_SLABS):
-        drop = TWO_BEAM_ABSORPTION**k
-        fluid = gaussian(grid.r, TWO_BEAM_FLUID[0] * drop, TWO_BEAM_FLUID[1])
-        defect = gaussian(grid.r, TWO_BEAM_DEFECT[0] * drop, TWO_BEAM_DEFECT[1])
-        chi, state = chi_maps(medium, fluid, defect, state, method=method)
-        assert state.residual <= SOLVE_TOLERANCE
-        maps.append(chi)
-    return medium, maps
-
-
 @needs_cuda
 def test_radial_two_beam_march_matches_native():
-    medium, native_maps = _two_beam_march("native")
-    _, cuda_maps = _two_beam_march("cuda")
+    medium, native_maps = two_beam_march("native")
+    _, cuda_maps = two_beam_march("cuda")
     for chi, reference in zip(cuda_maps, native_maps, strict=True):
         for line, zero in medium.chi_zero.items():
             error = chi_error(np.asarray(chi[line]), reference[line], zero)

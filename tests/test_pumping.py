@@ -86,10 +86,6 @@ FULL_PER_COARSE = (
     2  # full-grid nodes per coarse node in TRAPPED_GRID (16 against 8 per decade)
 )
 TRAPPED_NODE_PAIR = (3, 17)  # indices of the rates of the node test
-RECORD_RATES = (
-    2.5e7,
-    2.1e8,
-)  # s^-1; (R_1, R_2) of the Voigt-profile trapping record (m1b)
 RECORD_SCALE_RATES = [
     (2.5e7, 2.1e8),
     (3.4e7, 2.8e8),

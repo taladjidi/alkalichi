@@ -10,7 +10,6 @@ from unittest import mock
 
 import numpy as np
 
-T_OWNER = 423.15  # K; owner 2026-12-01
 WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNINGS = (-2e9, -5e9)  # Hz from F2_F3p; owner production and far detunings
 
@@ -35,6 +34,7 @@ def main() -> None:
     from alkalichi import native
     from alkalichi.steady import REFINEMENT_STEPS
     from alkalichi.table import CELL_LENGTH, PHASE_TARGET, build_chi_table
+    from reference_common import T_OWNER
 
     print(
         f"jax {jax.__version__}, {jax.devices()[0].device_kind}, steps {REFINEMENT_STEPS}"

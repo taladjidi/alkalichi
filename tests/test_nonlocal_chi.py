@@ -38,6 +38,7 @@ from alkalichi.nonlocal_chi import (
     Transport,
     TrappingClosure,
     _annulus_mean,
+    _contracted_rows,
     _deviations,
     _drive_norms,
     _extrapolate,
@@ -45,9 +46,9 @@ from alkalichi.nonlocal_chi import (
     _intensity_sum,
     _library_start,
     _next_state,
+    _node_values,
     _photon_radii,
     _photon_side,
-    _photon_sources,
     _radial_start,
     _slab_data,
     _solve,
@@ -1133,10 +1134,8 @@ def test_untrapped_medium_has_no_closure(method):
     assert state.trapping is None
 
 
-def _trapped_plane(
-    trapped, pixels, photon_nodes=MARCH_PHOTON_NODES, excitation_loss=None
-):
-    """A trapped medium on a pixels^2 plane window over the cell, and the trapped tests' beam on it; excitation_loss as nonlocal_medium's."""
+def _trapped_plane(trapped, pixels, photon_nodes=MARCH_PHOTON_NODES, loss=None):
+    """A trapped medium on a pixels^2 plane window over the cell, and the trapped tests' beam on it; loss as nonlocal_medium's excitation_loss."""
     x = np.linspace(-CELL_RADIUS, CELL_RADIUS, pixels)
     medium = nonlocal_medium(
         plane_grid(x, x, CELL_RADIUS),
@@ -1144,7 +1143,7 @@ def _trapped_plane(
         default_transport(trapped.table),
         trapping=trapped,
         photon_nodes=photon_nodes,
-        excitation_loss=excitation_loss,
+        excitation_loss=loss,
     )
     return medium, gaussian(np.hypot(x[:, None], x[None, :]), TRAPPED_POWER, WAIST)
 
@@ -1198,7 +1197,7 @@ def test_plane_trapping_closes_to_the_radial_rates(trapped, method, scale):
     )
     beam = gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
     _, closed = chi_map(radial, beam, method=method)
-    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS, excitation_loss=loss)
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS, loss=loss)
     _, state = chi_map(medium, intensity, method=method)
     assert closed.trapping is not None and state.trapping is not None
     rates = closed.trapping.rates
@@ -1449,13 +1448,12 @@ def test_local_trapping_scales_only_the_laser_emission(trapped, scale):
     assert photon is not None and closure is not None
     rates = closure.rates
     tables = trapped_slice(trapped, np.concatenate([rates[:, :1], rates], axis=1))[:3]
-    decay, uptake = _photon_sources(
+    decay, uptake = _node_values(
         medium,
         photon,
         uniform,
-        rates,
         (state.deviation, tables),
-        (trapped.decay, trapped.uptake),
+        _contracted_rows(photon, rates, (trapped.decay, trapped.uptake)),
     )
     share = photon.redistributed
     emission = (
@@ -1529,8 +1527,12 @@ def test_thin_vapour_trapping_is_first_flight(trapped):
     assert photon is not None and closure is not None
     rates = closure.rates
     tables = trapped_slice(trapped, np.concatenate([rates[:, :1], rates], axis=1))[:3]
-    (emission,) = _photon_sources(
-        medium, photon, intensity, rates, (state.deviation, tables), (trapped.decay,)
+    (emission,) = _node_values(
+        medium,
+        photon,
+        intensity,
+        (state.deviation, tables),
+        _contracted_rows(photon, rates, (trapped.decay,)),
     )
     first = np.array(
         [

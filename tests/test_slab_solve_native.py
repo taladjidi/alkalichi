@@ -48,7 +48,9 @@ from conftest import (
     SHORT_RESTART,
     SKUPIN_CROSS_SECTION,
     SLAB_MAX_RESTART,
+    SMALL_WINDOW,
     START_RTOL,
+    WARM_FACTOR,
     chi_error,
     gaussian,
     needs_cuda,
@@ -62,8 +64,6 @@ pytestmark = pytest.mark.skipif(
     not native.available(), reason="native extension not built"
 )
 
-SMALL_WINDOW = 32  # pixels per side of the window of the cheap tests
-WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption (benchmarks/bench_slab_stages.py)
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
 POWER_DRIFT = (
     0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption
