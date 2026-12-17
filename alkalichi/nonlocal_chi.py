@@ -2918,19 +2918,53 @@ def _photon_values(
     Returns:
         The values of each row set, (n_F, n).
     """
-    radius_weights = interpolation_weights(photon.nodes, radius)
-    pixel_trace = interpolate_grid(
+    values = _pixel_values(
+        contracted,
         trace,
-        interpolation_weights(medium.table.intensities, intensity),
-        radius_weights,
+        medium.table.intensities,
+        photon.trapped.intensities,
+        photon.nodes,
+        populations,
+        intensity,
+        radius,
     )
-    coarse = (
-        interpolation_weights(photon.trapped.intensities, intensity),
-        radius_weights,
+    return list(np.asarray(values))
+
+
+@jax.jit
+def _pixel_values(
+    contracted: tuple[Array, ...],
+    trace: Array,
+    intensities: Array,
+    coarse_intensities: Array,
+    nodes: Array,
+    populations: Array,
+    intensity: Array,
+    radius: Array,
+) -> Array:
+    """Compute _photon_values' arrays in one jitted pass (eager, its gathers and einsums ran 6x slower).
+
+    Args:
+        contracted: Row sets (count, n_k + 1, n_v, n_F, n_g) each, on coarse_intensities.
+        trace: Trace rows on intensities, (n_nodes, n_k + 1, n_v, n_g).
+        intensities: Slab-table intensities, W/m^2 (medium.table.intensities).
+        coarse_intensities: TrappedTable intensities, W/m^2.
+        nodes: Radius nodes of the tables, m (PhotonSide.nodes).
+        populations: F on the pixels, (n_v, n_g, n).
+        intensity: I on the pixels, W/m^2, (n,).
+        radius: Radius of the pixels, m, (n,).
+
+    Returns:
+        The values of each row set, (count, n_F, n).
+    """
+    radius_weights = interpolation_weights(nodes, radius)
+    pixel_trace = interpolate_grid(
+        trace, interpolation_weights(intensities, intensity), radius_weights
     )
+    coarse = (interpolation_weights(coarse_intensities, intensity), radius_weights)
     denominator = jnp.einsum("pvg,vgp->pv", pixel_trace, populations)
-    return [
-        np.asarray(
+    return jnp.stack(
+        [
             jnp.sum(
                 jnp.einsum(
                     "pvfg,vgp->pvf", interpolate_grid(rows, *coarse), populations
@@ -2938,9 +2972,9 @@ def _photon_values(
                 / denominator[..., None],
                 axis=1,
             ).T
-        )
-        for rows in contracted
-    ]
+            for rows in contracted
+        ]
+    )
 
 
 def _on_photon_nodes(
