@@ -158,6 +158,68 @@ time (Metal, M3 Max, 12.8 mm window: 0.03 → 0.05 s at 128², 0.08 → 0.17 s a
 Without a wall (`cell_radius = math.inf`) the window itself is the periodic box: an atom that
 leaves on one side enters on the other, an error once $\ell$ is not small against the window.
 
+## Photon nodes of the trapped closure
+
+The photon side of the trapped closure ({doc}`../explanation/radiation-trapping`, tier 2)
+holds the excitation flat on `photon_nodes` annuli. Where the beam makes it vary, a flat
+annulus errs to first order in its width (the Doppler flights have a Cauchy-like tail), so
+the nodes are graded toward the axis: $r_k = R \sinh(a u_k) / \sinh a$, $u_k = (k + 1/2)/K$,
+$a$ = 2.5 (`TRAPPING_NODE_STRETCH`), spaced $0.41\,R/K$ on the axis, below $R/K$ out to
+$0.36\,R$ (4.6 mm in the 12.7 mm cell) and $2.5\,R/K$ at the wall. Until 2026-12-17 they
+were the radial grid's nodes (Bessel zeros, nearly uniform). $\ln R_F(0)$ of the closed
+first slab, working point (record table, −2.5 GHz, 5 W, $w$ = 2.23 mm, 150 °C, 256 radial
+nodes, $\sigma_\mathrm{vc}$ = 1.0e-18 m²), cold start, M3 Max, native unless noted:
+
+| Photon nodes | $\ln R_{F=1}(0)$ | $\ln R_{F=2}(0)$ | Time |
+|---|---|---|---|
+| uniform 32 | 16.922 | 18.904 | 7.0 s |
+| uniform 64 | 16.921 | 19.082 | 26.3 s |
+| uniform 96 | 16.929 | 19.137 | 75 s |
+| uniform 128 | 16.921 | 19.160 | 178 s |
+| uniform 192 | 16.929 | 19.176 | 720 s |
+| uniform 256 | 16.930 | 19.184 | 2,088 s |
+| graded 32 | 16.921 | 19.085 | |
+| graded 64 (default) | 16.928 | 19.158 | 26.7 s (28.7 s Metal) |
+| graded 128 | 16.928 | 19.183 | 185 s |
+
+The graded values extrapolate to about 19.195 for $F$ = 2: 64 graded nodes do what 128
+uniform ones did, at the cost of 64. At $\sigma_\mathrm{vc}$ = 2.5e-17 m² graded 128 nodes
+give 16.894 / 19.173. The error reaching $\chi$ of one cold slab, $|\delta\chi|/|\chi|$
+against graded 128 nodes:
+
+| Photon nodes | 0 mm | 2 mm | 4 mm | 6 mm | 11.5 mm |
+|---|---|---|---|---|---|
+| uniform 64 | 2.2e-2 | 4.4e-2 | 1.6e-2 | 4.4e-3 | 8.4e-4 |
+| graded 64 | 8.5e-3 | 2.3e-2 | 7.6e-3 | 2.1e-3 | 4.3e-4 |
+| uniform 128 | 1.2e-2 | 1.0e-2 | 5.6e-3 | 9.8e-4 | 6.5e-4 |
+
+("uniform" here is $a$ = 0.01.) On a plane grid (64 photon nodes, Metal) the closure
+matches the radial one: $\ln R_F(0)$ = 16.933 / 19.158 at 512² (171 s) and
+16.934 / 19.158 at 768² (367 s), within 0.006 / 0.001 of radial; on the uniform nodes it
+was 17.002 / 19.080 at 512², 16.992 / 19.083 at 768² and 16.995 / 19.082 at 1024², 0.074 off
+radial for $F$ = 1.
+
+The grading trades accuracy at the wall for accuracy in the beam. Error of $\ln R_{F=2}(r)$
+at 64 nodes against 256 uniform ones (150 °C; $F$ = 1 the same beyond 4 mm):
+
+| Photon nodes | 0 mm | 2 mm | 4 mm | 11.5 mm | 12.3 mm |
+|---|---|---|---|---|---|
+| uniform 64 | −0.101 | −0.101 | +0.070 | −0.013 | −0.140 |
+| graded 64 | −0.026 | −0.061 | +0.029 | −0.069 | −0.208 |
+
+The wing error does not reach $\chi$ (table above; there both components shift together,
+−0.070 / −0.069 at 11.5 mm). It falls with the vapour's opacity: at 100 °C, against 128 uniform nodes,
+the uniform 64 nodes are within 0.025 everywhere and the graded ones within 0.005 on the
+axis, −0.077 at 11.5 mm and −0.115 at 12.3 mm; at 60 °C both are within 0.016. The grading
+assumes the beam within about $R/3$ of the axis, where the nodes are denser than uniform;
+a beam that fills the cell should take more nodes.
+
+The plane closure needs a pixel in every photon annulus, and the graded first annulus ends
+at 82 µm at 64 nodes. With $n^2$ pixels spanning the cell diameter, even $n$ from 92 to 244
+and most odd $n$ up to 155 (and 175) are now refused (the uniform nodes refused $n \le 90$);
+the other odd $n$ from 157 pass, some (157, 199) with one pixel in an annulus; 246 to 256
+hold at least four, 512 twelve and 768 sixteen.
+
 ## Closure error
 
 The errors above are those of the numerical solve. The BGK closure of the model

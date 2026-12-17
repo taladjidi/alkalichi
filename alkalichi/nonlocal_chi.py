@@ -37,7 +37,6 @@ from alkalichi.ballistic import (
     crop,
     embed,
     plane_grid,
-    radial_grid,
 )
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, VELOCITY_CHANGING_CROSS_SECTION
@@ -87,6 +86,8 @@ METHODS = (
 )  # chi_map solvers: ak_slab_solve of the CPU, CUDA (plane grids) or Metal library, or the jitted JAX GMRES
 TRAPPING_PIXEL_CHUNK = 65536  # in-cell pixels per pass of a trapped medium's photon sources: their interpolated rows (chunk, V, n_F, g) are 109 MB in float64 at V = 13, n_F = 2, g = 8
 TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (design.md Q2: 64-128; bleached operator 0.34 s at 64 with its own chord table, 0.04 s with the PhotonSide's, s3-chord-time.log)
+TRAPPING_NODE_STRETCH = 2.5  # dimensionless sinh stretch a of the photon nodes (_photon_radii): spacing a / sinh(a) = 0.41 R / K on the axis, below R / K out to 0.36 R, 2.5 R / K at the wall. The flat annuli of cylinder_operator err to first order in the spacing where the beam varies; record table, -2.5 GHz, 5 W, w 2.23 mm, sigma_vc 1e-18 m^2, 256 radial points: ln R_F2(0) of K 64 sits 0.078 below K 128 on radial_grid's nodes (Bessel zeros, near uniform), 0.025 here; on the photon side alone, a = 0 (uniform) / 1.5 / 2 / 2.5 / 3 shift ln Phi_F2(0) by 0.065 / 0.039 / 0.029 / 0.022 / 0.019 from K 64 to 128, and a = 3 leaves a 256^2 plane annulus without a pixel at K 64
+TRAPPING_NODE_MIDPOINT = 0.5  # dimensionless; photon node k = 0..K-1 sits at u_k = (k + 0.5) / K, the middle of its cell in the stretched coordinate u (_photon_radii)
 TRAPPING_CLOSURE_ITERATIONS = (
     20  # quasi-Newton steps of a slab's closure before RuntimeError
 )
@@ -2553,7 +2554,7 @@ class PhotonSide(NamedTuple):
         cell_radius: Wall radius R, m.
         pixels: Radius of each window pixel of the medium's grid, m: (n,) on a radial grid,
             (Wx, Wy) on a plane grid. The slab tables' second intensity axis.
-        radius: Photon-grid nodes r_k, m, radial_grid(photon_nodes, R).r, (n_k,).
+        radius: Photon-grid nodes r_k, m, _photon_radii(photon_nodes, R), (n_k,).
         nodes: Second node axis of the slab tables: 0, then radius, (n_k + 1,); node 0
             takes the rates of r_1 (interpolation_weights is linear on [0, r_1]).
         absorption: Absorption k_F(nu) of each component (trapping.component_spectra), 1/m.
@@ -2687,7 +2688,7 @@ def _photon_side(
         basis.rho_thermal
     )
     emission = tuple(trapping.voigt_emission(spectrum) for spectrum in spectra)
-    radius = radial_grid(photon_nodes, cell_radius).r
+    radius = _photon_radii(photon_nodes, cell_radius)
     pixels = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
     decay_rate = trapped.decay_rate
     reach = 2 * cell_radius * float(np.sum(doppler_mesh(table.n_velocity)[1]))
@@ -2713,6 +2714,28 @@ def _photon_side(
         annuli=None
         if isinstance(grid, RadialGrid)
         else _annuli(pixels[pixels < cell_radius], radius, cell_radius),
+    )
+
+
+def _photon_radii(count: int, cell_radius: float) -> np.ndarray:
+    """Photon-node radii r_k = R sinh(a u_k) / sinh(a), u_k = (k + 1/2) / K, graded toward the axis.
+
+    a = TRAPPING_NODE_STRETCH. The annuli (bounds 0, the midpoints, R) are narrowest on the
+    axis, where the beam makes the excitation vary and the flat annuli of cylinder_operator
+    err to first order in their width.
+
+    Args:
+        count: Photon nodes K.
+        cell_radius: Wall radius R, m.
+
+    Returns:
+        r_k, m, strictly increasing in (0, R), (K,).
+    """
+    u = (np.arange(count) + TRAPPING_NODE_MIDPOINT) / count
+    return (
+        cell_radius
+        * np.sinh(TRAPPING_NODE_STRETCH * u)
+        / np.sinh(TRAPPING_NODE_STRETCH)
     )
 
 

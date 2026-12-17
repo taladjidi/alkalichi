@@ -784,27 +784,33 @@ where the laser has decayed.
 **In tier 2.** `nonlocal_medium(..., trapping=trapped_table)` closes the same per-component
 balance slab by slab, with the ballistic transport of the atoms, on a radial grid and a
 one-beam table (`pumping.build_trapped_table`). The unknowns are $\ln R_F$ on
-`photon_nodes` annuli (64 by default); each step of a quasi-Newton (Broyden) iteration is
-one slab solve at those rates (`pumping.trapped_slice`) and one photon solve. The photon
-side takes the slab's own decay into each F (the `decay` rows of the table), less the
-emission of its trapping-excited atoms, as the emission of the laser excitation, keeps the
-share $p$ of it (**The source**: the rest is Rayleigh light, not trapped), and bleaches each
-component by $b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows. At the fixed point the
-excitation is $p$ times the laser emission plus the whole trapping-excited emission, with no
-branching model: $C$ only carries the multiple scattering of the iterates. The emission
-spectrum is the Voigt one. The closed rates go to `SlabState.trapping` and start the next
-slab. On eight slabs at the entrance of the working point (5 W, −2.5 GHz, 256 radial nodes,
-64 photon nodes, $p$ = 0.632, $\sigma_\mathrm{vc}$ = 2.5e-17 m², the default when measured;
-not repeated at 1.0e-18 m²) the first slab takes 137 evaluations, a finite-difference
-Jacobian among them (26 s on an M3 Max), and the next ones 2 to 6 (0.4 to 1.1 s). On the
-axis $R_F$ = 1.87 × 10⁷ / 1.69 × 10⁸ s⁻¹ and $b_F$ = 0.839 / 0.091; without the Rayleigh
-share ($p$ = 1) they would be 3.24 × 10⁷ / 2.84 × 10⁸ s⁻¹ and 0.577 / 0.064. With a uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed
-point (`susceptibility.trapping_fixed_point`, the fixed-$f$ closure, which applies the same share $p$) to 3 × 10⁻⁵.
-On a plane grid the window must hold the whole cell; the slab's emission and uptake are
-averaged over the photon annuli. On a 768² plane (Metal, M3 Max) the first slab takes 101 s
-and the next ones 1.5 s (2 to 4 evaluations). The closed rates are not converged in the
-grid: $\ln R_F$ moves by 0.27 between 64 and 256 radial nodes, and $R_F(0)$ by 13 % between
-256² and 768² plane pixels. Two beams are not trapped yet.
+`photon_nodes` annuli (64 by default), graded toward the axis, where the beam makes the
+excitation vary and the flat annuli err most ({doc}`../reference/tier2-accuracy`, photon
+nodes); each step of a quasi-Newton (Broyden) iteration is one slab solve at those rates
+(`pumping.trapped_slice`) and one photon solve. The photon side takes the slab's own decay
+into each F (the `decay` rows of the table), less the emission of its trapping-excited
+atoms, as the emission of the laser excitation, keeps the share $p$ of it (**The source**:
+the rest is Rayleigh light, not trapped), and bleaches each component by
+$b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows. At the fixed point the excitation
+is $p$ times the laser emission plus the whole trapping-excited emission, with no branching
+model: $C$ only carries the multiple scattering of the iterates. The emission spectrum is
+the Voigt one. The closed rates go to `SlabState.trapping` and start the next slab. On
+eight slabs at the entrance of the working point (5 W, −2.5 GHz, 256 radial nodes, 64
+photon nodes, $p$ = 0.632, $\sigma_\mathrm{vc}$ = 1.0e-18 m²) the first slab takes 137
+evaluations, a finite-difference Jacobian among them (26.7 s on an M3 Max, native), and the
+next ones 2 to 5 (0.37 to 0.93 s). On the axis $R_F$ = 2.25 × 10⁷ / 2.09 × 10⁸ s⁻¹ and
+$b_F$ = 0.748 / 0.079; without the Rayleigh share ($p$ = 1) they would be 4.00 × 10⁷ / 3.58
+× 10⁸ s⁻¹ and 0.493 / 0.054. With a uniform beam, no transport and one photon annulus, the
+closure gives the tier-1 fixed point (`susceptibility.trapping_fixed_point`, the fixed-$f$
+closure, which applies the same share $p$) to 3 × 10⁻⁵. On a plane grid the window must
+hold the whole cell; the slab's emission and uptake are averaged over the photon annuli. On
+a 768² plane at the same point (Metal, M3 Max) the cold first slab takes 367 s (137
+evaluations) and closes to the radial $\ln R_F(0)$ within 0.006 / 0.001. A march measured
+on 2026-12-14, at $\sigma_\mathrm{vc}$ = 2.5e-17 m² on the former nodes, took 101 s for its
+first 768² slab and 1.5 s (2 to 4 evaluations) for the next ones; it was not repeated. The
+closed rates converge to first order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.025
+below its value at 128 for $F$ = 2 ({doc}`../reference/tier2-accuracy`). Two beams are not
+trapped yet.
 
 ## What is left out
 

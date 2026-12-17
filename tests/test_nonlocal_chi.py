@@ -31,6 +31,8 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     START_SCALE_RANGE,
     SUMS_HELD,
+    TRAPPING_NODE_STRETCH,
+    TRAPPING_PHOTON_NODES,
     SlabState,
     Transport,
     TrappingClosure,
@@ -41,6 +43,7 @@ from alkalichi.nonlocal_chi import (
     _intensity_sum,
     _library_start,
     _next_state,
+    _photon_radii,
     _photon_side,
     _photon_sources,
     _slab_data,
@@ -219,8 +222,18 @@ DRIFT = 0.1  # ln R drift of the restart test
 PLANE_PIXELS = (
     64  # pixels per side of the plane trapped tests, over the cell's diameter
 )
-PLANE_PHI_RTOL = 0.2  # plane Phi at the radial closed rates vs those rates; measured 0.181, native, jax and metal (s4-trap.log): 8 annuli 3.1 mm wide against the 2.23 mm waist, whose pixel means are not the radial path's values at the nodes (1.8 % at 32 nodes on 256^2, s4-diag2.log)
-PLANE_RATES_ATOL = 0.75  # plane vs radial closed ln R; measured 0.698 at node 0 (0.096 at node 7), native, jax and metal (s4-measure-64.log), the size of the radial closure's own grid dependence: 0.27 between 64 and 256 points, 0.98 between 32 and 256 (s4-radial-sens.log)
+PLANE_PHI_RTOL = 0.065  # plane Phi at the radial closed rates vs those rates; measured 0.0588, native, jax and metal (p1-s3, 2026-12-17): 8 graded annuli 0.67 to 3.35 mm wide (1.11 mm at 3.5 mm) against the 2.23 mm waist, whose pixel means are not the radial path's values at the nodes (0.181 on radial_grid's 3.1 mm annuli, s4-trap.log)
+PLANE_RATES_ATOL = 0.75  # plane vs radial closed ln R; measured 0.702 at node 0 (0.099 at node 7), native, jax and metal, on the graded nodes (p1-s3, 2026-12-17; 0.698 on radial_grid's, s4-measure-64.log), the size of the radial closure's own grid dependence: 0.27 between 64 and 256 points, 0.98 between 32 and 256 (s4-radial-sens.log)
+GRADED_AXIS_SPACING = 0.5  # photon-node spacing on the axis, in R / K, the graded nodes stay below: a / sinh(a) = 0.41 at TRAPPING_NODE_STRETCH 2.5, 1 on uniform nodes
+NODE_RTOL = 1e-14  # r_1 vs its closed form: rounding
+PHOTON_ESCAPE_RTOL = 1e-5  # uniform-source escape on the photon nodes vs the line integral (tests/test_trapping.py ESCAPE_RTOL); measured 1.47e-6 / 1.25e-6 (F components) at K 64 on the tests table (8.7e-7 / 7.2e-7 on radial_grid's nodes; p1-s3, 2026-12-17)
+PHOTON_ESCAPE_QUAD_RTOL = (
+    1e-10  # scipy quad epsrel of that line integral (tests/test_trapping.py)
+)
+PHOTON_ESCAPE_QUAD_LIMIT = (
+    200  # scipy quad subintervals of that line integral (tests/test_trapping.py)
+)
+PHOTON_NODES_ATOL = 0.04  # ln of the axis reabsorption M n of a Gaussian source of waist WAIST at TRAPPING_PHOTON_NODES vs twice as many; measured 0.0253 / 0.0236 (F components) on the graded nodes, 0.0617 / 0.0570 on radial_grid's (tests table, p1-s3, 2026-12-17): the flat annuli err to first order in the spacing inside the beam
 SET_TABLES_RATES = (
     1e4,
     1e5,
@@ -1318,6 +1331,80 @@ def test_thin_vapour_trapping_is_first_flight(trapped):
         rates,
         photon.redistributed * trapped.decay_rate * first / photon.thermal[:, None],
         rtol=THIN_RTOL,
+    )
+
+
+def test_photon_radii_are_graded_toward_the_axis():
+    """r_1 = R sinh(a / 2K) / sinh(a); r_k strictly increasing in (0, R), spaced below R / 2K on the axis."""
+    count = TRAPPING_PHOTON_NODES
+    radius = _photon_radii(count, CELL_RADIUS)
+    stretch = TRAPPING_NODE_STRETCH
+    assert radius[0] == pytest.approx(
+        CELL_RADIUS * math.sinh(stretch / (2 * count)) / math.sinh(stretch),
+        rel=NODE_RTOL,
+    )
+    assert radius[0] > 0 and radius[-1] < CELL_RADIUS
+    assert np.all(np.diff(radius) > 0)
+    assert radius[1] - radius[0] < GRADED_AXIS_SPACING * CELL_RADIUS / count
+
+
+def _chord_flight(y, absorption, emission):
+    """S of the full chord at impact parameter y of the cell."""
+    chord = 2 * math.sqrt(max(CELL_RADIUS**2 - y**2, 0.0))
+    return float(trapping.flight_integral(np.array([chord]), absorption, emission)[0])
+
+
+def test_uniform_source_escape_on_the_photon_nodes(trapped):
+    """Escape of a uniform source on the photon annuli = (1 / (pi R^2)) int_{-R}^{R} S(2 sqrt(R^2 - y^2)) dy."""
+    photon = _photon_side(trapped, TRAPPING_PHOTON_NODES, TRAPPED_PIXELS, CELL_RADIUS)
+    for absorption, emission, chords in zip(
+        photon.absorption, photon.emission, photon.chords, strict=True
+    ):
+        operator = trapping.cylinder_operator(
+            photon.radius, CELL_RADIUS, absorption, emission, table=chords
+        )
+        got = operator.area @ operator.escape / operator.area.sum()
+        want = integrate.quad(
+            _chord_flight,
+            -CELL_RADIUS,
+            CELL_RADIUS,
+            args=(absorption, emission),
+            epsabs=0,
+            epsrel=PHOTON_ESCAPE_QUAD_RTOL,
+            limit=PHOTON_ESCAPE_QUAD_LIMIT,
+        )[0] / (math.pi * CELL_RADIUS**2)
+        assert got == pytest.approx(want, rel=PHOTON_ESCAPE_RTOL)
+
+
+def _axis_reabsorption(photon, radius) -> np.ndarray:
+    """Log of (M n)(r_1) per component: n = s + M n of the source s = exp(-2 r^2 / WAIST^2) on radius."""
+    source = np.exp(-2 * radius**2 / WAIST**2)
+    values = []
+    for absorption, emission, chords in zip(
+        photon.absorption, photon.emission, photon.chords, strict=True
+    ):
+        operator = trapping.cylinder_operator(
+            radius, CELL_RADIUS, absorption, emission, table=chords
+        )
+        excitation = trapping.holstein_solve(operator, source)
+        values.append(math.log(trapping.reabsorbed(operator, excitation)[0]))
+    return np.array(values)
+
+
+def test_photon_nodes_resolve_the_beam(trapped):
+    """The axis reabsorption of a beam-shaped source moves by < PHOTON_NODES_ATOL from K to 2K photon nodes.
+
+    The flat annuli of cylinder_operator err to first order in their width where the source
+    varies: the graded nodes are fine where the beam is (waist WAIST over R = CELL_RADIUS).
+    """
+    count = TRAPPING_PHOTON_NODES
+    photon = _photon_side(trapped, count, TRAPPED_PIXELS, CELL_RADIUS)
+    fine = _photon_radii(2 * count, CELL_RADIUS)
+    np.testing.assert_allclose(
+        _axis_reabsorption(photon, photon.radius),
+        _axis_reabsorption(photon, fine),
+        rtol=0,
+        atol=PHOTON_NODES_ATOL,
     )
 
 
