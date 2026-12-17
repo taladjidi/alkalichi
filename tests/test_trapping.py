@@ -275,6 +275,16 @@ def test_bickley_at_zero():
     np.testing.assert_allclose(got, [math.pi / 2, 1.0, math.pi / 4], rtol=1e-14)
 
 
+def test_log_table_is_zero_off_the_positive_reaches():
+    """_log_table gives exact zeros at x <= 0 and each positive x its own spline value."""
+    table = trapping._depth_table()
+    x = np.array([[0.0, 1e-9, -1.0], [3.0, 0.0, 1e3]])
+    value = trapping._log_table(table, x)
+    assert np.all(value[x <= 0] == 0.0)
+    positive = [float(trapping._log_table(table, np.array([v]))[0]) for v in x[x > 0]]
+    assert value[x > 0].tolist() == positive
+
+
 def test_absorption_matches_linear_susceptibility(vapour):
     basis, sup, rates, spectrum = vapour
     mesh = tuple(jnp.asarray(a) for a in doppler_mesh(REFERENCE_NODES))

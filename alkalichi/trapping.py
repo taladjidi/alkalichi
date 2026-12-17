@@ -376,11 +376,19 @@ def _depth_table() -> interpolate.CubicSpline:
 
 
 def _log_table(table: interpolate.CubicSpline, x) -> np.ndarray:
-    """f(x) from a ln f(ln x) spline: f proportional to x below its range, constant above."""
+    """f(x) from a ln f(ln x) spline: f proportional to x below its range, constant above, 0 at x <= 0.
+
+    The spline runs on the positive x only: half the reaches of a line are 0 (_line_probabilities).
+    """
     x = np.asarray(x, dtype=float)
-    log_x = np.log(x, out=np.full_like(x, -np.inf), where=x > 0)
+    positive = x > 0
+    log_x = np.log(x[positive])
     low, high = table.x[0], table.x[-1]
-    return np.exp(table(np.clip(log_x, low, high)) + np.minimum(log_x - low, 0.0))
+    value = np.zeros_like(x)
+    value[positive] = np.exp(
+        table(np.clip(log_x, low, high)) + np.minimum(log_x - low, 0.0)
+    )
+    return value
 
 
 def cylinder_operator(
