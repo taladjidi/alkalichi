@@ -59,7 +59,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 SEED = 20261217  # random packed vectors, readouts and slope weights
-WEIGHTS_ULP = 1  # one term at (1 - t, t) against node interpolation, in ulp of the larger; measured 0 (apply and solve, M3 Max 2026-12-17)
+WEIGHTS_ULP = 1  # one term at (1 - t, t) against node interpolation, in ulp of the larger: apply and the solve's deviation; measured 0 (M3 Max clang, Ryzen 3 4100 gcc 16.2, EPYC 7763 gcc 15.2, 2026-12-17)
+WEIGHTS_CHI_ULP = 32  # the same for the solve's chi, whose readout sums n_velocity x n_ground interpolated products (slab_pixel.h chi_term, equal "to its rounding"); measured 0 (M3 Max, Ryzen), 2.24 at SEED and at most 5.66 over 8 seeds (EPYC 7763, gcc 15.2.0, GitHub ubuntu-26.04 run 50088121559, 2026-12-17)
 SYNTHETIC_RESTARTS = 20  # restarts of the synthetic solves
 SLOPE_TERMS = 2  # slope terms of the off-window check beside its one base
 PLANE_POINTS = 64  # pixels per side of the plane window against the radial slab (test_nonlocal_chi.py)
@@ -98,7 +99,7 @@ def _ulp(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def test_one_term_weights_are_node_interpolation():
-    """One base at weights (1 - t, t) of the node lookup is the one-axis slab: apply and solve to WEIGHTS_ULP."""
+    """One base at weights (1 - t, t) of the node lookup is the one-axis slab: apply and deviation to WEIGHTS_ULP, chi to WEIGHTS_CHI_ULP."""
     case = synthetic_case()
     nodes = np.asarray(case["nodes"])
     plain = _synthetic_slab(case, nodes)
@@ -134,7 +135,7 @@ def test_one_term_weights_are_node_interpolation():
         got = native.slab_solve(
             weighted, weights, thermal, readout[:, None], trace[:, None], *numbers
         )
-        assert _ulp(got.chi, expected.chi) <= WEIGHTS_ULP
+        assert _ulp(got.chi, expected.chi) <= WEIGHTS_CHI_ULP
         assert _ulp(got.deviation, expected.deviation) <= WEIGHTS_ULP
     finally:
         native.slab_destroy(plain)
