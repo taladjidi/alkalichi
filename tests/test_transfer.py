@@ -148,7 +148,14 @@ EXACT_TOLERANCE = (
 RADIAL_CLOSED_FORM_RTOL = (
     1e-12  # closed mu against the closed form; measured 2.2e-16, native and jax
 )
-RADIAL_ITERATED_ATOL = EXACT_TOLERANCE  # per atom; the shifted-start closure stops at a change of TRANSFER_CLOSURE_SHARE x EXACT_TOLERANCE: measured error 1.6e-11 native, <1e-15 jax (M3 Max, 2026-12-17)
+RADIAL_FIELD_PER_CHANGE = 2.0  # 1 / (1 - L) of the two-level closure map (L = 0.5): field error over the closure's last change, measured 1.98-2.0 native and jax at start shifts 1e-3 and 0.5 (M3 Max, 2026-12-17)
+RADIAL_CHI_PER_FIELD = 2.0  # max |chi - chi*| / max |chi| per unit field error of the two-level closure, measured 1.977 native and jax (M3 Max, 2026-12-17)
+RADIAL_ITERATED_ATOL = (
+    RADIAL_FIELD_PER_CHANGE * nonlocal_chi.TRANSFER_CLOSURE_SHARE * EXACT_TOLERANCE
+)  # per atom; a closure stopped at the largest change it accepts (CI measured 7.4e-11 field, 1.47e-10 chi)
+RADIAL_ITERATED_RTOL = (
+    RADIAL_CHI_PER_FIELD * RADIAL_ITERATED_ATOL
+)  # chi of that closure against the cold one
 RADIAL_METHODS = [
     pytest.param(
         "native",
@@ -641,7 +648,7 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
         atol=RADIAL_ITERATED_ATOL,
     )
     ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
-    assert ratio <= RADIAL_ITERATED_ATOL, ratio
+    assert ratio <= RADIAL_ITERATED_RTOL, ratio
 
 
 @pytest.mark.parametrize("method", RADIAL_METHODS)

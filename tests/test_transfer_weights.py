@@ -43,6 +43,7 @@ from test_transfer import (
     NO_TRANSPORT_RATE,
     RADIAL_CLOSED_FORM_RTOL,
     RADIAL_ITERATED_ATOL,
+    RADIAL_ITERATED_RTOL,
     TWO_LEVEL_INTENSITY,
     TWO_LEVEL_START_FACTOR,
     TWO_LEVEL_TOP,
@@ -312,7 +313,7 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
         atol=RADIAL_ITERATED_ATOL,
     )
     ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
-    assert ratio <= RADIAL_ITERATED_ATOL, ratio
+    assert ratio <= RADIAL_ITERATED_RTOL, ratio
 
 
 @pytest.mark.parametrize("method", GPU_METHODS)
