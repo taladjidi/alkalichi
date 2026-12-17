@@ -640,7 +640,8 @@ const std::vector<double>& prepare_solve(Slab& s, const ak_context& ctx, const a
                                          int32_t threads, ak_slab_report& report) {
     const Clock::time_point start = Clock::now();
     const std::vector<double>& drives = slab_drives(s, p.thermal);
-    if (s.n_defect > 1) { // tau of the drive map (two axes): it needs the interpolation first
+    if (s.n_defect > 1 &&
+        !s.weights) { // tau of the drive map (two axes): it needs the lookup first
         lookup_nodes(s, p.intensity, threads);
         report.tau =
             dwell_time(s, drive_strength(s, drives.data(), threads).data(), threads, nullptr);

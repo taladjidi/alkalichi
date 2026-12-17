@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, pumping
+from alkalichi import native, nonlocal_chi, pumping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
@@ -107,6 +107,9 @@ TWO_LEVEL_TOP = (
 TWO_LEVEL_GRID = radial_grid(
     8, 25e-3
 )  # m; radial grid of the two-level slab, 4 nodes in the cell
+PREDICTOR_OFFSET = (
+    1e-3  # per atom; a known distance of the prior field from its local fixed point
+)
 NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value (test_nonlocal_chi.py)
 EXACT_TOLERANCE = (
     1e-10  # chi_map tolerance of the exact-limit checks: closure to 1e-11 per atom
@@ -461,13 +464,8 @@ def test_two_level_closed_form(two_level):
     np.testing.assert_allclose(state, excited, rtol=CLOSED_FORM_RTOL)
 
 
-@pytest.mark.parametrize("method", RADIAL_METHODS)
-def test_two_level_radial_closed_form(two_level, monkeypatch, method):
-    """A uniform beam on a radial grid without transport closes mu(r) on the two-level closed form.
-
-    The table's Doppler weights are doppler_mesh's raw ones (W != 1), as the closed form allows.
-    A second solve starts 50 % off the fixed point and must iterate back to the closed form.
-    """
+def two_level_radial_medium(two_level, monkeypatch):
+    """The no-transport medium of the two-level radial checks, with its superoperators and rates (medium, sup, off)."""
     sup = two_level_superoperators(two_level)
     monkeypatch.setattr(pumping, "_superoperators", lambda basis: sup)
     local_rate = transit_rate()
@@ -492,6 +490,17 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
     medium = nonlocal_medium(
         TWO_LEVEL_GRID, table, Transport(0.0, NO_TRANSPORT_RATE, CELL_RADIUS)
     )
+    return medium, sup, off
+
+
+@pytest.mark.parametrize("method", RADIAL_METHODS)
+def test_two_level_radial_closed_form(two_level, monkeypatch, method):
+    """A uniform beam on a radial grid without transport closes mu(r) on the two-level closed form.
+
+    The table's Doppler weights are doppler_mesh's raw ones (W != 1), as the closed form allows.
+    A second solve starts 50 % off the fixed point and must iterate back to the closed form.
+    """
+    medium, sup, off = two_level_radial_medium(two_level, monkeypatch)
     intensity = np.full(TWO_LEVEL_GRID.r.size, TWO_LEVEL_INTENSITY)
     chi, state = chi_map(medium, intensity, tolerance=EXACT_TOLERANCE, method=method)
     mesh = doppler_mesh(TWO_LEVEL_VELOCITIES)
@@ -519,6 +528,55 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
     )
     ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
     assert ratio <= RADIAL_ITERATED_ATOL, ratio
+
+
+@pytest.mark.parametrize("method", RADIAL_METHODS)
+def test_transfer_start_predictor(two_level, monkeypatch, method):
+    """The closure's start moves the prior field by the change of the local fixed point.
+
+    a: the closed fields of a uniform beam at TWO_LEVEL_INTENSITY and at the table's top node.
+    b: from a prior field PREDICTOR_OFFSET off its fixed point, _transfer_start gives the new
+    fixed point plus that offset on the same nodes, and the new fixed point alone on other nodes.
+    c: chi_map from the first state at the top intensity converges in one iteration to the second field.
+    """
+    medium, _, _ = two_level_radial_medium(two_level, monkeypatch)
+    size = TWO_LEVEL_GRID.r.size
+    top = np.full(size, TWO_LEVEL_TOP * TWO_LEVEL_INTENSITY)
+    _, first = chi_map(
+        medium,
+        np.full(size, TWO_LEVEL_INTENSITY),
+        tolerance=EXACT_TOLERANCE,
+        method=method,
+    )
+    _, second = chi_map(medium, top, tolerance=EXACT_TOLERANCE, method=method)
+    offset = np.zeros_like(first.transfer.field)
+    offset[:, 1] = PREDICTOR_OFFSET
+    offset[:, 0] = -PREDICTOR_OFFSET
+    prior = first._replace(
+        transfer=first.transfer._replace(field=first.transfer.field + offset)
+    )
+    kept = nonlocal_chi._transfer_start(
+        medium.table, prior, second.transfer.radius, second.transfer.intensity
+    )
+    np.testing.assert_allclose(
+        kept, second.transfer.field + offset, rtol=0, atol=RADIAL_ITERATED_ATOL
+    )
+    cold = nonlocal_chi._transfer_start(
+        medium.table, prior, 2 * second.transfer.radius, second.transfer.intensity
+    )
+    np.testing.assert_allclose(
+        cold, second.transfer.field, rtol=0, atol=RADIAL_ITERATED_ATOL
+    )
+    _, warm = chi_map(
+        medium, top, initial=first, tolerance=EXACT_TOLERANCE, method=method
+    )
+    assert warm.transfer.iterations == 1
+    np.testing.assert_allclose(
+        warm.transfer.field,
+        second.transfer.field,
+        rtol=0,
+        atol=RADIAL_ITERATED_ATOL,
+    )
 
 
 def test_table_dispatch_and_refusals():

@@ -15,7 +15,8 @@
 // the number of ground states G so that the products unroll at G = 8 and G = 5; G = 0 takes g at
 // run time. The products and the drive also take the real type T (double on the CPU; float in the
 // CUDA float32 solve). The overloads on Corners interpolate bilinearly between the four table nodes
-// of a slab of two intensity axes; the one-axis functions are the one-beam path, kept apart so that
+// of a slab of two intensity axes, those on Weighted weight the terms of a slab of
+// AK_DEFECT_WEIGHTS (backend.h); the one-axis functions are the one-beam path, kept apart so that
 // its products stay bit for bit what they were (floating-point contraction follows the expression's
 // form).
 
@@ -86,6 +87,47 @@ AK_HOST_DEVICE inline void matvec_bilinear(int64_t g_, const Corners<T>& c, cons
     }
 }
 
+// Where one window pixel's tables lie on the node grid [n_nodes][K] of a slab of AK_DEFECT_WEIGHTS
+// (g x g blocks, or [V][g] readout or trace rows): entry e of term k of node i at low[k across +
+// e], of node i + 1 at low[along + k across + e], their weights a_k at weight[2 k stride] and b_k
+// at weight[(2 k + 1) stride]. The pixel takes sum_(k < n) a_k X[i][k] + b_k X[i+1][k]: n = K, or
+// n_base for M (the bases).
+template <class T> struct Weighted {
+    const T* low;
+    int64_t along, across, n;
+    const T* weight;
+    int64_t stride;
+};
+// Entry e of the pixel's weighted table; one term (n = 1) is the one-axis (1 - t) X_i + t X_(i+1)
+// at a_0 = 1 - t, b_0 = t, to its rounding.
+template <class T> AK_HOST_DEVICE inline T interpolate(const Weighted<T>& c, int64_t e) {
+    T sum = T(0);
+    for (int64_t k = 0; k < c.n; ++k) {
+        const T* x = c.low + k * c.across + e;
+        sum += c.weight[2 * k * c.stride] * x[0] + c.weight[(2 * k + 1) * c.stride] * x[c.along];
+    }
+    return sum;
+}
+// out = A y, A the pixel's weighted g x g block: per term, matvec_between's products at weights
+// (a_k, b_k), so that one term is matvec_between at (1 - t, t).
+template <int G, class T>
+AK_HOST_DEVICE inline void matvec_terms(int64_t g_, const Weighted<T>& c, const T* y, T* out) {
+    const int64_t g = width<G>(g_);
+    for (int64_t i = 0; i < g; ++i) {
+        out[i] = T(0);
+    }
+    for (int64_t k = 0; k < c.n; ++k) {
+        const T* a0 = c.low + k * c.across;
+        const T* a1 = a0 + c.along;
+        const T w0 = c.weight[2 * k * c.stride], w1 = c.weight[(2 * k + 1) * c.stride];
+        for (int64_t j = 0; j < g; ++j) {
+            const T y0 = w0 * y[j], y1 = w1 * y[j];
+            for (int64_t i = 0; i < g; ++i) {
+                out[i] += a0[j * g + i] * y0 + a1[j * g + i] * y1;
+            }
+        }
+    }
+}
 // out = ((1 - t) A0 + t A1) y, A0 and A1 consecutive column-major blocks.
 template <int G, class T>
 AK_HOST_DEVICE inline void matvec_between(int64_t g_, const T* a0, T t, const T* y, T* out) {
@@ -111,8 +153,10 @@ template <class T> AK_HOST_DEVICE inline void drive(int64_t g, const T* d0, T t,
     }
 }
 
-// drive on two axes: the four nodes' D_k of the pixel's Corners on the drive table (size g).
-template <class T> AK_HOST_DEVICE inline void drive(int64_t g, const Corners<T>& table, T* d) {
+// drive on two axes or terms: the D_k of the pixel's Corners or Weighted on the drive table (size
+// g).
+template <class Table, class T>
+AK_HOST_DEVICE inline void drive(int64_t g, const Table& table, T* d) {
     for (int64_t c = 0; c < g; ++c) {
         d[c] = interpolate(table, c);
     }
@@ -137,10 +181,10 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const double* a0, double t
     }
 }
 
-// unprecondition on two axes: M the pixel's interpolated node inverses.
-template <int G>
-AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Corners<double>& inverse,
-                                          double* values) {
+// unprecondition on two axes or terms: M the pixel's interpolated node inverses (Corners or
+// Weighted).
+template <int G, class Table>
+AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, double* values) {
     const int64_t g = width<G>(g_), gg = g * g;
     double a[G > 0 ? G * G : MAX_GROUND * MAX_GROUND];
     int pivots[G > 0 ? G : MAX_GROUND];
@@ -189,10 +233,11 @@ AK_HOST_DEVICE inline ChiTerm chi_term(int64_t g, int64_t n_v, int64_t v, int64_
     return {num_re / den, num_im / den};
 }
 
-// chi_term on two axes: the readout and trace rows interpolated at the pixel (Corners of [V][g]
-// rows, readout complex interleaved).
+// chi_term on two axes or terms: the readout and trace rows interpolated at the pixel (Corners or
+// Weighted of [V][g] rows, readout complex interleaved).
+template <class Table>
 AK_HOST_DEVICE inline ChiTerm chi_term(int64_t g, int64_t v, int64_t pixels, const double* thermal,
-                                       const Corners<double>& readout, const Corners<double>& trace,
+                                       const Table& readout, const Table& trace,
                                        const double* values) {
     double num_re = 0.0, num_im = 0.0, den = 0.0;
     for (int64_t c = 0; c < g; ++c) {
@@ -228,9 +273,10 @@ AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, con
     chi[1] = im;
 }
 
-// chi_pixel on two axes (chi_term's Corners overload).
+// chi_pixel on two axes or terms (chi_term's Corners or Weighted overload).
+template <class Table>
 AK_HOST_DEVICE inline void chi_pixel(int64_t g, int64_t n_v, int64_t pixels, const double* thermal,
-                                     const Corners<double>& readout, const Corners<double>& trace,
+                                     const Table& readout, const Table& trace,
                                      const double* deviation, double* chi) {
     double re = 0.0, im = 0.0;
     for (int64_t v = 0; v < n_v; ++v) {

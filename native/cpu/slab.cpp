@@ -28,10 +28,16 @@ void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
     s.prepared = false; // until the interpolation and the inverses are complete
     s.node_index.resize(count);
     s.node_weight.resize(count);
-    s.defect_weight.resize(s.n_defect > 1 ? count : 0);
+    const bool defect = s.n_defect > 1 && !s.weights; // a looked-up second axis
+    int64_t weight_axes = defect ? 1 : 0;             // u of I_d
+    if (s.weights) {
+        weight_axes = 2 * s.n_defect; // the term weights a_k, b_k
+    }
+    s.defect_weight.resize(weight_axes * count);
     const double* nodes = s.nodes.data();
     const double* defect_nodes = s.defect_nodes.data();
     const int64_t n_nodes = s.n_nodes, n_defect = s.n_defect, wy = s.window_y;
+    const bool weights = s.weights;
     const auto pixels = static_cast<int64_t>(count);
     int32_t* index = s.node_index.data();
     double* weight = s.node_weight.data();
@@ -39,10 +45,15 @@ void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
     parallel_for(s.window_x, threads, LOOKUP_ROWS, [=](int64_t x, int32_t) {
         for (int64_t w = x * wy; w < (x + 1) * wy; ++w) {
             node_lookup(nodes, n_nodes, intensity[w], index[w], weight[w]);
-            if (n_defect > 1) {
+            if (defect) {
                 int32_t k = 0;
                 node_lookup(defect_nodes, n_defect, intensity[pixels + w], k, defect_weight[w]);
                 index[w] = static_cast<int32_t>(index[w] * n_defect + k);
+            } else if (weights) {
+                index[w] = static_cast<int32_t>(index[w] * n_defect);
+                for (int64_t l = 0; l < 2 * n_defect; ++l) {
+                    defect_weight[l * pixels + w] = intensity[(1 + l) * pixels + w];
+                }
             }
         }
     });
@@ -149,7 +160,7 @@ ak_status copy_block(const ak_slab_medium& m, Slab& s) {
 }
 
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
-    const ak_status built = build_tables(m, s, true, true);
+    const ak_status built = build_tables(m, s, true, true, true);
     if (built != AK_OK) {
         return built;
     }

@@ -79,7 +79,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 31  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 32  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -107,6 +107,10 @@ LIVE_PER_ACCUMULATOR = (
 SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
 SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
 SLAB_MAX_LEVELS = 16  # AK_SLAB_MAX_LEVELS in backend.h: convolution levels
+AK_DEFECT_INTERPOLATE = (
+    0  # ak_slab_medium defect_mode in backend.h: nodes of I_d, or one axis
+)
+AK_DEFECT_WEIGHTS = 1  # ak_slab_medium defect_mode in backend.h: per-pixel term weights
 HODLR_HALVES = (
     2  # halves of a pair at every level of a HierarchicalMatrix (hierarchical.py)
 )
@@ -205,6 +209,8 @@ class _SlabMedium(ctypes.Structure):
         ("leaf", ctypes.c_int32),
         ("ranks", ctypes.c_int32 * SLAB_MAX_LEVELS),
         ("block", ctypes.c_int32),
+        ("defect_mode", ctypes.c_int32),
+        ("n_base", ctypes.c_int32),
     ]
 
 
@@ -299,7 +305,9 @@ class _SlabShape(NamedTuple):
         n_ground: Ground states g.
         pixels: Mask pixels P, the length of a packed component.
         n_nodes: Table nodes of the generator; the per-node arrays of a solve must have as many.
-        n_defect: Nodes of the second intensity axis I_d; 1 for a slab of one axis.
+        n_defect: Nodes of the second intensity axis I_d; 1 for a slab of one axis. With weights,
+            the K terms per node.
+        weights: Whether the slab is of AK_DEFECT_WEIGHTS (`slab_create`'s n_base).
     """
 
     window_shape: tuple[int, int]
@@ -308,16 +316,22 @@ class _SlabShape(NamedTuple):
     pixels: int
     n_nodes: int
     n_defect: int = 1
+    weights: bool = False
 
     @property
     def node_shape(self) -> tuple[int, ...]:
-        """The node axes of the tables: (n_nodes,), or (n_nodes, n_defect) with two axes."""
-        return (self.n_nodes,) if self.n_defect == 1 else (self.n_nodes, self.n_defect)
+        """The node axes of the tables: (n_nodes,), or (n_nodes, n_defect) with two axes or terms."""
+        one_axis = self.n_defect == 1 and not self.weights
+        return (self.n_nodes,) if one_axis else (self.n_nodes, self.n_defect)
 
     @property
     def intensity_shape(self) -> tuple[int, ...]:
-        """The window intensity of a prepare or solve: [Wx, Wy], or [2, Wx, Wy] (I_f, I_d)."""
-        axes = len(self.node_shape)
+        """The window intensity of a prepare or solve: [Wx, Wy], [2, Wx, Wy] or [1 + 2K, Wx, Wy].
+
+        [2, Wx, Wy] is (I_f, I_d) with two axes; [1 + 2K, Wx, Wy] is I, then the weights a_k, b_k
+        of nodes i and i + 1, with weights.
+        """
+        axes = 1 + 2 * self.n_defect if self.weights else len(self.node_shape)
         return self.window_shape if axes == 1 else (axes, *self.window_shape)
 
 
@@ -1663,9 +1677,14 @@ def _check_slab_arrays(
     defect_nodes: np.ndarray | None = None,
     convolution: HierarchicalMatrix | None = None,
     weight: np.ndarray | None = None,
+    terms: int = 0,
 ) -> None:
-    """Raise ValueError unless the arrays have the shapes ak_slab_medium reads."""
+    """Raise ValueError unless the arrays have the shapes ak_slab_medium reads.
+
+    terms is the K of AK_DEFECT_WEIGHTS (an axis without nodes), 0 otherwise.
+    """
     node_axes = (nodes,) if defect_nodes is None else (nodes, defect_nodes)
+    n_axes = len(node_axes) + (terms > 0)
     if mask.ndim != MATRIX_NDIM:
         raise ValueError(f"need mask [Bx, By], got {mask.shape}")
     elif convolution is None and (
@@ -1690,9 +1709,9 @@ def _check_slab_arrays(
     elif weight is not None and weight.shape != mask.shape:
         raise ValueError(f"need weight of mask {mask.shape}, got {weight.shape}")
     elif (
-        generator.ndim != SLAB_TABLE_NDIM + len(node_axes) - 1
+        generator.ndim != SLAB_TABLE_NDIM + n_axes - 1
         or generator.shape[-1] != generator.shape[-2]
-        or generator.shape[len(node_axes) :] != outside.shape
+        or generator.shape[n_axes:] != outside.shape
     ):
         raise ValueError(
             f"need generator [*node axes, V, g, g] and outside [V, g, g], got {generator.shape}, {outside.shape}"
@@ -1782,6 +1801,7 @@ def _create_slab(
     convolution=None,
     weight=None,
     block=0,
+    n_base=0,
 ) -> int:
     """`slab_create` on library lib (CPU, CUDA or Metal), its shapes recorded in slabs.
 
@@ -1795,6 +1815,8 @@ def _create_slab(
         convolution: G * in HODLR form over the box pixels (CPU and Metal libraries), else None.
         weight: The area weight of the dwell time on the box (CPU and Metal), else None.
         block: Pixels of the solve's coarse block (CPU and Metal, with a convolution), else 0.
+        n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (CPU library; generator
+            [n_nodes, K, V, g, g], no defect_nodes); 0 for AK_DEFECT_INTERPOLATE.
 
     Returns:
         The slab id.
@@ -1807,16 +1829,18 @@ def _create_slab(
     multiplier, defect, area = (
         _host_or_none(a) for a in (multiplier, defect_nodes, weight)
     )
+    terms = generator.shape[1] if n_base > 0 else 0
     _check_slab_arrays(
-        mask, multiplier, nodes, generator, outside, defect, convolution, area
+        mask, multiplier, nodes, generator, outside, defect, convolution, area, terms
     )
     factors, levels, leaf, ranks = _hierarchical_factors(convolution)
-    n_defect = 1 if defect is None else defect.shape[0]
+    n_defect = terms or (1 if defect is None else defect.shape[0])
     medium = _SlabMedium(
         *mask.shape, *window_shape, *offset, *outside.shape[:2], nodes.shape[0], n_defect, rate,
         mask.ctypes.data, _address(multiplier), nodes.ctypes.data, _address(defect),
         generator.ctypes.data, outside.ctypes.data, _address(factors), _address(area),
         levels, leaf, (ctypes.c_int32 * SLAB_MAX_LEVELS)(*ranks), block,
+        AK_DEFECT_WEIGHTS if n_base > 0 else AK_DEFECT_INTERPOLATE, n_base,
     )  # fmt: skip
     out = ctypes.c_int64(0)
     check(
@@ -1830,6 +1854,7 @@ def _create_slab(
         int(np.count_nonzero(mask)),
         nodes.shape[0],
         n_defect,
+        n_base > 0,
     )
     return int(out.value)
 
@@ -1848,6 +1873,7 @@ def slab_create(
     convolution=None,
     weight=None,
     block=0,
+    n_base=0,
 ) -> int:
     """Create the native operator A M y of one slab medium (ak_slab_create).
 
@@ -1873,6 +1899,12 @@ def slab_create(
         block: The first `block` mask pixels (row-major) are slab_solve's coarse block (an exact
             solve on them inside the preconditioner; ak_slab_medium block); 0 for none. Needs a
             convolution, and the block inside its first diagonal block (else AK_E_SHAPE).
+        n_base: With n_base >= 1, a slab of per-pixel term weights (AK_DEFECT_WEIGHTS):
+            generator is [n_nodes, K, V, g, g], K terms per node of which the first n_base are
+            bases (their drive (S - S0) p_th, M of them alone) and the rest slopes (drive S p_th),
+            no defect_nodes; the intensity of a prepare or solve is then [1 + 2K, Wx, Wy]
+            (I, then a_k, b_k: pixel w's table is sum_k a_k S[i, k] + b_k S[i + 1, k], i its
+            node of I; the base weights must sum to 1). 0 for node interpolation.
 
     Returns:
         The slab id; free it with `slab_destroy`.
@@ -1890,6 +1922,7 @@ def slab_create(
         convolution=convolution,
         weight=weight,
         block=block,
+        n_base=n_base,
     )
 
 

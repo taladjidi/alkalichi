@@ -22,12 +22,19 @@ bool nodes_valid(const double* nodes, int64_t n_nodes) {
     return valid;
 }
 
-ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dense) {
-    if (m.n_defect_nodes < 1) {
+// AK_DEFECT_WEIGHTS's shape: K in [1, AK_SLAB_MAX_TERMS] terms, n_base in [1, K].
+bool terms_valid(const ak_slab_medium& m) {
+    return m.n_defect_nodes <= AK_SLAB_MAX_TERMS && m.n_base >= 1 && m.n_base <= m.n_defect_nodes;
+}
+
+ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dense, bool weights) {
+    const bool weighted = m.defect_mode == AK_DEFECT_WEIGHTS;
+    if (m.n_defect_nodes < 1 || (m.defect_mode != AK_DEFECT_INTERPOLATE && !weighted) ||
+        (weighted && (!weights || !terms_valid(m)))) {
         return AK_E_SHAPE;
     }
-    const bool defect = m.n_defect_nodes != 1; // its nodes are read
-    const bool fft = m.convolution == nullptr; // the multiplier is read
+    const bool defect = m.n_defect_nodes != 1 && !weighted; // its nodes are read
+    const bool fft = m.convolution == nullptr;              // the multiplier is read
     if (m.mask == nullptr || (fft && m.multiplier == nullptr) || m.nodes == nullptr ||
         m.generator == nullptr || m.outside == nullptr || (defect && m.defect_nodes == nullptr) ||
         (!accepts_dense && (!fft || m.weight != nullptr))) {
@@ -127,6 +134,8 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
     s.n_ground = m.n_ground;
     s.n_nodes = m.n_nodes;
     s.n_defect = m.n_defect_nodes;
+    s.weights = m.defect_mode == AK_DEFECT_WEIGHTS;
+    s.n_base = s.weights ? m.n_base : s.n_defect;
     s.rate = m.rate;
 }
 
@@ -178,8 +187,15 @@ std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t
     std::vector<uint8_t> touched(static_cast<std::size_t>(s.n_nodes * s.n_defect), 0);
     const int64_t next_i = s.n_defect, next_k = s.n_defect > 1 ? 1 : 0;
     for (const int32_t b : node_index) {
-        for (const int64_t corner : {int64_t{0}, next_i, next_k, next_i + next_k}) {
-            touched[static_cast<std::size_t>(b + corner)] = 1;
+        if (s.weights) { // b = i n_defect: the bases k < n_base of nodes i and i + 1
+            for (int64_t k = 0; k < s.n_base; ++k) {
+                touched[static_cast<std::size_t>(b + k)] = 1;
+                touched[static_cast<std::size_t>(b + next_i + k)] = 1;
+            }
+        } else {
+            for (const int64_t corner : {int64_t{0}, next_i, next_k, next_i + next_k}) {
+                touched[static_cast<std::size_t>(b + corner)] = 1;
+            }
         }
     }
     std::vector<int64_t> nodes;
@@ -208,8 +224,9 @@ void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool accepts_dense) {
-    const ak_status checked = check_medium(m, two_axes, accepts_dense);
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool accepts_dense,
+                       bool weights) {
+    const ak_status checked = check_medium(m, two_axes, accepts_dense, weights);
     if (checked != AK_OK) {
         return checked;
     }
@@ -223,7 +240,7 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bo
     }
     copy_tables(m, s);
     s.nodes.assign(m.nodes, m.nodes + s.n_nodes);
-    if (s.n_defect > 1) {
+    if (s.n_defect > 1 && !s.weights) {
         s.defect_nodes.assign(m.defect_nodes, m.defect_nodes + s.n_defect);
     }
     return AK_OK;
@@ -269,9 +286,17 @@ std::vector<double> drive_table(const SlabTables& s, const double* thermal) {
         for (int64_t k = 0; k < nodes; ++k) { // node index i n_defect + k
             const double* a = s.generator.data() + (v * nodes + k) * gg;
             double* d = table.data() + (v * nodes + k) * g;
-            for (int64_t h = 0; h < g; ++h) {
-                for (int64_t c = 0; c < g; ++c) {
-                    d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
+            if (k % s.n_defect < s.n_base) {
+                for (int64_t h = 0; h < g; ++h) {
+                    for (int64_t c = 0; c < g; ++c) {
+                        d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
+                    }
+                }
+            } else { // a slope term (AK_DEFECT_WEIGHTS)
+                for (int64_t h = 0; h < g; ++h) {
+                    for (int64_t c = 0; c < g; ++c) {
+                        d[c] += a[h * g + c] * thermal[h];
+                    }
                 }
             }
         }
@@ -304,6 +329,9 @@ ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double
     if (!(aligned(fine->intensity) && aligned(fine->thermal) && aligned(fine->readout) &&
           aligned(fine->trace) && aligned(deviation) && aligned(chi))) {
         return AK_E_ALIGN;
+    }
+    if (s.weights) { // shortcut: no fine readout of term weights yet (backend.h ak_slab_fine)
+        return AK_E_SHAPE;
     }
     const int64_t rows = fine->factor_x * s.window_x, columns = fine->factor_y * s.window_y;
     for (int64_t u = 0; u < rows; ++u) {

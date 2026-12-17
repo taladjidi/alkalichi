@@ -44,7 +44,9 @@ struct SlabTables {
     int64_t box_x = 0, box_y = 0, half = 0; // half = box_y / 2 + 1
     int64_t window_x = 0, window_y = 0, offset_x = 0, offset_y = 0;
     int64_t n_velocity = 0, n_ground = 0, n_nodes = 0, pixels = 0; // pixels = P
-    int64_t n_defect = 1; // I_d nodes; 1: one intensity axis
+    int64_t n_defect = 1; // I_d nodes; 1: one intensity axis; AK_DEFECT_WEIGHTS: the terms K
+    bool weights = false; // ak_slab_medium defect_mode AK_DEFECT_WEIGHTS
+    int64_t n_base = 1; // terms whose drive subtracts S0 and that M reads: n_defect unless weights
     double rate = 0.0;
     std::vector<RowSpan> rows;        // [Bx]
     std::vector<double> multiplier;   // [Bx][half], times 1 / (Bx By)
@@ -63,7 +65,8 @@ std::vector<int32_t> packed_indices(const SlabTables& s);
 
 // D_k = (S_k - S0) p_th of every class v and node k, [V][n_nodes][n_defect][g], in float64: every
 // drive interpolates these (slab_pixel.h drive), the float32 ones narrowed, so its rounding is
-// relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam).
+// relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam). A slope term
+// (AK_DEFECT_WEIGHTS, k >= n_base) takes S_k p_th.
 std::vector<double> drive_table(const SlabTables& s, const double* thermal);
 // dst = (1 - tau S)^-1 of the column-major g x g block src (LU with partial pivoting); NaN if
 // 1 - tau S is exactly singular.
@@ -101,10 +104,12 @@ ak_status set_generator(SlabTables& s, const double* generator);
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
 // column-major tables. A medium of two intensity axes is AK_E_SHAPE unless two_axes (every library
 // passes true); one with a convolution or a weight is AK_E_ARG unless accepts_dense (the library
-// takes them: the CPU library, which copies them itself).
+// takes them: the CPU library, which copies them itself); one of AK_DEFECT_WEIGHTS is AK_E_SHAPE
+// unless weights (the CPU library).
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false,
-                       bool accepts_dense = false);
-// Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners), ascending.
+                       bool accepts_dense = false, bool weights = false);
+// Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners; the base
+// terms of nodes i and i + 1 with AK_DEFECT_WEIGHTS), ascending.
 std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index);
 // The node inverses (1 - tau S_k)^-1 of the nodes of `window` (window_nodes), every class, and
 // (1 - tau S0)^-1 (on `threads` pool threads): the pixel kernels read no other node (the others
@@ -121,8 +126,8 @@ ak_status check_problem(const ak_slab_problem* p, const double* initial, const d
 ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,
                       const double* stage_ms);
 // ak_slab_fine_chi's argument checks (runs on the host): AK_E_ARG null pointer, factor < 1 or
-// n_readouts < 1, AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a fine mask run
-// outside [0, fy Wy] or reversed.
+// n_readouts < 1, AK_E_ALIGN a double array off the ABI alignment, AK_E_SHAPE a slab of
+// AK_DEFECT_WEIGHTS or a fine mask run outside [0, fy Wy] or reversed.
 ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double* deviation,
                      const double* chi);
 

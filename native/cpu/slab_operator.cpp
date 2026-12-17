@@ -66,6 +66,34 @@ void matvec_between5(const double* a0, double t, const double* y, double* out) {
     store5(o, out);
 }
 
+// out = A y, A a pixel's weighted 5 x 5 blocks (matvec_terms<5>): per term, matvec_between5's
+// products, so that one term is matvec_between5 at (1 - t, t).
+void matvec_terms5(const Weighted<double>& c, const double* y, double* out) {
+    Column5 o = {Pair{0.0, 0.0}, Pair{0.0, 0.0}, 0.0};
+    for (int64_t k = 0; k < c.n; ++k) {
+        const double* a0 = c.low + k * c.across;
+        const double* a1 = a0 + c.along;
+        const double w0 = c.weight[2 * k * c.stride], w1 = c.weight[(2 * k + 1) * c.stride];
+        for (int64_t j = 0; j < G5; ++j) {
+            const double y0 = w0 * y[j], y1 = w1 * y[j];
+            const Column5 c0 = column5(a0, j), c1 = column5(a1, j);
+            o = {o.lo + c0.lo * y0 + c1.lo * y1, o.mid + c0.mid * y0 + c1.mid * y1,
+                 o.hi + c0.hi * y0 + c1.hi * y1};
+        }
+    }
+    store5(o, out);
+}
+
+// matvec_terms, by matvec_terms5 at g = 5.
+template <int G>
+void product_terms(int64_t g, const Weighted<double>& c, const double* y, double* out) {
+    if constexpr (G == G5) {
+        matvec_terms5(c, y, out);
+    } else {
+        matvec_terms<G>(g, c, y, out);
+    }
+}
+
 // Box columns [start, end) of row x that are on the window and the mask segment.
 struct Run {
     int64_t start, end;
@@ -93,6 +121,14 @@ Corners<double> corners(const Slab& s, const double* table, int64_t size, int64_
             s.defect_weight[w]};
 }
 
+// The terms of window pixel w of a slab of AK_DEFECT_WEIGHTS on a class table of `size` entries per
+// node and term (Weighted): the first n, all K or the n_base bases (M).
+Weighted<double> pixel_terms(const Slab& s, const double* table, int64_t size, int64_t w,
+                             int64_t n) {
+    return {table + s.node_index[w] * size, s.n_defect * size,      size, n,
+            s.defect_weight.data() + w,     s.window_x * s.window_y};
+}
+
 // values = the components of packed pixel p of y, `stride` entries apart, widened to double.
 template <int G, class Y>
 void gather(const Slab& s, const Y* y, int64_t stride, int64_t p, double* values) {
@@ -105,7 +141,9 @@ void gather(const Slab& s, const Y* y, int64_t stride, int64_t p, double* values
 template <int G>
 void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* y, double* x) {
     const int64_t gg = s.n_ground * s.n_ground;
-    if (w >= 0 && s.n_defect > 1) {
+    if (w >= 0 && s.weights) {
+        product_terms<G>(s.n_ground, pixel_terms(s, k.inverse, gg, w, s.n_base), y, x);
+    } else if (w >= 0 && s.n_defect > 1) {
         matvec_bilinear<G>(s.n_ground, corners(s, k.inverse, gg, w), y, x);
     } else if constexpr (G == G5) {
         if (w >= 0) {
@@ -124,7 +162,9 @@ void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* 
 template <int G>
 void pump(const Slab& s, const ClassTables& k, int64_t w, const double* x, double* p) {
     const int64_t gg = s.n_ground * s.n_ground;
-    if (w >= 0 && s.n_defect > 1) {
+    if (w >= 0 && s.weights) {
+        product_terms<G>(s.n_ground, pixel_terms(s, k.generator, gg, w, s.n_defect), x, p);
+    } else if (w >= 0 && s.n_defect > 1) {
         matvec_bilinear<G>(s.n_ground, corners(s, k.generator, gg, w), x, p);
     } else if constexpr (G == G5) {
         if (w >= 0) {
@@ -214,7 +254,9 @@ double add_drive(const Slab& s, const double* table, int64_t x, double* rows) {
     double squares = 0.0;
     for (int64_t j = run.start; j < run.end; ++j) {
         const int64_t w = window_index(s, x, j);
-        if (s.n_defect > 1) {
+        if (s.weights) {
+            drive(g, pixel_terms(s, table, g, w, s.n_defect), d);
+        } else if (s.n_defect > 1) {
             drive(g, corners(s, table, g, w), d);
         } else {
             drive(g, table + s.node_index[w] * g, s.node_weight[w], d);
@@ -323,7 +365,9 @@ void warm_row(const Slab& s, const ClassTables& k, double tau, const double* del
         gather<G>(s, delta, s.pixels, packed, values);
         if (j >= run.start && j < run.end) {
             const int64_t w = window_index(s, x, j);
-            if (s.n_defect > 1) {
+            if (s.weights) {
+                unprecondition<G>(g, pixel_terms(s, k.inverse, g * g, w, s.n_base), values);
+            } else if (s.n_defect > 1) {
                 unprecondition<G>(g, corners(s, k.inverse, g * g, w), values);
             } else {
                 unprecondition<G>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
@@ -372,7 +416,11 @@ void chi_row(const Slab& s, const ChiTables& tables, const double* deviation, do
         const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
         const bool on_mask = j >= span.start && j < span.end;
         const double* values = on_mask ? deviation + span.packed + j - span.start : nullptr;
-        if (s.n_defect > 1) {
+        if (s.weights) {
+            chi_pixel(g, n_v, s.pixels, tables.thermal,
+                      pixel_terms(s, tables.readout, 2 * n_v * g, w, s.n_defect),
+                      pixel_terms(s, tables.trace, n_v * g, w, s.n_defect), values, chi + 2 * w);
+        } else if (s.n_defect > 1) {
             chi_pixel(g, n_v, s.pixels, tables.thermal, corners(s, tables.readout, 2 * n_v * g, w),
                       corners(s, tables.trace, n_v * g, w), values, chi + 2 * w);
         } else {
