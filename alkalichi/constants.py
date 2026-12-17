@@ -160,6 +160,24 @@ VELOCITY_CHANGING_CROSS_SECTION = (
 FINE_STRUCTURE_CROSS_SECTION = (
     7.2e-19  # m^2 (72 A^2); Rae & Krause 1965 Table IV, 107 C
 )
+# Energy pooling Rb(5P3/2) + Rb(5P3/2) -> Rb(5D) + Rb(5S), d[5D]/dt = k [5P3/2]^2 with
+# k = 1.5(6)e-9 cm^3/s at 450 K: Barbier & Cheret, J. Phys. B 16, 3213 (1983), eq. 10 p. 3219,
+# https://hal.science/hal-04684233 (measured at [5P3/2] of 1e10 to 1e11 cm^-3).
+ENERGY_POOLING_RATE = 1.5e-15  # m^3/s
+# Penning ionisation Rb(5D) + Rb(5P3/2) -> Rb+ + e- + Rb(5S) at 450 K, 3.5e-8 cm^3/s: the same paper,
+# reaction (e) p. 3220, no error bar. A fit over 7P, 5D and 6P gives 5.6e-14 m^3/s: Cheret et
+# al., J. Phys. B 15, 3463 (1982), p. 3474, https://cea.hal.science/cea-01498986.
+PENNING_RATE = 3.5e-14  # m^3/s
+# 5D5/2 lifetime: Sheng, Perez Galvan & Orozco, https://arxiv.org/abs/0811.4010.
+LIFETIME_5D = 238.5e-9  # s
+# Share of the radiative decays of a pooled 5D atom that return a 5P3/2 atom,
+# (0.67 + 0.33 x 0.76) x 0.65. 5D5/2 decays to 5P3/2 (0.67) or to 6P3/2 (0.33), which reaches
+# 5S directly with 0.24 (420 nm) and a 5P level otherwise: Safronova, Williams & Clark, PRA 69,
+# 022509 (2004), https://arxiv.org/abs/physics/0307057, Tables I, II, IV. 0.35 of the returned
+# atoms land in 5P1/2 (0.30 to 0.40: the same tables with the 5D5/2 : 5D3/2 pooling split
+# 1.32 : 1.18 of Mu et al. 2006, https://pubmed.ncbi.nlm.nih.gov/17112020/, abstract only,
+# unverified).
+POOLING_RETURN = 0.5985  # dimensionless
 
 # Resonant excitation transfer Rb* + Rb -> Rb + Rb* on the 87Rb D2 line, and every other effect of
 # the same resonant (C3 / R^3) collisions on the two atoms: the full F-resolved collision kernel of

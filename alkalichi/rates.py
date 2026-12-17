@@ -1,13 +1,19 @@
 """Vapour density, thermal speed and collision rates of alkali vapours, in jax.numpy."""
 
+from typing import NamedTuple
+
 import jax.numpy as jnp
 
 from alkalichi.constants import (
     BOLTZMANN,
+    ENERGY_POOLING_RATE,
     FINE_STRUCTURE_CROSS_SECTION,
     HBAR,
     ISOTOPES,
+    LIFETIME_5D,
     MELTING_POINT,
+    PENNING_RATE,
+    POOLING_RETURN,
     SAGLE_TRANSIT_FACTOR,
     SELF_BROADENING_PREFACTOR,
     SPEED_OF_LIGHT,
@@ -26,6 +32,8 @@ from alkalichi.constants import (
     LineData,
 )
 
+POOLED_EXCITATIONS = 2  # 5P3/2 atoms that one pooling event consumes
+IONISED_EXCITATIONS = 3  # 5P3/2 atoms lost when the pooled 5D atom is Penning-ionised: the pair and the third atom
 LOG10_BASE = 10.0  # dimensionless; base of the Steck 2.3.4 eq. 1 power law
 EXCHANGE_SPEED_NUMERATOR = (
     16.0  # dimensionless; 2 * 8 from sqrt(8 k T / (pi mu)) with mu = m / 2
@@ -188,6 +196,72 @@ def fine_structure_rates(temperature, isotope: IsotopeData, density):
     degeneracy = (2 * upper.excited_j + 1) / (2 * lower.excited_j + 1)
     up = down * float(degeneracy) * jnp.exp(-splitting / (BOLTZMANN * temperature))
     return down, up
+
+
+class ExcitationLoss(NamedTuple):
+    """Collisional loss of trapped 5P3/2 excitation (excitation_loss, excitation_loss_rate).
+
+    Attributes:
+        fine_structure: Rate of 5P3/2 -> 5P1/2 per excited atom in a ground-state vapour, s^-1.
+        pooling: k N: the pooling events per excited atom if every atom were excited, s^-1.
+        penning: k_P N tau_5D: the Penning rate of a 5D atom over its radiative decay rate,
+            if every atom were excited.
+        returned: Share of the radiative decays of a 5D atom that return a 5P3/2 atom.
+    """
+
+    fine_structure: float
+    pooling: float
+    penning: float
+    returned: float
+
+
+def excitation_loss(temperature, isotope: IsotopeData, density) -> ExcitationLoss:
+    """The ExcitationLoss of a Rb vapour: fine-structure mixing, energy pooling, Penning ionisation.
+
+    A field set to 0 with _replace switches its channel off (pooling = 0 also switches the
+    Penning ionisation off).
+
+    Args:
+        temperature: Vapour temperature, K.
+        isotope: Isotope data of the excited atoms (fine_structure_rates).
+        density: Number density N_Rb of all Rb atoms, m^-3.
+
+    Returns:
+        The ExcitationLoss: fine_structure the down rate of fine_structure_rates, pooling
+        N ENERGY_POOLING_RATE, penning N PENNING_RATE LIFETIME_5D, returned POOLING_RETURN.
+    """
+    down, _ = fine_structure_rates(temperature, isotope, density)
+    return ExcitationLoss(
+        fine_structure=float(down),
+        pooling=float(density) * ENERGY_POOLING_RATE,
+        penning=float(density) * PENNING_RATE * LIFETIME_5D,
+        returned=POOLING_RETURN,
+    )
+
+
+def excitation_loss_rate(loss: ExcitationLoss, excited):
+    """Loss rate lambda(n) of the 5P3/2 excitation per excited atom at the excited fraction n, s^-1.
+
+    lambda = k_fs (1 - n) + k N n ((1 - i) (2 - rho) + 3 i), i = x / (1 + x), x = k_P N tau n.
+    Fine-structure collisions with the ground-state partners (1 - n) move the atom to 5P1/2,
+    counted as lost. A pooling event (k N n per excited atom) consumes two excitations; its 5D
+    atom is Penning-ionised by a third excited atom with the probability i (three excitations
+    lost) or decays and returns the share rho = loss.returned to 5P3/2. The partners are taken
+    at the excited fraction n of the modelled atoms.
+
+    Args:
+        loss: The ExcitationLoss.
+        excited: Excited fraction n of the atoms, array or scalar.
+
+    Returns:
+        lambda(n), s^-1, the shape of excited.
+    """
+    ratio = loss.penning * excited
+    ionised = ratio / (1 + ratio)
+    consumed = (1 - ionised) * (POOLED_EXCITATIONS - loss.returned) + (
+        IONISED_EXCITATIONS * ionised
+    )
+    return loss.fine_structure * (1 - excited) + loss.pooling * excited * consumed
 
 
 def transfer_rates(isotope: str, line: str, temperature, density):

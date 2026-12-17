@@ -647,7 +647,10 @@ def mixed_holstein_solve(
 
 
 def component_holstein_solve(
-    operators: Sequence[CylinderOperator], sources: np.ndarray, transfer: np.ndarray
+    operators: Sequence[CylinderOperator],
+    sources: np.ndarray,
+    transfer: np.ndarray,
+    survival: np.ndarray | None = None,
 ) -> np.ndarray:
     """Steady excitation of the hyperfine components of a line, coupled by the decay branching.
 
@@ -664,28 +667,38 @@ def component_holstein_solve(
     directly. On one annulus M_G = 1 - g_G: the effective-rate model, each component decaying
     at g_G Gamma.
 
+    With a survival w per annulus (the probability that an excited atom emits instead of
+    losing its excitation), e_F = w sum_G C[G, F] (s_G + M_G e_G): with the rows of C summing to 1,
+    (1 / w - 1) Gamma e_F is lost per atom and the sources equal the escape plus this loss.
+
     Args:
         operators: Collision probabilities of each component on the same annuli, ascending F.
         sources: Excited fraction s_G that the direct excitation gives through the lines of each
             component, (n_F, n).
         transfer: C[G, F], (n_F, n_F), rows summing to 1.
+        survival: w on the annuli, (n,); None: no loss (w = 1).
 
     Returns:
         e_F, (n_F, n); Gamma reabsorbed(operators[G], e[G]) is the net absorption rate of
         component G per atom, s^-1.
 
     Raises:
-        ValueError: If the operators are not on the same annuli, or the sources or the transfer
-            do not match their number and size.
+        ValueError: If the operators are not on the same annuli, or the sources, the transfer or the
+            survival do not match their number and size.
     """
     count, size = len(operators), operators[0].area.size
-    if not all(
-        np.array_equal(operator.area, operators[0].area) for operator in operators
-    ) or (np.shape(sources), np.shape(transfer)) != ((count, size), (count, count)):
+    if (
+        not all(
+            np.array_equal(operator.area, operators[0].area) for operator in operators
+        )
+        or (np.shape(sources), np.shape(transfer)) != ((count, size), (count, count))
+        or (survival is not None and np.shape(survival) != (size,))
+    ):
         raise ValueError(
-            f"need {count} operators on the same annuli, sources ({count}, {size}) and "
-            f"transfer ({count}, {count}); got sources {np.shape(sources)}, transfer "
-            f"{np.shape(transfer)}"
+            f"need {count} operators on the same annuli, sources ({count}, {size}), "
+            f"transfer ({count}, {count}) and survival ({size},) or None; got sources "
+            f"{np.shape(sources)}, transfer {np.shape(transfer)}, survival "
+            f"{None if survival is None else np.shape(survival)}"
         )
     else:
         reabsorption = [_reabsorption_matrix(operator) for operator in operators]
@@ -698,9 +711,11 @@ def component_holstein_solve(
             for emitted in range(count)
         ]
     )
-    excited = np.linalg.solve(
-        np.eye(count * size) - coupling, (transfer.T @ sources).ravel()
-    )
+    created = (transfer.T @ sources).ravel()
+    if survival is not None:
+        weights = np.tile(survival, count)
+        coupling, created = weights[:, None] * coupling, weights * created
+    excited = np.linalg.solve(np.eye(count * size) - coupling, created)
     return excited.reshape(count, size)
 
 

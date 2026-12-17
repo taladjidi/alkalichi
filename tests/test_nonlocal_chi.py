@@ -52,6 +52,7 @@ from alkalichi.nonlocal_chi import (
     _slab_data,
     _solve,
     _start_coefficients,
+    _survival,
     _trapped_library_solve,
     chi_map,
     default_transport,
@@ -59,13 +60,19 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import (
     WAIST_FOR_RATES,
+    TrappedTable,
     build_pumping_table,
     build_trapped_table,
     build_two_beam_table,
     production_basis,
     trapped_slice,
 )
-from alkalichi.rates import number_density
+from alkalichi.rates import (
+    ExcitationLoss,
+    excitation_loss,
+    excitation_loss_rate,
+    number_density,
+)
 from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
@@ -208,6 +215,8 @@ TRAPPED_GRID: dict[str, Any] = {
 TRAPPED_PIXELS = radial_grid(64, 25e-3)  # m; radial grid of the trapped tests
 LOCAL_NODES = (1, 2, 3)  # table nodes (1e3, 1e4, 1e5 W/m^2) of the local-limit test
 LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 1.8e-5, 8.6e-6, 2.8e-5 at the LOCAL_NODES with p = 0.632, native, jax and metal alike (closure tolerance 1e-5 on ln Phi - ln R; p2-tests.log, 2026-12-15)
+SURVIVAL_RTOL = 1e-12  # _survival vs its closed form in the same variables (dropping Gamma_loc moves it by 8e-5)
+LOCAL_LOSS_SCALE = 30.0  # on the fine_structure and pooling of excitation_loss in the local-limit test, so that 1 - w (2.5e-2) is far above LOCAL_RTOL
 THIN_SCALE = 1e-8  # absorption scale of the thin-vapour test: k0 R ~ 1e-4
 THIN_PHOTON_NODES = 16  # photon nodes of the thin-vapour test
 THIN_RTOL = 3e-5  # closed R vs first flight; measured 9.3e-6 (O(k R) 7e-6 from 7.3e-4 at scale 1e-6, and the closure tolerance; s3-limits-emission.log)
@@ -1101,6 +1110,18 @@ def trapped():
     )
 
 
+def test_excitation_loss_needs_trapping():
+    """An excitation loss without trapping has no photon solve to act in: ValueError."""
+    loss = excitation_loss(TEMPERATURE, RB87, number_density(TEMPERATURE))
+    with pytest.raises(ValueError, match="excitation_loss"):
+        nonlocal_medium(
+            RADIAL,
+            transit_table(),
+            default_transport(transit_table()),
+            excitation_loss=loss,
+        )
+
+
 @pytest.mark.parametrize("method", RADIAL_METHODS)
 def test_untrapped_medium_has_no_closure(method):
     medium = nonlocal_medium(
@@ -1378,18 +1399,40 @@ def test_uniform_local_trapping_is_tier_one(trapped, node, method):
     )
 
 
-def test_local_trapping_scales_only_the_laser_emission(trapped):
+def _scaled_loss(trapped: TrappedTable, scale: float | None) -> ExcitationLoss | None:
+    """The excitation_loss of the trapped table's vapour with fine_structure and pooling times scale; None for None."""
+    if scale is None:
+        return None
+    base = excitation_loss(
+        TEMPERATURE, ISOTOPES[trapped.table.isotope], number_density(TEMPERATURE)
+    )
+    return base._replace(
+        fine_structure=scale * base.fine_structure, pooling=scale * base.pooling
+    )
+
+
+@pytest.mark.parametrize("scale", (None, LOCAL_LOSS_SCALE))
+def test_local_trapping_scales_only_the_laser_emission(trapped, scale):
     """One annulus, p < 1: R_F a_F = (1 - g_F) Gamma e_F with e = p d + (1 - p) T^T (R a / Gamma).
 
     d is the slab's emission and a its uptake on the closed state, T the transfer, g_F the
     escape factor at the closed bleach. Only the laser emission d - T^T (R a / Gamma) takes the
     share p; the trapping-excited emission T^T (R a / Gamma) stays whole. This is
-    the tier-1 balance of test_uniform_local_trapping_is_tier_one.
+    the tier-1 balance of test_uniform_local_trapping_is_tier_one. With an excitation loss, e
+    takes the survival w = 1 / (1 + lambda(n) / (Gamma + Gamma_loc)) at the slab's excited
+    fraction n = sum_F d_F (lambda itself is checked in tests/test_rates.py: at this intensity
+    n is small and the fine-structure term carries it).
     """
     intensity = float(trapped.table.intensities[LOCAL_NODES[0]])
     transport = Transport(0.0, 1e5, CELL_RADIUS)
+    loss = _scaled_loss(trapped, scale)
     medium = nonlocal_medium(
-        TRAPPED_PIXELS, trapped.table, transport, trapping=trapped, photon_nodes=1
+        TRAPPED_PIXELS,
+        trapped.table,
+        transport,
+        trapping=trapped,
+        photon_nodes=1,
+        excitation_loss=loss,
     )
     uniform = np.full(TRAPPED_PIXELS.r.size, intensity)
     _, state = chi_map(medium, uniform, method="jax")
@@ -1410,6 +1453,14 @@ def test_local_trapping_scales_only_the_laser_emission(trapped):
         share * decay
         + (1 - share) * photon.transfer.T @ (rates * uptake) / trapped.decay_rate
     )
+    if loss is None:
+        survival = 1.0
+    else:
+        survival = 1 / (
+            1
+            + excitation_loss_rate(loss, decay.sum(axis=0))
+            / (trapped.decay_rate + trapped.table.local_rate)
+        )
     escape = np.array(
         [
             trapping.escape_factor(
@@ -1422,8 +1473,24 @@ def test_local_trapping_scales_only_the_laser_emission(trapped):
     )
     np.testing.assert_allclose(
         rates * uptake,
-        (1 - escape)[:, None] * trapped.decay_rate * emission,
+        (1 - escape)[:, None] * trapped.decay_rate * survival * emission,
         rtol=LOCAL_RTOL,
+    )
+
+
+def test_survival_is_the_emitting_share(trapped):
+    """Ground-state vapour (n = 0), lambda = k_fs: w = (Gamma + Gamma_loc) / (Gamma + Gamma_loc + k_fs); None without a loss."""
+    assert trapped.table.local_rate > 0
+    photon = _photon_side(trapped, 1, TRAPPED_PIXELS, CELL_RADIUS)
+    decay = np.zeros((photon.thermal.size, 1))
+    assert _survival(photon, decay) is None
+    loss = _scaled_loss(trapped, LOCAL_LOSS_SCALE)
+    assert loss is not None
+    emitting = trapped.decay_rate + trapped.table.local_rate
+    np.testing.assert_allclose(
+        _survival(photon._replace(loss=loss), decay),
+        emitting / (emitting + loss.fine_structure),
+        rtol=SURVIVAL_RTOL,
     )
 
 

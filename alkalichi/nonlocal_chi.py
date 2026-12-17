@@ -63,6 +63,8 @@ from alkalichi.pumping import (
     trapping_weights,
 )
 from alkalichi.rates import (
+    ExcitationLoss,
+    excitation_loss_rate,
     number_density,
     redistributed_share,
     spin_exchange_rate,
@@ -347,6 +349,7 @@ def nonlocal_medium(
     *,
     trapping: TrappedTable | None = None,
     photon_nodes: int = TRAPPING_PHOTON_NODES,
+    excitation_loss: ExcitationLoss | None = None,
 ) -> NonlocalMedium:
     """Precompute the kernel multiplier, the cell mask and the dark-pixel generator.
 
@@ -361,6 +364,8 @@ def nonlocal_medium(
             A table with the excitation transfer (table.transfer) closes its mean fields
             mu on each slab instead (_transfer_chi_map), on a radial or plane grid.
         photon_nodes: Photon-grid nodes of a trapped medium.
+        excitation_loss: Collisional loss of the trapped excitation (rates.excitation_loss) in
+            the photon solve of a trapped medium (_survival). None: no loss.
 
     Returns:
         The NonlocalMedium.
@@ -368,7 +373,8 @@ def nonlocal_medium(
     Raises:
         ValueError: If a radial grid does not reach beyond a finite wall, or if a plane grid's box does not hold the window and the cell; with
             trapping, if table is not trapping.table, the cell is not finite, a plane window
-            does not hold the cell, or a photon annulus of a plane grid holds no pixel.
+            does not hold the cell, or a photon annulus of a plane grid holds no pixel; if
+            excitation_loss is given without trapping.
         NotImplementedError: If table has the excitation transfer and trapping is given.
     """
     if table.transfer is not None and trapping is not None:
@@ -376,11 +382,17 @@ def nonlocal_medium(
             "the excitation transfer is closed without trapping only: build the table from "
             "collision_rates(..., transfer=False) for trapping"
         )
+    if trapping is None and excitation_loss is not None:
+        raise ValueError(
+            "excitation_loss acts in the photon solve of a trapped medium: give trapping"
+        )
     if trapping is None:
         photon = None
     else:
         _check_trapped(grid, table, transport, trapping)
-        photon = _photon_side(trapping, photon_nodes, grid, transport.cell_radius)
+        photon = _photon_side(
+            trapping, photon_nodes, grid, transport.cell_radius
+        )._replace(loss=excitation_loss)
     return _medium(grid, table, transport, photon)
 
 
@@ -2597,6 +2609,7 @@ class PhotonSide(NamedTuple):
             of each in-cell pixel, pixels[pixels < R] in order, on a plane grid: the photon
             nodes take their annulus' mean. None on a radial grid, whose nodes interpolate
             linearly in r at the photon nodes.
+        loss: Collisional loss of the trapped excitation (_survival); None: no loss.
     """
 
     trapped: TrappedTable
@@ -2611,6 +2624,7 @@ class PhotonSide(NamedTuple):
     thermal: np.ndarray
     redistributed: float
     annuli: np.ndarray | None = None
+    loss: ExcitationLoss | None = None
 
 
 class TrappingClosure(NamedTuple):
@@ -3119,6 +3133,29 @@ def _node_values(
     ]
 
 
+def _survival(photon: PhotonSide, decay: np.ndarray) -> np.ndarray | None:
+    """Share w of the excited atoms on the photon nodes that emit instead of losing their excitation.
+
+    w = 1 / (1 + lambda(n) / (Gamma + Gamma_loc)), lambda = excitation_loss_rate at the slab's
+    excited fraction n = sum_F d_F: an excited atom decays at Gamma, is replaced at the
+    table's local rate, or loses its excitation at lambda. n is the slab's, solved without
+    the loss: lambda / Gamma is 4e-3 on the axis of the working point, so the loss enters
+    through the photon solve, where it acts at every scattering.
+
+    Args:
+        photon: The PhotonSide.
+        decay: Emission d_F per atom in units of Gamma on the photon nodes, (n_F, n_k).
+
+    Returns:
+        w, (n_k,); None if the photon side has no loss.
+    """
+    if photon.loss is None:
+        return None
+    rate = excitation_loss_rate(photon.loss, decay.sum(axis=0))
+    trapped = photon.trapped
+    return 1 / (1 + rate / (trapped.decay_rate + trapped.table.local_rate))
+
+
 def _photon_rates(
     photon: PhotonSide, decay: np.ndarray, uptake: np.ndarray, pumped: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -3136,6 +3173,9 @@ def _photon_rates(
     trapping-excited emission), so the closed rates need no branching model:
     T only carries the multiple scattering of the iterates, which keeps the residual's
     Jacobian away from the singular 1 - g of a thick vapour.
+
+    With photon.loss every emission takes the survival w (_survival): the fixed point is then
+    e = w (p d + (1 - p) T^T R a / Gamma).
 
     R a is the uptake rows weighted by the rate of their table node (pumped), so that it
     takes the interpolation of the decay rows it is subtracted from: R_k times a's annulus
@@ -3167,7 +3207,9 @@ def _photon_rates(
     sources = photon.redistributed * (
         np.linalg.solve(photon.transfer.T, decay) - pumped / decay_rate
     )
-    excitation = trapping.component_holstein_solve(operators, sources, photon.transfer)
+    excitation = trapping.component_holstein_solve(
+        operators, sources, photon.transfer, _survival(photon, decay)
+    )
     gross = trapping.trapped_rates(
         operators, excitation, bleach, photon.thermal, decay_rate
     )

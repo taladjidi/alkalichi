@@ -153,7 +153,9 @@ MIXED_D1_TEST_SHARES = (
     0.7,
 )  # test value of the D1 beta_G, different from thermal (3/8, 5/8) and from uniform so a swap or a uniform beta fails
 THIN_SHARES_RTOL = 1e-6  # e / sum e vs C^T beta at THIN_DEPTH_FACTOR; measured 9.6e-8 (a swapped or uniform beta gives ~1e-1)
-COMPONENT_RTOL = 1e-12  # component solve vs holstein_solve, photon balance, one line, 2 x 2 closed form; measured 2.3e-15, 1.3e-13, 1.2e-13, 6.0e-15
+COMPONENT_RTOL = 1e-12  # component solve vs holstein_solve, photon balance, one line, 2 x 2 closed form; measured 2.3e-15, 1.3e-13, 1.2e-13, 6.0e-15; lossy balance 1.6e-15, 2 x 2 closed form with w = 0.9 1.1e-15
+SURVIVAL = 0.9  # uniform survival w of the lossy component checks
+SURVIVAL_EDGE = 0.7  # w at the wall of the radial survival w(r) = 1 - (1 - SURVIVAL_EDGE) r / R: different on every annulus, so a misplaced weight fails
 
 
 @pytest.fixture(scope="module")
@@ -851,6 +853,21 @@ def test_component_solve_conserves_photons(component_cell):
     assert escaped == pytest.approx(emitted, rel=COMPONENT_RTOL)
 
 
+def test_lossy_component_solve_balances_photons(component_cell):
+    """Sources = escape + loss: sum_G area . s_G = sum_F (area escape_F) . e_F + area . ((1 / w - 1) sum_F e_F)."""
+    radius, operators, sources, transfer = component_cell
+    survival = 1 - (1 - SURVIVAL_EDGE) * radius / CELL_RADIUS
+    excited = trapping.component_holstein_solve(operators, sources, transfer, survival)
+    area = operators[0].area
+    escaped = sum(
+        (op.area * op.escape) @ e for op, e in zip(operators, excited, strict=True)
+    )
+    lost = area @ ((1 / survival - 1) * excited.sum(axis=0))
+    assert escaped + lost == pytest.approx(
+        area @ sources.sum(axis=0), rel=COMPONENT_RTOL
+    )
+
+
 def test_identical_components_are_one_line(component_cell):
     """Both components on one operator: e_1 + e_2 is holstein_solve of s_1 + s_2."""
     _, operators, sources, transfer = component_cell
@@ -864,35 +881,44 @@ def test_identical_components_are_one_line(component_cell):
     )
 
 
-def test_single_annulus_component_solve_is_the_rate_equations(component_cell):
+@pytest.mark.parametrize("survival", (None, SURVIVAL))
+def test_single_annulus_component_solve_is_the_rate_equations(component_cell, survival):
     """One annulus, M_G = 1 - g_G: Gamma e_F = Gamma sum_G C[G, F] (s_G + (1 - g_G) e_G).
 
     Each component decays at g_G Gamma (effective-rate model, Huennekens & Gallagher,
     Phys. Rev. A 27, 1851 (1983), eq. 5, https://doi.org/10.1103/PhysRevA.27.1851), and the
     excitation it leaves branches by C; the 2 x 2 system solved by hand (Cramer).
+    With a survival w, C -> w C.
     """
     *_, transfer = component_cell
+    weight = 1.0 if survival is None else survival
     operators = _component_operators(np.array([CELL_RADIUS / 2]))
     q1, q2 = (1 - float(op.escape[0]) for op in operators)
     s1, s2 = COMPONENT_SOURCES
-    (c11, c12), (c21, c22) = transfer
+    (c11, c12), (c21, c22) = weight * transfer
     rhs1, rhs2 = c11 * s1 + c21 * s2, c12 * s1 + c22 * s2
     det = (1 - c11 * q1) * (1 - c22 * q2) - c21 * q2 * c12 * q1
     want1 = (rhs1 * (1 - c22 * q2) + c21 * q2 * rhs2) / det
     want2 = ((1 - c11 * q1) * rhs2 + c12 * q1 * rhs1) / det
-    got = trapping.component_holstein_solve(operators, np.array([[s1], [s2]]), transfer)
+    got = trapping.component_holstein_solve(
+        operators,
+        np.array([[s1], [s2]]),
+        transfer,
+        None if survival is None else np.array([survival]),
+    )
     assert float(got[0, 0]) == pytest.approx(want1, rel=COMPONENT_RTOL)
     assert float(got[1, 0]) == pytest.approx(want2, rel=COMPONENT_RTOL)
 
 
 def test_component_solve_rejects_mismatched_inputs(component_cell):
-    """Operators on other annuli, sources of the wrong shape, a transfer of the wrong size."""
+    """Operators on other annuli, sources of the wrong shape, a transfer of the wrong size, a survival of the wrong size."""
     radius, operators, sources, transfer = component_cell
     other = _component_operators(radius[: RADIAL_NODES // 2])[1]
     for args in (
         ((operators[0], other), sources, transfer),
         (operators, sources[:, :-1], transfer),
         (operators, sources, np.eye(3)),
+        (operators, sources, transfer, np.ones(RADIAL_NODES - 1)),
     ):
         with pytest.raises(ValueError, match="same annuli"):
             trapping.component_holstein_solve(*args)

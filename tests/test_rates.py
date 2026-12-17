@@ -13,6 +13,8 @@ from alkalichi.constants import (
     TORR,
 )
 from alkalichi.rates import (
+    excitation_loss,
+    excitation_loss_rate,
     fine_structure_rates,
     most_probable_speed,
     number_density,
@@ -48,6 +50,16 @@ FINE_STRUCTURE_RATIO_EXPECTED = (
 )
 FINE_STRUCTURE_RATIO_REL = 1e-4  # the hand value's 5 digits
 FINE_STRUCTURE_REL = 1e-12  # rates vs their closed forms in the same constants
+EXCITATION_LOSS_EXPECTED = (
+    32986.2,
+    151347.4,
+    0.842248,
+    0.5985,
+)  # ExcitationLoss at 150 C by hand: FINE_STRUCTURE_DOWN_EXPECTED (s^-1); 1.5e-15 m^3/s x 1.00898239e20 m^-3 (s^-1); 3.5e-14 m^3/s x 1.00898239e20 m^-3 x 238.5e-9 s; POOLING_RETURN
+EXCITATION_LOSS_REL = 1e-5  # the hand values' 6 digits
+EXCITED_ON_AXIS = 0.4468  # excited fraction on the axis of the trapped working point (docs/research/checks/excitation_budget/closure_loss.out, "no loss")
+LOSS_RATE_ON_AXIS = 142575.5  # s^-1; lambda(EXCITED_ON_AXIS) by hand: i = 0.376316 / 1.376316 = 0.273423, 32986.22 x 0.5532 + 151347.36 x 0.4468 x (0.726577 x 1.4015 + 3 x 0.273423)
+PENNING_SATURATED = 1e12  # k_P N tau of the limit where every pooled 5D atom is ionised
 RAE_KRAUSE_RATIOS = {  # T (K): measured Q(1/2 -> 3/2) / Q(3/2 -> 1/2) and its error; Rae & Krause, Can. J. Phys. 43, 1574 (1965), Table III p. 1586
     273.15 + 87.0: (0.78, 0.06),
     273.15 + 107.0: (0.83, 0.12),
@@ -147,6 +159,37 @@ def test_fine_structure_detailed_balance_matches_rae_krause(temperature, measure
     down, up = fine_structure_rates(temperature, RB87, number_density(temperature))
     ratio, error = measured
     assert float(up / down) == pytest.approx(ratio, abs=error)
+
+
+def test_excitation_loss_rate_limits():
+    """lambda(n) at 150 C: the hand values, and its closed-form limits."""
+    loss = excitation_loss(T_OWNER, RB87, number_density(T_OWNER))
+    assert tuple(loss) == pytest.approx(
+        EXCITATION_LOSS_EXPECTED, rel=EXCITATION_LOSS_REL
+    )
+    n = EXCITED_ON_AXIS
+    assert excitation_loss_rate(loss, n) == pytest.approx(
+        LOSS_RATE_ON_AXIS, rel=EXCITATION_LOSS_REL
+    )
+    mixing = loss.fine_structure * (1 - n)
+    limits = (
+        (loss, 0.0, loss.fine_structure),  # ground-state vapour: fine structure alone
+        (loss._replace(pooling=0.0), n, mixing),  # no pooling, hence no Penning
+        (  # every 5D atom returns: one excitation lost per event
+            loss._replace(penning=0.0, returned=1.0),
+            n,
+            mixing + loss.pooling * n,
+        ),
+        (  # every 5D atom ionised: three excitations lost per event
+            loss._replace(penning=PENNING_SATURATED),
+            n,
+            mixing + 3 * loss.pooling * n,
+        ),
+    )
+    for case, excited, want in limits:
+        assert excitation_loss_rate(case, excited) == pytest.approx(
+            want, rel=EXCITATION_LOSS_REL
+        )
 
 
 def test_spin_exchange_rate_scales_with_the_cross_section():
