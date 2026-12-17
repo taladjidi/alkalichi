@@ -26,9 +26,12 @@ Conventions:
       L = constant + sum_l [Delta_l*detuning[l] + Omega_l*rabi[l]]
       + sum_l Gamma_self,l*self_broadening[l] + Gamma_t*transit + R_SE*ground_relaxation
       + sum_l R_trap,l*trapping[l] (steady.assemble_drives), and, with excitation transfer on,
-      + sum_j c_j*transfer[l][j] (steady.assemble_liouvillian; transfer_kernel_complex).
+      + sum_j c_j*transfer[l][j] (steady.assemble_liouvillian; transfer_kernel_complex), whose
+      last FINE_STRUCTURE_TERMS are the fine-structure collisions when built with them
+      (fine_structure_terms).
 """
 
+import dataclasses
 import functools
 import importlib.resources
 import pathlib
@@ -50,6 +53,7 @@ from alkalichi.constants import (
     TRANSFER_KERNEL_FILE,
     TRANSFER_LINE,
 )
+from alkalichi.rates import self_broadening_rate
 
 ELECTRON_SPIN_CASIMIR = (
     0.75  # dimensionless; S(S+1) for S = 1/2, Happer form S.rho.S - 3/4 rho
@@ -66,6 +70,15 @@ QUANTISATION_AXIS = (
 ORTHOGONAL_AXIS = "x"  # atom axis of a polarisation orthogonal to the quantisation axis
 LAB_POLARISATIONS = ("x", "y")  # lab axes of a linear polarisation; beams along lab z
 DEFAULT_POLARISATION = "x"  # lab polarisation when none is given
+# Line whose excited manifold (J' = 1/2, 5P1/2 of Rb) the fine-structure collisions fill from
+# TRANSFER_LINE's (J' = 3/2); it is not driven (build_superoperators(fine_structure=True)).
+FINE_STRUCTURE_LINE = "D1"
+# Hyperfine levels F' = I -+ 1/2 of a J' = 1/2 manifold: the last entries of a fine-structure
+# mean field (transfer_levels(fine_structure=True)).
+FINE_STRUCTURE_LEVELS = 2
+# Terms fine_structure_terms appends to transfer[TRANSFER_LINE]: J' 3/2 -> 1/2, J' 1/2 -> 3/2,
+# and the cross-line self-broadening of the J' = 1/2 partners.
+FINE_STRUCTURE_TERMS = 3
 
 
 @dataclass(frozen=True)
@@ -100,6 +113,9 @@ class SuperOperators:
         axes: (line, atom axis) pairs, one per line (quantisation_axes): the polarisation of
             each line in the atom frame, which fixes the sector (polarisation_sector). Empty
             for superoperators built by hand: every line along z.
+        fine_structure: Whether transfer[TRANSFER_LINE] ends with the FINE_STRUCTURE_TERMS
+            fine-structure terms and transfer_rows with the FINE_STRUCTURE_LEVELS rows of
+            the J' = 1/2 manifold (fine_structure_terms); False for superoperators built by hand.
     """
 
     constant: np.ndarray
@@ -116,6 +132,7 @@ class SuperOperators:
     transfer: dict[str, np.ndarray] = field(default_factory=dict)
     transfer_rows: dict[str, np.ndarray] = field(default_factory=dict)
     axes: tuple[tuple[str, str], ...] = ()
+    fine_structure: bool = False
 
 
 tree_util.register_dataclass(
@@ -135,7 +152,7 @@ tree_util.register_dataclass(
         "transfer",
         "transfer_rows",
     ],
-    meta_fields=["axes"],
+    meta_fields=["axes", "fine_structure"],
 )  # a pytree, so that jitted functions take it as an argument (pumping._node_map, pumping._zero_nodes)
 
 
@@ -646,27 +663,46 @@ def load_transfer_kernel(path: pathlib.Path | None = None) -> TransferKernel:
         )
 
 
-def transfer_levels(basis: Basis, line: str) -> tuple[tuple[int, int], ...]:
-    """(manifold, F) of the levels the resonant collisions weigh: ground F ascending, then line's excited F' ascending (manifold 0, 1)."""
-    ground = sorted({basis.labels[i].f for i in basis.ground})
-    excited = sorted({basis.labels[i].f for i in basis.excited[line]})
-    return tuple((0, int(f)) for f in ground) + tuple((1, int(f)) for f in excited)
+def _manifolds(basis: Basis, line: str, fine_structure: bool) -> list[np.ndarray]:
+    """Basis indices of manifolds 0 (ground), 1 (line's excited) and, with fine_structure, 2 (FINE_STRUCTURE_LINE's excited)."""
+    manifolds = [np.asarray(basis.ground), np.asarray(basis.excited[line])]
+    if fine_structure:
+        manifolds.append(np.asarray(basis.excited[FINE_STRUCTURE_LINE]))
+    return manifolds
 
 
-def _level_members(basis: Basis, line: str) -> list[np.ndarray]:
+def transfer_levels(
+    basis: Basis, line: str, fine_structure: bool = False
+) -> tuple[tuple[int, int], ...]:
+    """(manifold, F) of the levels the resonant collisions weigh: ground F ascending, then line's excited F' ascending (manifold 0, 1), then with fine_structure FINE_STRUCTURE_LINE's excited F' ascending (manifold 2)."""
+    return tuple(
+        (manifold, int(f))
+        for manifold, members in enumerate(_manifolds(basis, line, fine_structure))
+        for f in sorted({basis.labels[i].f for i in members})
+    )
+
+
+def _level_members(
+    basis: Basis, line: str, fine_structure: bool = False
+) -> list[np.ndarray]:
     """Basis indices of each level of transfer_levels."""
-    manifolds = (np.asarray(basis.ground), np.asarray(basis.excited[line]))
+    manifolds = _manifolds(basis, line, fine_structure)
     return [
         np.array([i for i in manifolds[manifold] if basis.labels[i].f == f], dtype=int)
-        for manifold, f in transfer_levels(basis, line)
+        for manifold, f in transfer_levels(basis, line, fine_structure)
     ]
 
 
-def transfer_projectors(basis: Basis, line: str) -> np.ndarray:
+def transfer_projectors(
+    basis: Basis, line: str, fine_structure: bool = False
+) -> np.ndarray:
     """Projectors P_l on the levels of transfer_levels, (n_levels, n, n)."""
     n = basis.energy.size
     return np.array(
-        [np.diag(_projector(n, members)) for members in _level_members(basis, line)]
+        [
+            np.diag(_projector(n, members))
+            for members in _level_members(basis, line, fine_structure)
+        ]
     )
 
 
@@ -747,10 +783,101 @@ def transfer_kernel_complex(
     return out
 
 
-def transfer_rows(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
+def transfer_rows(
+    basis: Basis, line: str, v: np.ndarray, fine_structure: bool = False
+) -> np.ndarray:
     """Real mean-field rows (n_levels, n*n): Tr[P_l rho] per level of transfer_levels."""
     return np.array(
-        [(p.T.reshape(-1) @ v).real for p in transfer_projectors(basis, line)]
+        [
+            (p.T.reshape(-1) @ v).real
+            for p in transfer_projectors(basis, line, fine_structure)
+        ]
+    )
+
+
+def _manifold_coupling(basis: Basis, members: np.ndarray, j: Fraction) -> np.ndarray:
+    """<J m_J, I m_I | F m> of each level |F m> of a manifold of electronic J, (len(members), (2J+1)(2I+1)), columns m_J major, both descending (as _uncoupled_states)."""
+    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
+    electronic = _to_rational(j)
+    m_j = [electronic - k for k in range(int(2 * electronic) + 1)]
+    m_i = [spin - k for k in range(int(2 * spin) + 1)]
+    return np.array(
+        [
+            [
+                float(
+                    clebsch_gordan(
+                        electronic,
+                        spin,
+                        Rational(basis.labels[i].f),
+                        a,
+                        b,
+                        Rational(basis.labels[i].m),
+                    )
+                )
+                for a in m_j
+                for b in m_i
+            ]
+            for i in members
+        ]
+    )
+
+
+def _mixing_complex(basis: Basis, source: str, target: str) -> np.ndarray:
+    """Complex superoperator of a J-randomising collision from line source's excited manifold to target's, per unit rate.
+
+    T(rho) = 1_J'/(2J' + 1) (x) Tr_J(P rho P) - P rho P, P the source manifold's projector,
+    1_J' the target's electronic identity and Tr_J the trace over the source's electronic
+    m_J: the nuclear state is kept (the collision acts on the electrons within the
+    collision time, far shorter than the hyperfine period), J' is isotropic after it. The
+    source manifold block is lost at unit rate; its coherences with other manifolds are
+    untouched (their collisional width is in the measured Gamma_self). Trace preserving.
+    """
+    n = basis.energy.size
+    data = ISOTOPES[basis.isotope]
+    source_members = np.asarray(basis.excited[source])
+    target_members = np.asarray(basis.excited[target])
+    source_coupling = _manifold_coupling(
+        basis, source_members, data.lines[source].excited_j
+    )
+    target_coupling = _manifold_coupling(
+        basis, target_members, data.lines[target].excited_j
+    )
+    nuclear = int(2 * data.nuclear_spin + 1)
+    target_states = target_coupling.shape[1] // nuclear
+    gain = np.zeros((n * n, n * n), dtype=complex)
+    for a in range(target_states):
+        for b in range(source_coupling.shape[1] // nuclear):
+            jump = np.zeros((n, n))
+            jump[np.ix_(target_members, source_members)] = (
+                target_coupling[:, a * nuclear : (a + 1) * nuclear]
+                @ source_coupling[:, b * nuclear : (b + 1) * nuclear].T
+            )
+            gain += np.kron(jump, jump)
+    projector = np.diag(_projector(n, source_members))
+    return gain / target_states - np.kron(projector, projector)
+
+
+def fine_structure_complex(basis: Basis) -> np.ndarray:
+    """Complex fine-structure collision superoperators per unit rate, (2, n*n, n*n): TRANSFER_LINE's J' -> FINE_STRUCTURE_LINE's, then back (_mixing_complex)."""
+    return np.array(
+        [
+            _mixing_complex(basis, TRANSFER_LINE, FINE_STRUCTURE_LINE),
+            _mixing_complex(basis, FINE_STRUCTURE_LINE, TRANSFER_LINE),
+        ]
+    )
+
+
+def cross_line_broadening(isotope: str) -> float:
+    """1 - Gamma_self,D1 / Gamma_self,D2 at equal density: the share of TRANSFER_LINE's Gamma_self that a partner in FINE_STRUCTURE_LINE's J' = 1/2 does not give.
+
+    Gamma_self,D2 = 2 pi N [k_D2 (p_5S + p_3/2) + k_D1 p_1/2]: a 5S or 5P3/2 partner
+    broadens the D2 line resonantly through D2 (exchange symmetry, rates.self_broadening_rate);
+    a 5P1/2 partner broadens its lower level through D1 only.
+    """
+    lines = ISOTOPES[isotope].lines
+    return 1.0 - float(
+        self_broadening_rate(FINE_STRUCTURE_LINE, lines[FINE_STRUCTURE_LINE], 1.0)
+        / self_broadening_rate(TRANSFER_LINE, lines[TRANSFER_LINE], 1.0)
     )
 
 
@@ -775,6 +902,25 @@ def _transfer_lines(basis: Basis) -> list[str]:
         ]
     else:
         return []
+
+
+def dark_line_sector(basis: Basis, line: str) -> np.ndarray:
+    """Indices in x of all populations and pairs (i, j) unless exactly one of i, j is an excited level of line.
+
+    Invariant when line is not driven and its light is incoherent (trapping): no term then
+    creates a coherence between line's excited manifold and another manifold.
+    """
+    n = basis.energy.size
+    dark = np.zeros(n, dtype=bool)
+    dark[np.asarray(basis.excited[line])] = True
+    indices = list(range(n))
+    k = n
+    for i in range(n):
+        for j in range(i + 1, n):
+            if dark[i] == dark[j]:
+                indices.extend((k, k + 1))
+            k += 2
+    return np.array(indices, dtype=int)
 
 
 def delta_m_sector(basis: Basis) -> np.ndarray:
@@ -817,6 +963,7 @@ def restrict(sup: SuperOperators, keep: np.ndarray) -> SuperOperators:
         transfer={line: m[:, keep][:, :, keep] for line, m in sup.transfer.items()},
         transfer_rows={line: rows[:, keep] for line, rows in sup.transfer_rows.items()},
         axes=sup.axes,
+        fine_structure=sup.fine_structure,
     )
 
 
@@ -825,6 +972,7 @@ def build_full_superoperators(
     coherence_factor: float | None = None,
     polarisation: Mapping[str, str] | None = None,
     transfer_kernel: TransferKernel | None = None,
+    fine_structure: bool = False,
 ) -> SuperOperators:
     """Build the fixed superoperators of a basis, on all real coordinates.
 
@@ -840,13 +988,17 @@ def build_full_superoperators(
             given; None puts every line along lab x (quantisation_axes).
         transfer_kernel: Collision kernel of the excitation-transfer terms
             (transfer_kernel_complex); None for load_transfer_kernel().
+        fine_structure: Whether to append the fine-structure terms to the transfer terms
+            of TRANSFER_LINE (fine_structure_terms) and FINE_STRUCTURE_LINE's levels to its
+            mean-field rows; needs check_fine_structure_basis.
 
     Returns:
         The SuperOperators of the basis, in the real coordinates x. A hyperfine basis has no
         sector to pick, so its axes hold QUANTISATION_AXIS for every line.
 
     Raises:
-        ValueError: If polarisation names a line not in the basis or an unknown axis.
+        ValueError: If polarisation names a line not in the basis or an unknown axis, or
+            fine_structure is on with a basis check_fine_structure_basis refuses.
     """
     if coherence_factor is None:
         factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
@@ -857,7 +1009,61 @@ def build_full_superoperators(
         # isotropic coupling (axis_dipole): no sector, so every line is stored along z
         axes = dict.fromkeys(basis.lines, QUANTISATION_AXIS)
     kernel = load_transfer_kernel() if transfer_kernel is None else transfer_kernel
-    return _axis_superoperators(basis, factor, axes, kernel)
+    if fine_structure:
+        check_fine_structure_basis(basis)
+    return _axis_superoperators(basis, factor, axes, kernel, fine_structure)
+
+
+def check_fine_structure_basis(basis: Basis) -> None:
+    """Raise ValueError unless the basis has TRANSFER_LINE's transfer terms and every |F m> of FINE_STRUCTURE_LINE's excited manifold.
+
+    Raises:
+        ValueError: If the basis is not a TRANSFER_ISOTOPE Zeeman basis with whole
+            TRANSFER_LINE and FINE_STRUCTURE_LINE manifolds.
+    """
+    if TRANSFER_LINE not in _transfer_lines(basis) or not (
+        FINE_STRUCTURE_LINE in basis.lines
+        and _whole_manifolds(basis, FINE_STRUCTURE_LINE)
+    ):
+        raise ValueError(
+            f"fine structure needs a {TRANSFER_ISOTOPE} Zeeman basis with whole "
+            f"{FINE_STRUCTURE_LINE} and {TRANSFER_LINE} manifolds, got {basis.isotope} "
+            f"{basis.resolution} {basis.lines}"
+        )
+
+
+def fine_structure_terms(
+    basis: Basis, self_broadening: np.ndarray, v: np.ndarray, w: np.ndarray
+) -> np.ndarray:
+    """Real fine-structure terms of transfer[TRANSFER_LINE], (FINE_STRUCTURE_TERMS, n*n, n*n).
+
+    fine_structure_complex's down and up, then -cross_line_broadening times
+    TRANSFER_LINE's self_broadening (real, per unit Gamma_self): weighted by Gamma_self p_1/2
+    it lowers the D2 dephasing to Gamma_self,D2 (1 - cross_line_broadening p_1/2).
+    """
+    down, up = (to_real(term, v, w) for term in fine_structure_complex(basis))
+    return np.array([down, up, -cross_line_broadening(basis.isotope) * self_broadening])
+
+
+def _transfer_terms(
+    basis: Basis,
+    line: str,
+    transfer_kernel: TransferKernel,
+    v: np.ndarray,
+    w: np.ndarray,
+    fine_structure: np.ndarray | None,
+) -> np.ndarray:
+    """Real transfer terms of line: the kernel's, then fine_structure's (None for none)."""
+    kernel = np.array(
+        [
+            to_real(term, v, w)
+            for term in transfer_kernel_complex(basis, line, transfer_kernel)
+        ]
+    )
+    if fine_structure is None:
+        return kernel
+    else:
+        return np.concatenate([kernel, fine_structure])
 
 
 def _axis_superoperators(
@@ -865,6 +1071,7 @@ def _axis_superoperators(
     coherence_factor: float,
     axes: Mapping[str, str],
     transfer_kernel: TransferKernel,
+    fine_structure: bool = False,
 ) -> SuperOperators:
     """Superoperators on all real coordinates, each line along its atom axis in axes."""
     n = basis.energy.size
@@ -874,6 +1081,15 @@ def _axis_superoperators(
     for line in basis.lines:
         for jump in basis.decay[line]:
             constant += basis.decay_rate[line] * dissipator(jump)
+    self_broadening = {
+        line: to_real(np.diag(-0.5 * _dephasing_mask(basis, line).reshape(-1)), v, w)
+        for line in basis.lines
+    }
+    extra = (
+        fine_structure_terms(basis, self_broadening[TRANSFER_LINE], v, w)
+        if fine_structure
+        else None
+    )
     return SuperOperators(
         constant=to_real(constant, v, w),
         detuning={
@@ -886,12 +1102,7 @@ def _axis_superoperators(
             line: to_real(commutator(-0.5 * axis_dipole(basis, line, axes[line])), v, w)
             for line in basis.lines
         },
-        self_broadening={
-            line: to_real(
-                np.diag(-0.5 * _dephasing_mask(basis, line).reshape(-1)), v, w
-            )
-            for line in basis.lines
-        },
+        self_broadening=self_broadening,
         transit=-np.eye(n * n),
         ground_relaxation=to_real(_ground_relaxation(basis, coherence_factor), v, w),
         trapping={
@@ -908,18 +1119,24 @@ def _axis_superoperators(
             for line in basis.lines
         },
         transfer={
-            line: np.array(
-                [
-                    to_real(term, v, w)
-                    for term in transfer_kernel_complex(basis, line, transfer_kernel)
-                ]
+            line: _transfer_terms(
+                basis,
+                line,
+                transfer_kernel,
+                v,
+                w,
+                extra if line == TRANSFER_LINE else None,
             )
             for line in _transfer_lines(basis)
         },
         transfer_rows={
-            line: transfer_rows(basis, line, v) for line in _transfer_lines(basis)
+            line: transfer_rows(
+                basis, line, v, fine_structure and line == TRANSFER_LINE
+            )
+            for line in _transfer_lines(basis)
         },
         axes=tuple((line, axes[line]) for line in basis.lines),
+        fine_structure=fine_structure,
     )
 
 
@@ -936,12 +1153,16 @@ def build_superoperators(
     coherence_factor: float | None = None,
     polarisation: Mapping[str, str] | None = None,
     transfer_kernel: TransferKernel | None = None,
+    fine_structure: bool = False,
 ) -> SuperOperators:
     """Build the superoperators of a basis, restricted to an invariant sector for Zeeman.
 
     The sector is polarisation_sector: Delta m = 0 for one beam or parallel beams (the
     default), the half-turn sector for orthogonal beams. The hyperfine basis is not
-    restricted, and its polarisation changes nothing (axis_dipole).
+    restricted, and its polarisation changes nothing (axis_dipole). With fine_structure,
+    FINE_STRUCTURE_LINE is not driven: the sector also drops its excited manifold's
+    coherences with the other manifolds (dark_line_sector), and its rabi and readout are
+    left out (120 of the 196 Delta m = 0 coordinates of Rb87 D1 + D2).
 
     Args:
         basis: Level basis of one isotope.
@@ -951,28 +1172,50 @@ def build_superoperators(
             build_full_superoperators.
         transfer_kernel: Collision kernel of the excitation-transfer terms; see
             build_full_superoperators.
+        fine_structure: Whether to add the fine-structure collisions; see
+            build_full_superoperators.
 
     Returns:
         The SuperOperators of the basis, in the real coordinates x.
 
     Raises:
-        ValueError: If polarisation names a line not in the basis or an unknown axis.
+        ValueError: If polarisation names a line not in the basis or an unknown axis, or
+            fine_structure is on with a basis check_fine_structure_basis refuses.
     """
     sup = build_full_superoperators(
-        basis, coherence_factor, polarisation, transfer_kernel
+        basis, coherence_factor, polarisation, transfer_kernel, fine_structure
     )
-    if basis.resolution == "zeeman":
-        return restrict(sup, polarisation_sector(basis, dict(sup.axes)))
-    else:
+    if basis.resolution != "zeeman":
         return sup
+    elif fine_structure:
+        keep = np.intersect1d(
+            polarisation_sector(basis, dict(sup.axes)),
+            dark_line_sector(basis, FINE_STRUCTURE_LINE),
+        )
+        restricted = restrict(sup, keep)
+        return dataclasses.replace(
+            restricted,
+            rabi=_without(restricted.rabi, FINE_STRUCTURE_LINE),
+            readout=_without(restricted.readout, FINE_STRUCTURE_LINE),
+        )
+    else:
+        return restrict(sup, polarisation_sector(basis, dict(sup.axes)))
 
 
-_SUPEROPERATORS: dict[int, tuple[Basis, SuperOperators]] = {}
+def _without(terms: dict[str, np.ndarray], line: str) -> dict[str, np.ndarray]:
+    """The terms but line's."""
+    return {name: term for name, term in terms.items() if name != line}
 
 
-def _superoperators(basis: Basis) -> SuperOperators:
-    """build_superoperators(basis), built once per basis object and kept alive with it (as native.plan)."""
-    key = id(basis)
+_SUPEROPERATORS: dict[tuple[int, bool], tuple[Basis, SuperOperators]] = {}
+
+
+def _superoperators(basis: Basis, fine_structure: bool = False) -> SuperOperators:
+    """build_superoperators(basis, fine_structure=...), built once per basis object and switch and kept alive with it (as native.plan)."""
+    key = (id(basis), fine_structure)
     if key not in _SUPEROPERATORS:
-        _SUPEROPERATORS[key] = (basis, build_superoperators(basis))
+        _SUPEROPERATORS[key] = (
+            basis,
+            build_superoperators(basis, fine_structure=fine_structure),
+        )
     return _SUPEROPERATORS[key][1]

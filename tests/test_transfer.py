@@ -577,7 +577,9 @@ def test_two_level_closed_form(two_level):
 def two_level_radial_medium(two_level, monkeypatch):
     """The no-transport medium of the two-level radial checks, with its superoperators and rates (medium, sup, off)."""
     sup = two_level_superoperators(two_level)
-    monkeypatch.setattr(pumping, "_superoperators", lambda basis: sup)
+    monkeypatch.setattr(
+        pumping, "_superoperators", lambda basis, fine_structure=False: sup
+    )
     local_rate = transit_rate()
     off = collision_rates(two_level, LINE, T_OWNER, WAIST)._replace(
         transit=local_rate, ground_relaxation=0.0

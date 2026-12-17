@@ -673,7 +673,9 @@ def _transfer_nodes(
     )
     _check_converged(np.asarray(points.converged))
     # the I = 0 fixed point on the mesh's raw weights (sum 1 + 1e-4 at 13 classes)
-    dark = np.asarray(dark_transfer_field(basis, line)) * float(np.sum(mesh[1]))
+    dark = np.asarray(
+        dark_transfer_field(basis, line, rates.fine_structure is not None)
+    ) * float(np.sum(mesh[1]))
     reference = np.concatenate([dark[None], np.asarray(points.field)])
     rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
     (zero_slope, zero), (slope, nodes) = _transfer_map(rabi, reference, **kwargs)
@@ -974,7 +976,7 @@ def _pumping_table(
     rates = rates._replace(transit=jnp.asarray(local_rate))
     if n_velocity is None:
         n_velocity = _default_n_velocity(basis, line, rates, delta)
-    sup = _superoperators(basis)
+    sup = _superoperators(basis, rates.fine_structure is not None)
     slow, fast = slow_fast_indices(basis, sup)
     velocities, weights = doppler_mesh(n_velocity)
     positive = table_intensities(intensity_min, intensity_max, n_points)

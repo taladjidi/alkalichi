@@ -465,7 +465,11 @@ def _direct_chi(
     dark = (
         rates
         if rates.transfer_field is None
-        else rates._replace(transfer_field=dark_transfer_field(basis, line))
+        else rates._replace(
+            transfer_field=dark_transfer_field(
+                basis, line, rates.fine_structure is not None
+            )
+        )
     )
     linear = functools.partial(
         linear_susceptibility,
@@ -612,7 +616,7 @@ def build_chi_table(
     if solver is None:
         solver = default_solver(platform)
     mesh = _mesh_arrays(n_velocity)
-    sup = _superoperators(basis)
+    sup = _superoperators(basis, rates.fine_structure is not None)
     _check_transfer(rates, trapping_factor, sup, line)
     method = _trapping_fallback(_default_method(rates), rates, trapping_factor)
     method = _rank_fallback(method, sup, line, basis)

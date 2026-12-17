@@ -256,7 +256,9 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
     The second solve starts 50 % off and must iterate back to the closed form.
     """
     sup = two_level_superoperators(two_level)
-    monkeypatch.setattr(pumping, "_superoperators", lambda basis: sup)
+    monkeypatch.setattr(
+        pumping, "_superoperators", lambda basis, fine_structure=False: sup
+    )
     local_rate = transit_rate()
     off = collision_rates(two_level, LINE, T_OWNER, WAIST)._replace(
         transit=local_rate, ground_relaxation=0.0

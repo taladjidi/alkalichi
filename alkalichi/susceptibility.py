@@ -26,12 +26,16 @@ from alkalichi.constants import (
 )
 from alkalichi.doppler import velocity_points
 from alkalichi.liouvillian import (
+    FINE_STRUCTURE_LEVELS,
+    FINE_STRUCTURE_TERMS,
     SuperOperators,
+    check_fine_structure_basis,
     component_transfer,
     ground_projectors,
     transfer_projectors,
 )
 from alkalichi.rates import (
+    fine_structure_rates,
     most_probable_speed,
     number_density,
     redistributed_share,
@@ -116,7 +120,16 @@ class Rates(NamedTuple):
             ascending (liouvillian.transfer_levels; Doppler averages of sup.transfer_rows);
             they weight the kernel's terms (class_state). None (default) switches the
             collisions off. dark_transfer_field is the field at I = 0; transfer_fixed_point
-            gives the self-consistent one at I.
+            gives the self-consistent one at I. With fine_structure set it has
+            liouvillian.FINE_STRUCTURE_LEVELS more entries, the 5P1/2 F' populations.
+        fine_structure: Fine-structure collision rates (down, up) of an atom of the basis
+            isotope with ground partners at the ground fraction 1, s^-1, shape (2,)
+            (rates.fine_structure_rates at T and N_Rb): 5P3/2 -> 5P1/2, then back. They
+            weight the superoperators' fine-structure terms (liouvillian.fine_structure_terms)
+            with the ground fraction of transfer_field, which must be set; the 5P1/2
+            fraction of it lowers Gamma_self (liouvillian.cross_line_broadening). None
+            (default) switches them off; it needs superoperators built with
+            fine_structure=True, and those need it.
     """
 
     density: Array
@@ -127,6 +140,7 @@ class Rates(NamedTuple):
     trapping: Array | float = 0.0
     transfer_rates: Array | float = 0.0
     transfer_field: Array | None = None
+    fine_structure: Array | None = None
 
 
 def collision_rates(
@@ -138,6 +152,7 @@ def collision_rates(
     isotope_fraction: float = PURE_ISOTOPE_FRACTION,
     spin_exchange_cross_section: float = SPIN_EXCHANGE_CROSS_SECTION,
     transfer: bool = False,
+    fine_structure: bool = False,
 ) -> Rates:
     """Density and all collision and Doppler rates at temperature T and beam waist w.
 
@@ -179,6 +194,12 @@ def collision_rates(
         transfer: Whether to switch the resonant excitation transfer on (default off): the
             rates.transfer_rates at T and N_Rb and the dark_transfer_field. Only
             TRANSFER_ISOTOPE on TRANSFER_LINE has a kernel; elsewhere the transfer stays off.
+        fine_structure: Whether to switch the 5P3/2 <-> 5P1/2 collisions with ground
+            partners on (default off): rates.fine_structure at T and N_Rb and the
+            dark_transfer_field of the fine-structure levels, with transfer_rates 0 unless
+            transfer is on. Needs a basis with whole D1 and D2 manifolds
+            (liouvillian.check_fine_structure_basis) and line TRANSFER_LINE; the
+            superoperators must be built with fine_structure=True.
 
     Returns:
         The Rates of the cell.
@@ -186,17 +207,21 @@ def collision_rates(
     Raises:
         ValueError: If isotope_fraction is not in (0, 1], or spin_exchange_cross_section
             is not finite and positive, or transfer is on outside the kernel's
-            TRANSFER_TEMPERATURE_RANGE.
-        NotImplementedError: If transfer is on in a cell that is not isotopically pure
-            (the partners of the transfer are atoms of the basis isotope only).
+            TRANSFER_TEMPERATURE_RANGE, or fine_structure is on with another line than
+            TRANSFER_LINE or a basis check_fine_structure_basis refuses.
+        NotImplementedError: If transfer or fine_structure is on in a cell that is not
+            isotopically pure (their partners are atoms of the basis isotope only).
     """
     fraction = float(isotope_fraction)
     _check_isotope_fraction(fraction)
     _check_cross_section(spin_exchange_cross_section)
-    if transfer and fraction != PURE_ISOTOPE_FRACTION:
+    if (transfer or fine_structure) and fraction != PURE_ISOTOPE_FRACTION:
         raise NotImplementedError(
-            f"excitation transfer needs an isotopically pure cell, got eta = {fraction}"
+            "excitation transfer and fine structure need an isotopically pure cell, "
+            f"got eta = {fraction}"
         )
+    if fine_structure:
+        _check_fine_structure_line(basis, line)
     total_density = number_density(temperature)
     mass = basis.mass
     self_broadening = self_broadening_rate(
@@ -211,25 +236,44 @@ def collision_rates(
         ),
         2 * math.pi / basis.wavelength[line] * most_probable_speed(temperature, mass),
     )
+    if fine_structure:
+        rates = rates._replace(
+            transfer_field=dark_transfer_field(basis, line, fine_structure=True),
+            fine_structure=jnp.stack(
+                fine_structure_rates(
+                    temperature, ISOTOPES[basis.isotope], total_density
+                )
+            ),
+        )
     if transfer and basis.isotope == TRANSFER_ISOTOPE and line == TRANSFER_LINE:
         return rates._replace(
             transfer_rates=transfer_rates(
                 basis.isotope, line, temperature, total_density
             ),
-            transfer_field=dark_transfer_field(basis, line),
+            transfer_field=dark_transfer_field(basis, line, fine_structure),
         )
     else:
         return rates
 
 
-def dark_transfer_field(basis: Basis, line: str) -> Array:
-    """Mean fields of Rates.transfer_field at I = 0: the thermal populations of the levels of transfer_levels, (n_levels,)."""
-    projectors = transfer_projectors(basis, line)
+def _check_fine_structure_line(basis: Basis, line: str) -> None:
+    """Raise ValueError unless line is TRANSFER_LINE of a basis check_fine_structure_basis accepts."""
+    if line != TRANSFER_LINE:
+        raise ValueError(
+            f"fine structure is driven on {TRANSFER_LINE} only, got line {line}"
+        )
+    else:
+        check_fine_structure_basis(basis)
+
+
+def dark_transfer_field(basis: Basis, line: str, fine_structure: bool = False) -> Array:
+    """Mean fields of Rates.transfer_field at I = 0: the thermal populations of the levels of transfer_levels, (n_levels,); with fine_structure, of its fine-structure levels too."""
+    projectors = transfer_projectors(basis, line, fine_structure)
     return jnp.asarray(projectors.diagonal(axis1=1, axis2=2) @ basis.rho_thermal)
 
 
 def check_no_transfer(rates: Rates, where: str) -> None:
-    """Raise NotImplementedError if rates carry the excitation transfer, which only tier 1 models.
+    """Raise NotImplementedError if rates carry the excitation transfer or the fine structure (both set transfer_field), which only the untrapped one-beam paths model.
 
     Structural check (transfer_field is None or not): no array value is read, so it is safe
     under jit and vmap tracing.
@@ -243,8 +287,9 @@ def check_no_transfer(rates: Rates, where: str) -> None:
     """
     if rates.transfer_field is not None:
         raise NotImplementedError(
-            f"{where} does not model the excitation transfer yet: pass rates with "
-            "transfer_field=None (collision_rates(..., transfer=False))"
+            f"{where} does not model the excitation transfer or the fine structure yet: "
+            "pass rates with transfer_field=None "
+            "(collision_rates(..., transfer=False, fine_structure=False))"
         )
 
 
@@ -257,12 +302,18 @@ def check_transfer_switch(rates: Rates) -> None:
         rates: Collision rates of the call.
 
     Raises:
-        ValueError: If transfer_field is None and transfer_rates is nonzero.
+        ValueError: If transfer_field is None and transfer_rates is nonzero or
+            fine_structure is set.
     """
     if rates.transfer_field is None and np.any(np.asarray(rates.transfer_rates) != 0):
         raise ValueError(
             "transfer_rates need transfer_field (dark_transfer_field) to act, and "
             "transfer_field=None switches them off: set them to 0 with it"
+        )
+    elif rates.transfer_field is None and rates.fine_structure is not None:
+        raise ValueError(
+            "fine_structure needs transfer_field (dark_transfer_field(..., "
+            "fine_structure=True)): set both, or fine_structure=None"
         )
 
 
@@ -399,11 +450,54 @@ def class_state(
 
 
 def _transfer_coefficients(sup: SuperOperators, line: str, rates: Rates) -> Array:
-    """Coefficients of sup.transfer[line]: transfer_rates[j] times the partner fraction p_P, power j major."""
+    """Coefficients of sup.transfer[line]: transfer_rates[j] times the partner fraction p_P, power j major; then, with fine structure, _fine_structure_coefficients.
+
+    Raises:
+        ValueError: If sup has no transfer terms on line, or rates.fine_structure is set
+            and sup was built without fine structure or the other way round.
+    """
     check_transfer_line(sup, line)
     field = jnp.asarray(rates.transfer_field)
-    powers = sup.transfer[line].shape[0] // field.size
-    return jnp.outer(jnp.broadcast_to(rates.transfer_rates, (powers,)), field).ravel()
+    with_rates = rates.fine_structure is not None
+    if sup.fine_structure != with_rates:
+        raise ValueError(
+            "rates.fine_structure and superoperators built with fine_structure=True go "
+            f"together; got rates.fine_structure set: {with_rates}, "
+            f"sup.fine_structure: {sup.fine_structure}"
+        )
+    elif with_rates:
+        kernel = field[:-FINE_STRUCTURE_LEVELS]
+        powers = (sup.transfer[line].shape[0] - FINE_STRUCTURE_TERMS) // kernel.size
+        return jnp.concatenate(
+            [
+                jnp.outer(
+                    jnp.broadcast_to(rates.transfer_rates, (powers,)), kernel
+                ).ravel(),
+                _fine_structure_coefficients(field, rates),
+            ]
+        )
+    else:
+        powers = sup.transfer[line].shape[0] // field.size
+        return jnp.outer(
+            jnp.broadcast_to(rates.transfer_rates, (powers,)), field
+        ).ravel()
+
+
+def _fine_structure_coefficients(field: Array, rates: Rates) -> Array:
+    """Weights of liouvillian.fine_structure_terms, (FINE_STRUCTURE_TERMS,).
+
+    (down, up) times the ground fraction, then Gamma_self times the 5P1/2 fraction. The
+    ground levels are the first two of the field (J = 1/2: F = I -+ 1/2), the 5P1/2 ones
+    its last FINE_STRUCTURE_LEVELS (liouvillian.transfer_levels).
+    """
+    ground = jnp.sum(field[:FINE_STRUCTURE_LEVELS])
+    dark = jnp.sum(field[-FINE_STRUCTURE_LEVELS:])
+    return jnp.concatenate(
+        [
+            jnp.asarray(rates.fine_structure) * ground,
+            jnp.asarray(rates.self_broadening)[None] * dark,
+        ]
+    )
 
 
 def coherence(
@@ -1239,7 +1333,9 @@ def transfer_fixed_point(
         mesh=mesh,
         solver=solver,
     )
-    start = dark_transfer_field(basis, line).astype(jnp.result_type(float))
+    start = dark_transfer_field(basis, line, rates.fine_structure is not None).astype(
+        jnp.result_type(float)
+    )
     state = jax.lax.while_loop(
         functools.partial(_transfer_continues, rtol=rtol, atol=atol),
         functools.partial(_transfer_step, mean_field=mean_field, atol=atol),
