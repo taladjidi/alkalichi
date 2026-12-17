@@ -968,6 +968,12 @@ The model leaves out, by choice or because the needed data are missing:
 - **Rayleigh light at the laser frequency.** It is absorbed again (62 % from the axis) and
   raises the redistributed source by up to 30 % (the upper variant above), spread over
   17 mm instead of the beam; its own pumping at the laser frequency is not added to
-  $R_\mathrm{trap}$.
+  $R_\mathrm{trap}$. Carried through the cylinder at the laser frequency with the closed
+  state's absorption (54 % absorbed again from the axis, 34 % from the outermost annulus,
+  every scattering order), it changes the size of the phase rate of the working point by
+  −0.1 % on the axis and +0.6 % at 2 mm (−0.05 % and +0.9 % with the excitation loss), and
+  their difference by −4.9 % (−4.0 %)
+  ([`rayleigh_budget.py`](https://github.com/taladjidi/alkalichi/blob/8ec316d81096ef8a6972331b657b70253fd79ba4/docs/research/checks/excitation_budget/rayleigh_budget.py)):
+  it is left out.
 - **The finite length of the cell and the variation of the source along $z$**, discussed
   in the previous section.
