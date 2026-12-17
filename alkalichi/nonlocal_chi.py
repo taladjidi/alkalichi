@@ -48,7 +48,6 @@ from alkalichi.liouvillian import (
 )
 from alkalichi.pumping import (
     TWO_BEAM_LINES,
-    WAIST_FOR_RATES,
     PumpingTable,
     TransferTerms,
     TrappedTable,
@@ -66,7 +65,6 @@ from alkalichi.rates import (
     redistributed_share,
     spin_exchange_rate,
 )
-from alkalichi.susceptibility import collision_rates
 
 RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes on RADIAL_THREADS 62.6 ms against 63.1 at 192, 76.5 at 256 (M3 Max, 2026-12-11, HODLR convolution: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes; at 16 threads 256 was fastest, 200 ms against 245 at 64, 214 at 512, 283 at 2048)
 RADIAL_THREADS = 10  # pool threads of a radial grid's "native" solve, at most native.N_THREADS: the M3 Max's 4 efficiency cores straggle in its short passes (P = 1858 pixels): warm slab 62.6 ms on 10 against 62.7 on 8, 65.8 on 12, 68.3 on 6, 149.8 on 16 at RADIAL_ROW (same configuration)
@@ -2670,7 +2668,8 @@ def _photon_side(
         grid: The medium's grid (_check_trapped).
         cell_radius: Wall radius R, m, finite.
         spectra: Component spectra (trapping.component_spectra), ascending F; None computes
-            them on the hyperfine basis of the table's isotope and line at its temperature.
+            them on the hyperfine basis of the table's isotope and line at its temperature,
+            at the rates of the table (trapped.collision).
 
     Returns:
         The PhotonSide.
@@ -2680,7 +2679,7 @@ def _photon_side(
     """
     table = trapped.table
     basis = build_basis(table.isotope, (table.line,), "hyperfine")
-    rates = collision_rates(basis, table.line, table.temperature, WAIST_FOR_RATES)
+    rates = trapped.collision
     if spectra is None:
         sup = build_superoperators(basis)
         spectra = trapping.component_spectra(basis, sup, table.line, rates)

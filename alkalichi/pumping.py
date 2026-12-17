@@ -1766,6 +1766,9 @@ class TrappedTable:
         uptake: Net uptake a_F of the trapped light of each ground F per unit R_trap,F
             (susceptibility.state_balance), full values, eliminated like readout and times the
             Doppler weight; (n_c, count, count, n_v, n_F, n_g).
+        collision: The Rates of the R = 0 table: build_trapped_table's rates argument (or its
+            default) with trapping zero and transit replaced by local_rate; the photon side of
+            nonlocal_chi takes its spectra from them.
     """
 
     table: PumpingTable
@@ -1779,6 +1782,7 @@ class TrappedTable:
     decay: np.ndarray
     laser: np.ndarray
     uptake: np.ndarray
+    collision: Rates
 
 
 def _photon_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
@@ -1979,6 +1983,7 @@ def build_trapped_table(
         decay,
         laser,
         uptake,
+        rates,
     )
 
 

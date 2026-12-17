@@ -19,6 +19,7 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import (
     TRAPPING_POINTS_PER_DECADE,
+    WAIST_FOR_RATES,
     _eliminate,
     _ground_reflection,
     _is_table_symmetric,
@@ -577,6 +578,29 @@ def test_trapped_rows_balance_photons_with_local_rate():
     np.testing.assert_allclose(
         laser, decay * (1 + BALANCE_LOCAL_RATE / small.decay_rate), rtol=BALANCE_RTOL
     )
+
+
+def test_trapped_table_keeps_the_rates_of_its_solve():
+    """Collision = the caller's rates with trapping zero and transit = local_rate."""
+    natural = collision_rates(
+        production_basis(),
+        "D2",
+        TEMPERATURE,
+        WAIST_FOR_RATES,
+        isotope_fraction=NATURAL_FRACTION,
+    )
+    small = build_trapped_table(
+        TEMPERATURE,
+        DETUNING,
+        count=2,
+        local_rate=BALANCE_LOCAL_RATE,
+        rates=natural,
+        **TRAPPED_GRID,
+    )
+    assert float(small.collision.density) == float(natural.density)
+    assert float(small.collision.self_broadening) == float(natural.self_broadening)
+    assert float(small.collision.transit) == BALANCE_LOCAL_RATE
+    assert not np.any(np.asarray(small.collision.trapping))
 
 
 def test_trapped_slice_rejects_rates_above_the_cap(trapped):

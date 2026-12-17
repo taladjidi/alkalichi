@@ -15,6 +15,7 @@ from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
     BOLTZMANN,
+    ISOTOPES,
     RB87,
     SPIN_EXCHANGE_CROSS_SECTION,
     VELOCITY_CHANGING_CROSS_SECTION,
@@ -225,6 +226,7 @@ PLANE_PIXELS = (
 PLANE_PHI_RTOL = 0.065  # plane Phi at the radial closed rates vs those rates; measured 0.0588, native, jax and metal (p1-s3, 2026-12-17): 8 graded annuli 0.67 to 3.35 mm wide (1.11 mm at 3.5 mm) against the 2.23 mm waist, whose pixel means are not the radial path's values at the nodes (0.181 on radial_grid's 3.1 mm annuli, s4-trap.log)
 PLANE_RATES_ATOL = 0.75  # plane vs radial closed ln R; measured 0.702 at node 0 (0.099 at node 7), native, jax and metal, on the graded nodes (p1-s3, 2026-12-17; 0.698 on radial_grid's, s4-measure-64.log), the size of the radial closure's own grid dependence: 0.27 between 64 and 256 points, 0.98 between 32 and 256 (s4-radial-sens.log)
 GRADED_AXIS_SPACING = 0.5  # photon-node spacing on the axis, in R / K, the graded nodes stay below: a / sinh(a) = 0.41 at TRAPPING_NODE_STRETCH 2.5, 1 on uniform nodes
+ABUNDANCE_RTOL = 1e-14  # photon-side absorption at the natural-abundance rates vs eta times the pure cell's: rounding, measured 4.0e-16 (first F component; p1-rates, 2026-12-17)
 NODE_RTOL = 1e-14  # r_1 vs its closed form: rounding
 PHOTON_ESCAPE_RTOL = 1e-5  # uniform-source escape on the photon nodes vs the line integral (tests/test_trapping.py ESCAPE_RTOL); measured 1.47e-6 / 1.25e-6 (F components) at K 64 on the tests table (8.7e-7 / 7.2e-7 on radial_grid's nodes; p1-s3, 2026-12-17)
 PHOTON_ESCAPE_QUAD_RTOL = (
@@ -1406,6 +1408,30 @@ def test_photon_nodes_resolve_the_beam(trapped):
         rtol=0,
         atol=PHOTON_NODES_ATOL,
     )
+
+
+def test_photon_side_takes_the_rates_of_its_table(trapped):
+    """Absorbers at the natural abundance eta of the Rb atoms: k_F(nu) = eta times the pure cell's (the widths do not move)."""
+    fraction = ISOTOPES[trapped.table.isotope].abundance
+    natural = collision_rates(
+        production_basis(),
+        "D2",
+        TEMPERATURE,
+        WAIST_FOR_RATES,
+        isotope_fraction=fraction,
+    )
+    natural = natural._replace(
+        trapping=trapped.collision.trapping, transit=trapped.collision.transit
+    )
+    pure = _photon_side(trapped, THIN_PHOTON_NODES, TRAPPED_PIXELS, CELL_RADIUS)
+    diluted = _photon_side(
+        dataclasses.replace(trapped, collision=natural),
+        THIN_PHOTON_NODES,
+        TRAPPED_PIXELS,
+        CELL_RADIUS,
+    )
+    for got, want in zip(diluted.absorption, pure.absorption, strict=True):
+        np.testing.assert_allclose(got, fraction * want, rtol=ABUNDANCE_RTOL)
 
 
 def test_restart_keeps_the_trapping_closure_and_drops_its_drift():
