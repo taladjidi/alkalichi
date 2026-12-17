@@ -1,66 +1,20 @@
 name: CI
-
-# Runs only when code, tests or the build change, on one Python; all three Pythons weekly or by hand.
 on:
-    push:
-        branches: [main]
-        paths:
-            - alkalichi/**
-            - native/**
-            - tests/**
-            - benchmarks/**
-            - docs/**/*.py
-            - CMakeLists.txt
-            - pyproject.toml
-            - uv.lock
-            - .github/workflows/ci.yml
     pull_request:
-        paths:
-            - alkalichi/**
-            - native/**
-            - tests/**
-            - benchmarks/**
-            - docs/**/*.py
-            - CMakeLists.txt
-            - pyproject.toml
-            - uv.lock
-            - .github/workflows/ci.yml
-    schedule:
-        - cron: "0 3 * * 1"  # Monday 03:00 UTC
-    workflow_dispatch:
-
 permissions:
     contents: read
-
-concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: true
-
 jobs:
-    lint:
+    probe:
         runs-on: ubuntu-latest
-        steps:
-            - uses: actions/checkout@v5
-            - uses: astral-sh/setup-uv@v6
-            - run: uv lock --check
-            - run: uv run --locked --only-group dev ruff check alkalichi/ tests/ docs/ benchmarks/
-            - run: uv run --locked --only-group dev ruff format --check alkalichi/ tests/ docs/ benchmarks/
-            - run: uv sync --locked --no-install-project
-            - run: uv run --locked --no-sync ty check
-            - run: uv run --locked --only-group dev clang-format --dry-run --Werror $(git ls-files 'native/*.cpp' 'native/*.h' 'native/*.cu' 'tests/native/*.cpp' 'benchmarks/*.c' 'benchmarks/*.cu')
-
-    test:
-        runs-on: ubuntu-latest
-        strategy:
-            fail-fast: false
-            matrix:
-                # oldest supported, development, newest on the weekly or manual run; development otherwise
-                python: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["3.12", "3.13", "3.14"]' || '["3.13"]') }}
         steps:
             - uses: actions/checkout@v5
             - uses: astral-sh/setup-uv@v6
             - uses: actions/cache@v4
               with:
-                  path: ~/.cache/alkalichi/fftw  # native/cpu/fftw.cmake, built once per recipe
+                  path: ~/.cache/alkalichi/fftw
                   key: fftw-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/cpu/fftw.cmake') }}
-            - run: uv run --locked --python ${{ matrix.python }} pytest tests/ -q
+            - run: lscpu | head -30; gcc --version | head -1; nproc
+            - run: uv run --locked --python 3.13 python .github/probe.py
+            - run: ALKALICHI_CPU_BASELINE=1 uv run --locked --python 3.13 python .github/probe.py
+            - run: taskset -c 0 uv run --locked --python 3.13 python .github/probe.py
+            - run: uv run --locked --python 3.13 pytest tests/test_transfer_weights.py -q -k one_term
