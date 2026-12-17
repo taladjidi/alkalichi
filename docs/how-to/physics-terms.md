@@ -196,8 +196,13 @@ with the transfer on in a hyperfine basis raises `ValueError`.
 The mean fields depend on the intensity, so `build_chi_table` solves them at every intensity
 ({func}`~alkalichi.susceptibility.transfer_fixed_point`) with the direct method. It falls back
 from the pole method without a warning. It raises `NotImplementedError` with a
-`trapping_factor`, and so does `collision_rates` in a cell that is not isotopically pure. Only
-tier 1 reads these fields so far: the tier-2 tables, the trajectory tier and the reference beam raise
+`trapping_factor`, and so does `collision_rates` in a cell that is not isotopically pure.
+
+Tier 2 closes the mean fields on each slab: {func}`~alkalichi.pumping.build_pumping_table`
+linearises the table about the tier-1 fields, and {func}`~alkalichi.nonlocal_chi.chi_map` solves
+them at every pixel inside the cell. The methods `"native"` and `"jax"` do so on plane and radial
+grids; `"metal"` and `"cuda"` on radial grids only, and they raise `NotImplementedError` on a plane
+grid. The two-beam table, the trapping closure, the trajectory tier and the reference beam raise
 `NotImplementedError` when `transfer_field` is set.
 
 ```{code-cell} python
