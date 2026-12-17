@@ -6,6 +6,7 @@ from alkalichi.constants import (
     BOLTZMANN,
     FINE_STRUCTURE_CROSS_SECTION,
     HBAR,
+    ISOTOPES,
     MELTING_POINT,
     SAGLE_TRANSIT_FACTOR,
     SELF_BROADENING_PREFACTOR,
@@ -14,7 +15,8 @@ from alkalichi.constants import (
     TORR,
     TRANSFER_ISOTOPE,
     TRANSFER_LINE,
-    TRANSFER_MODEL,
+    TRANSFER_REFERENCE_TEMPERATURE,
+    TRANSFER_TEMPERATURE_RANGE,
     VAPOUR_A_TORR,
     VAPOUR_LIQUID_A,
     VAPOUR_LIQUID_B,
@@ -22,7 +24,6 @@ from alkalichi.constants import (
     VAPOUR_SOLID_B,
     IsotopeData,
     LineData,
-    TransferModel,
 )
 
 LOG10_BASE = 10.0  # dimensionless; base of the Steck 2.3.4 eq. 1 power law
@@ -184,32 +185,36 @@ def fine_structure_rates(temperature, isotope: IsotopeData, density):
     return down, up
 
 
-def transfer_rates(
-    isotope: str, line: str, self_broadening, model: TransferModel = TRANSFER_MODEL
-):
-    """Rates of the resonant collisions of an excited atom with a ground atom of its isotope.
+def transfer_rates(isotope: str, line: str, temperature, density):
+    """Rates of the resonant collisions of the atoms of one line with partners of their isotope, s^-1.
 
-    g_0 (excitation transfer), g_k (excited multipoles k = 1, 2, 3 relaxed with the excitation
-    kept) and g_d (ground electron randomised without a swap) are the ratios of model times
-    Gamma_self, used as rates in s^-1 like Gamma_self itself (constants.TransferModel). Only
-    TRANSFER_ISOTOPE on TRANSFER_LINE has constants: any other isotope or line gets 0 for all
-    three (the term is then off). The partners are atoms of the same isotope: a pure cell.
+    The collision kernel (liouvillian.load_transfer_kernel) is K(T) = c_0 + x c_1 + x^2 c_2,
+    x = ln(T / TRANSFER_REFERENCE_TEMPERATURE), in units of N gamma lambdabar^3 (gamma the
+    line's decay rate, lambdabar its reduced wavelength, N the partner density); the rates
+    weight c_j: N gamma lambdabar^3 x^j. Only TRANSFER_ISOTOPE on TRANSFER_LINE has a kernel:
+    any other isotope or line gets 0 (the term is then off). The partners are atoms of the
+    same isotope: a pure cell.
 
     Args:
         isotope: Isotope name, e.g. "Rb87".
         line: "D1" or "D2".
-        self_broadening: Gamma_self of the line, rad/s.
-        model: Constants; TRANSFER_MODEL (defect model) by default.
+        temperature: Cell temperature, K; a concrete value in TRANSFER_TEMPERATURE_RANGE.
+        density: Number density N of the partners, m^-3.
 
     Returns:
-        (g_0, g_k, g_d), s^-1; g_k of shape (3,).
+        The rates of c_0, c_1, c_2, s^-1, shape (3,).
+
+    Raises:
+        ValueError: If the temperature is outside TRANSFER_TEMPERATURE_RANGE (the kernel's fit).
     """
-    if isotope == TRANSFER_ISOTOPE and line == TRANSFER_LINE:
-        scale = self_broadening
-    else:
-        scale = 0.0 * self_broadening
-    return (
-        model.transfer * scale,
-        jnp.asarray(model.elastic) * scale,
-        model.ground_depolarisation * scale,
-    )
+    low, high = TRANSFER_TEMPERATURE_RANGE
+    if not low <= float(temperature) <= high:
+        raise ValueError(
+            f"the transfer kernel is fitted over {low}-{high} K, got T = {temperature} K"
+        )
+    data = ISOTOPES[isotope].lines[line]
+    reduced_wavelength = SPEED_OF_LIGHT / data.frequency / (2.0 * jnp.pi)
+    on = isotope == TRANSFER_ISOTOPE and line == TRANSFER_LINE
+    scale = data.decay_rate * reduced_wavelength**3 * density * float(on)
+    x = jnp.log(temperature / TRANSFER_REFERENCE_TEMPERATURE)
+    return scale * jnp.stack([jnp.ones_like(x), x, x**2])

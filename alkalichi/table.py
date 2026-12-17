@@ -465,7 +465,7 @@ def _direct_chi(
     dark = (
         rates
         if rates.transfer_field is None
-        else rates._replace(transfer_field=dark_transfer_field(basis))
+        else rates._replace(transfer_field=dark_transfer_field(basis, line))
     )
     linear = functools.partial(
         linear_susceptibility,

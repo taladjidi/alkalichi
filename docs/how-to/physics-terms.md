@@ -175,23 +175,24 @@ beam, not yet converged in the grid; same page, "In tier 2").
 ## Switch excitation transfer on
 
 Resonant excitation transfer is off by default. In a collision between an excited and a
-ground-state atom of the same isotope, the excitation can move to the partner. An excited atom
-can also lose the orientation and alignment of its electron. A ground-state atom can have its
-electron randomised by the excited partner. `collision_rates(..., transfer=True)` switches on all
-three terms. Each one has its own `Rates` field, in s⁻¹, and a rate of 0 switches that term off:
+ground-state atom of the same isotope, the excitation can move to the partner; the same
+collisions relax the excited atom's multipoles and the ground atom's electron. alkalichi takes all
+of it from one collision kernel: the rotation-invariant, F-resolved map of each partner level on
+the atom's density matrix, computed on the resonant $C_3$ potential with the hyperfine structure of
+both atoms (`docs/research/checks/excitation_transfer/`). The kernel ships with the package
+(`alkalichi/data/rb87_d2_transfer_kernel.npz`, `TRANSFER_KERNEL_FILE`), fitted as a quadratic in
+$\ln(T/423.15\ \mathrm{K})$ over 300 to 500 K. `collision_rates(..., transfer=True)` switches it
+on; two `Rates` fields carry it:
 
 | `Rates` field | term |
 |---|---|
-| `excitation_transfer` | the excitation moves to a ground partner, $g_0$ |
-| `excited_elastic` | the excited multipoles $k$ = 1, 2, 3 relax, $g_k$ |
-| `ground_depolarisation` | the ground electron is randomised, $g_d$ |
-| `transfer_field` | the mean fields that weight the three terms; `None` switches all three off |
+| `transfer_rates` | $N\gamma\bar\lambda^3\,(1, x, x^2)$ in s⁻¹, $x = \ln(T/T_\mathrm{ref})$, the D2 line's $\gamma$ and $\bar\lambda$, $N$ the isotope's density ({func}`~alkalichi.rates.transfer_rates`); 0 switches the transfer off |
+| `transfer_field` | the partner populations of each ground $F$ and excited $F'$; `None` switches the transfer off |
 
-The rates are fixed ratios of the self-broadening rate. The constants exist for Rb87 D2 only, in
-the Zeeman basis (`alkalichi/constants.py`, `TRANSFER_MODEL`, which gives each source; the checks
-behind them are in `docs/research/checks/excitation_transfer/`). For any other isotope or line,
-`transfer=True` leaves the transfer off. A hyperfine basis has no transfer terms: building a table
-with the transfer on in a hyperfine basis raises `ValueError`.
+The kernel exists for Rb87 D2 only, in the Zeeman basis. For any other isotope or line,
+`transfer=True` leaves the transfer off; outside 300 to 500 K it raises `ValueError`. A hyperfine
+basis has no transfer terms: building a table with the transfer on in a hyperfine basis raises
+`ValueError`.
 
 The mean fields depend on the intensity, so `build_chi_table` solves them at every intensity
 ({func}`~alkalichi.susceptibility.transfer_fixed_point`) with the direct method. It falls back

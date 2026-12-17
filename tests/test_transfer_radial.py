@@ -13,8 +13,6 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
-    TRANSFER_CLOSURE_ITERATIONS,
-    TRANSFER_CLOSURE_SHARE,
     Transport,
     chi_map,
     default_transport,
@@ -67,7 +65,7 @@ SHIFTS = (
     (0.0, 0.5),
     (0.2, 1.5),
     (-0.2, 0.5),
-)  # (step in x_1 = P_1 / (P_1 + P_2), factor on Y) of the linearisation check (design_main.md 5 item 9)
+)  # (step in x_1 = P_1 / (P_1 + P_2), factor on the excited populations) of the linearisation check (design_main.md 5 item 9)
 LINEARISATION_NODES = (2, 3, 4)  # table nodes 1e4, 1e5, 1e6 W/m^2
 LINEARISATION_RTOL = 3e-5  # refined-shift error, max |linear - exact| over max |exact at the reference| per array; 2 x the measured 1.1e-5 (generator, node 4 = 1e6 W/m^2, x_1 +0.2, Y x 1.5 refined by 4; M3 Max, 2026-12-17)
 LINEARISATION_ZERO_RTOL = 1e-12  # exact vs table and vs contract_transfer at the reference field, max |a - b| over max |b|; measured 0.0 on all arrays and nodes (same computation), so a floor above rounding, not 10 x measured
@@ -77,11 +75,6 @@ LINEARISATION_REFINEMENT = (
 LINEARISATION_ORDER_FLOOR = 8  # least error(full) / error(refined); exact second order gives 16, measured minimum 15.7
 LINEARISATION_ROUNDING = 1e-13  # error(refined) below which the ratio is rounding; measured minimum 1.5e-12 (trace, node 2), no array skipped
 DARK_ATOL = 1e-12  # closed mu of a dark slab against the dark field, per atom; measured 0 native and jax
-SWITCHES = (
-    "excitation_transfer",
-    "excited_elastic",
-    "ground_depolarisation",
-)  # Rates fields of the three transfer rates (design_main.md 5 item 10)
 RADIAL_METHODS = [
     pytest.param(
         "native",
@@ -99,23 +92,18 @@ LOCAL_METHODS = [
 
 
 @functools.cache
-def transfer_rates(switch: str | None = None):
-    """collision_rates with the transfer on; with a switch, that rate alone."""
-    rates = collision_rates(production_basis(), LINE, TEMPERATURE, WAIST, transfer=True)
-    if switch is None:
-        return rates
-    else:
-        alone = {name: 0.0 for name in SWITCHES if name != switch}
-        return rates._replace(**alone)
+def rates_on():
+    """collision_rates with the transfer on."""
+    return collision_rates(production_basis(), LINE, TEMPERATURE, WAIST, transfer=True)
 
 
 @functools.cache
-def transfer_table(switch: str | None = None, use_reflection: bool = True):
-    """Pumping table with the transfer at the owner's transit rate (transfer_rates)."""
+def transfer_table(use_reflection: bool = True):
+    """Pumping table with the transfer at the owner's transit rate (rates_on)."""
     return build_pumping_table(
         TEMPERATURE,
         DETUNING,
-        rates=transfer_rates(switch),
+        rates=rates_on(),
         local_rate=transit_rate(),
         n_velocity=VELOCITIES,
         use_reflection=use_reflection,
@@ -132,7 +120,7 @@ def _tier1_inputs() -> dict:
         "sup": build_superoperators(basis),
         "line": LINE,
         "delta": core_detuning(basis, DETUNING),
-        "rates": transfer_rates()._replace(transit=transit_rate()),
+        "rates": rates_on()._replace(transit=transit_rate()),
         "mesh": tuple(jnp.asarray(a) for a in doppler_mesh(VELOCITIES)),
     }
 
@@ -187,20 +175,22 @@ def test_transfer_radial_local_limit(method):
 
 
 def _shifted(reference: np.ndarray, step: float, factor: float) -> np.ndarray:
-    """Reference (2, n_F) with x_1 = P_1 / sum P moved by step and Y scaled by factor, sum mu kept."""
-    ground, excited = reference
+    """Reference (n_levels,), ground F then excited F', with x_1 = P_1 / (P_1 + P_2) moved by step and the excited populations scaled by factor, sum mu kept."""
+    ground, excited = reference[:2], reference[2:]
     total = ground.sum() + excited.sum() - factor * excited.sum()
     fraction = ground[0] / ground.sum() + step
-    return np.stack([total * np.array([fraction, 1 - fraction]), factor * excited])
+    return np.concatenate(
+        [total * np.array([fraction, 1 - fraction]), factor * excited]
+    )
 
 
 def _linear_arrays(table, node: int, field: np.ndarray) -> tuple[np.ndarray, ...]:
-    """(generator, readout, trace, rows) of a node at a mean field (2, n_F) from contract_transfer."""
+    """(generator, readout, trace, rows) of a node at a mean field (n_levels,) from contract_transfer."""
     return tuple(np.asarray(a)[node, 0] for a in contract_transfer(table, field[None]))
 
 
 def _exact_arrays(table, node: int, field: np.ndarray) -> tuple[np.ndarray, ...]:
-    """(generator, readout, trace, rows) of a node at a mean field (2, n_F) from the direct elimination, in the table's units."""
+    """(generator, readout, trace, rows) of a node at a mean field (n_levels,) from the direct elimination, in the table's units."""
     kwargs = _tier1_inputs()
     sup, rates, basis = kwargs["sup"], kwargs["rates"], kwargs["basis"]
     slow, fast = pumping.slow_fast_indices(basis, sup)
@@ -299,17 +289,6 @@ def test_transfer_linearisation_second_order(node):
                 assert coarse / fine >= LINEARISATION_ORDER_FLOOR
 
 
-@pytest.mark.parametrize("switch", SWITCHES)
-def test_transfer_switch_alone_converges(switch):
-    """Each transfer rate alone builds a table whose radial closure converges (design_main.md 5 item 10)."""
-    table = transfer_table(switch)
-    medium = nonlocal_medium(SLAB_GRID, table, default_transport(table))
-    _, state = chi_map(medium, beam(SLAB_GRID), method="jax")
-    assert state.transfer is not None
-    assert state.transfer.change <= TRANSFER_CLOSURE_SHARE * SOLVE_TOLERANCE
-    assert state.transfer.iterations < TRANSFER_CLOSURE_ITERATIONS
-
-
 @pytest.mark.parametrize("method", RADIAL_METHODS)
 def test_transfer_dark_slab_is_dark(method):
     """Without light every transfer node closes on the dark field in one solve (on a radial grid every pixel is on the window)."""
@@ -319,7 +298,7 @@ def test_transfer_dark_slab_is_dark(method):
     assert state.transfer is not None
     assert state.transfer.iterations == 1
     weight = doppler_mesh(VELOCITIES)[1].sum()  # the table's raw Doppler weights
-    dark = weight * np.asarray(dark_transfer_field(production_basis()))
+    dark = weight * np.asarray(dark_transfer_field(production_basis(), LINE))
     np.testing.assert_allclose(
         state.transfer.field,
         np.broadcast_to(dark, state.transfer.field.shape),

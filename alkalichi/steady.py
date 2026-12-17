@@ -198,8 +198,8 @@ def assemble_liouvillian(
         trapping: R_trap, s^-1, on the driven line, per ground F or a scalar for all (Drive);
             0 is off.
         transfer: Coefficients c_j, s^-1, of the excitation-transfer superoperators
-            sup.transfer[line], shape (2 n_F + 2J',) (susceptibility.class_state builds them
-            from the Rates); None (default) is off.
+            sup.transfer[line], shape (n_powers * n_levels,) (susceptibility.class_state builds
+            them from the Rates); None (default) is off.
 
     Returns:
         Liouvillian of shape (..., n*n, n*n).

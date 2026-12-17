@@ -212,9 +212,7 @@ def test_collision_rates():
         93919.10396310066,
         2291381589.7607503,
         0.0,  # trapping, off by default
-        0.0,  # excitation transfer, off by default (transfer_field None is no leaf)
-        0.0,
-        0.0,
+        0.0,  # transfer_rates, off by default (transfer_field None is no leaf)
     )
     assert [float(r) for r in jax.tree.leaves(RATES)] == pytest.approx(
         expected, rel=1e-12

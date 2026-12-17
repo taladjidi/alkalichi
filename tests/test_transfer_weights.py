@@ -3,6 +3,7 @@
 import dataclasses
 import functools
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import test_transfer
@@ -261,8 +262,10 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
         transit=local_rate, ground_relaxation=0.0
     )
     rates = off._replace(
-        excitation_transfer=TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE],
-        transfer_field=dark_transfer_field(two_level),
+        transfer_rates=jnp.array(
+            [TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE], 0.0, 0.0]
+        ),
+        transfer_field=dark_transfer_field(two_level, LINE),
     )
     table = build_pumping_table(
         T_OWNER,
@@ -286,21 +289,21 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
     assert state.transfer is not None
     assert state.transfer.field.shape[0] == intensity.size
     np.testing.assert_allclose(
-        state.transfer.field[:, 1, 0], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
+        state.transfer.field[:, 1], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
     )
     shifted = np.array(state.transfer.field)
-    shifted[:, 1, 0] *= TWO_LEVEL_START_FACTOR
-    shifted[:, 0, 0] -= (TWO_LEVEL_START_FACTOR - 1.0) * state.transfer.field[:, 1, 0]
+    shifted[:, 1] *= TWO_LEVEL_START_FACTOR
+    shifted[:, 0] -= (TWO_LEVEL_START_FACTOR - 1.0) * state.transfer.field[:, 1]
     initial = state._replace(transfer=state.transfer._replace(field=shifted))
     chi_again, again = chi_map(
         medium, intensity, initial=initial, tolerance=EXACT_TOLERANCE, method=method
     )
     assert again.transfer.iterations > 1
     np.testing.assert_allclose(
-        again.transfer.field[:, 1, 0], fraction, rtol=0, atol=RADIAL_ITERATED_ATOL
+        again.transfer.field[:, 1], fraction, rtol=0, atol=RADIAL_ITERATED_ATOL
     )
     np.testing.assert_allclose(
-        again.transfer.field[:, 0, 0],
+        again.transfer.field[:, 0],
         np.sum(mesh[1]) - fraction,
         rtol=0,
         atol=RADIAL_ITERATED_ATOL,

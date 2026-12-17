@@ -29,6 +29,7 @@ from alkalichi.liouvillian import (
     SuperOperators,
     component_transfer,
     ground_projectors,
+    transfer_projectors,
 )
 from alkalichi.rates import (
     most_probable_speed,
@@ -105,20 +106,17 @@ class Rates(NamedTuple):
             spectrum over them (liouvillian.trapping_complex). One rate per ground F in
             ascending F, shape (n_F,), or a scalar for the same rate on every F; 0 (default)
             switches trapping off.
-        excitation_transfer: g_0, s^-1: the rate at which an excited atom hands its
-            excitation to a ground partner (liouvillian.excitation_transfer_complex, O_F and
-            S_F); 0 switches it off.
-        excited_elastic: g_k, s^-1, k = 1..2J': the rate at which the excited J multipole k
-            relaxes in the same collisions, the excitation kept (E_k); shape (2J',) or a
-            scalar for all; 0 switches it off.
-        ground_depolarisation: g_d, s^-1: the rate at which an excited partner randomises
-            the electron of a ground atom without a swap, through the spin-exchange term
-            (sup.ground_relaxation, the same operator at <S> = 0); 0 switches it off.
-        transfer_field: Mean fields per atom of the basis isotope, (2, n_F): the ground
-            populations P_F, then the ground F the excited atoms fall into, Y_F (Doppler
-            averages of sup.transfer_rows); they weight the three terms above (class_state).
-            None (default) switches all three off. dark_transfer_field is the field at I = 0;
-            transfer_fixed_point gives the self-consistent one at I.
+        transfer_rates: Rates of the resonant collisions with atoms of the basis isotope
+            (excitation transfer, and every other effect of the same collisions on the atom
+            and its partner): the weights of the collision kernel's c_0, c_1, c_2, s^-1, shape
+            (3,) (rates.transfer_rates, liouvillian.transfer_kernel_complex); 0 switches them
+            off.
+        transfer_field: Mean fields per atom of the basis isotope, (n_levels,): the
+            population of each partner level, ground F ascending then the line's excited F'
+            ascending (liouvillian.transfer_levels; Doppler averages of sup.transfer_rows);
+            they weight the kernel's terms (class_state). None (default) switches the
+            collisions off. dark_transfer_field is the field at I = 0; transfer_fixed_point
+            gives the self-consistent one at I.
     """
 
     density: Array
@@ -127,9 +125,7 @@ class Rates(NamedTuple):
     ground_relaxation: Array
     doppler_width: Array
     trapping: Array | float = 0.0
-    excitation_transfer: Array | float = 0.0
-    excited_elastic: Array | float = 0.0
-    ground_depolarisation: Array | float = 0.0
+    transfer_rates: Array | float = 0.0
     transfer_field: Array | None = None
 
 
@@ -177,15 +173,16 @@ def collision_rates(
         spin_exchange_cross_section: sigma_SE, m^2, of R_SE; SPIN_EXCHANGE_CROSS_SECTION
             by default.
         transfer: Whether to switch the resonant excitation transfer on (default off): the
-            three rates of rates.transfer_rates and the dark_transfer_field. Only
-            TRANSFER_ISOTOPE on TRANSFER_LINE has constants; elsewhere the transfer stays off.
+            rates.transfer_rates at T and N_Rb and the dark_transfer_field. Only
+            TRANSFER_ISOTOPE on TRANSFER_LINE has a kernel; elsewhere the transfer stays off.
 
     Returns:
         The Rates of the cell.
 
     Raises:
         ValueError: If isotope_fraction is not in (0, 1], or spin_exchange_cross_section
-            is not finite and positive.
+            is not finite and positive, or transfer is on outside the kernel's
+            TRANSFER_TEMPERATURE_RANGE.
         NotImplementedError: If transfer is on in a cell that is not isotopically pure
             (the partners of the transfer are atoms of the basis isotope only).
     """
@@ -211,21 +208,20 @@ def collision_rates(
         2 * math.pi / basis.wavelength[line] * most_probable_speed(temperature, mass),
     )
     if transfer and basis.isotope == TRANSFER_ISOTOPE and line == TRANSFER_LINE:
-        g_0, g_k, g_d = transfer_rates(basis.isotope, line, self_broadening)
         return rates._replace(
-            excitation_transfer=g_0,
-            excited_elastic=g_k,
-            ground_depolarisation=g_d,
-            transfer_field=dark_transfer_field(basis),
+            transfer_rates=transfer_rates(
+                basis.isotope, line, temperature, total_density
+            ),
+            transfer_field=dark_transfer_field(basis, line),
         )
     else:
         return rates
 
 
-def dark_transfer_field(basis: Basis) -> Array:
-    """Mean fields of Rates.transfer_field at I = 0: the thermal ground populations, no excited atoms, (2, n_F)."""
-    population = ground_projectors(basis).diagonal(axis1=1, axis2=2) @ basis.rho_thermal
-    return jnp.stack([jnp.asarray(population), jnp.zeros_like(population)])
+def dark_transfer_field(basis: Basis, line: str) -> Array:
+    """Mean fields of Rates.transfer_field at I = 0: the thermal populations of the levels of transfer_levels, (n_levels,)."""
+    projectors = transfer_projectors(basis, line)
+    return jnp.asarray(projectors.diagonal(axis1=1, axis2=2) @ basis.rho_thermal)
 
 
 def check_no_transfer(rates: Rates, where: str) -> None:
@@ -257,21 +253,12 @@ def check_transfer_switch(rates: Rates) -> None:
         rates: Collision rates of the call.
 
     Raises:
-        ValueError: If transfer_field is None and excitation_transfer, excited_elastic or
-            ground_depolarisation is nonzero.
+        ValueError: If transfer_field is None and transfer_rates is nonzero.
     """
-    if rates.transfer_field is not None:
-        return
-    switches = (
-        rates.excitation_transfer,
-        rates.excited_elastic,
-        rates.ground_depolarisation,
-    )
-    if any(np.any(np.asarray(rate) != 0) for rate in switches):
+    if rates.transfer_field is None and np.any(np.asarray(rates.transfer_rates) != 0):
         raise ValueError(
-            "excitation_transfer, excited_elastic and ground_depolarisation need "
-            "transfer_field (dark_transfer_field) to act, and transfer_field=None switches "
-            "them off: set them to 0 with it"
+            "transfer_rates need transfer_field (dark_transfer_field) to act, and "
+            "transfer_field=None switches them off: set them to 0 with it"
         )
 
 
@@ -384,10 +371,11 @@ def class_state(
         ValueError: If rates.transfer_field is set and sup has no excitation-transfer terms
             on line.
     """
-    if rates.transfer_field is None:
-        relaxation, transfer = rates.ground_relaxation, None
-    else:
-        relaxation, transfer = _transfer_coefficients(sup, line, rates)
+    transfer = (
+        None
+        if rates.transfer_field is None
+        else _transfer_coefficients(sup, line, rates)
+    )
     return steady_state(
         assemble_liouvillian(
             sup,
@@ -396,7 +384,7 @@ def class_state(
             rabi,
             rates.self_broadening,
             rates.transit,
-            relaxation,
+            rates.ground_relaxation,
             rates.trapping,
             transfer,
         ),
@@ -406,26 +394,12 @@ def class_state(
     )
 
 
-def _transfer_coefficients(sup: SuperOperators, line: str, rates: Rates):
-    """R_SE + g_d sum_F Y_F, and the coefficients of sup.transfer[line]: g_0 P_F, g_0 Y_F, (sum_F P_F) g_k.
-
-    The excited atom meets a ground partner with probability sum_F P_F, a ground atom an
-    excited one with probability sum_F Y_F; the defect weights are in the superoperators.
-    """
+def _transfer_coefficients(sup: SuperOperators, line: str, rates: Rates) -> Array:
+    """Coefficients of sup.transfer[line]: transfer_rates[j] times the partner fraction p_P, power j major."""
     check_transfer_line(sup, line)
-    population, fall = jnp.asarray(rates.transfer_field)
-    ranks = sup.transfer[line].shape[0] - 2 * population.size
-    elastic = jnp.broadcast_to(rates.excited_elastic, (ranks,)) * jnp.sum(population)
-    coefficients = jnp.concatenate(
-        [
-            rates.excitation_transfer * population,
-            rates.excitation_transfer * fall,
-            elastic,
-        ]
-    )
-    return rates.ground_relaxation + rates.ground_depolarisation * jnp.sum(
-        fall
-    ), coefficients
+    field = jnp.asarray(rates.transfer_field)
+    powers = sup.transfer[line].shape[0] // field.size
+    return jnp.outer(jnp.broadcast_to(rates.transfer_rates, (powers,)), field).ravel()
 
 
 def coherence(
@@ -1077,7 +1051,7 @@ class TransferFixedPoint(NamedTuple):
     """Self-consistent mean fields of the excitation transfer at one intensity (transfer_fixed_point).
 
     Attributes:
-        field: Rates.transfer_field, (2, n_F): P_F, then Y_F.
+        field: Rates.transfer_field, (n_levels,).
         steps: Steps taken.
         converged: Whether every field is finite and >= 0 and its last step was within
             TRANSFER_RTOL of itself or TRANSFER_ATOL.
@@ -1098,7 +1072,7 @@ def _velocity_mean_field(
     rates: Rates,
     solver: str | None,
 ):
-    """sup.transfer_rows[line] on the state of the velocity class u * velocity, (2 n_F,)."""
+    """sup.transfer_rows[line] on the state of the velocity class u * velocity, (n_levels,)."""
     x = class_state(
         rabi,
         sup=sup,
@@ -1121,10 +1095,10 @@ def transfer_mean_field(
     mesh,
     solver: str | None = None,
 ):
-    """Doppler-averaged mean fields of the states that rates.transfer_field gives, (2, n_F).
+    """Doppler-averaged mean fields of the states that rates.transfer_field gives, (n_levels,).
 
-    P_F = <Tr[P_F rho_v]> and Y_F = <Tr[P_F Down(rho_v,e)]> (liouvillian.transfer_rows); the
-    excitation transfer is self-consistent where they equal rates.transfer_field.
+    p_l = <Tr[P_l rho_v]> (liouvillian.transfer_rows); the excitation transfer is
+    self-consistent where they equal rates.transfer_field.
 
     Args:
         intensity: Intensity I, W/m^2; 0 is allowed.
@@ -1137,7 +1111,7 @@ def transfer_mean_field(
         solver: steady_state solver; see steady_state.
 
     Returns:
-        The mean fields, (2, n_F).
+        The mean fields, (n_levels,).
     """
     x, w = mesh
     rabi = rabi_frequency(intensity, basis.reduced_dipole[line])
@@ -1152,20 +1126,20 @@ def transfer_mean_field(
             solver=solver,
         )
     )(x)
-    return (w @ per_class).reshape(2, -1)
+    return w @ per_class
 
 
 class _TransferNewton(NamedTuple):
     """State of the Newton iteration of transfer_fixed_point."""
 
-    field: Array  # current iterate, flattened (2 n_F,)
-    change: Array  # |last step|, (2 n_F,)
+    field: Array  # current iterate, (n_levels,)
+    change: Array  # |last step|, (n_levels,)
     steps: Array
 
 
 def _transfer_residual(field, *, mean_field):
-    """Residual field - mean_field(field) on the flattened fields, with the aux of jax.jacfwd (residual, new field)."""
-    new = mean_field(field=field.reshape(2, -1)).reshape(-1)
+    """Residual field - mean_field(field), with the aux of jax.jacfwd (residual, new field)."""
+    new = mean_field(field=field)
     residual = field - new
     return residual, (residual, new)
 
@@ -1198,7 +1172,7 @@ def _transfer_continues(state: _TransferNewton, *, rtol: float, atol: float):
 
 
 def _mean_field_at(intensity, *, field, base: Rates, **kwargs):
-    """transfer_mean_field with base.transfer_field replaced by field, (2, n_F)."""
+    """transfer_mean_field with base.transfer_field replaced by field, (n_levels,)."""
     return transfer_mean_field(
         intensity, rates=base._replace(transfer_field=field), **kwargs
     )
@@ -1261,7 +1235,7 @@ def transfer_fixed_point(
         mesh=mesh,
         solver=solver,
     )
-    start = dark_transfer_field(basis).reshape(-1).astype(jnp.result_type(float))
+    start = dark_transfer_field(basis, line).astype(jnp.result_type(float))
     state = jax.lax.while_loop(
         functools.partial(_transfer_continues, rtol=rtol, atol=atol),
         functools.partial(_transfer_step, mean_field=mean_field, atol=atol),
@@ -1272,7 +1246,7 @@ def transfer_fixed_point(
         & jnp.all(state.field >= -atol)
         & _transfer_settled(state, rtol=rtol, atol=atol)
     )
-    return TransferFixedPoint(state.field.reshape(2, -1), state.steps, converged)
+    return TransferFixedPoint(state.field, state.steps, converged)
 
 
 def default_velocity_points(

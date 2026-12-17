@@ -161,61 +161,26 @@ FINE_STRUCTURE_CROSS_SECTION = (
     7.2e-19  # m^2 (72 A^2); Rae & Krause 1965 Table IV, 107 C
 )
 
-# Resonant excitation transfer Rb* + Rb -> Rb + Rb* on the 87Rb D2 line, and the other effects of
-# the same resonant (C3 / R^3) collisions on the excited atom and its ground partner. Computed in
-# the impact limit of Carrington, Stacey & Cooper, J. Phys. B 6, 417 (1973), first order in the
-# dipole-dipole interaction, with the ground hyperfine splitting of the partner kept (the defect
-# model): https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/excitation_transfer
-# (README.md there maps each number to its file). Unchecked against a measurement: the k = 1 rate
-# agrees with Gallagher & Lewis, PRA 10, 231 (1974) within 20 %. Other isotopes and lines: no
-# constants (rates.transfer_rates gives 0 there).
-TRANSFER_ISOTOPE = "Rb87"  # the only isotope with constants
-TRANSFER_LINE = "D2"  # the only line with constants
-
-
-@dataclass(frozen=True)
-class TransferModel:
-    """Excitation-transfer constants, rates as ratios to the self-broadening FWHM Gamma_self.
-
-    Attributes:
-        transfer: g_0 / Gamma_self, the rate at which an excited atom hands its excitation to
-            a ground partner (dimensionless).
-        elastic: g_k / Gamma_self, k = 1, 2, 3: the rate at which the excited J multipole k of
-            the atom relaxes in the collisions that leave the excitation on it.
-        ground_depolarisation: g_d / Gamma_self: the rate at which a ground atom's electron is
-            randomised by an excited partner without a swap.
-        defect: s[B][A], the transfer rate from an excited atom with a partner in ground F_B
-            that falls to ground F_A, over g_0; rows and columns in ascending F.
-        memory: Share m of the population-normalised electron orientation kept by the atom
-            that falls (excited -> ground) and by the one that is excited (ground -> excited).
-    """
-
-    transfer: float
-    elastic: tuple[float, ...]
-    ground_depolarisation: float
-    defect: tuple[tuple[float, ...], ...]
-    memory: float
-
-
-# Defect model: p_all.json of the checks (s from k[FB->FA] / its sudden value, elastic_k / 9.233,
-# ground depolarisation (1.325 / 9.233) x 1.0834, memory_down = 0.4064 in full.json; 9.233 is the
-# Carrington FWHM in N gamma lambdabar^3, out_d2_100.txt).
-TRANSFER_MODEL = TransferModel(
-    transfer=0.436,  # 4.0263 / 9.233, out_d2_100.txt ('eA', 'eA', 0)
-    elastic=(0.14263, 0.17941, 0.21423),
-    ground_depolarisation=1.325 / 9.233 * 1.0834,
-    defect=((1.0829, 0.6287), (0.6287, 1.0455)),
-    memory=0.4064,
+# Resonant excitation transfer Rb* + Rb -> Rb + Rb* on the 87Rb D2 line, and every other effect of
+# the same resonant (C3 / R^3) collisions on the two atoms: the full F-resolved collision kernel of
+# the impact limit (Carrington, Stacey & Cooper, J. Phys. B 6, 417 (1973)), with the ground
+# hyperfine splitting of the partner kept, computed by the hyperfine engine of
+# https://github.com/taladjidi/alkalichi/blob/main/docs/research/checks/excitation_transfer
+# (kernel.py, then kernel_analyse.py fit, which writes TRANSFER_KERNEL_FILE). Unchecked against a
+# measurement: its k = 1 transfer rate agrees with Gallagher & Lewis, PRA 10, 231 (1974) within
+# 20 %. Other isotopes and lines: no kernel (rates.transfer_rates gives 0 there).
+TRANSFER_ISOTOPE = "Rb87"  # the only isotope with a kernel
+TRANSFER_LINE = "D2"  # the only line with a kernel
+TRANSFER_KERNEL_FILE = (
+    "rb87_d2_transfer_kernel.npz"  # in alkalichi/data; liouvillian.load_transfer_kernel
 )
-# Sudden limit (ground hyperfine splitting of the partner neglected): p_unit.json of the checks;
-# elastic = destruction - transfer of out_d2_100.txt over 9.233. For tests and comparisons.
-SUDDEN_TRANSFER_MODEL = TransferModel(
-    transfer=0.436,
-    elastic=(0.123, 0.174, 0.219),
-    ground_depolarisation=1.325 / 9.233,
-    defect=((1.0, 1.0), (1.0, 1.0)),
-    memory=0.576,
-)
+# K; the kernel is c_0 + x c_1 + x^2 c_2 with x = ln(T / TRANSFER_REFERENCE_TEMPERATURE), fitted on
+# 21 temperatures over TRANSFER_TEMPERATURE_RANGE to 1.2e-4 of the largest coefficient (kernel_analyse.py fit)
+TRANSFER_REFERENCE_TEMPERATURE = 423.15
+TRANSFER_TEMPERATURE_RANGE = (
+    300.0,
+    500.0,
+)  # K; the fit's range: from 60 C (333 K) with margin
 
 # Cell geometry.
 CELL_RADIUS = 12.7e-3  # m; inner radius of a 1-inch (25.4 mm) cell, owner input 2026-12-01 (a modelling choice, not measured)

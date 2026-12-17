@@ -121,8 +121,8 @@ class LocalPumping(NamedTuple):
         readout: Complex (n_g,); sum_ge mu_ge rho_eg of the full steady state per sigma component.
         trace: Real (n_g,); trace of the full state per sigma component (ones on the populations
             at Gamma_loc = 0).
-        fields: Real (2 n_F, n_g); the mean-field rows sup.transfer_rows[line] per sigma component
-            (P_F, then Y_F) when rates.transfer_field is set, else None.
+        fields: Real (n_levels, n_g); the mean-field rows sup.transfer_rows[line] per sigma
+            component (the partner-level populations) when rates.transfer_field is set, else None.
     """
 
     generator: Array
@@ -137,21 +137,20 @@ class TransferTerms(NamedTuple):
     The table's generator, readout and trace at node i are taken at the tier-1 fixed point
     mu*_i = reference[i] (transfer_fixed_point on the table's Doppler mesh, transit replaced
     by Gamma_loc). At another mean field mu (Rates.transfer_field), each array X becomes
-    X_i + sum_j d_j dX_i/dd_j with d_j = (mu - mu*_i).ravel()[coordinates[j]]: the derivative
-    j is along e_c - e_last, c = coordinates[j] and last the P of the highest F, which keeps
-    sum mu (the Doppler weight sum; contract_transfer). The coordinates are every component
-    of the flattened (2, n_F) field but that P.
+    X_i + sum_j d_j dX_i/dd_j with d_j = (mu - mu*_i)[coordinates[j]]: the derivative j is
+    along e_c - e_last, c = coordinates[j] and last the population of the highest ground F,
+    which keeps sum mu (the Doppler weight sum; contract_transfer). The coordinates are every
+    component of the (n_levels,) field (liouvillian.transfer_levels) but that one.
 
     Attributes:
-        reference: mu*(I) per node, (n_nodes, 2, n_F): P_F, then Y_F; at I = 0 the dark field
-            times the sum of the Doppler weights.
-        coordinates: Indices of the free components in the flattened field, (n_dir,) =
-            (2 n_F - 1,).
+        reference: mu*(I) per node, (n_nodes, n_levels); at I = 0 the dark field times the
+            sum of the Doppler weights.
+        coordinates: Indices of the free components of the field, (n_dir,) = (n_levels - 1,).
         generator: dS/dd_j per node and class, (n_nodes, n_dir, n_velocity, n_g, n_g), s^-1.
         readout: d readout/dd_j, scaled as PumpingTable.readout, (n_nodes, n_dir, n_velocity, n_g).
         trace: d trace/dd_j, (n_nodes, n_dir, n_velocity, n_g).
-        rows: Mean-field rows times the Doppler weight, (n_nodes, 1 + n_dir, n_velocity, 2 n_F,
-            n_g): at mu*, then d/dd_j. The mean fields of populations F_v are
+        rows: Mean-field rows times the Doppler weight, (n_nodes, 1 + n_dir, n_velocity,
+            n_levels, n_g): at mu*, then d/dd_j. The mean fields of populations F_v are
             sum_v (rows_v . F_v) / (trace_v . F_v), as chi.
     """
 
@@ -298,9 +297,9 @@ def local_pumping(
             on line.
     """
     if rates.transfer_field is None:
-        relaxation, transfer, extra = rates.ground_relaxation, None, ()
+        transfer, extra = None, ()
     else:
-        relaxation, transfer = _transfer_coefficients(sup, line, rates)
+        transfer = _transfer_coefficients(sup, line, rates)
         extra = tuple(sup.transfer_rows[line])
     liouvillian = assemble_liouvillian(
         sup,
@@ -309,7 +308,7 @@ def local_pumping(
         rabi,
         rates.self_broadening,
         rates.transit,
-        relaxation,
+        rates.ground_relaxation,
         rates.trapping,
         transfer,
     )
@@ -588,7 +587,7 @@ def _field_pumping(
 
 
 def _linearised(field, rabi, **kwargs) -> tuple[LocalPumping, LocalPumping]:
-    """The jax.jacfwd of _field_pumping in the field (trailing axes (2, n_F)), and its value."""
+    """The jax.jacfwd of _field_pumping in the field (trailing axis (n_levels,)), and its value."""
     return jax.jacfwd(
         functools.partial(_field_pumping, rabi=rabi, **kwargs), has_aux=True
     )(field)
@@ -602,7 +601,7 @@ def _transfer_map(
 
     Args:
         rabi: Rabi frequencies of the positive nodes, rad/s, (n_nodes - 1,).
-        fields: Mean fields of every node, the I = 0 node first, (n_nodes, 2, n_F).
+        fields: Mean fields of every node, the I = 0 node first, (n_nodes, n_levels).
         detunings: Class detunings, rad/s, (n_velocity,).
         sup: Superoperators of the basis, with transfer terms on line.
         rates: Collision rates; transit = Gamma_loc.
@@ -631,14 +630,13 @@ def _directional(zero, nodes, coordinates: np.ndarray, last: int) -> np.ndarray:
     """Derivatives along e_c - e_last of the I = 0 node and the positive nodes, (n_nodes, n_dir, ...).
 
     Args:
-        zero: jax.jacfwd at I = 0, (..., 2, n_F).
-        nodes: jax.jacfwd at the positive nodes, (n_nodes - 1, ..., 2, n_F).
-        coordinates: Free components c of the flattened field.
-        last: Flattened index of the constrained component.
+        zero: jax.jacfwd at I = 0, (..., n_levels).
+        nodes: jax.jacfwd at the positive nodes, (n_nodes - 1, ..., n_levels).
+        coordinates: Free components c of the field.
+        last: Index of the constrained component.
     """
     stacked = np.concatenate([np.asarray(zero)[None], np.asarray(nodes)])
-    flat = stacked.reshape(*stacked.shape[:-2], -1)
-    return np.moveaxis(flat[..., coordinates] - flat[..., last, None], -1, 1)
+    return np.moveaxis(stacked[..., coordinates] - stacked[..., last, None], -1, 1)
 
 
 def _transfer_nodes(
@@ -675,13 +673,12 @@ def _transfer_nodes(
     )
     _check_converged(np.asarray(points.converged))
     # the I = 0 fixed point on the mesh's raw weights (sum 1 + 1e-4 at 13 classes)
-    dark = np.asarray(dark_transfer_field(basis)) * float(np.sum(mesh[1]))
+    dark = np.asarray(dark_transfer_field(basis, line)) * float(np.sum(mesh[1]))
     reference = np.concatenate([dark[None], np.asarray(points.field)])
     rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
     (zero_slope, zero), (slope, nodes) = _transfer_map(rabi, reference, **kwargs)
-    n_fields = reference.shape[1] * reference.shape[2]
-    last = reference.shape[2] - 1
-    coordinates = np.delete(np.arange(n_fields), last)
+    last = len(ground_projectors(basis)) - 1  # the highest ground F
+    coordinates = np.delete(np.arange(reference.shape[1]), last)
     derivatives = [
         _directional(a, b, coordinates, last)
         for a, b in zip(
@@ -751,16 +748,16 @@ def _is_transfer_symmetric(
 def contract_transfer(table: PumpingTable, fields) -> tuple[Array, ...]:
     """The table's generator, readout, trace and mean-field rows at given mean fields, per field.
 
-    X(I_i, mu_k) = X_i + sum_j (mu_k - mu*_i).ravel()[c_j] dX_i/dd_j (TransferTerms), for each
+    X(I_i, mu_k) = X_i + sum_j (mu_k - mu*_i)[c_j] dX_i/dd_j (TransferTerms), for each
     node i and each field k: the tables of a slab whose second node axis indexes the fields.
 
     Args:
         table: A PumpingTable with transfer terms.
-        fields: Mean fields (n_fields, 2, n_F).
+        fields: Mean fields (n_fields, n_levels).
 
     Returns:
         generator (n_nodes, n_fields, n_velocity, n_g, n_g), readout and trace (n_nodes,
-        n_fields, n_velocity, n_g) and rows (n_nodes, n_fields, n_velocity, 2 n_F, n_g).
+        n_fields, n_velocity, n_g) and rows (n_nodes, n_fields, n_velocity, n_levels, n_g).
 
     Raises:
         ValueError: If the table has no transfer terms.

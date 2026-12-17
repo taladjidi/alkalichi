@@ -101,7 +101,7 @@ TRANSFER_CLOSURE_ITERATIONS = (
     30  # slab solves of a transfer closure before RuntimeError (design_main.md 3)
 )
 TRANSFER_SLAB_SHARE = 1e-1  # slab tolerance inside a transfer closure over chi_map's tolerance. With TRANSFER_CLOSURE_SHARE 1, the closed chi's distance to a 10x tighter closure, against a transfer-free slab's at tolerance 1e-5 to one at 1e-7 (of max|chi - chi0|): after an 8-slab march losing 1 % of the power per slab 4.1e-6 against 1.4e-5 (plane 256^2 at 50 um) and 5.9e-6 against 1.4e-5 (radial 1024); cold 1.1e-5 against 4.7e-6 and 1.5e-5 against 1.6e-5; shares 1, 1 give 6.9e-5 after the march on the radial grid. 0.61 s per plane slab against 2.27 s at shares 1e-2, 1e-1 without the drift (native CPU, M3 Max, 150 C, -2.5 GHz, 5 W, 2026-12-17)
-TRANSFER_BASE_TERMS = 1  # base terms of a transfer slab's table (native.slab_create n_base): X_i, then its 2 n_F - 1 slopes dX_i/dd_j (TransferTerms, _transfer_tables)
+TRANSFER_BASE_TERMS = 1  # base terms of a transfer slab's table (native.slab_create n_base): X_i, then its n_levels - 1 slopes dX_i/dd_j (TransferTerms, _transfer_tables)
 TRANSFER_CLOSURE_SHARE = 1.0  # closure tolerance over chi_map's tolerance: max |mu(slab at mu) - mu| per atom on the transfer nodes (Doppler weights summing to ~1); measured with TRANSFER_SLAB_SHARE
 TRAPPING_PRECLOSURE_NODES = 256  # radial nodes of the radial pre-closure that starts a cold trapped plane slab (_radial_start): record table, -2.5 GHz, 5 W, w 2.23 mm, K 64, sigma_vc 1e-18 m^2, plane 256^2 native: from the closed ln R and Jacobian of radial 256 the plane closes in 8 evaluations, of radial 64 in 15, while the radial closure costs 26.7 s at 256 against 25.7 s at 64, its cost per evaluation K-bound (P3 jacobian-probe.log, M3 Max, 2026-12-17)
 TRAPPING_PRECLOSURE_EXTENT = 2.0  # radius_max of the pre-closure's radial grid over the cell radius, above 1 (check_radial_grid): 25.4 mm at R = 12.7 mm, the record radial grid's 25 mm (docs/explanation/two-beams.md RADIAL_EXTENT) to 2 %
@@ -3548,7 +3548,7 @@ class TransferClosure(NamedTuple):
     """The closed excitation-transfer mean fields of one slab and what the closure took.
 
     Attributes:
-        field: Mean fields mu = (P_F, Y_F) on the closure's nodes, (n, 2, n_F), per atom of
+        field: Mean fields mu (partner-level populations) on the closure's nodes, (n, n_levels), per atom of
             the Doppler weights (Rates.transfer_field); the next slab's start.
         radius: Radius of the nodes, m, (n,): every in-cell window pixel in row-major order
             (_transfer_pixel_step), or the nodes of a _transfer_node_step. A next slab on other
@@ -3556,7 +3556,7 @@ class TransferClosure(NamedTuple):
         intensity: I on the nodes, W/m^2, (n,): a next slab on the same nodes starts from
             field + mu*(I_next) - mu*(I) + drift (_transfer_start).
         drift: The nonlocal remainder field - mu*(I) of this slab minus that of the slab it
-            started from, (n, 2, n_F); 0 on a slab started cold. The next slab starts from
+            started from, (n, n_levels); 0 on a slab started cold. The next slab starts from
             field + mu*(I_next) - mu*(I) + drift (_transfer_start); SlabState.restart() zeroes it.
         change: max |mu(slab at field) - field| of the last slab solve.
         iterations: Slab solves of the closure.
@@ -3573,11 +3573,12 @@ class TransferClosure(NamedTuple):
 
 
 class _TransferTables(NamedTuple):
-    """A transfer table on its term axis, per node [X_i, dX_i/dd_j] (TransferTerms): K = 2 n_F terms.
+    """A transfer table on its term axis, per node [X_i, dX_i/dd_j] (TransferTerms): K = n_levels terms.
 
     Attributes:
         generator: S, (n_nodes, K, n_velocity, n_g, n_g).
-        readouts: chi's readout, then each mean field's rows P_f + i Y_f, (1 + n_F, n_nodes, K,
+        readouts: chi's readout, then the mean-field rows paired as mu_l + i mu_(l + n_levels / 2),
+            (1 + n_levels / 2, n_nodes, K,
             n_velocity, n_g), complex: one slab solve reads chi and mu (as chi, over the trace).
         trace: (n_nodes, K, n_velocity, n_g).
     """
@@ -3598,7 +3599,7 @@ def _transfer_terms(table: PumpingTable) -> TransferTerms:
 
 
 def _tier1_fields(table: PumpingTable, intensity: np.ndarray) -> np.ndarray:
-    """mu*(I) of the table (TransferTerms.reference interpolated on its nodes), (n, 2, n_F)."""
+    """mu*(I) of the table (TransferTerms.reference interpolated on its nodes), (n, n_levels)."""
     index, weight = interpolation_weights(table.intensities, intensity)
     reference = _transfer_terms(table).reference
     return np.asarray(interpolate_rows(reference, index, weight))
@@ -3618,7 +3619,7 @@ def _transfer_prior(
 def _transfer_start(
     table: PumpingTable, prior: TransferClosure | None, intensity: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The closure's first mean fields on its nodes, and those fields without the drift, each (n, 2, n_F).
+    """The closure's first mean fields on its nodes, and those fields without the drift, each (n, n_levels).
 
     Cold (prior None): mu*(I) of the table, twice. From a prior closure on the same nodes
     (_transfer_prior): moved = prior.field + mu*(I) - mu*(I_prev), the prior field moved by the
@@ -3641,12 +3642,12 @@ def _transfer_fields(
     defect: tuple[np.ndarray, np.ndarray],
     pixels: np.ndarray,
 ) -> np.ndarray:
-    """Mean fields sum_v (rows_v . F_v) / (trace_v . F_v) of a slab on the transfer nodes, (n_r, 2 n_F).
+    """Mean fields sum_v (rows_v . F_v) / (trace_v . F_v) of a slab on the transfer nodes, (n_r, n_levels).
 
     Args:
         medium: The medium.
         deviation: The slab's deviation, box or packed.
-        tables: The contracted mean-field rows (n_I, n_d, n_v, 2 n_F, n_g) and trace (n_I, n_d,
+        tables: The contracted mean-field rows (n_I, n_d, n_v, n_levels, n_g) and trace (n_I, n_d,
             n_v, n_g) of the slab (contract_transfer).
         intensity: I on the transfer nodes, W/m^2, (n_r,).
         defect: Radius of the transfer nodes and the tables' radius nodes, m.
@@ -3702,8 +3703,12 @@ def _transfer_tables(medium: NonlocalMedium) -> _TransferTables:
     if key not in medium.slabs:
         table = medium.table
         terms = _transfer_terms(table)
-        n_fields = terms.reference.shape[-1]
-        rows = terms.rows[..., :n_fields, :] + 1j * terms.rows[..., n_fields:, :]
+        half, odd = divmod(terms.reference.shape[-1], 2)
+        if odd:
+            raise ValueError(
+                f"the mean fields pair into complex readouts: need an even number, got {2 * half + 1}"
+            )
+        rows = terms.rows[..., :half, :] + 1j * terms.rows[..., half:, :]
         readout = np.concatenate([table.readout[:, None], terms.readout], axis=1)
         medium.slabs[key] = _TransferTables(
             np.concatenate([table.generator[:, None], terms.generator], axis=1),
@@ -3735,7 +3740,7 @@ def _transfer_weights(
 ) -> np.ndarray:
     """The term weights of each window pixel at mean fields field on pixels, (2 K, n): a_0, b_0, a_1, ...
 
-    a = (1 - t) (1, d_i) and b = t (1, d_(i+1)), d_i = (mu - mu*_i).ravel()[coordinates] at the
+    a = (1 - t) (1, d_i) and b = t (1, d_(i+1)), d_i = (mu - mu*_i)[coordinates] at the
     pixel's lower node i of I and weight t (interpolation_weights, the libraries' node lookup):
     the pixel's table is (1 - t) X(I_i, mu) + t X(I_(i+1), mu) of contract_transfer. The
     pixels off `pixels` (out of the cell) take d = 0, X at mu*.
@@ -3743,7 +3748,7 @@ def _transfer_weights(
     Args:
         table: The transfer table.
         intensity: I on the window pixels, W/m^2, (n,).
-        field: mu on pixels, (len(pixels), 2, n_F).
+        field: mu on pixels, (len(pixels), n_levels).
         pixels: Indices of the closure's nodes among the window pixels.
     """
     terms = _transfer_terms(table)
@@ -3831,7 +3836,7 @@ def _transfer_jax_solve(
     initial: SlabState | None,
     tolerance: float,
 ) -> tuple[Array, SlabState]:
-    """The chis of the transfer readouts (1 + n_F, *window) and state of a slab at term weights by the JAX GMRES (_weighted_slab_data, _jax_state)."""
+    """The chis of the transfer readouts (1 + n_levels / 2, *window) and state of a slab at term weights by the JAX GMRES (_weighted_slab_data, _jax_state)."""
     grid = medium.grid
     window_shape = grid.window_shape()
     offset = tuple(grid.offset)
@@ -3926,7 +3931,7 @@ def _transfer_pixel_step(
     return (
         jnp.asarray(chi[0]),
         state,
-        np.stack([values.real.T, values.imag.T], axis=1),
+        np.concatenate([values.real.T, values.imag.T], axis=1),
     )
 
 

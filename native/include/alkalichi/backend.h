@@ -113,7 +113,7 @@ typedef struct {
    weights alone: its tables stay as uploaded. */
 #define AK_DEFECT_INTERPOLATE 0
 #define AK_DEFECT_WEIGHTS 1
-#define AK_SLAB_MAX_TERMS 8 /* K of AK_DEFECT_WEIGHTS at most: a transfer of 2 n_F - 1 = 3 directions plus its base is 4; two beams times it 8 */
+#define AK_SLAB_MAX_TERMS 8 /* K of AK_DEFECT_WEIGHTS at most: a transfer of n_levels - 1 = 5 directions (87Rb D2: 2 ground F, 4 excited F) plus its base is 6 */
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE; none with convolution) */
 ak_status ak_slab_destroy(ak_slab slab);
 /* Replaces S at the nodes of a slab by generator, of ak_slab_medium generator's shape and layout at create (the outside S0, the

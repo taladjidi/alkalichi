@@ -1,7 +1,9 @@
-"""Checks of the resonant excitation transfer: operators, closed forms, fixed point and pinned ratios."""
+"""Checks of the resonant excitation transfer: kernel, operators, closed forms, fixed point and pinned ratios."""
 
 import dataclasses
 import functools
+import math
+import pathlib
 
 import jax
 import jax.numpy as jnp
@@ -12,26 +14,27 @@ from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
     CELL_RADIUS,
+    GROUND_J,
     ISOTOPES,
-    SUDDEN_TRANSFER_MODEL,
-    TRANSFER_MODEL,
-    TransferModel,
+    SELF_BROADENING_PREFACTOR,
+    TRANSFER_KERNEL_FILE,
+    TRANSFER_REFERENCE_TEMPERATURE,
+    TRANSFER_TEMPERATURE_RANGE,
 )
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
-    GROUND_J,
+    TransferKernel,
     _to_rational,
-    block_superoperator,
     build_full_superoperators,
     build_superoperators,
-    electron_coupling,
-    electron_map,
-    excitation_transfer_complex,
+    ground_projectors,
     hermitian_maps,
+    load_transfer_kernel,
     polarisation_sector,
-    spherical_tensors,
     to_real,
-    transfer_rows,
+    transfer_kernel_complex,
+    transfer_levels,
+    transfer_projectors,
 )
 from alkalichi.nonlocal_chi import Transport, chi_map, nonlocal_medium
 from alkalichi.pumping import build_pumping_table, build_trapped_table
@@ -60,6 +63,7 @@ from conftest import (
     lab_detuning,
     transit_rate,
 )
+from transfer_reference import electron_coupling, spherical_tensors, sudden_liouvillian
 
 LINE = "D2"
 DETUNING = (
@@ -76,24 +80,51 @@ N_VELOCITY = (
 )
 # Re chi_NL with the transfer over without, printed by
 # docs/research/checks/excitation_transfer/solved_xy.py (801 nodes, its own superoperators):
-# section p_unit (sudden) and p_all cross=zero (defect, w_12 = 0)
+# section p_unit (sudden), the parametrised sudden model of tests/transfer_reference.py
 SUDDEN_RATIOS = (1.1178, 1.0622, 0.8240, 0.6581)
-DEFECT_RATIOS = (1.2136, 1.1584, 0.9158, 0.7345)
-RATIO_ATOL = 5e-5  # half a unit of the 4th decimal printed; measured within 4.7e-5
+SUDDEN_RATIO_ATOL = 2e-4  # the sudden kernel (41 nodes) against SUDDEN_RATIOS (the model, 801 nodes), the kernel being the model within SUDDEN_ATOL; measured 8.1e-5
+KERNEL_RATIOS = (
+    1.16308151,
+    1.11931015,
+    0.91633096,
+    0.75491530,
+)  # the package kernel at T_OWNER (collision_rates(..., transfer=True)), 41 nodes; measured M3 Max, 2026-12-17
+KERNEL_RATIO_ATOL = 1e-7  # regression pin: 10 x the 8th decimal pinned
+SUDDEN_KERNEL = (
+    pathlib.Path(__file__).parent / "data" / "rb87_d2_transfer_kernel_sudden.npz"
+)  # kernel_analyse.py sudden of sudden40.npz
+THERMAL_KERNEL = (
+    pathlib.Path(__file__).parent / "data" / "rb87_d2_transfer_kernel_thermal.npz"
+)  # kernel_analyse.py thermal: the unfitted Maxwell average at 300, 333.15 and 500 K
+THERMAL_RTOL = 2.5e-4  # max |package - unfitted| over the unfitted max per partner level, all entries; measured 1.1e-4 (300 K), 6.0e-5 (333.15 K), 9.3e-5 (500 K), the fit's 1.2e-4 (kernel_analyse.py thermal, 2026-12-17)
+SUDDEN_FWHM = 9.2326  # N gamma lambdabar^3; Carrington FWHM of the sudden kernel, out_d2_100.txt: the old model's unit
+SUDDEN_ATOL = 1e-3  # max |L_kernel - L_model| over max |L_model| off the ground F = 1 / F = 2 coherences; the model's constants have 3 decimals; measured 8.2e-4
+# docs/research/checks/excitation_transfer/full.json, section defect, in N gamma lambdabar^3
+ENGINE_OBSERVABLES = {
+    "k[1->1]": 1.6359878370686243,
+    "k[1->2]": 1.5830099638248998,
+    "k[2->1]": 0.9498059782949355,
+    "k[2->2]": 2.632572295090239,
+    "total": 3.446110596200805,
+    "el_FB_change": 0.487801219182033,
+    "elastic_1": 1.31692023527319,
+    "elastic_2": 1.6564720634878505,
+    "elastic_3": 1.9779801564116912,
+    "memory_down": 0.406370584196236,
+    "ground_depol": 1.43570314287919,
+}
+ENGINE_RTOL = 1e-3  # kernel at T_OWNER (dense Maxwell average, kernel_analyse.py fit) against full.json (Gauss-Laguerre 48); measured 3.7e-4 (k[2->2])
 WEAK_INTENSITY = 1e-3  # W/m^2; linear response
 WEAK_RTOL = 1e-9  # |chi on - chi off| / |chi off| at WEAK_INTENSITY; measured 3.1e-10
-OPERATOR_ATOL = 1e-14  # trace and sector leaks per unit rate; measured 3.9e-16 and 0
-IDENTITY_ATOL = (
-    1e-15  # randomised ground electron vs the spin-exchange term; measured 5.6e-17
-)
-SHARE_ATOL = 1e-12  # fall shares at memory 0 (coordinator); measured 2.2e-16
-CHOI_ATOL = (
-    1e-12  # smallest Choi eigenvalue of a gain map, per unit rate; measured -9.2e-16
+TRACE_RTOL = 1e-9  # trace leak of a term over its largest element (the engine's trace conservation, kernel_analyse.py check: 4e-11); measured 4.0e-11
+SECTOR_ATOL = 1e-14  # delta-m = 0 sector leak per unit rate; measured 0
+CHOI_RTOL = (
+    1e-9  # smallest Choi eigenvalue of a gain map over its largest; measured -4.5e-16
 )
 STATE_ATOL = (
     1e-12  # smallest eigenvalue of a class state over its trace; measured +5.5e-4
 )
-BALANCE_RTOL = 1e-12  # |lost - taken| / lost at the fixed point; measured 4.6e-15 (1 at the dark field)
+BALANCE_RTOL = 1e-9  # |lost - taken| / lost at the fixed point, the kernel's trace leak (TRACE_RTOL); measured 4.0e-11 (1 at the dark field)
 CLOSED_FORM_RTOL = (
     1e-12  # two-level fixed point against its closed form; measured 5.0e-16
 )
@@ -137,21 +168,37 @@ MESH = doppler_mesh(N_VELOCITY)
 DELTA = core_detuning(BASIS, DETUNING)
 
 
+def sudden_kernel() -> TransferKernel:
+    """The kernel without the partner's ground hyperfine splitting (SUDDEN_KERNEL)."""
+    return load_transfer_kernel(SUDDEN_KERNEL)
+
+
+KERNELS = {"package": load_transfer_kernel, "sudden": sudden_kernel}
+
+
 @functools.cache
-def superoperators(model: TransferModel):
-    """build_superoperators with the given transfer constants, built once."""
-    return build_superoperators(BASIS, transfer_model=model)
+def superoperators(kernel: str):
+    """build_superoperators with the named kernel (KERNELS), built once."""
+    return build_superoperators(BASIS, transfer_kernel=KERNELS[kernel]())
 
 
-def transfer_on(model: TransferModel) -> Rates:
-    """RATES with the three transfer rates of model and the dark field."""
-    g_0, g_k, g_d = transfer_rates(BASIS.isotope, LINE, RATES.self_broadening, model)
-    return RATES._replace(
-        excitation_transfer=g_0,
-        excited_elastic=g_k,
-        ground_depolarisation=g_d,
-        transfer_field=dark_transfer_field(BASIS),
-    )
+@functools.cache
+def full_superoperators(kernel: str):
+    """build_full_superoperators with the named kernel (KERNELS), built once."""
+    return build_full_superoperators(BASIS, transfer_kernel=KERNELS[kernel]())
+
+
+def transfer_on(kernel: str) -> Rates:
+    """RATES with the transfer on: the package kernel at T_OWNER, or the sudden one at the old model's scale Gamma_self / SUDDEN_FWHM."""
+    on = collision_rates(BASIS, LINE, T_OWNER, WAIST, transfer=True)
+    match kernel:
+        case "package":
+            return on
+        case "sudden":
+            scale = RATES.self_broadening / SUDDEN_FWHM
+            return on._replace(transfer_rates=jnp.array([scale, 0.0, 0.0]))
+        case _:
+            raise ValueError(f"unknown kernel {kernel!r}")
 
 
 def solve(sup, rates):
@@ -176,18 +223,20 @@ def _fixed_point(intensity, sup, rates):
     return transfer_fixed_point(intensity, **solve(sup, rates))
 
 
-def nonlinear_ratios(model: TransferModel) -> np.ndarray:
-    """Re chi_NL at INTENSITY with the transfer of model over Re chi_NL without."""
-    sup, rates = superoperators(model), transfer_on(model)
-    off_zero = complex(linear_susceptibility(**solve(sup, RATES)))
-    on_zero = complex(linear_susceptibility(**solve(sup, rates)))
+def nonlinear_ratios(kernel: str, rates: Rates | None = None) -> np.ndarray:
+    """Re chi_NL at INTENSITY with the transfer of the named kernel (rates: transfer_on by default) over Re chi_NL without."""
+    sup = superoperators(kernel)
+    on = transfer_on(kernel) if rates is None else rates
+    off = on._replace(transfer_rates=0.0, transfer_field=None)
+    off_zero = complex(linear_susceptibility(**solve(sup, off)))
+    on_zero = complex(linear_susceptibility(**solve(sup, on)))
     out = []
     for intensity in INTENSITY:
-        point = _fixed_point(intensity, sup, rates)
+        point = _fixed_point(intensity, sup, on)
         assert bool(point.converged)
-        on = complex(_chi(intensity, sup, rates._replace(transfer_field=point.field)))
-        off = complex(_chi(intensity, sup, RATES))
-        out.append((on - on_zero).real / (off - off_zero).real)
+        chi_on = complex(_chi(intensity, sup, on._replace(transfer_field=point.field)))
+        chi_off = complex(_chi(intensity, sup, off))
+        out.append((chi_on - on_zero).real / (chi_off - off_zero).real)
     return np.array(out)
 
 
@@ -210,13 +259,13 @@ def class_states(intensity, sup, rates) -> np.ndarray:
 
 def test_off_is_bit_for_bit():
     """Zero rates with a field give the same L and state as the transfer off, bit for bit."""
-    sup = superoperators(TRANSFER_MODEL)
-    zero = RATES._replace(transfer_field=dark_transfer_field(BASIS))
+    sup = superoperators("package")
+    zero = RATES._replace(transfer_field=dark_transfer_field(BASIS, LINE))
     rabi = rabi_frequency(1e5, BASIS.reduced_dipole[LINE])
     args = (sup, LINE, DELTA, rabi, RATES.self_broadening, RATES.transit)
     plain = assemble_liouvillian(*args, RATES.ground_relaxation)
-    relaxation, coefficients = _transfer_coefficients(sup, LINE, zero)
-    added = assemble_liouvillian(*args, relaxation, transfer=coefficients)
+    coefficients = _transfer_coefficients(sup, LINE, zero)
+    added = assemble_liouvillian(*args, RATES.ground_relaxation, transfer=coefficients)
     np.testing.assert_array_equal(np.asarray(added), np.asarray(plain))
     states = [
         class_state(rabi, sup=sup, line=LINE, detuning=DELTA, rates=r)
@@ -230,23 +279,53 @@ def test_off_is_bit_for_bit():
     )
 
 
+def test_transfer_rates_scale_and_range():
+    """At the reference temperature the rates are N gamma lambdabar^3 = Gamma_self / (2 pi beta_D2) on c_0 alone; outside the fit's range they raise."""
+    rates = collision_rates(BASIS, LINE, T_OWNER, WAIST, transfer=True)
+    unit = RATES.self_broadening / (2 * math.pi * SELF_BROADENING_PREFACTOR[LINE])
+    np.testing.assert_allclose(rates.transfer_rates, [unit, 0.0, 0.0], rtol=1e-12)
+    low, high = TRANSFER_TEMPERATURE_RANGE
+    for temperature in (low - 1.0, high + 1.0):
+        with pytest.raises(ValueError, match="fitted over"):
+            collision_rates(BASIS, LINE, temperature, WAIST, transfer=True)
+    other = transfer_rates("Rb87", "D1", T_OWNER, RATES.density)
+    np.testing.assert_array_equal(other, np.zeros(3))
+
+
+def test_sudden_kernel_is_the_parametrised_model():
+    """The sudden kernel at Gamma_self / SUDDEN_FWHM is the old sudden model's L, partners in physical states, off the ground F = 1 / F = 2 coherences."""
+    terms = transfer_kernel_complex(BASIS, LINE, sudden_kernel())
+    rng = np.random.default_rng(SEED)
+    ground, excited = rng.random(2), rng.random(4)
+    kernel = np.tensordot(np.concatenate([ground, excited]), terms[:6], axes=1)
+    model = sudden_liouvillian(BASIS, LINE, ground, excited)
+    labels, members = BASIS.labels, np.asarray(BASIS.ground)
+    cross = np.zeros((N, N), bool)
+    cross[np.ix_(members, members)] = [
+        [labels[i].f != labels[j].f for j in members] for i in members
+    ]
+    keep = ~cross.reshape(-1)
+    gap = np.max(np.abs(kernel / SUDDEN_FWHM - model)[np.ix_(keep, keep)])
+    assert gap <= SUDDEN_ATOL * np.max(np.abs(model[np.ix_(keep, keep)])), gap
+
+
 def test_sudden_ratios():
-    """Sudden constants: the Re chi_NL ratios of the independent check."""
+    """The sudden kernel at the old model's scale: the Re chi_NL ratios of the independent check."""
     np.testing.assert_allclose(
-        nonlinear_ratios(SUDDEN_TRANSFER_MODEL), SUDDEN_RATIOS, atol=RATIO_ATOL, rtol=0
+        nonlinear_ratios("sudden"), SUDDEN_RATIOS, atol=SUDDEN_RATIO_ATOL, rtol=0
     )
 
 
-def test_defect_ratios():
-    """Defect constants (the default): the Re chi_NL ratios of the independent check."""
+def test_kernel_ratios():
+    """The package kernel at T_OWNER (the default of collision_rates(..., transfer=True)): pinned Re chi_NL ratios."""
     np.testing.assert_allclose(
-        nonlinear_ratios(TRANSFER_MODEL), DEFECT_RATIOS, atol=RATIO_ATOL, rtol=0
+        nonlinear_ratios("package"), KERNEL_RATIOS, atol=KERNEL_RATIO_ATOL, rtol=0
     )
 
 
 def test_weak_field_is_linear():
     """The linear response has no excited atom: chi(0) is the same, chi(I -> 0) within WEAK_RTOL."""
-    sup, rates = superoperators(TRANSFER_MODEL), transfer_on(TRANSFER_MODEL)
+    sup, rates = superoperators("package"), transfer_on("package")
     np.testing.assert_array_equal(
         complex(linear_susceptibility(**solve(sup, rates))),
         complex(linear_susceptibility(**solve(sup, RATES))),
@@ -257,140 +336,169 @@ def test_weak_field_is_linear():
     assert abs(on - off) <= WEAK_RTOL * abs(off)
 
 
-@pytest.mark.parametrize("model", [TRANSFER_MODEL, SUDDEN_TRANSFER_MODEL])
-def test_terms_conserve_trace_and_sector(model):
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_terms_conserve_trace_and_sector(kernel):
     """Every term per unit rate conserves the trace, stays in the delta-m = 0 sector and is real."""
-    full = build_full_superoperators(BASIS, transfer_model=model)
+    full = full_superoperators(kernel)
     terms = full.transfer[LINE]
     keep = polarisation_sector(BASIS, dict(full.axes))
     leave = np.setdiff1d(np.arange(N * N), keep)
-    assert terms.shape == (7, N * N, N * N)
-    assert np.max(np.abs(full.trace_row @ terms)) <= OPERATOR_ATOL
-    assert np.max(np.abs(terms[:, leave][:, :, keep])) <= OPERATOR_ATOL
+    assert terms.shape == (3 * len(transfer_levels(BASIS, LINE)), N * N, N * N)
+    assert np.max(np.abs(full.trace_row @ terms)) <= TRACE_RTOL * np.max(np.abs(terms))
+    assert np.max(np.abs(terms[:, leave][:, :, keep])) <= SECTOR_ATOL
 
 
-@pytest.mark.parametrize("model", [TRANSFER_MODEL, SUDDEN_TRANSFER_MODEL])
-def test_gain_maps_are_completely_positive(model):
-    """The excited-to-ground part of O_F and the ground-to-excited part of S_F have a positive Choi matrix."""
-    terms = excitation_transfer_complex(BASIS, LINE, model)
+def _manifold_block(
+    term: np.ndarray, target: np.ndarray, source: np.ndarray
+) -> np.ndarray:
+    """The Choi matrix of the part of a complex superoperator from the block rho[source, source] to rho[target, target]."""
+    rows = (target[:, None] * N + target[None, :]).reshape(-1)
+    cols = (source[:, None] * N + source[None, :]).reshape(-1)
+    gain = term[np.ix_(rows, cols)].reshape(
+        target.size, target.size, source.size, source.size
+    )
+    return gain.transpose(0, 2, 1, 3).reshape(target.size * source.size, -1)
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_gain_maps_are_completely_positive(kernel):
+    """A ground partner's map from the excited block to the ground one, and an excited partner's back, have a positive Choi matrix."""
+    terms = transfer_kernel_complex(BASIS, LINE, KERNELS[kernel]())
     excited, ground = np.asarray(BASIS.excited[LINE]), np.asarray(BASIS.ground)
-    n_f = 2
-    for k, term in enumerate(terms[: 2 * n_f]):
-        source, target = (excited, ground) if k < n_f else (ground, excited)
-        rows = (target[:, None] * N + target[None, :]).reshape(-1)
-        cols = (source[:, None] * N + source[None, :]).reshape(-1)
-        gain = term[np.ix_(rows, cols)].reshape(
-            target.size, target.size, source.size, source.size
-        )
-        choi = gain.transpose(0, 2, 1, 3).reshape(
-            target.size * source.size, target.size * source.size
-        )
-        assert np.min(np.linalg.eigvalsh(choi)) >= -CHOI_ATOL
+    for (manifold, _), term in zip(transfer_levels(BASIS, LINE), terms, strict=False):
+        source, target = (excited, ground) if manifold == 0 else (ground, excited)
+        choi = _manifold_block(term, target, source)
+        values = np.linalg.eigvalsh(choi)
+        assert values.min() >= -CHOI_RTOL * values.max()
 
 
 def test_states_are_positive():
     """At the fixed point every class state is a density matrix."""
-    sup, rates = superoperators(TRANSFER_MODEL), transfer_on(TRANSFER_MODEL)
+    sup, rates = superoperators("package"), transfer_on("package")
     point = _fixed_point(INTENSITY[-1], sup, rates)
     states = class_states(
         INTENSITY[-1], sup, rates._replace(transfer_field=point.field)
     )
-    full = build_full_superoperators(BASIS)
-    keep = polarisation_sector(BASIS, dict(full.axes))
+    keep = polarisation_sector(BASIS, dict(full_superoperators("package").axes))
     for x in states:
         rho = (V[:, keep] @ x).reshape(N, N)
         assert np.min(np.linalg.eigvalsh(rho)) >= -STATE_ATOL * np.trace(rho).real
 
 
 def test_excitations_are_conserved():
-    """At the fixed point the excitations the excited atoms hand over equal those the ground atoms take."""
-    sup, rates = superoperators(TRANSFER_MODEL), transfer_on(TRANSFER_MODEL)
-    n_f = 2
-    excited_row = sup.trace_row - sup.transfer_rows[LINE][:n_f].sum(axis=0)
+    """At the fixed point the excitations the excited atoms hand to ground partners equal those the ground atoms take from excited ones."""
+    sup, rates = superoperators("package"), transfer_on("package")
+    n_ground = len(ground_projectors(BASIS))
+    n_levels = len(transfer_levels(BASIS, LINE))
+    excited_row = sup.trace_row - sup.transfer_rows[LINE][:n_ground].sum(axis=0)
+    partner = np.arange(sup.transfer[LINE].shape[0]) % n_levels
     point = _fixed_point(INTENSITY[-1], sup, rates)
     for field, balanced in ((point.field, True), (rates.transfer_field, False)):
         solved = rates._replace(transfer_field=field)
         states = class_states(INTENSITY[-1], sup, solved)
-        _, coefficients = _transfer_coefficients(sup, LINE, solved)
+        coefficients = np.asarray(_transfer_coefficients(sup, LINE, solved))
         terms = np.asarray(sup.transfer[LINE])
-        lost = np.tensordot(np.asarray(coefficients[:n_f]), terms[:n_f], axes=1)
-        taken = np.tensordot(
-            np.asarray(coefficients[n_f : 2 * n_f]), terms[n_f : 2 * n_f], axes=1
-        )
+        by_ground = partner < n_ground
+        lost = np.tensordot(coefficients[by_ground], terms[by_ground], axes=1)
+        taken = np.tensordot(coefficients[~by_ground], terms[~by_ground], axes=1)
         out = -MESH[1] @ (states @ (lost.T @ excited_row))
         into = MESH[1] @ (states @ (taken.T @ excited_row))
         assert out > 0
         assert (abs(out - into) <= BALANCE_RTOL * out) == balanced
 
 
-def test_memory_zero_fall_shares():
-    """At memory 0 an excited atom in any state falls into F = 1, 2 with shares (2F + 1) / (2(2I + 1))."""
-    memory_zero = dataclasses.replace(TRANSFER_MODEL, memory=0.0)
-    rows = transfer_rows(BASIS, LINE, V, memory_zero)
-    excited = np.asarray(BASIS.excited[LINE])
-    rng = np.random.default_rng(SEED)
-    for _ in range(3):
-        a = rng.normal(size=(excited.size,) * 2) + 1j * rng.normal(
-            size=(excited.size,) * 2
+def _electron_tensors(manifold: np.ndarray, spin, rank: int) -> np.ndarray:
+    """T^k_q(J) x 1_I on a whole manifold of BASIS embedded in vec(rho), (2k+1, N*N), orthonormal over the electron."""
+    coupling = electron_coupling(BASIS, manifold, spin)
+    nuclear = coupling.shape[1] // int(2 * spin + 1)
+    out = np.zeros((2 * rank + 1, N, N))
+    for q, tensor in enumerate(spherical_tensors(spin, rank)):
+        out[q][np.ix_(manifold, manifold)] = (
+            coupling @ np.kron(np.eye(nuclear), tensor) @ coupling.T
         )
-        block = a @ a.conj().T
-        rho = np.zeros((N, N), dtype=complex)
-        rho[np.ix_(excited, excited)] = block / np.trace(block)
-        x = (W @ rho.reshape(-1)).real
-        np.testing.assert_allclose(
-            rows[2:] @ x, (3 / 8, 5 / 8), atol=SHARE_ATOL, rtol=0
+    return out.reshape(2 * rank + 1, -1)
+
+
+def _channel(term: np.ndarray, source: np.ndarray, target: np.ndarray) -> float:
+    """sum_q <<T_q(target)| term |T_q(source)>> over (2k+1)(2I+1): obs.multipole_channels' rate of one electron multipole."""
+    nuclear = 2 * ISOTOPES[BASIS.isotope].nuclear_spin + 1
+    return float(np.einsum("qa,ab,qb->", target.conj(), term, source).real) / (
+        len(source) * float(nuclear)
+    )
+
+
+def engine_observables(terms: np.ndarray) -> dict[str, float]:
+    """The full.json quantities of the power-0 terms of a kernel in BASIS, in N gamma lambdabar^3."""
+    levels = transfer_levels(BASIS, LINE)
+    vec = [np.asarray(p, float).reshape(-1) for p in transfer_projectors(BASIS, LINE)]
+    ground, excited = np.asarray(BASIS.ground), np.asarray(BASIS.excited[LINE])
+    size = {0: ground.size, 1: excited.size}
+    shares = [(2 * f + 1) / size[m] for m, f in levels]
+    isotropic_excited = (
+        sum(vec[i] for i, (m, _) in enumerate(levels) if m == 1) / excited.size
+    )
+    out = {}
+    for b in (0, 1):
+        for a in (0, 1):
+            out[f"k[{b + 1}->{a + 1}]"] = float(
+                (vec[a] @ terms[b] @ isotropic_excited).real
+            )
+    out["total"] = sum(
+        shares[b] * out[f"k[{b + 1}->{a + 1}]"] for b in (0, 1) for a in (0, 1)
+    )
+    by_excited = sum(shares[i] * terms[i] for i, (m, _) in enumerate(levels) if m == 1)
+    by_ground = sum(shares[i] * terms[i] for i, (m, _) in enumerate(levels) if m == 0)
+    out["el_FB_change"] = float(
+        (vec[1] @ by_excited @ vec[0] + vec[0] @ by_excited @ vec[1]).real / size[0]
+    )
+    j_excited = _to_rational(ISOTOPES[BASIS.isotope].lines[LINE].excited_j)
+    j_ground = _to_rational(GROUND_J)
+    excited_rates = [
+        -_channel(by_ground, t, t)
+        for t in (_electron_tensors(excited, j_excited, k) for k in range(4))
+    ]
+    for k in (1, 2, 3):
+        out[f"elastic_{k}"] = excited_rates[k] - excited_rates[0]
+    falls = [
+        _channel(
+            by_ground,
+            _electron_tensors(excited, j_excited, k),
+            _electron_tensors(ground, j_ground, k),
         )
+        for k in (0, 1)
+    ]
+    out["memory_down"] = falls[1] / falls[0]
+    ground_rates = [
+        -_channel(by_excited, t, t)
+        for t in (_electron_tensors(ground, j_ground, k) for k in (0, 1))
+    ]
+    out["ground_depol"] = ground_rates[1] - ground_rates[0]
+    return out
 
 
-def test_ground_depolarisation_is_spin_exchange():
-    """Randomising the ground electron (minus identity) is the spin-exchange term sup.ground_relaxation."""
-    ground = np.asarray(BASIS.ground)
-    spin = _to_rational(GROUND_J)
-    coupling = electron_coupling(BASIS, ground, spin)
-    tensors = spherical_tensors(spin, 1)
-    randomise = functools.partial(
-        electron_map,
-        u_source=coupling,
-        u_target=coupling,
-        t_source=tensors,
-        t_target=tensors,
-        weight=0.0,
-    )
-    term = block_superoperator(N, ground, ground, randomise) - block_superoperator(
-        N, ground, ground, np.asarray
-    )
-    full = build_full_superoperators(BASIS)
-    assert np.max(np.abs(to_real(term, V, W) - full.ground_relaxation)) <= IDENTITY_ATOL
-
-
-def test_dipole_factorises_in_coupling_order():
-    """In the uncoupled basis of electron_coupling the pi dipole is 1_I x d_J (coupling order J then I)."""
-    excited, ground = np.asarray(BASIS.excited[LINE]), np.asarray(BASIS.ground)
-    u_e = electron_coupling(
-        BASIS, excited, _to_rational(ISOTOPES[BASIS.isotope].lines[LINE].excited_j)
-    )
-    u_g = electron_coupling(BASIS, ground, _to_rational(GROUND_J))
-    dipole = u_g.T @ BASIS.pi_dipole[LINE][np.ix_(ground, excited)] @ u_e
-    blocks = dipole.reshape(4, 2, 4, 4)
-    electron = blocks[0, :, 0, :]
-    np.testing.assert_allclose(
-        blocks, np.einsum("ij,ab->iajb", np.eye(4), electron), atol=OPERATOR_ATOL
-    )
-    assert np.max(np.abs(electron)) > 0
+def test_kernel_reproduces_the_engine():
+    """The package kernel at T_OWNER in alkalichi's basis gives the engine's full.json observables (defect section)."""
+    terms = transfer_kernel_complex(BASIS, LINE, load_transfer_kernel())
+    got = engine_observables(terms[: len(transfer_levels(BASIS, LINE))])
+    for key, expected in ENGINE_OBSERVABLES.items():
+        assert abs(got[key] - expected) <= ENGINE_RTOL * abs(expected), (key, got[key])
 
 
 def two_level_superoperators(two_level):
     """Superoperators of the two-level atom with hand-built transfer terms.
 
-    give takes rho_ee to rho_gg (coefficient g_0 P), take rho_gg to rho_ee (g_0 Y); the rows
-    read rho_gg and rho_ee.
+    give takes rho_ee to rho_gg (coefficient g_0 P_g), take rho_gg to rho_ee (g_0 P_e); the
+    powers 1, 2 of ln(T / T_ref) are zero; the rows read rho_gg and rho_ee.
     """
     n = 2
     v, w = hermitian_maps(n)
     give, take = np.zeros((n * n, n * n)), np.zeros((n * n, n * n))
     give[0, 3], give[3, 3] = 1.0, -1.0  # rho_ee -> rho_gg
     take[3, 0], take[0, 0] = 1.0, -1.0  # rho_gg -> rho_ee
-    terms = np.array([to_real(t.astype(complex), v, w) for t in (give, take)])
+    zero = np.zeros_like(give)
+    terms = np.array(
+        [to_real(t.astype(complex), v, w) for t in (give, take) + (zero,) * 4]
+    )
     rows = np.array([(np.diag(d).reshape(-1) @ v).real for d in ([1, 0], [0, 1])])
     base = build_superoperators(two_level)
     return dataclasses.replace(base, transfer={LINE: terms}, transfer_rows={LINE: rows})
@@ -437,8 +545,10 @@ def test_two_level_closed_form(two_level):
         transit=0.0, ground_relaxation=0.0
     )
     rates = off._replace(
-        excitation_transfer=TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE],
-        transfer_field=dark_transfer_field(two_level),
+        transfer_rates=jnp.array(
+            [TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE], 0.0, 0.0]
+        ),
+        transfer_field=dark_transfer_field(two_level, LINE),
     )
     nodes, weights = doppler_mesh(TWO_LEVEL_VELOCITIES)
     weights = weights / weights.sum()  # P_g + f = 1
@@ -453,8 +563,8 @@ def test_two_level_closed_form(two_level):
         **kwargs,
     )
     assert bool(point.converged)
-    np.testing.assert_allclose(point.field[1, 0], fraction, rtol=CLOSED_FORM_RTOL)
-    np.testing.assert_allclose(point.field[0, 0], 1 - fraction, rtol=CLOSED_FORM_RTOL)
+    np.testing.assert_allclose(point.field[1], fraction, rtol=CLOSED_FORM_RTOL)
+    np.testing.assert_allclose(point.field[0], 1 - fraction, rtol=CLOSED_FORM_RTOL)
     solved = rates._replace(transfer_field=point.field)
     rabi = rabi_frequency(TWO_LEVEL_INTENSITY, two_level.reduced_dipole[LINE])
     state = [
@@ -473,8 +583,10 @@ def two_level_radial_medium(two_level, monkeypatch):
         transit=local_rate, ground_relaxation=0.0
     )
     rates = off._replace(
-        excitation_transfer=TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE],
-        transfer_field=dark_transfer_field(two_level),
+        transfer_rates=jnp.array(
+            [TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE], 0.0, 0.0]
+        ),
+        transfer_field=dark_transfer_field(two_level, LINE),
     )
     table = build_pumping_table(
         T_OWNER,
@@ -507,21 +619,21 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
     fraction, _ = two_level_closed_form(two_level, sup, off, mesh)
     assert state.transfer is not None
     np.testing.assert_allclose(
-        state.transfer.field[:, 1, 0], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
+        state.transfer.field[:, 1], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
     )
     shifted = np.array(state.transfer.field)
-    shifted[:, 1, 0] *= TWO_LEVEL_START_FACTOR
-    shifted[:, 0, 0] -= (TWO_LEVEL_START_FACTOR - 1.0) * state.transfer.field[:, 1, 0]
+    shifted[:, 1] *= TWO_LEVEL_START_FACTOR
+    shifted[:, 0] -= (TWO_LEVEL_START_FACTOR - 1.0) * state.transfer.field[:, 1]
     initial = state._replace(transfer=state.transfer._replace(field=shifted))
     chi_again, again = chi_map(
         medium, intensity, initial=initial, tolerance=EXACT_TOLERANCE, method=method
     )
     assert again.transfer.iterations > 1
     np.testing.assert_allclose(
-        again.transfer.field[:, 1, 0], fraction, rtol=0, atol=RADIAL_ITERATED_ATOL
+        again.transfer.field[:, 1], fraction, rtol=0, atol=RADIAL_ITERATED_ATOL
     )
     np.testing.assert_allclose(
-        again.transfer.field[:, 0, 0],
+        again.transfer.field[:, 0],
         np.sum(mesh[1]) - fraction,
         rtol=0,
         atol=RADIAL_ITERATED_ATOL,
@@ -665,15 +777,15 @@ GUARDED = {
         1.0, basis=BASIS, sup=sup, line=LINE, delta=DELTA, rates=rates, mesh=MESH
     ),
 }
-SWITCH_RATE = 1e8  # s^-1; any nonzero excitation_transfer with transfer_field None
+SWITCH_RATE = 1e8  # s^-1; any nonzero transfer_rates with transfer_field None
 
 
 @pytest.mark.parametrize("name", GUARDED)
 def test_paths_without_transfer_raise(name):
     """Every path that cannot model the excitation transfer refuses rates that carry it."""
-    sup = superoperators(TRANSFER_MODEL)
+    sup = superoperators("package")
     with pytest.raises(NotImplementedError, match="excitation transfer"):
-        GUARDED[name](sup, transfer_on(TRANSFER_MODEL))
+        GUARDED[name](sup, transfer_on("package"))
 
 
 def test_rates_without_field_are_refused():
@@ -685,7 +797,7 @@ def test_rates_without_field_are_refused():
             WAIST,
             DETUNING,
             basis=BASIS,
-            rates=RATES._replace(excitation_transfer=SWITCH_RATE),
+            rates=RATES._replace(transfer_rates=SWITCH_RATE),
             points_per_decade=1,
             n_velocity=N_VELOCITY,
         )
@@ -705,3 +817,53 @@ def test_transfer_fixed_point_step_limit(monkeypatch):
             points_per_decade=1,
             n_velocity=N_VELOCITY,
         )
+
+
+def thermal_terms(temperature: float) -> tuple[np.ndarray, np.ndarray]:
+    """(package, unfitted) superoperators of the kernel per partner level at temperature, in N gamma lambdabar^3.
+
+    The package's are summed with the weights of rates.transfer_rates (x^j), as _transfer_coefficients does.
+    """
+    n_levels = len(transfer_levels(BASIS, LINE))
+    weights = np.asarray(transfer_rates("Rb87", LINE, temperature, 1.0))
+    package = transfer_kernel_complex(BASIS, LINE, load_transfer_kernel())
+    package = np.tensordot(weights, package.reshape(3, n_levels, *package.shape[1:]), 1)
+    with np.load(THERMAL_KERNEL) as data:
+        temperatures, thermal = data["temperatures"], data["thermal"]
+        shape = TransferKernel(
+            data["levels"], data["pairs"], data["entries"], np.zeros_like(thermal[:1])
+        )
+    row = int(np.argmin(np.abs(temperatures - temperature)))
+    reference = transfer_kernel_complex(
+        BASIS,
+        LINE,
+        shape._replace(
+            coefficients=np.stack([thermal[row], 0 * thermal[row], 0 * thermal[row]])
+        ),
+    )[:n_levels]
+    return package, weights[0] * reference
+
+
+def thermal_error(temperature: float) -> float:
+    """Max over partner levels of max |package - unfitted| over the unfitted max, at temperature."""
+    package, reference = thermal_terms(temperature)
+    return max(
+        np.abs(a - b).max() / np.abs(b).max()
+        for a, b in zip(package, reference, strict=True)
+    )
+
+
+@pytest.mark.parametrize("temperature", [300.0, 333.15, 500.0])
+def test_kernel_temperature_dependence(temperature):
+    """The package kernel's c_0 + x c_1 + x^2 c_2 at T matches the unfitted Maxwell average (c_1, c_2, sign of x, power order)."""
+    error = thermal_error(temperature)
+    assert error < THERMAL_RTOL
+
+
+def test_kernel_file_temperatures():
+    """The package kernel file's fit reference and range are the constants rates.py uses."""
+    with np.load(
+        pathlib.Path(__file__).parents[1] / "alkalichi" / "data" / TRANSFER_KERNEL_FILE
+    ) as data:
+        assert float(data["reference_temperature"]) == TRANSFER_REFERENCE_TEMPERATURE
+        assert tuple(data["temperature_range"]) == TRANSFER_TEMPERATURE_RANGE
