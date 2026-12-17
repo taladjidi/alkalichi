@@ -18,7 +18,7 @@ device float64 check against the CPU library's (the Metal library's choice).
 - Machine: RTX 3050 8 GB (20 SMs; 9.1 TFLOPS float32, 0.14 TFLOPS float64 at 1:64, 224 GB/s),
   Ryzen 3 4100 (PCIe 3.0 x8 to the card), one job at a time through the box's queue; a disk
   rsync outside the queue held the load average at 5 to 10 (each run's first line).
-- Raw output: [2026-12-12-radial-cuda.log](2026-12-12-radial-cuda.log).
+- Raw output: [2026-12-12-radial-cuda.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-cuda.log).
 
 ## Result
 

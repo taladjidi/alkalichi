@@ -4,10 +4,10 @@ What one warm `slab_solve` of the fit's radial pair march spends, on the M3 Max,
 38cbf03: Python, the library's host stages, each GPU kernel against the roofline, the round
 trips, the float64 check, and what lockstep costs. Nothing is optimised here; the levers at the
 end are ranked by ceiling only. Raw output, trimmed:
-[2026-12-12-radial-metal-profile.log](2026-12-12-radial-metal-profile.log) (summaries over all
+[2026-12-12-radial-metal-profile.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-metal-profile.log) (summaries over all
 199 warm solves, closed forms, late-slab attribution),
-[-stock](2026-12-12-radial-metal-profile-stock.log), [-instr](2026-12-12-radial-metal-profile-instr.log)
-and [-passes](2026-12-12-radial-metal-profile-passes.log) (every slab line; the library's `prof`
+[-stock](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-metal-profile-stock.log), [-instr](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-metal-profile-instr.log)
+and [-passes](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-metal-profile-passes.log) (every slab line; the library's `prof`
 lines of slabs 3, 100 and 190 only).
 
 ## Configuration

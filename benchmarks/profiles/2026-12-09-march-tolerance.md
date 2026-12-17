@@ -13,7 +13,7 @@ recorded. These are the calls and seconds of both, re-measured.
   `sigma_vc`. Ranges are its three slab records (slabs 3 to 5).
 - Machine: Apple M3 Max, one run each through the Mac's job queue, at a load average of
   7.7 (1e-5) and 10.5 (1e-6) at the start, left by the job before them.
-- Raw output: [2026-12-09-march-tolerance.log](2026-12-09-march-tolerance.log).
+- Raw output: [2026-12-09-march-tolerance.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-09-march-tolerance.log).
 
 ## Result
 

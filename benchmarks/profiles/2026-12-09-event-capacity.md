@@ -14,7 +14,7 @@ holds. With 4 slots every step of 10³ atoms or more was replayed; this compares
 - Machines: Apple M3 Max, 16 threads, at a load average of 6.8 at the start (left by the
   job before it); Ryzen 3 4100, 8 threads, at 1.3. JAX 0.12.1 on the CPU, one run each.
   Not measured with JAX on a GPU.
-- Raw output: [2026-12-09-event-capacity.log](2026-12-09-event-capacity.log).
+- Raw output: [2026-12-09-event-capacity.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-09-event-capacity.log).
 
 ## Result
 

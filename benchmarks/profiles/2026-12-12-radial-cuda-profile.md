@@ -28,20 +28,20 @@ repeat them.
 - Wall split: a one-off driver (not in the repository) marches the pair and times, per slab,
   the propagation, `solved_chi`, `chi_maps`, the library call and the Python layers around it,
   with the library's `stage_ms` and operator calls. The slab wall is the time between two
-  consecutive `solved_chi` starts. Log: [wall](2026-12-12-radial-cuda-profile-wall.log).
+  consecutive `solved_chi` starts. Log: [wall](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-cuda-profile-wall.log).
 - Sub-stages: an instrumented build (not in the repository) puts a mark between every step of
   `solve()`: host milliseconds between marks, each after a `cudaStreamSynchronize` when
   `ALKALICHI_PROF_SYNC` is set, plus NVTX ranges; the same build reports the classes active at
   each lockstep cycle and every class's calls and cycles. Log:
-  [substages](2026-12-12-radial-cuda-profile-substages.log).
+  [substages](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-cuda-profile-substages.log).
 - Timeline: `nsys --trace=cuda,nvtx,osrt` over all 200 slabs on the instrumented build without
   syncs; the sqlite export is cut per slab by the driver's NVTX range "slab i" (kernels by
   name and grid, copies, API calls, GPU busy and idle, kernels per lockstep cycle). Log:
-  [nsys](2026-12-12-radial-cuda-profile-nsys.log), with `nsys stats` of the whole run.
+  [nsys](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-cuda-profile-nsys.log), with `nsys stats` of the whole run.
 - Kernels: `ncu --clock-control none`, sections SpeedOfLight, Occupancy, LaunchStats,
   MemoryWorkloadAnalysis, on every kernel of slab 4 (519 launches, a warm two-cycle slab),
   metrics weighted by duration so that the near-empty launches of finished classes weigh
-  little. Closed forms of flops and bytes in the same log: [ncu](2026-12-12-radial-cuda-profile-ncu.log).
+  little. Closed forms of flops and bytes in the same log: [ncu](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-radial-cuda-profile-ncu.log).
 - Device memory: `nvidia-smi` every 50 ms over a 20-slab stock run (end of the nsys log).
 
 Distortion: the slab wall medians are 74.60 / 156.66 / 113.91 ms stock, 73.94 / 158.20 / 113.95

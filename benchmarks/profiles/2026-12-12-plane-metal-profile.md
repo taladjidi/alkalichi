@@ -5,12 +5,12 @@ What the warm plane two-beam `slab_solve` of the fit's NLSE march spends on the 
 trips and lanes, why the operator calls double after the first 50 slabs, the exit slabs, and a
 non-deterministic run that ended on the CPU. Nothing is optimised here: the levers at the end are
 measured as variants of the replay or bounded by closed forms. Raw output, trimmed:
-[2026-12-12-plane-metal-profile.log](2026-12-12-plane-metal-profile.log) (every run's summary, the
+[2026-12-12-plane-metal-profile.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-plane-metal-profile.log) (every run's summary, the
 per-window analysis, the closed forms, the coarse-grid error),
-[-stock](2026-12-12-plane-metal-profile-stock.log) (every slab line of stock1 and of the linear-start
-variant), [-instr](2026-12-12-plane-metal-profile-instr.log) (every `prof solve` line; class lines of
+[-stock](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-plane-metal-profile-stock.log) (every slab line of stock1 and of the linear-start
+variant), [-instr](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-plane-metal-profile-instr.log) (every `prof solve` line; class lines of
 slabs 30, 200, 380, and of the exit slabs in both instrumented runs) and
-[-passes](2026-12-12-plane-metal-profile-passes.log) (the `prof passes` lines of the window slabs, one
+[-passes](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-plane-metal-profile-passes.log) (the `prof passes` lines of the window slabs, one
 and two lanes).
 
 ## Configuration

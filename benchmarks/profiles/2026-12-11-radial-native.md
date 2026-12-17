@@ -19,7 +19,7 @@ that replaced it, and is the source of `RADIAL_ROW`, `RADIAL_THREADS`
   medians of `slab_solve`'s `stage_ms` over the same calls.
 - Machine: Apple M3 Max, 16 threads, one run each through the Mac's job queue. Load average
   at the start: 5.9 to 8.1 from other sessions for the 2048 rows, 1.9 for 4096 and 8192.
-- Raw output: [2026-12-11-radial-native.log](2026-12-11-radial-native.log).
+- Raw output: [2026-12-11-radial-native.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-radial-native.log).
 
 ## Result
 
@@ -57,7 +57,7 @@ form (`native/cpu/hierarchical.cpp`), inverts only the table nodes the window to
 keeps the drive table between slabs, runs on 10 threads (`RADIAL_THREADS`) with
 `RADIAL_ROW` = 128 and sweeps in chunks of 2048. Same march and machine as above, 20 slabs
 at every size, one run each through the job queue, load average 3.2 to 9.1 at the starts.
-Raw output of the 4096 to 16384 rows: [2026-12-11-radial-hodlr.log](2026-12-11-radial-hodlr.log).
+Raw output of the 4096 to 16384 rows: [2026-12-11-radial-hodlr.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-radial-hodlr.log).
 The 2048 row is an earlier run of the same patches: `native` on 272f57f plus the series
 (load 5.1), `jax` on 8751c54 (load 4.6 to 5.0; the JAX path is the same code).
 
@@ -81,7 +81,7 @@ The `native` warm slab by stage (ms, medians):
 
 `RADIAL_THREADS` and `RADIAL_ROW` come from this sweep at 2048 nodes (warm `slab_solve`,
 ms, one run each, load average 3.3 to 6.2, with the sweep chunk still at 8192; raw output:
-[2026-12-11-radial-hodlr-sweep.log](2026-12-11-radial-hodlr-sweep.log)):
+[2026-12-11-radial-hodlr-sweep.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-radial-hodlr-sweep.log)):
 
 | Threads | `RADIAL_ROW` 128 | 192 | 256 |
 |---|---|---|---|
@@ -94,7 +94,7 @@ ms, one run each, load average 3.3 to 6.2, with the sweep chunk still at 8192; r
 Ten threads on rows of 128 are the fastest or level with it; at 16 threads the M3 Max's
 four efficiency cores straggle in the short passes. With the chunk of 2048, 10 threads take
 46.6 and 47.6 ms and 12 threads 45.8 ms (same log). The header of
-`2026-12-11-radial-hodlr.log` prints `threads 16`, the library's default: on a radial grid
+[`2026-12-11-radial-hodlr.log`](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-radial-hodlr.log) prints `threads 16`, the library's default: on a radial grid
 the solve takes `min(RADIAL_THREADS, N_THREADS)` = 10 whatever the script prints.
 
 Two things are left open. The time per operator call triples from 4096 to 8192 nodes, for
@@ -110,7 +110,7 @@ The climb of the calls is closed by a coarse block in the preconditioner: the no
 r < `RADIAL_BLOCK_RADIUS` (0.2 mm, 0.8 of the transport length u / γ_c = 0.248 mm) are
 solved exactly per class (`ak_slab_medium.block`, ABI 27). Same march, M3 Max, 10 threads,
 load average 2.5 to 5.5, median warm slab (raw output:
-[2026-12-11-radial-block.log](2026-12-11-radial-block.log), `base*` before, `own*` and
+[2026-12-11-radial-block.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-radial-block.log), `base*` before, `own*` and
 `blk*` after):
 
 | Nodes | Before, ms / calls | After, ms / calls | Block pixels |
@@ -150,7 +150,7 @@ items again with K = 1:
 | growth test in the kernel | 9.5 s | 7.5 s, both included | – | – |
 
 M3 Max, 16 threads, one run each through the job queue, nothing else queued, load average
-4.0 at the second. Raw output: [2026-12-11-table-growth.log](2026-12-11-table-growth.log).
+4.0 at the second. Raw output: [2026-12-11-table-growth.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-table-growth.log).
 Without the library the JAX path keeps the numpy test.
 
 ## Classes at once: lanes
@@ -178,7 +178,7 @@ on one thread, so an operator call costs about 25 % more beside nine others (0.7
 and the longest class (18 to 23 calls, 17 to 23 ms) is the floor from 12 lanes on. Sixteen
 lanes take the efficiency cores for 1.5 to 2 ms more and are not the default. The plane solve
 is unchanged (one lane on an FFT slab; `bench_slab_march.py --window 256 --method native
---tolerance 1e-5` within 2 %). Raw output: [2026-12-11-solve-lanes.log](2026-12-11-solve-lanes.log).
+--tolerance 1e-5` within 2 %). Raw output: [2026-12-11-solve-lanes.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-solve-lanes.log).
 
 ## The radial solve on the Apple GPU (`method="metal"`)
 
@@ -213,7 +213,7 @@ cycles, so its float32 residual stalls near 7.55e-6 of the reference, just above
 7.5e-6. The fourth row (100 mW, waist 1.7 mm) passes, 33 s against 38 s a pair. The solve has no
 float64 refinement to get below that floor (it has one since the same night, last section).
 Raw output:
-[2026-12-11-metal-radial.log](2026-12-11-metal-radial.log).
+[2026-12-11-metal-radial.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-metal-radial.log).
 
 ## The float64 check of the radial Metal solve (the same night)
 
@@ -245,4 +245,4 @@ and 10.31 s, 689 calls). The check costs 3.4 ms a slab, the stall exit gives bac
 time. Device aim and stall exit, warm median ms (fluid alone, fit-beam pair): aim = tolerance,
 no stall exit 42.4, 40.5; with it 40.2, 40.1; aim = 0.75 × tolerance, no stall exit 41.8, 39.7;
 with it 37.4, 37.6 (kept). A stall ratio of 0.9 made the fluid-alone march raise by slab 70.
-Raw output: [2026-12-11-metal-radial-f64.log](2026-12-11-metal-radial-f64.log).
+Raw output: [2026-12-11-metal-radial-f64.log](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-11-metal-radial-f64.log).
