@@ -19,13 +19,13 @@ import platform
 import numpy as np
 from alkalichi import native
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
-from alkalichi.doppler import doppler_mesh
+from alkalichi.doppler import velocity_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
-    default_velocity_points,
     rabi_frequency,
+    voigt_target,
 )
 from alkalichi.table import (
     INTENSITY_MAX,
@@ -109,16 +109,14 @@ def setup_flops(ne: int, no: int, ke: int, k: int) -> int:
 
 
 def _inputs(detuning: float, points_per_decade: int) -> tuple:
-    """Plan id, class thetas, weights, Rabi nodes and sector sizes of the owner cell."""
+    """Plan id, class thetas, weights, Rabi nodes and sector sizes of the owner cell. The classes are the weak-field default mesh (doppler.velocity_mesh), before a table's chi(I) check."""
     basis = production_basis()
     reference = DEFAULT_DETUNING_REFERENCE
     line = DETUNING_REFERENCES[reference].line
     delta = core_detuning(basis, detuning, reference)
     rates = collision_rates(basis, line, T_OWNER, WAIST)
     tolerance = doppler_tolerance(basis.wavelength[line])
-    nodes, weights = doppler_mesh(
-        default_velocity_points(basis, line, rates, delta, tolerance)
-    )
+    nodes, weights = velocity_mesh([voigt_target(basis, line, rates, delta, tolerance)])
     sup = build_superoperators(basis)
     arrays = native.system_arrays(sup, line, basis)
     sizes = (

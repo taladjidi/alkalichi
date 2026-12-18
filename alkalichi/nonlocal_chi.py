@@ -42,7 +42,6 @@ from alkalichi.ballistic import (
 )
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, VELOCITY_CHANGING_CROSS_SECTION
-from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     build_superoperators,
     component_transfer,
@@ -1563,7 +1562,7 @@ def _jax_state(
             medium.transport.rate,
         )
         if medium.transport.axial_redistribution:
-            weights = doppler_mesh(medium.table.n_velocity)[1]
+            weights = medium.table.weights
             mixing = jnp.asarray(weights / np.sum(weights))
             solution, residual = _solve_mixed(
                 *arguments,
@@ -2600,8 +2599,8 @@ class PhotonSide(NamedTuple):
         emission: Voigt emission weights of each component (trapping.voigt_emission).
         chords: S(s) of each component (trapping.chord_table) up to 2 R W / p_th,F, the
             longest bleached flight: b_F = a_F / p_th,F <= W / p_th,F, a_F <= 1 per atom
-            in each class and W the sum of the Doppler weights (doppler_mesh, 1 + 1e-4
-            from 13 classes, 3.385 at 3).
+            in each class and W the sum of the Doppler weights (table.weights; 1 + 1e-4
+            from 13 uniform classes, 3.385 at 3).
         transfer: q C[G, F]: component_transfer times q = Gamma / (Gamma + Gamma_loc), the
             share of excited atoms that decay before the table's local rate replaces them.
         thermal: Thermal population p_th,F of each ground F, (n_F,).
@@ -2736,7 +2735,7 @@ def _photon_side(
     radius = _photon_radii(photon_nodes, cell_radius)
     pixels, annuli = _photon_pixels(grid, radius, cell_radius)
     decay_rate = trapped.decay_rate
-    reach = 2 * cell_radius * float(np.sum(doppler_mesh(table.n_velocity)[1]))
+    reach = 2 * cell_radius * float(np.sum(table.weights))
     return PhotonSide(
         trapped=trapped,
         cell_radius=cell_radius,

@@ -147,7 +147,8 @@ nodes suffice.
 ## The velocity mesh
 
 alkalichi computes this integral with the trapezoid rule on $x \in [-6, 6]$
-({func}`alkalichi.doppler.doppler_mesh`),
+({func}`alkalichi.doppler.doppler_mesh`; near resonance the default mesh is graded, see
+the last section),
 
 $$
 \chi \simeq \sum_{j=-(n-1)/2}^{(n-1)/2} w_j\,\chi_{u x_j}, \qquad
@@ -257,3 +258,49 @@ print(f"tolerance |delta chi| = {tolerance:.2e}")
 The estimate is built from the weak-field limit. The test
 [`test_default_mesh_nonlinear`](https://github.com/taladjidi/alkalichi/blob/103d8cdfbde415be0eefdef160706a918f91dafa/tests/test_susceptibility.py#L180)
 checks that the same mesh also meets the tolerance at saturating intensity.
+
+## Near resonance: a graded mesh
+
+Near resonance the uniform mesh spends its nodes where nothing happens: the spacing
+$\approx y/3$ that one Lorentzian of half width $y = \gamma_\perp/ku \approx 0.02$ needs is
+kept over the whole of $x \in [-6, 6]$: 1687 nodes at −0.25 GHz. The default mesh there is
+graded instead ({func}`alkalichi.doppler.graded_mesh`): a trapezoid rule in the variable
+
+$$
+t(x) = x + \sum_r \operatorname{asinh}\frac{x - x_r}{y},
+\qquad
+\frac{dt}{dx} = 1 + \sum_r \frac{1}{\sqrt{(x - x_r)^2 + y^2}},
+$$
+
+with $x_r$ the poles of the weak-field lines inside the mesh. Uniform steps in $t$ are
+steps in $x$ that shrink to a fraction of $y$ on each pole and grow in proportion to the
+distance from it, so each Lorentzian is as smooth in $t$ as the Gaussian is, and the rule
+keeps the geometric convergence of the trapezoid. The weights are
+$w_j = h_t\,e^{-x_j^2} / (\sqrt{\pi}\,dt/dx)$, halved at the two ends.
+
+The size is set in two steps.
+
+1. {func}`alkalichi.doppler.velocity_mesh` takes the smallest size whose weak-field
+   $\chi(0)$ is within the tolerance of its exact value, the Faddeeva closed form of the
+   Voigt profile ({func}`alkalichi.doppler.voigt_error`), and adds a quarter. The uniform
+   mesh is kept when it is not larger, which is the case from about −2 GHz outward.
+2. $\chi(0)$ does not bound the error at high intensity: a light-shifted feature of width
+   $y$ can sit between the poles, as on the F = 1 line (+6.8 GHz from `F2_F3p`) between
+   $10^4$ and $3 \times 10^5$ W/m². The table builders therefore compare $\chi(I)$, from
+   the pole table at 64 intensities per decade, on the mesh of $n$ nodes and on the mesh
+   of $2n - 1$ nodes (the same nodes plus the midpoints in $t$), and double the mesh while
+   the two differ by more than the tolerance. The check needs the native pole table;
+   without it (extension not built, excitation transfer on) the default stays uniform.
+
+| Detuning from `F2_F3p` | Uniform | Default |
+|---|---|---|
+| −2 GHz | 23 | 23 (uniform) |
+| −1 GHz | 1315 | 99 |
+| −0.25 GHz | 1687 | 127 |
+| 0 GHz | 1701 | 127 |
+| +6.8 GHz | 1603 | 465 (doubled twice) |
+
+(Rb87 D2, 150 °C, tier-1 rates at a 2.23 mm waist; the counts of
+`tests/test_table.py::test_default_mesh_near_resonance`, which also checks $\chi(I)$ against
+a uniform mesh of 8001 nodes.) An explicit `n_velocity` always gives the uniform mesh.
+{func}`~alkalichi.pumping.build_two_beam_table` keeps the uniform default.

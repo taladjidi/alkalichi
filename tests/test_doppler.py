@@ -1,13 +1,15 @@
-"""Checks of the Doppler trapezoid mesh: Gaussian moments, the point-count criterion and input validation."""
+"""Checks of the Doppler meshes: Gaussian moments, the point-count criterion, the graded default and input validation."""
 
 import math
 
 import numpy as np
 import pytest
 from alkalichi.doppler import (
+    VoigtTarget,
     convolution_grid,
     doppler_mesh,
     quadrature_error,
+    velocity_mesh,
     velocity_points,
 )
 from scipy.special import wofz
@@ -25,6 +27,19 @@ UNREACHABLE = {
     "tolerance": 1e-30,
 }  # rad/s, rad/s, -; no mesh up to MAX_POINTS resolves y = 1e-6 to 1e-30
 CENTRES_HZ = (0.0, -0.5e9, 1e9, -2e9)  # Lorentzian centres, Hz; resonance to wing
+GRADED_CENTRES_HZ = (
+    0.0,
+    -0.5e9,
+)  # Lorentzian centres, Hz; near resonance the default is graded
+GRADED_RATIO = 10  # trapezoid / graded nodes, at least; measured 2051 / 79 (0 Hz), 1891 / 74 (-0.5 GHz)
+# Gaussian moments of the graded mesh: measured 2.0e-9 worst (x^2, 0 Hz); the 19-node wing trapezoid has 9.8e-9
+GRADED_MOMENT_ATOL = 1e-8
+NEST_ATOL = 1e-9  # x; the map inversion is good to GRADED_INVERSE_ATOL = 1e-10
+NEST_RTOL = 1e-6  # nodes agree to 1e-10 and the weight varies on the scale y = 0.0227
+DOUBLINGS_TO_UNIFORM = (
+    5  # the graded size, about 130, times 2^5 exceeds the 2051-node trapezoid
+)
+WING_CENTRE_HZ = -2e9  # Hz; in the wing the trapezoid is smaller and stays the default
 GRID_SPAN = (-3e9, 3e9)  # Hz; laser detunings of the convolution check
 GRID_POINTS_PER_WIDTH = 8  # grid nodes per half width; the docs use 2 (7.2e-6 relative)
 GRID_TOLERANCE = (
@@ -40,14 +55,12 @@ def test_gaussian_moments(n):
     assert np.sum(w * x**2) == pytest.approx(0.5, abs=1e-13)
 
 
-def _voigt_error(n_points, centre):
-    """|trapezoid - exact| of k u <1 / (centre - k u x + i gamma_perp)>, exact by Faddeeva w."""
-    x, w = doppler_mesh(n_points)
-    trapezoid = DOPPLER_WIDTH * np.sum(
-        w / (centre - DOPPLER_WIDTH * x + 1j * GAMMA_PERP)
-    )
+def _voigt_error(mesh, centre):
+    """|mesh average - exact| of k u <1 / (centre - k u x + i gamma_perp)>, exact by Faddeeva w."""
+    x, w = mesh
+    average = DOPPLER_WIDTH * np.sum(w / (centre - DOPPLER_WIDTH * x + 1j * GAMMA_PERP))
     exact = -1j * math.sqrt(math.pi) * wofz((centre + 1j * GAMMA_PERP) / DOPPLER_WIDTH)
-    return abs(trapezoid - exact)
+    return abs(average - exact)
 
 
 @pytest.mark.parametrize("centre_hz", CENTRES_HZ)
@@ -56,10 +69,46 @@ def test_velocity_points_meets_voigt_closed_form(centre_hz):
     centre = np.array([2 * math.pi * centre_hz])
     amplitude = np.array([DOPPLER_WIDTH])
     n = velocity_points(centre, amplitude, GAMMA_PERP, DOPPLER_WIDTH, TOLERANCE)
-    assert _voigt_error(n, centre[0]) <= TOLERANCE
-    assert _voigt_error(n - 2, centre[0]) > TOLERANCE / 2
+    assert _voigt_error(doppler_mesh(n), centre[0]) <= TOLERANCE
+    assert _voigt_error(doppler_mesh(n - 2), centre[0]) > TOLERANCE / 2
     estimate = quadrature_error(n, centre, amplitude, GAMMA_PERP, DOPPLER_WIDTH)
-    assert ESTIMATE_BAND[0] <= _voigt_error(n, centre[0]) / estimate <= ESTIMATE_BAND[1]
+    error = _voigt_error(doppler_mesh(n), centre[0])
+    assert ESTIMATE_BAND[0] <= error / estimate <= ESTIMATE_BAND[1]
+
+
+def _unit_target(centre_hz):
+    """One unit-amplitude Lorentzian of the owner cell, centred at centre_hz."""
+    centre = np.array([2 * math.pi * centre_hz])
+    return VoigtTarget(
+        centre, np.array([DOPPLER_WIDTH]), GAMMA_PERP, DOPPLER_WIDTH, TOLERANCE
+    )
+
+
+@pytest.mark.parametrize("centre_hz", GRADED_CENTRES_HZ)
+def test_velocity_mesh_graded_near_resonance(centre_hz):
+    """Near resonance the default mesh is graded, converged and GRADED_RATIO times smaller.
+
+    Its weights are positive, its Gaussian moments are 1, 0, 1/2 within GRADED_MOMENT_ATOL,
+    and it meets the Voigt closed form within TOLERANCE.
+    """
+    target = _unit_target(centre_hz)
+    x, w = velocity_mesh([target])
+    assert np.all(w > 0)
+    assert np.sum(w) == pytest.approx(1.0, abs=GRADED_MOMENT_ATOL)
+    assert np.sum(w * x) == pytest.approx(0.0, abs=GRADED_MOMENT_ATOL)
+    assert np.sum(w * x**2) == pytest.approx(0.5, abs=GRADED_MOMENT_ATOL)
+    error = _voigt_error((x, w), target.centres[0])
+    assert error <= TOLERANCE
+    assert velocity_points(*target) >= GRADED_RATIO * x.size
+
+
+def test_velocity_mesh_wing_is_trapezoid():
+    """In the wing the trapezoid of velocity_points is smaller and is returned as is."""
+    target = _unit_target(WING_CENTRE_HZ)
+    x, w = velocity_mesh([target])
+    expected = doppler_mesh(velocity_points(*target))
+    np.testing.assert_array_equal(x, expected[0])
+    np.testing.assert_array_equal(w, expected[1])
 
 
 def test_velocity_points_out_of_range():
@@ -106,3 +155,23 @@ def test_convolution_grid_matches_voigt():
 def test_convolution_grid_invalid(step, width, span):
     with pytest.raises(ValueError, match="need finite step > 0"):
         convolution_grid(span, step, width)
+
+
+@pytest.mark.parametrize("centre_hz", GRADED_CENTRES_HZ)
+def test_velocity_mesh_doubling_nests(centre_hz):
+    """One doubling gives 2 n - 1 nodes: the nodes of the mesh of n, with half their weight, and the midpoints in t."""
+    target = _unit_target(centre_hz)
+    base = velocity_mesh([target])
+    finer = velocity_mesh([target], 1)
+    assert finer[0].size == 2 * base[0].size - 1
+    np.testing.assert_allclose(finer[0][::2], base[0], rtol=0, atol=NEST_ATOL)
+    np.testing.assert_allclose(finer[1][::2], base[1] / 2, rtol=NEST_RTOL, atol=0)
+
+
+def test_velocity_mesh_doubled_to_uniform():
+    """Doubled until it reaches the uniform count, the mesh is the uniform trapezoid."""
+    target = _unit_target(0.0)
+    x, w = velocity_mesh([target], DOUBLINGS_TO_UNIFORM)
+    expected = doppler_mesh(velocity_points(*target))
+    np.testing.assert_array_equal(x, expected[0])
+    np.testing.assert_array_equal(w, expected[1])

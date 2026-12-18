@@ -24,7 +24,7 @@ from alkalichi.constants import (
     TRANSFER_LINE,
     VACUUM_PERMITTIVITY,
 )
-from alkalichi.doppler import velocity_points
+from alkalichi.doppler import VoigtTarget, velocity_points
 from alkalichi.liouvillian import (
     FINE_STRUCTURE_LEVELS,
     FINE_STRUCTURE_TERMS,
@@ -1350,10 +1350,10 @@ def transfer_fixed_point(
     return TransferFixedPoint(state.field, state.steps, converged)
 
 
-def default_velocity_points(
+def voigt_target(
     basis: Basis, line: str, rates: Rates, delta, tolerance: float
-) -> int:
-    """Smallest Doppler mesh whose weak-field chi(0) quadrature error is at most tolerance.
+) -> VoigtTarget:
+    """The weak-field chi(0) of the line as a Lorentzian sum (the Voigt limit), with its tolerance.
 
     Each ground-excited pair (g, e) of the line is a Lorentzian of half width
     gamma_perp = (Gamma + Gamma_self) / 2 + Gamma_t centred at delta - (E_e - E_g), with
@@ -1367,7 +1367,7 @@ def default_velocity_points(
         tolerance: Largest accepted |delta chi|.
 
     Returns:
-        Odd number of Doppler nodes, from velocity_points.
+        The VoigtTarget of the line.
     """
     energy = np.asarray(basis.energy)
     ground = np.asarray(basis.ground)
@@ -1381,13 +1381,33 @@ def default_velocity_points(
     gamma_perp = (basis.decay_rate[line] + float(rates.self_broadening)) / 2 + float(
         rates.transit
     )
-    return velocity_points(
+    return VoigtTarget(
         centres.ravel(),
         0.5 * prefactor * strengths.ravel(),
         gamma_perp,
         float(rates.doppler_width),
         tolerance,
     )
+
+
+def default_velocity_points(
+    basis: Basis, line: str, rates: Rates, delta, tolerance: float
+) -> int:
+    """Smallest uniform Doppler mesh whose weak-field chi(0) quadrature error is at most tolerance.
+
+    velocity_points of the line's voigt_target: the uniform candidate of doppler.velocity_mesh.
+
+    Args:
+        basis: Level basis of the isotope.
+        line: "D1" or "D2".
+        rates: Collision and Doppler rates.
+        delta: Core detuning of the laser at rest, rad/s.
+        tolerance: Largest accepted |delta chi|.
+
+    Returns:
+        Odd number of Doppler nodes, from velocity_points.
+    """
+    return velocity_points(*voigt_target(basis, line, rates, delta, tolerance))
 
 
 def _coherence_first(rabi, *, sup: SuperOperators, line: str, detuning, rates: Rates):

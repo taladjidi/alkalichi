@@ -63,6 +63,18 @@ DEFAULT_VELOCITY = {
     -5e9: 17,
     0.0: 1701,
 }  # measured, Zeeman; doppler_tolerance 6.78e-11 (DOPPLER_SAFETY 1.15)
+GRADED_VELOCITY = {
+    0.0: 127,
+    -0.25e9: 127,
+    -1e9: 99,
+    6.8e9: 465,
+}  # measured, Zeeman; graded default classes, where the trapezoid takes 1701, 1687 and 1315; at +6.8 GHz the chi(I) check doubled the mesh
+MESH_DETUNING = -0.25e9  # Hz; near resonance, where the default mesh is graded
+TRAPPING_DETUNING = 6.8e9  # Hz; the F=1 line, where the chi(I) check doubles the mesh
+TRAPPING_PAIR = (1e6, 2e6)  # s^-1 per ground F; any nonzero pair
+REFERENCE_VELOCITY = (
+    8001  # converged trapezoid; agrees with 6001 nodes to 2.7e-15 in chi
+)
 # Every build is pinned to the CPU devices, so the results do not depend on the machine.
 CPU = jax.devices("cpu")
 SMALL_DENSITY = 8  # points per decade of the quick tables; 49 nodes over 1-1e6 W/m^2
@@ -80,8 +92,8 @@ POLES_FLOAT32_BAND = (
     5e-9,
 )  # same for the native float32 pole table; measured 5.18e-10 (M3 Max), x10 either way
 RESONANCE = 0.0  # Hz from F2_F3p; on resonance some classes take the LU fallback of the pole setup
-RESONANCE_VELOCITY = 201  # Doppler nodes of the on-resonance comparison; the default 1701 costs 3.9 s in "direct"
-RESONANCE_RTOL = 2e-11  # relative per node, poles vs direct at 0 GHz; measured 2.19e-12 at the default 1701 classes
+RESONANCE_VELOCITY = 201  # Doppler nodes of the on-resonance comparison; the 1701-node trapezoid costs 3.9 s in "direct"
+RESONANCE_RTOL = 2e-11  # relative per node, poles vs direct at 0 GHz; measured 2.19e-12 at 1701 uniform classes
 GPU_VELOCITY = 21  # Doppler nodes of the GPU batch-size default check
 GPU_BATCH = 64  # GPU_MATRICES_PER_STEP 1344 / 21
 EXACT_NODES = (0, 24, 48)  # first, middle and last node of a 49-node table
@@ -249,19 +261,63 @@ def test_default_method_is_poles(table):
     assert table.method == "poles"
 
 
-def test_default_mesh_on_resonance():
-    """Without n_velocity the mesh is default_velocity_points: 1701 classes on resonance."""
-    table = (
-        build_chi_table(
-            T_OWNER, WAIST, RESONANCE, points_per_decade=SMALL_DENSITY, devices=CPU[:1]
-        )
-        if native.available()
-        else None
-    )
-    if table is None:
-        pytest.skip("1701 classes cost 3.9 s without the native extension")
+@pytest.mark.parametrize(("detuning", "n_velocity"), GRADED_VELOCITY.items())
+def test_default_mesh_near_resonance(detuning, n_velocity):
+    """Without n_velocity the mesh near resonance is graded, and its chi is converged.
+
+    The count is the mesh of table._velocity_mesh; chi stays within doppler_tolerance of the
+    REFERENCE_VELOCITY trapezoid at chi_zero and at every node up to 1e6 W/m^2.
+    """
+    if not native.available():
+        pytest.skip(f"{REFERENCE_VELOCITY} classes need the native pole table")
     else:
-        assert table.n_velocity == DEFAULT_VELOCITY[RESONANCE]
+        build = {"points_per_decade": SMALL_DENSITY, "devices": CPU[:1]}
+        table = build_chi_table(T_OWNER, WAIST, detuning, **build)
+        reference = build_chi_table(
+            T_OWNER, WAIST, detuning, n_velocity=REFERENCE_VELOCITY, **build
+        )
+        tolerance = doppler_tolerance(ZEEMAN.wavelength["D2"])
+        assert table.n_velocity == n_velocity
+        assert abs(table.chi_zero - reference.chi_zero) <= tolerance
+        assert np.max(np.abs(table.chi - reference.chi)) <= tolerance
+
+
+def _mesh_call(detuning, rates):
+    """table._velocity_mesh at the default count, on ZEEMAN D2 with the given rates."""
+    return table_module._velocity_mesh(
+        None,
+        basis=ZEEMAN,
+        sup=_SUP,
+        line="D2",
+        rates=rates,
+        delta=core_detuning(ZEEMAN, detuning, table_module.DEFAULT_DETUNING_REFERENCE),
+        intensity_range=(table_module.INTENSITY_MIN, table_module.INTENSITY_MAX),
+    )
+
+
+def test_default_mesh_without_pole_table(monkeypatch):
+    """Without the native pole table the default mesh is the uniform trapezoid of default_velocity_points."""
+    monkeypatch.setattr(native, "available", lambda: False)
+    delta = core_detuning(
+        ZEEMAN, MESH_DETUNING, table_module.DEFAULT_DETUNING_REFERENCE
+    )
+    tolerance = doppler_tolerance(ZEEMAN.wavelength["D2"])
+    expected = doppler_mesh(
+        default_velocity_points(ZEEMAN, "D2", _RATES, delta, tolerance)
+    )
+    x, w = _mesh_call(MESH_DETUNING, _RATES)
+    np.testing.assert_array_equal(x, expected[0])
+    np.testing.assert_array_equal(w, expected[1])
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_default_mesh_ignores_trapping():
+    """The chi(I) check runs at trapping 0: a trapped table gets the mesh of its R = 0 table."""
+    trapped = _RATES._replace(trapping=jnp.asarray(TRAPPING_PAIR))
+    free = _mesh_call(TRAPPING_DETUNING, _RATES)
+    held = _mesh_call(TRAPPING_DETUNING, trapped)
+    np.testing.assert_array_equal(held[0], free[0])
+    np.testing.assert_array_equal(held[1], free[1])
 
 
 @pytest.mark.parametrize(

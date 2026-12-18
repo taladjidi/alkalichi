@@ -309,11 +309,12 @@ slope $\tfrac12\operatorname{Re}\,\mathrm{d}\chi/\mathrm{d}I$ and $\alpha_0 = k\
 from alkalichi.susceptibility import intensity_slope
 from alkalichi.table import build_chi_table, table_intensities
 
-table = build_chi_table(TEMPERATURE, WAIST, REFERENCE_DETUNING, points_per_decade=TABLE_POINTS_PER_DECADE)
+n_table = default_velocity_points(basis, "D2", rates, core_detuning(basis, REFERENCE_DETUNING), doppler_tolerance(basis.wavelength["D2"]))
+table = build_chi_table(TEMPERATURE, WAIST, REFERENCE_DETUNING, points_per_decade=TABLE_POINTS_PER_DECADE, n_velocity=n_table)
 intensity = table_intensities(table.intensity_min, table.intensity_max, table.n_points)
 slope = complex(intensity_slope(
     basis=basis, sup=sup, line="D2", delta=core_detuning(basis, REFERENCE_DETUNING), rates=rates,
-    mesh=tuple(jnp.asarray(a) for a in doppler_mesh(table.n_velocity))))
+    mesh=tuple(jnp.asarray(a) for a in doppler_mesh(n_table))))
 delta_n = 0.5 * (table.chi.real - table.chi_zero.real)
 n2 = 0.5 * slope.real
 saturation_index = intensity / (n2 * intensity / delta_n - 1)

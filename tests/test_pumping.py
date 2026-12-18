@@ -1,5 +1,7 @@
 import dataclasses
+import math
 from typing import Any
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -9,7 +11,7 @@ from alkalichi import native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import ISOTOPES
-from alkalichi.doppler import doppler_mesh
+from alkalichi.doppler import doppler_mesh, velocity_mesh, velocity_points
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
@@ -37,8 +39,14 @@ from alkalichi.susceptibility import (
     core_detuning,
     linear_susceptibility,
     susceptibility,
+    voigt_target,
 )
-from alkalichi.table import production_basis
+from alkalichi.table import (
+    INTENSITY_MAX,
+    build_chi_table,
+    doppler_tolerance,
+    production_basis,
+)
 from conftest import (
     CHI_SLACK,
     OWNER_DETUNING as DETUNING,
@@ -48,6 +56,7 @@ from conftest import (
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     gaussian,
 )
+from scipy.special import wofz
 
 NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 ISOTOPE_RTOL = (
@@ -92,6 +101,7 @@ NEW_SHAPE_TABLE_COMPILES = (
 )
 
 TRAPPED_NODES = 21  # Chebyshev nodes per rate of the TrappedTable fixture (the default)
+MESH_COUNT_NODES = 3  # Chebyshev nodes per rate: small, the count of mesh decisions does not depend on it
 TRAPPED_GRID: dict[str, Any] = {
     "intensity_min": 1e3,
     "intensity_max": 1e6,
@@ -167,7 +177,9 @@ def _local_chi(table, node):
     """Tier-2 chi with no transport: p_j = -S_j^-1 s per class."""
     populations = np.linalg.solve(
         table.generator[node],
-        -np.broadcast_to(table.source, (N_VELOCITY, table.source.size))[..., None],
+        -np.broadcast_to(table.source, (table.n_velocity, table.source.size))[
+            ..., None
+        ],
     )[..., 0]
     readout = np.einsum("vg,vg->v", table.readout[node], populations)
     trace = np.einsum("vg,vg->v", table.trace[node], populations)
@@ -256,6 +268,63 @@ def test_zero_node_readout_is_linear_susceptibility():
     assert complex(np.sum(TABLE.readout[0] @ TABLE.thermal)) == pytest.approx(
         expected, rel=1e-12
     )
+
+
+NEAR_RESONANCE = (
+    -0.25e9
+)  # Hz from F2_F3p; the default mesh is graded here (127 classes, trapezoid 1687)
+REFERENCE_VELOCITY = (
+    8001  # converged trapezoid; agrees with 6001 nodes to 2.7e-15 in chi
+)
+
+
+def test_default_mesh_near_resonance():
+    """The default table near resonance carries the graded mesh of velocity_mesh.
+
+    Its I = 0 readout is the closed-form Voigt sum chi(0) = i sqrt(pi) / (k u) sum_r a_r
+    w((c_r + i gamma_perp) / (k u)), w the Faddeeva function, and its tier-2 chi is the
+    converged tier-1 chi at every node up to INTENSITY_MAX, both within doppler_tolerance.
+    """
+    if not native.available():
+        pytest.skip(f"{REFERENCE_VELOCITY} classes need the native pole table")
+    else:
+        grid = {
+            "intensity_min": 1e5,
+            "intensity_max": INTENSITY_MAX,
+            "points_per_decade": 1,
+        }
+        table = build_pumping_table(
+            TEMPERATURE, NEAR_RESONANCE, local_rate=TRANSIT, rates=RATES, **grid
+        )
+        tolerance = doppler_tolerance(BASIS.wavelength["D2"])
+        target = voigt_target(
+            BASIS, "D2", RATES, core_detuning(BASIS, NEAR_RESONANCE), tolerance
+        )
+        velocities, weights = velocity_mesh([target])
+        np.testing.assert_array_equal(table.velocities, velocities)
+        np.testing.assert_array_equal(table.weights, weights)
+        assert table.n_velocity == velocities.size < velocity_points(*target)
+        ku = target.doppler_width
+        voigt = (
+            1j
+            * math.sqrt(math.pi)
+            / ku
+            * np.sum(
+                target.amplitudes * wofz((target.centres + 1j * target.gamma_perp) / ku)
+            )
+        )
+        assert abs(np.sum(table.readout[0] @ table.thermal) - voigt) <= tolerance
+        reference = build_chi_table(
+            TEMPERATURE,
+            WAIST,
+            NEAR_RESONANCE,
+            rates=RATES,
+            n_velocity=REFERENCE_VELOCITY,
+            **grid,
+        )
+        tier1 = np.concatenate([[reference.chi_zero], reference.chi])
+        tier2 = [_local_chi(table, node) for node in range(table.intensities.size)]
+        assert np.max(np.abs(np.array(tier2) - tier1)) <= tolerance
 
 
 def test_generator_conserves_ground_population_without_local_rate():
@@ -459,19 +528,25 @@ def trapped():
 
 
 def _direct_build(trapped, pair, points_per_decade):
-    """build_pumping_table of the trapped table's grid edges and classes at trapping rates pair."""
+    """build_pumping_table of the trapped table's grid edges at trapping rates pair, on its own default mesh (the trapped table's)."""
     rates = collision_rates(production_basis(), "D2", TEMPERATURE, 1.0)
-    grid = dict(
-        TRAPPED_GRID,
-        points_per_decade=points_per_decade,
-        n_velocity=trapped.table.n_velocity,
-    )
+    grid = dict(TRAPPED_GRID, points_per_decade=points_per_decade)
     return build_pumping_table(
         TEMPERATURE,
         DETUNING,
         rates=rates._replace(trapping=jnp.asarray(pair)),
         **grid,
     )
+
+
+def test_trapped_table_sizes_the_mesh_once():
+    with mock.patch.object(
+        pumping, "_velocity_mesh", wraps=pumping._velocity_mesh
+    ) as sized:
+        build_trapped_table(
+            TEMPERATURE, DETUNING, count=MESH_COUNT_NODES, **TRAPPED_GRID
+        )
+    assert sized.call_count == 1
 
 
 def _probe_chi(generator, readout, trace, thermal, transit):

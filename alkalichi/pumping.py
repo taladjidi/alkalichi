@@ -15,6 +15,7 @@ PumpingTable.orbit maps them back to every sublevel.
 """
 
 import functools
+import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -31,7 +32,7 @@ from alkalichi.constants import (
     DETUNING_REFERENCES,
     SPIN_EXCHANGE_CROSS_SECTION,
 )
-from alkalichi.doppler import doppler_mesh
+from alkalichi.doppler import doppler_mesh, uniform_mesh
 from alkalichi.liouvillian import (
     SuperOperators,
     _superoperators,
@@ -55,13 +56,15 @@ from alkalichi.susceptibility import (
     dark_transfer_field,
     rabi_frequency,
     transfer_fixed_point,
+    voigt_target,
 )
 from alkalichi.table import (
     INTENSITY_MAX,
     INTENSITY_MIN,
     _check_cell,
     _check_converged,
-    _default_n_velocity,
+    _velocity_mesh,
+    doppler_tolerance,
     production_basis,
     table_intensities,
     table_points,
@@ -218,6 +221,10 @@ class PumpingTable:
         wavelength: Vacuum wavelength of the line, m.
         resolution: Level resolution of the basis.
         n_velocity: Number of Doppler nodes.
+        velocities: Doppler nodes x = v_z / u, (n_velocity,): the uniform doppler_mesh for an
+            explicit n_velocity, else the default mesh of table._velocity_mesh (graded near resonance and checked on
+            chi(I), uniform in the wing).
+        weights: Doppler weights of the nodes, (n_velocity,); readout already carries them.
         transfer: The excitation transfer linearised about mu*(I) (TransferTerms) when the
             rates carry it (rates.transfer_field set); generator, readout and trace are then
             those at mu*(I), so using them alone freezes the local mean fields at tier 1's.
@@ -242,6 +249,8 @@ class PumpingTable:
     wavelength: float
     resolution: str
     n_velocity: int
+    velocities: np.ndarray
+    weights: np.ndarray
     transfer: TransferTerms | None = None
 
 
@@ -905,8 +914,10 @@ def build_pumping_table(
         intensity_min: Lowest positive node, W/m^2.
         intensity_max: Highest node, W/m^2; intensities above it are clamped.
         points_per_decade: Nodes per decade of intensity.
-        n_velocity: Doppler mesh size; defaults to default_velocity_points at the tier-1
-            doppler_tolerance, with Gamma_t replaced by local_rate.
+        n_velocity: Doppler mesh size: a count gives the uniform trapezoid
+            doppler_mesh(n_velocity); None (default) gives the default mesh of table._velocity_mesh
+            (graded near resonance and checked on chi(I), uniform in the wing) at the tier-1
+            doppler_tolerance, with Gamma_t replaced by local_rate. The table records the nodes and weights.
         use_reflection: Keep one population per m -> -m pair when the table is symmetric;
             False keeps every sublevel.
 
@@ -955,8 +966,9 @@ def _pumping_table(
     basis: Basis,
     rates: Rates | None,
     settings: _PumpingSettings,
+    mesh: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> PumpingTable:
-    """build_pumping_table on a given basis, after _check_cell (see there)."""
+    """build_pumping_table on a given basis, after _check_cell (see there); mesh replaces the settings' Doppler mesh (build_trapped_table's coarse tables)."""
     (
         detuning_reference,
         local_rate,
@@ -973,11 +985,19 @@ def _pumping_table(
         rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
     check_transfer_switch(rates)
     rates = rates._replace(transit=jnp.asarray(local_rate))
-    if n_velocity is None:
-        n_velocity = _default_n_velocity(basis, line, rates, delta)
     sup = _superoperators(basis, rates.fine_structure is not None)
+    if mesh is None:
+        mesh = _velocity_mesh(
+            n_velocity,
+            basis=basis,
+            sup=sup,
+            line=line,
+            rates=rates,
+            delta=delta,
+            intensity_range=(intensity_min, intensity_max),
+        )
+    velocities, weights = mesh
     slow, fast = slow_fast_indices(basis, sup)
-    velocities, weights = doppler_mesh(n_velocity)
     positive = table_intensities(intensity_min, intensity_max, n_points)
     kwargs = {
         "sup": sup,
@@ -1042,7 +1062,9 @@ def _pumping_table(
         line=line,
         wavelength=float(basis.wavelength[line]),
         resolution=basis.resolution,
-        n_velocity=n_velocity,
+        n_velocity=velocities.size,
+        velocities=velocities,
+        weights=weights,
         transfer=transfer,
     )
 
@@ -1112,6 +1134,9 @@ class TwoBeamTable:
         wavelength: Line name mapped to its vacuum wavelength, m.
         resolution: Level resolution of the basis.
         n_velocity: Number of Doppler nodes.
+        velocities: Doppler nodes x = v_z / u, (n_velocity,): the uniform doppler_mesh for an
+            explicit n_velocity, else the uniform mesh of both lines (doppler.uniform_mesh).
+        weights: Doppler weights of the nodes, (n_velocity,); readout already carries them.
     """
 
     fluid_intensities: np.ndarray
@@ -1132,6 +1157,8 @@ class TwoBeamTable:
     wavelength: dict[str, float]
     resolution: str
     n_velocity: int
+    velocities: np.ndarray
+    weights: np.ndarray
 
 
 def ground_block_indices(
@@ -1362,12 +1389,24 @@ def _two_beam_detunings(
     return detuning, delta
 
 
-def _two_beam_velocity_points(basis: Basis, rates: Mapping, delta: Mapping) -> int:
-    """The larger default_velocity_points of TWO_BEAM_LINES at the tier-1 doppler_tolerance."""
-    return max(
-        _default_n_velocity(basis, line, rates[line], delta[line])
-        for line in TWO_BEAM_LINES
-    )
+def _two_beam_mesh(
+    n_velocity: int | None, basis: Basis, rates: Mapping, delta: Mapping
+) -> tuple[np.ndarray, np.ndarray]:
+    """doppler_mesh(n_velocity) for a given count, else the uniform mesh of TWO_BEAM_LINES at their doppler_tolerance (uniform_mesh)."""
+    if n_velocity is None:
+        targets = [
+            voigt_target(
+                basis,
+                line,
+                rates[line],
+                delta[line],
+                doppler_tolerance(basis.wavelength[line]),
+            )
+            for line in TWO_BEAM_LINES
+        ]
+        return uniform_mesh(targets)
+    else:
+        return doppler_mesh(n_velocity)
 
 
 class _TwoBeamSettings(NamedTuple):
@@ -1422,8 +1461,9 @@ def build_two_beam_table(
         fluid_range: Lowest positive and highest fluid node, W/m^2; above it is clamped.
         defect_range: The same for the defect.
         points_per_decade: Nodes per decade on both axes.
-        n_velocity: Doppler mesh size; defaults to the larger default_velocity_points of
-            the two lines at the tier-1 doppler_tolerance, with Gamma_t replaced by local_rate.
+        n_velocity: Doppler mesh size: a count gives the uniform trapezoid
+            doppler_mesh(n_velocity); None (default) gives the uniform mesh of the two
+            lines (doppler.uniform_mesh) at the tier-1 doppler_tolerance, with Gamma_t replaced by local_rate.
         cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
 
     Returns:
@@ -1525,11 +1565,9 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
     ) = settings
     detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
     rates = _two_beam_rates(basis, temperature, local_rate, spin_exchange_cross_section)
-    if n_velocity is None:
-        n_velocity = _two_beam_velocity_points(basis, rates, delta)
+    velocities, weights = _two_beam_mesh(n_velocity, basis, rates, delta)
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
     slow, fast, coordinates = ground_block_indices(basis, sup)
-    velocities, weights = doppler_mesh(n_velocity)
     nodes = (
         _node_axis(*fluid_range, points_per_decade),
         _node_axis(*defect_range, points_per_decade),
@@ -1626,7 +1664,9 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
         isotope=basis.isotope,
         wavelength={line: float(basis.wavelength[line]) for line in TWO_BEAM_LINES},
         resolution=basis.resolution,
-        n_velocity=n_velocity,
+        n_velocity=velocities.size,
+        velocities=velocities,
+        weights=weights,
     )
 
 
@@ -1859,10 +1899,9 @@ def _photon_inputs(
     sup = _superoperators(basis)
     slow, fast = slow_fast_indices(basis, sup)
     delta = core_detuning(basis, table.detuning, table.detuning_reference)
-    velocities, _ = doppler_mesh(table.n_velocity)
     return {
         "rabi": rabi_frequency(jnp.asarray(intensities), basis.reduced_dipole[line]),
-        "detunings": _class_detunings(delta, rates, velocities),
+        "detunings": _class_detunings(delta, rates, table.velocities),
         "rows": jnp.asarray(_photon_rows(basis, sup, line)),
         "sup": sup,
         "line": line,
@@ -1885,6 +1924,19 @@ def _coarse_rows(
     return decay, laser, scale * rows[:, :, 2 * n_f :]
 
 
+def _coarse_settings(
+    kwargs: Mapping[str, Any], points_per_decade: int
+) -> _PumpingSettings:
+    """The settings build_pumping_table(**kwargs) builds, at points_per_decade: those of the coarse tables."""
+    bound = inspect.signature(build_pumping_table).bind_partial(**kwargs)
+    bound.apply_defaults()
+    arguments: dict[str, Any] = dict(bound.arguments)
+    arguments["points_per_decade"] = points_per_decade
+    return _PumpingSettings(
+        **{name: arguments[name] for name in _PumpingSettings._fields}
+    )
+
+
 def build_trapped_table(
     temperature: float,
     detuning: float,
@@ -1896,8 +1948,9 @@ def build_trapped_table(
 ) -> TrappedTable:
     """The R = 0 PumpingTable plus its trapping corrections on count x count Chebyshev rate nodes.
 
-    Every coarse table is a build_pumping_table call at rates.trapping = [R_a, R_b] on the same
-    Doppler mesh (n_velocity of the R = 0 table), and must reduce like it.
+    Every coarse table is the pumping table at rates.trapping = [R_a, R_b] on the Doppler mesh
+    of the R = 0 table (the mesh does not depend on the trapping rates); each must also reduce
+    like it.
 
     Args:
         temperature: Cell temperature, K.
@@ -1913,8 +1966,8 @@ def build_trapped_table(
 
     Raises:
         ValueError: If the basis has other than two ground F, or a coarse table reduces
-            differently from the R = 0 one, or if a transfer rate is set with transfer_field
-            None (check_transfer_switch).
+            differently from the R = 0 one, or if a transfer rate
+            is set with transfer_field None (check_transfer_switch).
         NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
     basis = kwargs.get("basis") or production_basis()
@@ -1934,20 +1987,14 @@ def build_trapped_table(
     )
     at_zero: dict[str, Any] = kwargs | {"rates": rates}
     table = build_pumping_table(temperature, detuning, **at_zero)
-    build: dict[str, Any] = kwargs | {
-        "points_per_decade": trapping_points_per_decade,
-        "n_velocity": table.n_velocity,
-    }
+    settings = _coarse_settings(kwargs, trapping_points_per_decade)
+    mesh = (table.velocities, table.weights)
     decay_rate = float(basis.decay_rate[line])
     nodes = trapping_rate_nodes(decay_rate, rate_max, count)
-    weights = doppler_mesh(table.n_velocity)[1]
     coarse_tables, decays, lasers, uptakes, photons = [], [], [], [], None
     for pair in [(a, b) for a in nodes for b in nodes]:
         at_pair = rates._replace(trapping=jnp.asarray(pair))
-        build["rates"] = (
-            at_pair  # replaces a caller's rates (kwargs) instead of a duplicate keyword
-        )
-        coarse = build_pumping_table(temperature, detuning, **build)
+        coarse = _pumping_table(temperature, detuning, basis, at_pair, settings, mesh)
         if not np.array_equal(coarse.orbit, table.orbit):
             raise ValueError("a coarse table reduces differently from the R = 0 table")
         if photons is None:
@@ -1957,7 +2004,7 @@ def build_trapped_table(
             pair,
             rates=rates,
             photons=photons,
-            weights=weights,
+            weights=table.weights,
             decay_rate=decay_rate,
         )
         coarse_tables.append(coarse)

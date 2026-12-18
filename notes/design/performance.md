@@ -56,6 +56,17 @@ quadrature DOPPLER_SHARE = 0.1 of the budget δφ = π/5000 over L = 0.2 m yield
 - Defaults: 23 at −2 GHz, 17 at −5 GHz (so the claim that 41 nodes suffice at −5 GHz holds),
   and 1701 at 0 GHz. The old default of 1061 fails near resonance, with an error of 8.8e-8
   at 0 GHz.
+- **Graded default near resonance (owner, 2026-12-18).** Where it is smaller than the uniform
+  mesh, the default is a trapezoid in t(x) = x + Σ_r asinh((x − x_r)/y) (`doppler.graded_mesh`),
+  sized on the exact χ(0) (Voigt closed form) with a 1.25 node margin and then doubled while
+  χ(I) from the pole table differs from the next doubling by more than the tolerance
+  (`table._checked_mesh`): 127 classes at 0 and −0.25 GHz (uniform 1701, 1687), 99 at −1 GHz
+  (1315), 465 at +6.8 GHz, uniform unchanged from −2 GHz outward. The weak field is NOT the
+  worst case for a mesh built on the linear poles: at +6.8 GHz a feature of width y moves
+  with intensity between them (error 259 tolerances at 117 nodes, I = 1.8e5 W/m²), which the
+  doubling check catches. The uniform counts and timings above are unchanged for an explicit
+  `n_velocity`. Two-beam tables keep the uniform default.
+  Records: `NLSE_tangui_fix_specs/graded_mesh_2026-12-18/design_alk29.md`.
 
 Power broadening only widens the lines, so the weak field is the narrowest case. This
 argument assumes a single field: two-photon features are Doppler-free and do not appear

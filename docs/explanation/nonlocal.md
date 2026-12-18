@@ -41,7 +41,6 @@ import jax
 import jax.numpy as jnp
 
 from alkalichi.ballistic import plane_grid
-from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
@@ -66,7 +65,7 @@ basis = production_basis()
 local = dict(basis=basis, sup=build_superoperators(basis), line="D2",
              delta=core_detuning(basis, table.detuning, table.detuning_reference),
              rates=collision_rates(basis, "D2", table.temperature, WAIST),
-             mesh=tuple(jnp.asarray(a) for a in doppler_mesh(table.n_velocity)))
+             mesh=(jnp.asarray(table.velocities), jnp.asarray(table.weights)))
 cut = intensity[:, CUT]
 tier1 = np.asarray(jax.jit(jax.vmap(lambda i: susceptibility(i, **local)))(jnp.asarray(cut)))
 delta_n1 = (tier1 - complex(linear_susceptibility(**local))).real / 2

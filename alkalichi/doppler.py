@@ -1,14 +1,26 @@
-"""Doppler quadrature: trapezoid mesh on a Gaussian velocity weight, in numpy."""
+"""Doppler quadrature on a Gaussian velocity weight, in numpy: uniform trapezoid and graded (sinh-map) trapezoid meshes."""
 
 import math
+from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
+from scipy.special import wofz
 
 VELOCITY_CUTOFF = (
     6.0  # |v|/u; Gaussian weight exp(-36) = 2.3e-16 (docs/derivations/doppler.md)
 )
 MIN_POINTS = 3  # nodes; smallest odd mesh that is a trapezoid rule with a centre node
 MAX_POINTS = 40001  # nodes; search cap, 24x the 1689 of the Rb87 D2 resonance at 423 K
+GRADED_MIN_POINTS = 9  # nodes; first size the graded search tries
+GRADED_STEP = 2  # nodes between two sizes of the graded search
+GRADED_MARGIN = 1.25  # node factor over the smallest size meeting the tolerance on chi(0); without it chi(I) reaches 10x the tolerance (+1 GHz), with it 0.3x (Rb87 D2, 150 C, -1.5 to +1 GHz, measured 2026-12-18)
+GRADED_SAMPLES_PER_WIDTH = 8  # uniform x samples per Lorentzian half width that start the inversion of the graded map
+GRADED_NEWTON_STEPS = 6  # Newton steps of the inversion; 4 reach rounding from the sampled start (Rb87 D2, 60-200 C)
+VELOCITY_SPAN = 2 * VELOCITY_CUTOFF  # |v|/u; length of the velocity interval
+END_WEIGHT = 0.5  # trapezoid weight of an end node, in units of the step
+POLE_DECIMALS = 9  # decimals of x = v/u at which two poles count as one; Zeeman sublevels of one F -> F' line differ by rounding only
+GRADED_INVERSE_ATOL = 1e-10  # largest accepted |t(x_j) - t_j| after the inversion, in units of x; rounding leaves about 1e-14
 
 
 def doppler_mesh(n_points: int) -> tuple[np.ndarray, np.ndarray]:
@@ -37,6 +49,199 @@ def doppler_mesh(n_points: int) -> tuple[np.ndarray, np.ndarray]:
         w[0] /= 2.0
         w[-1] /= 2.0
         return x, w
+
+
+class VoigtTarget(NamedTuple):
+    """The weak-field chi(0) of one line as a sum of Doppler-averaged Lorentzians, and its tolerance.
+
+    chi(0) = -sum_r amplitudes_r <1 / (centres_r - k u x + i gamma_perp)> over the Gaussian x;
+    each average is exactly -i sqrt(pi) / (k u) w((centres_r + i gamma_perp) / (k u)), with w
+    the Faddeeva function (the Voigt profile, :doc:`/derivations/doppler`).
+
+    Attributes:
+        centres: Detuning of each Lorentzian at rest, rad/s.
+        amplitudes: Weight of each Lorentzian, >= 0, in the units of tolerance times rad/s.
+        gamma_perp: Lorentzian half width, rad/s.
+        doppler_width: Doppler width k u, rad/s.
+        tolerance: Largest accepted |delta chi| of the line.
+    """
+
+    centres: np.ndarray
+    amplitudes: np.ndarray
+    gamma_perp: float
+    doppler_width: float
+    tolerance: float
+
+
+def _graded_map(x: np.ndarray, poles: np.ndarray, width: float) -> np.ndarray:
+    """t(x) = x + sum_r asinh((x - x_r) / width): uniform steps in t crowd x within width of each pole."""
+    return x + np.sum(np.arcsinh((x[:, None] - poles) / width), axis=1)
+
+
+def _graded_density(x: np.ndarray, poles: np.ndarray, width: float) -> np.ndarray:
+    """dt/dx of _graded_map: 1 + sum_r 1 / sqrt((x - x_r)^2 + width^2), at least 1."""
+    return 1.0 + np.sum(1.0 / np.hypot(x[:, None] - poles, width), axis=1)
+
+
+def _graded_nodes(t: np.ndarray, poles: np.ndarray, width: float) -> np.ndarray:
+    """The x of each t of _graded_map on the cutoff interval: sampled start, then Newton.
+
+    Raises:
+        RuntimeError: If the inversion is not within GRADED_INVERSE_ATOL.
+    """
+    count = math.ceil(VELOCITY_SPAN / width * GRADED_SAMPLES_PER_WIDTH) + 1
+    samples = np.linspace(-VELOCITY_CUTOFF, VELOCITY_CUTOFF, count)
+    x = np.interp(t, _graded_map(samples, poles, width), samples)
+    for _ in range(GRADED_NEWTON_STEPS):
+        x = x - (_graded_map(x, poles, width) - t) / _graded_density(x, poles, width)
+    residual = float(np.max(np.abs(_graded_map(x, poles, width) - t)))
+    if residual > GRADED_INVERSE_ATOL:
+        raise RuntimeError(
+            f"the graded Doppler map did not invert: residual {residual:.1e} at width {width:.1e}"
+        )
+    else:
+        return x
+
+
+def graded_mesh(
+    n_points: int, poles: np.ndarray, width: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Trapezoid nodes and weights, uniform in t(x) = x + sum_r asinh((x - x_r) / width), for the Gaussian velocity average.
+
+    The node density in x is dt/dx = 1 + sum_r 1 / sqrt((x - x_r)^2 + width^2): the spacing
+    falls to about width / n-th of the step in t on each pole and grows in proportion to the
+    distance from it, so a Lorentzian of half width width centred on a pole is as smooth in t
+    as the Gaussian is. The rule is a trapezoid in t, so its error falls exponentially with
+    n_points, and the mesh of 2 n_points - 1 nodes holds every node of this one, with half
+    its weight.
+
+    Args:
+        n_points: Number of nodes, at least 2.
+        poles: Pole positions x_r = centre / (k u), any number, any sign.
+        width: Lorentzian half width y = gamma_perp / (k u), > 0.
+
+    Returns:
+        Nodes x (increasing, the first and last at -+VELOCITY_CUTOFF) and weights w, each of
+        shape (n_points,).
+
+    Raises:
+        RuntimeError: If the map did not invert (_graded_nodes).
+    """
+    poles = np.asarray(poles, dtype=float)
+    ends = _graded_map(np.array([-VELOCITY_CUTOFF, VELOCITY_CUTOFF]), poles, width)
+    t = np.linspace(ends[0], ends[1], n_points)
+    x = _graded_nodes(t, poles, width)
+    x[0], x[-1] = -VELOCITY_CUTOFF, VELOCITY_CUTOFF
+    w = (
+        (t[1] - t[0])
+        / _graded_density(x, poles, width)
+        * np.exp(-(x**2))
+        / math.sqrt(math.pi)
+    )
+    w[[0, -1]] *= END_WEIGHT
+    return x, w
+
+
+def voigt_error(mesh: tuple[np.ndarray, np.ndarray], target: VoigtTarget) -> float:
+    """Sum over the terms of |amplitude_r| |mesh average - exact Voigt| of a VoigtTarget.
+
+    The exact average is the Faddeeva closed form (VoigtTarget). Summing the terms' moduli
+    bounds |delta chi(0)| without relying on cancellation between the lines.
+
+    Args:
+        mesh: Nodes x and weights w.
+        target: The line's Lorentzian sum.
+
+    Returns:
+        The bound on |delta chi(0)|, in the units of target.tolerance.
+    """
+    x, w = mesh
+    centres = np.asarray(target.centres)[:, None]
+    ku = target.doppler_width
+    average = np.sum(w / (centres - ku * x + 1j * target.gamma_perp), axis=1)
+    exact = (
+        -1j
+        * math.sqrt(math.pi)
+        / ku
+        * wofz((np.asarray(target.centres) + 1j * target.gamma_perp) / ku)
+    )
+    return float(np.sum(np.abs(target.amplitudes) * np.abs(average - exact)))
+
+
+def _mesh_poles(targets: Sequence[VoigtTarget]) -> tuple[np.ndarray, float]:
+    """Distinct poles x_r (to POLE_DECIMALS) of nonzero amplitude inside the cutoff of every target, and the narrowest half width y."""
+    poles = np.concatenate(
+        [
+            np.asarray(t.centres)[np.asarray(t.amplitudes) != 0] / t.doppler_width
+            for t in targets
+        ]
+    )
+    width = min(t.gamma_perp / t.doppler_width for t in targets)
+    inside = poles[np.abs(poles) < VELOCITY_CUTOFF]
+    return np.unique(np.round(inside, POLE_DECIMALS)), width
+
+
+def uniform_mesh(targets: Sequence[VoigtTarget]) -> tuple[np.ndarray, np.ndarray]:
+    """doppler_mesh of the largest velocity_points of the targets.
+
+    Raises:
+        ValueError: If no uniform mesh up to MAX_POINTS meets a target (velocity_points).
+    """
+    return doppler_mesh(max(velocity_points(*target) for target in targets))
+
+
+def graded_points(targets: Sequence[VoigtTarget], limit: int) -> int | None:
+    """Node count of the graded mesh of the targets, or None if it is not below limit.
+
+    GRADED_MARGIN times the smallest size (from GRADED_MIN_POINTS, by GRADED_STEP) whose
+    voigt_error is at most the tolerance of every target, rounded up.
+
+    Args:
+        targets: The weak-field chi(0) of each line the mesh serves, with its tolerance.
+        limit: Node count from which the graded mesh is not worth it (the uniform count).
+
+    Returns:
+        The count, below limit, or None.
+    """
+    poles, width = _mesh_poles(targets)
+    for n_points in range(GRADED_MIN_POINTS, limit, GRADED_STEP):
+        mesh = graded_mesh(n_points, poles, width)
+        if all(voigt_error(mesh, target) <= target.tolerance for target in targets):
+            padded = math.ceil(GRADED_MARGIN * n_points)
+            return padded if padded < limit else None
+    return None
+
+
+def velocity_mesh(
+    targets: Sequence[VoigtTarget], doublings: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Default Doppler mesh of one or more lines: graded near resonance, uniform when that is smaller.
+
+    The uniform candidate is uniform_mesh. The graded candidate is graded_mesh on the
+    targets' poles with graded_points nodes: chi(0) is checked against its exact closed form
+    (voigt_error). chi(0) does not bound the error at high intensity, where a light-shifted
+    feature can sit away from the poles: a table builder checks its own chi(I) by asking for
+    the mesh at doublings + 1 (each doubling takes n to 2 n - 1, the same nodes plus the
+    midpoints in t) and comparing. Once the doubled size reaches the uniform count, the
+    uniform mesh is returned.
+
+    Args:
+        targets: The weak-field chi(0) of each line the mesh serves, with its tolerance.
+        doublings: Times the graded size is doubled.
+
+    Returns:
+        Nodes x and weights w.
+
+    Raises:
+        ValueError: If no uniform mesh up to MAX_POINTS meets a target (velocity_points).
+    """
+    coarse = uniform_mesh(targets)
+    base = graded_points(targets, coarse[0].size)
+    n_points = None if base is None else ((base - 1) << doublings) + 1
+    if n_points is None or n_points >= coarse[0].size:
+        return coarse
+    else:
+        return graded_mesh(n_points, *_mesh_poles(targets))
 
 
 def quadrature_error(

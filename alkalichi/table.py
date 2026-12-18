@@ -15,7 +15,7 @@ from jax.typing import ArrayLike
 from alkalichi import native
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
-from alkalichi.doppler import doppler_mesh
+from alkalichi.doppler import VoigtTarget, doppler_mesh, uniform_mesh, velocity_mesh
 from alkalichi.liouvillian import SuperOperators, _superoperators
 from alkalichi.precision import get_precision
 from alkalichi.steady import SOLVER_PRECISION, check_transfer_line, solver_precision
@@ -27,17 +27,18 @@ from alkalichi.susceptibility import (
     collision_rates,
     core_detuning,
     dark_transfer_field,
-    default_velocity_points,
     linear_susceptibility,
     rabi_frequency,
     susceptibility,
     transfer_fixed_point,
     trapping_fixed_point,
+    voigt_target,
 )
 
 INTENSITY_MIN = 1.0  # W/m^2; table lower edge, linear chi(0) is used below it
 INTENSITY_MAX = 1.0e6  # W/m^2; above the 6.4e5 W/m^2 (64 W/cm^2) owner maximum
 POINTS_PER_DECADE = 512  # grid nodes per decade; measured midpoint phase error 2.83e-4 rad over 0.2 m at -2 GHz (Zeeman) < pi/5000
+MESH_CHECK_POINTS_PER_DECADE = 64  # log-I nodes per decade on which the default Doppler mesh is checked; the +6.8 GHz feature spans I = 1e4 to 3e5 W/m^2, 95 of these nodes (Rb87 D2, 150 C, measured 2026-12-18)
 PRODUCTION_ISOTOPE = "Rb87"  # owner 2026-12-01
 PRODUCTION_LINES = ("D2",)  # owner 2026-12-01
 PRODUCTION_RESOLUTION = "zeeman"  # owner 2026-12-01; hyperfine is ablation A1
@@ -73,7 +74,8 @@ class ChiTable:
         waist: Beam waist, m.
         detuning: Lab detuning from detuning_reference, Hz.
         detuning_reference: Name of the absolute reference of the detuning.
-        n_velocity: Number of Doppler nodes.
+        n_velocity: Number of Doppler nodes (the mesh is uniform only for an explicit n_velocity
+            or in the wing: build_chi_table).
         solver: steady_state solver, "float64", "mixed" or "float32".
         method: Table algorithm, "poles" or "direct".
         batch_size: Intensities per lax.map step, None for one at a time (always None for poles).
@@ -207,10 +209,97 @@ def doppler_tolerance(wavelength: float) -> float:
     )
 
 
-def _default_n_velocity(basis: Basis, line: str, rates: Rates, delta: float) -> int:
-    """default_velocity_points of the line at its doppler_tolerance."""
+def _pole_checkable(basis: Basis, sup: SuperOperators, line: str, rates: Rates) -> bool:
+    """Whether the native pole table can evaluate chi(I) here: built, no excitation transfer, rank at least native.min_rank()."""
+    if not native.available() or rates.transfer_field is not None:
+        return False
+    else:
+        rank = native.plan_rank(native.plan(sup, line, basis))
+        return not native.below_min_rank(rank)
+
+
+def _mesh_chi(
+    mesh: tuple[np.ndarray, np.ndarray], intensities: np.ndarray, pole: dict
+) -> np.ndarray:
+    """Chi at the intensities, then chi_zero, from the float64 pole table on a mesh."""
+    chi, chi_zero = _pole_chi(intensities, mesh=mesh, solver="float64", **pole)
+    return np.append(chi, chi_zero)
+
+
+def _checked_mesh(
+    target: VoigtTarget, intensities: np.ndarray, pole: dict
+) -> tuple[np.ndarray, np.ndarray]:
+    """velocity_mesh of the target, doubled until chi(I) agrees with the next doubling within the tolerance.
+
+    velocity_mesh sizes the graded mesh on chi(0). At high intensity a light-shifted feature
+    of width gamma_perp / (k u) can sit between the poles (Rb87 D2 at +6.8 GHz from F2_F3p,
+    1e4 to 3e5 W/m^2), which chi(0) does not see: chi(I) on the mesh of n nodes is compared
+    with the mesh of 2 n - 1 nodes (the same nodes plus the midpoints), and the finer one is
+    taken while they differ by more than target.tolerance. The loop ends at the uniform mesh.
+    """
+    limit = uniform_mesh([target])[0].size
+    mesh = velocity_mesh([target])
+    if mesh[0].size >= limit:
+        return mesh
+    chi = _mesh_chi(mesh, intensities, pole)
+    doublings = 0
+    while mesh[0].size < limit:
+        doublings += 1
+        finer = velocity_mesh([target], doublings)
+        finer_chi = _mesh_chi(finer, intensities, pole)
+        if np.max(np.abs(finer_chi - chi)) <= target.tolerance:
+            return mesh
+        mesh, chi = finer, finer_chi
+    return mesh
+
+
+def _velocity_mesh(
+    n_velocity: int | None,
+    *,
+    basis: Basis,
+    sup: SuperOperators,
+    line: str,
+    rates: Rates,
+    delta: float,
+    intensity_range: tuple[float, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Doppler mesh of a table: doppler_mesh(n_velocity) for a count, else the default at the line's doppler_tolerance.
+
+    The default is the graded mesh of _checked_mesh where the native pole table can check it
+    (_pole_checkable), else the uniform mesh of default_velocity_points. The check runs at
+    MESH_CHECK_POINTS_PER_DECADE over intensity_range and with rates.trapping at 0, so it
+    depends neither on the table's own grid density nor on the trapping rate: the coarse
+    tables of a trapped table get the mesh of its R = 0 table.
+
+    Args:
+        n_velocity: Node count of the uniform mesh, or None for the default.
+        basis: Level basis of the isotope.
+        sup: Superoperators of the basis.
+        line: "D1" or "D2".
+        rates: Collision and Doppler rates.
+        delta: Core detuning of the laser at rest, rad/s.
+        intensity_range: Lowest and highest positive node of the table, W/m^2.
+
+    Returns:
+        Nodes x and weights w.
+    """
+    if n_velocity is not None:
+        return doppler_mesh(n_velocity)
     tolerance = doppler_tolerance(basis.wavelength[line])
-    return default_velocity_points(basis, line, rates, delta, tolerance)
+    target = voigt_target(basis, line, rates, delta, tolerance)
+    if not _pole_checkable(basis, sup, line, rates):
+        return uniform_mesh([target])
+    else:
+        n_points = table_points(*intensity_range, MESH_CHECK_POINTS_PER_DECADE)
+        intensities = table_intensities(*intensity_range, n_points)
+        pole = {
+            "basis": basis,
+            "sup": sup,
+            "line": line,
+            "delta": delta,
+            "rates": rates._replace(trapping=0.0),
+        }
+        return _checked_mesh(target, intensities, pole)
 
 
 def _default_batch_size(platform: str, n_velocity: int) -> int | None:
@@ -424,9 +513,9 @@ def _sharded_chi(intensities: np.ndarray, devices: Sequence[jax.Device], body):
     return jax.tree.map(functools.partial(_trim, n=len(intensities)), sharded(padded))
 
 
-def _mesh_arrays(n_velocity: int) -> tuple[jax.Array, ...]:
-    """Doppler mesh of n_velocity nodes as jax arrays."""
-    return tuple(jnp.asarray(a) for a in doppler_mesh(n_velocity))
+def _mesh_arrays(mesh: tuple[np.ndarray, np.ndarray]) -> tuple[jax.Array, ...]:
+    """Doppler nodes and weights as jax arrays."""
+    return tuple(jnp.asarray(a) for a in mesh)
 
 
 def _direct_chi(
@@ -561,8 +650,10 @@ def build_chi_table(
         intensity_min: Lower grid edge, W/m^2.
         intensity_max: Upper grid edge, W/m^2.
         points_per_decade: Grid nodes per decade of intensity.
-        n_velocity: Doppler mesh size; defaults to default_velocity_points at the
-            doppler_tolerance of the line.
+        n_velocity: Doppler mesh size: a count gives the uniform trapezoid
+            doppler_mesh(n_velocity); None (default) gives the mesh of _velocity_mesh at the
+            doppler_tolerance of the line: graded near resonance and checked on chi(I)
+            where the native pole table is available, uniform otherwise and in the wing.
         devices: Devices the intensities are split over (direct method); defaults to
             jax.devices(). Checked for both methods; the first sets the default solver.
         batch_size: Intensities per lax.map step on each device (direct method); defaults
@@ -607,16 +698,25 @@ def build_chi_table(
         rates = collision_rates(basis, line, temperature, waist)
     check_transfer_switch(rates)
     _check_trapping(rates, trapping_factor)
-    if n_velocity is None:
-        n_velocity = _default_n_velocity(basis, line, rates, delta)
     if devices is None:
         devices = jax.devices()
     _check_devices(devices)
     platform = devices[0].platform
     if solver is None:
         solver = default_solver(platform)
-    mesh = _mesh_arrays(n_velocity)
     sup = _superoperators(basis, rates.fine_structure is not None)
+    mesh = _mesh_arrays(
+        _velocity_mesh(
+            n_velocity,
+            basis=basis,
+            sup=sup,
+            line=line,
+            rates=rates,
+            delta=delta,
+            intensity_range=(intensity_min, intensity_max),
+        )
+    )
+    n_velocity = mesh[0].size
     _check_transfer(rates, trapping_factor, sup, line)
     method = _trapping_fallback(_default_method(rates), rates, trapping_factor)
     method = _rank_fallback(method, sup, line, basis)

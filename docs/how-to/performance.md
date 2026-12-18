@@ -15,7 +15,7 @@ compiles, best of three, from two runs:
 | `table.method`, solver | Detuning | Points per decade (intensities) | `n_velocity` | Time |
 |---|---|---|---|---|
 | `"poles"`, float64 | −2 GHz | 512 (3073) | 23 | 1.4–1.6 ms |
-| `"poles"`, float64 | 0 GHz | 512 (3073) | 1701 | 18–21 ms |
+| `"poles"`, float64 | 0 GHz, `n_velocity=1701` (the uniform mesh; the default is now graded, 127 classes, not timed here) | 512 (3073) | 1701 | 18–21 ms |
 | `"poles"`, `solver="float32"` | −2 GHz | 512 (3073) | 23 | 1.1–1.5 ms |
 | `"direct"`, float64 | −2 GHz | 32 (193) | 23 | 0.37–0.41 s |
 | `"direct"`, float64 | −2 GHz | 512 (3073) | 23 | 2.7–4.0 s |
@@ -98,9 +98,10 @@ table = build_chi_table(423.15, 2.23e-3, -2.0e9, solver="mixed")
 
 ## Fewer velocity classes
 
-`n_velocity` overrides the Doppler mesh size, which is otherwise chosen to meet the phase
-budget ({doc}`../explanation/doppler`). A smaller odd value is faster and less accurate;
-check the change of `table.chi` against the default before relying on it.
+`n_velocity` replaces the default Doppler mesh, which is chosen to meet the phase budget
+and is graded near resonance ({doc}`../explanation/doppler`), by a uniform mesh of that
+size. A smaller odd value is faster and less accurate; check the change of `table.chi`
+against the default before relying on it.
 
 ## Choose float32 or float64
 
