@@ -36,6 +36,7 @@ from conftest import (
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
+    InterfaceOnly,
     assert_drive_scale_free,
     chi_error,
     even_case,
@@ -671,6 +672,46 @@ def _radial_medium(points):
     table = slab_table()
     grid = radial_grid(points, RADIAL_EXTENT)
     return nonlocal_medium(grid, table, default_transport(table)), grid.r
+
+
+def _no_host_copy(array):
+    """Stand for cuda.host_copy where it must not be called."""
+    raise AssertionError("cuda.host_copy was called")
+
+
+def test_on_host_reads_a_jax_array_by_asarray(monkeypatch):
+    # A jax.Array has the interface on a CUDA jaxlib: it is still read by np.asarray.
+    values = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
+    monkeypatch.setattr(cuda, "host_copy", _no_host_copy)
+    np.testing.assert_array_equal(nonlocal_chi._on_host(jnp.asarray(values)), values)
+
+
+@needs_cuda
+def test_on_host_copies_an_interface_only_array():
+    values = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
+    device = InterfaceOnly(cuda.DeviceArray.from_host(values))
+    np.testing.assert_array_equal(nonlocal_chi._on_host(device), values)
+
+
+def _medium_of(kind):
+    """The plane or radial medium of the interface-only test, and its radius."""
+    if kind == "plane":
+        return plane_medium(SMALL_WINDOW)
+    else:
+        return _radial_medium(RADIAL_POINTS_CASES[0])
+
+
+@needs_cuda
+@pytest.mark.parametrize("kind", ["plane", "radial"], ids=["plane", "radial"])
+def test_an_interface_only_intensity_gives_the_host_chi(kind):
+    # A CuPy intensity has no usable __array__: the sum of I is read through the interface.
+    medium, radius = _medium_of(kind)
+    intensity = gaussian(radius, POWER, WAIST)
+    host, host_state = chi_map(medium, intensity, method="cuda")
+    device = InterfaceOnly(cuda.DeviceArray.from_host(intensity))
+    chi, state = chi_map(medium, device, method="cuda")
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))
+    assert state.residual == host_state.residual
 
 
 def _with_solver(monkeypatch, solver):

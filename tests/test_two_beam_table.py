@@ -39,6 +39,7 @@ from alkalichi.susceptibility import collision_rates, core_detuning
 from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,
+    InterfaceOnly,
     gaussian,
     needs_cuda,
     needs_metal,
@@ -571,6 +572,23 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
     }
     errors = _contrast_error(warm[method][0], warm[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
+
+
+@needs_cuda
+def test_interface_only_intensities_give_the_host_chi_maps():
+    """CuPy-like device maps (interface, no __array__) give the host maps' chi, to the bit."""
+    medium, fluid, defect = _two_beam_plane()
+    host, host_state = chi_maps(medium, fluid, defect, method="cuda")
+    chi, state = chi_maps(
+        medium,
+        InterfaceOnly(cuda.DeviceArray.from_host(fluid)),
+        InterfaceOnly(cuda.DeviceArray.from_host(defect)),
+        method="cuda",
+    )
+    assert chi.keys() == host.keys()
+    for line in host:
+        np.testing.assert_array_equal(np.asarray(chi[line]), np.asarray(host[line]))
+    assert state.residual == host_state.residual
 
 
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")

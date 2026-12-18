@@ -211,6 +211,27 @@ TRANSIT_N_VELOCITY = (
 )
 
 
+class InterfaceOnly:
+    """Stands for a CuPy array: the interface and shape chi_map reads, no implicit host conversion."""
+
+    def __init__(self, array):
+        self.array = array
+
+    @property
+    def shape(self):
+        """The wrapped array's shape."""
+        return self.array.shape
+
+    @property
+    def __cuda_array_interface__(self):
+        """The wrapped array's interface."""
+        return self.array.__cuda_array_interface__
+
+    def __array__(self, dtype=None, copy=None):
+        """Refuse the implicit host conversion, as CuPy does."""
+        raise TypeError("Implicit conversion to a NumPy array is not allowed.")
+
+
 def build_driver(binary, *arguments):
     """Compile arguments (flags, includes, sources, in that order) into binary; skip without a C++ compiler."""
     if COMPILER is None:

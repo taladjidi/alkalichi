@@ -896,13 +896,35 @@ def _state_layout(
             )
 
 
+def _on_host(array) -> np.ndarray:
+    """Array on the host: a device array that is no jax.Array by cuda.host_copy, else np.asarray.
+
+    A jax.Array is read by np.asarray even on a CUDA jaxlib, where it has the interface too:
+    JAX's own copy waits for its work.
+
+    shortcut: one device-to-host copy of the array per call (per slab: the intensity sum, and a radial grid's rows), replace both by device work (a reduction with one scalar read back, the padding on the device) when the CUDA library has them.
+
+    Args:
+        array: A host or device array.
+
+    Returns:
+        The array as a host array.
+    """
+    return (
+        cuda.host_copy(array)
+        if cuda.on_device(array) and not isinstance(array, Array)
+        else np.asarray(array)
+    )
+
+
 def _on_rows(medium: "NonlocalMedium | TwoBeamMedium", field, fill=0.0):
     """A field (..., n) of a radial medium on its slab's box (..., Bx, By); a plane medium's as is.
 
     The nodes fill rows of RADIAL_ROW in order, the last row padded with fill (broadcast on
     (..., 1): a dark pixel's entries), so that the
     cell's nodes (r < R, the first ones) are the box's first pixels in row-major order: the
-    slab's packed pixels are the nodes of a packed radial deviation, in the same order.
+    slab's packed pixels are the nodes of a packed radial deviation, in the same order. On a
+    radial grid a device field is copied to the host for the padding (_on_host).
     """
     if isinstance(medium.grid, PlaneGrid):
         return field
@@ -910,7 +932,7 @@ def _on_rows(medium: "NonlocalMedium | TwoBeamMedium", field, fill=0.0):
         n = field.shape[-1]
         rows = -(-n // RADIAL_ROW)
         padded = np.empty((*field.shape[:-1], rows * RADIAL_ROW))
-        padded[..., :n] = field
+        padded[..., :n] = _on_host(field)
         padded[..., n:] = fill
         return padded.reshape(*field.shape[:-1], rows, RADIAL_ROW)
 
@@ -1036,12 +1058,14 @@ def _intensity_sum(grid: PlaneGrid | RadialGrid, *intensities) -> float:
         On a plane the sum of I over the window, W/m^2 (the power over the pixel area); on a
         radial grid the sum of r I over the nodes, W/m (the power over 2 pi times the node
         spacing, to the quadrature's error), so that a change of the beam's shape at fixed
-        power leaves it unchanged. NumPy's pairwise sum on the host in both cases.
+        power leaves it unchanged. NumPy's pairwise sum on the host in both cases: a device
+        intensity is copied to the host for it (cuda.host_copy), so its sum is the host
+        intensity's to the bit.
     """
     if isinstance(grid, RadialGrid):
-        return float(sum(np.sum(grid.r * np.asarray(x)) for x in intensities))
+        return float(sum(np.sum(grid.r * _on_host(x)) for x in intensities))
     else:  # a plane: every pixel has the same area
-        return float(sum(np.sum(np.asarray(x)) for x in intensities))
+        return float(sum(np.sum(_on_host(x)) for x in intensities))
 
 
 def _scalable(count: int, sums: tuple[float, ...]) -> bool:
@@ -2544,7 +2568,7 @@ def chi_maps(
             _check_method(method)
     if method in SLAB_LIBRARIES:
         fluid, defect = (
-            np.asarray(intensity, dtype=float)
+            np.asarray(_on_host(intensity), dtype=float)
             for intensity in (fluid_intensity, defect_intensity)
         )
         solve = (
@@ -3522,7 +3546,7 @@ def _trapped_chi_map(
             some photon nodes, or a slab solve does not converge.
         ValueError: If a rate leaves [0, rate_max] (trapped_slice) or a bleach is not positive.
     """
-    intensity = np.asarray(intensity, dtype=float)
+    intensity = np.asarray(_on_host(intensity), dtype=float)
     closure = _Closure(medium, photon, intensity, initial, tolerance, method)
     start, jacobian = _closure_start(closure)
     if np.all(
@@ -4026,7 +4050,7 @@ def _transfer_chi_map(
     pixels = np.flatnonzero(radius < medium.transport.cell_radius)
     return _transfer_closure(
         medium,
-        np.asarray(intensity, dtype=float),
+        np.asarray(_on_host(intensity), dtype=float),
         (initial, tolerance),
         method,
         (_transfer_pixel_step, pixels),

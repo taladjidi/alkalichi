@@ -237,16 +237,7 @@ class DeviceArray:
         """A host copy (np.asarray); ValueError for copy=False, as no host view exists."""
         if copy is False:
             raise ValueError("a DeviceArray has no host view; copy it with np.asarray")
-        else:
-            host = np.empty(self.shape, dtype=self.dtype)
-        _check(
-            "ak_cuda_copy",
-            int(
-                _library().ak_cuda_copy(
-                    host.ctypes.data, self.address, self.nbytes, TO_HOST
-                )
-            ),
-        )
+        host = host_copy(self)
         return host if dtype is None else host.astype(dtype, copy=False)
 
     def __jax_array__(self):
@@ -320,6 +311,47 @@ def _context(
 def on_device(array) -> bool:
     """True iff array is in device memory: it has a __cuda_array_interface__."""
     return hasattr(array, "__cuda_array_interface__")
+
+
+def host_copy(array) -> np.ndarray:
+    """A host copy of a device array (__cuda_array_interface__), by ak_cuda_copy.
+
+    The copy is a blocking cudaMemcpy on the legacy default stream, which waits for the work
+    of blocking streams.
+    shortcut: a producer on a non-blocking stream is not waited for, synchronise the
+    interface's stream once ak_cuda_copy takes an ak_context.
+
+    Args:
+        array: A C-contiguous, unmasked device array of any dtype.
+
+    Returns:
+        A new host array of the array's shape and dtype.
+
+    Raises:
+        ValueError: If the array is not C-contiguous or is masked.
+        RuntimeError: If ak_cuda_copy fails (status named).
+    """
+    interface = array.__cuda_array_interface__
+    shape, dtype = tuple(interface["shape"]), np.dtype(interface["typestr"])
+    if (
+        not _c_contiguous(shape, interface.get("strides"), dtype.itemsize)
+        or interface.get("mask") is not None
+    ):
+        raise ValueError(
+            f"a device array must be C-contiguous and unmasked to be copied to the host; "
+            f"got {shape}, strides {interface.get('strides')}"
+        )
+    else:
+        host = np.empty(shape, dtype)
+    _check(
+        "ak_cuda_copy",
+        int(
+            _library().ak_cuda_copy(
+                host.ctypes.data, int(interface["data"][0]), host.nbytes, TO_HOST
+            )
+        ),
+    )
+    return host
 
 
 def _c_contiguous(shape: tuple[int, ...], strides, itemsize: int) -> bool:
