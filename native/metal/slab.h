@@ -196,8 +196,8 @@ void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffe
                          MTL::Buffer* delta, std::size_t delta_at);
 // out = in rounded to float32, on `threads` pool threads (defined in solve.cpp).
 void narrow(const double* in, float* out, int64_t n, int32_t threads);
-// out = in, or out += scale in (summed in float64, rounded to T) if `add`, on `threads` pool
-// threads; T float or double (defined in solve.cpp).
+// out = scale * in, or out += scale in (summed in float64, rounded to T) if `add`, on `threads`
+// pool threads; T float or double (defined in solve.cpp).
 template <typename T>
 void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double scale);
 // The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`

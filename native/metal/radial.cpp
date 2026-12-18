@@ -20,6 +20,7 @@
 #include <cmath>
 #include <vector>
 
+#include "gmres_control.h"
 #include "hierarchical.h"
 #include "pool.h"
 #include "radial_host.h"
@@ -187,32 +188,41 @@ void invert_blocks(const MetalSlab& s, const Radial& r, int32_t threads) {
     }
 }
 
-// The drive d [V][g][P] (float32 on the device) and each class's reference tau |d|.
+// Each class's reference tau |d| and its drive d / s [V][g][P] (float32 on the device), s its
+// device_scale (gmres_control.h).
 std::vector<double> fill_drives(const MetalSlab& s, const Radial& r, const double* table,
                                 double tau, int32_t threads) {
     const int64_t g = s.n_ground, n = g * s.pixels, rows = s.n_nodes * s.n_defect * g;
     std::vector<double> reference(static_cast<std::size_t>(s.n_velocity));
     float* drive = host<float>(r.drive);
     parallel_for(s.n_velocity, threads, 1, [&](int64_t v, int32_t) {
-        double d[MAX_GROUND], squares = 0.0;
+        std::vector<double> d(static_cast<std::size_t>(n)); // [g][P]
+        double pixel[MAX_GROUND], squares = 0.0;
         for (int64_t p = 0; p < s.pixels; ++p) {
-            pixel_drive(s, table + v * rows, static_cast<std::size_t>(r.windows[p]), d);
+            pixel_drive(s, table + v * rows, static_cast<std::size_t>(r.windows[p]), pixel);
             for (int64_t a = 0; a < g; ++a) {
-                drive[v * n + a * s.pixels + p] = static_cast<float>(d[a]);
-                squares += d[a] * d[a];
+                d[static_cast<std::size_t>(a * s.pixels + p)] = pixel[a];
+                squares += pixel[a] * pixel[a];
             }
         }
         reference[static_cast<std::size_t>(v)] = tau * std::sqrt(squares);
+        const double scale = device_scale(reference[static_cast<std::size_t>(v)]);
+        for (int64_t i = 0; i < n; ++i) {
+            drive[v * n + i] = static_cast<float>(d[static_cast<std::size_t>(i)] / scale);
+        }
     });
     return reference;
 }
 
-// y = M^-1 delta0 per pixel, in place on the start (float64 LU of the interpolated M).
-void warm_start(const MetalSlab& s, const Radial& r, int32_t threads) {
+// y = M^-1 delta0 / s per pixel, in place on the start (float64 LU of the interpolated M), s the
+// class's device_scale of its reference.
+void warm_start(const MetalSlab& s, const Radial& r, const std::vector<double>& reference,
+                int32_t threads) {
     const int64_t g = s.n_ground, n = g * s.pixels, gg = g * g;
     float* y = host<float>(r.y);
     parallel_for(s.n_velocity, threads, 1, [&](int64_t v, int32_t) {
         const double* inverse = s.inverse.data() + v * s.n_nodes * s.n_defect * gg;
+        const double scale = device_scale(reference[static_cast<std::size_t>(v)]);
         double values[MAX_GROUND];
         for (int64_t p = 0; p < s.pixels; ++p) {
             const auto w = static_cast<std::size_t>(r.windows[p]);
@@ -227,7 +237,7 @@ void warm_start(const MetalSlab& s, const Radial& r, int32_t threads) {
                 unprecondition<0>(g, inverse + s.host_index[w] * gg, s.host_weight[w], values);
             }
             for (int64_t a = 0; a < g; ++a) {
-                y[v * n + a * s.pixels + p] = static_cast<float>(values[a]);
+                y[v * n + a * s.pixels + p] = static_cast<float>(values[a] / scale);
             }
         }
     });
@@ -379,16 +389,18 @@ bool all_done(const Radial& r, int64_t classes) {
     return std::all_of(c, c + classes, [](const RadialClass& k) { return k.phase == PHASE_DONE; });
 }
 
-// Each class's state for a slab solve that stops at aim tau |d| (`reference`): a class without
-// drive is done at delta 0, as the CPU's; a warm start whose residual exceeds tau |d| is dropped.
+// Each class's state for a slab solve that stops at aim tau |d| (`reference`), in the units of its
+// device problem (over device_scale): a class without drive is done at delta 0, as the CPU's; a
+// warm start whose residual exceeds tau |d| is dropped.
 void start_states(const MetalSlab& s, const Radial& r, const std::vector<double>& reference,
                   double aim, bool warm) {
     RadialClass* c = host<RadialClass>(r.state);
     const std::size_t n = static_cast<std::size_t>(s.n_ground) * s.pixels;
     for (std::size_t v = 0; v < reference.size(); ++v) {
+        const double relative = reference[v] / device_scale(reference[v]); // in [1, 2), 0 or NaN
         c[v] = RadialClass{};
-        c[v].atol = static_cast<float>(aim * reference[v]);
-        c[v].warm = warm ? static_cast<float>(reference[v]) : 0.0f;
+        c[v].atol = static_cast<float>(aim * relative);
+        c[v].warm = warm ? static_cast<float>(relative) : 0.0f;
         if (reference[v] == 0.0) {
             c[v].phase = PHASE_DONE;
             std::fill_n(host<float>(r.x) + v * n, n, 0.0f);
@@ -615,7 +627,7 @@ RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* 
     double start = now_ms();
     const std::vector<double> reference = fill_drives(s, r, table, tau, threads);
     if (warm) {
-        warm_start(s, r, threads);
+        warm_start(s, r, reference, threads);
     }
     const double aim = RADIAL_AIM_FRACTION * p.tolerance;
     start_states(s, r, reference, aim, warm);
@@ -629,7 +641,11 @@ RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* 
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         out.calls += c[v].calls;
     }
-    widen(host<float>(r.x), deviation, s.n_velocity * s.n_ground * s.pixels, threads, false, 1.0);
+    const int64_t n = s.n_ground * s.pixels;
+    parallel_for(s.n_velocity, threads, 1, [&](int64_t v, int32_t) {
+        widen(host<float>(r.x) + v * n, deviation + v * n, n, 1, false,
+              device_scale(reference[static_cast<std::size_t>(v)]));
+    });
     certify(s, r, p, geo, table, reference, aim, deviation, threads, out);
     return out;
 }

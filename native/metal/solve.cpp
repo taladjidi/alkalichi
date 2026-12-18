@@ -589,12 +589,14 @@ void narrow_chunk(const double* in, float* out, int64_t n, int64_t c) {
     }
 }
 
-// Chunk c of out = in, or out += scale in (summed in float64, rounded to the state's T) if `add`.
+// Chunk c of out = scale * in, or out += scale in (summed in float64, rounded to the state's T) if
+// `add`.
 template <typename T>
 void widen_chunk(const float* in, T* out, int64_t n, bool add, double scale, int64_t c) {
     const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
     for (int64_t i = c * CONVERT_CHUNK; i < end; ++i) {
-        out[i] = add ? static_cast<T>(out[i] + scale * static_cast<double>(in[i])) : in[i];
+        const double scaled = scale * static_cast<double>(in[i]);
+        out[i] = static_cast<T>(add ? out[i] + scaled : scaled);
     }
 }
 
@@ -650,10 +652,12 @@ template <typename T> struct Start {
     int32_t count = 0;
 };
 
-// Chunk c of out = sum_k c_k terms[k][at + i] (count >= 1) over n elements, summed in float64 and
-// rounded to float32: a single term of coefficient 1 is narrowed (or copied) exactly.
+// Chunk c of out = sum_k c_k terms[k][at + i] / scale (count >= 1) over n elements: summed in
+// float64 and rounded to the state's T, as a start of that one array would be, then divided and
+// rounded to float32 (a single term of coefficient 1 and scale 1 narrowed or copied exactly).
 template <typename T>
-void start_chunk(const Start<T>& start, int64_t at, float* out, int64_t n, int64_t c) {
+void start_chunk(const Start<T>& start, int64_t at, double scale, float* out, int64_t n,
+                 int64_t c) {
     const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
     double sum[START_BLOCK];
     for (int64_t begin = c * CONVERT_CHUNK; begin < end; begin += START_BLOCK) {
@@ -667,16 +671,19 @@ void start_chunk(const Start<T>& start, int64_t at, float* out, int64_t n, int64
             }
         }
         for (int64_t i = 0; i < size; ++i) {
-            out[begin + i] = static_cast<float>(sum[i]);
+            out[begin + i] =
+                static_cast<float>(static_cast<double>(static_cast<T>(sum[i])) / scale);
         }
     }
 }
 
-// The start of class v (its n elements at v n) into out, on `threads`.
+// The start of class v (its n elements at v n) over `scale` (device_scale) into out, on `threads`.
 template <typename T>
-void form_start(const Start<T>& start, int64_t v, float* out, int64_t n, int32_t threads) {
-    parallel_for(convert_chunks(n), threads, 1,
-                 [&start, v, out, n](int64_t c, int32_t) { start_chunk(start, v * n, out, n, c); });
+void form_start(const Start<T>& start, int64_t v, double scale, float* out, int64_t n,
+                int32_t threads) {
+    parallel_for(convert_chunks(n), threads, 1, [&start, v, scale, out, n](int64_t c, int32_t) {
+        start_chunk(start, v * n, scale, out, n, c);
+    });
 }
 
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy] over the classes and ground states,
@@ -961,7 +968,7 @@ template <typename T> struct Checker {
         const double started = now_ms();
         const Vectors& solved = *lane_vectors[static_cast<std::size_t>(v % lanes)];
         widen(host<float>(solved.delta[(v / lanes) % SLOTS]), deviation + v * vec.n, vec.n, threads,
-              false, 0.0);
+              false, device_scale(reference[static_cast<std::size_t>(v)]));
         convert_ms += now_ms() - started;
         {
             std::lock_guard<std::mutex> hold(lock);
@@ -1099,21 +1106,36 @@ template <typename T> struct Lane {
     Tally tally{};
     int64_t formed = 0;
     double exposed_ms = 0.0, convert_ms = 0.0, solve_ms = 0.0;
-    double table_ms = 0.0; // its drive table and its classes' references
+    double table_ms = 0.0; // its classes' references and float32 drive tables
 };
 
-// Class v's start into the lane's start[slot] and its reference (Checker::reference_of); the
-// forming counts in convert_ms, the reference in table_ms. Runs on the lane's thread for its first
-// class, then on its own thread while the lane's previous class is on the device.
-template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int32_t slot) {
-    const double converting = now_ms();
-    if (lane.start.count > 0) {
-        form_start(lane.start, v, host<float>(lane.vec.start[slot]), lane.vec.n, lane.threads);
+// Class v's float32 drive table D_k / s into the lane's drive (s = device_scale of its reference).
+template <typename T> void narrow_drive(Lane<T>& lane, int64_t v, double scale) {
+    const MetalSlab& s = lane.s;
+    const int64_t block = s.n_nodes * s.n_defect * s.n_ground;
+    const double* table = lane.checker.table + v * block;
+    float* drive = host<float>(lane.vec.drive) + v * block;
+    for (int64_t i = 0; i < block; ++i) {
+        drive[i] = static_cast<float>(table[i] / scale);
     }
-    const double formed = now_ms();
-    lane.convert_ms += formed - converting;
+}
+
+// Class v's reference (Checker::reference_of) and, divided by its device_scale, its drive table and
+// its start into the lane's start[slot]; the reference and table count in table_ms, the forming in
+// convert_ms. Runs on the lane's thread for its first class, then on its own thread while the
+// lane's previous class is on the device (whose drive rows it does not touch).
+template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int32_t slot) {
+    const double tabling = now_ms();
     lane.checker.reference_of(v, lane.threads);
-    lane.table_ms += now_ms() - formed;
+    const double scale = device_scale(lane.checker.reference[static_cast<std::size_t>(v)]);
+    narrow_drive(lane, v, scale);
+    const double converting = now_ms();
+    lane.table_ms += converting - tabling;
+    if (lane.start.count > 0) {
+        form_start(lane.start, v, scale, host<float>(lane.vec.start[slot]), lane.vec.n,
+                   lane.threads);
+    }
+    lane.convert_ms += now_ms() - converting;
 }
 
 // The bound r32 + DEVICE_MARGIN (reference units) of a solved class, r32 the float32 residual it
@@ -1121,9 +1143,10 @@ template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int32_t slot)
 // restart or at a warm start; no further device application), when that bound is at most the
 // tolerance (tested on the sum itself: what is reported is what was tested), else NaN: the float64
 // check decides (a NaN residual too). Without `accepts` every class is checked; so is a class of
-// reference 0 (no drive, or a dwell time tau that underflows), whose r32 is relative to nothing.
+// reference 0 (no drive, or a dwell time tau that underflows), whose r32 is relative to nothing,
+// and a class whose r32 is exactly 0, an underflow rather than a solve.
 double device_bound(const GmresResult& result, double reference, bool accepts, double tolerance) {
-    if (!accepts || reference == 0.0) {
+    if (!accepts || reference == 0.0 || result.residual == 0.0) {
         return NAN;
     } else {
         const double bound = result.residual + DEVICE_MARGIN; // NaN for a NaN residual
@@ -1131,7 +1154,8 @@ double device_bound(const GmresResult& result, double reference, bool accepts, d
     }
 }
 
-// Class v's GMRES with the operations of `Ops` (DeviceClass or PipelinedClass).
+// Class v's GMRES with the operations of `Ops` (DeviceClass or PipelinedClass), its reference
+// relative to its device_scale.
 template <class Ops, typename T>
 GmresResult solve_class(Lane<T>& lane, int64_t v, int32_t slot, double reference) {
     Ops ops(lane.s, lane.vec, lane.tally, v, slot, true, lane.tau);
@@ -1139,15 +1163,10 @@ GmresResult solve_class(Lane<T>& lane, int64_t v, int32_t slot, double reference
                        lane.start.count > 0);
 }
 
-// Runs a lane: its drive table, then its classes, each prepared during the one before it; an
-// exception stops the checker and the other lanes (Checker::abort).
+// Runs a lane: its classes, each prepared during the one before it; an exception stops the
+// checker and the other lanes (Checker::abort).
 template <typename T> void run_lane(Lane<T>& lane) noexcept {
     try {
-        const double tabling = now_ms();
-        const double* table = lane.checker.table; // narrowed: the device's float32 drive
-        std::copy_n(table, lane.s.n_velocity * lane.s.n_nodes * lane.s.n_defect * lane.s.n_ground,
-                    host<float>(lane.vec.drive));
-        lane.table_ms += now_ms() - tabling;
         std::future<void> next; // the lane's next class, prepared on its own thread
         for (int64_t v = lane.index; v < lane.s.n_velocity; v += lane.lanes) {
             const int64_t turn = v / lane.lanes;
@@ -1165,7 +1184,8 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
                                   v + lane.lanes, static_cast<int32_t>((turn + 1) % SLOTS));
             }
             const double solving = now_ms();
-            const double reference = lane.checker.reference[static_cast<std::size_t>(v)];
+            const double unscaled = lane.checker.reference[static_cast<std::size_t>(v)];
+            const double reference = unscaled / device_scale(unscaled); // in [1, 2), 0 or NaN
             const GmresResult result = lane.accepts && lane.p.restart <= PIPELINED_RESTART
                                            ? solve_class<PipelinedClass>(lane, v, slot, reference)
                                            : solve_class<DeviceClass>(lane, v, slot, reference);
@@ -1318,7 +1338,7 @@ void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
     float* y = radial_start(s, p.restart);
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         if (start.count > 0) {
-            form_start(start, v, y + v * n, n, threads);
+            form_start(start, v, 1.0, y + v * n, n, threads); // radial_solve scales it
         } else {
             std::fill(y + v * n, y + (v + 1) * n, 0.0f);
         }

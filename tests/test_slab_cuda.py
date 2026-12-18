@@ -36,6 +36,7 @@ from conftest import (
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
+    assert_drive_scale_free,
     chi_error,
     even_case,
     gaussian,
@@ -822,3 +823,15 @@ def test_radial_two_beam_march_matches_native():
         for line, zero in medium.chi_zero.items():
             error = chi_error(np.asarray(chi[line]), reference[line], zero)
             assert error <= CHI_SLACK * SOLVE_TOLERANCE
+
+
+@needs_cuda
+@pytest.mark.parametrize("grid", ("plane", "radial"))
+def test_absolute_drive_scale_changes_nothing(grid):
+    """A slab driven 1e-15 to 1e-21 as hard costs the same calls and meets the tolerance in float64."""
+    medium, radius = (
+        plane_medium(SMALL_WINDOW)
+        if grid == "plane"
+        else _radial_medium(RADIAL_POINTS_CASES[0])
+    )
+    assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "cuda")

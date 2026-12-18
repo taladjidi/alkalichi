@@ -51,6 +51,7 @@ from conftest import (
     SMALL_WINDOW,
     START_RTOL,
     WARM_FACTOR,
+    assert_drive_scale_free,
     chi_error,
     gaussian,
     needs_cuda,
@@ -1088,3 +1089,12 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     reference = _solve(medium, last, numpy_start)
     assert calls[-1][1].operator_calls == reference.operator_calls
     assert chi_error(chi, reference.chi, medium.chi_zero) <= START_CHI_RTOL
+
+
+@pytest.mark.parametrize("grid", ("plane", "radial"))
+def test_absolute_drive_scale_changes_nothing(grid):
+    """A slab driven 1e-15 to 1e-21 as hard costs the same calls and meets the tolerance in float64."""
+    medium, radius = (
+        plane_medium(SMALL_WINDOW) if grid == "plane" else _radial_medium(RADIAL_POINTS)
+    )
+    assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "native")

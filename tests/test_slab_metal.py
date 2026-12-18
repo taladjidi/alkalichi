@@ -43,8 +43,10 @@ from conftest import (
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
+    assert_drive_scale_free,
     chi_error,
     gaussian,
+    keep_solve,
     library_solve,
     lookup_case,
     needs_metal,
@@ -705,12 +707,6 @@ def test_radial_matches_native_cold_and_warm(points):
         assert true.max() <= SOLVE_TOLERANCE
 
 
-def keep_solve(solutions, solve, *args, **kwargs):
-    """Call solve and keep its solution in solutions."""
-    solutions.append(solve(*args, **kwargs))
-    return solutions[-1]
-
-
 @needs_metal
 def test_radial_full_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
@@ -948,3 +944,15 @@ def test_synthetic_solve_matches_native(count):
         rtol=0,
         atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
     )
+
+
+@needs_metal
+@pytest.mark.parametrize("grid", ("plane", "radial"))
+def test_absolute_drive_scale_changes_nothing(grid):
+    """A slab driven 1e-15 to 1e-21 as hard costs the same calls and meets the tolerance in float64."""
+    medium, radius = (
+        plane_medium(SMALL_WINDOW)
+        if grid == "plane"
+        else _radial_medium(RADIAL_POINTS_CASES[0])
+    )
+    assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "metal")

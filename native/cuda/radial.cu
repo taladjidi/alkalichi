@@ -21,6 +21,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "gmres_control.h"
 #include "hessenberg.h"
 #include "hierarchical.h"
 #include "pool.h"
@@ -583,7 +584,8 @@ __global__ void widen_kernel(const T* x, double scale, bool add, double* delta, 
     }
 }
 
-// The right side r / |r| of a correction solve in T, from y = 0.
+// drive = r times inverse_norm in T and y = 0: a correction solve's right side r / |r|, or a
+// class's drive over its device_scale (fill_drives).
 template <class T>
 __global__ void correction_kernel(const double* r, double inverse_norm, T* drive, T* y,
                                   int64_t count) {
@@ -891,23 +893,30 @@ std::vector<RadialClass<T>> read_states(const CudaSlab& s, cudaStream_t stream,
     return states;
 }
 
-// The drive d [V][g][P] in T on the device and each class's reference tau |d|.
+// Each class's reference tau |d|, its drive d / s [V][g][P] in T on the device (formed in float64
+// in r.residual), s its device_scale (gmres_control.h), and y = 0.
 template <class T>
 std::vector<double> fill_drives(const CudaSlab& s, cudaStream_t stream, const Radial& r,
                                 Workspace<T>& w, const double* table, double tau) {
     const Device<double> squares = device<double>(s.n_velocity);
     const WideArgs wa = wide_args(s, r, table, nullptr);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        drive_kernel<G, T><<<static_cast<unsigned>(s.n_velocity), THREADS, 0, stream>>>(
-            wa, w.drive.get(), squares.get());
+        drive_kernel<G, double><<<static_cast<unsigned>(s.n_velocity), THREADS, 0, stream>>>(
+            wa, r.residual.get(), squares.get());
     });
     check_launch();
     std::vector<double> reference(static_cast<std::size_t>(s.n_velocity));
     check(cudaMemcpyAsync(reference.data(), squares.get(), reference.size() * sizeof(double),
                           cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
-    for (double& d : reference) {
+    const int64_t n = s.n_ground * s.pixels;
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        double& d = reference[static_cast<std::size_t>(v)];
         d = tau * std::sqrt(d);
+        correction_kernel<T>
+            <<<blocks(n), THREADS, 0, stream>>>(r.residual.get() + v * n, 1.0 / device_scale(d),
+                                                w.drive.get() + v * n, w.y.get() + v * n, n);
+        check_launch();
     }
     return reference;
 }
@@ -944,17 +953,18 @@ void invert_blocks(const CudaSlab& s, cudaStream_t stream, Radial& r, Workspace<
     check_launch();
 }
 
-// Each class's state for a slab solve that stops at aim tau |d| (`reference`), uploaded: a class
-// without drive is done at x = 0, as the CPU's; a warm start whose residual exceeds tau |d| is
-// dropped.
+// Each class's state for a slab solve that stops at aim tau |d| (`reference`), uploaded, in the
+// units of its device problem (over device_scale): a class without drive is done at x = 0, as the
+// CPU's; a warm start whose residual exceeds tau |d| is dropped.
 template <class T>
 void start_states(const CudaSlab& s, cudaStream_t stream, Workspace<T>& w,
                   const std::vector<double>& reference, double aim, bool warm) {
     const int64_t n = s.n_ground * s.pixels;
     std::vector<RadialClass<T>> states(reference.size(), RadialClass<T>{});
     for (std::size_t v = 0; v < reference.size(); ++v) {
-        states[v].atol = static_cast<T>(aim * reference[v]);
-        states[v].warm = warm ? static_cast<T>(reference[v]) : T(0);
+        const double relative = reference[v] / device_scale(reference[v]); // in [1, 2), 0 or NaN
+        states[v].atol = static_cast<T>(aim * relative);
+        states[v].warm = warm ? static_cast<T>(relative) : T(0);
         states[v].phase = reference[v] == 0.0 ? PHASE_DONE : PHASE_RESIDUAL;
         if (reference[v] == 0.0) {
             check(cudaMemsetAsync(w.x.get() + v * n, 0, n * sizeof(T), stream));
@@ -1133,12 +1143,9 @@ RadialResult radial_solve(CudaSlab& s, cudaStream_t stream, StageClock& clock,
     Workspace<T>& w = ready_workspace<T>(s, r, p.restart, stream);
     const int64_t n = s.n_ground * s.pixels;
     const std::vector<double> reference = fill_drives<T>(s, stream, r, w, wide_drive, tau);
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        if (initial != nullptr) {
-            warm_start<T>(s, stream, v, tau, initial + v * n, w.y.get() + v * n);
-        } else {
-            check(cudaMemsetAsync(w.y.get() + v * n, 0, n * sizeof(T), stream));
-        }
+    for (int64_t v = 0; v < s.n_velocity && initial != nullptr; ++v) {
+        warm_start<T>(s, stream, v, tau, initial + v * n,
+                      device_scale(reference[static_cast<std::size_t>(v)]), w.y.get() + v * n);
     }
     invert_blocks<T>(s, stream, r, w);
     const double aim = RADIAL_AIM_FRACTION * p.tolerance;
@@ -1150,9 +1157,12 @@ RadialResult radial_solve(CudaSlab& s, cudaStream_t stream, StageClock& clock,
     for (const RadialClass<T>& c : read_states<T>(s, stream, w)) {
         out.calls += c.calls;
     }
-    widen_kernel<T><<<blocks(s.n_velocity * n), THREADS, 0, stream>>>(w.x.get(), 1.0, false,
-                                                                      deviation, s.n_velocity * n);
-    check_launch();
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        widen_kernel<T><<<blocks(n), THREADS, 0, stream>>>(
+            w.x.get() + v * n, device_scale(reference[static_cast<std::size_t>(v)]), false,
+            deviation + v * n, n);
+        check_launch();
+    }
     certify<T>(s, stream, clock, r, w, a, p, wide_drive, reference, aim, deviation, out);
     return out;
 }

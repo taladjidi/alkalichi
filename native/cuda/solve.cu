@@ -22,6 +22,8 @@
 // one float64 true residual of delta, and while it misses the tolerance (at most MAX_CORRECTIONS
 // times) a cold float32 GMRES of A M y_c = r to the same absolute tolerance (no lower than
 // STOP_FLOOR of r), delta += M y_c. A class still above it fails the solve (AK_E_CONVERGE).
+// Each class's float32 problem is divided by its drive_scale (narrow_class): drive, warm start and
+// a correction's r over it, delta = drive_scale M y, so that no float32 square underflows.
 //
 // A radial slab (a HODLR convolution) runs every class at once on the device (radial.h): float32
 // GMRES, float64 under AK_F64, every class checked in float64 and corrected, no margin.
@@ -159,7 +161,7 @@ template <class T> struct Krylov {
         moved += 1 + update_moved(count + 1);
         const double norm = update(sweeps, stream, basis, count + 1, n, form, stored);
         if constexpr (std::is_same_v<T, double>) {
-            apply_preconditioner<double>(s, stream, v, y, delta, false);
+            apply_preconditioner<double>(s, stream, v, y, 1.0, delta, false);
             moved += 2;
         }
         return norm;
@@ -168,10 +170,20 @@ template <class T> struct Krylov {
     double residual() { return true_residual_of(y).norm; }
 };
 
+// The factor class v's drive table in T (table_of) is divided by: drive_scale for float32, 1
+// for float64.
+template <class T> double table_unit(const CudaSlab& s, int64_t v) {
+    if constexpr (std::is_same_v<T, float>) {
+        return s.drive_scale[static_cast<std::size_t>(v)];
+    } else {
+        return 1.0;
+    }
+}
+
 // r = b - A delta in float64 (one convolution, timed as setup, not an operator call), written
-// in float32 as the next correction's right-hand side.
-Residual certify(Krylov<float>& kr, const double* wide_table, float* rhs) {
-    const ResidualTerms<double, float> terms{wide_table, nullptr, true, false, false};
+// in float32 over `unit` as the next correction's right-hand side.
+Residual certify(Krylov<float>& kr, const double* wide_table, double unit, float* rhs) {
+    const ResidualTerms<double, float> terms{wide_table, nullptr, true, false, false, unit};
     return true_residual<double, float>(kr.s, kr.stream, kr.clock, kr.sweeps, kr.v, terms, kr.delta,
                                         nullptr, rhs);
 }
@@ -199,10 +211,11 @@ std::optional<double> device_margin(bool device, double tolerance) {
 // The bound residual + margin of a class the float32 GMRES left at `residual` (relative to
 // `reference`), when it is at most the tolerance (tested on the sum itself: what is reported is
 // what was tested); none without a margin, for a drive that is 0 in float32 (a residual relative
-// to nothing) or for a NaN: the float64 residual decides.
+// to nothing), a residual of exactly 0 (an underflow rather than a solve) or a NaN: the float64
+// residual decides.
 std::optional<double> device_bound(double residual, double reference, std::optional<double> margin,
                                    double tolerance) {
-    if (!margin.has_value() || reference == 0.0) {
+    if (!margin.has_value() || reference == 0.0 || residual == 0.0) {
         return std::nullopt;
     } else {
         const double bound = residual + *margin;
@@ -215,7 +228,8 @@ std::optional<double> device_bound(double residual, double reference, std::optio
 ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, double tau,
                             const double* wide_table, float* rhs) {
     const std::size_t bytes = static_cast<std::size_t>(kr.n) * sizeof(float);
-    const Residual verdict = certify(kr, wide_table, rhs);
+    const double unit = table_unit<float>(kr.s, kr.v);
+    const Residual verdict = certify(kr, wide_table, unit, rhs);
     double wide_norm = verdict.norm;
     const double wide_reference = tau * verdict.drive;
     if (wide_reference == 0.0) { // no drive in float64 either: delta = 0 is the solution
@@ -223,21 +237,21 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
     }
     const double wide_atol = problem.tolerance * wide_reference;
     for (int pass = 0; pass < MAX_CORRECTIONS && wide_norm > wide_atol; ++pass) {
-        Krylov<float> fix = kr; // a cold GMRES of A M y_c = r, no drive, U_0 = r
+        Krylov<float> fix = kr; // a cold GMRES of A M y_c = r / unit, no drive, U_0 = r / unit
         fix.table = nullptr;
         fix.rhs = rhs;
-        fix.r0 = wide_norm;
+        fix.r0 = wide_norm / unit;
         fix.warm = false;
         check(cudaMemsetAsync(fix.y, 0, bytes, fix.stream));
         check(cudaMemcpyAsync(fix.column(0), rhs, bytes, cudaMemcpyDeviceToDevice, fix.stream));
         const GmresResult fixed = // reference 1: an absolute tolerance
-            gmres_class(fix, std::max(wide_atol, STOP_FLOOR<float> * wide_norm), 1.0, fix.restart,
-                        problem.max_restarts, false);
-        apply_preconditioner<float>(fix.s, fix.stream, fix.v, fix.y, fix.delta, true);
+            gmres_class(fix, std::max(wide_atol, STOP_FLOOR<float> * wide_norm) / unit, 1.0,
+                        fix.restart, problem.max_restarts, false);
+        apply_preconditioner<float>(fix.s, fix.stream, fix.v, fix.y, unit, fix.delta, true);
         kr.calls = fix.calls;
         kr.moved = fix.moved;
         kr.formed = fixed.formed;
-        wide_norm = certify(kr, wide_table, rhs).norm;
+        wide_norm = certify(kr, wide_table, unit, rhs).norm;
     }
     return {wide_norm / wide_reference, !(wide_norm > wide_atol), true};
 }
@@ -253,7 +267,7 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
                         std::optional<double> margin) {
     if (initial != nullptr) {
         kr.clock.mark(STAGE_SETUP);
-        warm_start<T>(kr.s, kr.stream, kr.v, tau, initial, kr.y);
+        warm_start<T>(kr.s, kr.stream, kr.v, tau, initial, table_unit<T>(kr.s, kr.v), kr.y);
     }
     const Residual first = initial != nullptr ? kr.true_residual_of(kr.y) : kr.cold_residual();
     kr.r0 = first.norm;
@@ -267,7 +281,8 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const dou
         return {result.residual, true, false};
     } else {
         if (reference != 0.0) {
-            apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, kr.delta, false);
+            apply_preconditioner<float>(kr.s, kr.stream, kr.v, kr.y, table_unit<float>(kr.s, kr.v),
+                                        kr.delta, false);
         }
         if (wide_table == nullptr) { // AK_F32: the float32 GMRES's own residual
             return {result.residual, true, false};
@@ -324,21 +339,21 @@ struct ProblemTables {
           trace(on_device(p.trace, table_size(s), stream, trace_copy)) {}
 };
 
-// The slab's drive_table at p_th thermal (host) on the device in both precisions, formed and
-// uploaded again only when p_th differs from the last solve's (as native/cpu/slab_solve.cpp
-// slab_drives).
+// The slab's drive_table at p_th thermal (host) on the device in float64, formed and uploaded
+// again only when p_th differs from the last solve's (as native/cpu/slab_solve.cpp slab_drives),
+// and room for its float32 rows (narrow_class).
 void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
     if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
         s.drives_thermal.empty()) {
         const std::vector<double> table = drive_table(s, thermal);
         s.wide_drive = device_copy(table.data(), table_size(s), stream);
-        s.drive = device_copy(std::vector<float>(table.begin(), table.end()).data(), table_size(s),
-                              stream);
+        s.drive = device<float>(table_size(s));
         s.drives_thermal.assign(thermal, thermal + s.n_ground);
     }
 }
 
-// Class v's rows of the drive table in T: float64's, or narrowed to float32.
+// Class v's rows of the drive table in T: float64's, or narrowed to float32 over table_unit
+// (narrow_class).
 template <class T> const T* table_of(const CudaSlab& s, int64_t v) {
     const int64_t rows = v * s.n_nodes * s.n_defect * s.n_ground;
     if constexpr (std::is_same_v<T, float>) {
@@ -365,6 +380,14 @@ void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& table
     check(cudaStreamSynchronize(stream));
 }
 
+// Class v's float32 drive rows for this solve: s.drive_scale[v] = device_scale (gmres_control.h)
+// of its reference tau |d| in float64, the rows of s.wide_drive over it in s.drive (as
+// native/metal/solve.cpp narrow_drive), so that no float32 square of its GMRES underflows.
+void narrow_class(CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v, double tau) {
+    s.drive_scale[static_cast<std::size_t>(v)] = device_scale(tau * drive_norm(s, stream, sw, v));
+    narrow_drive(s, stream, v, s.drive_scale[static_cast<std::size_t>(v)]);
+}
+
 // Every class in T; returns whether every class meets the tolerance (always, but for AK_MIXED).
 template <class T>
 bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, StageClock& clock,
@@ -382,6 +405,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     const std::optional<double> margin =
         device_margin(mixed && options().certify == 0, p.tolerance);
     bool met = true;
+    s.drive_scale.assign(static_cast<std::size_t>(s.n_velocity), 1.0);
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
         T* x = nullptr;
@@ -389,6 +413,8 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
             x = delta;
         } else {
             x = stored;
+            clock.mark(STAGE_SETUP);
+            narrow_class(s, stream, sweeps, v, report.tau);
         }
         Krylov<T> kr{s,         stream, clock,
                      sweeps,    v,      n,

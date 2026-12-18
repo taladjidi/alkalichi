@@ -32,6 +32,7 @@ from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
+    SLAB_LIBRARIES,
     SOLVE_TOLERANCE,
     _drive_norms,
     _move_grid_last,
@@ -40,6 +41,7 @@ from alkalichi.nonlocal_chi import (
     _preconditioned,
     _slab,
     _slab_data,
+    chi_map,
     chi_maps,
     default_transport,
     nonlocal_medium,
@@ -191,6 +193,15 @@ needs_metal = pytest.mark.skipif(
     not (metal.available() and native.available()),
     reason="Metal extension, Metal device or native extension missing (built by default on Apple)",
 )
+DRIVE_SCALES = (
+    1e-15,
+    1e-18,
+    1e-21,
+    1e-38,
+)  # factors on every class's S and S0 (scaled_drive); unscaled on Metal at 1e-18 the 32^2 plane medium took 641 calls against 161 at 1e-15 (float32 squares below FLT_MIN), and at 1e-21 returned delta = 0 (native/cpu/gmres_control.h device_scale); on CUDA at 1e-38 (FLT_MIN) the unscaled 32^2 plane medium took 180 calls against 161 at 1e-15 and left a true residual of 3.9e-4 against the 1e-5 tolerance (float32 drive entries underflow, device_bound accepted a zero residual; RTX 3050, fcc993a)
+SCALE_CALLS_RTOL = (
+    0.05  # operator calls at any DRIVE_SCALES over those at the first, relative
+)
 TRANSIT_NODES = (
     1e3,
     1e5,
@@ -336,6 +347,52 @@ def chi_error(chi, reference, chi_zero):
     return (
         np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
     )
+
+
+def scaled_drive(medium, scale):
+    """The medium with every class's S and S0 times scale: its drive scales by it.
+
+    For scale << 1, A ~ 1 - tau G * gamma_c whatever the scale.
+    """
+    table = medium.table
+    return dataclasses.replace(
+        medium,
+        table=dataclasses.replace(table, generator=table.generator * scale),
+        outside=medium.outside * scale,
+    )
+
+
+def keep_solve(solutions, solve, *args, **kwargs):
+    """Call solve and keep its solution in solutions."""
+    solutions.append(solve(*args, **kwargs))
+    return solutions[-1]
+
+
+def solved_cold(medium, intensity, method):
+    """The library's SlabSolution of chi_map's cold solve by method, its deviation on the host."""
+    library = SLAB_LIBRARIES[method]
+    solutions = []
+    solve = library.slab_solve
+    # setattr: ty types the library as a union of modules, whose slab_solve signatures differ
+    setattr(library, "slab_solve", functools.partial(keep_solve, solutions, solve))
+    try:
+        chi_map(medium, intensity, method=method)
+    finally:
+        setattr(library, "slab_solve", solve)
+    (solved,) = solutions
+    return solved._replace(deviation=np.asarray(solved.deviation))
+
+
+def assert_drive_scale_free(medium, intensity, method):
+    """A solve costs the same at every DRIVE_SCALES and meets the tolerance in float64 there."""
+    calls = []
+    for scale in DRIVE_SCALES:
+        scaled = scaled_drive(medium, scale)
+        solved = solved_cold(scaled, intensity, method)
+        true = operator_residuals(scaled, intensity, solved.deviation)
+        assert true.max() <= SOLVE_TOLERANCE, scale
+        calls.append(solved.operator_calls)
+    assert calls == pytest.approx([calls[0]] * len(calls), rel=SCALE_CALLS_RTOL)
 
 
 def destroy(plan_id: int) -> int:

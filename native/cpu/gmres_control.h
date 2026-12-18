@@ -45,6 +45,20 @@ constexpr double GMRES_FLOAT_FLOOR = 1e-6; // relative residual
 // it on Metal (benchmarks/profiles/2026-12-05-chi-maps.md).
 constexpr double DEVICE_MARGIN = 2e-6; // relative residual
 
+// The factor s a class's float32 device problem is divided by: the device solves A x = b / s from
+// the start delta0 / s and delta = s x, so its vectors are O(1) whatever the slab's absolute drive.
+// Unscaled, the float32 sums of squares underflow (FLT_MIN 1.2e-38) once the drive is ~1e-18 of the
+// owner regime's, as on the absorbed slabs of a dark march: on Metal the 32^2 plane test medium
+// took 641 operator calls at 1e-18 against 161 at 1e-15, and at 1e-21 a start residual of 0 was
+// accepted with delta = 0. s is the power of two at or below the class's reference
+// tau |m (S - S0) p_th|, so that the scaling is exact (a class that did not underflow solves
+// bitwise as unscaled), or 1 for a reference that is 0 or not finite (a class without drive keeps
+// delta = 0; a NaN reference stays NaN).
+inline double device_scale(double reference) {
+    return reference > 0.0 && std::isfinite(reference) ? std::ldexp(1.0, std::ilogb(reference))
+                                                       : 1.0;
+}
+
 // What GmresOps::step reports: |w| before and after its Gram-Schmidt update.
 struct GmresStep {
     double before, after;

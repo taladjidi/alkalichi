@@ -121,7 +121,8 @@ struct CudaSlab : SlabTables {
     // ak_slab_solve's drive_table [V][n_nodes][n_defect][g] in both precisions and the p_th it was
     // formed for, kept for the next solve (solve.cu slab_drives)
     Device<double> wide_drive;
-    Device<float> drive;
+    Device<float> drive;             // class v's rows over drive_scale[v], per solve
+    std::vector<double> drive_scale; // per class (solve.cu narrow_class)
     std::vector<double> drives_thermal;
     std::shared_ptr<Radial> radial; // a slab with a HODLR convolution (radial.h), else null
     std::mutex busy;                // serialises the solves and fine readouts of this slab
@@ -170,12 +171,12 @@ template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v);
 template <class T>
 void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, int64_t v,
                     const T* y, double scale, T* stored, T* out);
-// delta = M y of class v in float64 (y in Y, promoted), or delta += M y with accumulate: the x =
-// M y the pump pass stores, without the pump and the convolution (as
-// native/cpu/slab_operator.h apply_preconditioner).
+// delta = scale M y of class v in float64 (y in Y, promoted), or delta += scale M y with
+// accumulate: the x = M y the pump pass stores, without the pump and the convolution (as
+// native/cpu/slab_operator.h apply_preconditioner), scale that of the device problem.
 template <class Y>
 void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const Y* y,
-                          double* delta, bool accumulate);
+                          double scale, double* delta, bool accumulate);
 // |r| and the drive's |m (S - S0) p_th| of one true residual.
 struct Residual {
     double norm;
@@ -185,27 +186,35 @@ struct Residual {
 template <class T, class O> struct ResidualTerms {
     const T*
         table; // [n_nodes][n_defect][g] D_k of class v (drive_table) on the device; null: no drive
-    const O* rhs; // a right-hand side added to r (the float32 corrections), or null
-    bool direct;  // y is x itself: not preconditioned, nothing stored
-    bool call;    // an operator call: timed as its passes, else as STAGE_SETUP
-    bool negate;  // r = A M y - b (- rhs) instead (native/cpu/gmres_control.h's U_0)
+    const O* rhs;      // a right-hand side added to r (the float32 corrections), or null
+    bool direct;       // y is x itself: not preconditioned, nothing stored
+    bool call;         // an operator call: timed as its passes, else as STAGE_SETUP
+    bool negate;       // r = A M y - b (- rhs) instead (native/cpu/gmres_control.h's U_0)
+    double unit = 1.0; // r is written in O over it (a correction's right-hand side, solve.cu)
 };
 // r = b - A M y of class v in one convolution in T, b = m G * [m (S - S0) p_th] never formed (as
 // native/cpu/slab_operator.h ResidualRows): the drive plus the pump of x = M y (stored, unless
-// direct), r = conv - x (+ rhs), negated with terms.negate, written in O. y null is y = 0: r = b,
+// direct), r = conv - x (+ rhs), negated with terms.negate, written in O over terms.unit. y null
+// is y = 0: r = b,
 // stored untouched. The norms are float64 sums of the values before their rounding to O; the
 // block sums go through sw (rows >= blocks of the box); waits for them.
 template <class T, class O>
 Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
                        int64_t v, const ResidualTerms<T, O>& terms, const T* y, T* stored, O* r);
+// |m (S - S0) p_th| of class v in float64 from s.wide_drive (the drive sum of a true residual,
+// without its convolution); waits for it.
+double drive_norm(const CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v);
+// Class v's rows of s.drive = its rows of s.wide_drive over scale, rounded to float32.
+void narrow_drive(CudaSlab& s, cudaStream_t stream, int64_t v, double scale);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for
 // I = 0 (as native/cpu/slab_operator.h dwell_time; I the drive strength with two axes); waits for
 // it.
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity);
-// y = M^-1 delta of class v in float64, written in T (as native/cpu/slab_operator.h warm_start).
+// y = M^-1 delta / scale of class v in float64, written in T (as native/cpu/slab_operator.h
+// warm_start), scale that of the device problem.
 template <class T>
 void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, const double* delta,
-                T* y);
+                double scale, T* y);
 // chi [Wx][Wy] complex interleaved of the deviation [V][g][P]; tables on the device.
 void chi_readout(const CudaSlab& s, cudaStream_t stream, const ChiTables& tables,
                  const double* deviation, double* chi);

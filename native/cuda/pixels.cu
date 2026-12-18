@@ -127,8 +127,8 @@ __global__ void pump_kernel(Geometry geo, ClassArrays<T> k, const T* y, T scale,
 
 // delta = M y (or delta += M y with accumulate) at each mask pixel, in float64 from y in Y.
 template <int G, class Y>
-__global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y* y, double* delta,
-                                    bool accumulate) {
+__global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y* y, double scale,
+                                    double* delta, bool accumulate) {
     const int64_t i = thread_index();
     if (i >= geo.plane) {
         return;
@@ -145,7 +145,7 @@ __global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y
     precondition_pixel<G>(geo, k, g, window_of(geo, i), yv, xv);
     for (int64_t c = 0; c < g; ++c) {
         const int64_t e = c * geo.pixels + p;
-        delta[e] = accumulate ? delta[e] + xv[c] : xv[c];
+        delta[e] = accumulate ? delta[e] + scale * xv[c] : scale * xv[c];
     }
 }
 
@@ -246,7 +246,7 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* table, cons
 // to O.
 template <class T, class O>
 __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, const Complex<T>* box,
-                                bool negate, O* r, double* partial, int64_t slots) {
+                                bool negate, double unit, O* r, double* partial, int64_t slots) {
     const int64_t i = thread_index();
     double sums[1] = {0.0};
     const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
@@ -256,13 +256,21 @@ __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, con
             T value = component<T>(geo, box, c, i);
             value -= stored != nullptr ? stored[e] : T(0);
             value += rhs != nullptr ? static_cast<T>(rhs[e]) : T(0);
-            r[e] = static_cast<O>(negate ? -value : value);
+            r[e] = static_cast<O>(static_cast<double>(negate ? -value : value) / unit);
             sums[0] += static_cast<double>(value) * value;
         }
     }
     block_sums(sums);
     if (threadIdx.x == 0) {
         partial[int64_t{blockIdx.x} * slots + RESIDUAL_NORM] = sums[0];
+    }
+}
+
+// out = in / scale rounded to float32, over count values.
+__global__ void narrow_kernel(const double* in, double scale, float* out, int64_t count) {
+    const int64_t i = thread_index();
+    if (i < count) {
+        out[i] = static_cast<float>(in[i] / scale);
     }
 }
 
@@ -300,7 +308,7 @@ __global__ void dwell_kernel(Geometry geo, const double* intensity, const double
 // y = M^-1 delta at each mask pixel, in float64, written in T.
 template <int G, class T>
 __global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, const double* delta,
-                            T* y) {
+                            double scale, T* y) {
     const int64_t i = thread_index();
     if (i >= geo.plane) {
         return;
@@ -324,7 +332,7 @@ __global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, con
         unprecondition_outside(g, k.outside, tau, values);
     }
     for (int64_t c = 0; c < g; ++c) {
-        y[c * geo.pixels + p] = static_cast<T>(values[c]);
+        y[c * geo.pixels + p] = static_cast<T>(values[c] / scale);
     }
 }
 
@@ -513,12 +521,12 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
 
 template <class Y>
 void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const Y* y,
-                          double* delta, bool accumulate) {
+                          double scale, double* delta, bool accumulate) {
     const Geometry geo = geometry(s);
     const ClassArrays<double> k = device_class<double>(s, v);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         precondition_kernel<G, Y>
-            <<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, y, delta, accumulate);
+            <<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, y, scale, delta, accumulate);
     });
     check_launch();
 }
@@ -540,10 +548,30 @@ Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock
     clock.mark(terms.call ? STAGE_DRAIN : STAGE_SETUP);
     const T* subtract = y == nullptr ? nullptr : terms.direct ? y : stored;
     residual_kernel<T, O><<<blocks(geo.plane), THREADS, 0, stream>>>(
-        geo, subtract, terms.rhs, box, terms.negate, r, sw.partial.get(), sw.slots);
+        geo, subtract, terms.rhs, box, terms.negate, terms.unit, r, sw.partial.get(), sw.slots);
     check_launch();
     reduce(sw, stream, blocks(geo.plane), RESIDUAL_SUMS);
     return {std::sqrt(sw.host[RESIDUAL_NORM]), std::sqrt(sw.host[RESIDUAL_DRIVE])};
+}
+
+double drive_norm(const CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v) {
+    const Geometry geo = geometry(s);
+    const int64_t rows = s.n_nodes * s.n_defect * s.n_ground;
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        fill_kernel<G, double><<<blocks(geo.plane), THREADS, 0, stream>>>(
+            geo, device_class<double>(s, v), s.wide_drive.get() + v * rows, nullptr, false, nullptr,
+            s.wide.box.get(), sw.partial.get(), sw.slots);
+    });
+    check_launch();
+    reduce(sw, stream, blocks(geo.plane), RESIDUAL_SUMS); // the RESIDUAL_NORM slot is left over
+    return std::sqrt(sw.host[RESIDUAL_DRIVE]);
+}
+
+void narrow_drive(CudaSlab& s, cudaStream_t stream, int64_t v, double scale) {
+    const int64_t rows = s.n_nodes * s.n_defect * s.n_ground;
+    narrow_kernel<<<blocks(rows), THREADS, 0, stream>>>(s.wide_drive.get() + v * rows, scale,
+                                                        s.drive.get() + v * rows, rows);
+    check_launch();
 }
 
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity) {
@@ -570,11 +598,11 @@ double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensit
 
 template <class T>
 void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, const double* delta,
-                T* y) {
+                double scale, T* y) {
     const Geometry geo = geometry(s);
     const ClassArrays<double> k = device_class<double>(s, v);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        warm_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, tau, delta, y);
+        warm_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, tau, delta, scale, y);
     });
     check_launch();
 }
@@ -595,9 +623,9 @@ template void apply_operator<double>(const CudaSlab&, cudaStream_t, StageClock&,
 template void apply_operator<float>(const CudaSlab&, cudaStream_t, StageClock&, int64_t,
                                     const float*, double, float*, float*);
 template void apply_preconditioner<double>(const CudaSlab&, cudaStream_t, int64_t, const double*,
-                                           double*, bool);
+                                           double, double*, bool);
 template void apply_preconditioner<float>(const CudaSlab&, cudaStream_t, int64_t, const float*,
-                                          double*, bool);
+                                          double, double*, bool);
 template Residual true_residual<double, double>(const CudaSlab&, cudaStream_t, StageClock&, Sweeps&,
                                                 int64_t, const ResidualTerms<double, double>&,
                                                 const double*, double*, double*);
@@ -608,6 +636,6 @@ template Residual true_residual<double, float>(const CudaSlab&, cudaStream_t, St
                                                int64_t, const ResidualTerms<double, float>&,
                                                const double*, double*, float*);
 template void warm_start<double>(const CudaSlab&, cudaStream_t, int64_t, double, const double*,
-                                 double*);
+                                 double, double*);
 template void warm_start<float>(const CudaSlab&, cudaStream_t, int64_t, double, const double*,
-                                float*);
+                                double, float*);
