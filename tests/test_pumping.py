@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native
+from alkalichi import native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import ISOTOPES
@@ -75,6 +75,21 @@ REDUCTION_CASES = [
     "jax",
     "radial",
 ]  # chi_map methods on the plane window, then the radial grid (jax)
+
+COMPILE_EVENT = "/jax/core/compile/backend_compile_duration"  # jax.monitoring event of one XLA backend compile
+NEW_SHAPE_TEMPERATURE = 150.0  # C
+NEW_SHAPE_DETUNINGS = (
+    -3.0e9,
+    -4.0e9,
+)  # Hz from F2_F3p, the warming table and the new-shape table
+NEW_SHAPE_CLASSES = (
+    21,
+    25,
+)  # odd class counts of one power-of-two bucket (32), two shapes
+NEW_SHAPE_INTENSITY_DIVISOR = 3.0  # intensity_max / 3: another node count
+NEW_SHAPE_TABLE_COMPILES = (
+    2  # the two native ffi calls (zero and nodes); none of the rest
+)
 
 TRAPPED_NODES = 21  # Chebyshev nodes per rate of the TrappedTable fixture (the default)
 TRAPPED_GRID: dict[str, Any] = {
@@ -602,3 +617,42 @@ def test_trapped_table_keeps_the_rates_of_its_solve():
 def test_trapped_slice_rejects_rates_above_the_cap(trapped):
     with pytest.raises(ValueError, match="largest"):
         trapped_slice(trapped, np.full((2, 1), trapped.rate_max * 1.01))
+
+
+compiles: list[
+    float
+] = []  # durations of the XLA backend compiles seen by _count_compiles
+
+
+def _count_compiles(event, duration, **_):
+    """jax.monitoring listener: record each backend compile."""
+    if event == COMPILE_EVENT:
+        compiles.append(duration)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_table_at_a_new_shape_compiles_only_the_ffi_calls():
+    """A production table after another of the same class bucket: no new jit compile but the ffi's."""
+    compiles.clear()
+    jax.monitoring.register_event_duration_secs_listener(_count_compiles)
+    try:
+        build_pumping_table(
+            NEW_SHAPE_TEMPERATURE,
+            NEW_SHAPE_DETUNINGS[0],
+            n_velocity=NEW_SHAPE_CLASSES[0],
+        )
+        compiles.clear()
+        table = build_pumping_table(
+            NEW_SHAPE_TEMPERATURE,
+            NEW_SHAPE_DETUNINGS[1],
+            n_velocity=NEW_SHAPE_CLASSES[1],
+            intensity_max=pumping.INTENSITY_MAX / NEW_SHAPE_INTENSITY_DIVISOR,
+        )
+        table_compiles = len(compiles)
+        compiles.clear()
+        nonlocal_chi._chi_zero(table)
+        chi_compiles = len(compiles)
+    finally:
+        jax.monitoring.unregister_event_duration_listener(_count_compiles)
+    assert table_compiles <= NEW_SHAPE_TABLE_COMPILES
+    assert chi_compiles == 0

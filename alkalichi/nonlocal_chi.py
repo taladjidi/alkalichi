@@ -437,11 +437,8 @@ def _grid_parts(
 
 def _chi_zero(table: PumpingTable) -> complex:
     """Total chi at I = 0: the slab solve has zero right-hand side, so populations stay thermal."""
-    thermal = jnp.asarray(table.thermal)
-    zero = jnp.zeros((table.n_velocity, thermal.size))
-    return complex(
-        _chi(zero, thermal, jnp.asarray(table.readout[0]), jnp.asarray(table.trace[0]))
-    )
+    thermal = np.asarray(table.thermal)
+    return complex(np.sum((table.readout[0] @ thermal) / (table.trace[0] @ thermal)))
 
 
 def _move_grid_last(values: Array, n_grid: int) -> Array:

@@ -49,6 +49,8 @@ SLOPE_RABI = (
 )  # rad/s; small Omega of the line whose readout / Omega approaches its Omega = 0 slope
 SLOPE_ORDER = 2  # readout / Omega - slope = O(Omega^2): the coherence is odd in Omega
 SLOPE_RATIO_RTOL = 1e-2  # of the ratio 10^SLOPE_ORDER; measured 100.0 (M3 Max)
+PADDED_CLASSES = 5  # classes of the padding test: not a power of two
+PADDED_RTOL = 1e-13  # padded against unpadded factors; the same arithmetic per class
 REDUCED_SLOW = 10  # two-beam slow coordinates kept: one per mirror orbit (test_two_beam_table.ZEEMAN_KEPT)
 TABLE_KWARGS = {
     "points_per_decade": 1,
@@ -156,6 +158,21 @@ def test_two_beam_split_is_the_dense_elimination():
                 new = (generator, rows[0], rows[1], rows[2].real)
                 for a, b in zip(new, dense, strict=True):
                     assert _deviation(a, b) < SPLIT_RTOL
+
+
+def test_padded_class_factors_are_the_unpadded_ones():
+    """5 classes (not a power of two) are padded to 8 and cut back: leaf by leaf the jitted result."""
+    basis, kwargs = _two_beam_setup()
+    split = _two_beam_split(basis, kwargs, reduce=False)
+    assert split is not None
+    detunings = (
+        np.asarray(_class_detunings(2))[:1]
+        * np.linspace(-1.0, 1.0, PADDED_CLASSES)[:, None]
+    )
+    padded = elimination.all_class_factors(split.blocks, detunings)
+    exact = elimination._all_class_factors(split.blocks, jnp.asarray(detunings))
+    for a, b in zip(jax.tree.leaves(padded), jax.tree.leaves(exact), strict=True):
+        np.testing.assert_allclose(a, np.asarray(b), rtol=PADDED_RTOL, atol=0)
 
 
 def test_one_beam_split_is_the_dense_elimination():

@@ -1449,10 +1449,10 @@ def pumping_nodes(
     try:
         with jax.default_device(_cpu_device()):
             generator, rows, growth = call(
-                jnp.asarray(factors),
-                jnp.asarray(rows_o),
-                jnp.asarray(rabi),
-                jnp.asarray(mode, dtype=jnp.int32),
+                np.asarray(factors),
+                np.asarray(rows_o),
+                np.asarray(rabi),
+                np.asarray(mode, dtype=np.int32),
             )
         return np.asarray(generator), np.asarray(rows), np.asarray(growth)
     except jax.errors.JaxRuntimeError as error:

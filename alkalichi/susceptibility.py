@@ -391,11 +391,12 @@ def rabi_frequency(intensity, reduced_dipole):
         reduced_dipole: Reduced dipole d = <J||er||J'>, C m.
 
     Returns:
-        Rabi frequency, rad/s.
+        Rabi frequency, rad/s; numpy in, numpy out (a jax array or tracer stays a jax array).
     """
+    root = jnp.sqrt if isinstance(intensity, jax.Array) else np.sqrt
     return (
         reduced_dipole
-        * jnp.sqrt(2 * intensity / (SPEED_OF_LIGHT * VACUUM_PERMITTIVITY))
+        * root(2 * intensity / (SPEED_OF_LIGHT * VACUUM_PERMITTIVITY))
         / HBAR
     )
 

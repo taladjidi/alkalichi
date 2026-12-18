@@ -454,11 +454,33 @@ def _class_factors(blocks: Blocks, detuning: Array) -> ClassFactors:
 
 
 @jax.jit
-def all_class_factors(split: tuple[Blocks, ...], detunings) -> tuple[ClassFactors, ...]:
+def _all_class_factors(
+    split: tuple[Blocks, ...], detunings
+) -> tuple[ClassFactors, ...]:
     """_class_factors of every block and class, for class detunings (n_velocity, n_lines), rad/s."""
     return tuple(
         jax.vmap(_class_factors, in_axes=(None, 0))(b, detunings) for b in split
     )
+
+
+def all_class_factors(split: tuple[Blocks, ...], detunings) -> tuple[ClassFactors, ...]:
+    """_class_factors of every block and class, for class detunings (n_velocity, n_lines), rad/s.
+
+    The class axis is padded (edge values) to the next power of two before the jitted
+    computation and cut back after, so one compile serves every class count up to that power
+    of two: a table at a new point compiles nothing.
+
+    Returns:
+        The factors of the n_velocity classes; the leaves are numpy arrays.
+    """
+    detunings = np.asarray(detunings)
+    n = detunings.shape[0]
+    size = 1 << (n - 1).bit_length()
+    padded = np.pad(
+        detunings, [(0, size - n)] + [(0, 0)] * (detunings.ndim - 1), mode="edge"
+    )
+    factors = _all_class_factors(split, padded)
+    return jax.tree.map(lambda a: np.asarray(a)[:n], factors)
 
 
 def _quadratic(rabi, pairs: list[tuple[int, int]]) -> Array:

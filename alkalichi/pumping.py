@@ -387,9 +387,9 @@ def _per_rabi(rabi, **kwargs) -> LocalPumping:
     return local._replace(readout=local.readout / rabi)
 
 
-def _class_detunings(delta, rates: Rates, velocities) -> Array:
+def _class_detunings(delta, rates: Rates, velocities) -> np.ndarray:
     """Detuning delta - k u x of each Doppler class."""
-    return delta - rates.doppler_width * jnp.asarray(velocities)
+    return delta - float(rates.doppler_width) * np.asarray(velocities)
 
 
 def _node_pumping(rabi, *, detunings, **kwargs) -> LocalPumping:
@@ -436,7 +436,7 @@ def _zero_nodes(
     return _zero_node_pumping(slow=np.asarray(slow), fast=np.asarray(fast), **kwargs)
 
 
-def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Array, Array]:
+def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Any, Any]:
     """elimination.native_nodes at each node (rabi (n_nodes, n_lines)); node_map without the library.
 
     Args:
@@ -459,7 +459,7 @@ def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Array, Array]:
         return _plain_schur_where_growing(generator, rows, rabi, split, factors, edge)
 
 
-def _native_split_nodes(rabi, split, factors) -> tuple[Array, Array]:
+def _native_split_nodes(rabi, split, factors) -> tuple[np.ndarray, np.ndarray]:
     """elimination.native_nodes, with the plain Schur complement (K = 1) on the items whose generator grows.
 
     The kernel returns every item's growth rate; the growing items alone are computed again, with K = 1.
@@ -478,7 +478,7 @@ def _native_split_nodes(rabi, split, factors) -> tuple[Array, Array]:
         )
         _check_growth(int((growth > GROWTH_RATE_LIMIT).sum()))
         _put_plain(generator, rows, nodes, bad[nodes], plain, plain_rows)
-    return jnp.asarray(generator), jnp.asarray(rows)
+    return generator, rows
 
 
 def _check_growth(still: int) -> None:
@@ -543,7 +543,7 @@ def _local_nodes(rabi, split, **kwargs) -> tuple[LocalPumping, LocalPumping]:
         )
         zero, nodes = (
             _split_nodes(r, split, factors, edge=edge)
-            for r, edge in ((jnp.zeros((1, 1)), True), (rabi[:, None], False))
+            for r, edge in ((np.zeros((1, 1)), True), (rabi[:, None], False))
         )
         return LocalPumping(zero[0][0], zero[1][0, :, 0], zero[1][0, :, 1].real), (
             LocalPumping(nodes[0], nodes[1][..., 0, :], nodes[1][..., 1, :].real)
@@ -989,7 +989,7 @@ def _pumping_table(
     }
     scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
     if rates.transfer_field is None:
-        rabi = rabi_frequency(jnp.asarray(positive), basis.reduced_dipole[line])
+        rabi = rabi_frequency(positive, basis.reduced_dipole[line])
         drive = Drive(line, 0.0, 0.0, rates.self_broadening, rates.trapping)
         split = elimination.fast_split(
             basis,
@@ -1535,7 +1535,7 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
         _node_axis(*defect_range, points_per_decade),
     )
     rabi = [
-        rabi_frequency(jnp.asarray(axis), basis.reduced_dipole[line])
+        rabi_frequency(axis, basis.reduced_dipole[line])
         for axis, line in zip(nodes, TWO_BEAM_LINES, strict=True)
     ]
     fluid_rabi, defect_rabi = np.meshgrid(*rabi, indexing="ij")
