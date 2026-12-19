@@ -9,8 +9,9 @@
 // or when a cycle no longer gains (RADIAL_STALL_RATIO). Then each class with drive is checked in
 // float64 on the device (the float64 tables and HODLR factors) for the state as stored, and a class
 // above the tolerance gets correction solves A e = r / |r| in T, delta += |r| M e in float64, up to
-// RADIAL_REFINEMENTS times. The coarse block E = Z^T A M Z is formed and inverted in float64 on the
-// device (cuBLAS getrf and getri, batched over the classes), applied in T.
+// RADIAL_REFINEMENTS times. The coarse block E = Z^T A M Z is formed and inverted in T on the
+// device (cuBLAS getrf and getri, batched over the classes): it only preconditions, the float64
+// check guards the accuracy.
 #include "radial.h"
 
 #include <cublas_v2.h>
@@ -473,46 +474,44 @@ template <class T> __global__ void residual_kernel(RadialArgs<T> a) {
     }
 }
 
-// What the float64 kernels (the coarse block, the drives, the check) read, by value.
+// What the float64 kernels (the drives, the check) read, by value.
 struct WideArgs {
-    int64_t pixels, n, ncol, block, leaf;
+    int64_t pixels, n, ncol;
     double rate;
     Nodes nodes;
     const int32_t* rows;
     const int32_t* windows;
     const int32_t* classes; // [K] the checked classes, in their column order
-    const double* inverse;  // [V][...][g][g] float64 M at the nodes
     const double* generator;
-    const double* table;    // drive_table [V][n_nodes][n_defect][g]
-    int64_t table_block;    // n_nodes n_defect g: a class's rows of it
-    const double* diagonal; // the first diagonal block of G, [leaf][leaf]
-    const double* delta;    // the deviation [V][g][P]
+    const double* table; // drive_table [V][n_nodes][n_defect][g]
+    int64_t table_block; // n_nodes n_defect g: a class's rows of it
+    const double* delta; // the deviation [V][g][P]
 };
 
-// Class v's E = Z^T A M Z (column-major z x z, z = g p, entry (c p + i, a p + q)) column by
+// Class v's E = Z^T A M Z in T (column-major z x z, z = g p, entry (c p + i, a p + q)) column by
 // column (grid (z, V)): pixel q's M e_a on the diagonal, minus G[row_i][row_q] (gamma_c + S) M e_a
 // in every row (slab_operator.cpp block_column).
-template <int G> __global__ void form_block_kernel(WideArgs wa, double* e) {
-    __shared__ double xs[MAX_GROUND], ps[MAX_GROUND];
-    const int64_t g = width<G>(wa.nodes.g), p = wa.block, z = g * p;
+template <int G, class T>
+__global__ void form_block_kernel(RadialArgs<T> a, const T* diagonal, int64_t leaf, T* e) {
+    __shared__ T xs[MAX_GROUND], ps[MAX_GROUND];
+    const int64_t g = width<G>(a.nodes.g), p = a.block, z = g * p;
     const int64_t column = blockIdx.x, v = blockIdx.y, q = column % p;
     if (threadIdx.x == 0) {
-        double unit[G > 0 ? G : MAX_GROUND] = {}, xv[G > 0 ? G : MAX_GROUND],
-                                pv[G > 0 ? G : MAX_GROUND];
-        unit[column / p] = 1.0;
-        node_matvec<G>(wa.nodes, wa.inverse, wa.nodes.terms.n_base, v, wa.windows[q], unit, xv);
-        node_matvec<G>(wa.nodes, wa.generator, wa.nodes.n_defect, v, wa.windows[q], xv, pv);
+        T unit[G > 0 ? G : MAX_GROUND] = {}, xv[G > 0 ? G : MAX_GROUND], pv[G > 0 ? G : MAX_GROUND];
+        unit[column / p] = T(1);
+        node_matvec<G>(a.nodes, a.inverse, a.nodes.terms.n_base, v, a.windows[q], unit, xv);
+        node_matvec<G>(a.nodes, a.generator, a.nodes.n_defect, v, a.windows[q], xv, pv);
         for (int64_t c = 0; c < g; ++c) {
             xs[c] = xv[c];
-            ps[c] = pv[c] + wa.rate * xv[c];
+            ps[c] = pv[c] + a.rate * xv[c];
         }
     }
     __syncthreads();
-    double* out = e + (v * z + column) * z;
-    const int64_t box = wa.rows[q];
+    T* out = e + (v * z + column) * z;
+    const int64_t box = a.rows[q];
     for (int64_t f = threadIdx.x; f < z; f += blockDim.x) {
         const int64_t c = f / p, i = f % p;
-        out[f] = -wa.diagonal[wa.rows[i] * wa.leaf + box] * ps[c] + (i == q ? xs[c] : 0.0);
+        out[f] = -diagonal[a.rows[i] * leaf + box] * ps[c] + (i == q ? xs[c] : T(0));
     }
 }
 
@@ -574,32 +573,27 @@ __global__ void check_residual_kernel(WideArgs wa, const double* conv, double* r
     }
 }
 
-// delta = scale x, or delta += scale x with add (x in T).
+// delta = scale x, or delta += scale x with add (x in T), scale[i / n] that of element i's class (n
+// elements a class).
 template <class T>
-__global__ void widen_kernel(const T* x, double scale, bool add, double* delta, int64_t count) {
+__global__ void widen_kernel(const T* x, const double* scale, int64_t n, bool add, double* delta,
+                             int64_t count) {
     const int64_t i = thread_index();
     if (i < count) {
-        const double e = scale * static_cast<double>(x[i]);
+        const double e = scale[i / n] * static_cast<double>(x[i]);
         delta[i] = add ? delta[i] + e : e;
     }
 }
 
-// drive = r times inverse_norm in T and y = 0: a correction solve's right side r / |r|, or a
-// class's drive over its device_scale (fill_drives).
+// drive = r / norm in T and y = 0, norm[i / n] that of element i's class: a correction solve's
+// right side r / |r|, or every class's drive over its device_scale (fill_drives).
 template <class T>
-__global__ void correction_kernel(const double* r, double inverse_norm, T* drive, T* y,
+__global__ void correction_kernel(const double* r, const double* norm, int64_t n, T* drive, T* y,
                                   int64_t count) {
     const int64_t i = thread_index();
     if (i < count) {
-        drive[i] = static_cast<T>(r[i] * inverse_norm);
+        drive[i] = static_cast<T>(r[i] * (1.0 / norm[i / n]));
         y[i] = T(0);
-    }
-}
-
-template <class T> __global__ void narrow_kernel(const double* in, T* out, int64_t count) {
-    const int64_t i = thread_index();
-    if (i < count) {
-        out[i] = static_cast<T>(in[i]);
     }
 }
 
@@ -611,6 +605,24 @@ void check(cublasStatus_t result) {
     } else if (result != CUBLAS_STATUS_SUCCESS) {
         throw Failure{AK_E_DEVICE};
     }
+}
+
+// cuBLAS getrfBatched and getriBatched in T.
+cublasStatus_t getrf_batched(cublasHandle_t h, int n, float* const* a, int* pivots, int* info,
+                             int batch) {
+    return cublasSgetrfBatched(h, n, a, n, pivots, info, batch);
+}
+cublasStatus_t getrf_batched(cublasHandle_t h, int n, double* const* a, int* pivots, int* info,
+                             int batch) {
+    return cublasDgetrfBatched(h, n, a, n, pivots, info, batch);
+}
+cublasStatus_t getri_batched(cublasHandle_t h, int n, const float* const* a, const int* pivots,
+                             float* const* c, int* info, int batch) {
+    return cublasSgetriBatched(h, n, a, n, pivots, c, n, info, batch);
+}
+cublasStatus_t getri_batched(cublasHandle_t h, int n, const double* const* a, const int* pivots,
+                             double* const* c, int* info, int batch) {
+    return cublasDgetriBatched(h, n, a, n, pivots, c, n, info, batch);
 }
 
 // A cuBLAS handle, destroyed with its owner.
@@ -628,6 +640,8 @@ template <class T> struct Workspace {
     Device<RadialClass<T>> state;
     Device<T> factors; // the padded HODLR factors in T
     Device<T> field, conv, sent, x, y, basis, drive, qv, einv;
+    Device<T> block_matrix;        // [V][z][z] column-major: E, then its LU factors
+    Device<T*> matrices, inverses; // [V] pointers into block_matrix and einv
 };
 
 } // namespace
@@ -643,10 +657,10 @@ struct Radial {
     std::vector<double> padded;                      // the factors with the padded ranks
     Device<double> factors;                          // padded, float64
     Device<int32_t> device_rows, device_windows;
-    // The float64 check's and the coarse block's buffers, for every class.
-    Device<double> field, conv, sent, residual, norms, block_matrix, block_inverse;
+    // The float64 check's buffers and the coarse block's pivots and info, for every class.
+    Device<double> field, conv, sent, residual, norms;
+    Device<double> scales; // [V] each class's device_scale (fill_drives)
     Device<int32_t> classes, pivots, info;
-    Device<double*> matrices, inverses; // [V] pointers into block_matrix and block_inverse
     Blas blas;
     Workspace<float> narrow;
     Workspace<double> wide;
@@ -721,6 +735,14 @@ Workspace<T>& ready_workspace(const CudaSlab& s, Radial& r, int32_t restart, cud
     w.basis = device<T>(v * (restart + 1) * n);
     w.qv = device<T>(std::max<int64_t>(v * z, 1));
     w.einv = device<T>(std::max<int64_t>(v * z * z, 1));
+    w.block_matrix = device<T>(std::max<int64_t>(v * z * z, 1));
+    std::vector<T*> matrices, inverses;
+    for (int64_t c = 0; c < v; ++c) {
+        matrices.push_back(w.block_matrix.get() + c * z * z);
+        inverses.push_back(w.einv.get() + c * z * z);
+    }
+    w.matrices = device_copy(matrices.data(), v, stream);
+    w.inverses = device_copy(inverses.data(), v, stream);
     w.restart = restart;
     return w;
 }
@@ -771,18 +793,14 @@ WideArgs wide_args(const CudaSlab& s, const Radial& r, const double* table, cons
     return {s.pixels,
             s.n_ground * s.pixels,
             r.ncol,
-            r.block,
-            r.h.leaf,
             s.rate,
             nodes_of(s),
             r.device_rows.get(),
             r.device_windows.get(),
             r.classes.get(),
-            s.wide.blocks.inverse.get(),
             s.wide.blocks.generator.get(),
             table,
             s.n_nodes * s.n_defect * s.n_ground,
-            r.factors.get(),
             delta};
 }
 
@@ -894,7 +912,8 @@ std::vector<RadialClass<T>> read_states(const CudaSlab& s, cudaStream_t stream,
 }
 
 // Each class's reference tau |d|, its drive d / s [V][g][P] in T on the device (formed in float64
-// in r.residual), s its device_scale (gmres_control.h), and y = 0.
+// in r.residual), s its device_scale (gmres_control.h), and y = 0, and r.scales = the device_scale
+// of each class.
 template <class T>
 std::vector<double> fill_drives(const CudaSlab& s, cudaStream_t stream, const Radial& r,
                                 Workspace<T>& w, const double* table, double tau) {
@@ -909,36 +928,37 @@ std::vector<double> fill_drives(const CudaSlab& s, cudaStream_t stream, const Ra
     check(cudaMemcpyAsync(reference.data(), squares.get(), reference.size() * sizeof(double),
                           cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
-    const int64_t n = s.n_ground * s.pixels;
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        double& d = reference[static_cast<std::size_t>(v)];
-        d = tau * std::sqrt(d);
-        correction_kernel<T>
-            <<<blocks(n), THREADS, 0, stream>>>(r.residual.get() + v * n, 1.0 / device_scale(d),
-                                                w.drive.get() + v * n, w.y.get() + v * n, n);
-        check_launch();
+    const int64_t n = s.n_ground * s.pixels, v_count = s.n_velocity;
+    std::vector<double> scales(reference.size());
+    for (std::size_t v = 0; v < reference.size(); ++v) {
+        reference[v] = tau * std::sqrt(reference[v]);
+        scales[v] = device_scale(reference[v]);
     }
+    upload(r.scales.get(), scales.data(), std::ssize(scales), stream);
+    correction_kernel<T><<<blocks(v_count * n), THREADS, 0, stream>>>(
+        r.residual.get(), r.scales.get(), n, w.drive.get(), w.y.get(), v_count * n);
+    check_launch();
     return reference;
 }
 
-// einv = E^-1 of every class in T: E formed and inverted in float64 (cuBLAS getrf, getri);
+// einv = E^-1 of every class: E formed and inverted in T (cuBLAS getrf, getri);
 // Failure{AK_E_LAPACK} for a singular E.
 template <class T>
-void invert_blocks(const CudaSlab& s, cudaStream_t stream, Radial& r, Workspace<T>& w) {
+void invert_blocks(const CudaSlab& s, cudaStream_t stream, Radial& r, Workspace<T>& w,
+                   const RadialArgs<T>& a) {
     const int64_t z = s.n_ground * r.block, v = s.n_velocity;
     if (z == 0) {
         return;
     }
-    const WideArgs wa = wide_args(s, r, nullptr, nullptr);
     const dim3 grid(static_cast<unsigned>(z), static_cast<unsigned>(v));
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        form_block_kernel<G><<<grid, THREADS, 0, stream>>>(wa, r.block_matrix.get());
+        form_block_kernel<G, T>
+            <<<grid, THREADS, 0, stream>>>(a, w.factors.get(), r.h.leaf, w.block_matrix.get());
     });
     check_launch();
     const auto n = static_cast<int>(z), batch = static_cast<int>(v);
     check(cublasSetStream(r.blas.handle, stream));
-    check(cublasDgetrfBatched(r.blas.handle, n, r.matrices.get(), n, r.pivots.get(), r.info.get(),
-                              batch));
+    check(getrf_batched(r.blas.handle, n, w.matrices.get(), r.pivots.get(), r.info.get(), batch));
     std::vector<int32_t> info(static_cast<std::size_t>(v));
     check(cudaMemcpyAsync(info.data(), r.info.get(), info.size() * sizeof(int32_t),
                           cudaMemcpyDeviceToHost, stream));
@@ -946,11 +966,8 @@ void invert_blocks(const CudaSlab& s, cudaStream_t stream, Radial& r, Workspace<
     if (std::any_of(info.begin(), info.end(), [](int32_t i) { return i != 0; })) {
         throw Failure{AK_E_LAPACK};
     }
-    check(cublasDgetriBatched(r.blas.handle, n, r.matrices.get(), n, r.pivots.get(),
-                              r.inverses.get(), n, r.info.get(), batch));
-    narrow_kernel<T>
-        <<<blocks(v * z * z), THREADS, 0, stream>>>(r.block_inverse.get(), w.einv.get(), v * z * z);
-    check_launch();
+    check(getri_batched(r.blas.handle, n, w.matrices.get(), r.pivots.get(), w.inverses.get(),
+                        r.info.get(), batch));
 }
 
 // Each class's state for a slab solve that stops at aim tau |d| (`reference`), uploaded, in the
@@ -1016,8 +1033,9 @@ int64_t correct(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radia
     for (const int64_t k : failed) {
         const int64_t v = classes[static_cast<std::size_t>(k)];
         const double norm = norms[static_cast<std::size_t>(k)];
-        correction_kernel<T><<<blocks(n), THREADS, 0, stream>>>(
-            r.residual.get() + k * n, 1.0 / norm, w.drive.get() + v * n, w.y.get() + v * n, n);
+        correction_kernel<T>
+            <<<blocks(n), THREADS, 0, stream>>>(r.residual.get() + k * n, r.norms.get() + k, n,
+                                                w.drive.get() + v * n, w.y.get() + v * n, n);
         check_launch();
         states[static_cast<std::size_t>(v)].phase = PHASE_RESIDUAL;
         states[static_cast<std::size_t>(v)].atol =
@@ -1032,8 +1050,8 @@ int64_t correct(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radia
     for (const int64_t k : failed) {
         const int64_t v = classes[static_cast<std::size_t>(k)];
         calls += states[static_cast<std::size_t>(v)].calls;
-        widen_kernel<T><<<blocks(n), THREADS, 0, stream>>>(
-            w.x.get() + v * n, norms[static_cast<std::size_t>(k)], true, deviation + v * n, n);
+        widen_kernel<T><<<blocks(n), THREADS, 0, stream>>>(w.x.get() + v * n, r.norms.get() + k, n,
+                                                           true, deviation + v * n, n);
         check_launch();
     }
     return calls;
@@ -1106,18 +1124,10 @@ std::shared_ptr<Radial> make_radial(const CudaSlab& s, const ak_slab_medium& m) 
     r->sent = device<double>(r->sent_size);
     r->residual = device<double>(v * n);
     r->norms = device<double>(v);
+    r->scales = device<double>(v);
     r->classes = device<int32_t>(v);
-    r->block_matrix = device<double>(std::max<int64_t>(v * z * z, 1));
-    r->block_inverse = device<double>(std::max<int64_t>(v * z * z, 1));
     r->pivots = device<int32_t>(std::max<int64_t>(v * z, 1));
     r->info = device<int32_t>(v);
-    std::vector<double*> matrices, inverses;
-    for (int64_t c = 0; c < v; ++c) {
-        matrices.push_back(r->block_matrix.get() + c * z * z);
-        inverses.push_back(r->block_inverse.get() + c * z * z);
-    }
-    r->matrices = device_copy(matrices.data(), v, stream);
-    r->inverses = device_copy(inverses.data(), v, stream);
     return r;
 }
 
@@ -1143,26 +1153,22 @@ RadialResult radial_solve(CudaSlab& s, cudaStream_t stream, StageClock& clock,
     Workspace<T>& w = ready_workspace<T>(s, r, p.restart, stream);
     const int64_t n = s.n_ground * s.pixels;
     const std::vector<double> reference = fill_drives<T>(s, stream, r, w, wide_drive, tau);
-    for (int64_t v = 0; v < s.n_velocity && initial != nullptr; ++v) {
-        warm_start<T>(s, stream, v, tau, initial + v * n,
-                      device_scale(reference[static_cast<std::size_t>(v)]), w.y.get() + v * n);
+    if (initial != nullptr) {
+        warm_starts<T>(s, stream, tau, initial, r.scales.get(), w.y.get());
     }
-    invert_blocks<T>(s, stream, r, w);
+    const RadialArgs<T> a = radial_args<T>(s, r, w, p);
+    invert_blocks<T>(s, stream, r, w, a);
     const double aim = RADIAL_AIM_FRACTION * p.tolerance;
     start_states<T>(s, stream, w, reference, aim, initial != nullptr);
-    const RadialArgs<T> a = radial_args<T>(s, r, w, p);
     RadialResult out;
     clock.mark(STAGE_PUMP);
     run_cycles<T>(s, stream, r, w, a, p.max_restarts);
     for (const RadialClass<T>& c : read_states<T>(s, stream, w)) {
         out.calls += c.calls;
     }
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        widen_kernel<T><<<blocks(n), THREADS, 0, stream>>>(
-            w.x.get() + v * n, device_scale(reference[static_cast<std::size_t>(v)]), false,
-            deviation + v * n, n);
-        check_launch();
-    }
+    widen_kernel<T><<<blocks(s.n_velocity * n), THREADS, 0, stream>>>(
+        w.x.get(), r.scales.get(), n, false, deviation, s.n_velocity * n);
+    check_launch();
     certify<T>(s, stream, clock, r, w, a, p, wide_drive, reference, aim, deviation, out);
     return out;
 }

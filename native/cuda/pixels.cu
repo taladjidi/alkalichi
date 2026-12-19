@@ -307,8 +307,8 @@ __global__ void dwell_kernel(Geometry geo, const double* intensity, const double
 
 // y = M^-1 delta at each mask pixel, in float64, written in T.
 template <int G, class T>
-__global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, const double* delta,
-                            double scale, T* y) {
+__device__ void warm_pixel(const Geometry& geo, const ClassArrays<double>& k, double tau,
+                           const double* delta, double scale, T* y) {
     const int64_t i = thread_index();
     if (i >= geo.plane) {
         return;
@@ -334,6 +334,24 @@ __global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, con
     for (int64_t c = 0; c < g; ++c) {
         y[c * geo.pixels + p] = static_cast<T>(values[c] / scale);
     }
+}
+
+template <int G, class T>
+__global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, const double* delta,
+                            double scale, T* y) {
+    warm_pixel<G, T>(geo, k, tau, delta, scale, y);
+}
+
+// warm_kernel for every class (grid (plane blocks, V)): class v's arrays class_block after the one
+// before, its delta and y [g][P] after the one before, its scale scales[v].
+template <int G, class T>
+__global__ void warm_classes_kernel(Geometry geo, ClassArrays<double> first, int64_t class_block,
+                                    double tau, const double* delta, const double* scales, T* y) {
+    const int64_t v = blockIdx.y, gg = geo.n_ground * geo.n_ground;
+    const ClassArrays<double> k{first.generator + v * class_block, first.inverse + v * class_block,
+                                first.outside + v * gg, first.inverse_outside + v * gg};
+    const int64_t offset = v * geo.n_ground * geo.pixels;
+    warm_pixel<G, T>(geo, k, tau, delta + offset, scales[v], y + offset);
 }
 
 // chi of window pixel w.
@@ -607,6 +625,20 @@ void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, c
     check_launch();
 }
 
+template <class T>
+void warm_starts(const CudaSlab& s, cudaStream_t stream, double tau, const double* delta,
+                 const double* scales, T* y) {
+    const Geometry geo = geometry(s);
+    const ClassArrays<double> first = device_class<double>(s, 0);
+    const int64_t class_block = s.n_nodes * s.n_defect * s.n_ground * s.n_ground;
+    const dim3 grid(blocks(geo.plane), static_cast<unsigned>(s.n_velocity));
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        warm_classes_kernel<G, T>
+            <<<grid, THREADS, 0, stream>>>(geo, first, class_block, tau, delta, scales, y);
+    });
+    check_launch();
+}
+
 void chi_readout(const CudaSlab& s, cudaStream_t stream, const ChiTables& tables,
                  const double* deviation, double* chi) {
     const Geometry geo = geometry(s);
@@ -639,3 +671,7 @@ template void warm_start<double>(const CudaSlab&, cudaStream_t, int64_t, double,
                                  double, double*);
 template void warm_start<float>(const CudaSlab&, cudaStream_t, int64_t, double, const double*,
                                 double, float*);
+template void warm_starts<double>(const CudaSlab&, cudaStream_t, double, const double*,
+                                  const double*, double*);
+template void warm_starts<float>(const CudaSlab&, cudaStream_t, double, const double*,
+                                 const double*, float*);

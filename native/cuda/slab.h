@@ -215,6 +215,10 @@ double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensit
 template <class T>
 void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, const double* delta,
                 double scale, T* y);
+// warm_start of every class in one launch: delta and y [V][g][P], scales [V] on the device.
+template <class T>
+void warm_starts(const CudaSlab& s, cudaStream_t stream, double tau, const double* delta,
+                 const double* scales, T* y);
 // chi [Wx][Wy] complex interleaved of the deviation [V][g][P]; tables on the device.
 void chi_readout(const CudaSlab& s, cudaStream_t stream, const ChiTables& tables,
                  const double* deviation, double* chi);
