@@ -27,6 +27,7 @@ from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
+    RADIAL_THREADS,
     RESIDUAL_SLACK,
     SCALED_START_MISS,
     SOLVE_TOLERANCE,
@@ -329,6 +330,34 @@ def test_dark_cell_is_linear_chi():
     _, state = chi_map(no_light, np.zeros(RADIAL.r.size))
     np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
     np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_chi_map_forwards_n_threads_to_the_library():
+    """n_threads reaches slab_solve (capped at RADIAL_THREADS on a radial grid) and slab_fine_chi; "jax" takes it too and ignores it."""
+    medium = nonlocal_medium(
+        RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
+    )
+    with mock.patch.object(native, "slab_solve", wraps=native.slab_solve) as spy:
+        chi, _ = chi_map(medium, np.zeros(RADIAL.r.size), method="native", n_threads=1)
+    assert spy.call_args.kwargs["n_threads"] == 1
+    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
+    with mock.patch.object(native, "slab_solve", wraps=native.slab_solve) as spy:
+        chi_map(medium, np.zeros(RADIAL.r.size), method="native", n_threads=999)
+    assert spy.call_args.kwargs["n_threads"] == RADIAL_THREADS
+    chi_map(medium, np.zeros(RADIAL.r.size), method="jax", n_threads=1)
+    x = np.linspace(-1e-3, 1e-3, 4)
+    plane = nonlocal_medium(
+        plane_grid(x, x, math.inf), transit_table(), Transport(0.0, 1e5, math.inf)
+    )
+    with (
+        mock.patch.object(native, "slab_solve", wraps=native.slab_solve) as solve,
+        mock.patch.object(native, "slab_fine_chi", wraps=native.slab_fine_chi) as fine,
+    ):
+        chi, _ = chi_map(plane, np.zeros((8, 8)), method="native", n_threads=2)
+    assert solve.call_args.kwargs["n_threads"] == 2
+    assert fine.call_args.kwargs["n_threads"] == 2
+    np.testing.assert_allclose(np.asarray(chi), plane.chi_zero, rtol=1e-14)
 
 
 def test_medium_exposes_chi_zero_and_wavelength():

@@ -946,13 +946,15 @@ def _off_rows(medium: "NonlocalMedium | TwoBeamMedium", field):
         return flat[..., : medium.grid.r.size]
 
 
-def _slab_schedule(medium: "NonlocalMedium | TwoBeamMedium", method: str) -> dict:
-    """slab_solve's thread and lane keywords: RADIAL_THREADS on a radial grid, and RADIAL_LANES for "native" (the CPU's schedule); the library's defaults else."""
+def _slab_schedule(
+    medium: "NonlocalMedium | TwoBeamMedium", method: str, n_threads: int
+) -> dict:
+    """slab_solve's thread and lane keywords: the call's n_threads (capped at RADIAL_THREADS on a radial grid), and RADIAL_LANES for "native" there."""
     match medium.grid:
         case PlaneGrid():
-            return {}
+            return {"n_threads": n_threads}
         case _:
-            threads = {"n_threads": min(RADIAL_THREADS, native.N_THREADS)}
+            threads = {"n_threads": min(n_threads, RADIAL_THREADS)}
             return (
                 (threads | {"lanes": RADIAL_LANES}) if method == "native" else threads
             )
@@ -1362,6 +1364,7 @@ def _library_solve(
     method: str,
     slab: int | None = None,
     fill=0.0,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[np.ndarray | cuda.DeviceArray, SlabState]:
     """ak_slab_solve of library method on the medium's slab: the whole solve and the readout in one call.
 
@@ -1379,6 +1382,7 @@ def _library_solve(
         slab: A slab of the method to solve on with the problem's own readout and trace
             (uploaded by each "cuda" solve), else None for the medium's (_slab) and tables.
         fill: The intensity's entries on a radial box's padding pixels (_on_rows).
+        n_threads: Host threads of slab_solve (capped at RADIAL_THREADS on a radial grid).
 
     Returns:
         The library's chi and the converged state (`_converged`).
@@ -1399,7 +1403,7 @@ def _library_solve(
         *problem[1:],
         initial=start,
         overwrite=fresh,
-        **_slab_schedule(medium, method),
+        **_slab_schedule(medium, method, n_threads),
     )
     state = _next_state(initial, solution.deviation, solution.residual, intensity_sum)
     return _off_rows(medium, solution.chi), _converged(state, tolerance)
@@ -1436,10 +1440,12 @@ def _native_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """chi_map by ak_slab_solve of library method (_library_solve).
 
     A device intensity ("cuda" only) gives chi on the device, complex128.
+    n_threads: host threads of the library solves.
     """
     table = medium.table
     problem = _LibraryProblem(
@@ -1452,7 +1458,12 @@ def _native_chi_map(
         max_restarts=MAX_RESTARTS,
     )
     chi, state = _library_solve(
-        medium, problem, initial, _intensity_sum(medium.grid, intensity), method
+        medium,
+        problem,
+        initial,
+        _intensity_sum(medium.grid, intensity),
+        method,
+        n_threads=n_threads,
     )
     return chi if isinstance(chi, cuda.DeviceArray) else jnp.asarray(chi), state
 
@@ -1761,6 +1772,7 @@ def _native_fine_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """chi_map of a fine intensity by a library method: the solve on its window pixels, the fine readout.
 
@@ -1771,6 +1783,7 @@ def _native_fine_chi_map(
     (native.slab_fine_chi), in float32 on the GPU (metal.slab_fine_chi), or on the GPU in bands
     of fine rows, in float32 (cuda.slab_fine_chi, whose float64 readout under solver="float64" this
     call never takes; a device intensity gives chi on the device, complex128).
+    n_threads: host threads of the library solves.
     """
     fx, fy = factors
     coarse = (
@@ -1778,7 +1791,9 @@ def _native_fine_chi_map(
         if cuda.on_device(intensity)
         else intensity[::fx, ::fy]
     )
-    _, state = _native_chi_map(medium, coarse, initial, tolerance, method)
+    _, state = _native_chi_map(
+        medium, coarse, initial, tolerance, method, n_threads=n_threads
+    )
     table = medium.table
     chi = SLAB_LIBRARIES[method].slab_fine_chi(
         _slab(medium, method),
@@ -1789,6 +1804,7 @@ def _native_fine_chi_map(
         table.readout,
         table.trace,
         state.deviation,
+        n_threads=n_threads,
     )
     return (chi if isinstance(chi, cuda.DeviceArray) else jnp.asarray(chi)), state
 
@@ -1830,8 +1846,11 @@ def _fine_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """chi_map of an intensity f_x x f_y times finer than the window (any method).
+
+    n_threads: host threads of the library solves ("jax" ignores it).
 
     Raises:
         ValueError: On a radial grid.
@@ -1851,6 +1870,7 @@ def _fine_chi_map(
                     initial,
                     tolerance,
                     method,
+                    n_threads=n_threads,
                 )
             case _:
                 traced = jnp.asarray(intensity, dtype=float)
@@ -1865,6 +1885,8 @@ def chi_map(
     initial: SlabState | None = None,
     tolerance: float = SOLVE_TOLERANCE,
     method: str | None = None,
+    *,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """Nonlocal susceptibility of one slab for a frozen intensity map.
 
@@ -1949,6 +1971,9 @@ def chi_map(
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
+        n_threads: Host threads of the library solves (slab_solve and slab_fine_chi of the
+            method's library); on a radial grid capped at RADIAL_THREADS. "jax" ignores it.
+            The default is native.N_THREADS, one per CPU this process may run on.
 
     Returns:
         chi on the window (on the fine window for a finer intensity), complex, the intensity's
@@ -2012,7 +2037,12 @@ def chi_map(
             method = _default_method(medium, intensity, tolerance)
             return _defaulted(
                 functools.partial(
-                    _dispatch_chi_map, medium, intensity, initial, tolerance
+                    _dispatch_chi_map,
+                    medium,
+                    intensity,
+                    initial,
+                    tolerance,
+                    n_threads=n_threads,
                 ),
                 method,
             )
@@ -2022,7 +2052,9 @@ def chi_map(
             )
         case _:
             _check_method(method)
-    return _dispatch_chi_map(medium, intensity, initial, tolerance, method)
+    return _dispatch_chi_map(
+        medium, intensity, initial, tolerance, method, n_threads=n_threads
+    )
 
 
 def _dispatch_chi_map(
@@ -2031,8 +2063,11 @@ def _dispatch_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array | cuda.DeviceArray, SlabState]:
     """chi_map of a checked method: the fine readout, a library solve or the JAX solve.
+
+    n_threads: host threads of the library solves ("jax" ignores it).
 
     Raises:
         ValueError: If the medium is trapped and the intensity is finer than its window.
@@ -2051,16 +2086,31 @@ def _dispatch_chi_map(
             "collision_rates(..., transfer=False)"
         )
     elif fine:
-        return _fine_chi_map(medium, intensity, factors, initial, tolerance, method)
+        return _fine_chi_map(
+            medium, intensity, factors, initial, tolerance, method, n_threads=n_threads
+        )
     elif medium.trapping is not None:
         return _trapped_chi_map(
-            medium, medium.trapping, intensity, initial, tolerance, method
+            medium,
+            medium.trapping,
+            intensity,
+            initial,
+            tolerance,
+            method,
+            n_threads=n_threads,
         )
     elif medium.table.transfer is not None:
-        return _transfer_chi_map(medium, intensity, initial, tolerance, method)
+        return _transfer_chi_map(
+            medium, intensity, initial, tolerance, method, n_threads=n_threads
+        )
     elif method in SLAB_LIBRARIES:
         return _native_chi_map(
-            medium, _library_intensity(intensity, method), initial, tolerance, method
+            medium,
+            _library_intensity(intensity, method),
+            initial,
+            tolerance,
+            method,
+            n_threads=n_threads,
         )
     else:
         return _jax_chi_map(
@@ -2226,10 +2276,12 @@ def _native_chi_maps(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[dict[str, Array], SlabState]:
     """chi_maps by ak_slab_solve of library method on its two-axis slab (_library_solve).
 
     Both chi maps come from one allocation [2, Wx, Wy] complex128, in TWO_BEAM_LINES order.
+    n_threads: host threads of the library solves.
     """
     table = medium.table
     problem = _LibraryProblem(
@@ -2242,7 +2294,9 @@ def _native_chi_maps(
         max_restarts=MAX_RESTARTS,
     )
     intensity_sum = _intensity_sum(medium.grid, fluid, defect)
-    chi, state = _library_solve(medium, problem, initial, intensity_sum, method)
+    chi, state = _library_solve(
+        medium, problem, initial, intensity_sum, method, n_threads=n_threads
+    )
     # chi_maps hands a host intensity, so every library's chi is on the host
     assert isinstance(chi, np.ndarray)
     return {line: jnp.asarray(chi[r]) for r, line in enumerate(TWO_BEAM_LINES)}, state
@@ -2384,6 +2438,7 @@ def _native_fine_chi_maps(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[dict[str, Array], SlabState]:
     """chi_maps of fine intensities by a library method: the solve on the coarse medium, the fine readout.
 
@@ -2391,6 +2446,7 @@ def _native_fine_chi_maps(
     its pixels (_restricted, _native_chi_maps); its packed deviation is interpolated to each fine pixel and
     both lines read out there in one pass of the method's library (slab_fine_chi), as
     _native_fine_chi_map, with the rows bilinear in (I_f, I_d) at the fine intensities.
+    n_threads: host threads of the library solves.
     """
     f = undersampling
     _, state = _native_chi_maps(
@@ -2400,6 +2456,7 @@ def _native_fine_chi_maps(
         initial,
         tolerance,
         method,
+        n_threads=n_threads,
     )
     table = coarse.table
     chi = SLAB_LIBRARIES[method].slab_fine_chi(
@@ -2411,6 +2468,7 @@ def _native_fine_chi_maps(
         _stacked_readout(coarse),
         table.trace,
         state.deviation,
+        n_threads=n_threads,
     )
     # chi_maps hands a host intensity, so every library's chi is on the host
     assert isinstance(chi, np.ndarray)
@@ -2462,6 +2520,8 @@ def chi_maps(
     method: str | None = None,
     undersampling: int = 1,
     restriction: str = "sampled",
+    *,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[dict[str, Array], SlabState]:
     """Nonlocal susceptibilities of both lines of one slab for two frozen intensity maps.
 
@@ -2525,6 +2585,7 @@ def chi_maps(
             keeps a beam about one coarse pixel wide on its place through a propagation
             (docs/how-to/nonlocal-slab.md); on one slab "sampled" has the lower error. No
             effect at undersampling 1.
+        n_threads: Host threads of the library solves (as chi_map); "jax" ignores it.
 
     Returns:
         Line name ("D2", "D1") mapped to chi on the window, complex (with a library method,
@@ -2573,7 +2634,13 @@ def chi_maps(
         )
         solve = (
             functools.partial(
-                _native_chi_maps, medium, fluid, defect, initial, tolerance
+                _native_chi_maps,
+                medium,
+                fluid,
+                defect,
+                initial,
+                tolerance,
+                n_threads=n_threads,
             )
             if undersampling == 1
             else functools.partial(
@@ -2585,6 +2652,7 @@ def chi_maps(
                 defect,
                 initial,
                 tolerance,
+                n_threads=n_threads,
             )
         )
         return _defaulted(solve, method) if defaulted else solve(method)
@@ -2703,6 +2771,7 @@ class _Closure:
     initial: SlabState | None
     tolerance: float
     method: str
+    n_threads: int = native.N_THREADS
     last: _Evaluation | None = None
     evaluations: int = 0
     slab_seconds: float = 0.0
@@ -2962,8 +3031,12 @@ def _trapped_library_solve(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState]:
-    """The chi and state of the slab of the tables by ak_slab_solve of library method (_trapped_slab); defect as _trapped_jax_solve's."""
+    """The chi and state of the slab of the tables by ak_slab_solve of library method (_trapped_slab); defect as _trapped_jax_solve's.
+
+    n_threads: host threads of the slab solve.
+    """
     pixels, nodes = defect
     generator, readout, trace = (np.asarray(t) for t in tables)
     problem = _LibraryProblem(
@@ -2982,6 +3055,7 @@ def _trapped_library_solve(
         _intensity_sum(medium.grid, intensity),
         method,
         _trapped_slab(medium, nodes, generator, method),
+        n_threads=n_threads,
     )
     return jnp.asarray(chi), state
 
@@ -3249,7 +3323,9 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
         case "jax":
             chi, state = _trapped_jax_solve(*arguments)
         case method:
-            chi, state = _trapped_library_solve(*arguments, method)
+            chi, state = _trapped_library_solve(
+                *arguments, method, n_threads=closure.n_threads
+            )
     middle = time.perf_counter()
     decay, uptake = _contracted_rows(
         photon, rates, (photon.trapped.decay, photon.trapped.uptake)
@@ -3378,7 +3454,12 @@ def _radial_start(closure: _Closure) -> tuple[np.ndarray, np.ndarray]:
         closure.photon.pixels, closure.intensity, np.asarray(radial.grid.radius())
     )
     _, state = chi_map(
-        radial, intensity, None, closure.tolerance, _preclosure_method(closure.method)
+        radial,
+        intensity,
+        None,
+        closure.tolerance,
+        _preclosure_method(closure.method),
+        n_threads=closure.n_threads,
     )
     closed = state.trapping
     if closed is None or not np.all(closed.rates > 0):
@@ -3528,6 +3609,7 @@ def _trapped_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState]:
     """chi_map of a trapped medium: the slab's trapping rates closed by the photon solve.
 
@@ -3547,7 +3629,7 @@ def _trapped_chi_map(
         ValueError: If a rate leaves [0, rate_max] (trapped_slice) or a bleach is not positive.
     """
     intensity = np.asarray(_on_host(intensity), dtype=float)
-    closure = _Closure(medium, photon, intensity, initial, tolerance, method)
+    closure = _Closure(medium, photon, intensity, initial, tolerance, method, n_threads)
     start, jacobian = _closure_start(closure)
     if np.all(
         np.isneginf(start)
@@ -3920,11 +4002,13 @@ def _transfer_library_solve(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[np.ndarray, SlabState]:
     """_transfer_jax_solve by library method's ak_slab_solve on the term-axis slab (_transfer_slab), the weights after I on the intensity axis.
 
     A radial box's padding pixels take I = 0 and the base weight a_0 = 1, so that their base
     weights sum to 1 as AK_DEFECT_WEIGHTS assumes (their chi is dropped).
+    n_threads: host threads of the slab solve.
     """
     tables = _transfer_tables(medium)
     fill = np.zeros((1 + weights.shape[0], 1))
@@ -3946,6 +4030,7 @@ def _transfer_library_solve(
         method,
         _transfer_slab(medium, method),
         fill,
+        n_threads=n_threads,
     )
     return np.asarray(chi), state
 
@@ -3958,11 +4043,13 @@ def _transfer_pixel_step(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState, np.ndarray]:
     """One slab of the closure with mu per in-cell pixel: chi, the state and mu(slab) on pixels.
 
     The tables stay; mu sets the term weights (_transfer_weights) of a "native", "metal",
     "cuda" or "jax" solve.
+    n_threads: host threads of the slab solve.
     """
     weights = _transfer_weights(medium.table, intensity.ravel(), field, pixels)
     window = weights.reshape(-1, *intensity.shape)
@@ -3973,7 +4060,13 @@ def _transfer_pixel_step(
             )
         case library:
             chi, state = _transfer_library_solve(
-                medium, intensity, window, initial, tolerance, library
+                medium,
+                intensity,
+                window,
+                initial,
+                tolerance,
+                library,
+                n_threads=n_threads,
             )
     values = np.asarray(chi[1:]).reshape(len(chi) - 1, -1)[:, pixels]
     return (
@@ -3991,12 +4084,14 @@ def _transfer_node_step(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState, np.ndarray]:
     """One slab of the closure with mu on the nodes `pixels` of a radial grid: chi, the state and mu(slab) on them.
 
     The table is contracted at each node's mu (contract_transfer) on a radius axis, r = 0 taking
     the first node's, and solved as a trapped slab (linear in r between the nodes): the
     tests' reference of _transfer_pixel_step.
+    n_threads: host threads of the slab solve.
     """
     grid = medium.grid
     radius = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
@@ -4016,7 +4111,9 @@ def _transfer_node_step(
         case "jax":
             chi, state = _trapped_jax_solve(*arguments)
         case library:
-            chi, state = _trapped_library_solve(*arguments, library)
+            chi, state = _trapped_library_solve(
+                *arguments, library, n_threads=n_threads
+            )
     image = _transfer_fields(
         medium,
         state.deviation,
@@ -4034,11 +4131,13 @@ def _transfer_chi_map(
     initial: SlabState | None,
     tolerance: float,
     method: str,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState]:
     """chi_map of a medium whose table has the excitation transfer: mu closed on the slab.
 
     Every method closes mu on every in-cell window pixel (_transfer_pixel_step), on a plane or
     radial grid. The closure is _transfer_closure's.
+    n_threads: host threads of the closure's slab solves.
 
     Raises:
         RuntimeError: As _transfer_closure.
@@ -4054,6 +4153,7 @@ def _transfer_chi_map(
         (initial, tolerance),
         method,
         (_transfer_pixel_step, pixels),
+        n_threads=n_threads,
     )
 
 
@@ -4063,6 +4163,7 @@ def _transfer_closure(
     start: tuple[SlabState | None, float],
     method: str,
     closure: tuple[Callable, np.ndarray],
+    n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState]:
     """The excitation-transfer closure of one slab: mu on the closure's nodes, Anderson-mixed.
 
@@ -4078,6 +4179,7 @@ def _transfer_closure(
         method: The solve's method.
         closure: The step (_transfer_pixel_step or _transfer_node_step) and its nodes'
             indices among the window pixels.
+        n_threads: Host threads of the closure's slab solves.
 
     Raises:
         RuntimeError: If the closure does not converge in TRANSFER_CLOSURE_ITERATIONS slab
@@ -4103,6 +4205,7 @@ def _transfer_closure(
             solve_start,
             TRANSFER_SLAB_SHARE * tolerance,
             method,
+            n_threads=n_threads,
         )
         change = float(np.max(np.abs(image - field), initial=0.0))
         if change <= TRANSFER_CLOSURE_SHARE * tolerance:
