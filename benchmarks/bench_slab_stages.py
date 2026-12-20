@@ -134,6 +134,8 @@ STAGE_NAMES = {
     "metal": METAL_STAGES,
 }  # stage_ms labels per library
 CUDA_EXTRA_VECTORS = 3  # g P vectors of a CUDA solve beside the restart + 1 basis ones: EXTRA_VECTORS, native/cuda/solve.cu
+MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART, native/include/alkalichi/backend.h
+RADIAL_RESTART = 32  # longest Krylov cycle, native/cpu/radial_control.h
 CUDART = (
     pathlib.Path(os.environ.get("CUDA_HOME", "/usr/local/cuda"))
     / "lib64"
@@ -190,9 +192,21 @@ def _arguments() -> argparse.Namespace:
     )
     parser.add_argument("--threads", type=int, default=native.N_THREADS)
     parser.add_argument(
+        "--restart",
+        type=int,
+        default=KRYLOV_DIMENSION,
+        help="GMRES restart of the library methods (jax path keeps KRYLOV_DIMENSION)",
+    )
+    parser.add_argument(
         "--ceiling", type=float, default=CEILING, help="memory bandwidth, GB/s"
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.method != "jax":  # the jax path ignores --restart (KRYLOV_DIMENSION)
+        if not 1 <= args.restart <= MAX_RESTART:
+            parser.error(f"--restart must be in [1, {MAX_RESTART}]")
+        if args.radial and args.restart > RADIAL_RESTART:
+            parser.error(f"--restart must be at most {RADIAL_RESTART} on a radial slab")
+    return args
 
 
 def best_seconds(
@@ -439,6 +453,8 @@ def _native_solve(
     method: str,
     threads: int,
     tolerance: float = SOLVE_TOLERANCE,
+    *,
+    restart: int = KRYLOV_DIMENSION,
 ) -> native.SlabSolution:
     """chi_map's solve of library method, with the counts and stage times chi_map drops.
 
@@ -449,13 +465,14 @@ def _native_solve(
         method: "native", "cuda" or "metal".
         threads: Pool size of "native" and "metal" (host passes, float64 checks); unused by "cuda".
         tolerance: Relative residual of the solve.
+        restart: GMRES restart length.
 
     Returns:
         The library's SlabSolution.
     """
     table = medium.table
     arguments = (
-        nonlocal_chi._slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, KRYLOV_DIMENSION,
+        nonlocal_chi._slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, restart,
         MAX_RESTARTS, initial,
     )  # fmt: skip
     match method:
@@ -475,7 +492,13 @@ def _native_timed(
     for _ in range(args.repeats):
         start = time.perf_counter()
         solution = _native_solve(
-            medium, intensity, initial, args.method, args.threads, args.tolerance
+            medium,
+            intensity,
+            initial,
+            args.method,
+            args.threads,
+            args.tolerance,
+            restart=args.restart,
         )
         seconds = time.perf_counter() - start
         if seconds < best_s:
@@ -538,7 +561,10 @@ def _native_summary(
 
 
 def _native_memory_gib(
-    medium, packed_shape: tuple[int, int, int], threads: int
+    medium,
+    packed_shape: tuple[int, int, int],
+    threads: int,
+    restart: int = KRYLOV_DIMENSION,
 ) -> float:
     """Closed form of the native solve's memory beside the medium, GiB.
 
@@ -549,7 +575,7 @@ def _native_memory_gib(
     """
     n_velocity, n_ground, pixels = packed_shape
     box_x, box_y = medium.grid.box_shape
-    basis = (KRYLOV_DIMENSION + 1) * REAL_BYTES["float32"]
+    basis = (restart + 1) * REAL_BYTES["float32"]
     vectors = (basis + (2 + n_velocity) * REAL) * n_ground * pixels
     spectrum = n_ground * box_x * (box_y // 2 + 1) * COMPLEX
     scratch = threads * (n_ground * box_y * REAL + 8 * box_x * COMPLEX)
@@ -599,7 +625,9 @@ class GpuPeak:
         self._thread.join()
 
 
-def _gpu_memory(medium, intensity, before: int, tolerance: float) -> dict[str, float]:
+def _gpu_memory(
+    medium, intensity, before: int, tolerance: float, restart: int = KRYLOV_DIMENSION
+) -> dict[str, float]:
     """Device MiB of the CUDA slab and of an untimed cold and warm solve, with closed forms.
 
     Args:
@@ -607,6 +635,7 @@ def _gpu_memory(medium, intensity, before: int, tolerance: float) -> dict[str, f
         intensity: The cold slab's intensity; the warm one is WARM_FACTOR of it.
         before: _gpu_used() before the slab was created.
         tolerance: Relative residual of both solves.
+        restart: GMRES restart length of both solves.
 
     Returns:
         "slab" (after creation - before), "cold_peak" and "warm_peak_with_input" (above the
@@ -615,14 +644,22 @@ def _gpu_memory(medium, intensity, before: int, tolerance: float) -> dict[str, f
     """
     after_slab = _gpu_used()
     with GpuPeak() as cold_peak:
-        cold = _native_solve(medium, intensity, None, "cuda", 0, tolerance)
+        cold = _native_solve(
+            medium, intensity, None, "cuda", 0, tolerance, restart=restart
+        )
     with GpuPeak() as warm_peak:
         _native_solve(
-            medium, WARM_FACTOR * intensity, cold.deviation, "cuda", 0, tolerance
+            medium,
+            WARM_FACTOR * intensity,
+            cold.deviation,
+            "cuda",
+            0,
+            tolerance,
+            restart=restart,
         )
     n_velocity, n_ground, pixels = cold.deviation.shape
     vector = n_ground * pixels * REAL
-    cold_form = (n_velocity + KRYLOV_DIMENSION + 1 + CUDA_EXTRA_VECTORS) * vector
+    cold_form = (n_velocity + restart + 1 + CUDA_EXTRA_VECTORS) * vector
     return {
         "slab": _significant((after_slab - before) / MIB),
         "cold_peak": _significant((cold_peak.peak - after_slab) / MIB),
@@ -643,7 +680,11 @@ def _native_main(args: argparse.Namespace) -> None:
     on_gpu = args.method == "cuda"
     before = _gpu_used() if on_gpu else 0
     nonlocal_chi._slab(medium, args.method)
-    gpu_mib = _gpu_memory(medium, intensity, before, args.tolerance) if on_gpu else None
+    gpu_mib = (
+        _gpu_memory(medium, intensity, before, args.tolerance, args.restart)
+        if on_gpu
+        else None
+    )
     after_setup = _peak_bytes()
     cold, cold_s = _native_timed(medium, intensity, None, args)
     after_solve = _peak_bytes()
@@ -663,13 +704,13 @@ def _native_main(args: argparse.Namespace) -> None:
         "method": args.method, "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
         "threads": None if on_gpu else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
         "window": list(window_shape), "box": list(box_shape), "pixel_m": args.pixel, "pixels": shape[2],
-        "n_velocity": shape[0], "n_ground": shape[1], "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
+        "n_velocity": shape[0], "n_ground": shape[1], "restart": args.restart, "tolerance": args.tolerance,
         "power_w": POWER, "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes,
         "ceiling_gb_s": None if on_gpu else args.ceiling,
         "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling, stages),
         "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling, stages),
         "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
-        "memory_closed_form_gib": None if on_gpu or args.radial else _native_memory_gib(medium, shape, args.threads),
+        "memory_closed_form_gib": None if on_gpu or args.radial else _native_memory_gib(medium, shape, args.threads, args.restart),
         "gpu_mib": gpu_mib,
     }))  # fmt: skip
 
