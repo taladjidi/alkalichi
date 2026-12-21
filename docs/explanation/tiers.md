@@ -74,16 +74,10 @@ there:
 - **Tier 1 → tier 2: transport.** Transport makes the response on axis 0.8 % (0.5 W) to 4.3 %
   (5 W) stronger at −2 GHz and gives the beam a wing that tier 1 does not have ({doc}`nonlocal`).
 - **Tier 2 → tier 3: the closure.** Tier 2 uses a BGK closure (after
-  [Bhatnagar, Gross & Krook, Phys. Rev. 94, 511 (1954)](https://doi.org/10.1103/PhysRev.94.511)):
-  a collision redraws an atom's transverse velocity from the Maxwellian, and the
-  pumping acts on the populations averaged over that velocity, so an atom keeps no memory
-  of how fast it crosses the beam. At −2.5 GHz and 5 W, with
-  $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the check has not been run at the default
-  $\sigma_\mathrm{vc}$), tier 2 is 6 % weaker than tier 3 on
-  axis and 19 % stronger at twice the waist. Test atoms that carry tier 2's pumping and
-  collisions and differ from it only by the closure ("tier 2.5") reproduce tier 3 within
-  its statistical error; against them tier 2 is 7 % weaker on axis and 15 % stronger at
-  twice the waist. The closure is the whole difference ({doc}`nonlocal`, closure error).
+  [Bhatnagar, Gross & Krook, Phys. Rev. 94, 511 (1954)](https://doi.org/10.1103/PhysRev.94.511)),
+  which is the whole difference between the two tiers at the working point (measured with
+  $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, not at the default; {doc}`nonlocal`, closure error;
+  sizes in {doc}`../reference/tier2-accuracy`).
 
 All tiers share the single-atom picture of the vapour, which is at its limit at 150 °C:
 {doc}`dense-vapour` sizes what it leaves out.
@@ -94,7 +88,7 @@ Tiers 2 and 3 move the ground state with the atoms; tiers 0 and 1 do not move it
 The fluorescence of the pumped atoms is a second transport, carried by photons: a photon
 absorbed again pumps the atom that absorbs it as the laser does, and the trapped light of
 the steady state fills the cell instead of following the beam ({doc}`radiation-trapping`).
-No tier solves this transport. Each takes its outcome as one input, the rate
+Only tier 2 with one beam solves this transport; the other tiers take its outcome as one input, the rate
 $R_\mathrm{trap}$ at which a ground-state atom absorbs isotropic, unpolarised light, flat
 across each group of lines that ends on one ground level, one rate per level
 (`Rates.trapping`, 0 by default; {doc}`obe` gives the term):
@@ -113,8 +107,9 @@ explains why such a rate has to come from a solve of the photon transport and no
 local intensity, and [Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1)
 does that once: tier 1 evaluated, radius by radius, at the laser intensity and at the
 trapped rate $R_\mathrm{trap}(r)$ of a photon-transport solve. Near the entrance window at
-5 W and −2.5 GHz the rate on the axis is then 1290 to 3550 transit rates, and the trapped
-light removes 87 to 95 % of the vapour's index there, against 36 % for the laser alone: on
+5 W and −2.5 GHz $R_F$ on the axis is then 205 to 1000 (F = 1) and 1700 to 5200 (F = 2)
+transit rates, and the trapped
+light removes 84 to 94 % of the vapour's index there, against 36 % for the laser alone: on
 the axis the trapped light, not the laser, sets $\chi$. These numbers bracket a model with
 stated omissions ([What is left out](radiation-trapping.md#what-is-left-out)), and they
 hold only near the entrance.

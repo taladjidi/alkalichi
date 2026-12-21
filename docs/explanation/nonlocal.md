@@ -233,7 +233,10 @@ $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, $\gamma_c = R_\mathrm{SE}$ and $\ell$
 The 2.5e-17 m² of [Skupin et al., p. 2](https://arxiv.org/pdf/physics/0612200v1#page=2),
 from Bali et al., PRA 60, R29 (1999), the default from 2026-12-04 to 2026-12-16, is a total
 cross-section, dominated by glancing collisions that barely deflect: an upper bound on any
-collision rate, not a transport one ($\ell$ would be 0.248 mm).
+collision rate, not a transport one ($\ell$ would be 0.248 mm). On tier 2 at the working
+point the default weakens the response on axis by 1.8 % against $\sigma_\mathrm{SE}$
+($\Delta n$ −4.26e-4 → −4.18e-4, 5 W, −2.5 GHz, 128² window of 100 µm, 2026-12-16; −4.71e-4
+at 2.5e-17 m²).
 
 The vapour is dense, $N$ = 1.0e20 m⁻³: 47.9 atoms per (780 nm)³, 215 nm apart. The mean
 free path $1/(\sqrt2 N\sigma)$ is nevertheless 7.0 mm for the default and 3.4 mm for

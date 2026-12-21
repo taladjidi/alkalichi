@@ -134,7 +134,7 @@ are at −2.5 GHz, 5 W, 150 °C (19 velocity classes), each with the record in
 [benchmarks/](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) that gives its commit, its load and its command.
 Unless stated they were measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; with
 $\sigma_\mathrm{vc}$ = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16) each class needs more calls, and a cold slab at 128² takes 4.1
-times longer with `"native"` and 2.5 times with `"jax"` ({doc}`../reference/tier2-accuracy`).
+times longer with `"native"` and 2.5 times with `"jax"`.
 No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m², nor at the two-beam restart length of 30 (`TWO_BEAM_KRYLOV_DIMENSION`, 15 when these were measured: on Metal a smooth 256² march then costs +69 % cold and +18 to +24 % warm and holds 1.75 × the Krylov basis, M3 Max, 2026-12-16).
 
 ### Choose the solver
@@ -142,8 +142,8 @@ No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ =
 | `method=` | Runs | Use it |
 |---|---|---|
 | `"native"` | C++ on the CPU threads: the table lookup, the operator, GMRES and the start in the compiled extension, FFTW transforms | default on a plane window or a radial grid, one beam or two, when the extension is built (`uv sync` builds it) and `"metal"` is not picked |
-| `"cuda"` | the same solve on an NVIDIA GPU in float32, one beam or two, each class accepted there by a measured margin or checked in float64, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`); on a radial grid as `"metal"`'s: every class at once in float32, each class's float64 residual formed on the device (the HODLR product in float64) and corrected while above the tolerance, the readout and trace tables uploaded once per medium; on the fit's two-beam march of 2048 nodes at tolerance 10⁻⁵ (4.5 W, 19 × 10 classes, RTX 3050, 2026-12-12) a warm median slab solve of 61 ms over 20 slabs, the float64 check 5.3 ms of it (243 ms checked on the CPU with 4 threads instead), 142 ms solving in float64 (`solver="float64"`), every slab's float64 residual below 7.7·10⁻⁶ ([radial-cuda](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-radial-cuda.md)) |
-| `"metal"` | GMRES in float32 on the Mac GPU, one beam or two, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box (`METAL_MIN_BOX_PIXELS`; 80² with two beams, `TWO_BEAM_METAL_MIN_BOX_PIXELS`) at a tolerance above 2·10⁻⁶ (built by default there, {doc}`nonlocal-slab`); on a radial grid on request: every class at once on the device, then each class checked in float64 on the CPU (the CPU library's HODLR product) and corrected on the device when above the tolerance, as a plane class; on the fit's 200-slab marches of 2048 nodes at tolerance 10⁻⁵ (4.5 W, 19 × 10 classes, M3 Max, 2026-12-11) every slab now meets the tolerance in float64, the fluid alone at a 1.6 mm waist included (it raised at slab 178 before, its float32 solve stalled above the aim), the check about 3.4 ms of a slab: a warm median slab solve of 37.4 ms against 35.7 ms without it (a 200-slab two-beam march at the default beam, 10.5 s against 9.5 s; 14.2 s on the CPU, `benchmarks/profiles/2026-12-11-radial-native.md`) |
+| `"cuda"` | the same solve on an NVIDIA GPU in float32, one beam or two, each class accepted there by a measured margin or checked in float64, state kept on the device | on request, built with `ALKALICHI_CUDA=1` ({doc}`nonlocal-slab`); on a radial grid as `"metal"`'s: every class at once in float32, each class's float64 residual formed on the device (the HODLR product in float64) and corrected while above the tolerance, the readout and trace tables uploaded once per medium |
+| `"metal"` | GMRES in float32 on the Mac GPU, one beam or two, each class accepted there by a measured margin or checked in float64 on the CPU, state on the host | default on a Mac from a 288² box (`METAL_MIN_BOX_PIXELS`; 80² with two beams, `TWO_BEAM_METAL_MIN_BOX_PIXELS`) at a tolerance above 2·10⁻⁶ (built by default there, {doc}`nonlocal-slab`); on a radial grid on request: every class at once on the device, then each class checked in float64 on the CPU (the CPU library's HODLR product) and corrected on the device when above the tolerance, as a plane class |
 | `"jax"` | JAX on the CPU | fallback; the only one with `axial_redistribution` or without the extension; `chi_map` cannot be called under `jax.jit` (it sums the intensity with NumPy) |
 
 (slab-times)=
@@ -151,7 +151,7 @@ No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ =
 
 Each row against `"native"` on the same machine (M3 Max, 16 threads; RTX 3050 beside a
 Ryzen 3 4100, 8 threads). A march slab starts from the linear extrapolation of the last two slabs (the quadratic through three until 2026-12-12), a cold one
-from zero. The quadratic took 71–83 calls a slab at 256² on Metal on the smooth 1 % drift below against 104–110 for the linear start, and about twice the linear start's calls on the NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: default reduced table (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
+from zero. The quadratic took 71–83 calls a slab at 256² on Metal on a smooth 1 % drift (1 % less power and 1 % more waist per slab) against 104–110 for the linear start, and about twice the linear start's calls on the NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: default reduced table (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
 populations, a wall-less box the size of the window. Tolerance 10⁻⁵ unless stated.
 
 | `method=` | Beams, machine | Window | March slab | Cold slab | `"native"`, march; cold | Source |
@@ -189,29 +189,15 @@ per class, at any start.
 5 of the 8 sublevels, when the table has that symmetry (`use_reflection=True`, the
 default). The iteration count is unchanged, the memory and the bytes per call drop to
 about 5/8: 1.6 to 1.7 times faster cold on the CPU at 128² to 512² (Ryzen 3 4100,
-8 threads), and 3.0 GiB instead of 4.8 GiB of device memory in a 512² march with
-`"cuda"` ([box-slab](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-08-box-slab.md); 3.5 and 5.5 GiB with a float64 Krylov basis, [README](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) "CUDA slab solve", f811ef6). $\chi$ agrees with the full table to 5 × 10⁻¹¹ relative at a solve tolerance of
+8 threads), and less device memory in a march with
+`"cuda"` (measured GiB in {doc}`nonlocal-slab`). $\chi$ agrees with the full table to 5 × 10⁻¹¹ relative at a solve tolerance of
 10⁻¹⁰ ({doc}`../reference/tier2-accuracy`).
 
 ### Pass the state from slab to slab
 
 With `initial=state`, the solve starts from the last two solutions extrapolated one slab
-ahead (the last three, quadratically, until 2026-12-12; the table below is that start) ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
-the GPU with `"cuda"`). Operator calls per slab on a drifting Gaussian beam at 256²
-(1 % less power and 1 % more waist per slab), at the default tolerance, with
-$\sigma_\mathrm{vc}$ = 2.5e-17 m² (M3 Max under a load average of 8 to 10, at 0e23832:
-[profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-09-march-tolerance.md)) and with
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ ([README](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) "Solve tolerance", f48f021):
-
-| Start | Calls | M3 Max, 16 threads | Calls, $\sigma_\mathrm{SE}$ | M3 Max, $\sigma_\mathrm{SE}$ |
-|---|---|---|---|---|
-| cold (`initial=None`) | 431–432 | 1.20–1.22 s | 147–148 | 0.37–0.38 s |
-| last solution only | 248 | 0.54–0.56 s | 99 | 0.23–0.25 s |
-| linear (third slab) | 97–106 | 0.19–0.22 s | 57 | 0.14–0.16 s |
-| quadratic (fourth slab on) | 67–84 | 0.12–0.16 s | 37–38 | 0.10–0.11 s |
-
-The 2.5e-17 m² columns time every start on each of slabs 3 to 5; the labels
-say where a march takes that start.
+ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
+the GPU with `"cuda"`).
 
 The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained
 decay it is scaled by them, which cuts the growth absorption causes along $z$: on NLSE's
@@ -231,7 +217,9 @@ floor 10⁻⁶), with `"metal"` at or below 2·10⁻⁶; every class is then che
 $\sigma_\mathrm{vc}$ = 2.5e-17 m²;
 [profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-04-sigma-vc.md), sections b and c).
 The error each tolerance leaves on $\delta\chi$ is in {ref}`tier2-solver-tolerance`. Below,
-the calls and seconds are the quadratic-start (until 2026-12-12) slab of the table above; the last column is a
+the calls and seconds are of a quadratic-start (until 2026-12-12) march slab of a drifting
+Gaussian beam at 256² (1 % less power and 1 % more waist per slab, $\sigma_\mathrm{vc}$ = 2.5e-17 m²,
+M3 Max); the last column is a
 200-slab march of a vortex pair over 20 cm at 512² on the same Mac (under intermittent load;
 its input field is not in the repository), with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$
 ([README](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) "Solve tolerance", 9752f48).

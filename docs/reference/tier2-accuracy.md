@@ -28,24 +28,6 @@ The test suite checks tier 2 against these limits.
 | Off-centre window, $x \in [-2, 9.8]$ mm | the same $\chi$ as a centred window on the same lattice | 1e-9 (measured 4e-16) |
 | Plane 64² window vs radial grid, 2.23 mm beam, 0.5 and 5 W, default table | $\max\lvert\Delta\,\delta\chi\rvert / \max\lvert\delta\chi\rvert$ | 3e-4 (measured 3.4e-5, 2.5e-5 at the default $\sigma_\mathrm{vc}$, 1.0e-18 m²; 3.3e-5, 2.3e-5 with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; 3.3e-5, 2.7e-5 at 2.5e-17 m²; 2026-12-16) |
 
-## Time per slab
-
-Measured on an Apple M3 Max, JAX 0.12.1 on CPU in float64, at 150 °C and −2 GHz with 23
-Doppler classes of 8 ground populations (before the table kept 5 of them).
-
-The README's timings up to 2026-12-04 take $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the
-later ones 2.5e-17 m²; no time was repeated at 1.0e-18 m². With
-$\sigma_\mathrm{vc}$ = 2.5e-17 m² a cold slab at −2.5 GHz, 5 W, $w$ = 2.23 mm on a 128² window of
-100 µm takes 0.32 s native and 4.2 s with JAX, against 0.078 s and 1.70 s with
-$\sigma_\mathrm{SE}$ (M3 Max, 2026-12-04).
-
-The run times of a slab solve change with the code and the machine, so they are kept in
-one place, [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md): sections
-[Tier-2 slab stages](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md#tier-2-slab-stages-bench_slab_stagespy),
-[Tier-2 march, initial guess](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md#tier-2-march-initial-guess) and
-[CUDA slab solve](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md#cuda-slab-solve);
-the current figures per method are in {ref}`slab-times`.
-
 ## GMRES iterations
 
 Operator calls (matrix-vector products) per velocity class of one cold slab, each class with

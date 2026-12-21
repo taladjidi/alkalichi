@@ -11,6 +11,7 @@ from 2026-12-16, 1.0e-18 m².
 | `bench_table.py` | wall time of `build_chi_table`, tracing and compilation included, as one JSON line |
 | `bench_stages.py` | native pole setup (`ak_poles`) and `ak_table` apart, setup GFLOP/s from a closed form, as one JSON line |
 | `bench_slab_stages.py` | one tier-2 slab cold and warm, its stages on one velocity class (ms, GFLOP/s, GB/s) and memory peaks, as one JSON line |
+| `prof_cuda_slab.py` | one cold and one warm CUDA slab solve for `ncu` per-kernel profiling: wall s, operator calls, residual and stage ms, one JSON line per solve |
 | `bench_slab_march.py` | operator calls and wall time of tier-2 march slabs cold and from each initial guess `chi_map` builds, as one JSON line |
 | `bench_slab_gmres.py` | operator calls per velocity class of one cold tier-2 slab under the JAX GMRES, per preconditioner, as one JSON line |
 | `bench_slab_native.py` | native slab operator `ak_slab_apply` of one class, ms and GB/s per pass, against the JAX matvec, as one JSON line |
@@ -313,14 +314,14 @@ Fourier transforms, and FFTLog (it changes the grid and is no faster at this siz
 At σ_vc = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16; the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`.
 
 `chi_map` starts each slab from the polynomial through the deviations its state holds: the
-last slab's alone, linear with one earlier deviation, quadratic with two
-(`EXTRAPOLATION_HISTORY`). Since 2026-12-03, where the slabs' intensity sums show a sustained
+last slab's alone, or linear with one earlier deviation
+(`EXTRAPOLATION_HISTORY`); the Quadratic columns below are records from before 2026-12-12. Since 2026-12-03, where the slabs' intensity sums show a sustained
 decay, each deviation is divided by its slab's sum and the start multiplied by the new
 slab's (`benchmarks/profiles/2026-12-03-march-growth.md`); this bench's 1 % loss a slab is
 under that threshold, so its starts are the plain polynomial. `bench_slab_march.py` marches
 a Gaussian beam whose power is multiplied by 0.99 and whose waist by 1.01 per slab, and
-solves every slab whose state holds two earlier deviations cold and from the start
-`chi_map` builds with 0, 1 and 2 of them.
+solves every slab whose state holds one earlier deviation cold and from the start
+`chi_map` builds with 0 and 1 of them.
 
 ```bash
 uv run python benchmarks/bench_slab_march.py --window 256 --tolerance 1e-6
@@ -508,7 +509,7 @@ run under the timing lock, load average 2–8 (each CPU run's own 8 threads incl
 point as "Tier-2 slab stages": −2.5 GHz, 5 W, 150 °C, 19 velocity classes, tolerance 1e-6,
 window side 12.8 mm. g is the ground populations kept: 5 on the default reduced table, 8 with
 `--full-table`. Cold and warm (0.99 of the power, from the cold state) are best of 3
-(`bench_slab_stages.py`); the march is the quadratic start of slabs 4–6 of a drifting
+(`bench_slab_stages.py`); the march is the quadratic start (a record from before 2026-12-12) of slabs 4–6 of a drifting
 Gaussian, one solve each (`bench_slab_march.py`, as "Tier-2 march, initial guess").
 
 ```bash

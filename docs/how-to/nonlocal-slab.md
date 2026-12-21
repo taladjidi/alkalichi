@@ -69,11 +69,7 @@ returns $\chi$ there and a state. The index change is measured from the dark cel
 compute $\chi$ at zero intensity once. Pass the state of one slab as `initial=` to the
 next: the solve starts from the previous solutions extrapolated one slab ahead (from the
 previous slab alone on the second slab, linearly from the third on) and converges in
-fewer iterations when the intensity changes smoothly from slab to slab. Since 2026-12-12
-the start is the linear extrapolation of the last two slabs: the quadratic through three took
-187,030 operator calls over 401 slabs of the fit's plane two-beam cell at 768² on Metal
-against 96,948, and 129,124 against 76,500 on a 200-slab radial pair march (M3 Max,
-tolerance 10⁻⁵; [profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start").
+fewer iterations when the intensity changes smoothly from slab to slab.
 The operator calls and times on this page were measured before 2026-12-16, at
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ or 2.5e-17 m² (the default from 2026-12-04 to
 2026-12-16); none was repeated at the current default, 1.0e-18 m².
@@ -117,15 +113,9 @@ when an absorbing cell takes the beam's power, each deviation is divided by its 
 and the start multiplied by the new slab's: at weak pumping, where the deviation is linear
 in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing
 little power the unscaled start is kept, as on the first slabs of a march (too few sums).
-With the quadratic start (until 2026-12-12), on a drifting Gaussian beam at 128² and 256² the start cut the native solve from 238–244
-to 77–81 operator calls per slab at $\sigma_\mathrm{vc}$ = 2.5e-17 m² (99 to about 38 at $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$) (`benchmarks/README.md`, section "Tier-2 march, initial
-guess"). On NLSE's 200-slab march with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ (the
-default until 2026-12-04) at 1 W, −2 GHz, losing 7–9 % of the power per slab, the
-quadratic start took 50–65 calls per slab from slab 20 on, where the unscaled one climbed to 112; slabs
-1–3 took 126 and 4–19 took 65. At 5 W, −2.5 GHz it took 41–59 from slab 4 on against 41–80
-(`benchmarks/profiles/2026-12-03-march-growth.md`). Whatever the start, the solve stops
+Whatever the start, the solve stops
 with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
-10⁻⁵ of the contrast along those marches at the default tolerance, measured with the quadratic start on 2026-12-03
+10⁻⁵ of the contrast along NLSE's 200-slab marches with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ at the default tolerance, measured with the quadratic start on 2026-12-03
 ({doc}`performance`; not re-measured with the linear start).
 Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
 extrapolated start may be further off than the last slab's solution. A state from a much
@@ -250,17 +240,18 @@ where its state is float32); smaller boxes and tighter tolerances stay on `"nati
 beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it from a box of 80² pixels
 (`TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built
 by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then
-raises `ValueError`, as on a radial grid).
+raises `ValueError`).
 
-The GPU holds the slab and, per class being solved (by default four at once at 128², three at
-256² and two from 512², the fastest of each measured on the M3 Max), its Krylov basis and
-start in float32 and one transform box: 163 MB at 128², 486 MB at 256² and 1.30 GB at
-512² (`alkalichi.metal.slab_stats` on the M3 Max), in memory it shares with the CPU; at 1024² × 12.5 µm the
-same per-pixel count gives about 5 GB (a closed form, not measured).
-`alkalichi.metal.configure` sets process-wide options: `lanes` (1 to 4) fixes the classes solved at
-once, each lane holding 40, 161 and 617 MB at 128², 256² and 512²; one lane is 1.9 and 1.3 times
-slower than the default at 128² and 256² (14.3 against 7.5 ms and 24.9 against 18.6 ms),
-`overlap=False` checks each class after its solve, `check_threads` sizes the float64 check.
+The GPU holds the slab and, per class being solved (by default four at once at 128², three at 256²
+and two from 512², the fastest of each measured on the M3 Max), its Krylov basis and start in
+float32 and one transform box: 163 MB at 128², 486 MB at 256² and 1.30 GB at 512²
+(`alkalichi.metal.slab_stats` on the M3 Max), in memory it shares with the CPU; at 1024² × 12.5 µm
+the same per-pixel count gives about 5 GB (a closed form, not measured). These figures predate one
+more vector per class (+47 MB at 768², two lanes, 2026-12-12). `alkalichi.metal.configure` sets
+process-wide options: `lanes` (1 to 4) fixes the classes solved at once, each lane holding 40, 161
+and 617 MB at 128², 256² and 512²; one lane is 1.9 and 1.3 times slower than the default at 128² and
+256² (14.3 against 7.5 ms and 24.9 against 18.6 ms), `overlap=False` checks each class after its
+solve, `check_threads` sizes the float64 check.
 
 ## Read the ground populations
 
@@ -364,20 +355,10 @@ pair ends at +50.42° and 438.6 µm against +51.04° and 438.5 µm on the fine g
 within a few per cent at the cores, and f = 8 is for smooth beams only. The error sits at the
 rim of the cores, where the window samples them: a finer interpolant does not lower it.
 
-On 12 threads of an M3 Max (commit f143dff with this mode), a warm call at 1024² × 12.5 µm takes
-1.15 s, 0.32 s and 0.086 s at f = 2, 4 and 8, against 4.4 s on the fine grid. Its peak memory is
-4.0, 1.3 and 0.68 GB, against 8.7 GB. The fine readout takes 29, 25 and 23 ms of it. At
-2048² × 6.25 µm (commit 0ec07e7, before the solver changes of f143dff) the readout took 119, 101
-and 91 ms, of warm calls of 5.3, 1.5 and 0.44 s
-(`benchmarks/profiles/2026-12-03-coarse-readout.md`).
-
-On an RTX 3050 with `method="cuda"` (−2.5 GHz, tolerance 1e-5, the float32 readout, one call
-each), a warm call at 1024² × 12.5 µm takes 0.48 s and 0.14 s at f = 2 and 4, against 5.1 s and
-1.2 s with `method="native"` on the 8 threads of its Ryzen 3 4100 (measured on 7c1d3d5; the CPU
-solve has not changed since); at 2048² × 6.25 µm, 0.55 s and 0.20 s at f = 4 and 8, against
-5.3 s and 1.5 s. The GPU readout takes 14, 11, 43 and 36 ms of these, 6.5 to 9.9 times faster
-than the CPU's on 8 threads (57, 52, 210 and 191 ms in float64). An intensity already on the
-device saves the copies: 0.47, 0.12, 0.48 and 0.13 s, the readout 11, 8.3, 25 and 18 ms. The
+At 1024² × 12.5 µm on 12 threads of an M3 Max (commit f143dff with this mode), a warm call takes
+1.15 s, 0.32 s and 0.086 s at f = 2, 4 and 8, against 4.4 s on the fine grid, and its peak memory is
+4.0, 1.3 and 0.68 GB, against 8.7 GB (`benchmarks/profiles/2026-12-03-coarse-readout.md`). With
+`method="cuda"` the
 readout adds 70 MiB of device memory to the solve's (and the χ it returns on the device), so
 the solve sets the limit: at 2048² with f = 2 the cold call fits
 in the 8 GB, and the warm one does not (`benchmarks/profiles/2026-12-03-coarse-readout.md`,
@@ -461,11 +442,6 @@ above the full solve's (one run, the average taken in Python, 2026-12-12). On on
 does not lower the error: for the 157 µm defect of the table above an averaged solve read out
 with a Catmull-Rom interpolation gives 1.6e-3 / 1.7e-3 at f = 2 where the sampled one gives
 3.8e-4 / 4.7e-4, so `"sampled"` stays the default.
-
-One slab at 2048² × 5 µm with f = 4 (the fit's table, default tolerance, the 157 µm defect):
-on an M3 Max with `method="metal"` the solve takes 0.44 s cold and 0.22 s warm, the readout
-0.049 s; on an RTX 3050 with `method="cuda"`, 1.63 s and 0.94 s, the readout 0.44 s, most of it
-the copies of the two tables and the maps between host and device.
 
 ## Pass the result to the propagation
 

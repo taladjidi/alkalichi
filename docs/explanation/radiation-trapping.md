@@ -749,30 +749,15 @@ Three readings:
 ($b_2$ = 0.035 to 0.082) while F = 1 keeps a fifth to two thirds of its absorption, and the
 atoms in F = 1 get 5 to 8 times less trapped light than those in F = 2. The two components
 escape at nearly the same rate ($g_1/g_2$ = 1.2 to 1.3). The laser absorption on the axis
-drops to 0.34 of the linear one, against 0.38 to 0.43 with one rate on both F, as expected if
-the trapped light no longer repumps F = 1 into F = 2 as fast. The script also runs the one-line model of
-the earlier version of this page (one $b(r) = 1 - \tfrac32 n(r)$ and one rate for both F,
-the gross $R_\mathrm{net}/b$). Against it, the Voigt phase rate is 0.25 to 0.29 rad/mm lower
-in magnitude on the axis and 0.4 to 0.5 rad/mm lower at 6 mm; the Doppler-core one moves
-by 0.13 rad/mm at most. Each component closes its own photon balance: the net trapped
+drops to 0.34 of the linear one. Each component closes its own photon balance: the net trapped
 absorption of the tier-1 atoms of each F, summed over the cell section, is that of the
 Holstein solve to 10⁻⁴, and the decay of the tier-1 atoms into each F is 0.997 to 0.998 of
 the Holstein $e_F$ (the rest is the transit loss of the excited atoms).
 
-**Against one bleaching factor.** The same script also runs the uniform model of the
-previous sections, one line with the on-axis $b$ at every radius, against the one-line local
-model. On the axis the two agree: the phase rate moves by less than 0.1 rad/mm, and
-$R_\mathrm{trap}(0)$ is 8 to 9 % lower (Voigt) and 14 % higher (Doppler core) with the local
-$b$. The periphery that bleaches less does hold more light (the rate at 2 mm is 3.0 to 3.6
-times the uniform one, Voigt), but that light also lowers the laser absorption in the beam
-wings (beam average 0.58 to 0.50 of the linear one, Voigt), and on the axis the two nearly
-cancel. Off the axis the uniform model was wrong: it gave −4.20 to −5.52 rad/mm at 2 mm and
-−0.48 to −1.57 at 6 mm, and an index difference across the beam that grew by 1.7 to 2.2.
-
 With the source scale closed, the trapped rate of F = 2 on the axis is bracketed within a
 factor 3.1 (4.9 for F = 1), against 50 across the bleached variants of the previous
-sections; off the axis the two emission bounds differ by far more than they did with one
-$b$ (−0.7 against −7.6 rad/mm at 6 mm).
+sections; off the axis the two emission bounds differ far more
+(−0.7 against −7.6 rad/mm at 6 mm).
 
 These numbers are a bracket, not a prediction. Each component keeps the spectral shape
 $k_F(\nu)$ of the thermal populations, bleached by one factor $b_F(r)$ (the velocity
@@ -896,31 +881,20 @@ The model leaves out, by choice or because the needed data are missing:
   scattered coherently unless a self-broadening collision interrupts it. The two emission
   spectra above bracket this. A photon Monte Carlo with the PFR functions (velocity
   memory, the share of coherent wing scattering, the actual angle-dependent Doppler shift),
-  run once in the same cylinder at the uniform bleaching factors of the two bounds (0.127
-  to 0.062, the model before the local $b$)
-  ([`photon_mc.py`](https://github.com/taladjidi/alkalichi/blob/1c19888ac60f86dc39e59c1b69dde02af3d12622/docs/research/checks/photon_mc.py)),
-  puts the trapped excitation near the Voigt bound: at 2 and 6 mm it lies 13 to 31 % of the
-  way to the Doppler-core value on a logarithmic scale, for five variants of what the
-  collision does to the atom and of the angular distribution of the scattering. Carried to
-  the phase rates of the uniform model, linearly in $\ln R_\mathrm{trap}$, this gives −4.34 to −4.56
-  rad/mm at 2 mm and −0.62 to −0.70 at 6 mm without the re-absorbed Rayleigh light (−4.63 to
-  −4.80 and −0.69 to −0.80 with all of it), which removes 83 to 93 % of the bracket there. On
-  the axis the bracket is narrow and the statistical window of the run covers half or more of
-  it (23 to 49 % removed). The windows are statistical only: the run keeps the uniform
-  bleaching of each bound and does not iterate it. Repeated with the local $b(r)$ of each
-  bound, held on 64 annuli
+  run in the same cylinder with the local $b(r)$ of each bound, held on 64 annuli
   ([`photon_mc.py`](https://github.com/taladjidi/alkalichi/blob/9faf8bf33e47ea8e1509b39b4a433690cf74f76e/docs/research/checks/photon_mc.py),
-  10000 histories), under which the two bounds differ much more off the axis (table above),
-  the trapped excitation stays near the Voigt bound: 9 to 20 % of the way to the
-  Doppler-core value at 2 mm, 5 to 16 % at 6 mm and 5 to 28 % on the axis, on the same
+  10000 histories), puts the trapped excitation near the Voigt bound: 9 to 20 % of the way to the
+  Doppler-core value at 2 mm, 5 to 16 % at 6 mm and 5 to 28 % on the axis, on a
   logarithmic scale (statistical errors up to 2, 2 and 8 points: the axis is the least
-  constrained). Carried to the local phase rates, again linearly in $\ln R_\mathrm{trap}$,
+  constrained), for five variants of what the
+  collision does to the atom and of the angular distribution of the scattering. Carried to
+  the local phase rates, linearly in $\ln R_\mathrm{trap}$,
   this gives −7.90 to −8.02 rad/mm
   on the axis, −6.62 to −6.85 at 2 mm and −1.36 to −2.07 at 6 mm without the re-absorbed
   Rayleigh light (−8.10 to −8.24, −7.17 to −7.29 and −1.80 to −2.46 with all of it), which
-  removes 87 to 91 % of the bracket at 2 and 6 mm and 68 to 80 % on the axis. At 6 mm the
-  bracket is about six times wider than with one $b$, so the window left there is wider too (0.7
-  rad/mm). These windows are again statistical only, and the run takes the $b(r)$ of each
+  removes 87 to 91 % of the bracket at 2 and 6 mm and 68 to 80 % on the axis. The window left
+  at 6 mm is 0.7
+  rad/mm wide. These windows are statistical only, and the run takes the $b(r)$ of each
   bound as given. So the model keeps CFR with the Voigt emission as the closer bound.
 - **Polarisation of the trapped light.** The kernel treats photons as unpolarised and
   isotropic. The first generation carries some of the laser's alignment; after many
@@ -947,18 +921,8 @@ The model leaves out, by choice or because the needed data are missing:
   emits. Tier 1 has one rate per F, and its closure balances each component on its own
   ({doc}`obe`); the record of "Fed back into tier 1" solves the photon side per component.
   The Holstein solves, spectra and escape factors of the earlier sections of this page
-  carry the whole line, bleached by one $b$. Applying one rate to both F, as the model did
-  before 2026-12, repumps F = 1
-  back to F = 2 faster than anything else in the model. Balancing each component on its own
-  with the same re-absorbed share of the spontaneous emission
-  (docs/research/checks/trapping_hyperfine.py, tier 1 on the axis, local closure, the
-  trapped rate of the uniform-bleaching solve) stops it undoing the laser's pumping into
-  F = 1: F = 1 holds 0.21 to 0.44 of the atoms instead of 0.13 to 0.16,
-  $\chi_\mathrm{D2}$ moves by +14 to +31 % (Voigt) or −48 to +22 % (Doppler core) in its
-  real part and −3 to −30 % in its imaginary part, and the real part of
-  $\chi_\mathrm{D1}$ changes sign in three of the four cases. The cross-F terms of the
-  earlier whole-line operator moved $\chi$ by 6e-4 at most, so the difference is the
-  per-component photon balance, which is larger than fine-structure mixing. The
+  carry the whole line, bleached by one $b$.
+  The
   per-component solve runs in that record and in a trapped tier-2 slab ("Fed back into
   tier 1"); the pumping tables alone carry only the local closure at a fixed $f_F$.
 - **Wall reflections.** The walls absorb every photon here. A glass wall reflects
