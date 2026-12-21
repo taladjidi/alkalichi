@@ -7,7 +7,7 @@ authors = [{ name = "Tangui Aladjidi" }]
 license = { text = "GPLv3" }
 requires-python = ">=3.12"
 dependencies = [
-  "jax>=0.7",
+  "jax>=0.12.2",  # the version build-system.requires builds against
   "numpy>=2",
   "scipy",
   "sympy>=1.14",
@@ -39,7 +39,9 @@ docs = [
 ]
 
 [build-system]
-requires = ["scikit-build-core>=0.11", "jax>=0.7"]  # jax only for jax.ffi.include_dir()
+# jax only for the XLA FFI headers (jax.ffi.include_dir()), at the oldest runtime `dependencies` allows: a runtime
+# refuses handlers built on headers newer than its own. Raise the two together.
+requires = ["scikit-build-core>=0.11", "jax==0.12.2"]
 build-backend = "scikit_build_core.build"
 
 [tool.scikit-build]
