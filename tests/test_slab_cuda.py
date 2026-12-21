@@ -9,7 +9,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import cuda, native, nonlocal_chi
-from alkalichi.ballistic import radial_grid
 from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
@@ -17,8 +16,6 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     _slab,
     chi_map,
-    default_transport,
-    nonlocal_medium,
 )
 from conftest import (
     BROKEN_ENTRY,
@@ -28,6 +25,7 @@ from conftest import (
     LOOKUP_CASES,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
+    RADIAL_POINTS_CASES,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SKUPIN_CROSS_SECTION,
@@ -37,7 +35,6 @@ from conftest import (
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
     InterfaceOnly,
-    assert_drive_scale_free,
     chi_error,
     even_case,
     gaussian,
@@ -46,10 +43,9 @@ from conftest import (
     needs_cuda,
     operator_residuals,
     plane_medium,
-    slab_table,
+    radial_medium,
     synthetic_case,
     synthetic_solve,
-    two_beam_march,
 )
 
 SEED = 20261202  # random y
@@ -85,13 +81,6 @@ LINEAR_FAINT = 1e-6  # intensity / first table node of the linearity test's refe
 FLOAT32_SLACK = 2.0  # float64 residual / tolerance of solver "float32": its GMRES stops on its own float32 residual
 FAINT_POWER = 0.01  # W; formed in float32 from S and S0, the drive cancelled where S ~ S0 and put up to 2.4e-5 between the weak classes' float32 and float64 residuals at 0.01 W (benchmarks/README.md "Device acceptance"); native/cpu/slab_tables.h drive_table keeps them within DEVICE_MARGIN
 DEVICE_MARGIN = 2e-6  # native/cpu/gmres_control.h DEVICE_MARGIN: a device-accepted class reports its float32 residual + this
-RADIAL_EXTENT = (
-    25e-3  # m; radius of the one-beam radial grids (tests/test_slab_metal.py)
-)
-RADIAL_POINTS_CASES = (
-    64,
-    1024,
-)  # nodes of the one-beam radial tests: one 64-row leaf, and two 512-row leaves (hierarchical.LEAF_SIZE)
 RADIAL_SOLVERS = (
     "mixed",
     "float64",
@@ -103,7 +92,6 @@ RADIAL_TOLERANCE_ARGUMENT = (
 RADIAL_MAX_RESTARTS_ARGUMENT = (
     7  # and of max_restarts (..., tolerance, restart, max_restarts)
 )
-RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cpu/radial_control.h GEMM_ROWS)
 FULL_BLOCK_POINTS = (
     64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
 )
@@ -516,6 +504,13 @@ def test_combine_matches_numpy_and_overwrite_reuses_the_start():
 
 
 @needs_cuda
+def test_combine_refuses_complex_arrays():
+    array = cuda.DeviceArray(COMBINE_SHAPE, np.complex128)
+    with pytest.raises(ValueError, match="float64 DeviceArrays"):
+        cuda.combine((1.0,), (array,))
+
+
+@needs_cuda
 def test_out_of_memory_names_the_remedies_and_leaves_no_pending_error():
     with pytest.raises(
         RuntimeError, match=r"out of GPU memory.*history=.*smaller window"
@@ -667,13 +662,6 @@ def test_synthetic_solve_matches_native(count):
     )
 
 
-def _radial_medium(points):
-    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT, and its radius."""
-    table = slab_table()
-    grid = radial_grid(points, RADIAL_EXTENT)
-    return nonlocal_medium(grid, table, default_transport(table)), grid.r
-
-
 def _no_host_copy(array):
     """Stand for cuda.host_copy where it must not be called."""
     raise AssertionError("cuda.host_copy was called")
@@ -698,7 +686,7 @@ def _medium_of(kind):
     if kind == "plane":
         return plane_medium(SMALL_WINDOW)
     else:
-        return _radial_medium(RADIAL_POINTS_CASES[0])
+        return radial_medium(RADIAL_POINTS_CASES[0])
 
 
 @needs_cuda
@@ -727,7 +715,7 @@ def _with_solver(monkeypatch, solver):
 @pytest.mark.parametrize("points", RADIAL_POINTS_CASES)
 def test_radial_matches_native_cold_and_warm(monkeypatch, points, solver):
     """The batched radial GMRES meets the tolerance in float64 and gives native's chi."""
-    medium, radius = _radial_medium(points)
+    medium, radius = radial_medium(points)
     intensity = gaussian(radius, POWER, WAIST)
     native_cold, native_state = chi_map(medium, intensity, method="native")
     native_warm, _ = chi_map(
@@ -753,7 +741,7 @@ def test_radial_matches_native_cold_and_warm(monkeypatch, points, solver):
 def test_radial_full_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
     monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
-    medium, radius = _radial_medium(FULL_BLOCK_POINTS)
+    medium, radius = radial_medium(FULL_BLOCK_POINTS)
     assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
     intensity = gaussian(radius, POWER, WAIST)
     solutions = []
@@ -770,18 +758,9 @@ def test_radial_full_block_is_the_direct_solve(monkeypatch):
     )
 
 
-@needs_cuda
-def test_radial_dark_slab_is_chi_zero():
-    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
-    chi, state = chi_map(medium, np.zeros_like(radius), method="cuda")
-    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
-    np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
-    assert state.residual == 0.0
-
-
 def _record_lit_radial_solve(monkeypatch, points=RADIAL_POINTS_CASES[0]):
     """Run a lit radial chi_map of `points` nodes on cuda and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
-    medium, radius = _radial_medium(points)
+    medium, radius = radial_medium(points)
     calls = []
     solve = cuda.slab_solve
     monkeypatch.setattr(
@@ -814,16 +793,6 @@ def test_radial_warm_dark_class_is_zero(monkeypatch):
 
 
 @needs_cuda
-def test_radial_reports_the_float64_residual():
-    """A radial solve reports the CPU's float64 residual of the deviation it returns, as stored."""
-    medium, radius = _radial_medium(RADIAL_POINTS_CASES[1])
-    intensity = gaussian(radius, POWER, WAIST)
-    _, state = chi_map(medium, intensity, method="cuda")
-    true = operator_residuals(medium, intensity, state.deviation).max()
-    assert abs(state.residual - true) <= RESIDUAL_ATOL
-
-
-@needs_cuda
 def test_radial_tight_tolerance_is_met_by_corrections(monkeypatch):
     """Below the float32 floor, the float64 check sends each class to correction solves that meet the tolerance."""
     medium, solve, args, kwargs, _ = _record_lit_radial_solve(monkeypatch)
@@ -847,32 +816,3 @@ def test_radial_exhausted_refinements_raise(monkeypatch):
     args = _replaced(args, RADIAL_MAX_RESTARTS_ARGUMENT, 0)
     with pytest.raises(RuntimeError, match="did not converge"):
         solve(*args, **kwargs)
-
-
-@needs_cuda
-def test_radial_leaf_off_the_tile_raises():
-    medium, radius = _radial_medium(RADIAL_OFF_LEAF_POINTS)
-    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-        chi_map(medium, gaussian(radius, POWER, WAIST), method="cuda")
-
-
-@needs_cuda
-def test_radial_two_beam_march_matches_native():
-    medium, native_maps = two_beam_march("native")
-    _, cuda_maps = two_beam_march("cuda")
-    for chi, reference in zip(cuda_maps, native_maps, strict=True):
-        for line, zero in medium.chi_zero.items():
-            error = chi_error(np.asarray(chi[line]), reference[line], zero)
-            assert error <= CHI_SLACK * SOLVE_TOLERANCE
-
-
-@needs_cuda
-@pytest.mark.parametrize("grid", ("plane", "radial"))
-def test_absolute_drive_scale_changes_nothing(grid):
-    """A slab driven 1e-15 to 1e-21 as hard costs the same calls and meets the tolerance in float64."""
-    medium, radius = (
-        plane_medium(SMALL_WINDOW)
-        if grid == "plane"
-        else _radial_medium(RADIAL_POINTS_CASES[0])
-    )
-    assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "cuda")

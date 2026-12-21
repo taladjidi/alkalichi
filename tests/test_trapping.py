@@ -156,6 +156,10 @@ THIN_SHARES_RTOL = 1e-6  # e / sum e vs C^T beta at THIN_DEPTH_FACTOR; measured 
 COMPONENT_RTOL = 1e-12  # component solve vs holstein_solve, photon balance, one line, 2 x 2 closed form; measured 2.3e-15, 1.3e-13, 1.2e-13, 6.0e-15; lossy balance 1.6e-15, 2 x 2 closed form with w = 0.9 1.1e-15
 SURVIVAL = 0.9  # uniform survival w of the lossy component checks
 SURVIVAL_EDGE = 0.7  # w at the wall of the radial survival w(r) = 1 - (1 - SURVIVAL_EDGE) r / R: different on every annulus, so a misplaced weight fails
+TRANSVERSE_ABSORPTION = (50.0, 800.0)  # 1/m; k_j of a two-value spectrum, test choice
+TRANSVERSE_EMISSION = (0.3, 0.7)  # emission weights, unitless, sum 1; test choice
+TRANSVERSE_DISTANCE = 2e-3  # m; test choice
+TRANSVERSE_RTOL = 1e-9  # T_perp(0) vs 1 and int T_perp vs S; measured 1.1e-11
 
 
 @pytest.fixture(scope="module")
@@ -263,6 +267,23 @@ def _extrapolated_escape(absorption, emission):
         for n in CYLINDER_NODES
     )
     return 2 * fine - coarse
+
+
+def test_transverse_transmission_integrates_to_the_flight_integral():
+    absorption = np.array(TRANSVERSE_ABSORPTION)
+    emission = np.array(TRANSVERSE_EMISSION)
+    start = trapping.transverse_transmission(np.zeros(1), absorption, emission)
+    np.testing.assert_allclose(start, 1, rtol=TRANSVERSE_RTOL, atol=0)
+    integral, _ = integrate.quad(
+        lambda s: trapping.transverse_transmission([s], absorption, emission)[0],
+        0,
+        TRANSVERSE_DISTANCE,
+        epsrel=QUAD_RTOL,
+    )
+    want = trapping.flight_integral(
+        np.array([TRANSVERSE_DISTANCE]), absorption, emission
+    )
+    np.testing.assert_allclose(integral, want[0], rtol=TRANSVERSE_RTOL, atol=0)
 
 
 @pytest.mark.parametrize("order", [2, 3])

@@ -298,21 +298,6 @@ def transmission(distance, absorption, emission) -> np.ndarray:
     return np.exp(-np.multiply.outer(distance, absorption)) @ emission
 
 
-def kernel(distance, absorption, emission) -> np.ndarray:
-    """Holstein kernel K(rho) = -(dT/drho) / (4 pi rho^2), 1/m^3; int K d^3 r = 1.
-
-    Args:
-        distance: Distances rho > 0, m, any shape.
-        absorption: Absorption coefficients k_j, 1/m, (m,).
-        emission: Emission weights phi_j dnu_j, (m,), summing to 1.
-
-    Returns:
-        K(rho), shape of distance.
-    """
-    flux = np.exp(-np.multiply.outer(distance, absorption)) @ (emission * absorption)
-    return flux / (4 * math.pi * np.asarray(distance) ** 2)
-
-
 def bickley(order: int, x) -> np.ndarray:
     """Bickley-Naylor function Ki_n(x) = int_0^{pi/2} cos^(n-1) theta exp(-x / cos theta) d theta.
 

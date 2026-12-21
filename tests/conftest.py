@@ -48,6 +48,7 @@ from alkalichi.nonlocal_chi import (
     two_beam_medium,
 )
 from alkalichi.pumping import (
+    TWO_BEAM_LINES,
     build_pumping_table,
     build_two_beam_table,
     interpolate_rows,
@@ -103,6 +104,12 @@ BROKEN_ENTRY = (
     1,
     0,
 )  # (kx, ky) multiplier index moved by one ulp; its mirror (-1, 0) is not
+RADIAL_EXTENT = 25e-3  # m; radius of the one-beam radial grids
+RADIAL_POINTS_CASES = (
+    64,
+    1024,
+)  # nodes of the one-beam radial tests: one 64-row leaf, and two 512-row leaves (hierarchical.LEAF_SIZE)
+RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cpu/radial_control.h GEMM_ROWS)
 TWO_BEAM_POINTS = (
     2048  # nodes of the radial two-beam march: the fit's grid (profile_radial.py)
 )
@@ -265,6 +272,14 @@ def plane_medium(
     return medium, np.hypot(x[:, None], x[None, :])
 
 
+def radial_medium(points, cross_section=VELOCITY_CHANGING_CROSS_SECTION):
+    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT at sigma_vc = cross_section (m^2), and its radius."""
+    table = slab_table()
+    grid = radial_grid(points, RADIAL_EXTENT)
+    transport = default_transport(table, velocity_changing_cross_section=cross_section)
+    return nonlocal_medium(grid, table, transport), grid.r
+
+
 def library_solve(
     library, medium, intensity, initial=None, restart=KRYLOV_DIMENSION, **options
 ):
@@ -368,6 +383,15 @@ def chi_error(chi, reference, chi_zero):
     return (
         np.abs(np.asarray(chi) - reference).max() / np.abs(reference - chi_zero).max()
     )
+
+
+def contrast_error(chi, reference, chi_zero):
+    """The largest |chi - reference| over the largest |reference - chi_zero|, per line."""
+    return {
+        line: np.abs(np.asarray(chi[line]) - np.asarray(reference[line])).max()
+        / np.abs(np.asarray(reference[line]) - chi_zero[line]).max()
+        for line in TWO_BEAM_LINES
+    }
 
 
 def scaled_drive(medium, scale):

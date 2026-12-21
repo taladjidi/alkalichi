@@ -539,6 +539,11 @@ def _direct_build(trapped, pair, points_per_decade):
     )
 
 
+def test_trapping_rate_nodes_needs_two_nodes():
+    with pytest.raises(ValueError, match="at least 2 rate nodes"):
+        pumping.trapping_rate_nodes(1.0, 1.0, 1)
+
+
 def test_trapped_table_sizes_the_mesh_once():
     with mock.patch.object(
         pumping, "_velocity_mesh", wraps=pumping._velocity_mesh

@@ -11,7 +11,7 @@ import math
 import numpy as np
 import pytest
 from alkalichi import ballistic, metal, native, nonlocal_chi
-from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.ballistic import plane_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
     VELOCITY_CHANGING_CROSS_SECTION,
@@ -26,26 +26,24 @@ from alkalichi.nonlocal_chi import (
     _fine_runs,
     _slab,
     chi_map,
-    default_transport,
     nonlocal_medium,
 )
 from conftest import (
     BROKEN_ENTRY,
     CHI_SLACK,
-    DARK_CHI_RTOL,
     LOOKUP_CASE_IDS,
     LOOKUP_CASES,
     MAX_RESTARTS,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
+    RADIAL_POINTS_CASES,
     RESIDUAL_ATOL,
     SKUPIN_CROSS_SECTION,
     SMALL_WINDOW,
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
-    assert_drive_scale_free,
     chi_error,
     gaussian,
     keep_solve,
@@ -54,11 +52,10 @@ from conftest import (
     needs_metal,
     operator_residuals,
     plane_medium,
-    slab_table,
+    radial_medium,
     synthetic_solve,
     tier1,
     transit_table,
-    two_beam_march,
 )
 
 FEW_CLASSES = 3  # velocity classes of the few-classes test: fewer than metal.LANES
@@ -107,13 +104,6 @@ QUADRATIC = (
     -3.0,
     1.0,
 )  # quadratic start coefficients: a float32 value times each is exact in float64, so the sum's rounding does not depend on fused multiply-adds
-RADIAL_EXTENT = (
-    25e-3  # m; radius of the one-beam radial grids (tests/test_slab_solve_native.py)
-)
-RADIAL_POINTS_CASES = (
-    64,
-    1024,
-)  # nodes of the one-beam radial tests: one 64-row leaf, and two 512-row leaves (hierarchical.LEAF_SIZE)
 RADIAL_INTENSITY_ARGUMENT = 1  # metal.slab_solve's positional index of the intensity
 RADIAL_TOLERANCE_ARGUMENT = (
     5  # and of the tolerance (slab_id, intensity, thermal, readout, trace, tolerance)
@@ -121,7 +111,6 @@ RADIAL_TOLERANCE_ARGUMENT = (
 RADIAL_MAX_RESTARTS_ARGUMENT = (
     7  # and of max_restarts (..., tolerance, restart, max_restarts)
 )
-RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cpu/radial_control.h GEMM_ROWS)
 FULL_BLOCK_POINTS = (
     64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
 )
@@ -679,19 +668,11 @@ def test_metal_without_library_raises(monkeypatch):
         metal.slab_stats(0)
 
 
-def _radial_medium(points, cross_section=VELOCITY_CHANGING_CROSS_SECTION):
-    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT at sigma_vc = cross_section (m^2), and its radius."""
-    table = slab_table()
-    grid = radial_grid(points, RADIAL_EXTENT)
-    transport = default_transport(table, velocity_changing_cross_section=cross_section)
-    return nonlocal_medium(grid, table, transport), grid.r
-
-
 @needs_metal
 @pytest.mark.parametrize("points", RADIAL_POINTS_CASES)
 def test_radial_matches_native_cold_and_warm(points):
     """The batched radial GMRES meets the tolerance in float64 and gives native's chi."""
-    medium, radius = _radial_medium(points)
+    medium, radius = radial_medium(points)
     intensity = gaussian(radius, POWER, WAIST)
     native_cold, native_state = chi_map(medium, intensity, method="native")
     native_warm, _ = chi_map(
@@ -713,7 +694,7 @@ def test_radial_matches_native_cold_and_warm(points):
 def test_radial_full_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
     monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
-    medium, radius = _radial_medium(FULL_BLOCK_POINTS)
+    medium, radius = radial_medium(FULL_BLOCK_POINTS)
     assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
     intensity = gaussian(radius, POWER, WAIST)
     solutions = []
@@ -727,22 +708,13 @@ def test_radial_full_block_is_the_direct_solve(monkeypatch):
     )
 
 
-@needs_metal
-def test_radial_dark_slab_is_chi_zero():
-    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
-    chi, state = chi_map(medium, np.zeros_like(radius), method="metal")
-    np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=DARK_CHI_RTOL)
-    np.testing.assert_array_equal(np.asarray(state.deviation), 0.0)
-    assert state.residual == 0.0
-
-
 def _record_lit_radial_solve(
     monkeypatch,
     points=RADIAL_POINTS_CASES[0],
     cross_section=VELOCITY_CHANGING_CROSS_SECTION,
 ):
     """Run a lit radial chi_map of `points` nodes at sigma_vc = `cross_section` on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
-    medium, radius = _radial_medium(points, cross_section)
+    medium, radius = radial_medium(points, cross_section)
     calls = []
     solve = metal.slab_solve
     monkeypatch.setattr(
@@ -774,19 +746,9 @@ def test_radial_warm_dark_class_is_zero(monkeypatch):
 
 
 @needs_metal
-def test_radial_reports_the_float64_residual():
-    """A radial solve reports the CPU's float64 residual of the deviation it returns, as stored."""
-    medium, radius = _radial_medium(RADIAL_POINTS_CASES[1])
-    intensity = gaussian(radius, POWER, WAIST)
-    _, state = chi_map(medium, intensity, method="metal")
-    true = operator_residuals(medium, intensity, state.deviation).max()
-    assert abs(state.residual - true) <= RESIDUAL_ATOL
-
-
-@needs_metal
 def test_radial_refuses_host_check():
     """Every radial class is checked in float64 already: host_check raises AK_E_SHAPE."""
-    medium, radius = _radial_medium(RADIAL_POINTS_CASES[0])
+    medium, radius = radial_medium(RADIAL_POINTS_CASES[0])
     metal.configure(host_check=True)
     try:
         with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
@@ -863,23 +825,6 @@ def test_radial_exhausted_refinements_raise(monkeypatch):
     assert stats.refinements == metal.REFINEMENTS * medium.table.n_velocity
 
 
-@needs_metal
-def test_radial_leaf_off_the_tile_raises():
-    medium, radius = _radial_medium(RADIAL_OFF_LEAF_POINTS)
-    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-        chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
-
-
-@needs_metal
-def test_radial_two_beam_march_matches_native():
-    medium, native_maps = two_beam_march("native")
-    _, metal_maps = two_beam_march("metal")
-    for chi, reference in zip(metal_maps, native_maps, strict=True):
-        for line, zero in medium.chi_zero.items():
-            error = chi_error(chi[line], reference[line], zero)
-            assert error <= CHI_SLACK * SOLVE_TOLERANCE
-
-
 def test_check_even_rejects_one_odd_entry():
     # Pure NumPy, and slab_create checks before it loads the library: runs without Metal.
     medium, _ = plane_medium(SMALL_WINDOW)
@@ -946,18 +891,6 @@ def test_synthetic_solve_matches_native(count):
         rtol=0,
         atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
     )
-
-
-@needs_metal
-@pytest.mark.parametrize("grid", ("plane", "radial"))
-def test_absolute_drive_scale_changes_nothing(grid):
-    """A slab driven 1e-15 to 1e-21 as hard costs the same calls and meets the tolerance in float64."""
-    medium, radius = (
-        plane_medium(SMALL_WINDOW)
-        if grid == "plane"
-        else _radial_medium(RADIAL_POINTS_CASES[0])
-    )
-    assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "metal")
 
 
 def _device_solve(medium, intensity, initial=None, **options):
@@ -1204,7 +1137,7 @@ def test_device_solve_rejects_undersized_deviation():
 @needs_metal
 def test_device_solve_radial_rejected():
     """Radial slabs are plane-only in the device ABI (AK_E_SHAPE)."""
-    medium, _radius = _radial_medium(RADIAL_POINTS_CASES[0])
+    medium, _radius = radial_medium(RADIAL_POINTS_CASES[0])
     shape = metal.slab_shape(_slab(medium, "metal"))
     # sized to the shape's intensity axes, so the Python pre-check passes and the native
     # radial rejection is what fires

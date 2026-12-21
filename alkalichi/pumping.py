@@ -1741,7 +1741,12 @@ def trapping_rate_nodes(decay_rate: float, rate_max: float, count: int) -> np.nd
 
     Returns:
         The node rates, s^-1, ascending, (count,).
+
+    Raises:
+        ValueError: count is below 2.
     """
+    if count < 2:
+        raise ValueError(f"need at least 2 rate nodes, got {count}")
     s_max = rate_max / (rate_max + decay_rate)
     s = s_max * (1 - np.cos(np.pi * np.arange(count) / (count - 1))) / 2
     nodes = decay_rate * s / (1 - s)

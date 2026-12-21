@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from alkalichi import disk_cache
+from alkalichi import disk_cache, native
 
 PAYLOAD_BYTES = 1000  # bytes; an entry of the eviction test
 FOREIGN_BYTES = 10_000  # bytes; a file the cache did not write
@@ -133,3 +133,18 @@ def test_failed_write_warns_and_leaves_no_file(tmp_path, monkeypatch):
     with pytest.warns(UserWarning, match="not written"):
         disk_cache.store(_stem(0), 1)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("changed", ["module.py", "library.so"])
+def test_code_digest_follows_the_sources_and_the_library(
+    changed, tmp_path, monkeypatch
+):
+    """Rewriting a Python source or the native library changes code_digest."""
+    for name in ("module.py", "library.so"):
+        (tmp_path / name).write_bytes(b"before")
+    monkeypatch.setattr(disk_cache, "__file__", str(tmp_path / "disk_cache.py"))
+    monkeypatch.setattr(native, "_library_path", lambda _: tmp_path / "library.so")
+    digest = disk_cache.code_digest.__wrapped__()
+    assert disk_cache.code_digest.__wrapped__() == digest
+    (tmp_path / changed).write_bytes(b"after")
+    assert disk_cache.code_digest.__wrapped__() != digest

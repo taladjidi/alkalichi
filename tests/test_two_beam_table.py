@@ -40,6 +40,7 @@ from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,
     InterfaceOnly,
+    contrast_error,
     gaussian,
     needs_cuda,
     needs_metal,
@@ -532,15 +533,6 @@ def _two_beam_radial():
     return medium, fluid, defect
 
 
-def _contrast_error(chi, reference, chi_zero):
-    """The largest |chi - reference| over the largest |reference - chi_zero|, per line."""
-    return {
-        line: np.abs(np.asarray(chi[line]) - np.asarray(reference[line])).max()
-        / np.abs(np.asarray(reference[line]) - chi_zero[line]).max()
-        for line in TWO_BEAM_LINES
-    }
-
-
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
 @pytest.mark.parametrize(
     ("method", "reference", "case"),
@@ -558,7 +550,7 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
     for _, state in cold.values():
         assert state.intensity_sums == (_intensity_sum(medium.grid, fluid, defect),)
     assert cold[method][1].deviation.shape[:2] == (N_VELOCITY, ZEEMAN_KEPT)
-    errors = _contrast_error(cold[method][0], cold[reference][0], medium.chi_zero)
+    errors = contrast_error(cold[method][0], cold[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
     warm = {
         m: chi_maps(
@@ -570,7 +562,7 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
         )
         for m, other in ((method, reference), (reference, method))
     }
-    errors = _contrast_error(warm[method][0], warm[reference][0], medium.chi_zero)
+    errors = contrast_error(warm[method][0], warm[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
 
 
@@ -678,7 +670,7 @@ def test_native_defect_above_the_last_node_is_the_jax_clamp():
     defect = CLAMP_FACTOR * defect
     assert defect.max() > MIXED.defect_intensities[-1]
     chi = {m: chi_maps(medium, fluid, defect, method=m)[0] for m in ("native", "jax")}
-    errors = _contrast_error(chi["native"], chi["jax"], medium.chi_zero)
+    errors = contrast_error(chi["native"], chi["jax"], medium.chi_zero)
     print(f"clamped defect, native vs JAX contrast error: {errors}")
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
 

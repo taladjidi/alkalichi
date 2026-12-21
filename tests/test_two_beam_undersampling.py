@@ -24,6 +24,7 @@ from alkalichi.pumping import TWO_BEAM_LINES, build_two_beam_table
 from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,
+    contrast_error,
     needs_cuda,
     needs_metal,
 )
@@ -117,15 +118,6 @@ def _wall():
     return _medium(x), *_beams(x, WALL_BEAM)
 
 
-def _contrast_error(chi, reference, chi_zero):
-    """The largest |chi - reference| over the largest |reference - chi_zero|, per line."""
-    return {
-        line: np.abs(np.asarray(chi[line]) - np.asarray(reference[line])).max()
-        / np.abs(np.asarray(reference[line]) - chi_zero[line]).max()
-        for line in TWO_BEAM_LINES
-    }
-
-
 @pytest.mark.parametrize("method", [pytest.param("native", marks=NEEDS_NATIVE), "jax"])
 def test_undersampling_one_is_the_window_solve(method):
     medium, fluid, defect = _inner()
@@ -147,7 +139,7 @@ def test_uniform_beams_read_out_the_window_solve(factor):
     fluid, defect = (np.full((WINDOW, WINDOW), value) for value in UNIFORM)
     reference, _ = chi_maps(medium, fluid, defect, method="native")
     chi, _ = chi_maps(medium, fluid, defect, method="native", undersampling=factor)
-    errors = _contrast_error(chi, reference, medium.chi_zero)
+    errors = contrast_error(chi, reference, medium.chi_zero)
     assert max(errors.values()) <= UNIFORM_SLACK * SOLVE_TOLERANCE, errors
 
 
@@ -160,7 +152,7 @@ def test_resolved_defect_reads_out_the_window_solve():
     solve = {"method": "native", "tolerance": RESOLVED_TOLERANCE}
     reference, _ = chi_maps(medium, fluid, defect, **solve)
     chi, _ = chi_maps(medium, fluid, defect, undersampling=factor, **solve)
-    errors = _contrast_error(chi, reference, medium.chi_zero)
+    errors = contrast_error(chi, reference, medium.chi_zero)
     assert max(errors.values()) <= RESOLVED_ERROR, errors
 
 
@@ -201,7 +193,7 @@ def test_averaged_native_readout_is_the_jax_reference(factor):
         )
         for m in ("native", "jax")
     }
-    errors = _contrast_error(solved["native"][0], solved["jax"][0], medium.chi_zero)
+    errors = contrast_error(solved["native"][0], solved["jax"][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
     expected = _intensity_sum(
         medium.slabs[("undersampling", factor)].grid,
@@ -212,7 +204,7 @@ def test_averaged_native_readout_is_the_jax_reference(factor):
         assert state.intensity_sums == pytest.approx((expected,), rel=AVERAGE_ROUNDING)
     sampled, _ = chi_maps(medium, fluid, defect, method="native", undersampling=factor)
     assert (
-        max(_contrast_error(solved["native"][0], sampled, medium.chi_zero).values()) > 0
+        max(contrast_error(solved["native"][0], sampled, medium.chi_zero).values()) > 0
     )
 
 
@@ -234,7 +226,7 @@ def test_native_readout_is_the_jax_reference(case, factor):
         m: chi_maps(medium, fluid, defect, method=m, undersampling=factor)
         for m in ("native", "jax")
     }
-    errors = _contrast_error(cold["native"][0], cold["jax"][0], medium.chi_zero)
+    errors = contrast_error(cold["native"][0], cold["jax"][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
     coarse = (slice(None, None, factor),) * 2
     for _, state in cold.values():
@@ -256,7 +248,7 @@ def test_native_readout_is_the_jax_reference(case, factor):
         )
         for m, other in (("native", "jax"), ("jax", "native"))
     }
-    errors = _contrast_error(warm["native"][0], warm["jax"][0], medium.chi_zero)
+    errors = contrast_error(warm["native"][0], warm["jax"][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
 
 
@@ -279,7 +271,7 @@ def test_gpu_readout_is_the_native_one(method, case, factor):
         )[0]
         for m in (method, "native")
     }
-    errors = _contrast_error(chi[method], chi["native"], medium.chi_zero)
+    errors = contrast_error(chi[method], chi["native"], medium.chi_zero)
     assert max(errors.values()) <= GPU_READOUT_ERROR, errors
 
 
@@ -305,7 +297,7 @@ def test_cuda_float64_readout_is_the_native_one(case, factor):
         _slab(coarse, "cuda"), *arguments, solver="float64"
     )
     assert cuda_chi.shape == native_chi.shape == (len(TWO_BEAM_LINES), *fluid.shape)
-    errors = _contrast_error(
+    errors = contrast_error(
         dict(zip(TWO_BEAM_LINES, cuda_chi, strict=True)),
         dict(zip(TWO_BEAM_LINES, native_chi, strict=True)),
         medium.chi_zero,
