@@ -48,7 +48,7 @@ repos:
             language: unsupported
             pass_filenames: false
             stages: [pre-push]
-            files: ^(native/|tests/native/|CMakeLists\.txt|pyproject\.toml|uv\.lock)
+            files: ^(native/|tests/native/|CMakeLists\.txt|pyproject\.toml|uv\.lock|alkalichi/data/|tests/data/)
 
           - id: pytest-testmon
             name: pytest (only tests the change reaches)

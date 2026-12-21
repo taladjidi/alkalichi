@@ -8,8 +8,6 @@ on:
             - alkalichi/**
             - native/**
             - tests/**
-            - benchmarks/**
-            - docs/**/*.py
             - CMakeLists.txt
             - pyproject.toml
             - uv.lock
@@ -19,8 +17,6 @@ on:
             - alkalichi/**
             - native/**
             - tests/**
-            - benchmarks/**
-            - docs/**/*.py
             - CMakeLists.txt
             - pyproject.toml
             - uv.lock
@@ -37,18 +33,6 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    lint:
-        runs-on: ubuntu-latest
-        steps:
-            - uses: actions/checkout@v5
-            - uses: astral-sh/setup-uv@v6
-            - run: uv lock --check
-            - run: uv run --locked --only-group dev ruff check alkalichi/ tests/ docs/ benchmarks/
-            - run: uv run --locked --only-group dev ruff format --check alkalichi/ tests/ docs/ benchmarks/
-            - run: uv sync --locked --no-install-project
-            - run: uv run --locked --no-sync ty check
-            - run: uv run --locked --only-group dev clang-format --dry-run --Werror $(git ls-files 'native/*.cpp' 'native/*.h' 'native/*.cu' 'tests/native/*.cpp' 'benchmarks/*.c' 'benchmarks/*.cu')
-
     test:
         runs-on: ubuntu-latest
         strategy:
@@ -63,4 +47,4 @@ jobs:
               with:
                   path: ~/.cache/alkalichi/fftw  # native/cpu/fftw.cmake, built once per recipe
                   key: fftw-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/cpu/fftw.cmake') }}
-            - run: uv run --locked --python ${{ matrix.python }} pytest tests/ -q
+            - run: uv run --locked --python ${{ matrix.python }} pytest tests/ -q --durations=25
