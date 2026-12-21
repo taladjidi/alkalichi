@@ -745,3 +745,25 @@ def test_trapping_net_balance_at_saturation():
         rtol=NET_BALANCE_RTOL,
     )
     assert np.all(rate * D2_STIMULATED_RATIO * decay > STIMULATED_SHARE * emitted)
+
+
+@pytest.mark.parametrize(
+    "call",
+    (
+        intensity_slope,
+        functools.partial(trapping_fixed_point, SATURATING_INTENSITY, factor=0.5),
+    ),
+    ids=("intensity_slope", "trapping_fixed_point"),
+)
+def test_transfer_rates_rejected(call):
+    """Neither solves the excitation transfer's mean field, so both refuse such rates."""
+    rates = collision_rates(HYPERFINE, "D2", T_OWNER, WAIST, transfer=True)
+    with pytest.raises(NotImplementedError):
+        call(
+            basis=HYPERFINE,
+            sup=SUP_HYPERFINE,
+            line="D2",
+            delta=core_detuning(HYPERFINE, WORKING_DETUNING),
+            rates=rates,
+            mesh=MESH,
+        )

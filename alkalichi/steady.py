@@ -13,16 +13,12 @@ from jax.typing import ArrayLike
 from alkalichi.liouvillian import SuperOperators
 from alkalichi.precision import get_precision
 
-SOLVERS = (
-    "float64",
-    "mixed",
-    "float32",
-)  # steady_state solvers: float64 LU, float32 LU + refinement, or float32 LU alone
 SOLVER_PRECISION = {
     "float64": "float64",
     "mixed": "float64",
     "float32": "float32",
-}  # precision each solver delivers; "mixed" reaches float64 accuracy
+}  # steady_state solvers (float64 LU, float32 LU + refinement, or float32 LU alone) -> precision each delivers; "mixed" reaches float64 accuracy
+SOLVERS = tuple(SOLVER_PRECISION)
 REFINEMENT_STEPS = 2  # float64 residual corrections of the "mixed" solver; max rel chi error 2.7e-14 with 2, 4.4e-10 with 1 (-2 GHz Zeeman table, benchmarks/precision.py)
 
 

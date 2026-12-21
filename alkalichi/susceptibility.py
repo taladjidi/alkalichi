@@ -1079,8 +1079,8 @@ def trapping_fixed_point(
     <n_e>(0) / (1 - f q).
 
     Newton in the n_F rates from R = 0, with the exact Jacobian (forward mode); a Newton step
-    with a negative component is replaced by the fixed-point step R_F <- R_F - g_F / <a_F>
-    (_newton_step). It ends when every R_F moved by at most TRAPPING_RTOL of itself, or after
+    with a negative or non-finite component is replaced as in _newton_step (the diagonal Newton
+    step, then the fixed-point step R_F <- R_F - g_F / <a_F>). It ends when every R_F moved by at most TRAPPING_RTOL of itself, or after
     TRAPPING_MAX_STEPS steps, or at a rate that is not finite; converged is False unless the
     first holds at finite R_F >= 0 (build_chi_table then raises).
 
@@ -1112,7 +1112,12 @@ def trapping_fixed_point(
 
     Returns:
         The TrappingFixedPoint.
+
+    Raises:
+        NotImplementedError: If rates carry the excitation transfer or the fine structure
+            (check_no_transfer).
     """
+    check_no_transfer(rates, "trapping_fixed_point")
     balance = functools.partial(
         _balance_at,
         intensity,
@@ -1462,7 +1467,12 @@ def intensity_slope(
 
     Returns:
         Complex slope d chi / dI, m^2/W.
+
+    Raises:
+        NotImplementedError: If rates carry the excitation transfer or the fine structure
+            (check_no_transfer).
     """
+    check_no_transfer(rates, "intensity_slope")
     x, w = mesh
     dipole = basis.reduced_dipole[line]
     per_class = jax.vmap(
