@@ -18,7 +18,9 @@ float32 at a tolerance above DEVICE_MARGIN (`state_dtype`), where the solution i
 float32 one. `combine` gives a lazy march start that `slab_solve` sums class by class.
 `slab_fine_chi` reads chi out
 on a finer grid in float32 on the GPU (within 3.8e-7 of max|chi - chi_zero| of
-native.slab_fine_chi on the same deviation, as measured).
+native.slab_fine_chi on the same deviation, as measured). `slab_solve_device` and
+`slab_fine_chi_device` take the per-slab arrays in caller-owned `MetalBuffer`s (shared MTLBuffers)
+instead of host arrays; the table arrays stay host arrays.
 """
 
 import ctypes
@@ -51,6 +53,12 @@ class _Cpu(ctypes.Structure):
     _fields_ = [
         (name.removeprefix("ak_slab_"), ctypes.c_void_p) for name in CPU_ENTRIES
     ]
+
+
+class _MetalBuffer(ctypes.Structure):
+    """Mirror of ak_metal_buffer in native/include/alkalichi/metal.h: a shared MTLBuffer handle."""
+
+    _fields_ = [("buffer", ctypes.c_void_p)]
 
 
 class Options(ctypes.Structure):
@@ -122,6 +130,42 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(native._SlabReport),
     )
     lib.ak_metal_slab_solve_from.restype = ctypes.c_int
+    lib.ak_metal_buffer_create.argtypes = (ctypes.c_int64, ctypes.POINTER(_MetalBuffer))
+    lib.ak_metal_buffer_create.restype = ctypes.c_int
+    lib.ak_metal_buffer_release.argtypes = (ctypes.POINTER(_MetalBuffer),)
+    lib.ak_metal_buffer_release.restype = ctypes.c_int
+    lib.ak_metal_buffer_ptr.argtypes = (ctypes.POINTER(_MetalBuffer),)
+    lib.ak_metal_buffer_ptr.restype = ctypes.c_void_p
+    lib.ak_metal_buffer_copy_from_host.argtypes = (
+        ctypes.POINTER(_MetalBuffer),
+        ctypes.c_void_p,
+        ctypes.c_int64,
+    )
+    lib.ak_metal_buffer_copy_from_host.restype = ctypes.c_int
+    lib.ak_metal_buffer_copy_to_host.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(_MetalBuffer),
+        ctypes.c_int64,
+    )
+    lib.ak_metal_buffer_copy_to_host.restype = ctypes.c_int
+    lib.ak_slab_solve_device.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(native._Context),
+        ctypes.POINTER(native._SlabProblem),
+        ctypes.POINTER(_MetalBuffer),
+        ctypes.POINTER(_MetalBuffer),
+        ctypes.POINTER(_MetalBuffer),
+        ctypes.POINTER(native._SlabReport),
+    )
+    lib.ak_slab_solve_device.restype = ctypes.c_int
+    lib.ak_slab_fine_chi_device.argtypes = (
+        ctypes.c_int64,
+        ctypes.POINTER(native._Context),
+        ctypes.POINTER(native._SlabFine),
+        ctypes.POINTER(_MetalBuffer),
+        ctypes.POINTER(_MetalBuffer),
+    )
+    lib.ak_slab_fine_chi_device.restype = ctypes.c_int
 
 
 def _bind_cpu(lib: ctypes.CDLL) -> bool:
@@ -193,6 +237,121 @@ def _context(n_threads: int = native.N_THREADS, state=np.float64) -> native._Con
 def state_dtype(tolerance: float) -> type:
     """The dtype of `slab_solve`'s deviation at tolerance: float32 above DEVICE_MARGIN, else float64."""
     return np.float32 if tolerance > DEVICE_MARGIN else np.float64
+
+
+class MetalBuffer:
+    """A caller-owned shared MTLBuffer (ak_metal_buffer_*): host-visible, filled in place by the device calls.
+
+    The buffer's contents are unified memory, so `slab_solve_device` / `slab_fine_chi_device`
+    read and write them without a copy; `ptr` is the address `problem->intensity` /
+    `fine->intensity` takes. Use as a context manager or release explicitly; a released buffer
+    is not reused.
+    """
+
+    def __init__(self, nbytes: int):
+        if nbytes <= 0:
+            raise ValueError(f"MetalBuffer nbytes must be positive, got {nbytes}")
+        self._handle = _MetalBuffer()
+        native._check_status(
+            "ak_metal_buffer_create",
+            _library().ak_metal_buffer_create(
+                int(nbytes), ctypes.pointer(self._handle)
+            ),
+        )
+        self._nbytes = int(nbytes)
+        self._released = False
+
+    @property
+    def nbytes(self) -> int:
+        """The buffer's size in bytes, as created."""
+        return self._nbytes
+
+    @property
+    def ptr(self) -> int:
+        """The contents address (ak_metal_buffer_ptr); RuntimeError if released or unknown."""
+        if self._released:
+            raise RuntimeError("MetalBuffer is released")
+        address = _library().ak_metal_buffer_ptr(ctypes.pointer(self._handle))
+        if address is None:
+            raise RuntimeError("MetalBuffer handle is not registered")
+        return int(address)
+
+    def copy_from_host(self, array) -> None:
+        """Copy a C-contiguous host array of exactly `nbytes` into the buffer."""
+        array = np.ascontiguousarray(array)
+        if array.nbytes != self._nbytes:
+            raise ValueError(
+                f"array has {array.nbytes} bytes, buffer has {self._nbytes}"
+            )
+        native._check_status(
+            "ak_metal_buffer_copy_from_host",
+            _library().ak_metal_buffer_copy_from_host(
+                ctypes.pointer(self._handle), array.ctypes.data, array.nbytes
+            ),
+        )
+
+    def copy_to_host(self, dtype, shape) -> np.ndarray:
+        """Read the buffer into a new array of `dtype` and `shape` (whose nbytes must match)."""
+        array = np.empty(shape, dtype=dtype)
+        if array.nbytes != self._nbytes:
+            raise ValueError(
+                f"array has {array.nbytes} bytes, buffer has {self._nbytes}"
+            )
+        native._check_status(
+            "ak_metal_buffer_copy_to_host",
+            _library().ak_metal_buffer_copy_to_host(
+                array.ctypes.data, ctypes.pointer(self._handle), array.nbytes
+            ),
+        )
+        return array
+
+    def release(self) -> None:
+        """Release the buffer (idempotent); the handle is cleared."""
+        if not self._released:
+            native._check_status(
+                "ak_metal_buffer_release",
+                _library().ak_metal_buffer_release(ctypes.pointer(self._handle)),
+            )
+            self._released = True
+
+    def __enter__(self) -> "MetalBuffer":
+        """Enter the context, returning the buffer."""
+        return self
+
+    def __exit__(self, *exc) -> None:
+        """Exit the context, releasing the buffer; a release error does not mask an in-flight one."""
+        try:
+            self.release()
+        except Exception:
+            if not exc[0]:
+                raise
+
+    def __del__(self):
+        """Best-effort release of a forgotten buffer (the registry entry would otherwise leak)."""
+        try:
+            self.release()
+        except Exception:
+            pass
+
+
+class DeviceSlabSolution(NamedTuple):
+    """Result of `slab_solve_device`: `native.SlabSolution` without chi and deviation, which stay in the caller's buffers."""
+
+    residual: float
+    tau: float
+    operator_calls: int
+    formed_classes: int
+    checked_classes: int
+    sweep_bytes: int
+    stage_ms: np.ndarray
+
+
+def _check_device_buffer(buffer, nbytes: int, name: str) -> None:
+    """Raise TypeError / ValueError unless `buffer` is a MetalBuffer of at least `nbytes` bytes."""
+    if not isinstance(buffer, MetalBuffer):
+        raise TypeError(f"{name} must be a MetalBuffer, got {type(buffer).__name__}")
+    if buffer.nbytes < nbytes:
+        raise ValueError(f"{name} has {buffer.nbytes} bytes, the slab needs {nbytes}")
 
 
 class Start(NamedTuple):
@@ -440,6 +599,101 @@ def slab_solve(
         return native._slab_solution(chi, deviation, report)
 
 
+def slab_solve_device(
+    slab_id: int,
+    intensity: MetalBuffer,
+    thermal,
+    readout,
+    trace,
+    tolerance: float,
+    restart: int,
+    max_restarts: int,
+    initial: MetalBuffer | None = None,
+    *,
+    deviation: MetalBuffer,
+    chi: MetalBuffer,
+    n_threads: int = native.N_THREADS,
+) -> DeviceSlabSolution:
+    """`slab_solve` with intensity, initial, deviation and chi in device buffers (ak_slab_solve_device).
+
+    The caller allocates the buffers once and reuses them; intensity (float64) is copied in and
+    deviation (the state's precision) and chi (complex128) are filled in place. Plane slabs only.
+    thermal, readout and trace stay host arrays, as in `slab_solve`. `initial` is a single
+    device deviation buffer (None is a cold start); a `Start` is not taken.
+
+    Returns:
+        The DeviceSlabSolution: chi and deviation stay in the caller's buffers, read back with
+        `MetalBuffer.copy_to_host`.
+
+    Raises:
+        ValueError: If a buffer's size does not fit the slab.
+        RuntimeError: If ak_slab_solve_device fails (status named), or a class's float64 residual
+            still exceeds the tolerance after REFINEMENTS correction solves.
+    """
+    shape = slab_shape(slab_id)
+    state = state_dtype(tolerance)
+    _check_device_buffer(
+        intensity,
+        np.dtype(np.float64).itemsize * int(np.prod(shape.intensity_shape)),
+        "intensity",
+    )
+    if initial is not None:
+        _check_device_buffer(
+            initial,
+            np.dtype(state).itemsize * shape.n_velocity * shape.n_ground * shape.pixels,
+            "initial",
+        )
+    problem = native._slab_problem(
+        shape,
+        None,
+        (np.empty(shape.intensity_shape, dtype=np.float64), thermal, readout, trace),
+        (tolerance, restart, max_restarts),
+    )
+    problem.struct.intensity = intensity.ptr
+    _check_device_buffer(
+        deviation,
+        np.dtype(state).itemsize * shape.n_velocity * shape.n_ground * shape.pixels,
+        "deviation",
+    )
+    _check_device_buffer(
+        chi,
+        np.dtype(np.complex128).itemsize
+        * problem.struct.n_readouts
+        * shape.window_shape[0]
+        * shape.window_shape[1],
+        "chi",
+    )
+    report = native._SlabReport()
+    status = int(
+        _library().ak_slab_solve_device(
+            slab_id,
+            ctypes.pointer(_context(n_threads, state)),
+            ctypes.pointer(problem.struct),
+            None if initial is None else ctypes.pointer(initial._handle),
+            ctypes.pointer(deviation._handle),
+            ctypes.pointer(chi._handle),
+            ctypes.pointer(report),
+        )
+    )
+    native._check_status("ak_slab_solve_device", status)
+    if not report.residual <= tolerance:
+        stats = slab_stats(slab_id)
+        raise RuntimeError(
+            f"Metal slab solve not certified: class {stats.worst_class} keeps a residual "
+            f"{report.residual:.3e} > tolerance {tolerance:.1e} (float64, after {REFINEMENTS} refinements)"
+        )
+    else:
+        return DeviceSlabSolution(
+            float(report.residual),
+            float(report.tau),
+            int(report.operator_calls),
+            int(report.formed_classes),
+            int(report.checked_classes),
+            int(report.sweep_bytes),
+            np.array(report.stage_ms),
+        )
+
+
 def slab_fine_chi(
     slab_id: int,
     intensity,
@@ -497,6 +751,80 @@ def slab_fine_chi(
     )
     native._check_status("ak_slab_fine_chi", status)
     return chi
+
+
+def slab_fine_chi_device(
+    slab_id: int,
+    intensity: MetalBuffer,
+    factors: tuple[int, int],
+    runs,
+    thermal,
+    readout,
+    trace,
+    deviation: MetalBuffer,
+    chi: MetalBuffer,
+    n_threads: int = native.N_THREADS,
+) -> None:
+    """`slab_fine_chi` with intensity, deviation and chi in device buffers (ak_slab_fine_chi_device).
+
+    The deviation's state precision is inferred from its buffer size (float32 or float64), as
+    `slab_fine_chi` infers it from the deviation's dtype. Plane slabs only; runs, thermal,
+    readout and trace stay host arrays.
+
+    Raises:
+        ValueError: If a buffer's size does not fit the slab.
+        RuntimeError: If ak_slab_fine_chi_device fails (status named).
+    """
+    shape = slab_shape(slab_id)
+    fine_shape = (
+        factors[0] * shape.window_shape[0],
+        factors[1] * shape.window_shape[1],
+    )
+    if len(shape.node_shape) > 1:  # two intensity axes
+        fine_shape = (len(shape.node_shape), *fine_shape)
+    _check_device_buffer(
+        intensity, np.dtype(np.float64).itemsize * int(np.prod(fine_shape)), "intensity"
+    )
+    if not isinstance(deviation, MetalBuffer):
+        raise TypeError(
+            f"deviation must be a MetalBuffer, got {type(deviation).__name__}"
+        )
+    if not isinstance(chi, MetalBuffer):
+        raise TypeError(f"chi must be a MetalBuffer, got {type(chi).__name__}")
+    packed = shape.n_velocity * shape.n_ground * shape.pixels
+    if deviation.nbytes == np.dtype(np.float32).itemsize * packed:
+        state = np.float32
+    elif deviation.nbytes == np.dtype(np.float64).itemsize * packed:
+        state = np.float64
+    else:
+        raise ValueError(
+            f"deviation has {deviation.nbytes} bytes, the slab needs "
+            f"{np.dtype(np.float32).itemsize * packed} (float32) or "
+            f"{np.dtype(np.float64).itemsize * packed} (float64)"
+        )
+    fine, kept = native._slab_fine(
+        shape,
+        factors,
+        (np.empty(fine_shape, dtype=np.float64), runs, thermal, readout, trace),
+        np.empty((shape.n_velocity, shape.n_ground, shape.pixels), dtype=state),
+    )
+    fine.intensity = intensity.ptr
+    _check_device_buffer(
+        chi,
+        np.dtype(np.complex128).itemsize
+        * int(np.prod(native._fine_chi_shape(shape, factors, kept[3]))),
+        "chi",
+    )
+    status = int(
+        _library().ak_slab_fine_chi_device(
+            slab_id,
+            ctypes.pointer(_context(n_threads, state)),
+            ctypes.pointer(fine),
+            ctypes.pointer(deviation._handle),
+            ctypes.pointer(chi._handle),
+        )
+    )
+    native._check_status("ak_slab_fine_chi_device", status)
 
 
 def slab_destroy(slab_id: int) -> int:

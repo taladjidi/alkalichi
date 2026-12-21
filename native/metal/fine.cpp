@@ -342,3 +342,72 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* 
         return AK_E_MEMORY;
     }
 }
+
+extern "C" AK_EXPORT ak_status ak_slab_fine_chi_device(ak_slab slab, const ak_context* ctx,
+                                                       const ak_slab_fine* fine,
+                                                       const ak_metal_buffer* deviation,
+                                                       ak_metal_buffer* chi) {
+    try {
+        const std::shared_ptr<MetalSlab> found = find_slab(slab);
+        if (found == nullptr) {
+            return AK_E_PLAN;
+        }
+        const ak_status context = check_state_context(ctx);
+        if (context != AK_OK) {
+            return context;
+        }
+        if (fine == nullptr || fine->intensity == nullptr || fine->factor_x < 1 ||
+            fine->factor_y < 1) {
+            return AK_E_ARG;
+        }
+        if (found->radial != nullptr || found->weights) {
+            return AK_E_SHAPE; // plane slabs only, one or two axes
+        }
+        const int64_t axes = found->n_defect > 1 ? 2 : 1;
+        const std::size_t intensity_need =
+            static_cast<std::size_t>(axes * fine->factor_x * found->window_x * fine->factor_y *
+                                     found->window_y * sizeof(double));
+        HeldBuffers helds; // released on every exit, including a throw from fine_readout
+        ak_status checked =
+            check_metal_contents(fine->intensity, found->device, intensity_need, &helds.intensity);
+        if (checked != AK_OK) {
+            return checked;
+        }
+        const std::size_t state_need =
+            static_cast<std::size_t>(found->n_velocity * found->n_ground * found->pixels *
+                                     (ctx->precision == AK_F32 ? sizeof(float) : sizeof(double)));
+        const std::size_t chi_need = static_cast<std::size_t>(
+            std::max<int32_t>(fine->n_readouts, 0) * fine->factor_x * found->window_x *
+            fine->factor_y * found->window_y * AK_COMPLEX_PARTS * sizeof(double));
+        void *deviation_ptr = nullptr, *chi_ptr = nullptr;
+        if (deviation != nullptr) {
+            checked = check_metal_buffer(deviation->buffer, found->device, state_need,
+                                         &deviation_ptr, &helds.deviation);
+        }
+        if (checked == AK_OK && chi != nullptr) {
+            checked =
+                check_metal_buffer(chi->buffer, found->device, chi_need, &chi_ptr, &helds.chi);
+        }
+        if (checked != AK_OK || deviation == nullptr || chi == nullptr) {
+            return checked == AK_OK ? AK_E_ARG : checked;
+        }
+        checked = check_fine(*found, fine, static_cast<const double*>(deviation_ptr),
+                             static_cast<double*>(chi_ptr));
+        if (checked != AK_OK) {
+            return checked;
+        }
+        std::lock_guard<std::mutex> hold(found->busy);
+        if (ctx->precision == AK_F32) {
+            fine_readout(*found, *ctx, *fine, reinterpret_cast<const float*>(deviation_ptr),
+                         static_cast<double*>(chi_ptr));
+        } else {
+            fine_readout(*found, *ctx, *fine, static_cast<const double*>(deviation_ptr),
+                         static_cast<double*>(chi_ptr));
+        }
+        return AK_OK;
+    } catch (const Failure& failure) {
+        return failure.status;
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}

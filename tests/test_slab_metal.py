@@ -23,6 +23,7 @@ from alkalichi.nonlocal_chi import (
     SlabState,
     Transport,
     _default_method,
+    _fine_runs,
     _slab,
     chi_map,
     default_transport,
@@ -34,6 +35,7 @@ from conftest import (
     DARK_CHI_RTOL,
     LOOKUP_CASE_IDS,
     LOOKUP_CASES,
+    MAX_RESTARTS,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
@@ -956,3 +958,327 @@ def test_absolute_drive_scale_changes_nothing(grid):
         else _radial_medium(RADIAL_POINTS_CASES[0])
     )
     assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "metal")
+
+
+def _device_solve(medium, intensity, initial=None, **options):
+    """metal.slab_solve_device of the medium's slab, with fresh MetalBuffers for each array.
+
+    Returns the DeviceSlabSolution and the read-back chi and deviation.
+    """
+    shape = metal.slab_shape(_slab(medium, "metal"))
+    tolerance = options.pop("tolerance", SOLVE_TOLERANCE)
+    dtype = metal.state_dtype(tolerance)
+    with (
+        metal.MetalBuffer(
+            np.dtype(np.float64).itemsize * int(np.prod(shape.intensity_shape))
+        ) as intensity_buffer,
+        metal.MetalBuffer(
+            np.dtype(dtype).itemsize * shape.n_velocity * shape.n_ground * shape.pixels
+        ) as deviation_buffer,
+        metal.MetalBuffer(
+            np.dtype(np.complex128).itemsize
+            * shape.window_shape[0]
+            * shape.window_shape[1]
+        ) as chi_buffer,
+        metal.MetalBuffer(
+            np.dtype(dtype).itemsize * shape.n_velocity * shape.n_ground * shape.pixels
+        ) as initial_buffer,
+    ):
+        intensity_buffer.copy_from_host(intensity)
+        if initial is not None:
+            initial_buffer.copy_from_host(initial)
+        solved = metal.slab_solve_device(
+            _slab(medium, "metal"),
+            intensity_buffer,
+            medium.table.thermal,
+            medium.table.readout,
+            medium.table.trace,
+            tolerance,
+            KRYLOV_DIMENSION,
+            MAX_RESTARTS,
+            initial_buffer if initial is not None else None,
+            deviation=deviation_buffer,
+            chi=chi_buffer,
+            **options,
+        )
+        return (
+            solved,
+            chi_buffer.copy_to_host(np.complex128, shape.window_shape),
+            deviation_buffer.copy_to_host(
+                dtype, (shape.n_velocity, shape.n_ground, shape.pixels)
+            ),
+        )
+
+
+@needs_metal
+def test_device_solve_matches_host_solve():
+    """Device buffers give the host solve's chi, deviation and residual, cold and warm."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    cold = library_solve(metal, medium, intensity)
+    solved, chi, deviation = _device_solve(medium, intensity)
+    assert solved.residual <= SOLVE_TOLERANCE
+    np.testing.assert_allclose(
+        chi, cold.chi, rtol=0, atol=CHI_RTOL * np.abs(cold.chi).max()
+    )
+    np.testing.assert_allclose(
+        deviation, cold.deviation, rtol=0, atol=CHI_RTOL * np.abs(cold.deviation).max()
+    )
+    warm = library_solve(metal, medium, WARM_FACTOR * intensity, cold.deviation)
+    solved, chi, deviation = _device_solve(
+        medium, WARM_FACTOR * intensity, cold.deviation
+    )
+    assert solved.residual <= SOLVE_TOLERANCE
+    np.testing.assert_allclose(
+        chi, warm.chi, rtol=0, atol=CHI_RTOL * np.abs(warm.chi).max()
+    )
+    np.testing.assert_allclose(
+        deviation, warm.deviation, rtol=0, atol=CHI_RTOL * np.abs(warm.deviation).max()
+    )
+
+
+@needs_metal
+def test_device_fine_chi_matches_host_fine_chi():
+    """The device fine readout of a device-solved deviation is the host fine readout's."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    factors = (2, 2)
+    fine_axis = (
+        np.arange(factors[0] * SMALL_WINDOW) - (factors[0] * SMALL_WINDOW - 1) / 2
+    ) * (WINDOW_WIDTH / (factors[0] * SMALL_WINDOW))
+    fine_intensity = gaussian(
+        np.hypot(fine_axis[:, None], fine_axis[None, :]), POWER, WAIST
+    )
+    _, state = chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
+    slab_id = _slab(medium, "metal")
+    shape = metal.slab_shape(slab_id)
+    host = metal.slab_fine_chi(
+        slab_id,
+        fine_intensity,
+        factors,
+        _fine_runs(medium, factors),
+        medium.table.thermal,
+        medium.table.readout,
+        medium.table.trace,
+        state.deviation,
+    )
+    with (
+        metal.MetalBuffer(
+            np.dtype(np.float64).itemsize
+            * factors[0]
+            * shape.window_shape[0]
+            * factors[1]
+            * shape.window_shape[1]
+        ) as intensity_buffer,
+        metal.MetalBuffer(
+            state.deviation.dtype.itemsize
+            * shape.n_velocity
+            * shape.n_ground
+            * shape.pixels
+        ) as deviation_buffer,
+        metal.MetalBuffer(
+            np.dtype(np.complex128).itemsize
+            * factors[0]
+            * shape.window_shape[0]
+            * factors[1]
+            * shape.window_shape[1]
+        ) as chi_buffer,
+    ):
+        intensity_buffer.copy_from_host(fine_intensity)
+        deviation_buffer.copy_from_host(state.deviation)
+        metal.slab_fine_chi_device(
+            slab_id,
+            intensity_buffer,
+            factors,
+            _fine_runs(medium, factors),
+            medium.table.thermal,
+            medium.table.readout,
+            medium.table.trace,
+            deviation_buffer,
+            chi_buffer,
+        )
+        device = chi_buffer.copy_to_host(np.complex128, host.shape)
+    np.testing.assert_allclose(device, host, rtol=0, atol=CHI_RTOL * np.abs(host).max())
+
+
+@needs_metal
+def test_device_buffer_copy_roundtrip_and_release():
+    """A MetalBuffer round-trips host data and a released buffer refuses further use."""
+    with metal.MetalBuffer(64) as buffer:
+        assert buffer.nbytes == 64
+        buffer.copy_from_host(np.arange(8, dtype=np.float64))
+        np.testing.assert_array_equal(
+            buffer.copy_to_host(np.float64, (8,)), np.arange(8, dtype=np.float64)
+        )
+        with pytest.raises(ValueError, match="bytes"):
+            buffer.copy_from_host(np.arange(4, dtype=np.float64))
+    with pytest.raises(RuntimeError, match="released"):
+        _ = buffer.ptr
+    buffer.release()  # idempotent
+    with pytest.raises(RuntimeError, match="AK_E_ARG"):
+        buffer.copy_from_host(np.arange(8, dtype=np.float64))
+
+
+@needs_metal
+def test_device_solve_float64_matches_host_solve():
+    """A tolerance below DEVICE_MARGIN keeps the state float64 on the device, as on the host."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    cold = library_solve(metal, medium, intensity, tolerance=1e-7)
+    solved, chi, deviation = _device_solve(medium, intensity, tolerance=1e-7)
+    assert solved.residual <= 1e-7
+    np.testing.assert_allclose(
+        chi, cold.chi, rtol=0, atol=CHI_RTOL * np.abs(cold.chi).max()
+    )
+    np.testing.assert_allclose(
+        deviation, cold.deviation, rtol=0, atol=CHI_RTOL * np.abs(cold.deviation).max()
+    )
+
+
+@needs_metal
+def test_device_solve_rejects_undersized_intensity():
+    """An intensity buffer smaller than the slab's axes is a ValueError, not a silent read."""
+    medium, _radius = plane_medium(SMALL_WINDOW)
+    shape = metal.slab_shape(_slab(medium, "metal"))
+    need = np.dtype(np.float64).itemsize * int(np.prod(shape.intensity_shape))
+    with (
+        metal.MetalBuffer(need - np.dtype(np.float64).itemsize) as intensity,
+        metal.MetalBuffer(
+            np.dtype(np.float32).itemsize
+            * shape.n_velocity
+            * shape.n_ground
+            * shape.pixels
+        ) as deviation,
+        metal.MetalBuffer(
+            np.dtype(np.complex128).itemsize
+            * shape.window_shape[0]
+            * shape.window_shape[1]
+        ) as chi,
+    ):
+        with pytest.raises(ValueError, match="intensity"):
+            metal.slab_solve_device(
+                _slab(medium, "metal"),
+                intensity,
+                medium.table.thermal,
+                medium.table.readout,
+                medium.table.trace,
+                SOLVE_TOLERANCE,
+                KRYLOV_DIMENSION,
+                MAX_RESTARTS,
+                deviation=deviation,
+                chi=chi,
+            )
+
+
+@needs_metal
+def test_device_solve_rejects_undersized_deviation():
+    """A deviation buffer smaller than the state is a ValueError, not a short write."""
+    medium, _radius = plane_medium(SMALL_WINDOW)
+    shape = metal.slab_shape(_slab(medium, "metal"))
+    packed = shape.n_velocity * shape.n_ground * shape.pixels
+    with (
+        metal.MetalBuffer(
+            np.dtype(np.float64).itemsize * int(np.prod(shape.intensity_shape))
+        ) as intensity,
+        metal.MetalBuffer(np.dtype(np.float32).itemsize * (packed - 1)) as deviation,
+        metal.MetalBuffer(
+            np.dtype(np.complex128).itemsize
+            * shape.window_shape[0]
+            * shape.window_shape[1]
+        ) as chi,
+    ):
+        with pytest.raises(ValueError, match="deviation"):
+            metal.slab_solve_device(
+                _slab(medium, "metal"),
+                intensity,
+                medium.table.thermal,
+                medium.table.readout,
+                medium.table.trace,
+                SOLVE_TOLERANCE,
+                KRYLOV_DIMENSION,
+                MAX_RESTARTS,
+                deviation=deviation,
+                chi=chi,
+            )
+
+
+@needs_metal
+def test_device_solve_radial_rejected():
+    """Radial slabs are plane-only in the device ABI (AK_E_SHAPE)."""
+    medium, _radius = _radial_medium(RADIAL_POINTS_CASES[0])
+    shape = metal.slab_shape(_slab(medium, "metal"))
+    # sized to the shape's intensity axes, so the Python pre-check passes and the native
+    # radial rejection is what fires
+    need = np.dtype(np.float64).itemsize * int(np.prod(shape.intensity_shape))
+    with (
+        metal.MetalBuffer(need) as intensity_buffer,
+        metal.MetalBuffer(
+            np.dtype(np.float32).itemsize
+            * shape.n_velocity
+            * shape.n_ground
+            * shape.pixels
+        ) as deviation,
+        metal.MetalBuffer(
+            np.dtype(np.complex128).itemsize
+            * shape.window_shape[0]
+            * shape.window_shape[1]
+        ) as chi,
+    ):
+        intensity_buffer.copy_from_host(np.zeros(need // np.dtype(np.float64).itemsize))
+        with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+            metal.slab_solve_device(
+                _slab(medium, "metal"),
+                intensity_buffer,
+                medium.table.thermal,
+                medium.table.readout,
+                medium.table.trace,
+                SOLVE_TOLERANCE,
+                KRYLOV_DIMENSION,
+                MAX_RESTARTS,
+                deviation=deviation,
+                chi=chi,
+            )
+
+
+@needs_metal
+def test_device_fine_chi_rejects_non_buffer_deviation():
+    """A host array as the fine deviation is a TypeError, not an AttributeError."""
+    medium, _radius = plane_medium(SMALL_WINDOW)
+    factors = (2, 2)
+    fine_axis = (
+        np.arange(factors[0] * SMALL_WINDOW) - (factors[0] * SMALL_WINDOW - 1) / 2
+    ) * (WINDOW_WIDTH / (factors[0] * SMALL_WINDOW))
+    fine_intensity = gaussian(
+        np.hypot(fine_axis[:, None], fine_axis[None, :]), POWER, WAIST
+    )
+    shape = metal.slab_shape(_slab(medium, "metal"))
+    with (
+        metal.MetalBuffer(
+            np.dtype(np.float64).itemsize
+            * factors[0]
+            * shape.window_shape[0]
+            * factors[1]
+            * shape.window_shape[1]
+        ) as intensity,
+        metal.MetalBuffer(
+            np.dtype(np.complex128).itemsize
+            * factors[0]
+            * shape.window_shape[0]
+            * factors[1]
+            * shape.window_shape[1]
+        ) as chi,
+    ):
+        intensity.copy_from_host(fine_intensity)
+        with pytest.raises(TypeError, match="deviation"):
+            metal.slab_fine_chi_device(
+                _slab(medium, "metal"),
+                intensity,
+                factors,
+                _fine_runs(medium, factors),
+                medium.table.thermal,
+                medium.table.readout,
+                medium.table.trace,
+                np.zeros(
+                    (shape.n_velocity, shape.n_ground, shape.pixels), dtype=np.float32
+                ),
+                chi,
+            )

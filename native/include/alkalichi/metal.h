@@ -117,6 +117,36 @@ ak_status ak_metal_slab_stats(ak_slab slab, ak_metal_stats *out); /* of the slab
 ak_status ak_metal_slab_solve_from(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
                                    const double *const *terms /*[count]*/, const double *coefficients /*[count]*/,
                                    int32_t count, double *deviation, double *chi, ak_slab_report *report);
+/* Device buffers for ak_slab_solve_device and ak_slab_fine_chi_device (new symbols only: AK_ABI_VERSION
+   stays 32). A caller-owned MTL::Buffer of shared storage on the process's Metal device, retained by
+   the library until ak_metal_buffer_release; the caller must not use it afterwards. Contents are host
+   visible (shared storage), so the copies are host memcpys and the calls block until the solve
+   completes, as ak_slab_solve does. */
+typedef struct { void *buffer; /* MTL::Buffer* (metal-cpp), not owned */ } ak_metal_buffer;
+ak_status ak_metal_buffer_create(int64_t nbytes, ak_metal_buffer *out); /* StorageModeShared, allocated rounded up to 256 bytes; AK_E_ARG for nbytes <= 0 or a null out */
+ak_status ak_metal_buffer_release(ak_metal_buffer *buffer); /* releases and clears the handle; AK_E_ARG for a null, empty or unknown handle */
+ak_status ak_metal_buffer_copy_from_host(const ak_metal_buffer *buffer, const void *src, int64_t nbytes);
+ak_status ak_metal_buffer_copy_to_host(void *dst, const ak_metal_buffer *buffer, int64_t nbytes);
+/* ak_metal_buffer_ptr: the contents address of a created buffer, for problem->intensity /
+   fine->intensity of the device calls; NULL for an unknown handle. The address stays valid
+   until ak_metal_buffer_release. */
+void* ak_metal_buffer_ptr(const ak_metal_buffer* buffer);
+/* ak_slab_solve_device: as ak_slab_solve, but initial and deviation are ak_metal_buffer contents
+   instead of host pointers, chi is a device buffer, and problem->intensity points at a created
+   buffer's contents (ak_metal_buffer_ptr). problem and the other table fields (thermal, readout,
+   trace) stay host pointers, as does the report. Plane slabs only (AK_E_SHAPE for a radial slab);
+   initial NULL is a cold start. The deviation is the state's precision (AK_F32: float, else
+   double); intensity is float64, chi complex128 interleaved, in ak_slab_solve's layouts. Errors
+   as ak_slab_solve, and AK_E_ARG for an unknown handle or one too small for its array, AK_E_DEVICE
+   for a buffer not a shared buffer of the slab's device. */
+ak_status ak_slab_solve_device(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
+                               const ak_metal_buffer *initial, ak_metal_buffer *deviation,
+                               ak_metal_buffer *chi, ak_slab_report *report);
+/* ak_slab_fine_chi_device: as ak_slab_fine_chi, but deviation and chi are ak_metal_buffer contents
+   and fine->intensity points at a created buffer's contents. Plane slabs only; errors as
+   ak_slab_fine_chi and as ak_slab_solve_device. */
+ak_status ak_slab_fine_chi_device(ak_slab slab, const ak_context *ctx, const ak_slab_fine *fine,
+                                  const ak_metal_buffer *deviation, ak_metal_buffer *chi);
 // clang-format on
 
 #ifdef __cplusplus

@@ -64,6 +64,22 @@ template <class T> struct Owned {
 };
 using Buffer = Owned<MTL::Buffer>;
 
+// Retained references from check_metal_buffer / check_metal_contents, released on scope exit
+// (including when a solve or readout throws). The checks leave a field null on failure.
+struct HeldBuffers {
+    MTL::Buffer *intensity = nullptr, *initial = nullptr, *deviation = nullptr, *chi = nullptr;
+    HeldBuffers() = default;
+    HeldBuffers(const HeldBuffers&) = delete;
+    HeldBuffers& operator=(const HeldBuffers&) = delete;
+    ~HeldBuffers() {
+        for (MTL::Buffer* buffer : {intensity, initial, deviation, chi}) {
+            if (buffer != nullptr) {
+                buffer->release();
+            }
+        }
+    }
+};
+
 // Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
 struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
@@ -158,6 +174,23 @@ double gpu_ms(MTL::CommandBuffer* buffer);
 
 // Shared by slab.cpp and solve.cpp; defined in slab.cpp.
 std::shared_ptr<MetalSlab> find_slab(ak_slab id);
+// Caller-owned shared MTLBuffers (ak_metal_buffer_* of alkalichi/metal.h), retained until release.
+// find_metal_buffer retains the buffer and returns it with its created size, or nullptr if the
+// handle is unknown; the caller releases the retained reference when done with it, so a
+// concurrent release of the handle cannot free it underneath the caller.
+MTL::Buffer* find_metal_buffer(void* handle, std::size_t* nbytes);
+void register_metal_buffer(MTL::Buffer* buffer, std::size_t nbytes);
+bool release_metal_buffer(void* handle); // false if the handle is unknown
+// The contents of a created buffer of the device and storageMode Shared, of at least `need` bytes
+// and BUFFER_ALIGNMENT-aligned: AK_E_ARG for an unknown handle or one too small, AK_E_DEVICE for
+// another device or storage mode, AK_E_ALIGN off the alignment. On AK_OK *held is a retained
+// reference to the buffer (release it when done); on any other status *held is untouched.
+ak_status check_metal_buffer(void* handle, MTL::Device* device, std::size_t need, void** contents,
+                             MTL::Buffer** held);
+// As check_metal_buffer, finding the buffer by its contents pointer (problem->intensity /
+// fine->intensity of the device calls: the caller passes ak_metal_buffer_ptr's result).
+ak_status check_metal_contents(const void* p, MTL::Device* device, std::size_t need,
+                               MTL::Buffer** held);
 // ctx non-null (else AK_E_ARG), precision AK_F64 or AK_F32 (the state's: ak_slab_solve,
 // ak_slab_fine_chi; else AK_E_SHAPE), memory AK_HOST (else AK_E_DEVICE).
 ak_status check_state_context(const ak_context* ctx);

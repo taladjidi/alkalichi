@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
 #include <thread>
@@ -31,6 +32,7 @@ constexpr uint64_t COALESCED_BYTES = 16;     // VkFFT coalescedMemory: 32 or 64 
 constexpr int64_t LOOKUP_ROWS = 16;          // window rows per pool chunk of the node lookup
 constexpr int64_t NARROW_NODES = 64;         // g x g inverses per pool chunk of their float32 copy
 constexpr std::size_t MIN_BUFFER_BYTES = 16; // least bytes of a buffer: none is made empty
+constexpr std::size_t BUFFER_ALIGNMENT = 256; // bytes: ak_metal_buffer_create rounds up to this
 constexpr uint32_t MULTIPLY_GROUP_X = 64, MULTIPLY_GROUP_Y = 4; // threads of a multiply group
 
 SlabRegistry<MetalSlab> g_slabs;
@@ -393,6 +395,185 @@ Owned<MTL::CommandBuffer> Batch::run(MTL::SharedEvent* event, uint64_t value) {
 }
 
 std::shared_ptr<MetalSlab> find_slab(ak_slab id) { return g_slabs.find(id); }
+
+// Caller-owned shared MTLBuffers (ak_metal_buffer_*): retained by newBuffer until release.
+std::mutex g_buffers_lock;
+std::map<void*, std::pair<MTL::Buffer*, std::size_t>> g_buffers;
+
+MTL::Buffer* find_metal_buffer(void* handle, std::size_t* nbytes) {
+    std::lock_guard<std::mutex> lock(g_buffers_lock);
+    const auto found = g_buffers.find(handle);
+    if (found == g_buffers.end()) {
+        return nullptr;
+    }
+    *nbytes = found->second.second;
+    MTL::Buffer* buffer = found->second.first;
+    buffer->retain(); // the caller releases this reference; the registry keeps its own
+    return buffer;
+}
+
+void register_metal_buffer(MTL::Buffer* buffer, std::size_t nbytes) {
+    std::lock_guard<std::mutex> lock(g_buffers_lock);
+    g_buffers.emplace(static_cast<void*>(buffer), std::make_pair(buffer, nbytes));
+}
+
+bool release_metal_buffer(void* handle) {
+    std::lock_guard<std::mutex> lock(g_buffers_lock);
+    const auto found = g_buffers.find(handle);
+    if (found == g_buffers.end()) {
+        return false;
+    }
+    MTL::Buffer* buffer = found->second.first;
+    g_buffers.erase(found);
+    buffer->release();
+    return true;
+}
+
+ak_status check_metal_buffer(void* handle, MTL::Device* device, std::size_t need, void** contents,
+                             MTL::Buffer** held) {
+    std::size_t nbytes = 0;
+    MTL::Buffer* buffer = find_metal_buffer(handle, &nbytes);
+    if (buffer == nullptr) {
+        return AK_E_ARG;
+    }
+    ak_status status = AK_OK;
+    if (buffer->device() != device || buffer->storageMode() != MTL::StorageModeShared) {
+        status = AK_E_DEVICE;
+    } else if (nbytes < need) {
+        status = AK_E_ARG;
+    } else if (reinterpret_cast<std::uintptr_t>(buffer->contents()) % BUFFER_ALIGNMENT != 0) {
+        status = AK_E_ALIGN;
+    }
+    if (status != AK_OK) {
+        buffer->release();
+        return status;
+    }
+    *contents = buffer->contents();
+    *held = buffer;
+    return AK_OK;
+}
+
+ak_status check_metal_contents(const void* p, MTL::Device* device, std::size_t need,
+                               MTL::Buffer** held) {
+    MTL::Buffer* buffer = nullptr;
+    std::size_t nbytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_buffers_lock);
+        for (const auto& entry : g_buffers) {
+            if (entry.second.first->contents() == p) {
+                buffer = entry.second.first;
+                nbytes = entry.second.second;
+                buffer->retain();
+                break;
+            }
+        }
+    }
+    if (buffer == nullptr) {
+        return AK_E_ARG;
+    }
+    ak_status status = AK_OK;
+    if (buffer->device() != device || buffer->storageMode() != MTL::StorageModeShared) {
+        status = AK_E_DEVICE;
+    } else if (nbytes < need) {
+        status = AK_E_ARG;
+    } else if (reinterpret_cast<std::uintptr_t>(p) % BUFFER_ALIGNMENT != 0) {
+        status = AK_E_ALIGN;
+    }
+    if (status != AK_OK) {
+        buffer->release();
+        return status;
+    }
+    *held = buffer;
+    return AK_OK;
+}
+
+extern "C" AK_EXPORT ak_status ak_metal_buffer_create(int64_t nbytes, ak_metal_buffer* out) {
+    if (out == nullptr || nbytes <= 0) {
+        return AK_E_ARG;
+    }
+    try {
+        MTL::Device* device = gpu().device;
+        if (device == nullptr) {
+            return AK_E_DEVICE;
+        }
+        const std::size_t size = (static_cast<std::size_t>(nbytes) + BUFFER_ALIGNMENT - 1) /
+                                 BUFFER_ALIGNMENT * BUFFER_ALIGNMENT;
+        MTL::Buffer* buffer =
+            device->newBuffer(static_cast<NS::UInteger>(size), MTL::ResourceStorageModeShared);
+        if (buffer == nullptr) {
+            return AK_E_MEMORY;
+        }
+        register_metal_buffer(buffer, size);
+        out->buffer = buffer;
+        return AK_OK;
+    } catch (...) { // std::bad_alloc
+        return AK_E_MEMORY;
+    }
+}
+
+extern "C" AK_EXPORT void* ak_metal_buffer_ptr(const ak_metal_buffer* buffer) {
+    if (buffer == nullptr || buffer->buffer == nullptr) {
+        return nullptr;
+    }
+    std::size_t nbytes = 0;
+    MTL::Buffer* held = find_metal_buffer(buffer->buffer, &nbytes);
+    if (held == nullptr) {
+        return nullptr;
+    }
+    void* contents = held->contents();
+    held->release(); // the registry keeps the buffer alive until ak_metal_buffer_release
+    return contents;
+}
+
+extern "C" AK_EXPORT ak_status ak_metal_buffer_release(ak_metal_buffer* buffer) {
+    if (buffer == nullptr || buffer->buffer == nullptr || !release_metal_buffer(buffer->buffer)) {
+        return AK_E_ARG;
+    }
+    buffer->buffer = nullptr;
+    return AK_OK;
+}
+
+ak_status copy_metal_buffer(const ak_metal_buffer* buffer, const void* host, int64_t nbytes,
+                            bool to_host) {
+    if (buffer == nullptr || buffer->buffer == nullptr || host == nullptr || nbytes < 0) {
+        return AK_E_ARG;
+    }
+    std::size_t size = 0;
+    MTL::Buffer* held = find_metal_buffer(buffer->buffer, &size);
+    if (held == nullptr) {
+        return AK_E_ARG;
+    }
+    if (static_cast<std::size_t>(nbytes) > size) {
+        held->release();
+        return AK_E_ARG;
+    }
+    if (to_host) {
+        std::memcpy(const_cast<void*>(host), held->contents(), static_cast<std::size_t>(nbytes));
+    } else {
+        std::memcpy(held->contents(), host, static_cast<std::size_t>(nbytes));
+    }
+    held->release();
+    return AK_OK;
+}
+
+extern "C" AK_EXPORT ak_status ak_metal_buffer_copy_from_host(const ak_metal_buffer* buffer,
+                                                              const void* src, int64_t nbytes) {
+    try {
+        return copy_metal_buffer(buffer, src, nbytes, false);
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
+
+extern "C" AK_EXPORT ak_status ak_metal_buffer_copy_to_host(void* dst,
+                                                            const ak_metal_buffer* buffer,
+                                                            int64_t nbytes) {
+    try {
+        return copy_metal_buffer(buffer, dst, nbytes, true);
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
 
 ak_status check_state_context(const ak_context* ctx) {
     if (ctx == nullptr) {
