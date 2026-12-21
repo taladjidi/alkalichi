@@ -32,6 +32,7 @@ concurrency:
 jobs:
     docs:
         runs-on: ubuntu-latest
+        timeout-minutes: 30  # 9 to 13 min when it passes; a parallel build error can hang sphinx-build
         steps:
             - uses: actions/checkout@v5
             - uses: astral-sh/setup-uv@v6
