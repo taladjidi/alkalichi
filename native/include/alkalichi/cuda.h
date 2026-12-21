@@ -32,7 +32,7 @@ extern "C" {
      sweep).
    - The Krylov basis is allocated on the device for the call (cudaMalloc).
    - ak_slab_solve also takes ctx->precision AK_F32 and AK_MIXED (every other call but ak_slab_fine_chi AK_F64 only): the GMRES runs in
-     float32 (vectors, operator, C2C transforms; dots summed in float32 per thread over at most n / 163840 terms, in
+     float32 (vectors, operator, transforms; dots summed in float32 per thread over at most n / 163840 terms, in
      float64 beyond; Givens rotations and back substitution in float64 on the host), then delta = M y in float64.
      AK_F32 reports the float32 GMRES's residual; as AK_F64, both interpolate a drive table (S_k - S0) p_th formed in
      float64 (drive_table in native/cpu/slab_tables.h), narrowed to float32. AK_MIXED aims its GMRES 2e-6 (DEVICE_MARGIN) below the tolerance and

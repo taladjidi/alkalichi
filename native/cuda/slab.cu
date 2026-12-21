@@ -1,6 +1,6 @@
 // Tier-2 slab on the GPU (ak_slab_create and _destroy of alkalichi/cuda.h): the registry, the
-// device copies of the tables, the cuFFT plan of a plane slab or the HODLR factors of a radial one
-// (radial.h), and the prepare of ak_slab_solve.
+// device copies of the tables, the box of a plane slab (lit_fft.h) or the HODLR factors of a radial
+// one (radial.h), and the prepare of ak_slab_solve.
 #include "slab.h"
 
 #include <algorithm>
@@ -48,18 +48,18 @@ std::vector<float> narrowed(const std::vector<double>& values) {
     return std::vector<float>(values.begin(), values.end());
 }
 
-// A plane slab's multiplier, box and cuFFT plans in both precisions.
-void build_box(CudaSlab& s) {
-    const cudaStream_t stream = nullptr;
-    s.fields = (s.n_ground + AK_COMPLEX_PARTS - 1) / AK_COMPLEX_PARTS;
-    const std::vector<double> full = full_multiplier(s);
-    const int64_t plane = s.box_x * s.box_y;
-    s.wide.spectrum_weight = device_copy(full.data(), plane, stream);
-    s.wide.box = device<double2>(s.fields * plane);
-    make_plan(s, CUFFT_Z2Z, s.wide.plan);
-    s.narrow.spectrum_weight = device_copy(narrowed(full).data(), plane, stream);
-    s.narrow.box = device<float2>(s.fields * plane);
-    make_plan(s, CUFFT_C2C, s.narrow.plan);
+// The box of a plane slab and its convolution with the multiplier full [Bx][By] in T; cuFFT's
+// transforms of type `type`.
+template <class T>
+void build_box(const CudaSlab& s, const std::vector<double>& full, cufftType type,
+               Arithmetic<T>& a) {
+    a.box = device<Complex<T>>(s.fields * s.box_x * s.box_y);
+    a.lit = make_lit<T>(s, full);
+    if (!a.lit.has_value()) {
+        const std::vector<T> weight(full.begin(), full.end());
+        a.spectrum_weight = device_copy(weight.data(), std::ssize(weight), nullptr);
+        make_plan(s, type, a.plan);
+    }
 }
 
 // inverse[(v nodes + window[i]) gg + e] = packed[(v count + i) gg + e] of the `total` packed
@@ -111,6 +111,7 @@ void build_device(CudaSlab& s, const ak_slab_medium& m) {
     const cudaStream_t stream = nullptr;
     const std::vector<int32_t> packed = packed_indices(s);
     s.packed_of = device_copy(packed.data(), static_cast<int64_t>(packed.size()), stream);
+    s.box_of = device_copy(box_indices(s).data(), s.pixels, stream);
     s.device.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), stream);
     s.device.node_index = device<int32_t>(s.window_x * s.window_y);
     s.device.node_weight = device<double>(s.window_x * s.window_y);
@@ -134,7 +135,10 @@ void build_device(CudaSlab& s, const ak_slab_medium& m) {
     if (m.convolution != nullptr) {
         s.radial = make_radial(s, m);
     } else {
-        build_box(s);
+        s.fields = (s.n_ground + AK_COMPLEX_PARTS - 1) / AK_COMPLEX_PARTS;
+        const std::vector<double> full = full_multiplier(s);
+        build_box(s, full, CUFFT_Z2Z, s.wide);
+        build_box(s, full, CUFFT_C2C, s.narrow);
     }
 }
 

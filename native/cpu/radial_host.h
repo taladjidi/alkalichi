@@ -76,8 +76,8 @@ std::vector<I> classes_at(const std::vector<I>& classes, const std::vector<int64
     return next;
 }
 
-// Appends rows[p] = the box pixel (HODLR row) and windows[p] = the window pixel of each packed
-// pixel p; false for a mask pixel off the window (the caller's AK_E_SHAPE).
+// Sets rows[p] = the box pixel (HODLR row, box_indices) and appends windows[p] = the window pixel
+// of each packed pixel p; false for a mask pixel off the window (the caller's AK_E_SHAPE).
 bool pixel_maps(const SlabTables& s, std::vector<int32_t>& rows, std::vector<int32_t>& windows);
 // out = G * in on [h.rows][width] fields (width even) by the CPU library's HODLR product, on
 // `threads`: each task one send or receive task of one block of MAX_PRODUCT_WIDTH columns.

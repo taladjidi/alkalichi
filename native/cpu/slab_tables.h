@@ -62,6 +62,8 @@ struct SlabTables {
 
 // packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
 std::vector<int32_t> packed_indices(const SlabTables& s);
+// The box pixel of each packed index: the inverse of packed_indices.
+std::vector<int32_t> box_indices(const SlabTables& s);
 
 // D_k = (S_k - S0) p_th of every class v and node k, [V][n_nodes][n_defect][g], in float64: every
 // drive interpolates these (slab_pixel.h drive), the float32 ones narrowed, so its rounding is

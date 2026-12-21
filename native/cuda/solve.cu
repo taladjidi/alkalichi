@@ -397,7 +397,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
     Device<T> vectors = device<T>((restart + 1 + EXTRA_VECTORS<T>)*n);
-    Sweeps sweeps(restart, blocks(s.box_x * s.box_y));
+    Sweeps sweeps(restart, blocks(s.pixels));
     T* basis = vectors.get();
     T* y = basis + (restart + 1) * n;
     T* stored = y + n;

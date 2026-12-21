@@ -13,16 +13,13 @@ constexpr int64_t DWELL_COLUMNS = 2; // hierarchical.h `send` and `receive` take
 } // namespace
 
 bool pixel_maps(const SlabTables& s, std::vector<int32_t>& rows, std::vector<int32_t>& windows) {
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
-        for (int64_t j = span.start; j < span.end; ++j) {
-            const int64_t wx = x - s.offset_x, wy = j - s.offset_y;
-            if (wx < 0 || wx >= s.window_x || wy < 0 || wy >= s.window_y) {
-                return false;
-            }
-            rows.push_back(static_cast<int32_t>(x * s.box_y + j));
-            windows.push_back(static_cast<int32_t>(wx * s.window_y + wy));
+    rows = box_indices(s);
+    for (const int32_t row : rows) {
+        const int64_t wx = row / s.box_y - s.offset_x, wy = row % s.box_y - s.offset_y;
+        if (wx < 0 || wx >= s.window_x || wy < 0 || wy >= s.window_y) {
+            return false;
         }
+        windows.push_back(static_cast<int32_t>(wx * s.window_y + wy));
     }
     return true;
 }

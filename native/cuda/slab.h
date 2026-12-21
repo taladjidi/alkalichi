@@ -4,16 +4,18 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <type_traits>
 
 #include "alkalichi/backend.h"
 #include "device.h"
+#include "lit_fft.h"
 #include "slab_pixel.h"
 #include "slab_tables.h"
 #include "sweeps.h"
 
 // State of one tier-2 plane slab on the GPU (ak_slab_* of alkalichi/cuda.h): the shared host
-// tables (native/cpu/slab_tables.h), their device copies, the complex box and its cuFFT plan, in
+// tables (native/cpu/slab_tables.h), their device copies, the complex box and its transforms, in
 // float64 and in float32 (the float32 solve of AK_F32 and AK_MIXED). The box holds ceil(g / 2)
 // complex fields, components 2f and 2f + 1 of a packed vector in the real and imaginary parts of
 // field f: the multiplier is real and even, so one complex transform convolves two real
@@ -26,9 +28,6 @@ constexpr int STAGE_SETUP =
 static_assert(STAGE_DRAIN + 1 == AK_SLAB_STAGES, "stage_ms layout of the operator passes");
 // Slots of a true residual's block sums (Sweeps.partial): |r|^2, then |drive|^2.
 constexpr int64_t RESIDUAL_NORM = 0, RESIDUAL_DRIVE = 1;
-
-// The complex type of a box in real type T: double2 (cufftDoubleComplex) or float2 (cufftComplex).
-template <class T> using Complex = std::conditional_t<std::is_same_v<T, float>, float2, double2>;
 
 // The per-pixel term weights of a slab of AK_DEFECT_WEIGHTS (slab_pixel.h Weighted), set by
 // lookup_nodes: a_k at [2k][Wx][Wy], b_k at [2k + 1][Wx][Wy], in float64 and float32.
@@ -59,6 +58,7 @@ struct Geometry {
     int64_t n_defect = 1; // I_d nodes; 1: one intensity axis
     double rate = 0.0;
     const int32_t* packed_of = nullptr;    // [Bx][By] packed index of a box pixel, -1 off the mask
+    const int32_t* box_of = nullptr;       // [P] box pixel of a packed index
     const int32_t* node_index = nullptr;   // [Wx][Wy] flat node i n_defect + k
     const double* node_weight = nullptr;   // [Wx][Wy] t, along the I_f nodes
     const double* defect_weight = nullptr; // [Wx][Wy] u, along the I_d nodes; null with one axis
@@ -101,20 +101,22 @@ struct FftPlan {
     ~FftPlan();
 };
 
-// What the operator reads and writes in real type T: the class blocks, the multiplier, the box and
-// its in-place plan (Z2Z for double, C2C for float; batch `fields`).
+// What the operator reads and writes in real type T: the class blocks, the box and its convolution
+// with the multiplier, by the fused transforms of the mask's pixels (lit_fft.h) or, for a box they
+// cannot take, by an in-place cuFFT plan (Z2Z for double, C2C for float; batch `fields`).
 template <class T> struct Arithmetic {
     Blocks<T> blocks;
-    Device<T> spectrum_weight; // [Bx][By] the multiplier on the full grid, times 1 / (Bx By)
-    Device<Complex<T>> box;    // [fields][Bx][By]
-    FftPlan plan;
+    Device<Complex<T>> box; // [fields][Bx][By]
+    std::optional<LitTransform<T>> lit;
+    Device<T> spectrum_weight; // cuFFT: [Bx][By] the multiplier on the full grid / (Bx By)
+    FftPlan plan;              // cuFFT
 };
 
 struct Radial; // radial.cu
 
 struct CudaSlab : SlabTables {
-    int64_t fields = 0; // 0 on a radial slab: no box
-    Device<int32_t> packed_of;
+    int64_t fields = 0;                // 0 on a radial slab: no box
+    Device<int32_t> packed_of, box_of; // Geometry
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
@@ -197,7 +199,7 @@ template <class T, class O> struct ResidualTerms {
 // direct), r = conv - x (+ rhs), negated with terms.negate, written in O over terms.unit. y null
 // is y = 0: r = b,
 // stored untouched. The norms are float64 sums of the values before their rounding to O; the
-// block sums go through sw (rows >= blocks of the box); waits for them.
+// block sums go through sw (rows >= blocks of the mask's pixels); waits for them.
 template <class T, class O>
 Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
                        int64_t v, const ResidualTerms<T, O>& terms, const T* y, T* stored, O* r);

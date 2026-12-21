@@ -1,4 +1,4 @@
-// Pixel kernels of the CUDA tier-2 slab (slab.h): one thread per box pixel (the operator's passes,
+// Pixel kernels of the CUDA tier-2 slab (slab.h): one thread per mask pixel (the operator's passes,
 // the true residual, the dwell time, the warm start) or per window pixel (the chi readout), with
 // the per-pixel arithmetic shared with the CPU library (native/cpu/slab_pixel.h). The operator's
 // kernels are templated on the real type T of their arithmetic: double, or float for the float32
@@ -20,7 +20,9 @@ __device__ int64_t thread_index() { return int64_t{blockIdx.x} * blockDim.x + th
 
 // Window index of box pixel i, -1 off the window.
 __device__ int64_t window_of(const Geometry& geo, int64_t i) {
-    const int64_t wx = i / geo.box_y - geo.offset_x, wy = i % geo.box_y - geo.offset_y;
+    const auto pixel = static_cast<uint32_t>(i), side = static_cast<uint32_t>(geo.box_y);
+    const uint32_t x = pixel / side; // 32-bit: a box pixel index is an int32_t (Geometry.box_of)
+    const int64_t wx = x - geo.offset_x, wy = pixel - x * side - geo.offset_y;
     const bool inside = wx >= 0 && wx < geo.window_x && wy >= 0 && wy < geo.window_y;
     return inside ? wx * geo.window_y + wy : -1;
 }
@@ -32,12 +34,6 @@ __device__ void store_pairs(const Geometry& geo, const T* values, int64_t i, Com
         const T im =
             AK_COMPLEX_PARTS * f + 1 < geo.n_ground ? values[AK_COMPLEX_PARTS * f + 1] : T(0);
         box[f * geo.plane + i] = {values[AK_COMPLEX_PARTS * f], im};
-    }
-}
-
-template <class T> __device__ void store_zero(const Geometry& geo, int64_t i, Complex<T>* box) {
-    for (int64_t f = 0; f < geo.fields; ++f) {
-        box[f * geo.plane + i] = {T(0), T(0)};
     }
 }
 
@@ -100,20 +96,15 @@ __device__ void pump_pixel(const Geometry& geo, const ClassArrays<T>& k, int64_t
     }
 }
 
-// Pass 1 of A M (scale y): x = M (scale y) stored, (gamma_c + S) x into the box; zero off the mask.
+// Pass 1 of A M (scale y): x = M (scale y) stored, (gamma_c + S) x into the box.
 template <int G, class T>
 __global__ void pump_kernel(Geometry geo, ClassArrays<T> k, const T* y, T scale, T* stored,
                             Complex<T>* box) {
-    const int64_t i = thread_index();
-    if (i >= geo.plane) {
+    const int64_t p = thread_index();
+    if (p >= geo.pixels) {
         return;
     }
-    const int64_t p = geo.packed_of[i];
-    if (p < 0) {
-        store_zero<T>(geo, i, box);
-        return;
-    }
-    const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
+    const int64_t i = geo.box_of[p], g = width<G>(geo.n_ground), w = window_of(geo, i);
     T yv[stack_size<G>()], xv[stack_size<G>()], pv[stack_size<G>()];
     for (int64_t c = 0; c < g; ++c) {
         yv[c] = scale * y[c * geo.pixels + p];
@@ -130,12 +121,8 @@ __global__ void pump_kernel(Geometry geo, ClassArrays<T> k, const T* y, T scale,
 template <int G, class Y>
 __global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y* y, double scale,
                                     double* delta, bool accumulate) {
-    const int64_t i = thread_index();
-    if (i >= geo.plane) {
-        return;
-    }
-    const int64_t p = geo.packed_of[i];
-    if (p < 0) {
+    const int64_t p = thread_index();
+    if (p >= geo.pixels) {
         return;
     }
     const int64_t g = width<G>(geo.n_ground);
@@ -143,31 +130,27 @@ __global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y
     for (int64_t c = 0; c < g; ++c) {
         yv[c] = y[c * geo.pixels + p];
     }
-    precondition_pixel<G>(geo, k, g, window_of(geo, i), yv, xv);
+    precondition_pixel<G>(geo, k, g, window_of(geo, geo.box_of[p]), yv, xv);
     for (int64_t c = 0; c < g; ++c) {
         const int64_t e = c * geo.pixels + p;
         delta[e] = accumulate ? delta[e] + scale * xv[c] : scale * xv[c];
     }
 }
 
-// Pass 3 on the mask: out = stored - conv (A M y).
+// Pass 3: out = stored - conv (A M y).
 template <class T>
 __global__ void drain_kernel(Geometry geo, const T* stored, const Complex<T>* box, T* out) {
-    const int64_t i = thread_index();
-    if (i >= geo.plane) {
-        return;
-    }
-    const int64_t p = geo.packed_of[i];
-    if (p < 0) {
+    const int64_t p = thread_index();
+    if (p >= geo.pixels) {
         return;
     }
     for (int64_t c = 0; c < geo.n_ground; ++c) {
         const int64_t e = c * geo.pixels + p;
-        out[e] = stored[e] - component<T>(geo, box, c, i);
+        out[e] = stored[e] - component<T>(geo, box, c, geo.box_of[p]);
     }
 }
 
-// box *= the multiplier, every field.
+// box *= the multiplier, every field (cuFFT).
 template <class T> __global__ void multiply_kernel(Geometry geo, const T* weight, Complex<T>* box) {
     const int64_t i = thread_index();
     if (i >= geo.plane) {
@@ -182,20 +165,18 @@ template <class T> __global__ void multiply_kernel(Geometry geo, const T* weight
     }
 }
 
-// Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive on the window
-// and the mask, (1 - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (drive_table; bilinear
-// in the four nodes with two axes; slab_pixel.h drive), none for a null table; plus (gamma_c + S) x
-// into the box, x = M y stored, or x = y with direct, or none for a null y;
-// partial[block][RESIDUAL_DRIVE] = the block's |drive|^2 in float64. Every thread reaches
-// block_sums.
+// Pass 1 of a true residual (native/cpu/slab_operator.h ResidualRows): the drive on the window, (1
+// - t) D_i + t D_(i+1) from a table D_k = (S_k - S0) p_th (drive_table; bilinear in the four nodes
+// with two axes; slab_pixel.h drive), none for a null table; plus (gamma_c + S) x into the box, x =
+// M y stored, or x = y with direct, or none for a null y; partial[block][RESIDUAL_DRIVE] = the
+// block's |drive|^2 in float64. Every thread reaches block_sums.
 template <int G, class T>
 __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* table, const T* y, bool direct,
                             T* stored, Complex<T>* box, double* partial, int64_t slots) {
-    const int64_t i = thread_index();
+    const int64_t p = thread_index();
     double sums[1] = {0.0};
-    const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
-    if (p >= 0) {
-        const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
+    if (p < geo.pixels) {
+        const int64_t i = geo.box_of[p], g = width<G>(geo.n_ground), w = window_of(geo, i);
         T values[stack_size<G>()];
         if (w >= 0 && table != nullptr && geo.terms.n_base > 0) {
             drive(g, pixel_terms(geo, table, g, geo.n_defect, w), values);
@@ -232,8 +213,6 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* table, cons
             }
         }
         store_pairs(geo, values, i, box);
-    } else if (i < geo.plane) {
-        store_zero<T>(geo, i, box);
     }
     block_sums(sums);
     if (threadIdx.x == 0) {
@@ -241,17 +220,17 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* table, cons
     }
 }
 
-// Pass 3 of a true residual on the mask: r = conv - x + rhs (x: stored, or none for a null
+// Pass 3 of a true residual: r = conv - x + rhs (x: stored, or none for a null
 // stored; rhs: none for null), computed in T, negated with `negate` (exactly) and written in O;
 // partial[block][RESIDUAL_NORM] = the block's |r|^2 in float64 of the values before their rounding
 // to O.
 template <class T, class O>
 __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, const Complex<T>* box,
                                 bool negate, double unit, O* r, double* partial, int64_t slots) {
-    const int64_t i = thread_index();
+    const int64_t p = thread_index();
     double sums[1] = {0.0};
-    const int64_t p = i < geo.plane ? geo.packed_of[i] : -1;
-    if (p >= 0) {
+    if (p < geo.pixels) {
+        const int64_t i = geo.box_of[p];
         for (int64_t c = 0; c < geo.n_ground; ++c) {
             const int64_t e = c * geo.pixels + p;
             T value = component<T>(geo, box, c, i);
@@ -275,26 +254,23 @@ __global__ void narrow_kernel(const double* in, double scale, float* out, int64_
     }
 }
 
-// Field 0 = I on the window and the mask (real part), every other value 0.
+// Field 0 = I on the window (real part), 0 on the rest of the mask.
 __global__ void intensity_kernel(Geometry geo, const double* intensity, double2* box) {
-    const int64_t i = thread_index();
-    if (i >= geo.plane) {
-        return;
-    }
-    const int64_t w = window_of(geo, i);
-    store_zero<double>(geo, i, box);
-    if (geo.packed_of[i] >= 0 && w >= 0) {
-        box[i] = make_double2(intensity[w], 0.0);
+    const int64_t p = thread_index();
+    if (p < geo.pixels) {
+        const int64_t i = geo.box_of[p], w = window_of(geo, i);
+        box[i] = make_double2(w >= 0 ? intensity[w] : 0.0, 0.0);
     }
 }
 
 // partial[block][0..1] = sums over the block's pixels of I G * I and I^2 (window and mask).
 __global__ void dwell_kernel(Geometry geo, const double* intensity, const double2* box,
                              double* partial) {
-    const int64_t i = thread_index();
+    const int64_t p = thread_index();
     double sums[DWELL_SUMS] = {0.0, 0.0};
-    const int64_t w = i < geo.plane ? window_of(geo, i) : -1;
-    if (w >= 0 && geo.packed_of[i] >= 0) {
+    const int64_t i = p < geo.pixels ? geo.box_of[p] : 0,
+                  w = p < geo.pixels ? window_of(geo, i) : -1;
+    if (w >= 0) {
         const double value = intensity[w];
         sums[0] = value * box[i].x;
         sums[1] = value * value;
@@ -310,15 +286,11 @@ __global__ void dwell_kernel(Geometry geo, const double* intensity, const double
 template <int G, class T>
 __device__ void warm_pixel(const Geometry& geo, const ClassArrays<double>& k, double tau,
                            const double* delta, double scale, T* y) {
-    const int64_t i = thread_index();
-    if (i >= geo.plane) {
+    const int64_t p = thread_index();
+    if (p >= geo.pixels) {
         return;
     }
-    const int64_t p = geo.packed_of[i];
-    if (p < 0) {
-        return;
-    }
-    const int64_t g = width<G>(geo.n_ground), w = window_of(geo, i);
+    const int64_t g = width<G>(geo.n_ground), w = window_of(geo, geo.box_of[p]);
     double values[stack_size<G>()];
     for (int64_t c = 0; c < g; ++c) {
         values[c] = delta[c * geo.pixels + p];
@@ -343,7 +315,7 @@ __global__ void warm_kernel(Geometry geo, ClassArrays<double> k, double tau, con
     warm_pixel<G, T>(geo, k, tau, delta, scale, y);
 }
 
-// warm_kernel for every class (grid (plane blocks, V)): class v's arrays class_block after the one
+// warm_kernel for every class (grid (pixel blocks, V)): class v's arrays class_block after the one
 // before, its delta and y [g][P] after the one before, its scale scales[v].
 template <int G, class T>
 __global__ void warm_classes_kernel(Geometry geo, ClassArrays<double> first, int64_t class_block,
@@ -447,9 +419,25 @@ cufftResult transform(cufftHandle plan, float2* box, int direction) {
     return cufftExecC2C(plan, box, box, direction);
 }
 
-// box = m G * box in T: forward transform, multiplier, inverse transform (in place).
-template <class T> void convolve(const CudaSlab& s, const Geometry& geo, cudaStream_t stream) {
+// Before a pass fills the box's mask pixels: cuFFT reads the others too, which its last inverse
+// left non-zero; the fused transforms do not.
+template <class T> void clear_box(const CudaSlab& s, cudaStream_t stream) {
     const Arithmetic<T>& a = arithmetic<T>(s);
+    if (!a.lit.has_value()) {
+        const int64_t values = s.fields * s.box_x * s.box_y;
+        check(cudaMemsetAsync(a.box.get(), 0, values * static_cast<int64_t>(sizeof(Complex<T>)),
+                              stream));
+    }
+}
+
+// box = m G * box on the mask in T, in place, for the first `fields` fields at least.
+template <class T>
+void convolve(const CudaSlab& s, const Geometry& geo, cudaStream_t stream, int64_t fields) {
+    const Arithmetic<T>& a = arithmetic<T>(s);
+    if (a.lit.has_value()) {
+        convolve_lit(*a.lit, stream, fields, a.box.get());
+        return;
+    }
     check(cufftSetStream(a.plan.handle, stream));
     check(transform(a.plan.handle, a.box.get(), CUFFT_FORWARD));
     multiply_kernel<T>
@@ -475,6 +463,7 @@ Geometry geometry(const CudaSlab& s) {
     geo.n_defect = s.n_defect;
     geo.rate = s.rate;
     geo.packed_of = s.packed_of.get();
+    geo.box_of = s.box_of.get();
     geo.node_index = s.device.node_index.get();
     geo.node_weight = s.device.node_weight.get();
     geo.defect_weight = s.device.defect_weight.get();
@@ -526,15 +515,16 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
     const ClassArrays<T> k = device_class<T>(s, v);
     Complex<T>* box = arithmetic<T>(s).box.get();
     clock.mark(STAGE_PUMP);
+    clear_box<T>(s, stream);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        pump_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(
+        pump_kernel<G, T><<<blocks(geo.pixels), THREADS, 0, stream>>>(
             geo, k, y, static_cast<T>(scale), stored, box);
     });
     check_launch();
     clock.mark(STAGE_CONVOLVE);
-    convolve<T>(s, geo, stream);
+    convolve<T>(s, geo, stream, s.fields);
     clock.mark(STAGE_DRAIN);
-    drain_kernel<T><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, stored, box, out);
+    drain_kernel<T><<<blocks(geo.pixels), THREADS, 0, stream>>>(geo, stored, box, out);
     check_launch();
 }
 
@@ -545,7 +535,7 @@ void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, con
     const ClassArrays<double> k = device_class<double>(s, v);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         precondition_kernel<G, Y>
-            <<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, y, scale, delta, accumulate);
+            <<<blocks(geo.pixels), THREADS, 0, stream>>>(geo, k, y, scale, delta, accumulate);
     });
     check_launch();
 }
@@ -557,19 +547,20 @@ Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock
     const ClassArrays<T> k = device_class<T>(s, v);
     Complex<T>* box = arithmetic<T>(s).box.get();
     clock.mark(terms.call ? STAGE_PUMP : STAGE_SETUP);
+    clear_box<T>(s, stream);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        fill_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(
+        fill_kernel<G, T><<<blocks(geo.pixels), THREADS, 0, stream>>>(
             geo, k, terms.table, y, terms.direct, stored, box, sw.partial.get(), sw.slots);
     });
     check_launch();
     clock.mark(terms.call ? STAGE_CONVOLVE : STAGE_SETUP);
-    convolve<T>(s, geo, stream);
+    convolve<T>(s, geo, stream, s.fields);
     clock.mark(terms.call ? STAGE_DRAIN : STAGE_SETUP);
     const T* subtract = y == nullptr ? nullptr : terms.direct ? y : stored;
-    residual_kernel<T, O><<<blocks(geo.plane), THREADS, 0, stream>>>(
+    residual_kernel<T, O><<<blocks(geo.pixels), THREADS, 0, stream>>>(
         geo, subtract, terms.rhs, box, terms.negate, terms.unit, r, sw.partial.get(), sw.slots);
     check_launch();
-    reduce(sw, stream, blocks(geo.plane), RESIDUAL_SUMS);
+    reduce(sw, stream, blocks(geo.pixels), RESIDUAL_SUMS);
     return {std::sqrt(sw.host[RESIDUAL_NORM]), std::sqrt(sw.host[RESIDUAL_DRIVE])};
 }
 
@@ -577,12 +568,12 @@ double drive_norm(const CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v)
     const Geometry geo = geometry(s);
     const int64_t rows = s.n_nodes * s.n_defect * s.n_ground;
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        fill_kernel<G, double><<<blocks(geo.plane), THREADS, 0, stream>>>(
+        fill_kernel<G, double><<<blocks(geo.pixels), THREADS, 0, stream>>>(
             geo, device_class<double>(s, v), s.wide_drive.get() + v * rows, nullptr, false, nullptr,
             s.wide.box.get(), sw.partial.get(), sw.slots);
     });
     check_launch();
-    reduce(sw, stream, blocks(geo.plane), RESIDUAL_SUMS); // the RESIDUAL_NORM slot is left over
+    reduce(sw, stream, blocks(geo.pixels), RESIDUAL_SUMS); // the RESIDUAL_NORM slot is left over
     return std::sqrt(sw.host[RESIDUAL_DRIVE]);
 }
 
@@ -595,12 +586,13 @@ void narrow_drive(CudaSlab& s, cudaStream_t stream, int64_t v, double scale) {
 
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity) {
     const Geometry geo = geometry(s);
-    const unsigned count = blocks(geo.plane);
+    const unsigned count = blocks(geo.pixels);
     double2* box = s.wide.box.get();
     Device<double> partial = device<double>(count * DWELL_SUMS);
+    clear_box<double>(s, stream);
     intensity_kernel<<<count, THREADS, 0, stream>>>(geo, intensity, box);
     check_launch();
-    convolve<double>(s, geo, stream);
+    convolve<double>(s, geo, stream, 1); // the intensity is field 0
     dwell_kernel<<<count, THREADS, 0, stream>>>(geo, intensity, box, partial.get());
     check_launch();
     std::vector<double> sums(std::size_t{count} * DWELL_SUMS);
@@ -621,7 +613,7 @@ void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, c
     const Geometry geo = geometry(s);
     const ClassArrays<double> k = device_class<double>(s, v);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        warm_kernel<G, T><<<blocks(geo.plane), THREADS, 0, stream>>>(geo, k, tau, delta, scale, y);
+        warm_kernel<G, T><<<blocks(geo.pixels), THREADS, 0, stream>>>(geo, k, tau, delta, scale, y);
     });
     check_launch();
 }
@@ -631,7 +623,7 @@ void warm_starts(const CudaSlab& s, cudaStream_t stream, double tau, const doubl
                  const double* scales, T* y) {
     const Geometry geo = geometry(s);
     const ClassArrays<double> first = device_class<double>(s, 0);
-    const dim3 grid(blocks(geo.plane), static_cast<unsigned>(s.n_velocity));
+    const dim3 grid(blocks(geo.pixels), static_cast<unsigned>(s.n_velocity));
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         warm_classes_kernel<G, T>
             <<<grid, THREADS, 0, stream>>>(geo, first, class_block(s), tau, delta, scales, y);

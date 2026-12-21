@@ -653,7 +653,7 @@ struct Radial {
     std::vector<int64_t> left_at, right_at, sent_at; // offsets per level
     std::vector<double> padded;                      // the factors with the padded ranks
     Device<double> factors;                          // padded, float64
-    Device<int32_t> device_rows, device_windows;
+    Device<int32_t> device_windows;                  // the device rows are CudaSlab.box_of
     // The float64 check's buffers and the coarse block's pivots and info, for every class.
     Device<double> field, conv, sent, residual, norms;
     Device<double> scales; // [V] each class's device_scale (fill_drives)
@@ -754,7 +754,7 @@ RadialArgs<T> radial_args(const CudaSlab& s, const Radial& r, Workspace<T>& w,
     a.stall = static_cast<T>(RADIAL_STALL_RATIO);
     a.nodes = nodes_of(s);
     a.state = w.state.get();
-    a.rows = r.device_rows.get();
+    a.rows = s.box_of.get();
     a.windows = r.device_windows.get();
     a.inverse = b.inverse.get();
     a.generator = b.generator.get();
@@ -775,7 +775,7 @@ WideArgs wide_args(const CudaSlab& s, const Radial& r, const double* table, cons
             r.ncol,
             s.rate,
             nodes_of(s),
-            r.device_rows.get(),
+            s.box_of.get(),
             r.device_windows.get(),
             r.classes.get(),
             s.wide.blocks.generator.get(),
@@ -1097,7 +1097,6 @@ std::shared_ptr<Radial> make_radial(const CudaSlab& s, const ak_slab_medium& m) 
     const cudaStream_t stream = nullptr;
     const int64_t v = s.n_velocity, n = s.n_ground * s.pixels, z = s.n_ground * r->block;
     r->factors = device_copy(r->padded.data(), std::ssize(r->padded), stream);
-    r->device_rows = device_copy(r->rows.data(), std::ssize(r->rows), stream);
     r->device_windows = device_copy(r->windows.data(), std::ssize(r->windows), stream);
     r->field = device<double>(r->size * r->ncol);
     r->conv = device<double>(r->size * r->ncol);

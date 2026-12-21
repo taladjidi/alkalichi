@@ -261,6 +261,18 @@ ak_status check_problem(const ak_slab_problem* p, const double* initial, const d
     return all_aligned ? AK_OK : AK_E_ALIGN;
 }
 
+std::vector<int32_t> box_indices(const SlabTables& s) {
+    std::vector<int32_t> box;
+    box.reserve(static_cast<std::size_t>(s.pixels));
+    for (int64_t x = 0; x < s.box_x; ++x) {
+        const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+        for (int64_t j = span.start; j < span.end; ++j) {
+            box.push_back(static_cast<int32_t>(x * s.box_y + j));
+        }
+    }
+    return box;
+}
+
 std::vector<int32_t> packed_indices(const SlabTables& s) {
     std::vector<int32_t> packed(static_cast<std::size_t>(s.box_x * s.box_y), -1);
     for (int64_t x = 0; x < s.box_x; ++x) {

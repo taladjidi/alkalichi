@@ -32,6 +32,7 @@ from conftest import (
     SLAB_MAX_RESTART,
     SMALL_WINDOW,
     SYNTHETIC_CHI_RTOL,
+    SYNTHETIC_MULTIPLIER,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
     InterfaceOnly,
@@ -49,6 +50,17 @@ from conftest import (
 )
 
 SEED = 20261202  # random y
+CONVOLUTION_BOXES = (
+    (10, 12), (30, 72), (120, 240), (540, 64), (15, 45), (625, 15), (12, 3125), (14, 12), (12, 13),
+)  # fmt: skip
+# box sides whose fused transforms take every radix, odd sides and 2 to 5 stages (5 in float32
+# only: 3125 complex float64 exceed the shared memory; native/cpu/lit_plan.h plan_axis), then a column and a row that are not 5-smooth: cuFFT
+CONVOLUTION_CHI_RTOL = {
+    "float64": SYNTHETIC_CHI_RTOL,
+    "mixed": SYNTHETIC_CHI_RTOL,
+    "float32": 2e-5,
+}  # max |chi_cuda - chi_native| / max |chi_native| of each solver; "float32" stops at a residual
+# of 1e-6 and reaches 7.5e-7 on the fused boxes, 1.0e-5 on (14, 12) (cuFFT), RTX 3050
 COMBINE_SHAPE = (
     3,
     5,
@@ -659,6 +671,36 @@ def test_synthetic_solve_matches_native(count):
         reference.chi,
         rtol=0,
         atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
+    )
+
+
+def _boxed(case, box):
+    """The synthetic case in a corner of a larger box, with a random even multiplier of its own."""
+    mask = np.zeros(box)
+    rows, columns = np.shape(case["mask"])
+    mask[:rows, :columns] = case["mask"]
+    rng = np.random.default_rng(SEED)
+    multiplier = rng.uniform(
+        *SYNTHETIC_MULTIPLIER, (box[0], np.fft.rfftfreq(box[1]).size)
+    )
+    return even_case({**case, "mask": mask, "multiplier": multiplier})
+
+
+@needs_cuda
+@pytest.mark.parametrize("solver", CONVOLUTION_CHI_RTOL)
+@pytest.mark.parametrize("box", CONVOLUTION_BOXES)
+def test_convolution_matches_native_on_every_box(box, solver):
+    """The cuda solve gives native's chi whatever radices, or cuFFT, transform the box.
+
+    "float32" has no float64 correction: an inexact float32 transform would show in its chi.
+    """
+    case = _boxed(synthetic_case(), box)
+    reference = synthetic_solve(native, case).chi
+    np.testing.assert_allclose(
+        synthetic_solve(cuda, case, solver=solver).chi,
+        reference,
+        rtol=0,
+        atol=CONVOLUTION_CHI_RTOL[solver] * np.abs(reference).max(),
     )
 
 
