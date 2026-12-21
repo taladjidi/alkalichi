@@ -401,39 +401,25 @@ std::vector<float4> entry_table(const SlabTables& s, const ak_slab_fine& fine) {
     return entry;
 }
 
-// (re, im, den) of class row `to` of sums less row `from`, 0 when not inside the table.
-float4 class_step(const ClassSums& sums, int64_t from, int64_t to, bool inside) {
-    const auto f = static_cast<std::size_t>(from), t = static_cast<std::size_t>(to);
-    const std::complex<double> step = inside ? sums.num[t] - sums.num[f] : 0.0;
-    return make_float4(static_cast<float>(step.real()), static_cast<float>(step.imag()),
-                       static_cast<float>(inside ? sums.den[t] - sums.den[f] : 0.0), 0.0f);
-}
-
 // klass, step, across, diagonal (two axes), offset and reference of HostTables from the class sums
 // (slab_fine.h) of every readout table and node.
 void class_tables(const SlabTables& s, const ak_slab_fine& fine, HostTables& h) {
-    const int64_t d = s.n_defect, n = s.n_nodes * d, n_v = s.n_velocity;
+    const int64_t n = s.n_nodes * s.n_defect, classes = n * s.n_velocity;
+    const bool grid = s.n_defect > 1;
+    const auto rows = static_cast<std::size_t>(fine.n_readouts * classes);
+    h.klass.resize(rows);
+    h.step.resize(rows);
+    h.across.resize(grid ? rows : 0);
+    h.diagonal.resize(grid ? rows : 0);
+    h.offset.resize(static_cast<std::size_t>(fine.n_readouts * n));
     for (int64_t q = 0; q < fine.n_readouts; ++q) {
         const ClassSums sums = class_sums(s, fine, q);
-        for (int64_t node = 0; node < n; ++node) {
-            const bool along = node / d + 1 < s.n_nodes, across = node % d + 1 < d;
-            for (int64_t v = 0; v < n_v; ++v) {
-                const int64_t k = node * n_v + v;
-                const auto at = static_cast<std::size_t>(k);
-                h.klass.push_back(make_float4(static_cast<float>(sums.num[at].real()),
-                                              static_cast<float>(sums.num[at].imag()),
-                                              static_cast<float>(sums.den[at]), 0.0f));
-                h.step.push_back(class_step(sums, k, k + d * n_v, along));
-                if (d > 1) {
-                    h.across.push_back(class_step(sums, k, k + n_v, across));
-                    h.diagonal.push_back(class_step(sums, k, k + (d + 1) * n_v, along && across));
-                } // else: one axis, no steps across
-            }
-            const std::complex<double> change =
-                sums.reference[static_cast<std::size_t>(node)] - sums.reference[0];
-            h.offset.push_back(
-                make_float2(static_cast<float>(change.real()), static_cast<float>(change.imag())));
-        }
+        const int64_t at = q * classes;
+        class_rows(s, sums, reinterpret_cast<float*>(h.klass.data() + at),
+                   reinterpret_cast<float*>(h.step.data() + at),
+                   grid ? reinterpret_cast<float*>(h.across.data() + at) : nullptr,
+                   grid ? reinterpret_cast<float*>(h.diagonal.data() + at) : nullptr,
+                   reinterpret_cast<float*>(h.offset.data() + q * n));
         h.reference.push_back(make_double2(sums.reference[0].real(), sums.reference[0].imag()));
     }
 }

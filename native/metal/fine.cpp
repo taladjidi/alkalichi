@@ -23,7 +23,7 @@ namespace {
 constexpr std::size_t TILE_BYTES = std::size_t{32} << 20;
 constexpr int64_t PATCH_CHUNK = 8;       // patch rows per pool chunk of the narrowing
 constexpr int64_t WIDEN_CHUNK = 1 << 16; // floats per pool chunk of the widening
-constexpr int64_t ENTRY = 4, CLASS = 4;  // floats per entry and per class row of the tables
+constexpr int64_t ENTRY = 4;             // floats per entry of the tables
 
 // slab.metal FineGeo.
 struct FineGeo {
@@ -84,15 +84,6 @@ void fill_nodes(const std::vector<double>& source, int64_t n, float* nodes, floa
     }
 }
 
-// row[0..2] = (re, im, den) of N0 at klass row `to` less row `from` of sums, 0 off the table.
-void class_step(const ClassSums& sums, int64_t from, int64_t to, bool inside, float* row) {
-    const auto f = static_cast<std::size_t>(from), t = static_cast<std::size_t>(to);
-    const std::complex<double> step = inside ? sums.num[t] - sums.num[f] : 0.0;
-    row[0] = static_cast<float>(step.real());
-    row[1] = static_cast<float>(step.imag());
-    row[2] = static_cast<float>(inside ? sums.den[t] - sums.den[f] : 0.0);
-}
-
 // The node tables (TableLayout) from the call's readout tables, trace and thermal, formed in
 // float64 and rounded once; returns chi_ref(0) of each table. N0, D0 and chi_ref per node (i, k)
 // and class are class_sums (slab_fine.h); klass holds N0, then the steps to node i + 1 and, on two
@@ -115,27 +106,10 @@ std::vector<std::complex<double>> fill_tables(const SlabTables& s, const ak_slab
             entry[ENTRY * e + 1] = static_cast<float>(readout[2 * e + 1]);
             entry[ENTRY * e + 2] = static_cast<float>(fine.trace[e]);
         }
-        for (int64_t q = 0; q < n; ++q) {
-            const bool along = q / d + 1 < s.n_nodes, across = q % d + 1 < d;
-            for (int64_t v = 0; v < n_v; ++v) {
-                const int64_t k = q * n_v + v;
-                float* row = klass + CLASS * k;
-                const auto at_k = static_cast<std::size_t>(k);
-                row[0] = static_cast<float>(sums.num[at_k].real());
-                row[1] = static_cast<float>(sums.num[at_k].imag());
-                row[2] = static_cast<float>(sums.den[at_k]);
-                class_step(sums, k, k + d * n_v, along, row + CLASS * n * n_v);
-                if (at.corners == 4) {
-                    class_step(sums, k, k + n_v, across, row + 2 * CLASS * n * n_v);
-                    class_step(sums, k, k + (d + 1) * n_v, along && across,
-                               row + 3 * CLASS * n * n_v);
-                } // else: one axis, no steps across
-            }
-            const std::complex<double> change =
-                sums.reference[static_cast<std::size_t>(q)] - sums.reference[0];
-            offset[2 * q] = static_cast<float>(change.real());
-            offset[2 * q + 1] = static_cast<float>(change.imag());
-        }
+        const int64_t rows = CLASS * n * n_v; // floats of one corner's class rows
+        const bool grid = d > 1;
+        class_rows(s, sums, klass, klass + rows, grid ? klass + 2 * rows : nullptr,
+                   grid ? klass + 3 * rows : nullptr, offset);
         base.push_back(sums.reference[0]);
     }
     fill_nodes(s.nodes, s.n_nodes, reinterpret_cast<float*>(out + at.nodes),

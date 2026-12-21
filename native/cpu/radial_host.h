@@ -1,6 +1,7 @@
 #ifndef ALKALICHI_CPU_RADIAL_HOST_H
 #define ALKALICHI_CPU_RADIAL_HOST_H
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -24,6 +25,29 @@ struct FactorLayout {
     int64_t entries = 0, sent = 0;
 };
 FactorLayout layout_factors(const Hierarchical& h, int64_t size, int64_t ncol);
+
+// The diagonal, left and right factors of h at layout's offsets in `out`, the padding left as it
+// is.
+template <class T>
+void copy_factors(const Hierarchical& h, const FactorLayout& layout, int64_t size, T* out) {
+    std::copy(h.factors.begin(), h.factors.begin() + size * h.leaf, out);
+    for (int64_t l = 0; l < h.levels; ++l) {
+        const auto level = static_cast<std::size_t>(l);
+        const int64_t k = h.ranks[level], kp = layout.ranks[level];
+        const int64_t half = h.leaf << (h.levels - l - 1);
+        const double* left = h.factors.data() + h.left_at[level];
+        const double* right = h.factors.data() + h.right_at[level];
+        for (int64_t a = 0; a < size; ++a) {
+            std::copy(left + a * k, left + (a + 1) * k, out + layout.left_at[level] + a * kp);
+        }
+        for (int64_t b = 0; b < (int64_t{2} << l); ++b) {
+            for (int64_t i = 0; i < k; ++i) {
+                const double* row = right + (b * k + i) * half;
+                std::copy(row, row + half, out + layout.right_at[level] + (b * kp + i) * half);
+            }
+        }
+    }
+}
 
 // Whether the hierarchical matrix and the mask fit the device: leaf a multiple of GEMM_ROWS, the
 // coarse block in 0 .. pixels and g block <= RADIAL_BLOCK, and its last pixel's row inside the

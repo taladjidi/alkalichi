@@ -184,7 +184,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<CudaSlab>();
-        const ak_status status = build_tables(*medium, *slab, true, medium->convolution != nullptr);
+        const ak_status status = build_tables(*medium, *slab, medium->convolution != nullptr);
         if (status != AK_OK) {
             return status;
         }

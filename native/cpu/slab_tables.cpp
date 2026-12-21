@@ -27,7 +27,7 @@ bool terms_valid(const ak_slab_medium& m) {
     return m.n_defect_nodes <= AK_SLAB_MAX_TERMS && m.n_base >= 1 && m.n_base <= m.n_defect_nodes;
 }
 
-ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dense) {
+ak_status check_medium(const ak_slab_medium& m, bool accepts_dense) {
     const bool weighted = m.defect_mode == AK_DEFECT_WEIGHTS;
     if (m.n_defect_nodes < 1 || (m.defect_mode != AK_DEFECT_INTERPOLATE && !weighted) ||
         (weighted && !terms_valid(m))) {
@@ -45,8 +45,7 @@ ak_status check_medium(const ak_slab_medium& m, bool two_axes, bool accepts_dens
         !aligned(m.convolution) || !aligned(m.weight)) {
         return AK_E_ALIGN;
     }
-    if (defect &&
-        (!two_axes || m.n_defect_nodes < 2 || !nodes_valid(m.defect_nodes, m.n_defect_nodes))) {
+    if (defect && (m.n_defect_nodes < 2 || !nodes_valid(m.defect_nodes, m.n_defect_nodes))) {
         return AK_E_SHAPE;
     }
     const bool box = m.box_x >= 1 && m.box_y >= 1;
@@ -224,8 +223,8 @@ void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bool accepts_dense) {
-    const ak_status checked = check_medium(m, two_axes, accepts_dense);
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense) {
+    const ak_status checked = check_medium(m, accepts_dense);
     if (checked != AK_OK) {
         return checked;
     }
@@ -246,7 +245,7 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes, bo
 }
 
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
-                        const double* chi, const ak_slab_report* report, bool readouts) {
+                        const double* chi, const ak_slab_report* report) {
     if (p == nullptr || deviation == nullptr || chi == nullptr || report == nullptr ||
         p->intensity == nullptr || p->thermal == nullptr || p->readout == nullptr ||
         p->trace == nullptr) {
@@ -255,9 +254,6 @@ ak_status check_problem(const ak_slab_problem* p, const double* initial, const d
     if (p->restart < 1 || p->restart > AK_SLAB_MAX_RESTART || p->max_restarts < 0 ||
         p->n_readouts < 1) {
         return AK_E_ARG;
-    }
-    if (p->n_readouts > 1 && !readouts) {
-        return AK_E_SHAPE;
     }
     const bool all_aligned = aligned(p->intensity) && aligned(p->thermal) && aligned(p->readout) &&
                              aligned(p->trace) && aligned(initial) && aligned(deviation) &&

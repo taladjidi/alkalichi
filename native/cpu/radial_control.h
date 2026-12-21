@@ -9,12 +9,10 @@
 
 constexpr int32_t RADIAL_RESTART = 32; // longest Krylov cycle (the device state arrays)
 constexpr int64_t RADIAL_BLOCK = 2048; // largest coarse block g p: 8 KiB of float group memory
-// The GEMM block's tile of C (rows, columns of the field's matrix); the device copies in
-// native/cuda/radial.cu and native/metal/radial.metal must match.
+// The GEMM block's tile of C (rows, columns of the field's matrix).
 constexpr int64_t GEMM_ROWS = 64, GEMM_COLUMNS = 32;
-// The class phases of the device state, the first and the last (the device copies in
-// native/cuda/radial.cu and native/metal/radial.metal must match).
-constexpr int32_t PHASE_RESIDUAL = 0, PHASE_DONE = 3;
+// The class phases of the device state: a class's next kernel.
+constexpr int32_t PHASE_RESIDUAL = 0, PHASE_ARNOLDI = 1, PHASE_UPDATE = 2, PHASE_DONE = 3;
 // The device's aim is this fraction of the tolerance; measured against tolerance - 2.5e-6 (the
 // float32 margin of 2026-12-11), 37.4 against 40.2 ms on the fluid alone
 // (benchmarks/profiles/2026-12-11-radial-native.md).

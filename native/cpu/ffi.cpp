@@ -2,6 +2,8 @@
 // jax.ffi.ffi_call on the CPU platform; alkalichi_cpu_pumping: pumping_nodes (pumping.h).
 #include <algorithm>
 #include <cstdint>
+#include <exception>
+#include <new>
 #include <string>
 
 #include "alkalichi/backend.h"
@@ -174,16 +176,23 @@ ffi::Error pumping_impl(ffi::Buffer<ffi::F64> factors, ffi::Buffer<ffi::F64> row
         return ffi::Error(ffi::ErrorCode::kFailedPrecondition,
                           "alkalichi_cpu_pumping: LAPACK routines are not bound");
     } else {
-        const int64_t item =
-            pumping_nodes(shape, factors.typed_data(), rows_o.typed_data(), rabi.typed_data(),
-                          mode.typed_data(), generator->typed_data(), rows->typed_data(),
-                          growth->typed_data(), *lapack, Pool::physical_cores());
-        if (item >= 0) {
-            return ffi::Error(ffi::ErrorCode::kInvalidArgument,
-                              "alkalichi_cpu_pumping: zero pivot in S_O or K at item " +
-                                  std::to_string(item));
-        } else {
-            return ffi::Error::Success();
+        try {
+            const int64_t item =
+                pumping_nodes(shape, factors.typed_data(), rows_o.typed_data(), rabi.typed_data(),
+                              mode.typed_data(), generator->typed_data(), rows->typed_data(),
+                              growth->typed_data(), *lapack, Pool::physical_cores());
+            if (item >= 0) {
+                return ffi::Error(ffi::ErrorCode::kInvalidArgument,
+                                  "alkalichi_cpu_pumping: zero pivot in S_O or K at item " +
+                                      std::to_string(item));
+            } else {
+                return ffi::Error::Success();
+            }
+        } catch (const std::bad_alloc&) {
+            return ffi::Error(ffi::ErrorCode::kResourceExhausted,
+                              "alkalichi_cpu_pumping: out of memory");
+        } catch (const std::exception& e) {
+            return ffi::Error(ffi::ErrorCode::kInternal, e.what());
         }
     }
 }

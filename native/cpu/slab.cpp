@@ -160,7 +160,7 @@ ak_status copy_block(const ak_slab_medium& m, Slab& s) {
 }
 
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
-    const ak_status built = build_tables(m, s, true, true);
+    const ak_status built = build_tables(m, s, true);
     if (built != AK_OK) {
         return built;
     }

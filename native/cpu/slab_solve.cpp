@@ -820,7 +820,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (context != AK_OK) {
             return context;
         }
-        const ak_status checked = check_problem(problem, initial, deviation, chi, report, true);
+        const ak_status checked = check_problem(problem, initial, deviation, chi, report);
         if (checked != AK_OK) {
             return checked;
         }

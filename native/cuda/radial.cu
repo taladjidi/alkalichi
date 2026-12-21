@@ -32,9 +32,6 @@
 
 namespace {
 
-// PHASE_RESIDUAL, PHASE_DONE: radial_control.h
-constexpr int32_t PHASE_ARNOLDI = 1;
-constexpr int32_t PHASE_UPDATE = 2;
 constexpr int GEMM_SPAN = 4;   // rows and columns of C per thread
 constexpr int GEMM_DEPTH = 16; // inner entries per shared-memory step
 constexpr int GEMM_THREADS = (GEMM_ROWS / GEMM_SPAN) * (GEMM_COLUMNS / GEMM_SPAN); // 128
@@ -673,30 +670,13 @@ namespace {
 void pad_factors(Radial& r) {
     const Hierarchical& h = r.h;
     FactorLayout layout = layout_factors(h, r.size, r.ncol);
+    r.padded.assign(static_cast<std::size_t>(layout.entries), 0.0);
+    copy_factors(h, layout, r.size, r.padded.data());
     r.ranks = std::move(layout.ranks);
     r.left_at = std::move(layout.left_at);
     r.right_at = std::move(layout.right_at);
     r.sent_at = std::move(layout.sent_at);
     r.sent_size = std::max<int64_t>(layout.sent, 1);
-    r.padded.assign(static_cast<std::size_t>(layout.entries), 0.0);
-    std::copy(h.factors.begin(), h.factors.begin() + r.size * h.leaf, r.padded.begin());
-    for (int64_t l = 0; l < h.levels; ++l) {
-        const auto level = static_cast<std::size_t>(l);
-        const int64_t k = h.ranks[level], kp = r.ranks[level], half = h.leaf << (h.levels - l - 1);
-        const double* left = h.factors.data() + h.left_at[level];
-        const double* right = h.factors.data() + h.right_at[level];
-        for (int64_t a = 0; a < r.size; ++a) {
-            std::copy(left + a * k, left + (a + 1) * k,
-                      r.padded.begin() + r.left_at[level] + a * kp);
-        }
-        for (int64_t b = 0; b < (int64_t{2} << l); ++b) {
-            for (int64_t i = 0; i < k; ++i) {
-                const double* row = right + (b * k + i) * half;
-                std::copy(row, row + half,
-                          r.padded.begin() + r.right_at[level] + (b * kp + i) * half);
-            }
-        }
-    }
 }
 
 template <class T> Workspace<T>& workspace(Radial& r) {
@@ -753,7 +733,7 @@ Nodes nodes_of(const CudaSlab& s) {
             s.device.defect_weight.get(),
             s.n_defect,
             s.n_ground,
-            s.n_nodes * s.n_defect * s.n_ground * s.n_ground,
+            class_block(s),
             term_weights(s)};
 }
 

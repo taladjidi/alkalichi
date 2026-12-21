@@ -1,18 +1,17 @@
-// float32 Metal kernels of the radial slab solve (native/metal/radial.cpp): every velocity class
-// at once, in lockstep, on a convolution given as a HODLR matrix (ak_slab_medium convolution).
+// float32 Metal kernels of the radial slab solve (native/metal/radial.cpp): every velocity class at
+// once, in lockstep, on a convolution given as a HODLR matrix (ak_slab_medium convolution).
 // Appended to slab.metal (its defines and helpers); the host also defines RADIAL_RESTART (the
-// longest Krylov cycle), RADIAL_BLOCK (the largest coarse block g p) and RADIAL_SIMDS (SIMD groups
-// of the widest group). A class vector is [g][P] (the ABI's packed order); the field the
-// convolution reads is [rows][ncol], box pixel by class-major columns v g + a, its rows off the
-// mask and columns past V g zero. Each class runs restarted right-preconditioned GMRES as
-// native/cpu/slab_solve.cpp, its state (RadialClass) on the device: a kernel works on the classes
-// in the phase it serves and skips the others, so that one command buffer holds a whole cycle. A
-// correction solve (geo.correction) takes the drive as its right side b itself, not G * drive.
+// longest Krylov cycle), RADIAL_BLOCK (the largest coarse block g p), RADIAL_SIMDS (SIMD groups of
+// the widest group), the class phases PHASE_RESIDUAL, PHASE_ARNOLDI, PHASE_UPDATE and PHASE_DONE,
+// and the GEMM tile GEMM_ROWS, GEMM_COLUMNS (radial_control.h). A class vector is [g][P] (the ABI's
+// packed order); the field the convolution reads is [rows][ncol], box pixel by class-major columns
+// v g + a, its rows off the mask and columns past V g zero. Each class runs restarted
+// right-preconditioned GMRES as native/cpu/slab_solve.cpp, its state (RadialClass) on the device: a
+// kernel works on the classes in the phase it serves and skips the others, so that one command
+// buffer holds a whole cycle. A correction solve (geo.correction) takes the drive as its right side
+// b itself, not G * drive.
 
-// Phases of a class: its next kernel.
-constant int PHASE_RESIDUAL = 0, PHASE_ARNOLDI = 1, PHASE_UPDATE = 2, PHASE_DONE = 3;
-constant uint GEMM_ROWS = 64, GEMM_COLUMNS = 32; // a GEMM group's tile: 4 SIMD groups of 16 x 32
-constant uint TILE = 8;                          // simdgroup_float8x8
+constant uint TILE = 8; // simdgroup_float8x8
 
 struct RadialGeo {
     uint pixels, classes, n, ncol;          // P, V, n = g P, field columns (V g rounded up to 32)

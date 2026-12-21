@@ -345,6 +345,7 @@ struct ProblemTables {
 void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
     if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
         s.drives_thermal.empty()) {
+        s.drives_thermal.clear();
         const std::vector<double> table = drive_table(s, thermal);
         s.wide_drive = device_copy(table.data(), table_size(s), stream);
         s.drive = device<float>(table_size(s));
@@ -531,7 +532,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (context != AK_OK) {
             return context;
         }
-        const ak_status checked = check_problem(problem, initial, deviation, chi, report, true);
+        const ak_status checked = check_problem(problem, initial, deviation, chi, report);
         if (checked != AK_OK) {
             return checked;
         }

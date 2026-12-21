@@ -87,9 +87,14 @@ struct ChiTables {
     const double* trace;   // [n_nodes][n_defect][V][g]
 };
 
+// Entries of one class's block in the generator and inverse tables.
+inline int64_t class_block(const SlabTables& s) {
+    return s.n_nodes * s.n_defect * s.n_ground * s.n_ground;
+}
+
 // Class v's tables in the [V][...] tables that start at `first` (host or device copies).
 inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
-    const int64_t gg = s.n_ground * s.n_ground, block = s.n_nodes * s.n_defect * gg;
+    const int64_t gg = s.n_ground * s.n_ground, block = class_block(s);
     return {first.generator + v * block, first.inverse + v * block, first.outside + v * gg,
             first.inverse_outside + v * gg};
 }
@@ -102,11 +107,9 @@ void copy_generator(const double* generator, SlabTables& s);
 ak_status set_generator(SlabTables& s, const double* generator);
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
-// column-major tables. A medium of two intensity axes is AK_E_SHAPE unless two_axes (every library
-// passes true); one with a convolution or a weight is AK_E_ARG unless accepts_dense (the library
-// takes them: the CPU library, which copies them itself).
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool two_axes = false,
-                       bool accepts_dense = false);
+// column-major tables. A medium with a convolution or a weight is AK_E_ARG unless accepts_dense
+// (the library takes them: the CPU library, which copies them itself).
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense = false);
 // Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners; the base
 // terms of nodes i and i + 1 with AK_DEFECT_WEIGHTS), ascending.
 std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index);
@@ -116,10 +119,9 @@ std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t
 // complete.
 void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window, int32_t threads);
 // ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1, max_restarts < 0 or
-// n_readouts < 1; AK_E_SHAPE n_readouts > 1 unless readouts (every library passes true);
-// AK_E_ALIGN pointer off the ABI alignment.
+// n_readouts < 1; AK_E_ALIGN pointer off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
-                        const double* chi, const ak_slab_report* report, bool readouts = false);
+                        const double* chi, const ak_slab_report* report);
 // ak_slab_apply's checks: AK_E_ARG null y or out, AK_E_ALIGN a pointer (or stage_ms) off the ABI
 // alignment, AK_E_SHAPE velocity outside [0, V), AK_E_PLAN not prepared.
 ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,

@@ -8,6 +8,7 @@
 
 #include "slab.h"
 #include "slab_pixel.h"
+#include "slab_tables.h"
 #include "sweeps.h"
 
 namespace {
@@ -513,7 +514,7 @@ void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* table,
 
 template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v) {
     const Blocks<T>& b = arithmetic<T>(s).blocks;
-    const int64_t gg = s.n_ground * s.n_ground, block = s.n_nodes * s.n_defect * gg;
+    const int64_t gg = s.n_ground * s.n_ground, block = class_block(s);
     return {b.generator.get() + v * block, b.inverse.get() + v * block, b.outside.get() + v * gg,
             b.inverse_outside.get() + v * gg};
 }
@@ -630,11 +631,10 @@ void warm_starts(const CudaSlab& s, cudaStream_t stream, double tau, const doubl
                  const double* scales, T* y) {
     const Geometry geo = geometry(s);
     const ClassArrays<double> first = device_class<double>(s, 0);
-    const int64_t class_block = s.n_nodes * s.n_defect * s.n_ground * s.n_ground;
     const dim3 grid(blocks(geo.plane), static_cast<unsigned>(s.n_velocity));
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
         warm_classes_kernel<G, T>
-            <<<grid, THREADS, 0, stream>>>(geo, first, class_block, tau, delta, scales, y);
+            <<<grid, THREADS, 0, stream>>>(geo, first, class_block(s), tau, delta, scales, y);
     });
     check_launch();
 }

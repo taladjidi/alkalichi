@@ -33,7 +33,6 @@ constexpr uint32_t PIXEL_THREADS = 64; // threads of a radial_pixels group
 constexpr uint32_t SIMD_WIDTH = 32;    // threads of a SIMD group on Apple GPUs
 static_assert(RADIAL_REFINEMENTS == AK_METAL_REFINEMENTS, "metal.h's count of the corrections");
 constexpr int64_t CHECK_PIXELS = 128; // pixels of a check task: 15 tasks per class at 1858 pixels
-constexpr int32_t MODE_ARNOLDI = 1;
 
 // radial.metal RadialGeo.
 struct RadialGeo {
@@ -88,23 +87,7 @@ void float_factors(const MetalSlab& s, Radial& r) {
     r.sent_at.assign(layout.sent_at.begin(), layout.sent_at.end());
     r.factors = shared_buffer(s.device, floats * sizeof(float));
     r.sent = shared_buffer(s.device, std::max<std::size_t>(sent, 1) * sizeof(float));
-    float* f = host<float>(r.factors);
-    std::copy(h.factors.begin(), h.factors.begin() + r.size * h.leaf, f);
-    for (int64_t l = 0; l < h.levels; ++l) {
-        const auto level = static_cast<std::size_t>(l);
-        const int64_t k = h.ranks[level], kp = r.ranks[level], half = h.leaf << (h.levels - l - 1);
-        const double* left = h.factors.data() + h.left_at[level];
-        const double* right = h.factors.data() + h.right_at[level];
-        for (int64_t a = 0; a < r.size; ++a) {
-            std::copy(left + a * k, left + (a + 1) * k, f + r.left_at[level] + a * kp);
-        }
-        for (int64_t b = 0; b < (int64_t{2} << l); ++b) {
-            for (int64_t i = 0; i < k; ++i) {
-                const double* row = right + (b * k + i) * half;
-                std::copy(row, row + half, f + r.right_at[level] + (b * kp + i) * half);
-            }
-        }
-    }
+    copy_factors(h, layout, r.size, host<float>(r.factors));
 }
 
 // A shared buffer of `count` T, or the old one if it has that size.
@@ -372,7 +355,7 @@ void encode_cycle(MTL::ComputeCommandEncoder* e, const MetalSlab& s, const Radia
             e->setBuffer(r.qv.get(), 0, 4);
             dispatch_classes(e, s, s.kernels->radial_block.get());
         }
-        encode_radial_operator(e, s, r, geo, MODE_ARNOLDI);
+        encode_radial_operator(e, s, r, geo, PHASE_ARNOLDI);
         encode_finish(e, s, r, geo, s.kernels->radial_arnoldi.get());
     }
     e->setBytes(&geo, sizeof(geo), 0);

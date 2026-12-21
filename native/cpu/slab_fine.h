@@ -28,6 +28,8 @@ constexpr int FINE_FIRST = -2;
 // Readout tables of one GPU pass on two intensity axes (Metal fine_chi_grid, CUDA
 // chi32_grid_kernel), each a sum held per pixel: the two beams' lines.
 constexpr int FINE_READOUTS = 2;
+// Floats per class row (re, im, den, 0) of the GPU readout tables.
+constexpr int64_t CLASS = 4;
 
 // Box indices of the stencil of one fine pixel along one axis and its fraction t in [0, 1).
 struct FineStencil {
@@ -105,6 +107,46 @@ inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine, int64
         sums.reference[static_cast<std::size_t>(k / n_v)] += num / den;
     }
     return sums;
+}
+
+// row = (re, im, den, 0) of class row `to` of sums less row `from`, 0 when not inside the table.
+inline void class_step(const ClassSums& sums, int64_t from, int64_t to, bool inside, float* row) {
+    const auto f = static_cast<std::size_t>(from), t = static_cast<std::size_t>(to);
+    const std::complex<double> step = inside ? sums.num[t] - sums.num[f] : 0.0;
+    row[0] = static_cast<float>(step.real());
+    row[1] = static_cast<float>(step.imag());
+    row[2] = static_cast<float>(inside ? sums.den[t] - sums.den[f] : 0.0);
+    row[3] = 0.0f;
+}
+
+// One readout table's float32 rows from its class sums, CLASS floats per node i and class v at
+// CLASS (i n_v + v): klass (N0, D0), the steps to node i + 1 (step) and, on two axes, to (i, k + 1)
+// (across) and (i + 1, k + 1) (diagonal), both null with one axis; offset[i] = chi_ref(i) -
+// chi_ref(0) as (re, im).
+inline void class_rows(const SlabTables& s, const ClassSums& sums, float* klass, float* step,
+                       float* across, float* diagonal, float* offset) {
+    const int64_t d = s.n_defect, n = s.n_nodes * d, n_v = s.n_velocity;
+    for (int64_t node = 0; node < n; ++node) {
+        const bool along = node / d + 1 < s.n_nodes, beside = node % d + 1 < d;
+        for (int64_t v = 0; v < n_v; ++v) {
+            const int64_t k = node * n_v + v;
+            const auto at = static_cast<std::size_t>(k);
+            float* row = klass + CLASS * k;
+            row[0] = static_cast<float>(sums.num[at].real());
+            row[1] = static_cast<float>(sums.num[at].imag());
+            row[2] = static_cast<float>(sums.den[at]);
+            row[3] = 0.0f;
+            class_step(sums, k, k + d * n_v, along, step + CLASS * k);
+            if (across != nullptr) {
+                class_step(sums, k, k + n_v, beside, across + CLASS * k);
+                class_step(sums, k, k + (d + 1) * n_v, along && beside, diagonal + CLASS * k);
+            } // else: one axis, no steps across
+        }
+        const std::complex<double> change =
+            sums.reference[static_cast<std::size_t>(node)] - sums.reference[0];
+        offset[AK_COMPLEX_PARTS * node] = static_cast<float>(change.real());
+        offset[AK_COMPLEX_PARTS * node + 1] = static_cast<float>(change.imag());
+    }
 }
 
 #endif // ALKALICHI_CPU_SLAB_FINE_H

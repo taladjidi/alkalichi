@@ -20,6 +20,7 @@
 #include "kernels_source.h"
 #include "pool.h"
 #include "radial.h"
+#include "radial_control.h"
 #include "slab_fine.h"
 #include "slab_pixel.h"
 #include "slab_registry.h"
@@ -73,8 +74,8 @@ MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, 
     }
 }
 
-// The defines slab.metal takes from the host: its one definition of each value is slab.h's or
-// slab_fine.h's.
+// The defines slab.metal takes from the host: its one definition of each value is slab.h's,
+// slab_fine.h's or radial_control.h's.
 std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
            std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
@@ -82,7 +83,12 @@ std::string kernel_prelude(int64_t g) {
            std::to_string(FINE_FIRST) + "\n#define FINE_READOUTS " + std::to_string(FINE_READOUTS) +
            "\n#define RADIAL_RESTART " + std::to_string(RADIAL_RESTART) +
            "\n#define RADIAL_BLOCK " + std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " +
-           std::to_string(RADIAL_SIMDS) + "\n";
+           std::to_string(RADIAL_SIMDS) + "\n#define PHASE_RESIDUAL " +
+           std::to_string(PHASE_RESIDUAL) + "\n#define PHASE_ARNOLDI " +
+           std::to_string(PHASE_ARNOLDI) + "\n#define PHASE_UPDATE " +
+           std::to_string(PHASE_UPDATE) + "\n#define PHASE_DONE " + std::to_string(PHASE_DONE) +
+           "\n#define GEMM_ROWS " + std::to_string(GEMM_ROWS) + "u\n#define GEMM_COLUMNS " +
+           std::to_string(GEMM_COLUMNS) + "u\n";
 }
 
 // slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
@@ -886,7 +892,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<MetalSlab>();
-        const ak_status status = build_tables(*medium, *slab, true, medium->convolution != nullptr);
+        const ak_status status = build_tables(*medium, *slab, medium->convolution != nullptr);
         if (status != AK_OK) {
             return status;
         }

@@ -137,9 +137,7 @@ extern "C" AK_EXPORT ak_status ak_cuda_alloc(int64_t bytes, void** out) {
     return status_of(cudaMalloc(out, static_cast<std::size_t>(bytes)));
 }
 
-extern "C" AK_EXPORT ak_status ak_cuda_free(void* p) {
-    return cudaFree(p) == cudaSuccess ? AK_OK : AK_E_DEVICE;
-}
+extern "C" AK_EXPORT ak_status ak_cuda_free(void* p) { return status_of(cudaFree(p)); }
 
 extern "C" AK_EXPORT ak_status ak_cuda_copy(void* dst, const void* src, int64_t bytes,
                                             int32_t to_device) {
@@ -147,8 +145,7 @@ extern "C" AK_EXPORT ak_status ak_cuda_copy(void* dst, const void* src, int64_t 
         return AK_E_ARG;
     }
     const cudaMemcpyKind kind = to_device != 0 ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
-    return cudaMemcpy(dst, src, static_cast<std::size_t>(bytes), kind) == cudaSuccess ? AK_OK
-                                                                                      : AK_E_DEVICE;
+    return status_of(cudaMemcpy(dst, src, static_cast<std::size_t>(bytes), kind));
 }
 
 extern "C" AK_EXPORT ak_status ak_cuda_combine(double* out, const double* const* arrays,

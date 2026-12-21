@@ -1473,9 +1473,9 @@ ak_status check_terms(const ak_slab_problem* problem, const double* const* terms
         return AK_E_ARG;
     }
     for (int32_t k = 0; k < count; ++k) {
-        const ak_status checked =
-            terms[k] == nullptr ? AK_E_ARG
-                                : check_problem(problem, terms[k], deviation, chi, report, true);
+        const ak_status checked = terms[k] == nullptr
+                                      ? AK_E_ARG
+                                      : check_problem(problem, terms[k], deviation, chi, report);
         if (checked != AK_OK) {
             return checked;
         }
@@ -1512,7 +1512,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         if (context != AK_OK) {
             return context;
         }
-        const ak_status checked = check_problem(problem, initial, deviation, chi, report, true);
+        const ak_status checked = check_problem(problem, initial, deviation, chi, report);
         if (checked != AK_OK) {
             return checked;
         }
@@ -1614,7 +1614,7 @@ extern "C" AK_EXPORT ak_status ak_slab_solve_device(ak_slab slab, const ak_conte
         }
         checked = check_problem(problem, static_cast<const double*>(initial_ptr),
                                 static_cast<double*>(deviation_ptr), static_cast<double*>(chi_ptr),
-                                report, true);
+                                report);
         if (checked != AK_OK) {
             return checked;
         }
