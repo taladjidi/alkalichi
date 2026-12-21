@@ -19,7 +19,7 @@ float32 one. `combine` gives a lazy march start that `slab_solve` sums class by 
 `slab_fine_chi` reads chi out
 on a finer grid in float32 on the GPU (within 3.8e-7 of max|chi - chi_zero| of
 native.slab_fine_chi on the same deviation, as measured). `slab_solve_device` and
-`slab_fine_chi_device` take the per-slab arrays in caller-owned `MetalBuffer`s (shared MTLBuffers)
+`slab_fine_chi_device` take the per-slab arrays in caller-owned `MetalBuffer` objects (shared MTLBuffers)
 instead of host arrays; the table arrays stay host arrays.
 """
 
