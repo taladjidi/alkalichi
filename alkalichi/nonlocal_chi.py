@@ -54,7 +54,6 @@ from alkalichi.pumping import (
     TrappedTable,
     TwoBeamTable,
     _contracted,
-    contract_transfer,
     interpolate_grid,
     interpolate_rows,
     interpolation_weights,
@@ -84,7 +83,7 @@ METHODS = (
     "cuda",
     "metal",
     "jax",
-)  # chi_map solvers: ak_slab_solve of the CPU, CUDA (plane grids) or Metal library, or the jitted JAX GMRES
+)  # chi_map solvers: ak_slab_solve of the CPU, CUDA or Metal library, or the jitted JAX GMRES
 TRAPPING_PIXEL_CHUNK = 65536  # in-cell pixels per pass of a trapped medium's photon sources: their interpolated rows (chunk, V, n_F, g) are 109 MB in float64 at V = 13, n_F = 2, g = 8
 TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (design.md Q2: 64-128; bleached operator 0.34 s at 64 with its own chord table, 0.04 s with the PhotonSide's, s3-chord-time.log)
 TRAPPING_NODE_STRETCH = 2.5  # dimensionless sinh stretch a of the photon nodes (_photon_radii): spacing a / sinh(a) = 0.41 R / K on the axis, below R / K out to 0.36 R, 2.5 R / K at the wall. The flat annuli of cylinder_operator err to first order in the spacing where the beam varies; record table, -2.5 GHz, 5 W, w 2.23 mm, sigma_vc 1e-18 m^2, 256 radial points: ln R_F2(0) of K 64 sits 0.078 below K 128 on radial_grid's nodes (Bessel zeros, near uniform), 0.025 here; on the photon side alone, a = 0 (uniform) / 1.5 / 2 / 2.5 / 3 shift ln Phi_F2(0) by 0.065 / 0.039 / 0.029 / 0.022 / 0.019 from K 64 to 128, and a = 3 leaves a 256^2 plane annulus without a pixel at K 64
@@ -237,7 +236,10 @@ class NonlocalMedium:
             chi_map's fine readouts, {("runs", f_x, f_y): runs}, and the readout and trace
             tables of method "cuda" on the GPU, {("tables", "cuda"): (readout, trace)}, and the
             radial medium of a trapped plane medium's pre-closure, {("preclosure", "radial"):
-            medium} (_preclosure_medium). Not carried by
+            medium} (_preclosure_medium), the radius-axis slabs of a trapped medium's closure,
+            {("trapped", method): slab id}, and the slabs and tables of the excitation
+            transfer, {("transfer", method): slab id} and {("tables", "transfer"): tables}.
+            Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
         trapping: The photon side of a trapped medium (nonlocal_medium's trapping), or None:
             no trapping, every path as without the field.
@@ -1000,26 +1002,46 @@ def _block_pixels(medium: "NonlocalMedium | TwoBeamMedium") -> int:
     return min(int(np.count_nonzero(inside < RADIAL_BLOCK_RADIUS)), leaf)
 
 
+def _keep_slab(
+    medium: "NonlocalMedium | TwoBeamMedium",
+    key: str | tuple,
+    method: str,
+    generator: np.ndarray,
+    nodes: np.ndarray,
+    **extra,
+) -> int:
+    """Create library method's slab with generator, nodes and extra, keep it in medium.slabs[key], destroy it with the medium."""
+    library = SLAB_LIBRARIES[method]
+    slab_id = library.slab_create(
+        rate=medium.transport.rate,
+        nodes=nodes,
+        generator=generator,
+        outside=np.asarray(medium.outside),
+        **_slab_geometry(medium),
+        **extra,
+    )
+    medium.slabs[key] = slab_id
+    weakref.finalize(medium, library.slab_destroy, slab_id)
+    return slab_id
+
+
 def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:
     """The slab of library method of a medium: created on first use, destroyed with the medium.
 
     A two-beam medium's slab has two intensity axes (I_f, I_d). A radial medium's is laid out
     on rows (_slab_geometry).
     """
-    library = SLAB_LIBRARIES[method]
     if method not in medium.slabs:
         table = medium.table
         two_beams = isinstance(table, TwoBeamTable)
-        slab_id = library.slab_create(
-            rate=medium.transport.rate,
-            nodes=table.fluid_intensities if two_beams else table.intensities,
-            generator=table.generator,
-            outside=medium.outside,
-            **_slab_geometry(medium),
+        _keep_slab(
+            medium,
+            method,
+            method,
+            table.generator,
+            table.fluid_intensities if two_beams else table.intensities,
             **({"defect_nodes": table.defect_intensities} if two_beams else {}),
         )
-        medium.slabs[method] = slab_id
-        weakref.finalize(medium, library.slab_destroy, slab_id)
     return medium.slabs[method]
 
 
@@ -1048,6 +1070,11 @@ def _plain_miss(coefficients: tuple[float, ...], sums: tuple[float, ...]) -> flo
     """
     guess = sum(c * x for c, x in zip(coefficients, sums[1:], strict=False))
     return abs(sums[0] - guess) / sums[0]
+
+
+def _window_radius(grid: PlaneGrid | RadialGrid) -> np.ndarray:
+    """Radius of the grid's window pixels, m, on the window's shape."""
+    return np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
 
 
 def _intensity_sum(grid: PlaneGrid | RadialGrid, *intensities) -> float:
@@ -1539,9 +1566,8 @@ def _jax_chi_map(
         offset,
     )
     intensity_sum = _intensity_sum(grid, intensity)
-    guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
-        medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance
+        medium, generator, drive, rhs, tau, initial, intensity_sum, tolerance
     )
     return _chi(
         crop(state.deviation, window_shape, offset), thermal, readout, trace
@@ -1554,7 +1580,6 @@ def _jax_state(
     pixel_drive: Array,
     rhs: Array,
     tau: Array,
-    guess: Array,
     initial: SlabState | None,
     intensity_sum: float,
     tolerance: float,
@@ -1567,7 +1592,6 @@ def _jax_state(
         pixel_drive: Per-pixel (S - S0) p_th on the window, (n_velocity, n_g, *window).
         rhs: Right-hand side on the box, (n_velocity, n_g, *box).
         tau: Dwell time of the preconditioner, s.
-        guess: Initial deviation on the box.
         initial: Previous slab's state, or None.
         intensity_sum: The slab's _intensity_sum.
         tolerance: Relative residual of the linear solve.
@@ -1578,6 +1602,7 @@ def _jax_state(
     Raises:
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
     """
+    guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     grid = medium.grid
     window_shape = grid.window_shape()
     offset = tuple(grid.offset)
@@ -1918,7 +1943,8 @@ def chi_map(
     on the annulus mean of the intensity, then starts from its rates and Jacobian (7
     evaluations at 256^2 and 512^2), falling back to the finite differences with a
     RuntimeWarning if that start fails. Pass the previous slab's state as initial, whose
-    rates and Jacobian start the closure in a few evaluations.
+    rates and Jacobian start the closure in a few evaluations. Calls on one medium must not run
+    concurrently: a trapped medium rewrites its slab's tables at each evaluation.
 
     Args:
         medium: Precomputed medium.
@@ -1969,7 +1995,7 @@ def chi_map(
             tolerance, max |ln Phi_F - ln R_F|; its slab solves run at TRAPPING_SLAB_SHARE x
             tolerance, except the finite-difference Jacobian columns, at
             TRAPPING_JACOBIAN_SLAB_SHARE x tolerance.
-        method: "native", "cuda", "metal" or "jax" ("native" or "jax" on a trapped medium);
+        method: "native", "cuda", "metal" or "jax";
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
@@ -1995,19 +2021,13 @@ def chi_map(
         keeps its states on the host and adds, in shared GPU memory, per lane (classes solved at
         once: by default 4, 3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis
         and the start of one class, (KRYLOV_DIMENSION + 9) n_g P float32 (the pipelined steps'
-        look-ahead vector included: +47 MB at 768², two lanes, measured 2026-12-12), and a
-        float32 transform box, beside its slab: 163, 486 and 1297 MB at boxes of 288^2, 576^2 and
-        1152^2 (19 x 5; ak_metal_stats.device_mb, measured before that vector); its float64 check
+        look-ahead vector included), and a
+        float32 transform box, beside its slab; its float64 check
         holds one CPU slab. Method "cuda" keeps its states on the GPU
         (cuda.DeviceArray): its device peak is
         3 deviations, the Krylov basis and the slab. With the float64 solver
-        (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 3) n_g P float64:
-        at 512^2 x 25 um (n_velocity 19) about 3.5 GiB at n_g = 5 and 5.5 GiB at n_g = 8
-        (docs/how-to/nonlocal-slab.md); the default's basis is float32, one vector more:
-        3.0 and 4.8 GiB (benchmarks/profiles/2026-12-08-box-slab.md). These GiB figures were
-        measured with two earlier deviations held (until 2026-12-12); one deviation less is
-        held now, 0.57 GiB at n_g = 5 and 0.92 GiB at n_g = 8 at 512^2 x 25 um (19 x n_g x
-        810 693 x 8 B, derived from the shape, not re-measured).
+        (cuda.slab_solve(solver="float64")) the basis is (KRYLOV_DIMENSION + 3) n_g P float64
+        (docs/how-to/nonlocal-slab.md); the default's basis is float32, one vector more.
 
     Raises:
         ValueError: If the intensity is neither the window's shape nor a whole multiple of
@@ -2152,7 +2172,10 @@ class TwoBeamMedium:
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Line name mapped to its total chi with both beams off (thermal state); complex.
         slabs: Internal: method name mapped to its library's slab id, as NonlocalMedium.slabs,
-            and the stacked readout of the library methods, {("tables", "readout"): array}.
+            and the stacked readout of the library methods, {("tables", "readout"): array}, the
+            undersampled media, {("undersampling", f): medium}, the fine masks of the fine
+            readouts, {("runs", f, f): runs}, and the readout and trace tables of method "cuda"
+            on the GPU, {("tables", "cuda"): (readout, trace)}.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -2331,9 +2354,8 @@ def _jax_chi_maps(
         offset,
     )
     intensity_sum = _intensity_sum(grid, fluid, defect)
-    guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
-        medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance
+        medium, generator, drive, rhs, tau, initial, intensity_sum, tolerance
     )
     window = crop(state.deviation, window_shape, offset)
     return {
@@ -2868,7 +2890,7 @@ def _photon_pixels(
     Raises:
         ValueError: If a photon annulus of a plane grid holds no pixel (_annuli).
     """
-    pixels = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
+    pixels = _window_radius(grid)
     if isinstance(grid, RadialGrid):
         return pixels, None
     else:
@@ -2978,14 +3000,12 @@ def _trapped_jax_solve(
         )
     )
     intensity_sum = _intensity_sum(grid, intensity)
-    guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
         medium,
         pixel_generator,
         drive,
         rhs,
         tau,
-        guess,
         initial,
         intensity_sum,
         tolerance,
@@ -3009,26 +3029,10 @@ def _trapped_slab(
     if key in medium.slabs:
         library.slab_set_tables(medium.slabs[key], generator)
     else:
-        _keep_slab(medium, key, method, generator, defect_nodes=nodes)
+        _keep_slab(
+            medium, key, method, generator, medium.table.intensities, defect_nodes=nodes
+        )
     return medium.slabs[key]
-
-
-def _keep_slab(
-    medium: NonlocalMedium, key: tuple, method: str, generator: np.ndarray, **extra
-) -> int:
-    """Create library method's slab with generator and extra, keep it in medium.slabs[key], destroy it with the medium."""
-    library = SLAB_LIBRARIES[method]
-    slab_id = library.slab_create(
-        rate=medium.transport.rate,
-        nodes=medium.table.intensities,
-        generator=generator,
-        outside=np.asarray(medium.outside),
-        **_slab_geometry(medium),
-        **extra,
-    )
-    medium.slabs[key] = slab_id
-    weakref.finalize(medium, library.slab_destroy, slab_id)
-    return slab_id
 
 
 def _trapped_library_solve(
@@ -3355,9 +3359,18 @@ def _closure_evaluation(
     return _Evaluation(unknowns, chi, state, gross, bleach)
 
 
-def _closed_start(initial: SlabState | None) -> TrappingClosure | None:
-    """The initial state's TrappingClosure if its rates are all positive (a lit slab), else None."""
-    if initial is None or initial.trapping is None:
+def _closed_start(
+    initial: SlabState | None, shape: tuple[int, ...]
+) -> TrappingClosure | None:
+    """The initial state's TrappingClosure if its rates have shape and are all positive (a lit slab), else None.
+
+    A state on other photon nodes starts cold.
+    """
+    if (
+        initial is None
+        or initial.trapping is None
+        or initial.trapping.rates.shape != shape
+    ):
         return None
     else:
         return initial.trapping if np.all(initial.trapping.rates > 0) else None
@@ -3373,7 +3386,10 @@ def _closure_start(closure: _Closure) -> tuple[np.ndarray, np.ndarray | None]:
     Raises:
         RuntimeError: If Phi(0) is positive on some photon nodes and not on others.
     """
-    closed = _closed_start(closure.initial)
+    closed = _closed_start(
+        closure.initial,
+        (closure.photon.thermal.size, closure.photon.radius.size),
+    )
     dark = np.full(closure.photon.thermal.size * closure.photon.radius.size, -np.inf)
     if closed is not None and np.any(closure.intensity > 0):
         return (np.log(closed.rates) + closed.drift).ravel(), closed.jacobian
@@ -3437,7 +3453,7 @@ def _annulus_mean(
 
 
 def _preclosure_method(method: str) -> str:
-    """The radial pre-closure's solver: "jax" for "jax" or without the CPU library, else "native" (radial grids have no "cuda"; "metal" is slower there)."""
+    """The radial pre-closure's solver: "jax" for "jax" or without the CPU library, else "native" ("metal" is slower there)."""
     match method:
         case "jax":
             return "jax"
@@ -3703,7 +3719,7 @@ def _trapped_chi_map(
         raise RuntimeError(
             "trapping closure: the last evaluation is not at the closed rates"
         )
-    closed = _closed_start(initial)
+    closed = _closed_start(initial, last.rates.shape)
     rates = np.exp(unknowns).reshape(last.rates.shape)
     record = TrappingClosure(
         rates,
@@ -3743,8 +3759,8 @@ class TransferClosure(NamedTuple):
         field: Mean fields mu (partner-level populations) on the closure's nodes, (n, n_levels), per atom of
             the Doppler weights (Rates.transfer_field); the next slab's start.
         radius: Radius of the nodes, m, (n,): every in-cell window pixel in row-major order
-            (_transfer_pixel_step), or the nodes of a _transfer_node_step. A next slab on other
-            nodes starts cold.
+            (_transfer_pixel_step; the tests pass a per-node step on chosen nodes). A next slab on
+            other nodes starts cold.
         intensity: I on the nodes, W/m^2, (n,): a next slab on the same nodes starts from
             field + mu*(I_next) - mu*(I) + drift (_transfer_start).
         drift: The nonlocal remainder field - mu*(I) of this slab minus that of the slab it
@@ -3826,50 +3842,6 @@ def _transfer_start(
         return moved + prior.drift, moved
 
 
-def _transfer_fields(
-    medium: NonlocalMedium,
-    deviation,
-    tables: tuple[Array, Array],
-    intensity: np.ndarray,
-    defect: tuple[np.ndarray, np.ndarray],
-    pixels: np.ndarray,
-) -> np.ndarray:
-    """Mean fields sum_v (rows_v . F_v) / (trace_v . F_v) of a slab on the transfer nodes, (n_r, n_levels).
-
-    Args:
-        medium: The medium.
-        deviation: The slab's deviation, box or packed.
-        tables: The contracted mean-field rows (n_I, n_d, n_v, n_levels, n_g) and trace (n_I, n_d,
-            n_v, n_g) of the slab (contract_transfer).
-        intensity: I on the transfer nodes, W/m^2, (n_r,).
-        defect: Radius of the transfer nodes and the tables' radius nodes, m.
-        pixels: Indices of the transfer nodes on the window.
-    """
-    rows, trace = tables
-    radius, nodes = defect
-    grid = medium.grid
-    window = crop(
-        _boxed(medium, deviation, _box_state_shape(medium)),
-        grid.window_shape(),
-        tuple(grid.offset),
-    )
-    populations = (
-        np.asarray(window)[..., pixels]
-        + np.asarray(medium.table.thermal)[None, :, None]
-    )
-    weights = (
-        interpolation_weights(medium.table.intensities, intensity),
-        interpolation_weights(nodes, radius),
-    )
-    numerator = jnp.einsum(
-        "pvfg,vgp->pvf", interpolate_grid(rows, *weights), populations
-    )
-    denominator = jnp.einsum(
-        "pvg,vgp->pv", interpolate_grid(trace, *weights), populations
-    )
-    return np.asarray(jnp.sum(numerator / denominator[..., None], axis=1))
-
-
 def _anderson(fields: list[np.ndarray], images: list[np.ndarray]) -> np.ndarray:
     """The next closure iterate by type-II Anderson mixing of the latest TRANSFER_ANDERSON_DEPTH + 1 pairs.
 
@@ -3919,6 +3891,7 @@ def _transfer_slab(medium: NonlocalMedium, method: str) -> int:
             key,
             method,
             _transfer_tables(medium).generator,
+            medium.table.intensities,
             n_base=TRANSFER_BASE_TERMS,
         )
     return medium.slabs[key]
@@ -4046,9 +4019,8 @@ def _transfer_jax_solve(
         TRANSFER_BASE_TERMS,
     )
     intensity_sum = _intensity_sum(grid, intensity)
-    guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     state = _jax_state(
-        medium, generator, drive, rhs, tau, guess, initial, intensity_sum, tolerance
+        medium, generator, drive, rhs, tau, initial, intensity_sum, tolerance
     )
     window = crop(state.deviation, window_shape, offset)
     return jnp.stack([_chi(window, thermal, r, trace) for r in readouts]), state
@@ -4135,55 +4107,6 @@ def _transfer_pixel_step(
     )
 
 
-def _transfer_node_step(
-    medium: NonlocalMedium,
-    intensity: np.ndarray,
-    field: np.ndarray,
-    pixels: np.ndarray,
-    initial: SlabState | None,
-    tolerance: float,
-    method: str,
-    n_threads: int = native.N_THREADS,
-) -> tuple[Array, SlabState, np.ndarray]:
-    """One slab of the closure with mu on the nodes `pixels` of a radial grid: chi, the state and mu(slab) on them.
-
-    The table is contracted at each node's mu (contract_transfer) on a radius axis, r = 0 taking
-    the first node's, and solved as a trapped slab (linear in r between the nodes): the
-    tests' reference of _transfer_pixel_step.
-    n_threads: host threads of the slab solve.
-    """
-    grid = medium.grid
-    radius = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
-    nodes = np.concatenate([[0.0], radius[pixels]])
-    generator, readout, trace, rows = contract_transfer(
-        medium.table, np.concatenate([field[:1], field])
-    )
-    arguments = (
-        medium,
-        (radius, nodes),
-        intensity,
-        (generator, readout, trace),
-        initial,
-        tolerance,
-    )
-    match method:
-        case "jax":
-            chi, state = _trapped_jax_solve(*arguments)
-        case library:
-            chi, state = _trapped_library_solve(
-                *arguments, library, n_threads=n_threads
-            )
-    image = _transfer_fields(
-        medium,
-        state.deviation,
-        (rows, trace),
-        intensity[pixels],
-        (radius[pixels], nodes),
-        pixels,
-    ).reshape(field.shape)
-    return chi, state, image
-
-
 def _transfer_chi_map(
     medium: NonlocalMedium,
     intensity,
@@ -4202,9 +4125,7 @@ def _transfer_chi_map(
         RuntimeError: As _transfer_closure.
     """
     grid = medium.grid
-    radius = np.asarray(
-        crop(grid.radius(), grid.window_shape(), tuple(grid.offset))
-    ).ravel()
+    radius = _window_radius(grid).ravel()
     pixels = np.flatnonzero(radius < medium.transport.cell_radius)
     return _transfer_closure(
         medium,
@@ -4236,8 +4157,8 @@ def _transfer_closure(
         intensity: I on the window, W/m^2.
         start: The initial state (or None) and chi_map's tolerance.
         method: The solve's method.
-        closure: The step (_transfer_pixel_step or _transfer_node_step) and its nodes'
-            indices among the window pixels.
+        closure: The step (_transfer_pixel_step; the tests pass a per-node step) and its
+            nodes' indices among the window pixels.
         n_threads: Host threads of the closure's slab solves.
 
     Raises:
@@ -4248,9 +4169,7 @@ def _transfer_closure(
     step, pixels = closure
     clock = time.perf_counter()
     grid = medium.grid
-    radius = np.asarray(
-        crop(grid.radius(), grid.window_shape(), tuple(grid.offset))
-    ).ravel()[pixels]
+    radius = _window_radius(grid).ravel()[pixels]
     local = intensity.ravel()[pixels]
     prior = _transfer_prior(initial, radius)
     field, moved = _transfer_start(medium.table, prior, local)

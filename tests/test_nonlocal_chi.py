@@ -42,6 +42,7 @@ from alkalichi.nonlocal_chi import (
     TrappingClosure,
     _annulus_mean,
     _backtracked,
+    _closed_start,
     _contracted_rows,
     _deviations,
     _difference_jacobian,
@@ -1792,6 +1793,14 @@ def test_restart_keeps_the_trapping_closure_and_drops_its_drift():
     for got, want in zip(restarted[:-1], closure[:-1], strict=True):
         np.testing.assert_array_equal(got, want)
     assert not np.any(restarted.drift)
+
+
+def test_closed_start_is_cold_on_other_photon_nodes():
+    rates = np.ones((2, 3))
+    closure = TrappingClosure(rates, rates, 0.0, 1, 0.0, 0.0, np.eye(6), rates)
+    state = SlabState(np.ones(2), 0.0, trapping=closure)
+    assert _closed_start(state, (2, 4)) is None
+    assert _closed_start(state, (2, 3)) is closure
 
 
 @pytest.mark.parametrize("method", FAR_START_METHODS)

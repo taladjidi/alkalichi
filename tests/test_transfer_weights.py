@@ -8,18 +8,29 @@ import numpy as np
 import pytest
 import test_transfer
 from alkalichi import native, nonlocal_chi, pumping
-from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.ballistic import crop, plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.doppler import doppler_mesh
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     TRANSFER_CLOSURE_SHARE,
+    NonlocalMedium,
+    SlabState,
     Transport,
+    _box_state_shape,
+    _boxed,
+    _trapped_jax_solve,
+    _trapped_library_solve,
     chi_map,
     default_transport,
     nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table
+from alkalichi.pumping import (
+    build_pumping_table,
+    contract_transfer,
+    interpolate_grid,
+    interpolation_weights,
+)
 from alkalichi.susceptibility import collision_rates, dark_transfer_field
 from conftest import (
     ATOM_RESONANCE,
@@ -37,6 +48,7 @@ from conftest import (
     synthetic_case,
     transit_rate,
 )
+from jax import Array
 from test_transfer import (
     EXACT_TOLERANCE,
     LINE,
@@ -186,6 +198,99 @@ def test_off_window_pixels_are_dark():
         native.slab_destroy(weighted)
 
 
+def _transfer_fields(
+    medium: NonlocalMedium,
+    deviation,
+    tables: tuple[Array, Array],
+    intensity: np.ndarray,
+    defect: tuple[np.ndarray, np.ndarray],
+    pixels: np.ndarray,
+) -> np.ndarray:
+    """Mean fields sum_v (rows_v . F_v) / (trace_v . F_v) of a slab on the transfer nodes, (n_r, n_levels).
+
+    Args:
+        medium: The medium.
+        deviation: The slab's deviation, box or packed.
+        tables: The contracted mean-field rows (n_I, n_d, n_v, n_levels, n_g) and trace (n_I, n_d,
+            n_v, n_g) of the slab (contract_transfer).
+        intensity: I on the transfer nodes, W/m^2, (n_r,).
+        defect: Radius of the transfer nodes and the tables' radius nodes, m.
+        pixels: Indices of the transfer nodes on the window.
+    """
+    rows, trace = tables
+    radius, nodes = defect
+    grid = medium.grid
+    window = crop(
+        _boxed(medium, deviation, _box_state_shape(medium)),
+        grid.window_shape(),
+        tuple(grid.offset),
+    )
+    populations = (
+        np.asarray(window)[..., pixels]
+        + np.asarray(medium.table.thermal)[None, :, None]
+    )
+    weights = (
+        interpolation_weights(medium.table.intensities, intensity),
+        interpolation_weights(nodes, radius),
+    )
+    numerator = jnp.einsum(
+        "pvfg,vgp->pvf", interpolate_grid(rows, *weights), populations
+    )
+    denominator = jnp.einsum(
+        "pvg,vgp->pv", interpolate_grid(trace, *weights), populations
+    )
+    return np.asarray(jnp.sum(numerator / denominator[..., None], axis=1))
+
+
+def _transfer_node_step(
+    medium: NonlocalMedium,
+    intensity: np.ndarray,
+    field: np.ndarray,
+    pixels: np.ndarray,
+    initial: SlabState | None,
+    tolerance: float,
+    method: str,
+    n_threads: int = native.N_THREADS,
+) -> tuple[Array, SlabState, np.ndarray]:
+    """One slab of the closure with mu on the nodes `pixels` of a radial grid: chi, the state and mu(slab) on them.
+
+    The table is contracted at each node's mu (contract_transfer) on a radius axis, r = 0 taking
+    the first node's, and solved as a trapped slab (linear in r between the nodes): the
+    tests' reference of _transfer_pixel_step.
+    n_threads: host threads of the slab solve.
+    """
+    grid = medium.grid
+    radius = np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
+    nodes = np.concatenate([[0.0], radius[pixels]])
+    generator, readout, trace, rows = contract_transfer(
+        medium.table, np.concatenate([field[:1], field])
+    )
+    arguments = (
+        medium,
+        (radius, nodes),
+        intensity,
+        (generator, readout, trace),
+        initial,
+        tolerance,
+    )
+    match method:
+        case "jax":
+            chi, state = _trapped_jax_solve(*arguments)
+        case library:
+            chi, state = _trapped_library_solve(
+                *arguments, library, n_threads=n_threads
+            )
+    image = _transfer_fields(
+        medium,
+        state.deviation,
+        (rows, trace),
+        intensity[pixels],
+        (radius[pixels], nodes),
+        pixels,
+    ).reshape(field.shape)
+    return chi, state, image
+
+
 @pytest.mark.parametrize("method", METHODS)
 def test_weights_closure_is_the_node_closure(method):
     """On a radial slab whose in-cell pixels are all transfer nodes, the per-pixel closure is the per-node one within CLOSURE_SPREAD closure tolerances."""
@@ -204,7 +309,7 @@ def test_weights_closure_is_the_node_closure(method):
         intensity,
         (None, TIGHT_TOLERANCE),
         method,
-        (nonlocal_chi._transfer_node_step, pixels),
+        (_transfer_node_step, pixels),
     )
     assert state.transfer is not None and reference.transfer is not None
     np.testing.assert_array_equal(state.transfer.radius, reference.transfer.radius)
