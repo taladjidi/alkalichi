@@ -265,7 +265,7 @@ def _velocity_mesh(
     (_pole_checkable), else the uniform mesh of default_velocity_points. The check runs at
     MESH_CHECK_POINTS_PER_DECADE over intensity_range, with rates.trapping at 0 and the
     excitation transfer off, so it depends neither on the table's own grid density nor on
-    those rates: the coarse tables of a trapped table get the mesh of its R = 0 table. With
+    those rates: every rate pair of a trapped table takes the mesh of its R = 0 table. With
     the transfer on, chi(I) on that mesh stays within the tolerance of the uniform one: Rb87 D2
     at 150 C, tier-1 rates at a 2.23 mm waist, 1 to 1e6 W/m^2, ten detunings from -1.5 to
     +7.3 GHz from F2_F3p, the worst (-1.5 GHz) at 0.99 of the tolerance (2026-12-21). Another

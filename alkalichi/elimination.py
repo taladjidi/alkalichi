@@ -21,6 +21,11 @@ S_O = D_OO - sum_ab Omega_a Omega_b R^a_OE D_EE^-1 R^b_EO; D^-1 C, B D^-1 and th
 from it and from per-class products. node_pumping returns what pumping._eliminate returns, to
 rounding; native_nodes runs the per-item stage in the CPU library (native/cpu/pumping.cpp), which
 also returns each item's growth rate and computes the plain Schur complement (K = 1) on request.
+
+A Counters row r that feeds an extra slow coordinate, dn/dt = r x, comes out of the same
+elimination: with that coordinate S K^-1 becomes [[S K^-1, 0], [(r_s + r_f Y) K^-1, 0]] (K = 1
+likewise), so its generator row is the row r acting on sigma, at the cost of one more
+right-hand side instead of another elimination.
 """
 
 import dataclasses
@@ -53,19 +58,20 @@ MIRROR_WEIGHT = np.sqrt(
 class Blocks(NamedTuple):
     """Superoperators projected on one reflection block, split into slow (s), E and O.
 
-    Omega-free terms are stacked as [rest, Delta_1, ..., Delta_n] (rest: every term without
-    Delta or Omega; then each line's detuning term per rad/s); Rabi terms as [R_1, ..., R_n]
-    per rad/s of Omega. Rows are the readout of each line, then the trace row.
+    Omega-free terms are stacked as [rest, Delta_1, ..., Delta_n, extra_1, ...] (rest: every
+    term without Delta or Omega; then each line's detuning term per rad/s, then the extra terms
+    of fast_split, n_extra of them); Rabi terms as [R_1, ..., R_n] per rad/s of Omega. Rows are
+    the readout of each line, then the trace row.
 
     Attributes:
         embed: The block's slow coordinates into the table's kept slow coordinates, (n_out, k).
         project: The table's kept slow coordinates onto the block's, (k, n_out): a generator g
             of the block enters the table as embed g project, rows r as r project.
-        a: Omega-free slow-slow terms, (1 + n_lines, k, k).
-        b_e: Omega-free slow-E terms, (1 + n_lines, k, n_e).
-        c_e: Omega-free E-slow terms, (1 + n_lines, n_e, k).
-        d_ee: Omega-free E-E terms, (1 + n_lines, n_e, n_e).
-        d_oo: Omega-free O-O terms, (1 + n_lines, n_o, n_o).
+        a: Omega-free slow-slow terms, (1 + n_lines + n_extra, k, k).
+        b_e: Omega-free slow-E terms, (1 + n_lines + n_extra, k, n_e).
+        c_e: Omega-free E-slow terms, (1 + n_lines + n_extra, n_e, k).
+        d_ee: Omega-free E-E terms, (1 + n_lines + n_extra, n_e, n_e).
+        d_oo: Omega-free O-O terms, (1 + n_lines + n_extra, n_o, n_o).
         r_oe: Rabi O-E terms, (n_lines, n_o, n_e).
         r_eo: Rabi E-O terms, (n_lines, n_e, n_o).
         r_os: Rabi O-slow terms, (n_lines, n_o, k).
@@ -91,8 +97,23 @@ class Blocks(NamedTuple):
     rows_o: Array
 
 
+class Counters(NamedTuple):
+    """Rows that each feed an extra slow coordinate: dn/dt = (rate + sum_l Omega_l rabi_l) x.
+
+    Attributes:
+        rate: Rows on x without Omega; none on the optical coherences. (n_counters, n_x).
+        rabi: Rows on x per rad/s of each line's Omega, on the optical coherences alone,
+            (n_lines, n_counters, n_x).
+    """
+
+    rate: np.ndarray
+    rabi: np.ndarray
+
+
 class Split(NamedTuple):
     """fast_split: the blocks and the table's kept slow coordinates.
+
+    The counters of fast_split are its last slow coordinates, each its own representative.
 
     Attributes:
         blocks: One Blocks per eliminated reflection block.
@@ -197,7 +218,8 @@ def _reflection(
 
     The level signs are (-1)^F c_manifold, c = +1 on the ground and one of REFLECTION_SIGNS on
     each excited manifold: the first choice that maps keep onto itself and commutes with the
-    terms is returned.
+    terms is returned. Coordinates of the terms after those of keep (the counters) map to
+    themselves.
     """
     labels = basis.labels
     if any(level.m is None for level in labels):
@@ -205,13 +227,14 @@ def _reflection(
     else:
         mirror = np.array([labels.index(native._mirrored(level)) for level in labels])
         other = np.setdiff1d(np.arange(len(labels) ** 2), keep)
+        counters = sparse.eye_array(terms[0].shape[0] - keep.size)
         for choice in itertools.product(REFLECTION_SIGNS, repeat=len(basis.lines)):
             c = {"ground": 1.0, **dict(zip(basis.lines, choice, strict=True))}
             signs = np.array(
                 [(-1.0) ** level.f * c[level.manifold] for level in labels]
             )
             full = _signed_reflection(mirror, signs)
-            p = full[keep][:, keep]
+            p = sparse.block_diag([full[keep][:, keep], counters], format="csr")
             if full[other][:, keep].count_nonzero() == 0 and _commutes(p, terms):
                 return p
             else:
@@ -353,6 +376,13 @@ def _is_split(
     return not any(cross) and not any(within)
 
 
+def _feed(terms: Sequence[np.ndarray], rows: np.ndarray) -> None:
+    """Set in place the rows (n_terms, n, n_x) that feed the last n coordinates of each term (n_x + n, n_x + n)."""
+    n_x = rows.shape[-1]
+    for term, fed in zip(terms, rows, strict=True):
+        term[n_x:, :n_x] = fed
+
+
 def fast_split(
     basis: Basis,
     sup: SuperOperators,
@@ -363,6 +393,8 @@ def fast_split(
     ground_relaxation,
     *,
     reduce: bool,
+    extra: Sequence[np.ndarray] = (),
+    counters: Counters | None = None,
 ) -> Split | None:
     """Blocks of the structured elimination for these drives, or None if L lacks the optical split.
 
@@ -376,6 +408,10 @@ def fast_split(
         ground_relaxation: R_SE, rad/s.
         reduce: Drop the -1 block of the reflection when no row and no thermal part lies on
             it, keeping one slow coordinate per mirror pair (_kept_blocks).
+        extra: More Omega-free superoperators (n_x, n_x), whose coefficients all_class_factors
+            takes per class, after the detunings.
+        counters: Rows to eliminate with the generator, as slow coordinates after those of
+            slow (Counters); None: none.
 
     Returns:
         The Split: one Blocks per eliminated reflection block (one block when no reflection
@@ -385,13 +421,23 @@ def fast_split(
     lines = [drive.line for drive in drives]
     still = [dataclasses.replace(drive, detuning=0.0, rabi=0.0) for drive in drives]
     rest = np.asarray(assemble_drives(sup, still, transit, ground_relaxation))
-    free = [rest, *(np.asarray(sup.detuning[line]) for line in lines)]
+    free = [rest, *(np.asarray(sup.detuning[line]) for line in lines), *extra]
     rabi = [np.asarray(sup.rabi[line]) for line in lines]
     rows = [
         *(np.asarray(sup.readout[line]) for line in lines),
         np.asarray(sup.trace_row),
     ]
+    thermal = np.asarray(sup.thermal)
     optical = _optical(basis, sector(basis, sup))
+    if counters is not None:
+        fed = (0, counters.rate.shape[0])
+        slow = np.append(slow, thermal.size + np.arange(fed[1]))
+        free, rabi, rows, (thermal, optical) = (
+            [np.pad(m, fed) for m in group]
+            for group in (free, rabi, rows, (thermal, optical))
+        )
+        _feed(free[:1], counters.rate[None])
+        _feed(rabi, counters.rabi)
     even = fast[~optical[fast]]
     odd = fast[optical[fast]]
     if optical[slow].any() or not _is_split(
@@ -400,7 +446,6 @@ def fast_split(
         return None
     else:
         p = _reflection(basis, sector(basis, sup), [*free, *rabi])
-        thermal = np.asarray(sup.thermal)
         transforms, reps, orbit = _kept_blocks(
             p, thermal.size, slow, even, odd, reduce, [*rows, thermal]
         )
@@ -426,7 +471,7 @@ def _symmetrised(left: Array, right: Array, pairs: list[tuple[int, int]]) -> Arr
 
 
 def _class_factors(blocks: Blocks, detuning: Array) -> ClassFactors:
-    """ClassFactors of one block at the class detunings (n_lines,), rad/s."""
+    """ClassFactors of one block at the class detunings (n_lines,), rad/s, then the coefficients of the extra terms."""
     weights = jnp.concatenate([jnp.ones(1), detuning])
     a, b_e, c_e, d_ee, d_oo = (
         jnp.tensordot(weights, m, 1)
@@ -465,6 +510,9 @@ def _all_class_factors(
 
 def all_class_factors(split: tuple[Blocks, ...], detunings) -> tuple[ClassFactors, ...]:
     """_class_factors of every block and class, for class detunings (n_velocity, n_lines), rad/s.
+
+    With extra terms in the split (fast_split) their coefficients follow the detunings:
+    (n_velocity, n_lines + n_extra).
 
     The class axis is padded (edge values) to the next power of two before the jitted
     computation and cut back after, so one compile serves every class count up to that power

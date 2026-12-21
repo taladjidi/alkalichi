@@ -101,6 +101,11 @@ NEW_SHAPE_TABLE_COMPILES = (
 )
 
 TRAPPED_NODES = 21  # Chebyshev nodes per rate of the TrappedTable fixture (the default)
+SMALL_BATCH_CLASSES = (
+    1  # classes per batch: less than one rate pair's, so every pair is a batch
+)
+BATCH_RTOL = 1e-13  # of max |default|, of 1 for the trace correction; the same arithmetic per class in another batch
+TRAPPED_FIELDS = ("generator", "readout", "trace", "decay", "laser", "uptake")
 MESH_COUNT_NODES = 3  # Chebyshev nodes per rate: small, the count of mesh decisions does not depend on it
 TRAPPED_GRID: dict[str, Any] = {
     "intensity_min": 1e3,
@@ -552,6 +557,49 @@ def test_trapped_table_sizes_the_mesh_once():
             TEMPERATURE, DETUNING, count=MESH_COUNT_NODES, **TRAPPED_GRID
         )
     assert sized.call_count == 1
+
+
+def test_trapped_table_fields_are_contiguous():
+    """_contracted_rows reshapes decay and uptake at every closure evaluation: no copy when contiguous."""
+    trapped = build_trapped_table(
+        TEMPERATURE, DETUNING, count=MESH_COUNT_NODES, **TRAPPED_GRID
+    )
+    for name in ("intensities", "rates", *TRAPPED_FIELDS):
+        assert getattr(trapped, name).flags.c_contiguous, name
+
+
+def test_trapped_table_does_not_depend_on_the_batches(monkeypatch):
+    """One rate pair per batch or several: the same table."""
+    kwargs = {"count": MESH_COUNT_NODES, "n_velocity": N_VELOCITY, **TRAPPED_GRID}
+    default = build_trapped_table(TEMPERATURE, DETUNING, **kwargs)
+    monkeypatch.setattr(pumping, "TRAPPING_BATCH_CLASSES", SMALL_BATCH_CLASSES)
+    small = build_trapped_table(TEMPERATURE, DETUNING, **kwargs)
+    for name in TRAPPED_FIELDS:
+        want = getattr(default, name)
+        # the trace is 1 at local_rate 0: its correction is round-off
+        scale = 1.0 if name == "trace" else np.abs(want).max()
+        np.testing.assert_allclose(
+            getattr(small, name), want, rtol=0, atol=BATCH_RTOL * scale
+        )
+
+
+def test_trapped_table_needs_the_optical_split(monkeypatch):
+    monkeypatch.setattr(pumping.elimination, "fast_split", lambda *_, **__: None)
+    with pytest.raises(ValueError, match="needs the optical split"):
+        _trapped_split_of(np.eye(N_KEPT))
+
+
+def test_trapped_split_must_reduce_like_the_table():
+    with pytest.raises(ValueError, match="reduce differently from the R = 0 table"):
+        _trapped_split_of(np.eye(N_SUBLEVELS))
+
+
+def _trapped_split_of(orbit):
+    """_trapped_split of the production basis at zero trapping, for a table of this orbit."""
+    basis = production_basis()
+    rates = collision_rates(basis, "D2", TEMPERATURE, WAIST_FOR_RATES)
+    at_zero = rates._replace(trapping=jnp.zeros(2))
+    return pumping._trapped_split(basis, "D2", at_zero, orbit, reduce=True)
 
 
 def _probe_chi(generator, readout, trace, thermal, transit):

@@ -9,6 +9,7 @@ from 2026-12-16, 1.0e-18 m².
 | Script | Measures |
 |---|---|
 | `bench_table.py` | wall time of `build_chi_table`, tracing and compilation included, as one JSON line |
+| `bench_trapped_table.py` | wall time of `build_trapped_table`, first call and repeats, and the process's peak memory, as one JSON line |
 | `bench_stages.py` | native pole setup (`ak_poles`) and `ak_table` apart, setup GFLOP/s from a closed form, as one JSON line |
 | `bench_slab_stages.py` | one tier-2 slab cold and warm, its stages on one velocity class (ms, GFLOP/s, GB/s) and memory peaks, as one JSON line |
 | `prof_cuda_slab.py` | one cold and one warm CUDA slab solve for `ncu` per-kernel profiling: wall s, operator calls, residual and stage ms, one JSON line per solve |
@@ -29,6 +30,7 @@ from 2026-12-16, 1.0e-18 m².
 ```sh
 uv run python benchmarks/bench_table.py --devices 16
 uv run python benchmarks/bench_table.py --backend cuda
+uv run python benchmarks/bench_trapped_table.py --detuning=-0.25e9
 uv run python benchmarks/precision.py --devices 16
 uv run python benchmarks/bench_stages.py --detuning=0 --threads 16 --peak-gflops 700
 clang -O3 -march=native -pthread -o peak benchmarks/peak.c && ./peak 16

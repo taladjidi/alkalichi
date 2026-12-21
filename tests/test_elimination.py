@@ -19,7 +19,7 @@ from alkalichi.pumping import (
     ground_block_indices,
     slow_fast_indices,
 )
-from alkalichi.steady import Drive
+from alkalichi.steady import Drive, assemble_liouvillian
 from alkalichi.susceptibility import collision_rates
 from alkalichi.table import production_basis
 from conftest import BASELINE_ENV, BASELINE_ON, OWNER_TEMPERATURE as TEMPERATURE
@@ -49,6 +49,15 @@ SLOPE_RABI = (
 )  # rad/s; small Omega of the line whose readout / Omega approaches its Omega = 0 slope
 SLOPE_ORDER = 2  # readout / Omega - slope = O(Omega^2): the coherence is odd in Omega
 SLOPE_RATIO_RTOL = 1e-2  # of the ratio 10^SLOPE_ORDER; measured 100.0 (M3 Max)
+TRAPPING_PAIRS = (
+    (0.0, 0.0),
+    (1e7, 7e8),
+)  # s^-1; trapping rates of the two ground F: none, and near both ends of the trapped table's axis
+COUNTED_RABI = (
+    1e6,
+    1e8,
+    1e10,
+)  # rad/s; RABI without 0, where the dense readout per unit Omega is 0 / 0
 PADDED_CLASSES = 5  # classes of the padding test: not a power of two
 PADDED_RTOL = 1e-13  # padded against unpadded factors; the same arithmetic per class
 REDUCED_SLOW = 10  # two-beam slow coordinates kept: one per mirror orbit (test_two_beam_table.ZEEMAN_KEPT)
@@ -326,6 +335,69 @@ def test_reflection_is_native_reflection():
     p = elimination._reflection(basis, keep, terms)
     assert p is not None
     np.testing.assert_array_equal(p.toarray(), native.reflection(basis))
+
+
+def _dense_counted(sup, rates, slow, fast, counters, detuning, omega):
+    """_eliminate at one item: the generator, the readout per unit Omega, the trace and the counters' rows."""
+    liouvillian = assemble_liouvillian(
+        sup,
+        "D2",
+        detuning,
+        omega,
+        rates.self_broadening,
+        rates.transit,
+        rates.ground_relaxation,
+        rates.trapping,
+    )
+    rows = (sup.readout["D2"] / omega, sup.trace_row)
+    counted = tuple(jnp.asarray(counters.rate + omega * counters.rabi[0]))
+    return pumping._eliminate(liouvillian, (*rows, *counted), slow, fast)
+
+
+@pytest.mark.parametrize("library", [True, False])
+@pytest.mark.parametrize("reduce", [True, False])
+def test_counters_and_extra_terms_are_the_dense_rows(reduce, library, monkeypatch):
+    """The trapping terms as extra terms and the photon rows as counters give _eliminate's generator and rows."""
+    if library and not native.available():
+        pytest.skip("native extension not built")
+    monkeypatch.setattr(native, "available", lambda: library)
+    basis, sup, rates, slow, fast = _one_beam_setup()
+    rates = rates._replace(trapping=jnp.zeros(len(TRAPPING_PAIRS[0])))
+    counters = pumping._photon_counters(basis, sup, "D2")
+    split = elimination.fast_split(
+        basis,
+        sup,
+        slow,
+        fast,
+        (Drive("D2", 0.0, 0.0, rates.self_broadening, rates.trapping),),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=reduce,
+        extra=tuple(np.asarray(sup.trapping["D2"])),
+        counters=counters,
+    )
+    assert split is not None
+    n_counters = counters.rate.shape[0]
+    n = split.reps.size - n_counters
+    reps, orbit = split.reps[:n], split.orbit[: slow.size, :n]
+    items = [(delta, *pair) for pair in TRAPPING_PAIRS for delta in CLASS_DETUNINGS]
+    factors = elimination.all_class_factors(split.blocks, np.array(items))
+    rabi = np.array(COUNTED_RABI)[:, None]
+    generator, rows = pumping._split_nodes(rabi, split, factors, edge=True)
+    for (i, omega), (j, (delta, *pair)) in itertools.product(
+        enumerate(COUNTED_RABI), enumerate(items)
+    ):
+        at_pair = rates._replace(trapping=jnp.asarray(pair))
+        dense = _dense_counted(sup, at_pair, slow, fast, counters, delta, omega)
+        wanted, readout, trace, *counted = _projected(
+            (dense[0], *dense[1]), reps, orbit
+        )
+        assert _deviation(generator[i, j, :n, :n], wanted) < SPLIT_RTOL
+        assert _deviation(rows[i, j, 0, :n], readout) < SPLIT_RTOL
+        assert _deviation(rows[i, j, 1, :n], trace) < SPLIT_RTOL
+        for k in range(n_counters):
+            assert _deviation(generator[i, j, n + k, :n], counted[k]) < SPLIT_RTOL
+        assert not np.any(generator[i, j, :, n:])
 
 
 def test_hyperfine_basis_has_no_reflection():

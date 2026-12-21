@@ -33,6 +33,7 @@ from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
 )
 from alkalichi.doppler import doppler_mesh, uniform_mesh
+from alkalichi.elimination import Counters
 from alkalichi.liouvillian import (
     SuperOperators,
     _superoperators,
@@ -102,6 +103,7 @@ TRAPPING_RATE_MAX = 7.2e8  # s^-1; largest trapping rate R_trap,F of a TrappedTa
 TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; worst probe chi error 1.4e-5 of max |chi - chi(0, 0)| at 21, 7.6e-5 at 17 (m1d, m1e)
 TRAPPED_GROUND_COUNT = 2  # ground hyperfine levels F of the production basis (Rb87 F = 1, 2); a TrappedTable serves no other count
 LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
+TRAPPING_BATCH_CLASSES = 512  # (rate pair, Doppler class) items eliminated per batch of build_trapped_table: a power of two, the class count all_class_factors compiles for
 TRAPPING_POINTS_PER_DECADE = 8  # log-I nodes per decade of the coarse grid on which the R corrections are built; interpolation error 8.6e-4 worst (m1c)
 
 GROWTH_RATE_LIMIT = 1.0  # s^-1; an item grows when its generator has an eigenvalue with real part above this; stable items reach 2.2e-7 (float64 roundoff of the trace mode), growing ones 1.76e4 and up (150 C, -8 / +2 GHz two-beam table, measured 2026-12-05)
@@ -966,9 +968,8 @@ def _pumping_table(
     basis: Basis,
     rates: Rates | None,
     settings: _PumpingSettings,
-    mesh: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> PumpingTable:
-    """build_pumping_table on a given basis, after _check_cell (see there); mesh replaces the settings' Doppler mesh (build_trapped_table's coarse tables)."""
+    """build_pumping_table on a given basis, after _check_cell (see there)."""
     (
         detuning_reference,
         local_rate,
@@ -986,17 +987,15 @@ def _pumping_table(
     check_transfer_switch(rates)
     rates = rates._replace(transit=jnp.asarray(local_rate))
     sup = _superoperators(basis, rates.fine_structure is not None)
-    if mesh is None:
-        mesh = _velocity_mesh(
-            n_velocity,
-            basis=basis,
-            sup=sup,
-            line=line,
-            rates=rates,
-            delta=delta,
-            intensity_range=(intensity_min, intensity_max),
-        )
-    velocities, weights = mesh
+    velocities, weights = _velocity_mesh(
+        n_velocity,
+        basis=basis,
+        sup=sup,
+        line=line,
+        rates=rates,
+        delta=delta,
+        intensity_range=(intensity_min, intensity_max),
+    )
     slow, fast = slow_fast_indices(basis, sup)
     positive = table_intensities(intensity_min, intensity_max, n_points)
     kwargs = {
@@ -1828,8 +1827,8 @@ class TrappedTable:
     collision: Rates
 
 
-def _photon_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
-    """Real rows (3 n_F, n_x) on the coordinates of sup: decay into each ground F, Im of the component readouts, then the net uptake.
+def _photon_counters(basis: Basis, sup: SuperOperators, line: str) -> Counters:
+    """The 3 n_F photon counters of sup: decay into each ground F and laser excitation through it, per unit Gamma, then the net uptake.
 
     The first two are restricted to the delta-m = 0 sector like sup.readout
     (liouvillian.component_readouts sum to it, which is checked); the uptake
@@ -1853,39 +1852,12 @@ def _photon_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
         ground = ground_projectors(basis).diagonal(axis1=1, axis2=2)
         change = np.asarray(sup.trapping[line])[:, : ground.shape[1]]
         uptake = -np.einsum("fn,fnx->fx", ground, change)
-        return np.concatenate([decay, components.imag, uptake])
-
-
-def _class_rows(omega, detuning, *, rows, rates: Rates, sup, line, slow, fast) -> Array:
-    """Rows (n_rows, n_slow) of one class at Rabi frequency omega, eliminated like readout (_eliminate)."""
-    liouvillian = assemble_liouvillian(
-        sup,
-        line,
-        detuning,
-        omega,
-        rates.self_broadening,
-        rates.transit,
-        rates.ground_relaxation,
-        rates.trapping,
-    )
-    return jnp.stack(_eliminate(liouvillian, tuple(rows), slow, fast)[1])
-
-
-@functools.partial(jax.jit, static_argnames=("line", "slow", "fast"))
-def _node_rows(rabi, *, detunings, rows, sup, rates, line, slow, fast) -> Array:
-    """_class_rows of every Rabi frequency (n_nodes,) and class: (n_nodes, n_velocity, n_rows, n_slow)."""
-    per_class = functools.partial(
-        _class_rows,
-        rows=rows,
-        rates=rates,
-        sup=sup,
-        line=line,
-        slow=np.asarray(slow),
-        fast=np.asarray(fast),
-    )
-    return jax.lax.map(
-        lambda omega: jax.vmap(per_class, in_axes=(None, 0))(omega, detunings), rabi
-    )
+        laser = LASER_FACTOR * components.imag / float(basis.decay_rate[line])
+        none = np.zeros_like(decay)
+        return Counters(
+            rate=np.concatenate([decay, none, uptake]),
+            rabi=np.concatenate([none, laser, none])[None],
+        )
 
 
 def _check_trapped_basis(sup: SuperOperators, line: str) -> None:
@@ -1897,42 +1869,84 @@ def _check_trapped_basis(sup: SuperOperators, line: str) -> None:
         )
 
 
-def _photon_inputs(
-    basis: Basis, line: str, rates: Rates, table: PumpingTable, intensities
-) -> dict:
-    """Arguments of _node_rows (but the rates) for the Rabi frequencies of the intensities (n_c,), W/m^2."""
+def _trapped_split(
+    basis: Basis, line: str, rates: Rates, orbit: np.ndarray, *, reduce: bool
+) -> elimination.Split:
+    """fast_split of the driven line with the trapping terms of each ground F as its extra terms and the _photon_counters.
+
+    Raises:
+        ValueError: If the Liouvillian has no optical split, or if the split does not keep the
+            populations of orbit, those of the R = 0 table.
+    """
     sup = _superoperators(basis)
     slow, fast = slow_fast_indices(basis, sup)
-    delta = core_detuning(basis, table.detuning, table.detuning_reference)
-    return {
-        "rabi": rabi_frequency(jnp.asarray(intensities), basis.reduced_dipole[line]),
-        "detunings": _class_detunings(delta, rates, table.velocities),
-        "rows": jnp.asarray(_photon_rows(basis, sup, line)),
-        "sup": sup,
-        "line": line,
-        "slow": tuple(slow.tolist()),
-        "fast": tuple(fast.tolist()),
-    }
+    split = elimination.fast_split(
+        basis,
+        sup,
+        slow,
+        fast,
+        (Drive(line, 0.0, 0.0, rates.self_broadening, rates.trapping),),
+        rates.transit,
+        rates.ground_relaxation,
+        reduce=reduce,
+        extra=tuple(np.asarray(sup.trapping[line])),
+        counters=_photon_counters(basis, sup, line),
+    )
+    if split is None:
+        raise ValueError("the Liouvillian of a trapped table needs the optical split")
+    elif not np.array_equal(split.orbit[: orbit.shape[0], : orbit.shape[1]], orbit):
+        raise ValueError("the trapped tables reduce differently from the R = 0 table")
+    else:
+        return split
 
 
-def _coarse_rows(
-    coarse, pair, *, rates: Rates, photons: dict, weights, decay_rate: float
-):
-    """Decay, laser and uptake rows (n_c, n_v, n_F, n_g) of the coarse PumpingTable at the trapping rates pair."""
-    at_pair = rates._replace(trapping=jnp.asarray(pair))
-    rows = np.asarray(_node_rows(rates=at_pair, **photons)) @ coarse.orbit
-    n_f = TRAPPED_GROUND_COUNT
-    scale = weights[None, :, None, None]
-    decay = scale * rows[:, :, :n_f]
-    omega = photons["rabi"][:, None, None, None]
-    laser = LASER_FACTOR * scale * omega * rows[:, :, n_f : 2 * n_f] / decay_rate
-    return decay, laser, scale * rows[:, :, 2 * n_f :]
+def _trapped_nodes(
+    rabi, detunings, pairs, split: elimination.Split, n_g: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[np.ndarray]]:
+    """_split_nodes of every rate pair and class, eliminated in batches of TRAPPING_BATCH_CLASSES.
+
+    Args:
+        rabi: Rabi frequencies of the nodes, rad/s, (n_c,); 0 takes the readout's slope.
+        detunings: Class detunings, rad/s, (n_velocity,).
+        pairs: Trapping rates of the two ground F, s^-1, (n_pairs, 2).
+        split: _trapped_split.
+        n_g: Kept populations; the split's other kept coordinates are the counters.
+
+    Returns:
+        Generator (n_c, n_pairs, n_velocity, n_g, n_g), complex readout per unit Omega and trace
+        (n_c, n_pairs, n_velocity, n_g), and the decay, laser and uptake counters, each
+        C-contiguous (n_c, n_pairs, n_velocity, n_F, n_g).
+    """
+    n_v = len(detunings)
+    shape = (len(rabi), len(pairs), n_v)
+    generator = np.empty((*shape, n_g, n_g))
+    readout = np.empty((*shape, n_g), dtype=complex)
+    trace = np.empty((*shape, n_g))
+    counted = [np.empty((*shape, TRAPPED_GROUND_COUNT, n_g)) for _ in range(3)]
+    step = max(1, TRAPPING_BATCH_CLASSES // n_v)
+    for start in range(0, len(pairs), step):
+        batch = pairs[start : start + step]
+        classes = np.column_stack(
+            [np.tile(detunings, len(batch)), np.repeat(batch, n_v, axis=0)]
+        )
+        factors = elimination.all_class_factors(split.blocks, classes)
+        nodes = _split_nodes(rabi[:, None], split, factors, edge=True)
+        slow, rows = (
+            np.reshape(part, (len(rabi), len(batch), n_v, *part.shape[2:]))[..., :n_g]
+            for part in nodes
+        )
+        out = slice(start, start + len(batch))
+        generator[:, out] = slow[..., :n_g, :]
+        for kind, part in zip(counted, np.split(slow[..., n_g:, :], 3, axis=-2)):
+            kind[:, out] = part
+        readout[:, out], trace[:, out] = rows[..., 0, :], rows[..., 1, :].real
+    return generator, readout, trace, counted
 
 
 def _coarse_settings(
     kwargs: Mapping[str, Any], points_per_decade: int
 ) -> _PumpingSettings:
-    """The settings build_pumping_table(**kwargs) builds, at points_per_decade: those of the coarse tables."""
+    """The settings build_pumping_table(**kwargs) builds, at points_per_decade: those of the coarse grid."""
     bound = inspect.signature(build_pumping_table).bind_partial(**kwargs)
     bound.apply_defaults()
     arguments: dict[str, Any] = dict(bound.arguments)
@@ -1958,9 +1972,10 @@ def build_trapped_table(
     (../NLSE_tangui_fix_specs/trapped_m025_2026-12-19/FINDINGS.md). Do not use one
     below TRAPPING_NODES without re-checking the slab on the table.
 
-    Every coarse table is the pumping table at rates.trapping = [R_a, R_b] on the Doppler mesh
-    of the R = 0 table (the mesh does not depend on the trapping rates); each must also reduce
-    like it.
+    Each rate pair is the pumping table at rates.trapping = [R_a, R_b] on the Doppler mesh of
+    the R = 0 table (the mesh does not depend on the trapping rates), reduced like it. The
+    trapping terms are linear in the rates, so one split serves every pair, and the photon rows
+    are eliminated with the generator, as elimination.Counters.
 
     Args:
         temperature: Cell temperature, K.
@@ -1975,9 +1990,9 @@ def build_trapped_table(
         The TrappedTable.
 
     Raises:
-        ValueError: If the basis has other than two ground F, or a coarse table reduces
-            differently from the R = 0 one, or if a transfer rate
-            is set with transfer_field None (check_transfer_switch).
+        ValueError: If the basis has other than two ground F, if the split at the trapping rates
+            fails or reduces differently from the R = 0 table (_trapped_split), or if a transfer
+            rate is set with transfer_field None (check_transfer_switch).
         NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
     """
     basis = kwargs.get("basis") or production_basis()
@@ -1998,43 +2013,36 @@ def build_trapped_table(
     at_zero: dict[str, Any] = kwargs | {"rates": rates}
     table = build_pumping_table(temperature, detuning, **at_zero)
     settings = _coarse_settings(kwargs, trapping_points_per_decade)
-    mesh = (table.velocities, table.weights)
     decay_rate = float(basis.decay_rate[line])
     nodes = trapping_rate_nodes(decay_rate, rate_max, count)
-    coarse_tables, decays, lasers, uptakes, photons = [], [], [], [], None
-    for pair in [(a, b) for a in nodes for b in nodes]:
-        at_pair = rates._replace(trapping=jnp.asarray(pair))
-        coarse = _pumping_table(temperature, detuning, basis, at_pair, settings, mesh)
-        if not np.array_equal(coarse.orbit, table.orbit):
-            raise ValueError("a coarse table reduces differently from the R = 0 table")
-        if photons is None:
-            photons = _photon_inputs(basis, line, rates, table, coarse.intensities)
-        decay, laser, uptake = _coarse_rows(
-            coarse,
-            pair,
-            rates=rates,
-            photons=photons,
-            weights=table.weights,
-            decay_rate=decay_rate,
-        )
-        coarse_tables.append(coarse)
-        decays.append(decay)
-        lasers.append(laser)
-        uptakes.append(uptake)
-    generator, readout, trace = (
-        _corrections([getattr(coarse, name) for coarse in coarse_tables], count)
-        for name in ("generator", "readout", "trace")
+    edges = (settings.intensity_min, settings.intensity_max)
+    positive = table_intensities(
+        *edges, table_points(*edges, settings.points_per_decade)
     )
-    decay, laser, uptake = (_stacked(rows, count) for rows in (decays, lasers, uptakes))
+    intensities = np.concatenate([[0.0], positive])
+    delta = core_detuning(basis, detuning, reference)
+    weights = table.weights[:, None]
+    scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
+    generator, readout, trace, photons = _trapped_nodes(
+        np.asarray(rabi_frequency(intensities, basis.reduced_dipole[line])),
+        _class_detunings(delta, rates, table.velocities),
+        np.array([(a, b) for a in nodes for b in nodes]),
+        _trapped_split(basis, line, rates, table.orbit, reduce=settings.use_reflection),
+        table.thermal.size,
+    )
+    readout *= scale
+    for kind in photons:
+        kind *= weights[..., None]
+    decay, laser, uptake = (_by_pair(kind, count) for kind in photons)
     return TrappedTable(
         table,
-        coarse_tables[0].intensities,
+        intensities,
         nodes,
         decay_rate,
         rate_max,
-        generator,
-        readout,
-        trace,
+        _corrections(generator, count),
+        _corrections(readout, count),
+        _corrections(trace, count),
         decay,
         laser,
         uptake,
@@ -2042,16 +2050,15 @@ def build_trapped_table(
     )
 
 
-def _stacked(values: list, count: int) -> np.ndarray:
-    """Per-pair arrays (n_c, ...) listed over (a, b) as one (n_c, count, count, ...)."""
-    stacked = np.stack(values).reshape(count, count, *np.shape(values[0]))
-    return np.moveaxis(stacked, (0, 1), (1, 2))
+def _by_pair(values: np.ndarray, count: int) -> np.ndarray:
+    """Values (n_c, count^2, ...) over the pairs (a, b), b fastest, as (n_c, count, count, ...)."""
+    return values.reshape(values.shape[0], count, count, *values.shape[2:])
 
 
-def _corrections(values: list, count: int) -> np.ndarray:
-    """_stacked minus its (0, 0) node, which is exactly 0 there."""
-    stacked = _stacked(values, count)
-    return stacked - stacked[:, :1, :1]
+def _corrections(values: np.ndarray, count: int) -> np.ndarray:
+    """_by_pair of values minus their pair (0, 0), subtracted in place: exactly 0 there."""
+    values -= values[:, :1].copy()
+    return _by_pair(values, count)
 
 
 def _check_trapping_rates(rates: np.ndarray, rate_max: float) -> None:
