@@ -544,13 +544,20 @@ def _check_even(multiplier: np.ndarray, backend: str) -> None:
 
 @functools.cache
 def _load() -> ctypes.CDLL | None:
-    """The CPU library with LAPACK bound, or None if it is not installed, fails to load, has another ABI or lacks LAPACK."""
+    """The CPU library with LAPACK bound, or None if it is not installed, fails to load, has another ABI or lacks LAPACK.
+
+    Every cause but a library that is not installed issues a UserWarning.
+    """
     path = _library_path(LIBRARY)
     if path is None:
         return None
     try:
         lib = ctypes.CDLL(str(path))
-    except OSError:
+    except OSError as error:
+        warnings.warn(
+            f"native library {path} does not load ({error}): build_chi_table uses the direct method",
+            UserWarning,
+        )
         return None
     found = _abi_version(lib)
     if found != ABI_VERSION:
@@ -565,25 +572,21 @@ def _load() -> ctypes.CDLL | None:
     else:
         _declare(lib)
     if not _bind_lapack(lib):
+        warnings.warn(
+            f"native library {path} refused scipy's LAPACK routines: build_chi_table uses the direct method",
+            UserWarning,
+        )
         return None
-    else:
-        return lib if _register_ffi(lib) else None
+    _register_ffi(lib)
+    return lib
 
 
-def _register_ffi(lib: ctypes.CDLL) -> bool:
-    """Register the XLA FFI handlers; False if the library predates them (stale build)."""
-    try:
-        handlers = {
-            name: getattr(lib, name) for name in (FFI_TABLE, FFI_TABLE_JVP, FFI_PUMPING)
-        }
-    except AttributeError:
-        return False
-    else:
-        for name, handler in handlers.items():
-            jax.ffi.register_ffi_target(
-                name, jax.ffi.pycapsule(handler), platform="cpu"
-            )
-        return True
+def _register_ffi(lib: ctypes.CDLL) -> None:
+    """Register the XLA FFI handlers."""
+    for name in (FFI_TABLE, FFI_TABLE_JVP, FFI_PUMPING):
+        jax.ffi.register_ffi_target(
+            name, jax.ffi.pycapsule(getattr(lib, name)), platform="cpu"
+        )
 
 
 def available() -> bool:

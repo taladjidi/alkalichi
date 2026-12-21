@@ -281,10 +281,12 @@ def combine(
 
     Raises:
         ValueError: If the counts differ or are outside [1, native.COMBINE_MAX_TERMS], or the
-            shapes differ.
+            shapes differ, or an array is not float64.
         RuntimeError: If ak_cuda_combine fails (out of memory names the remedies).
     """
     native._check_combine(len(coefficients), [a.shape for a in arrays])
+    if any(a.dtype != np.float64 for a in arrays):
+        raise ValueError("combine takes float64 DeviceArrays")
     out = DeviceArray(arrays[0].shape)
     pointers, weights = native._combine_terms(coefficients, [a.address for a in arrays])
     elements = out.nbytes // out.dtype.itemsize

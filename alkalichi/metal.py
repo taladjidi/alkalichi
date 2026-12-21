@@ -11,8 +11,8 @@ on the CPU through the native library's slab (overlapped with the GPU's next cla
 to REFINEMENTS correction solves; it reports that float64 residual, and `slab_solve` raises if
 it stays above the tolerance (no RESIDUAL_SLACK).
 `available()` is False without the library, without the native library (it supplies the float64
-check), without a Metal device, or for another ABI version; nothing selects it automatically
-(nonlocal_chi.chi_map method "metal"). The slab functions mirror alkalichi.native's solve path
+check), without a Metal device, or for another ABI version; chi_map and chi_maps pick it for
+method=None (nonlocal_chi._default_method). The slab functions mirror alkalichi.native's solve path
 (create, solve, fine readout, destroy), with their own slab ids; every array is a host array, float64 as native's, but the deviation (the state):
 float32 at a tolerance above DEVICE_MARGIN (`state_dtype`), where the solution is the device's
 float32 one. `combine` gives a lazy march start that `slab_solve` sums class by class.
@@ -395,7 +395,8 @@ def configure(
             accepts a class on the device when the float32 residual its GMRES ended on (formed
             from its Krylov basis, or the operator's) plus the measured margin (2e-6;
             native/cpu/gmres_control.h DEVICE_MARGIN; measured, not rigorous) is within the tolerance,
-            and reports that sum as its residual.
+            and reports that sum as its residual. A radial slab, always checked in float64,
+            raises RuntimeError (AK_E_SHAPE) while this is set.
 
     Raises:
         RuntimeError: If the library is not available or rejects the options (AK_E_SHAPE for
@@ -527,6 +528,16 @@ def _solve_from(
     return report
 
 
+def _check_certified(slab_id: int, report, tolerance: float) -> None:
+    """Raise RuntimeError unless the float64 residual of report is within tolerance."""
+    if not report.residual <= tolerance:
+        stats = slab_stats(slab_id)
+        raise RuntimeError(
+            f"Metal slab solve not certified: class {stats.worst_class} keeps a residual "
+            f"{report.residual:.3e} > tolerance {tolerance:.1e} (float64, after {REFINEMENTS} refinements)"
+        )
+
+
 def slab_solve(
     slab_id: int,
     intensity,
@@ -589,14 +600,8 @@ def slab_solve(
             deviation.ctypes.data,
             chi.ctypes.data,
         )
-    if not report.residual <= tolerance:
-        stats = slab_stats(slab_id)
-        raise RuntimeError(
-            f"Metal slab solve not certified: class {stats.worst_class} keeps a residual "
-            f"{report.residual:.3e} > tolerance {tolerance:.1e} (float64, after {REFINEMENTS} refinements)"
-        )
-    else:
-        return native._slab_solution(chi, deviation, report)
+    _check_certified(slab_id, report, tolerance)
+    return native._slab_solution(chi, deviation, report)
 
 
 def slab_solve_device(
@@ -676,22 +681,16 @@ def slab_solve_device(
         )
     )
     native._check_status("ak_slab_solve_device", status)
-    if not report.residual <= tolerance:
-        stats = slab_stats(slab_id)
-        raise RuntimeError(
-            f"Metal slab solve not certified: class {stats.worst_class} keeps a residual "
-            f"{report.residual:.3e} > tolerance {tolerance:.1e} (float64, after {REFINEMENTS} refinements)"
-        )
-    else:
-        return DeviceSlabSolution(
-            float(report.residual),
-            float(report.tau),
-            int(report.operator_calls),
-            int(report.formed_classes),
-            int(report.checked_classes),
-            int(report.sweep_bytes),
-            np.array(report.stage_ms),
-        )
+    _check_certified(slab_id, report, tolerance)
+    return DeviceSlabSolution(
+        float(report.residual),
+        float(report.tau),
+        int(report.operator_calls),
+        int(report.formed_classes),
+        int(report.checked_classes),
+        int(report.sweep_bytes),
+        np.array(report.stage_ms),
+    )
 
 
 def slab_fine_chi(

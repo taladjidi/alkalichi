@@ -49,8 +49,8 @@ uv rebuilds the library when one of its `[tool.uv] cache-keys` changes: a file u
 
 `uv run python -c "import alkalichi.native as n; print(n.available())"` prints `False` when
 the library is missing, fails to load, reports another ABI version (a warning names it and
-the expected one), lacks its LAPACK routines or lacks its XLA FFI handlers (a stale build:
-`uv sync --reinstall-package alkalichi` rebuilds it). {func}`~alkalichi.table.build_chi_table`
+the expected one) or lacks its LAPACK routines (`uv sync --reinstall-package alkalichi`
+rebuilds it). {func}`~alkalichi.table.build_chi_table`
 then uses the slower `"direct"` method, which gives the same $\chi$.
 
 ## Checks

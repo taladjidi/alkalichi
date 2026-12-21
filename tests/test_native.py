@@ -1322,3 +1322,20 @@ def test_stale_abi_disables_library(stale_library, monkeypatch):
         f"reports ABI version {STALE_ABI_VERSION}, alkalichi expects {native.ABI_VERSION}"
         in message
     )
+
+
+def test_unloadable_library_warns_once(tmp_path, monkeypatch):
+    """A library that does not load is not used: available() warns once and is False."""
+    path = tmp_path / f"{native.LIBRARY}.so"
+    path.write_bytes(b"not a library")
+    monkeypatch.setattr(native, "_library_path", lambda name: path)
+    native._load.cache_clear()
+    try:
+        with pytest.warns(UserWarning) as record:
+            assert not native.available()
+            assert not native.available()
+    finally:
+        monkeypatch.undo()
+        native._load.cache_clear()
+    assert len(record) == 1
+    assert str(path) in str(record[0].message)
