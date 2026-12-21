@@ -289,8 +289,10 @@ The size is set in two steps.
    $10^4$ and $3 \times 10^5$ W/m². The table builders therefore compare $\chi(I)$, from
    the pole table at 64 intensities per decade, on the mesh of $n$ nodes and on the mesh
    of $2n - 1$ nodes (the same nodes plus the midpoints in $t$), and double the mesh while
-   the two differ by more than the tolerance. The check needs the native pole table;
-   without it (extension not built, excitation transfer on) the default stays uniform.
+   the two differ by more than the tolerance. The check runs with
+   the excitation transfer off, and its mesh also serves the transfer. It needs the native pole
+   table: without it (extension not built, fine-structure levels on, or a basis whose pole
+   rank is below {func}`alkalichi.native.min_rank`) the default stays uniform.
 
 | Detuning from `F2_F3p` | Uniform | Default |
 |---|---|---|

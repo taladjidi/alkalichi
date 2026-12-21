@@ -15,7 +15,7 @@ from jax.typing import ArrayLike
 from alkalichi import native
 from alkalichi.basis import Basis, build_basis
 from alkalichi.constants import DEFAULT_DETUNING_REFERENCE, DETUNING_REFERENCES
-from alkalichi.doppler import VoigtTarget, doppler_mesh, uniform_mesh, velocity_mesh
+from alkalichi.doppler import VoigtTarget, doppler_mesh, uniform_mesh, velocity_meshes
 from alkalichi.liouvillian import SuperOperators, _superoperators
 from alkalichi.precision import get_precision
 from alkalichi.steady import SOLVER_PRECISION, check_transfer_line, solver_precision
@@ -210,8 +210,8 @@ def doppler_tolerance(wavelength: float) -> float:
 
 
 def _pole_checkable(basis: Basis, sup: SuperOperators, line: str, rates: Rates) -> bool:
-    """Whether the native pole table can evaluate chi(I) here: built, no excitation transfer, rank at least native.min_rank()."""
-    if not native.available() or rates.transfer_field is not None:
+    """Whether the native pole table can check a mesh here: built, no fine-structure levels, rank at least native.min_rank()."""
+    if not native.available() or rates.fine_structure is not None:
         return False
     else:
         rank = native.plan_rank(native.plan(sup, line, basis))
@@ -229,23 +229,19 @@ def _mesh_chi(
 def _checked_mesh(
     target: VoigtTarget, intensities: np.ndarray, pole: dict
 ) -> tuple[np.ndarray, np.ndarray]:
-    """velocity_mesh of the target, doubled until chi(I) agrees with the next doubling within the tolerance.
+    """The first of doppler.velocity_meshes whose chi(I) agrees with the next one's within the tolerance.
 
-    velocity_mesh sizes the graded mesh on chi(0). At high intensity a light-shifted feature
-    of width gamma_perp / (k u) can sit between the poles (Rb87 D2 at +6.8 GHz from F2_F3p,
-    1e4 to 3e5 W/m^2), which chi(0) does not see: chi(I) on the mesh of n nodes is compared
-    with the mesh of 2 n - 1 nodes (the same nodes plus the midpoints), and the finer one is
-    taken while they differ by more than target.tolerance. The loop ends at the uniform mesh.
+    The graded mesh is sized on chi(0). At high intensity a light-shifted feature of width
+    gamma_perp / (k u) can sit between the poles (Rb87 D2 at +6.8 GHz from F2_F3p, 1e4 to
+    3e5 W/m^2), which chi(0) does not see: chi(I) on the mesh of n nodes is compared with the
+    mesh of 2 n - 1 nodes (the same nodes plus the midpoints), and the finer one is taken
+    while they differ by more than target.tolerance. The loop ends at the uniform mesh.
     """
-    limit = uniform_mesh([target])[0].size
-    mesh = velocity_mesh([target])
-    if mesh[0].size >= limit:
-        return mesh
-    chi = _mesh_chi(mesh, intensities, pole)
-    doublings = 0
-    while mesh[0].size < limit:
-        doublings += 1
-        finer = velocity_mesh([target], doublings)
+    meshes = velocity_meshes([target])
+    mesh, chi = next(meshes), None
+    for finer in meshes:
+        if chi is None:
+            chi = _mesh_chi(mesh, intensities, pole)
         finer_chi = _mesh_chi(finer, intensities, pole)
         if np.max(np.abs(finer_chi - chi)) <= target.tolerance:
             return mesh
@@ -267,9 +263,13 @@ def _velocity_mesh(
 
     The default is the graded mesh of _checked_mesh where the native pole table can check it
     (_pole_checkable), else the uniform mesh of default_velocity_points. The check runs at
-    MESH_CHECK_POINTS_PER_DECADE over intensity_range and with rates.trapping at 0, so it
-    depends neither on the table's own grid density nor on the trapping rate: the coarse
-    tables of a trapped table get the mesh of its R = 0 table.
+    MESH_CHECK_POINTS_PER_DECADE over intensity_range, with rates.trapping at 0 and the
+    excitation transfer off, so it depends neither on the table's own grid density nor on
+    those rates: the coarse tables of a trapped table get the mesh of its R = 0 table. With
+    the transfer on, chi(I) on that mesh stays within the tolerance of the uniform one: Rb87 D2
+    at 150 C, tier-1 rates at a 2.23 mm waist, 1 to 1e6 W/m^2, ten detunings from -1.5 to
+    +7.3 GHz from F2_F3p, the worst (-1.5 GHz) at 0.99 of the tolerance (2026-12-21). Another
+    cell needs its own check, against an explicit n_velocity.
 
     Args:
         n_velocity: Node count of the uniform mesh, or None for the default.
@@ -297,7 +297,9 @@ def _velocity_mesh(
             "sup": sup,
             "line": line,
             "delta": delta,
-            "rates": rates._replace(trapping=0.0),
+            "rates": rates._replace(
+                trapping=0.0, transfer_rates=0.0, transfer_field=None
+            ),
         }
         return _checked_mesh(target, intensities, pole)
 
@@ -664,9 +666,8 @@ def build_chi_table(
             precision: "float32" runs the native float32 kernels, the others float64.
         trapping_factor: Trapping factor f_F, 0 <= f_F < 1, of the radiation-trapping
             closure R_trap,F <a_F> = f_F Gamma (p <e_F> + (1 - p) x trapping-excited emission)
-            (susceptibility.trapping_fixed_point, p the redistributed share of
-            rates.redistributed_share; net uptake of the trapped light of F,
-            susceptibility.TrappingBalance), solved at every intensity
+            (p the redistributed share of rates.redistributed_share; net uptake of the
+            trapped light of F, susceptibility.TrappingBalance), solved at every intensity
             (susceptibility.trapping_fixed_point): one per ground F in ascending F, (n_F,),
             or a scalar for the same on every F; 0 (default) leaves rates.trapping as given.
             Not recorded in the table, like rates.

@@ -69,6 +69,11 @@ GRADED_VELOCITY = {
     -1e9: 99,
     6.8e9: 465,
 }  # measured, Zeeman; graded default classes, where the trapezoid takes 1701, 1687 and 1315; at +6.8 GHz the chi(I) check doubled the mesh
+TRANSFER_DETUNINGS = (0.0, -1e9)  # Hz; on resonance and on the flank of the F=2 line
+TRANSFER_DENSITY = 3  # nodes per decade of the transfer tables, solved node by node
+UNIFORM_VELOCITY = (
+    1701  # classes; the trapezoid of 0 GHz, the largest of the default meshes
+)
 MESH_DETUNING = -0.25e9  # Hz; near resonance, where the default mesh is graded
 TRAPPING_DETUNING = 6.8e9  # Hz; the F=1 line, where the chi(I) check doubles the mesh
 TRAPPING_PAIR = (1e6, 2e6)  # s^-1 per ground F; any nonzero pair
@@ -318,6 +323,26 @@ def test_default_mesh_ignores_trapping():
     held = _mesh_call(TRAPPING_DETUNING, trapped)
     np.testing.assert_array_equal(held[0], free[0])
     np.testing.assert_array_equal(held[1], free[1])
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("detuning", TRANSFER_DETUNINGS)
+def test_default_mesh_with_transfer(detuning):
+    """With the excitation transfer on the default mesh is the graded one of the transfer off, and chi(I) meets the uniform one's."""
+    rates = collision_rates(ZEEMAN, "D2", T_OWNER, WAIST, transfer=True)
+    build = {
+        "rates": rates,
+        "points_per_decade": TRANSFER_DENSITY,
+        "devices": CPU[:1],
+    }
+    table = build_chi_table(T_OWNER, WAIST, detuning, **build)
+    uniform = build_chi_table(
+        T_OWNER, WAIST, detuning, n_velocity=UNIFORM_VELOCITY, **build
+    )
+    tolerance = doppler_tolerance(ZEEMAN.wavelength["D2"])
+    assert table.n_velocity == GRADED_VELOCITY[detuning]
+    assert abs(table.chi_zero - uniform.chi_zero) <= tolerance
+    assert np.max(np.abs(table.chi - uniform.chi)) <= tolerance
 
 
 @pytest.mark.parametrize(

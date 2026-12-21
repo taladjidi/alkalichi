@@ -32,6 +32,7 @@ from alkalichi.susceptibility import (
     susceptibility,
     transfer_fixed_point,
 )
+from alkalichi.table import doppler_tolerance
 from conftest import (
     OWNER_POWER,
     OWNER_TEMPERATURE as TEMPERATURE,
@@ -74,6 +75,12 @@ LINEARISATION_REFINEMENT = (
 )
 LINEARISATION_ORDER_FLOOR = 8  # least error(full) / error(refined); exact second order gives 16, measured minimum 15.7
 LINEARISATION_ROUNDING = 1e-13  # error(refined) below which the ratio is rounding; measured minimum 1.5e-12 (trace, node 2), no array skipped
+MESH_DETUNING = -0.25e9  # Hz; near resonance, where the default mesh is graded
+UNIFORM_VELOCITIES = (
+    1687  # classes; the trapezoid's default at MESH_DETUNING (test_table.py)
+)
+MESH_SHIFTS = ((0.0, 1.0), (0.2, 1.0), (0.0, 1.5))  # as SHIFTS: the reference, x_1, Y
+FIELD_ATOL = 1e-12  # mean field per atom, graded against uniform mesh; measured 3.2e-14 (M3 Max, 2026-12-21)
 DARK_ATOL = 1e-12  # closed mu of a dark slab against the dark field, per atom; measured 0 native and jax
 RADIAL_METHODS = [
     pytest.param(
@@ -107,6 +114,19 @@ def transfer_table(use_reflection: bool = True):
         local_rate=transit_rate(),
         n_velocity=VELOCITIES,
         use_reflection=use_reflection,
+        **TABLE_GRID,
+    )
+
+
+@functools.cache
+def mesh_table(n_velocity: int | None):
+    """Pumping table with the transfer at MESH_DETUNING on n_velocity uniform classes, or on the default mesh."""
+    return build_pumping_table(
+        TEMPERATURE,
+        MESH_DETUNING,
+        rates=rates_on(),
+        local_rate=transit_rate(),
+        n_velocity=n_velocity,
         **TABLE_GRID,
     )
 
@@ -240,6 +260,34 @@ def _relative_gaps(
         float(np.max(np.abs(a - b)) / np.max(np.abs(c)))
         for a, b, c in zip(first, second, scale, strict=True)
     ]
+
+
+def _local_response(table, node: int, field: np.ndarray) -> tuple[complex, np.ndarray]:
+    """Chi and mean fields of the node's local populations, -S^-1 source per class, at a mean field (n_levels,)."""
+    generator, readout, trace, rows = _linear_arrays(table, node, field)
+    source = np.broadcast_to(table.source, readout.shape)[..., None]
+    populations = np.linalg.solve(generator, -source)[..., 0]
+    populations /= np.einsum("vg,vg->v", trace, populations)[:, None]
+    return (
+        np.einsum("vg,vg->", readout, populations),
+        np.einsum("vlg,vg->l", rows, populations),
+    )
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("shift", MESH_SHIFTS)
+def test_transfer_table_default_mesh(shift):
+    """The graded default mesh gives the uniform one's chi and mean fields, at the reference field and, through the derivatives, away from it."""
+    graded = mesh_table(None)
+    uniform = mesh_table(UNIFORM_VELOCITIES)
+    assert graded.n_velocity < uniform.n_velocity // 10
+    tolerance = doppler_tolerance(uniform.wavelength)
+    for node in LINEARISATION_NODES:
+        field = _shifted(uniform.transfer.reference[node], *shift)
+        chi, mean = _local_response(graded, node, field)
+        expected_chi, expected_mean = _local_response(uniform, node, field)
+        assert abs(chi - expected_chi) <= tolerance
+        np.testing.assert_allclose(mean, expected_mean, rtol=0, atol=FIELD_ATOL)
 
 
 def _refined_shift(step: float, factor: float) -> tuple[float, float]:

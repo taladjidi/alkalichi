@@ -1,7 +1,7 @@
 """Doppler quadrature on a Gaussian velocity weight, in numpy: uniform trapezoid and graded (sinh-map) trapezoid meshes."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -212,36 +212,41 @@ def graded_points(targets: Sequence[VoigtTarget], limit: int) -> int | None:
     return None
 
 
-def velocity_mesh(
-    targets: Sequence[VoigtTarget], doublings: int = 0
-) -> tuple[np.ndarray, np.ndarray]:
-    """Default Doppler mesh of one or more lines: graded near resonance, uniform when that is smaller.
+def velocity_meshes(
+    targets: Sequence[VoigtTarget],
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """The graded mesh of one or more lines and its doublings, then the uniform mesh.
 
-    The uniform candidate is uniform_mesh. The graded candidate is graded_mesh on the
-    targets' poles with graded_points nodes: chi(0) is checked against its exact closed form
-    (voigt_error). chi(0) does not bound the error at high intensity, where a light-shifted
-    feature can sit away from the poles: a table builder checks its own chi(I) by asking for
-    the mesh at doublings + 1 (each doubling takes n to 2 n - 1, the same nodes plus the
-    midpoints in t) and comparing. Once the doubled size reaches the uniform count, the
-    uniform mesh is returned.
+    The graded mesh is graded_mesh on the targets' poles with graded_points nodes: chi(0) is
+    checked against its exact closed form (voigt_error). chi(0) does not bound the error at
+    high intensity, where a light-shifted feature can sit away from the poles: a table builder
+    compares its own chi(I) on two consecutive meshes. Each doubling takes n to 2 n - 1, the
+    same nodes plus the midpoints in t; uniform_mesh ends the sequence in place of the first
+    size that reaches its own.
 
     Args:
-        targets: The weak-field chi(0) of each line the mesh serves, with its tolerance.
-        doublings: Times the graded size is doubled.
+        targets: The weak-field chi(0) of each line the meshes serve, with its tolerance.
 
-    Returns:
+    Yields:
         Nodes x and weights w.
 
     Raises:
         ValueError: If no uniform mesh up to MAX_POINTS meets a target (velocity_points).
     """
-    coarse = uniform_mesh(targets)
-    base = graded_points(targets, coarse[0].size)
-    n_points = None if base is None else ((base - 1) << doublings) + 1
-    if n_points is None or n_points >= coarse[0].size:
-        return coarse
-    else:
-        return graded_mesh(n_points, *_mesh_poles(targets))
+    uniform = uniform_mesh(targets)
+    limit = uniform[0].size
+    n_points = graded_points(targets, limit)
+    if n_points is not None:
+        poles, width = _mesh_poles(targets)
+        while n_points < limit:
+            yield graded_mesh(n_points, poles, width)
+            n_points = 2 * n_points - 1
+    yield uniform
+
+
+def velocity_mesh(targets: Sequence[VoigtTarget]) -> tuple[np.ndarray, np.ndarray]:
+    """Default Doppler mesh of one or more lines, the first of velocity_meshes: graded near resonance, uniform when that is smaller."""
+    return next(velocity_meshes(targets))
 
 
 def quadrature_error(

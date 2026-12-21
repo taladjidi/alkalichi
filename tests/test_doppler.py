@@ -10,6 +10,7 @@ from alkalichi.doppler import (
     doppler_mesh,
     quadrature_error,
     velocity_mesh,
+    velocity_meshes,
     velocity_points,
 )
 from scipy.special import wofz
@@ -36,9 +37,6 @@ GRADED_RATIO = 10  # trapezoid / graded nodes, at least; measured 2051 / 79 (0 H
 GRADED_MOMENT_ATOL = 1e-8
 NEST_ATOL = 1e-9  # x; the map inversion is good to GRADED_INVERSE_ATOL = 1e-10
 NEST_RTOL = 1e-6  # nodes agree to 1e-10 and the weight varies on the scale y = 0.0227
-DOUBLINGS_TO_UNIFORM = (
-    5  # the graded size, about 130, times 2^5 exceeds the 2051-node trapezoid
-)
 WING_CENTRE_HZ = -2e9  # Hz; in the wing the trapezoid is smaller and stays the default
 GRID_SPAN = (-3e9, 3e9)  # Hz; laser detunings of the convolution check
 GRID_POINTS_PER_WIDTH = 8  # grid nodes per half width; the docs use 2 (7.2e-6 relative)
@@ -161,17 +159,20 @@ def test_convolution_grid_invalid(step, width, span):
 def test_velocity_mesh_doubling_nests(centre_hz):
     """One doubling gives 2 n - 1 nodes: the nodes of the mesh of n, with half their weight, and the midpoints in t."""
     target = _unit_target(centre_hz)
-    base = velocity_mesh([target])
-    finer = velocity_mesh([target], 1)
+    meshes = velocity_meshes([target])
+    base, finer = next(meshes), next(meshes)
     assert finer[0].size == 2 * base[0].size - 1
     np.testing.assert_allclose(finer[0][::2], base[0], rtol=0, atol=NEST_ATOL)
     np.testing.assert_allclose(finer[1][::2], base[1] / 2, rtol=NEST_RTOL, atol=0)
 
 
-def test_velocity_mesh_doubled_to_uniform():
-    """Doubled until it reaches the uniform count, the mesh is the uniform trapezoid."""
+def test_velocity_meshes_end_at_the_uniform_mesh():
+    """The doublings grow and stay below the uniform count; the uniform trapezoid ends them."""
     target = _unit_target(0.0)
-    x, w = velocity_mesh([target], DOUBLINGS_TO_UNIFORM)
+    *graded, (x, w) = velocity_meshes([target])
+    sizes = [mesh[0].size for mesh in graded]
+    assert len(sizes) > 1
+    assert sizes == sorted(set(sizes)) and sizes[-1] < x.size
     expected = doppler_mesh(velocity_points(*target))
     np.testing.assert_array_equal(x, expected[0])
     np.testing.assert_array_equal(w, expected[1])
