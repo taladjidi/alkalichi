@@ -33,14 +33,18 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     START_SCALE_RANGE,
     SUMS_HELD,
+    TRAPPING_JACOBIAN_SLAB_SHARE,
     TRAPPING_NODE_STRETCH,
     TRAPPING_PHOTON_NODES,
+    TRAPPING_SLAB_SHARE,
     SlabState,
     Transport,
     TrappingClosure,
     _annulus_mean,
+    _backtracked,
     _contracted_rows,
     _deviations,
+    _difference_jacobian,
     _drive_norms,
     _extrapolate,
     _extrapolation_coefficients,
@@ -50,6 +54,7 @@ from alkalichi.nonlocal_chi import (
     _node_values,
     _photon_radii,
     _photon_side,
+    _positive_start,
     _radial_start,
     _slab_data,
     _solve,
@@ -172,6 +177,8 @@ MARCH_SLABS = (
 WARM_RTOL = (
     1e-9  # chi from any start against the cold chi, at _convolutions' tolerance 1e-10
 )
+OUT_OF_TABLE_SLOPE = 0.1  # residual slope below the threshold of _OutOfTableClosure
+STUB_RESIDUAL_SLOPE = 2.0  # residual slope of _RecordingClosure
 WRONG_STATE_WINDOW = (
     8  # pixels per side of the plane window of the wrong-shape state test
 )
@@ -1340,6 +1347,102 @@ def test_plane_preclosure_reaches_the_difference_fixed_point(trapped, method, re
     )
     evaluations = _assert_difference_fixed_point(trapped, method, chi, state.trapping)
     assert state.trapping.evaluations < evaluations
+
+
+class _FakeTrapped:
+    """The rate_max of _OutOfTableClosure's photon side."""
+
+    def __init__(self, rate_max):
+        self.rate_max = rate_max
+
+
+class _FakePhoton:
+    """The trapped table of _OutOfTableClosure's photon side."""
+
+    def __init__(self, rate_max):
+        self.trapped = _FakeTrapped(rate_max)
+
+
+class _OutOfTableClosure:
+    """Residual OUT_OF_TABLE_SLOPE x unknowns, raising ValueError above rate_max."""
+
+    def __init__(self, rate_max):
+        self.photon = _FakePhoton(rate_max)
+        self.evaluations = 0
+
+    def residual(self, unknowns):
+        self.evaluations += 1
+        if np.all(
+            np.exp(np.asarray(unknowns, dtype=float)) <= self.photon.trapped.rate_max
+        ):
+            return OUT_OF_TABLE_SLOPE * np.asarray(unknowns, dtype=float)
+        raise ValueError("rate above rate_max")
+
+
+def test_backtracked_shrinks_through_an_out_of_table_step():
+    """A step above rate_max shrinks, as a non-positive Phi does; rate_max = e, so ln 1 is the edge."""
+    closure = _OutOfTableClosure(math.e)
+    step, new = _backtracked(closure, np.array([0.0]), np.array([1.0]), np.array([2.0]))
+    np.testing.assert_array_equal(step, [1.0])
+    np.testing.assert_array_equal(new, [0.1])
+
+
+def test_positive_start_shrinks_through_an_out_of_table_start():
+    closure = _OutOfTableClosure(math.e)
+    unknowns, residual = _positive_start(closure, np.array([1.0 - np.log(0.5)]))
+    np.testing.assert_array_equal(unknowns, [1.0])
+    np.testing.assert_array_equal(residual, [0.1])
+
+
+def test_positive_start_raises_when_every_scaling_stays_above_rate_max():
+    """All 11 scalings above rate_max give a RuntimeError naming rate_max, not a non-positive Phi."""
+    closure = _OutOfTableClosure(math.e)
+    with pytest.raises(RuntimeError, match="above rate_max"):
+        _positive_start(closure, np.array([12.0 * np.log(2.0)]))
+    assert closure.evaluations == 0
+
+
+def test_backtracked_raises_when_every_shrinking_stays_above_rate_max():
+    """A step of 2^11 shrinks to 2.0 at the last try, still above rate_max = e."""
+    closure = _OutOfTableClosure(math.e)
+    with pytest.raises(RuntimeError, match="no step lowers"):
+        _backtracked(closure, np.array([0.0]), np.array([1.0]), np.array([2048.0]))
+    assert closure.evaluations == 0
+
+
+class _RecordingClosure:
+    """Residual STUB_RESIDUAL_SLOPE x unknowns; records the slab share of each residual/evaluate call."""
+
+    def __init__(self):
+        self.photon = _FakePhoton(math.e**2)
+        self.residual_shares = []
+        self.evaluate_shares = []
+
+    def residual(self, unknowns, slab_share=TRAPPING_SLAB_SHARE):
+        self.residual_shares.append(slab_share)
+        self.evaluate(unknowns, slab_share=slab_share)
+        return STUB_RESIDUAL_SLOPE * np.asarray(unknowns, dtype=float)
+
+    def evaluate(self, unknowns, slab_share=TRAPPING_SLAB_SHARE):
+        self.evaluate_shares.append(slab_share)
+
+
+def test_difference_jacobian_columns_use_the_loose_slab_share():
+    """Jacobian columns run at TRAPPING_JACOBIAN_SLAB_SHARE; the re-evaluation at unknowns stays tight."""
+    closure = _RecordingClosure()
+    unknowns = np.array([0.5, -0.25])
+    jacobian = _difference_jacobian(closure, unknowns, closure.residual(unknowns))
+    assert (
+        closure.residual_shares
+        == [TRAPPING_SLAB_SHARE] + [TRAPPING_JACOBIAN_SLAB_SHARE] * 2
+    )
+    assert closure.evaluate_shares == [
+        TRAPPING_SLAB_SHARE,
+        TRAPPING_JACOBIAN_SLAB_SHARE,
+        TRAPPING_JACOBIAN_SLAB_SHARE,
+        TRAPPING_SLAB_SHARE,
+    ]
+    np.testing.assert_allclose(jacobian, STUB_RESIDUAL_SLOPE * np.eye(2))
 
 
 def test_plane_preclosure_falls_back_to_differences(trapped):

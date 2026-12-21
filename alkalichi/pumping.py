@@ -1948,6 +1948,11 @@ def build_trapped_table(
 ) -> TrappedTable:
     """The R = 0 PumpingTable plus its trapping corrections on count x count Chebyshev rate nodes.
 
+    A count below TRAPPING_NODES silently gives a table whose interpolated generator
+    can make a trapped slab singular: at 9 nodes the slab fails at -0.25 GHz
+    (../NLSE_tangui_fix_specs/trapped_m025_2026-12-19/FINDINGS.md). Do not use one
+    below TRAPPING_NODES without re-checking the slab on the table.
+
     Every coarse table is the pumping table at rates.trapping = [R_a, R_b] on the Doppler mesh
     of the R = 0 table (the mesh does not depend on the trapping rates); each must also reduce
     like it.

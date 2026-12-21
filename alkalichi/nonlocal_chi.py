@@ -94,6 +94,7 @@ TRAPPING_CLOSURE_ITERATIONS = (
 )
 TRAPPING_SLAB_SHARE = 1e-2  # slab tolerance inside a trapped closure over chi_map's tolerance, the closure's: at 1e-7 the slab noise in ln Phi on the record march is 1.9e-7 native (its float32 basis, NATIVE_DEVIATION_FLOOR in tests/test_pumping.py), 2.7e-7 jax, under 1/30 of the closure's 1e-5 (s3-record-native.log, s3-record-jax.log); the JAX GMRES stalls near 1e-8
 TRAPPING_JACOBIAN_STEP = 1e-3  # finite-difference step in ln R of the closure's Jacobian columns (_difference_jacobian)
+TRAPPING_JACOBIAN_SLAB_SHARE = 1e-1  # slab share of the FD Jacobian columns' evaluations in _difference_jacobian, against TRAPPING_SLAB_SHARE for Broyden and warm steps: the columns only seed the quasi-Newton iteration. Full cold trapped chi_map, plane 64^2, 8 photon nodes, 423.15 K, -2e9 Hz, 5 W, native, CUDA box 2026-12-20 (l5_fd_jacobian_2026-12-20/probe_fd_convergence.py): share 1e-1 closes in 1.95 s / 12 evaluations against 4.98 s / 12 tight, chi within 1.9e-6 of the contrast and the same residual; shares 3e-1 and 1.0 are slower (2.04 s / 13, 2.31 s / 15) with no accuracy gain. Measured on native only: the fixed point is protected by the tight Broyden residuals, so a looser Jacobian can cost iterations or fail to start, not accuracy
 TRAPPING_BACKTRACKS = 10  # shrinkings of a closure step, or of the start rates, before RuntimeError (_backtracked, _positive_start): down to 1e-3 of them
 TRANSFER_ANDERSON_DEPTH = (
     3  # earlier iterates in the closure's Anderson mixing (design_main.md 3)
@@ -1966,7 +1967,8 @@ def chi_map(
             its history may mix methods.
         tolerance: Relative residual of the linear solve. On a trapped medium the closure's
             tolerance, max |ln Phi_F - ln R_F|; its slab solves run at TRAPPING_SLAB_SHARE x
-            tolerance.
+            tolerance, except the finite-difference Jacobian columns, at
+            TRAPPING_JACOBIAN_SLAB_SHARE x tolerance.
         method: "native", "cuda", "metal" or "jax" ("native" or "jax" on a trapped medium);
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
@@ -2777,14 +2779,20 @@ class _Closure:
     slab_seconds: float = 0.0
     photon_seconds: float = 0.0
 
-    def evaluate(self, unknowns: np.ndarray) -> _Evaluation:
+    def evaluate(
+        self, unknowns: np.ndarray, slab_share: float = TRAPPING_SLAB_SHARE
+    ) -> _Evaluation:
         """The _closure_evaluation at the unknowns, kept as the latest."""
-        self.last = _closure_evaluation(self, np.asarray(unknowns, dtype=float))
+        self.last = _closure_evaluation(
+            self, np.asarray(unknowns, dtype=float), slab_share=slab_share
+        )
         return self.last
 
-    def residual(self, unknowns: np.ndarray) -> np.ndarray:
+    def residual(
+        self, unknowns: np.ndarray, slab_share: float = TRAPPING_SLAB_SHARE
+    ) -> np.ndarray:
         """The residual ln Phi(R) - ln R at R = exp(unknowns), flattened (n_F n_k,)."""
-        evaluation = self.evaluate(unknowns)
+        evaluation = self.evaluate(unknowns, slab_share=slab_share)
         with np.errstate(
             divide="ignore", invalid="ignore"
         ):  # Phi <= 0: non-finite, backtracked
@@ -3299,7 +3307,9 @@ def _photon_rates(
     return gross, bleach
 
 
-def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
+def _closure_evaluation(
+    closure: _Closure, unknowns: np.ndarray, slab_share: float = TRAPPING_SLAB_SHARE
+) -> _Evaluation:
     """One evaluation: the slab at R = exp(unknowns), warm from the latest, and its photon side."""
     medium, photon = closure.medium, closure.photon
     rates = np.exp(unknowns).reshape(photon.thermal.size, -1)
@@ -3317,7 +3327,7 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
         closure.intensity,
         tables,
         start,
-        TRAPPING_SLAB_SHARE * closure.tolerance,
+        slab_share * closure.tolerance,
     )
     match closure.method:
         case "jax":
@@ -3496,17 +3506,40 @@ def _preclosed_unknowns(
         return _closed_unknowns(closure, start, None)
 
 
+def _jacobian_column(
+    closure: _Closure, unknowns: np.ndarray, residual: np.ndarray, unit: np.ndarray
+) -> np.ndarray:
+    """One finite-difference column of the closure's residual along unit.
+
+    The probe shrinks by TRAPPING_BACKTRACK while its rates are above rate_max,
+    so a base just under rate_max still yields a column.
+    """
+    width = TRAPPING_JACOBIAN_STEP
+    for _ in range(TRAPPING_BACKTRACKS + 1):
+        probe = unknowns + width * unit
+        if not _above_rate_max(closure.photon.trapped.rate_max, probe):
+            return (
+                closure.residual(probe, slab_share=TRAPPING_JACOBIAN_SLAB_SHARE)
+                - residual
+            ) / width
+        width *= TRAPPING_BACKTRACK
+    raise RuntimeError(
+        f"trapping closure: finite-difference probe above rate_max after "
+        f"{TRAPPING_BACKTRACKS} shrinkings ({closure.evaluations} evaluations)"
+    )
+
+
 def _difference_jacobian(
     closure: _Closure, unknowns: np.ndarray, residual: np.ndarray
 ) -> np.ndarray:
     """Forward differences of the closure's residual in each unknown, TRAPPING_JACOBIAN_STEP.
 
-    Each column is one evaluation, warm from the latest; the latest is then that at unknowns
-    again (one more evaluation), so that the closure's next step starts from its state.
+    Each column is one evaluation, warm from the latest, at TRAPPING_JACOBIAN_SLAB_SHARE;
+    the latest is then that at unknowns again (one more evaluation, at TRAPPING_SLAB_SHARE),
+    so that the closure's next step starts from its state.
     """
     columns = [
-        (closure.residual(unknowns + TRAPPING_JACOBIAN_STEP * unit) - residual)
-        / TRAPPING_JACOBIAN_STEP
+        _jacobian_column(closure, unknowns, residual, unit)
         for unit in np.eye(unknowns.size)
     ]
     closure.evaluate(unknowns)
@@ -3556,22 +3589,41 @@ def _closed_unknowns(
         )
 
 
+def _above_rate_max(rate_max: float, unknowns: np.ndarray) -> bool:
+    """Whether any rate exp(unknowns) is non-finite or above rate_max."""
+    with np.errstate(over="ignore"):  # a huge ln R is above rate_max, not an error
+        rates = np.exp(unknowns)
+    return bool(np.any(~np.isfinite(rates) | (rates > rate_max)))
+
+
 def _positive_start(
     closure: _Closure, start: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """The start ln R, its rates scaled by TRAPPING_BACKTRACK until Phi is positive, and its residual.
 
     Phi(R) can be <= 0 where R overshoots: the photon sources are the slab's emission less
-    its trapping-excited share (_photon_rates), and they turn negative.
+    its trapping-excited share (_photon_rates), and they turn negative. Rates above
+    rate_max are shrunk through without an evaluation, as for a non-positive Phi.
 
     Raises:
-        RuntimeError: If Phi is not positive after TRAPPING_BACKTRACKS shrinkings.
+        RuntimeError: If Phi is not positive, or the rates stay above rate_max,
+            after TRAPPING_BACKTRACKS shrinkings.
     """
+    above = False
     for count in range(TRAPPING_BACKTRACKS + 1):
         unknowns = start + count * np.log(TRAPPING_BACKTRACK)
+        if _above_rate_max(closure.photon.trapped.rate_max, unknowns):
+            above = True
+            continue
         residual = closure.residual(unknowns)
         if np.all(np.isfinite(residual)):
             return unknowns, residual
+    if above and closure.evaluations == 0:
+        raise RuntimeError(
+            f"trapping closure: start rates above rate_max at every scaling down to "
+            f"{TRAPPING_BACKTRACK}^{TRAPPING_BACKTRACKS} ({TRAPPING_BACKTRACKS + 1} attempts, "
+            f"no evaluations)"
+        )
     raise RuntimeError(
         f"trapping closure: Phi is not positive at the start rates scaled by up to "
         f"{TRAPPING_BACKTRACK}^{TRAPPING_BACKTRACKS} ({closure.evaluations} evaluations)"
@@ -3587,18 +3639,24 @@ def _backtracked(
 
     Raises:
         RuntimeError: If TRAPPING_BACKTRACKS shrinkings leave Phi non-positive (a non-finite
-            residual) or the residual's norm not below that at unknowns.
+            residual), the residual's norm not below that at unknowns, or the step's rates
+            above rate_max.
     """
     norm = np.linalg.norm(residual)
+    new = None
     for _ in range(TRAPPING_BACKTRACKS + 1):
-        new = closure.residual(unknowns + step)
-        if np.all(np.isfinite(new)) and np.linalg.norm(new) < norm:
+        if _above_rate_max(closure.photon.trapped.rate_max, unknowns + step):
+            new = None  # a rate above rate_max: shrink, as for a non-positive Phi
+        else:
+            new = closure.residual(unknowns + step)
+        if new is not None and np.all(np.isfinite(new)) and np.linalg.norm(new) < norm:
             return step, new
         step = step * TRAPPING_BACKTRACK
+    last = f"{np.linalg.norm(new):.3e}" if new is not None else "a rate above rate_max"
     raise RuntimeError(
         f"trapping closure: no step lowers the residual {norm:.3e} after "
         f"{TRAPPING_BACKTRACKS} shrinkings ({closure.evaluations} evaluations; "
-        f"the last gives {np.linalg.norm(new):.3e})"
+        f"the last gives {last})"
     )
 
 
@@ -3619,8 +3677,9 @@ def _trapped_chi_map(
     and Jacobian; else, on a lit plane grid, from the rates and Jacobian of a radial
     pre-closure (_preclosed_unknowns, falling back to the next); else from Phi(0) and a
     finite-difference Jacobian. The slab solves run at
-    TRAPPING_SLAB_SHARE x tolerance, the closure to tolerance in ln R; chi and the
-    deviation are those of the returned rates.
+    TRAPPING_SLAB_SHARE x tolerance, except the finite-difference Jacobian columns,
+    at TRAPPING_JACOBIAN_SLAB_SHARE x tolerance; the closure runs to tolerance in
+    ln R, and chi and the deviation are those of the returned rates.
 
     Raises:
         RuntimeError: If the closure does not converge in TRAPPING_CLOSURE_ITERATIONS
