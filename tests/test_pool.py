@@ -46,6 +46,7 @@ CASES = (
     "fork_worker_body",
     "fork_caller_body",
     "fork_during_job",
+    "environment",
 )
 
 

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfenv>
 #include <cstdint>
 #include <exception>
 #include <thread>
@@ -57,9 +58,13 @@ template <class F> struct ChunkJob {
     F& f;
     std::atomic<bool> failed{false};
     std::exception_ptr error; // the first exception; written by the thread that set failed
+    // The caller's rounding mode and flush-to-zero bits, set on every thread that runs items: on
+    // Linux a worker starts with those of its creator, and XLA's threads flush subnormals.
+    std::fenv_t environment;
 
     static void run(void* job, int32_t thread) noexcept {
         auto* j = static_cast<ChunkJob*>(job);
+        std::fesetenv(&j->environment);
         try {
             run_chunks(j->next, j->n_items, j->chunk, j->f, thread);
         } catch (...) {
@@ -101,6 +106,7 @@ template <class F> void parallel_for(int64_t n_items, int32_t n_threads, int64_t
     const auto n_spawn = static_cast<int32_t>(std::min<int64_t>(n_threads, n_chunks));
     std::atomic<int64_t> next{0};
     ChunkJob<F> job{next, n_items, chunk, f};
+    std::fegetenv(&job.environment);
     if (!Pool::try_run(n_spawn, &ChunkJob<F>::run, &job)) {
         run_spawned(job, n_spawn); // pool busy: this call's own threads
     }

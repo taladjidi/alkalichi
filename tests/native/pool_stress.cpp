@@ -2,6 +2,7 @@
 // Usage: pool_stress <case>; exit 0 on success. A deadlock shows up as the caller's timeout. Case
 // max_threads prints Pool::max_threads() instead.
 #include <atomic>
+#include <cfenv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,7 @@ constexpr int CHILD_THREADS = 8; // the child's first job: early workers start b
 constexpr int CHILD_ITEMS = 64;  // items of that job
 constexpr int SLEEPY_ITEMS = 8;  // items of a job whose idle workers fall asleep
 constexpr auto SLEEPY_ITEM_TIME = std::chrono::microseconds(300); // > SPIN_TIME (pool.cpp), 20 us
+constexpr int ENVIRONMENT_THREADS = 4; // threads of a job run in the caller's environment
 constexpr int SKIP_EXIT = 77; // exit status: the case cannot run here (test_pool.py skips it)
 
 // Runs one job; returns the number of violations (item not run exactly once, thread index out of
@@ -324,6 +326,37 @@ int fork_during_job_case() {
     return bad;
 }
 
+// Threads of one job that do not run in rounding mode `mode`; each takes exactly one item.
+int wrong_rounding(int mode) {
+    std::atomic<int> arrived{0};
+    std::atomic<int> bad{0};
+    parallel_for(ENVIRONMENT_THREADS, ENVIRONMENT_THREADS, 1, [&](int64_t, int32_t) {
+        ++arrived;
+        while (arrived < ENVIRONMENT_THREADS) {
+            std::this_thread::yield();
+        }
+        bad += std::fegetround() != mode;
+    });
+    return bad;
+}
+
+// The same check on threads spawned because the pool is busy.
+int busy_wrong_rounding(int mode) {
+    std::atomic<int> bad{0};
+    parallel_for(2, 2, 1, [&](int64_t, int32_t) { bad += wrong_rounding(mode); });
+    return bad;
+}
+
+// Items run in the caller's floating-point environment; its portable part is the rounding mode.
+int environment_case() {
+    int bad = wrong_rounding(FE_TONEAREST); // the workers start in the default mode
+    std::fesetround(FE_UPWARD);
+    bad += wrong_rounding(FE_UPWARD) + busy_wrong_rounding(FE_UPWARD);
+    std::fesetround(FE_TONEAREST);
+    bad += wrong_rounding(FE_TONEAREST);
+    return bad;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -358,6 +391,8 @@ int main(int argc, char** argv) {
         bad = fork_caller_body_case();
     } else if (std::strcmp(name, "fork_during_job") == 0) {
         bad = fork_during_job_case();
+    } else if (std::strcmp(name, "environment") == 0) {
+        bad = environment_case();
     } else if (std::strcmp(name, "max_threads") == 0) {
         std::printf("%d\n", Pool::max_threads());
         return 0;
