@@ -25,6 +25,8 @@
 // Each class's float32 problem is divided by its drive_scale (narrow_class): drive, warm start and
 // a correction's r over it, delta = drive_scale M y, so that no float32 square underflows.
 //
+// A plane slab starts each class from those solved before it (class_starts.h).
+//
 // A radial slab (a HODLR convolution) runs every class at once on the device (radial.h): float32
 // GMRES, float64 under AK_F64, every class checked in float64 and corrected, no margin.
 #include <algorithm>
@@ -389,7 +391,8 @@ void narrow_class(CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v, doubl
     narrow_drive(s, stream, v, s.drive_scale[static_cast<std::size_t>(v)]);
 }
 
-// Every class in T; returns whether every class meets the tolerance (always, but for AK_MIXED).
+// Every class in T, each started from those solved before it (class_starts.h); returns whether
+// every class meets the tolerance (always, but for AK_MIXED).
 template <class T>
 bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, StageClock& clock,
                    const double* initial, double* deviation, ak_slab_report& report) {
@@ -406,15 +409,23 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     const std::optional<double> margin =
         device_margin(mixed && options().certify == 0, p.tolerance);
     bool met = true;
+    Device<double> start = device<double>(n);
+    const int32_t top = start_cap(s.n_defect > 1 && !s.weights);
+    Device<float> differences = device<float>(top * n);
+    check(cudaMemsetAsync(differences.get(), 0, top * n * sizeof(float), stream));
+    const ClassStarts starts{start.get(), differences.get(), n, top};
+    int32_t order = 0;
     s.drive_scale.assign(static_cast<std::size_t>(s.n_velocity), 1.0);
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
+        clock.mark(STAGE_SETUP);
+        form_start(stream, starts, initial != nullptr ? initial + v * n : nullptr, order);
+        const bool zero = initial == nullptr && order == 0; // a cold class: no start to check
         T* x = nullptr;
         if constexpr (std::is_same_v<T, double>) {
             x = delta;
         } else {
             x = stored;
-            clock.mark(STAGE_SETUP);
             narrow_class(s, stream, sweeps, v, report.tau);
         }
         Krylov<T> kr{s,         stream, clock,
@@ -423,7 +434,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
                      nullptr,   y,      stored,
                      x,         delta,  report.stage_ms};
         const ClassResult result =
-            solve_class(kr, p, initial != nullptr ? initial + v * n : nullptr, report.tau,
+            solve_class(kr, p, zero ? nullptr : starts.start, report.tau,
                         mixed ? table_of<double>(s, v) : nullptr, rhs, margin);
         report.residual = worst(report.residual, result.residual);
         met = met && result.met;
@@ -431,6 +442,12 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
         report.operator_calls += kr.calls;
         report.formed_classes += kr.formed ? 1 : 0;
         report.sweep_bytes += kr.moved * n * static_cast<int64_t>(sizeof(T));
+        if (v + 1 < s.n_velocity) {
+            clock.mark(STAGE_SETUP);
+            double sums[START_SUMS];
+            advance_start(sweeps, stream, starts, delta, order, sums);
+            order = next_order(sums, v + 1, top, initial == nullptr);
+        }
     }
     return met;
 }

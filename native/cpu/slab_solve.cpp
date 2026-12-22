@@ -22,8 +22,8 @@
 // the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v) with E = Z^T A M Z formed per class from its
 // tables (block_matrix) and factored by LAPACK: A M Q V = V Hbar holds as before, so the cycle,
 // its formed residual and its rounding bound are unchanged; y keeps M^-1 delta and moves by Q V z.
-// Also ak_combine, the linear combination that forms a march start, in chunks of one huge page's
-// size.
+// A plane slab starts each class from those solved before it (class_starts.h). Also ak_combine, the
+// linear combination that forms a march start, in chunks of one huge page's size.
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "checks.h"
+#include "class_starts.h"
 #include "export.h"
 #include "hessenberg.h"
 #include "lapack.h"
@@ -693,8 +694,9 @@ std::vector<Lane> make_lanes(Slab& s, int64_t count, int64_t n, int64_t restart)
     return lanes;
 }
 
-// GMRES of class v on lane `lane`, its steps on `threads` threads.
-ClassResult solve_one(const Slab& s, const Classes& c, Lane& lane, int32_t threads, int64_t v) {
+// GMRES of class v on lane `lane` from `initial` (null: zero), its steps on `threads` threads.
+ClassResult solve_one(const Slab& s, const Classes& c, Lane& lane, int32_t threads, int64_t v,
+                      const double* initial) {
     const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
     Krylov kr{
         s,
@@ -706,26 +708,120 @@ ClassResult solve_one(const Slab& s, const Classes& c, Lane& lane, int32_t threa
         lane.stage_ms,
         lane.block,
         *lane.buffers};
-    const double* initial = c.initial != nullptr ? c.initial + v * packed : nullptr;
     const double residual = solve_class(kr, c.p, initial, c.tau);
     return {residual, kr.calls, kr.moved, kr.formed};
 }
 
-// Every class: one after another, each step on `threads` threads, with one lane; else up to one
-// class per lane at once, each on its lane's one thread.
+// The initial [n] of class v, null when the solve is cold.
+const double* class_initial(const Classes& c, int64_t v, int64_t n) {
+    return c.initial != nullptr ? c.initial + v * n : nullptr;
+}
+
+// The start of order `order` of the class whose initial is `initial` (null: 0) into c.start.
+void form_start(const ClassStarts& c, const double* initial, int32_t order, int32_t threads) {
+    parallel_for((c.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK, threads, 1, [&](int64_t chunk, int32_t) {
+        const int64_t end = std::min(c.n, (chunk + 1) * SWEEP_CHUNK);
+        for (int64_t e = chunk * SWEEP_CHUNK; e < end; ++e) {
+            c.start[e] = start_entry(c, e, initial != nullptr ? initial[e] : 0.0, order);
+        }
+    });
+}
+
+// The differences advanced by the solution of the class started at `order`, their squared norms in
+// sums [START_SUMS], added in chunk order: the same at any thread count.
+void advance_start(const ClassStarts& c, const double* solution, int32_t order, double* sums,
+                   int32_t threads) {
+    const int64_t chunks = (c.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK;
+    std::vector<double> partial(static_cast<std::size_t>(chunks * START_SUMS));
+    parallel_for(chunks, threads, 1, [&](int64_t chunk, int32_t) {
+        const int64_t end = std::min(c.n, (chunk + 1) * SWEEP_CHUNK);
+        double local[START_SUMS]{}; // one store per chunk: no false sharing of partial
+        for (int64_t e = chunk * SWEEP_CHUNK; e < end; ++e) {
+            advance_entry(c, e, solution[e], order, local);
+        }
+        std::copy(local, local + START_SUMS, partial.begin() + chunk * START_SUMS);
+    });
+    std::fill(sums, sums + START_SUMS, 0.0);
+    for (std::size_t i = 0; i < partial.size(); ++i) {
+        sums[i % START_SUMS] += partial[i];
+    }
+}
+
+// Bytes of a slab's class starts: one float64 start and `top` float32 differences of `packed`
+// entries.
+std::size_t start_bytes(int64_t packed, int32_t top) {
+    return static_cast<std::size_t>(packed) *
+           (sizeof(double) + static_cast<std::size_t>(top) * sizeof(float));
+}
+
+int32_t slab_start_cap(const Slab& s) { return start_cap(s.n_defect > 1 && !s.weights); }
+
+// The slab's class starts on its mapping (the last solve's when its size is the same); false if
+// memory cannot be had.
+bool map_starts(Slab& s) {
+    const std::size_t bytes = start_bytes(s.n_ground * s.pixels, slab_start_cap(s));
+    if (s.starts == nullptr || s.starts->bytes() != bytes) {
+        s.starts.reset();
+        s.starts = std::make_unique<Mapping>(bytes);
+    }
+    if (s.starts->data() == nullptr) {
+        s.starts.reset();
+        return false;
+    }
+    return true;
+}
+
+// The class starts laid out on the slab's mapping (map_starts).
+ClassStarts mapped_starts(const Slab& s) {
+    const int64_t packed = s.n_ground * s.pixels;
+    auto* start = static_cast<double*>(s.starts->data());
+    return {start, reinterpret_cast<float*>(start + packed), packed, slab_start_cap(s)};
+}
+
+// The classes of a slab without a matrix convolution, in order on one lane, each started from those
+// solved before it (class_starts.h).
+void solve_in_order(const Slab& s, const Classes& c, Lane& lane, int32_t threads,
+                    std::vector<ClassResult>& results) {
+    const int64_t packed = s.n_ground * s.pixels;
+    const ClassStarts starts = mapped_starts(s);
+    int32_t order = 0;
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        const Clock::time_point formed = Clock::now();
+        form_start(starts, class_initial(c, v, packed), order, threads);
+        lane.stage_ms[STAGE_SETUP] += elapsed_ms(formed);
+        const bool zero = c.initial == nullptr && order == 0; // a cold class: no start to check
+        results[static_cast<std::size_t>(v)] =
+            solve_one(s, c, lane, threads, v, zero ? nullptr : starts.start);
+        if (v + 1 < s.n_velocity) {
+            const Clock::time_point solved = Clock::now();
+            double sums[START_SUMS];
+            advance_start(starts, c.deviation + v * packed, order, sums, threads);
+            order = next_order(sums, v + 1, starts.top, c.initial == nullptr);
+            lane.stage_ms[STAGE_SETUP] += elapsed_ms(solved);
+        }
+    }
+}
+
+// Every class: without a matrix convolution one after another (solve_in_order); else one after
+// another, each step on `threads` threads, with one lane, or up to one class per lane at once, each
+// on its lane's one thread.
 std::vector<ClassResult> solve_classes(const Slab& s, const Classes& c, std::vector<Lane>& lanes,
                                        int32_t threads) {
     std::vector<ClassResult> results(static_cast<std::size_t>(s.n_velocity));
-    if (lanes.size() == 1) {
+    const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
+    if (!s.dense) {
+        solve_in_order(s, c, lanes[0], threads, results);
+    } else if (lanes.size() == 1) {
         for (int64_t v = 0; v < s.n_velocity; ++v) {
-            results[static_cast<std::size_t>(v)] = solve_one(s, c, lanes[0], threads, v);
+            results[static_cast<std::size_t>(v)] =
+                solve_one(s, c, lanes[0], threads, v, class_initial(c, v, packed));
         }
     } else {
-        parallel_for(s.n_velocity, static_cast<int32_t>(lanes.size()), 1,
-                     [&](int64_t v, int32_t t) {
-                         results[static_cast<std::size_t>(v)] =
-                             solve_one(s, c, lanes[static_cast<std::size_t>(t)], 1, v);
-                     });
+        parallel_for(
+            s.n_velocity, static_cast<int32_t>(lanes.size()), 1, [&](int64_t v, int32_t t) {
+                results[static_cast<std::size_t>(v)] = solve_one(
+                    s, c, lanes[static_cast<std::size_t>(t)], 1, v, class_initial(c, v, packed));
+            });
     }
     return results;
 }
@@ -755,7 +851,7 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const int64_t stride = padded_stride(s.pixels);
     const int64_t n = s.n_ground * stride;
     std::vector<Lane> lanes = make_lanes(s, lane_count(s, p, threads), n, p.restart);
-    if (lanes.empty()) {
+    if (lanes.empty() || (!s.dense && !map_starts(s))) {
         return AK_E_MEMORY;
     }
     if (lanes[0].block.size > 0 && lanes[0].block.lapack == nullptr) {

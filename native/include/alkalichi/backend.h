@@ -154,7 +154,8 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask, both sums weighted by the medium's weight; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
    ground states (nonlocal_chi._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
-   first operator call (A M 0 = 0); warm start y0 = M^-1 delta0 per pixel. A slab with a coarse block (ak_slab_medium
+   first operator call (A M 0 = 0) of the classes started from zero; warm start y0 = M^-1 delta0 per pixel. Without a matrix
+   convolution each class starts from its initial plus the extrapolated deviation of the classes solved before it (native/cpu/class_starts.h). A slab with a coarse block (ak_slab_medium
    block p > 0) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v), Z the g p unit vectors of the block's
    pixels and E = Z^T A M Z, formed per class from the tables and the convolution's first diagonal block (no operator
    call), factored by LAPACK dgetrf (ak_cpu_set_lapack; AK_E_LAPACK if none is bound) and solved on its factors in the

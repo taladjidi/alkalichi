@@ -63,6 +63,30 @@ __global__ void update_kernel(const T* vectors, int64_t n, Coefficients<T> c, T*
     }
 }
 
+// start = the start of order `order` from initial (null: 0).
+__global__ void form_start_kernel(ClassStarts starts, const double* initial, int32_t order) {
+    const int64_t stride = int64_t{gridDim.x} * blockDim.x;
+    for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < starts.n; e += stride) {
+        starts.start[e] = start_entry(starts, e, initial != nullptr ? initial[e] : 0.0, order);
+    }
+}
+
+// The differences advanced by solution; partial[block][j] = sum over the block of |nabla^j E|^2.
+__global__ void advance_start_kernel(ClassStarts starts, const double* solution, int32_t order,
+                                     double* partial, int64_t slots) {
+    double sums[START_SUMS] = {};
+    const int64_t stride = int64_t{gridDim.x} * blockDim.x;
+    for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < starts.n; e += stride) {
+        advance_entry(starts, e, solution[e], order, sums);
+    }
+    block_sums(sums);
+    if (threadIdx.x == 0) {
+        for (int j = 0; j < START_SUMS; ++j) {
+            partial[int64_t{blockIdx.x} * slots + j] = sums[j];
+        }
+    }
+}
+
 // sums[slot] = sum of partial[block][slot] over `rows` blocks, one block per slot.
 __global__ void reduce_kernel(const double* partial, int64_t rows, int64_t slots, double* sums) {
     double total[1] = {0.0};
@@ -112,6 +136,21 @@ void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count) {
     check(cudaMemcpyAsync(sw.host.get(), sw.sums.get(), count * sizeof(double),
                           cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
+}
+
+void form_start(cudaStream_t stream, const ClassStarts& starts, const double* initial,
+                int32_t order) {
+    form_start_kernel<<<SWEEP_BLOCKS, THREADS, 0, stream>>>(starts, initial, order);
+    check_launch();
+}
+
+void advance_start(Sweeps& sw, cudaStream_t stream, const ClassStarts& starts,
+                   const double* solution, int32_t order, double* sums) {
+    advance_start_kernel<<<SWEEP_BLOCKS, THREADS, 0, stream>>>(starts, solution, order,
+                                                               sw.partial.get(), sw.slots);
+    check_launch();
+    reduce(sw, stream, SWEEP_BLOCKS, START_SUMS);
+    std::copy(sw.host.get(), sw.host.get() + START_SUMS, sums);
 }
 
 template <class T>

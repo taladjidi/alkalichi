@@ -82,6 +82,7 @@ FLOOR_SLACK = (
 FLOOR_CALLS = (
     1.3  # float32 calls over the float64 solve's: 215 / 181 = 1.19 in the study
 )
+FLOOR_REFERENCE_CALLS = 309  # float64 calls of the floor test with every class from `initial`, as Metal starts them: native at 76266f8, cold, FLOOR_WINDOW, 23 classes, FLOOR_TOLERANCE, M3 Max, 2026-12-22
 REPORT_RTOL = 2e-5  # reported residual over the float64 one, at most 1 + this: the 1e-5 margin on the reference tau |m (S - S0) p_th| (native/metal/solve.cpp TAU_MARGIN) plus the float32 tau's 1e-7 error
 TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TAU_MARGIN (native/metal/solve.cpp)
 TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
@@ -342,7 +343,8 @@ def test_host_check_checks_every_class(options, tolerance, state):
 
     The reported residual is the float64 one of the state returned, within the reference's
     margin: float32 under host_check at the default tolerance (a refined class is rounded, then
-    checked again), float64 at the margin. chi is native's to float32.
+    checked again), float64 at the margin. chi is native's to the tolerance: the two solves stop at
+    different GMRES steps.
     """
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
@@ -358,7 +360,7 @@ def test_host_check_checks_every_class(options, tolerance, state):
     assert residuals.max() <= tolerance
     _assert_bound(solved.residual, residuals.max())
     cpu = library_solve(native, medium, intensity, tolerance=tolerance)
-    assert chi_error(solved.chi, cpu.chi, medium.chi_zero) <= CHI_RTOL
+    assert chi_error(solved.chi, cpu.chi, medium.chi_zero) <= HANDOVER_SLACK * tolerance
 
 
 @needs_metal
@@ -366,11 +368,10 @@ def test_float32_floor_at_tolerance_1e6():
     """A cold 128^2 solve at 1e-6: true residual <= 1.1e-6 within 1.3x the float64 calls (catches TF32, long float32 sums)."""
     medium, radius = plane_medium(FLOOR_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
-    cpu = library_solve(native, medium, intensity, tolerance=FLOOR_TOLERANCE)
     gpu = library_solve(metal, medium, intensity, tolerance=FLOOR_TOLERANCE)
     true = operator_residuals(medium, intensity, gpu.deviation).max()
     assert true <= FLOOR_SLACK * FLOOR_TOLERANCE
-    assert gpu.operator_calls <= FLOOR_CALLS * cpu.operator_calls
+    assert gpu.operator_calls <= FLOOR_CALLS * FLOOR_REFERENCE_CALLS
 
 
 @needs_metal

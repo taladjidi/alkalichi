@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "class_starts.h"
 #include "device.h"
 
 // Vector sweeps of the GMRES (solve.cu) on vectors of n reals T (double, or float for the float32
@@ -50,14 +51,14 @@ template <int SUMS> __device__ void block_sums(double (&values)[SUMS]) {
 
 // The reductions' scratch for one solve of Krylov dimension `restart`: block partials
 // [max(SWEEP_BLOCKS, rows)][slots], their sums, and a pinned copy for the host. slots = restart +
-// 2: the dots of up to restart + 1 vectors and w . w; rows: the blocks of a pixel kernel that also
-// sums through it (the true residual).
+// 2: the dots of up to restart + 1 vectors and w . w, and at least START_SUMS (advance_start);
+// rows: the blocks of a pixel kernel that also sums through it (the true residual).
 struct Sweeps {
     int64_t slots;
     Device<double> partial, sums;
     Pinned<double> host;
     Sweeps(int64_t restart, int64_t rows)
-        : slots(restart + 2),
+        : slots(std::max<int64_t>(restart + 2, START_SUMS)),
           partial(device<double>(std::max<int64_t>(SWEEP_BLOCKS, rows) * slots)),
           sums(device<double>(slots)), host(pinned<double>(slots)) {}
 };
@@ -74,6 +75,14 @@ double update(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, 
 inline int64_t dots_moved(int64_t count) { return count + 1; }
 // Vectors of n reals an `update` sweep moves: count basis vectors read, w read and written.
 inline int64_t update_moved(int64_t count) { return count + 2; }
+// The start of order `order` of the class whose initial is `initial` (device, null: 0) into
+// starts.start (device).
+void form_start(cudaStream_t stream, const ClassStarts& starts, const double* initial,
+                int32_t order);
+// starts.differences advanced by the solution of the class started at `order`, their squared norms
+// in sums [START_SUMS] (host); waits for them.
+void advance_start(Sweeps& sw, cudaStream_t stream, const ClassStarts& starts,
+                   const double* solution, int32_t order, double* sums);
 // Sums sw.partial[block][0..count) over `rows` blocks into sw.host (waits for them).
 void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count);
 

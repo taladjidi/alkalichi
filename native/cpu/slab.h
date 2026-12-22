@@ -76,6 +76,8 @@ struct Slab : SlabTables {
     // ak_slab_solve's Krylov vectors, one set per lane, kept for the next solve: its pages are
     // faulted in already
     std::unique_ptr<Mapping> vectors;
+    // ak_slab_solve's class starts (class_starts.h; no matrix convolution), kept likewise
+    std::unique_ptr<Mapping> starts;
     std::mutex busy; // serialises prepare, apply and solve on this slab
 };
 

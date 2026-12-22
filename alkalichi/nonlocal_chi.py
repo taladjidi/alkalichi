@@ -2016,7 +2016,9 @@ def chi_map(
         one): during a call the caller's state (2) and the guess coexist, 3 deviations at peak
         (2 and the new float32 one with "metal"), beside the Krylov basis of one class at a
         time, (KRYLOV_DIMENSION + 1) n_g P float32 and 2 n_g P float64 with "native", kept
-        with the medium (a state of another method is converted for the call). With "jax" the
+        with the medium (a state of another method is converted for the call). With "native" and
+        "cuda" the class starts of a plane grid add 8 + 4 top bytes per n_g P (16 with one beam,
+        12 with two): one float64 start and top float32 differences. With "jax" the
         guess and the new deviation are separate: about 4 deviations at peak. Method "metal"
         keeps its states on the host and adds, in shared GPU memory, per lane (classes solved at
         once: by default 4, 3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis

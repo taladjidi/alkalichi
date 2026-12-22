@@ -54,6 +54,7 @@ from conftest import (
     assert_drive_scale_free,
     chi_error,
     gaussian,
+    library_solve,
     needs_cuda,
     needs_metal,
     operator_residuals,
@@ -98,6 +99,9 @@ NEEDS_DEVICE = pytest.mark.skipif(
 NEEDS_METAL = pytest.mark.skipif(
     not metal.available(), reason="Metal extension or Metal device missing"
 )  # marks a march that runs method "metal"
+COMMON_ERROR_CALLS = 56  # max operator calls with one error on every start: 49 measured, 210 when each class solves it anew (M3 Max)
+COLD_CALLS = 198  # max operator calls of a cold solve: 180 measured, 249 from zero starts (M3 Max)
+BAD_START_EXTRA_CALLS = 13  # max extra operator calls of one bad class start: 10 (first) and 8 (middle) measured (M3 Max)
 PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
 WEAK_SCALE = 1e-8  # power of the weak march over POWER: peak 4e-4 W/m^2 on its last slab, linear pumping
 ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the unscaled start misses by ((1 - q) / q)^2 = 0.0625; q^-4 = 2.4 within START_SCALE_RANGE
@@ -434,6 +438,49 @@ def test_own_state_costs_one_call_per_class():
     assert again.formed_classes == 0
     assert again.residual <= SOLVE_TOLERANCE
     np.testing.assert_allclose(again.chi, cold.chi, rtol=RESOLVE_CHI_RTOL)
+
+
+@pytest.mark.parametrize("library", [native, pytest.param(cuda, marks=needs_cuda)])
+def test_an_error_common_to_all_classes_is_solved_once(library):
+    """A class starts from initial plus the error of the classes before it.
+
+    With one error on every class's start, class 0 solves it; class 1 starts from its own
+    initial and solves the error again; the later ones only check their start.
+    """
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    deviation = np.asarray(
+        library_solve(library, medium, intensity, tolerance=1e-8).deviation
+    )
+    start = deviation + 0.1 * deviation[len(deviation) // 2]
+    solved = library_solve(library, medium, intensity, start)
+    assert solved.operator_calls <= COMMON_ERROR_CALLS
+
+
+@pytest.mark.parametrize("library", [native, pytest.param(cuda, marks=needs_cuda)])
+def test_a_cold_class_starts_from_the_ones_before_it(library):
+    """A cold class extrapolates the classes before it instead of starting from zero."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    solved = library_solve(library, medium, intensity)
+    assert solved.operator_calls <= COLD_CALLS
+
+
+@pytest.mark.parametrize("library", [native, pytest.param(cuda, marks=needs_cuda)])
+@pytest.mark.parametrize("bad", [0.0, 0.5], ids=["first", "middle"])
+def test_a_bad_start_costs_its_own_class_only(library, bad):
+    """One class with a wrong start, at fraction `bad` of the classes, costs about one solve."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    deviation = np.asarray(
+        library_solve(library, medium, intensity, tolerance=1e-8).deviation
+    )
+    start = deviation.copy()
+    k = int(bad * len(deviation))
+    start[k] += 0.1 * deviation[k]
+    good = library_solve(library, medium, intensity, deviation)
+    solved = library_solve(library, medium, intensity, start)
+    assert solved.operator_calls - good.operator_calls <= BAD_START_EXTRA_CALLS
 
 
 def test_states_hand_over_between_methods():
@@ -833,7 +880,8 @@ def test_restart_cycles_converge_and_their_exit_is_reported(monkeypatch):
     assert (
         cut.residual > RESIDUAL_SLACK * SOLVE_TOLERANCE
     )  # one cycle does not converge
-    assert cut.operator_calls <= n_velocity * (SHORT_RESTART + 1)
+    # each extrapolated start costs one more residual call
+    assert cut.operator_calls <= n_velocity * (SHORT_RESTART + 2)
     assert cut.residual == pytest.approx(
         operator_residuals(medium, intensity, cut.deviation).max(), abs=RESIDUAL_ATOL
     )
@@ -854,9 +902,8 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
     Under the floor of the float32 basis the estimate keeps falling while the residual does
     not. With one restart and a basis no class exhausts (one that did would cost LONG_RESTART
     + 1 calls alone), every cycle ends on a met estimate, so a solver that trusted it would
-    report at most the tolerance. Every formed residual misses the tolerance, so every class
-    ends on an operator call (formed_classes = 0; a solver that ended them on their formed
-    residual reports V) and reports its true residual. At gamma_c = R_SE (sigma_vc =
+    report at most the tolerance. A class that starts near its solution may end on a formed
+    residual, whose bound is checked by the same comparison. At gamma_c = R_SE (sigma_vc =
     sigma_SE), where FLOOR_TOLERANCE and LONG_RESTART were measured: at sigma_vc = 2.5e-17 m^2 a
     class exhausts the basis before its estimate meets the tolerance. Formed ends:
     test_own_state_costs_one_call_per_class (formed_classes = V cold).
@@ -873,7 +920,6 @@ def test_met_estimate_under_the_rounding_floor_is_not_reported():
         max_restarts=1,
     )
     assert solved.operator_calls <= LONG_RESTART
-    assert solved.formed_classes == 0
     assert solved.residual == pytest.approx(
         operator_residuals(medium, intensity, solved.deviation).max(), abs=RESIDUAL_ATOL
     )

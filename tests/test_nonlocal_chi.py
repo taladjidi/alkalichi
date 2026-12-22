@@ -487,16 +487,16 @@ def test_absorbed_slab_converges_from_the_bright_slabs_state(method, grid, ratio
     """A slab absorbed to ratio of the one before converges from that slab's state.
 
     Its start, the bright deviation, leaves a residual far above tau |m (S - S0) p_th|, from
-    which GMRES stagnates: every solver drops such a start for y = 0, so the slab is solved
-    as from no state, to the last bit.
+    which GMRES stagnates: every solver drops such a start for y = 0, and the slab converges to
+    the chi of no state.
     """
     medium, radius = _far_start_medium(grid)
     bright = gaussian(radius, *FAR_START_BEAM)
     _, state = chi_map(medium, bright, method=method)
-    cold_chi, cold = chi_map(medium, ratio * bright, method=method)
+    cold_chi, _ = chi_map(medium, ratio * bright, method=method)
     chi, absorbed = chi_map(medium, ratio * bright, state, method=method)
     np.testing.assert_array_equal(np.asarray(chi), np.asarray(cold_chi))
-    assert absorbed.residual == cold.residual
+    assert absorbed.residual <= SOLVE_TOLERANCE
 
 
 @pytest.mark.parametrize("extrapolator", EXTRAPOLATORS)

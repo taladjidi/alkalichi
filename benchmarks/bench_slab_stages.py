@@ -134,6 +134,9 @@ STAGE_NAMES = {
     "metal": METAL_STAGES,
 }  # stage_ms labels per library
 CUDA_EXTRA_VECTORS = 3  # g P vectors of a CUDA solve beside the restart + 1 basis ones: EXTRA_VECTORS, native/cuda/solve.cu
+CLASS_START_BYTES = (
+    8 + 4 * 2
+)  # per g P, plane slab, native and cuda: a float64 start and START_ORDER = 2 float32 differences (native/cpu/class_starts.h); this benchmark's media have one beam (two: order 1)
 MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART, native/include/alkalichi/backend.h
 RADIAL_RESTART = 32  # longest Krylov cycle, native/cpu/radial_control.h
 CUDART = (
@@ -569,14 +572,14 @@ def _native_memory_gib(
     """Closed form of the native solve's memory beside the medium, GiB.
 
     The Krylov mapping (restart + 1 float32 and 2 float64 vectors of g P), the output
-    deviation (V g P), the spectrum (g Bx H complex) and the per-thread scratch (g rows of
+    deviation (V g P), the class starts (CLASS_START_BYTES per g P), the spectrum (g Bx H complex) and the per-thread scratch (g rows of
     By, a band of 8 x Bx complex). An upper bound: the mapping's pages past the deepest
     Arnoldi cycle stay untouched.
     """
     n_velocity, n_ground, pixels = packed_shape
     box_x, box_y = medium.grid.box_shape
     basis = (restart + 1) * REAL_BYTES["float32"]
-    vectors = (basis + (2 + n_velocity) * REAL) * n_ground * pixels
+    vectors = (basis + (2 + n_velocity) * REAL + CLASS_START_BYTES) * n_ground * pixels
     spectrum = n_ground * box_x * (box_y // 2 + 1) * COMPLEX
     scratch = threads * (n_ground * box_y * REAL + 8 * box_x * COMPLEX)
     return _significant((vectors + spectrum + scratch) / GIB)
@@ -640,7 +643,8 @@ def _gpu_memory(
     Returns:
         "slab" (after creation - before), "cold_peak" and "warm_peak_with_input" (above the
         slab), and their closed forms: the deviation V g P and the restart + 1 +
-        CUDA_EXTRA_VECTORS vectors of g P float64, plus one more deviation held warm.
+        CUDA_EXTRA_VECTORS vectors of g P float64 and, on a plane slab, the class starts
+        (CLASS_START_BYTES per g P), plus one more deviation held warm.
     """
     after_slab = _gpu_used()
     with GpuPeak() as cold_peak:
@@ -660,6 +664,8 @@ def _gpu_memory(
     n_velocity, n_ground, pixels = cold.deviation.shape
     vector = n_ground * pixels * REAL
     cold_form = (n_velocity + restart + 1 + CUDA_EXTRA_VECTORS) * vector
+    if not isinstance(medium.grid, RadialGrid):
+        cold_form += CLASS_START_BYTES * n_ground * pixels
     return {
         "slab": _significant((after_slab - before) / MIB),
         "cold_peak": _significant((cold_peak.peak - after_slab) / MIB),
