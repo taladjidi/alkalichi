@@ -3517,11 +3517,33 @@ def _photon_rates(
         Phi(R) and b_F, each (n_F, n_k). Phi is nan everywhere if a bleach is not positive: the
         atoms there would amplify the trapped light.
     """
-    decay_rate, thermal = photon.trapped.decay_rate, photon.thermal
-    bleach = uptake / thermal[:, None]
-    if np.any(bleach <= 0):
-        return np.full_like(bleach, np.nan), bleach
-    operators = [
+    bleach = uptake / photon.thermal[:, None]
+    if np.all(rates == 0) and np.all(bleach > 0):
+        return _laser_rates(photon, decay, bleach), bleach
+    gap, gain = _photon_gap(photon, rates, decay, uptake, pumped)
+    growth = np.linalg.solve(np.eye(rates.size) - gain, gap)
+    return rates * np.exp(growth.reshape(rates.shape)), bleach
+
+
+def _laser_rates(
+    photon: PhotonSide, decay: np.ndarray, bleach: np.ndarray
+) -> np.ndarray:
+    """Phi(0) of _photon_rates from the emission d_F and the bleach b_F at R = 0, (n_F, n_k) each."""
+    operators = _photon_operators(photon, bleach)
+    sources = photon.redistributed * np.linalg.solve(photon.transfer.T, decay)
+    excitation = trapping.component_holstein_solve(
+        operators, sources, photon.transfer, _survival(photon, decay)
+    )
+    return trapping.trapped_rates(
+        operators, excitation, bleach, photon.thermal, photon.trapped.decay_rate
+    )
+
+
+def _photon_operators(
+    photon: PhotonSide, bleach: np.ndarray
+) -> list[trapping.CylinderOperator]:
+    """The collision probabilities of each component at the bleach b_F > 0, (n_F, n_k)."""
+    return [
         trapping.cylinder_operator(
             photon.radius, photon.cell_radius, k, e, b, table=chords
         )
@@ -3529,16 +3551,25 @@ def _photon_rates(
             photon.absorption, photon.emission, bleach, photon.chords, strict=True
         )
     ]
+
+
+def _photon_gap(
+    photon: PhotonSide,
+    rates: np.ndarray,
+    decay: np.ndarray,
+    uptake: np.ndarray,
+    pumped: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """ln(g / R), (n_F n_k,), and the gain G of _photon_rates, (n_F n_k, n_F n_k), at its arguments, R > 0.
+
+    Both are nan if a bleach is not positive.
+    """
+    decay_rate, thermal = photon.trapped.decay_rate, photon.thermal
+    bleach = uptake / thermal[:, None]
+    if np.any(bleach <= 0):
+        return np.full(rates.size, np.nan), np.full((rates.size, rates.size), np.nan)
+    operators = _photon_operators(photon, bleach)
     survival = _survival(photon, decay)
-    if np.all(rates == 0):
-        sources = photon.redistributed * np.linalg.solve(photon.transfer.T, decay)
-        excitation = trapping.component_holstein_solve(
-            operators, sources, photon.transfer, survival
-        )
-        gross = trapping.trapped_rates(
-            operators, excitation, bleach, thermal, decay_rate
-        )
-        return gross, bleach
     emitting = np.ones(photon.radius.size) if survival is None else survival
     laser = decay - photon.transfer.T @ pumped / decay_rate
     absorbed = rates * uptake
@@ -3552,8 +3583,7 @@ def _photon_rates(
         emitting * np.minimum(1.0, decay / rescattered),
         gross * uptake,
     )
-    growth = np.linalg.solve(np.eye(rates.size) - gain, np.log(gross / rates).ravel())
-    return rates * np.exp(growth.reshape(rates.shape)), bleach
+    return np.log(gross / rates).ravel(), gain
 
 
 def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
@@ -3679,8 +3709,10 @@ def _local_jacobian(closure: _Closure) -> np.ndarray:
 
     n_F slab solves, each with ln R_F lowered by TRAPPING_RESPONSE_SHIFT on every node of one F, give the slopes
     of the photon side's sources (R among them) in ln R_F at each node; the photon side alone is then
-    differenced, one node at a time. The transport of the atoms between nodes is left out: Broyden's updates
-    learn it (_closed_unknowns). The latest evaluation stays the one it was.
+    differenced, one node at a time. ln Phi = ln R + y with (1 - G) y = ln(g / R) = h (_photon_rates), so
+    that a step changes y by (1 - G)^-1 (dh + dG y) to first order: one solve for all the nodes at once.
+    The transport of the atoms between nodes is left out: Broyden's updates learn it
+    (_closed_unknowns). The latest evaluation stays the one it was.
 
     Returns:
         The Jacobian, flattened (n_F n_k, n_F n_k).
@@ -3702,16 +3734,21 @@ def _local_jacobian(closure: _Closure) -> np.ndarray:
         )
     closure.last = at
     clock = time.perf_counter()
-    logs = [
-        np.log(
-            _photon_rates(closure.photon, *_moved_sources(at.sources, slope, node))[0]
-        )
-        for slope in slopes
-        for node in range(size)
-    ]
+    gap, gain = _photon_gap(closure.photon, *at.sources)
+    system = np.eye(count * size) - gain
+    growth = np.linalg.solve(system, gap)
+    logs, changes = [], []
+    for slope in slopes:
+        for node in range(size):
+            moved = _moved_sources(at.sources, slope, node)
+            new_gap, new_gain = _photon_gap(closure.photon, *moved)
+            logs.append(np.log(moved[0] / at.sources[0]).ravel())
+            changes.append(new_gap - gap + ((new_gain - gain) * growth).sum(axis=1))
+    columns = np.stack(logs, axis=1) + np.linalg.solve(
+        system, np.stack(changes, axis=1)
+    )
     closure.photon_seconds += time.perf_counter() - clock
-    columns = (np.stack(logs) - np.log(at.rates)) / TRAPPING_JACOBIAN_STEP
-    return columns.reshape(count * size, -1).T - np.eye(count * size)
+    return columns / TRAPPING_JACOBIAN_STEP - np.eye(count * size)
 
 
 def _moved_sources(

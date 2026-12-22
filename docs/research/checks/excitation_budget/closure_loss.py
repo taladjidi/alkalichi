@@ -214,7 +214,10 @@ def self_check(photon):
 
 
 def closed(medium, intensity, loss):
-    """chi, the closure record, the node values and the wall time of one cold closure with loss."""
+    """chi, the closure record, the node values and the wall time of one cold closure with loss.
+
+    The closure's Jacobian stays the lossless one (_photon_gap); its residual, hence the fixed point, has the loss.
+    """
     record = {}
     stock = nonlocal_chi._photon_rates
     nonlocal_chi._photon_rates = partial(lossy_photon_rates, loss=loss, record=record)
