@@ -87,7 +87,7 @@ METHODS = (
     "jax",
 )  # chi_map solvers: ak_slab_solve of the CPU, CUDA or Metal library, or the jitted JAX GMRES
 TRAPPING_PIXEL_CHUNK = 65536  # in-cell pixels per pass of a trapped medium's photon sources: their interpolated rows (chunk, V, n_F, g) are 109 MB in float64 at V = 13, n_F = 2, g = 8
-TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (design.md Q2: 64-128; bleached operator 0.34 s at 64 with its own chord table, 0.04 s with the PhotonSide's, s3-chord-time.log)
+TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (design.md Q2: 64-128; bleached operator 0.3 s at 64 with its own chord table, 0.5 ms with the PhotonSide's, native, benchmarks/profiles/2026-12-22-cylinder-operator.md)
 TRAPPING_NODE_STRETCH = 2.5  # dimensionless sinh stretch a of the photon nodes (_photon_radii): spacing a / sinh(a) = 0.41 R / K on the axis, below R / K out to 0.36 R, 2.5 R / K at the wall. The flat annuli of cylinder_operator err to first order in the spacing where the beam varies; record table, -2.5 GHz, 5 W, w 2.23 mm, sigma_vc 1e-18 m^2, 256 radial points: ln R_F2(0) of K 64 sits 0.078 below K 128 on radial_grid's nodes (Bessel zeros, near uniform), 0.025 here; on the photon side alone, a = 0 (uniform) / 1.5 / 2 / 2.5 / 3 shift ln Phi_F2(0) by 0.065 / 0.039 / 0.029 / 0.022 / 0.019 from K 64 to 128, and a = 3 leaves a 256^2 plane annulus without a pixel at K 64
 TRAPPING_NODE_MIDPOINT = 0.5  # dimensionless; photon node k = 0..K-1 sits at u_k = (k + 0.5) / K, the middle of its cell in the stretched coordinate u (_photon_radii)
 TRAPPING_CLOSURE_ITERATIONS = (

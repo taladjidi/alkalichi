@@ -16,7 +16,7 @@ import math
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import trapping
+from alkalichi import native, trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, RB87
@@ -32,7 +32,7 @@ from alkalichi.susceptibility import (
     linear_susceptibility,
 )
 from conftest import OWNER_WAIST as WAIST
-from scipy import integrate, special
+from scipy import integrate, interpolate, special
 
 TEMPERATURE = 273.15 + 150.0  # K; the working cell
 WORKING_DETUNING = -2.5e9  # Hz from F = 2 -> F' = 3
@@ -116,6 +116,20 @@ THIN_SCALE_ATOL = THIN_RTOL  # of max P; scaled thin operator vs b_b P[a, b] of 
 SHELL_NODES = 40  # nodes inside the wall of the smaller cylinder, of RADIAL_NODES
 TRANSPARENT_SCALE = 1e-12  # scale of the outer shell; optical depth across it <= 2 THICK_DEPTH TRANSPARENT_SCALE = 2e-9
 SHELL_ATOL = 1e-11  # P and escape vs the smaller cylinder (two S tables); measured 1.5e-13, shell absorption 9e-12 included in the escape
+NATIVE_NODES = (1, 2, 32, 64)  # annuli of the native kernel vs NumPy checks
+NATIVE_AREA_RTOL = 1e-12  # areas of that check; measured at most 2.9e-15
+NATIVE_ATOL = 1e-12  # probabilities of that check, unit and bleached scales, rounding of S; measured at most 1.1e-14 (87Rb D2 lines, benchmarks/profiles/2026-12-22-cylinder-operator.md)
+STEP_RADIUS = 0.6  # of R; the stepped scale is 1 inside it, STEPPED_SCALE outside
+STEPPED_SCALE = 1e-4  # transparent annuli: their probabilities are the rounding of S and of the positions over it
+STEPPED_DEPTH = 1e-3  # k0 R of the stepped check: thin, where S is largest against its second differences
+STEPPED_ATOL = 1e-10  # probabilities of the stepped check; measured 9.4e-12 at 64 annuli (both within 1e-11 of a 40-digit evaluation), 5.1e-10 if S is summed over the lines before it is differenced
+NATIVE_CASES = {
+    "unit": (THICK_DEPTH, NATIVE_ATOL),
+    "bleached": (THICK_DEPTH, NATIVE_ATOL),
+    "stepped": (STEPPED_DEPTH, STEPPED_ATOL),
+}  # scale (_native_scale): k0 R, tolerance
+ROW_SCALE = 1e-9  # scale of the transparent annuli of the native row sums
+ROW_ATOL = 1e-14  # row sums of ak_cylinder_flux; measured 5.6e-16, 2.0e-8 if a difference is taken across the more absorbing annulus first
 
 MIXING_DEPTHS = (
     THICK_DEPTH,
@@ -568,6 +582,70 @@ def test_short_chord_table_raises():
     table = trapping.chord_table(2 * SHORT_TABLE, absorption, emission)
     with pytest.raises(ValueError, match="chord table reaches"):
         trapping.cylinder_operator(radius, 1.0, absorption, emission, None, table)
+
+
+def _native_scale(name, radius):
+    """Absorption scale of the native kernel checks on a unit cylinder, by name."""
+    match name:
+        case "unit":
+            return np.ones(radius.size)
+        case "bleached":
+            return _bleached_scale(radius)
+        case "stepped":
+            return np.where(radius < STEP_RADIUS, 1.0, STEPPED_SCALE)
+        case _:
+            raise ValueError(f"unknown scale {name}")
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("name", NATIVE_CASES)
+@pytest.mark.parametrize("nodes", NATIVE_NODES)
+def test_native_cylinder_flux_is_the_numpy_one(nodes, name):
+    """ak_cylinder_flux gives the probabilities and areas of the NumPy line quadrature."""
+    radius = radial_grid(nodes, 1.0).r
+    depth, atol = NATIVE_CASES[name]
+    table = trapping.chord_table(2.0, *_gaussian_line(depth))
+    gauss, weights = np.polynomial.legendre.leggauss(trapping.CHORD_NODES)
+    arguments = (
+        table,
+        _bounds(radius, 1.0),
+        _native_scale(name, radius),
+        (gauss + 1) / 2,
+        weights / 2,
+    )
+    flux, length = native.cylinder_flux(*arguments)
+    want_flux, want_length = trapping._cylinder_flux(*arguments)
+    np.testing.assert_allclose(length, want_length, rtol=NATIVE_AREA_RTOL, atol=0)
+    np.testing.assert_allclose(
+        flux / length[:, None], want_flux / want_length[:, None], rtol=0, atol=atol
+    )
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("inside", [True, False])
+def test_native_rows_sum_to_one_beside_transparent_annuli(inside):
+    """Absorption and escape sum to 1 whichever side the transparent annuli are on."""
+    radius = radial_grid(NATIVE_NODES[-1], 1.0).r
+    scale = np.where((radius < STEP_RADIUS) == inside, ROW_SCALE, 1.0)
+    table = trapping.chord_table(2.0, *_gaussian_line(STEPPED_DEPTH))
+    gauss, weights = np.polynomial.legendre.leggauss(trapping.CHORD_NODES)
+    flux, length = native.cylinder_flux(
+        table, _bounds(radius, 1.0), scale, (gauss + 1) / 2, weights / 2
+    )
+    np.testing.assert_allclose(flux.sum(axis=1) / length, 1.0, rtol=0, atol=ROW_ATOL)
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_native_cylinder_flux_rejects_bad_tables():
+    """Shapes that do not fit and knots that are not uniform raise."""
+    table = trapping.chord_table(2.0, *_gaussian_line(THICK_DEPTH))
+    bounds, line = np.linspace(0.0, 1.0, 3), np.ones(1)
+    with pytest.raises(ValueError, match="arrays of shapes"):
+        native.cylinder_flux(table, bounds, np.ones(3), line, line)
+    knots = np.array([-3.0, -1.0, 0.0, 1.0])
+    uneven = interpolate.CubicSpline(knots, knots)
+    with pytest.raises(ValueError, match="uniform knots"):
+        native.cylinder_flux(uneven, bounds, np.ones(2), line, line)
 
 
 def test_trapped_rates_invert_the_uptake():

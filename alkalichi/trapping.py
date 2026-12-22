@@ -37,6 +37,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from alkalichi import native
 from alkalichi.basis import Basis
 from alkalichi.doppler import convolution_grid, doppler_mesh
 from alkalichi.liouvillian import (
@@ -414,16 +415,17 @@ def cylinder_operator(
         scale: Absorption scale b_i > 0 of each annulus, (n,), or None for UNIT_SCALE
             everywhere (absorption k itself).
         table: S(s) of the same absorption and emission from chord_table, reused across
-            scales; None tabulates it up to 2 cell_radius max(b) (most of the cost: 0.30 of
-            0.34 s at 64 annuli on the 4717-frequency D2 grid, s3-chord-time.log).
+            scales; None tabulates it up to 2 cell_radius max(b) (most of the cost: 0.30 s
+            on the 4717-frequency D2 grid, s3-chord-time.log; the rest is 0.5 ms at 64 annuli
+            with the library, 39 ms without, benchmarks/profiles/2026-12-22-cylinder-operator.md).
 
     Returns:
         The CylinderOperator.
 
     Raises:
         ValueError: If the nodes are not increasing inside (0, cell_radius), the scale is
-            not finite and positive on every node, or a table stops short of
-            2 cell_radius max(b).
+            not finite and positive on every node, a table stops short of
+            2 cell_radius max(b), or, with the library, its knots are not uniform in ln s.
     """
     radius = np.asarray(radius, dtype=float)
     if not (radius[0] > 0 and radius[-1] < cell_radius and np.all(np.diff(radius) > 0)):
@@ -442,11 +444,37 @@ def cylinder_operator(
         )
     n = radius.size
     nodes, weights = np.polynomial.legendre.leggauss(CHORD_NODES)
+    fluxes = native.cylinder_flux if native.available() else _cylinder_flux
+    flux, length = fluxes(table, bounds, scale, (nodes + 1) / 2, weights / 2)
+    return CylinderOperator(flux[:, :n] / length[:, None], flux[:, n] / length, length)
+
+
+def _cylinder_flux(
+    table: "CubicSpline",
+    bounds: np.ndarray,
+    scale: np.ndarray,
+    nodes: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Line quadrature of cylinder_operator in NumPy: without the library, and the tests' reference of native.cylinder_flux.
+
+    Args:
+        table: S(s) spline from chord_table.
+        bounds: Annulus boundaries from the axis to the wall, m, (n + 1,).
+        scale: Absorption scale of each annulus, (n,).
+        nodes: Gauss-Legendre nodes u of the lines of an annulus on [0, 1], (l,).
+        weights: Their weights, (l,).
+
+    Returns:
+        Length-weighted probabilities, m^2, (n, n + 1), last column the escape; and the summed
+        chord length of each annulus, m^2, (n,).
+    """
+    n = scale.size
     flux = np.zeros((n, n + 1))  # emitter annulus x (absorber annulus, then the wall)
     length = np.zeros(n)
     for inner in range(n):
         width = bounds[inner + 1] - bounds[inner]
-        for node, weight in zip((nodes + 1) / 2, weights / 2, strict=True):
+        for node, weight in zip(nodes, weights, strict=True):
             y = bounds[inner + 1] - width * node**2
             dy = 4 * width * node * weight  # |dy/du| du, doubled for the lines at -y
             line_flux, line_length = _line_probabilities(
@@ -455,7 +483,7 @@ def cylinder_operator(
             flux[inner:, inner:n] += dy * line_flux[:, :-1]
             flux[inner:, n] += dy * line_flux[:, -1]
             length[inner:] += dy * line_length
-    return CylinderOperator(flux[:, :n] / length[:, None], flux[:, n] / length, length)
+    return flux, length
 
 
 def _absorption_scale(scale, count: int) -> np.ndarray:

@@ -11,6 +11,7 @@ native/cpu/checks.cpp): a basis whose light couples no level (r = 0) has no pole
 slab operator (ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`;
 alkalichi.cuda wraps the CUDA library's through the same private helpers. `combine` forms a linear
 combination of host arrays on the library's threads (ak_combine), as a march start.
+`cylinder_flux` is the line quadrature of trapping.cylinder_operator (ak_cylinder_flux).
 """
 
 import ctypes
@@ -47,6 +48,8 @@ from alkalichi.susceptibility import (
 )
 
 if TYPE_CHECKING:
+    from scipy.interpolate import CubicSpline
+
     from alkalichi.cuda import DeviceArray
 
 # threads; one per CPU this process may run on (affinity; os.cpu_count before Python 3.13)
@@ -79,7 +82,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 33  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 34  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -120,6 +123,8 @@ SLAB_SOLVE_STAGES = (
 COMBINE_MAX_TERMS = (
     4  # AK_COMBINE_MAX_TERMS in backend.h: arrays of one combine (native or cuda)
 )
+SPLINE_TERMS = 4  # AK_SPLINE_TERMS in backend.h: coefficients of a cubic per interval
+KNOT_ATOL = 1e-6  # of a knot spacing: distance of cylinder_flux's knots from uniform ones; ak_cylinder_flux finds the interval by division, and a cubic continued so far past its knot misses the next one by its cube, 1e-18
 HOST_LAYOUT = (
     "C",
     "A",
@@ -433,6 +438,20 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_int64,
     )
     lib.ak_combine.restype = ctypes.c_int
+    lib.ak_cylinder_flux.argtypes = (
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_cylinder_flux.restype = ctypes.c_int
     lib.ak_slab_prepare.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -2543,6 +2562,64 @@ def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
     )
     _check_status("ak_combine", status)
     return out
+
+
+def cylinder_flux(
+    table: "CubicSpline",
+    bounds: np.ndarray,
+    scale: np.ndarray,
+    nodes: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """trapping._cylinder_flux on the library's threads (ak_cylinder_flux), one per physical core.
+
+    Args:
+        table: ln S against ln s, s in m, on uniform knots (trapping.chord_table).
+        bounds: Annulus boundaries from the axis to the wall, m, increasing, (n + 1,).
+        scale: Absorption scale of each annulus, positive, (n,).
+        nodes: Gauss-Legendre nodes of the lines of an annulus on [0, 1], (l,).
+        weights: Their weights, (l,).
+
+    Returns:
+        Length-weighted probabilities, m^2, (n, n + 1), last column the escape; and the summed
+        chord length of each annulus, m^2, (n,).
+
+    Raises:
+        ValueError: If the shapes do not fit, or the table's knots are not uniform.
+        RuntimeError: If the library is not built, or ak_cylinder_flux fails (status named).
+    """
+    arrays = [
+        np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
+        for a in (bounds, scale, nodes, weights, table.x, table.c)
+    ]
+    n, lines, knots = scale.size, nodes.size, table.x.size
+    expected = [(n + 1,), (n,), (lines,), (lines,), (knots,), (SPLINE_TERMS, knots - 1)]
+    if [a.shape for a in arrays] != expected:
+        raise ValueError(
+            f"need arrays of shapes {expected}, got {[a.shape for a in arrays]}"
+        )
+    uniform, step = np.linspace(table.x[0], table.x[-1], knots, retstep=True)
+    if not np.all(np.abs(table.x - uniform) <= KNOT_ATOL * step):
+        raise ValueError("need a chord table on uniform knots of ln s (chord_table)")
+    bound, scales, node, weight, knot, coefficient = (a.ctypes.data for a in arrays)
+    flux, length = np.empty((n, n + 1)), np.empty(n)
+    status = int(
+        _library().ak_cylinder_flux(
+            n,
+            bound,
+            scales,
+            lines,
+            node,
+            weight,
+            knots,
+            knot,
+            coefficient,
+            flux.ctypes.data,
+            length.ctypes.data,
+        )
+    )
+    _check_status("ak_cylinder_flux", status)
+    return flux, length
 
 
 def _destroy_slab(lib: ctypes.CDLL, slabs: dict[int, _SlabShape], slab_id: int) -> int:

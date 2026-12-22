@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 33 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 34 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -224,6 +224,18 @@ ak_status ak_slab_fine_chi(ak_slab slab, const ak_context *ctx, const ak_slab_fi
    start. */
 ak_status ak_combine(double *out, const double *const *arrays /*[count]*/, const double *coefficients /*[count]*/,
                      int32_t count, int64_t n);
+#define AK_SPLINE_TERMS 4 /* coefficients of a cubic per interval, highest power first (scipy CubicSpline.c) */
+/* Photon fluxes between the n annuli of an infinite cylinder (alkalichi/trapping.py cylinder_operator), summed over
+   n_lines lines per annulus at the Gauss-Legendre node and weight on [0, 1]. ln S(s) is a cubic spline of ln s on
+   uniform knots, S proportional to s below them and constant above. flux: length-weighted probabilities, emitter
+   annulus by absorber annulus, the wall last; length: summed chord length per annulus, m^2. Runs one pool thread per
+   physical core; the result does not depend on their number. AK_E_SHAPE for n or n_lines < 1 or n_knots < 2; AK_E_ARG
+   for a null pointer; AK_E_ALIGN for an array off 8 bytes; AK_E_MEMORY if an allocation or a pool thread fails. */
+ak_status ak_cylinder_flux(int64_t n, const double *bounds /*[n + 1], m, increasing*/, const double *scale /*[n] > 0*/,
+                           int32_t n_lines, const double *node, const double *weight /*[n_lines]*/,
+                           int64_t n_knots, const double *knots /*[n_knots], ln m*/,
+                           const double *coefficients /*[AK_SPLINE_TERMS][n_knots - 1]*/,
+                           double *flux /*[n][n + 1], m^2*/, double *length /*[n]*/);
 // clang-format on
 
 #ifdef __cplusplus

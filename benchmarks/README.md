@@ -840,3 +840,4 @@ each states at its top the later commit that landed or superseded it.
 | [metal-class-starts](profiles/2026-12-22-metal-class-starts.md) | Metal plane solve: velocity classes started from the ones before them |
 | [cpu-convolution](profiles/2026-12-22-cpu-convolution.md) | CPU plane solve: one pruned kernel per column band against FFTW |
 | [velocity-cutoff](profiles/2026-12-22-velocity-cutoff.md) | velocity cutoff 5 instead of 6: class counts, errors and timings |
+| [cylinder-operator](profiles/2026-12-22-cylinder-operator.md) | photon collision probabilities of the trapped closure: native kernel against NumPy |
