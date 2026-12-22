@@ -21,7 +21,7 @@ import warnings
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -29,7 +29,6 @@ import numpy as np
 from jax import Array, tree_util
 from jax.core import Tracer
 from jax.scipy.sparse.linalg import gmres
-from scipy import interpolate
 
 from alkalichi import cuda, metal, native, trapping
 from alkalichi.ballistic import (
@@ -67,6 +66,9 @@ from alkalichi.rates import (
     redistributed_share,
     spin_exchange_rate,
 )
+
+if TYPE_CHECKING:
+    from scipy.interpolate import CubicSpline
 
 RADIAL_ROW = 128  # radial nodes per row of the box a radial grid's "native" slab is laid out on (_on_rows), one pool task of its pixel passes: warm two-beam march slab at 2048 nodes on RADIAL_THREADS 62.6 ms against 63.1 at 192, 76.5 at 256 (M3 Max, 2026-12-11, HODLR convolution: two beams at 150 C, 20 slabs of 1 mm, 145 x 241 table nodes, 19 classes; at 16 threads 256 was fastest, 200 ms against 245 at 64, 214 at 512, 283 at 2048)
 RADIAL_THREADS = 10  # pool threads of a radial grid's "native" solve, at most native.N_THREADS: the M3 Max's 4 efficiency cores straggle in its short passes (P = 1858 pixels): warm slab 62.6 ms on 10 against 62.7 on 8, 65.8 on 12, 68.3 on 6, 149.8 on 16 at RADIAL_ROW (same configuration)
@@ -2770,7 +2772,7 @@ class PhotonSide(NamedTuple):
     nodes: np.ndarray
     absorption: tuple[np.ndarray, ...]
     emission: tuple[np.ndarray, ...]
-    chords: tuple[interpolate.CubicSpline, ...]
+    chords: "tuple[CubicSpline, ...]"
     transfer: np.ndarray
     thermal: np.ndarray
     redistributed: float

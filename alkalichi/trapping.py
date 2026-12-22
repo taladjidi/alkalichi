@@ -31,12 +31,11 @@ import dataclasses
 import functools
 import math
 from collections.abc import Sequence
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy import interpolate
 
 from alkalichi.basis import Basis
 from alkalichi.doppler import convolution_grid, doppler_mesh
@@ -53,6 +52,9 @@ from alkalichi.susceptibility import (
     core_detuning,
     linear_susceptibility,
 )
+
+if TYPE_CHECKING:
+    from scipy.interpolate import CubicSpline
 
 CORE_SPAN = (
     -5.0e9,
@@ -352,15 +354,18 @@ def flight_integral(distance, absorption, emission) -> np.ndarray:
     return _log_table(table, depth) @ (emission / absorption)
 
 
-def _depth_table() -> interpolate.CubicSpline:
+def _depth_table() -> "CubicSpline":
     """Cubic spline of ln F against ln x, F(x) = pi / 4 - Ki_3(x), on DEPTH_RANGE."""
+    # imported here, not at the top: keeps scipy.interpolate off the package import
+    from scipy.interpolate import CubicSpline
+
     depth = np.geomspace(*DEPTH_RANGE, DEPTH_POINTS)
     cosine, weight = _theta_rule()
     flight = -np.expm1(-np.multiply.outer(depth, 1 / cosine)) @ (weight * cosine**2)
-    return interpolate.CubicSpline(np.log(depth), np.log(flight))
+    return CubicSpline(np.log(depth), np.log(flight))
 
 
-def _log_table(table: interpolate.CubicSpline, x) -> np.ndarray:
+def _log_table(table: "CubicSpline", x) -> np.ndarray:
     """f(x) from a ln f(ln x) spline: f proportional to x below its range, constant above, 0 at x <= 0.
 
     The spline runs on the positive x only: half the reaches of a line are 0 (_line_probabilities).
@@ -382,7 +387,7 @@ def cylinder_operator(
     absorption,
     emission,
     scale=None,
-    table: interpolate.CubicSpline | None = None,
+    table: "CubicSpline | None" = None,
 ) -> CylinderOperator:
     """Collision probabilities between the annuli centred on the radial nodes, absorbing wall.
 
@@ -479,7 +484,7 @@ def _absorption_scale(scale, count: int) -> np.ndarray:
         return scale
 
 
-def chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline:
+def chord_table(longest: float, absorption, emission) -> "CubicSpline":
     """Cubic spline of ln S against ln s, s from CHORD_FLOOR to longest, from flight_integral.
 
     cylinder_operator takes it for any scale with 2 R max(b) <= longest: on the 64-annulus
@@ -494,6 +499,9 @@ def chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline
     Returns:
         The spline.
     """
+    # imported here, not at the top: keeps scipy.interpolate off the package import
+    from scipy.interpolate import CubicSpline
+
     distance = np.geomspace(CHORD_FLOOR, longest, CHORD_POINTS)
     flight = np.concatenate(
         [
@@ -501,11 +509,11 @@ def chord_table(longest: float, absorption, emission) -> interpolate.CubicSpline
             for chunk in np.array_split(distance, CHORD_POINTS // CHORD_CHUNK)
         ]
     )
-    return interpolate.CubicSpline(np.log(distance), np.log(flight))
+    return CubicSpline(np.log(distance), np.log(flight))
 
 
 def _line_probabilities(
-    table: interpolate.CubicSpline, bounds: np.ndarray, y: float, scale: np.ndarray
+    table: "CubicSpline", bounds: np.ndarray, y: float, scale: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Flux between the annuli crossed by the line of impact parameter y, and their lengths.
 
