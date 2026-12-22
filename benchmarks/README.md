@@ -316,14 +316,14 @@ Fourier transforms, and FFTLog (it changes the grid and is no faster at this siz
 At σ_vc = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16; the rows below are σ_SE) see `benchmarks/profiles/2026-12-04-sigma-vc.md`.
 
 `chi_map` starts each slab from the polynomial through the deviations its state holds: the
-last slab's alone, or linear with one earlier deviation
-(`EXTRAPOLATION_HISTORY`); the Quadratic columns below are records from before 2026-12-12. Since 2026-12-03, where the slabs' intensity sums show a sustained
+last slab's alone, then linear, then quadratic with one beam (`EXTRAPOLATION_HISTORY`), at most
+linear with two (`TWO_BEAM_HISTORY`); one beam was linear from 2026-12-12 to 2026-12-22. Since 2026-12-03, where the slabs' intensity sums show a sustained
 decay, each deviation is divided by its slab's sum and the start multiplied by the new
 slab's (`benchmarks/profiles/2026-12-03-march-growth.md`); this bench's 1 % loss a slab is
 under that threshold, so its starts are the plain polynomial. `bench_slab_march.py` marches
 a Gaussian beam whose power is multiplied by 0.99 and whose waist by 1.01 per slab, and
-solves every slab whose state holds one earlier deviation cold and from the start
-`chi_map` builds with 0 and 1 of them.
+solves every slab whose state holds two earlier deviations cold and from the start
+`chi_map` builds with 0, 1 and 2 of them.
 
 ```bash
 uv run python benchmarks/bench_slab_march.py --window 256 --tolerance 1e-6

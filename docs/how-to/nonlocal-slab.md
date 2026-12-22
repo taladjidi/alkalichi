@@ -68,7 +68,8 @@ print(f"{pumping.n_velocity} velocity classes, speed {transport.speed:.1f} m/s, 
 returns $\chi$ there and a state. The index change is measured from the dark cell, so
 compute $\chi$ at zero intensity once. Pass the state of one slab as `initial=` to the
 next: the solve starts from the previous solutions extrapolated one slab ahead (from the
-previous slab alone on the second slab, linearly from the third on) and converges in
+previous slab alone on the second slab, linearly on the third, quadratically from the fourth on;
+with two beams linearly from the third on) and converges in
 fewer iterations when the intensity changes smoothly from slab to slab.
 The operator calls and times on this page were measured before 2026-12-16, at
 $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ or 2.5e-17 m² (the default from 2026-12-04 to
@@ -105,7 +106,7 @@ tighter one costs and buys is in {doc}`performance`).
 `initial=` must come from a slab on the same medium: a state of another shape raises
 `ValueError`.
 
-The extrapolation is linear in the slab index, so it assumes evenly spaced slabs of
+The extrapolation is a polynomial in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
 summed over the window, weighted by $r$ on a radial grid so that it follows the beam's power
 (`state.intensity_sums`). Where those sums show a sustained decay, as
@@ -115,8 +116,8 @@ in the intensity, that start is exact on a beam of fixed shape. On a saturated b
 little power the unscaled start is kept, as on the first slabs of a march (too few sums).
 Whatever the start, the solve stops
 with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
-10⁻⁵ of the contrast along NLSE's 200-slab marches with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ at the default tolerance, measured with the quadratic start on 2026-12-03
-({doc}`performance`; not re-measured with the linear start).
+10⁻⁵ of the contrast along NLSE's 200-slab marches with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ at the default tolerance, measured on 2026-12-03
+({doc}`performance`).
 Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
 extrapolated start may be further off than the last slab's solution. A state from a much
 dimmer beam is scaled up to the new one only if its sums lie within `START_SCALE_RANGE` of
@@ -127,21 +128,21 @@ state: `state.restart()`). It keeps that slab's solution and drops the history a
 sums, so the next slab starts from that solution alone and extrapolates again as the new
 sequence's slabs accrue.
 
-The state holds the solutions of the last two slabs instead of one (three until 2026-12-12). Each is velocity
-classes × ground states × pixels of the cell on the box with `method="native"`, `"cuda"` or
-`"metal"` (19 × 5 × 810 693 float64, about 0.57 GiB, at 512² × 25 µm on the
-default reduced table; 0.92 GiB with its 8 ground states, `use_reflection=False`; half as
-much in float32 with `"metal"` at a tolerance above 2·10⁻⁶), and ×
+The state holds the solutions of the last three slabs with one beam, of the last two with two
+beams. Each is velocity classes × ground states × pixels of the cell on the box with
+`method="native"`, `"cuda"` or `"metal"` (at 512² × 25 µm, 5 × 810 693 float64 per class:
+0.18 GiB with the default mesh's 6 classes at −2.5 GHz, 0.57 GiB with 19 uniform classes, 0.92 GiB
+with 19 classes and the 8 ground states of `use_reflection=False`; half as much in float32 with `"metal"` at a tolerance above 2·10⁻⁶), and ×
 pixels of the padded box with `method="jax"` (2160² there, about 5.8 times more). With
 `method="native"` or `"cuda"` the extrapolated start is a new array, formed in one
-pass of the library, and the new solution is written over it, never over your state: three
+pass of the library, and the new solution is written over it, never over your state: four
 such arrays at the peak during a call (with `"metal"` each velocity class's start is summed
-as the class is solved, with no start array, into the GPU's float32 buffer: two and the
+as the class is solved, with no start array, into the GPU's float32 buffer: three and the
 new solution), beside the Krylov basis of one velocity class (with `"native"`,
 `KRYLOV_DIMENSION` + 1 = 31 float32 vectors and 2 float64 ones of ground states × cell
 pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB at
 512² × 25 µm, 0.85 GiB with 8 ground states). With `method="jax"` the start and the new solution are
-separate: about four.
+separate: about five, four with two beams.
 
 `chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten
 times faster than the JAX solve on a plane window; on a radial grid 12 times at 2048 and
@@ -201,13 +202,13 @@ for every later `uv run`, or run `uv run --no-sync`: `uv run` rebuilds the packa
 The state of `method="cuda"` stays on the GPU: its `deviation` and `history` are
 `alkalichi.cuda.DeviceArray`s, which `np.asarray` copies to the host (they cannot be
 copied or pickled as they are). The extrapolated start is formed on the GPU and the
-solution written over it, so the device holds your state's two solutions, one more for
+solution written over it, so the device holds your state's solutions (three, two with two beams), one more for
 the start and the solution, the Krylov basis (`KRYLOV_DIMENSION` + 4 = 34 float32 vectors of
 ground states × cell pixels, 0.51 GiB at 512² × 25 µm on the default table) and the slab. A
-512² × 25 µm march took 3.0 GiB on the default table and 4.8 GiB with its 8 ground states
-(`benchmarks/profiles/2026-12-08-box-slab.md`); 3.5 and 5.5 GiB with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). These GiB figures were measured with two earlier solutions held, until 2026-12-12; one less is held now, 0.57 and 0.92 GiB (derived from the shape, not re-measured). A solve that runs out of device memory raises `RuntimeError` naming the
-remedies: start without the history (`state._replace(history=())`, 0.57 GiB less on the
-default table, 0.92 GiB with 8 ground states), keep the default reduced table, or use a smaller window. A state of
+512² × 25 µm march took 3.0 GiB with 19 classes and 4.8 GiB with its 8 ground states
+(`benchmarks/profiles/2026-12-08-box-slab.md`); 3.5 and 5.5 GiB with a float64 basis (`benchmarks/README.md`, "CUDA slab solve"). These GiB figures were measured with two earlier solutions held, as one beam holds; with two beams one less is held (0.57 and 0.92 GiB for one solution, derived from the shape, not re-measured). A solve that runs out of device memory raises `RuntimeError` naming the
+remedies: start without the history (`state._replace(history=())`, 1.14 GiB less with 19 classes,
+1.84 GiB with 8 ground states; half with two beams), keep the default reduced table, or use a smaller window. A state of
 another method starts `"cuda"` and vice versa: host arrays are uploaded for the call.
 
 On a Mac, `method="metal"` runs GMRES in float32 on the GPU, aiming 2·10⁻⁶ below

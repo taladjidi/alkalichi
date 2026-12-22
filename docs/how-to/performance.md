@@ -153,8 +153,8 @@ No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ =
 #### Slab times
 
 Each row against `"native"` on the same machine (M3 Max, 16 threads; RTX 3050 beside a
-Ryzen 3 4100, 8 threads). A march slab starts from the linear extrapolation of the last two slabs (the quadratic through three until 2026-12-12), a cold one
-from zero. The quadratic took 71–83 calls a slab at 256² on Metal on a smooth 1 % drift (1 % less power and 1 % more waist per slab) against 104–110 for the linear start, and about twice the linear start's calls on the NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: the reduced table of that time (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
+Ryzen 3 4100, 8 threads). A march slab starts from the quadratic extrapolation of the last three slabs with one beam, the linear one of the last two with two beams (all linear from 2026-12-12 to 2026-12-22), a cold one
+from zero. The quadratic took 71–83 calls a slab at 256² on Metal on a smooth 1 % drift (1 % less power and 1 % more waist per slab) against 104–110 for the linear start, and about twice the linear start's calls on the two-beam NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: the reduced table of that time (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
 populations, a wall-less box the size of the window. Tolerance 10⁻⁵ unless stated.
 
 | `method=` | Beams, machine | Window | March slab | Cold slab | `"native"`, march; cold | Source |
@@ -198,8 +198,8 @@ about 5/8: 1.6 to 1.7 times faster cold on the CPU at 128² to 512² (Ryzen 3 41
 
 ### Pass the state from slab to slab
 
-With `initial=state`, the solve starts from the last two solutions extrapolated one slab
-ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
+With `initial=state`, the solve starts from the last three solutions (the last two with two
+beams) extrapolated one slab ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
 the GPU with `"cuda"`).
 
 The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained

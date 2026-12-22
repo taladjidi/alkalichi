@@ -104,9 +104,9 @@ COLD_CALLS = 198  # max operator calls of a cold solve: 180 measured, 249 from z
 BAD_START_EXTRA_CALLS = 13  # max extra operator calls of one bad class start: 10 (first) and 8 (middle) measured (M3 Max)
 PACKED_NDIM = 3  # axes of a packed deviation (n_velocity, n_g, P); a box one has 4
 WEAK_SCALE = 1e-8  # power of the weak march over POWER: peak 4e-4 W/m^2 on its last slab, linear pumping
-ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the unscaled start misses by ((1 - q) / q)^2 = 0.0625; q^-4 = 2.4 within START_SCALE_RANGE
+ABSORBED_DRIFT = 0.8  # power ratio q of consecutive slabs of the weak march: the unscaled start misses by ((1 - q) / q)^3 = 0.0156; q^-4 = 2.4 within START_SCALE_RANGE
 WEAK_TOLERANCE = 1e-10  # relative residual of the weak march's solves: far below the start errors compared
-WEAK_PLAIN_RTOL = 0.01  # plain start's error against the closed form, relative: 0.2 % measured (M3 Max), the pumping's nonlinearity
+WEAK_PLAIN_RTOL = 0.01  # plain start's error against the closed form, relative: 0.13 % measured (M3 Max), the pumping's nonlinearity
 FINE_FACTOR = (
     2  # fine pixels per window pixel along each axis of the weak march's fine cases
 )
@@ -605,8 +605,8 @@ def test_march_extrapolates_the_initial_guess(methods):
         assert solved.intensity_sums == (intensity_sum, *state.intensity_sums[:-1])
         packed = _in_layout(medium, start, "native")
         calls.append(_solve(medium, last, packed).operator_calls)
-    previous, linear = calls
-    assert linear < previous
+    previous, *extrapolated = calls
+    assert max(extrapolated) < previous
     cold, _ = chi_map(medium, last, method=method)
     assert chi_error(chi, cold, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     assert solved.residual <= SOLVE_TOLERANCE
@@ -624,7 +624,7 @@ def test_march_extrapolates_the_initial_guess(methods):
     ],
 )
 def test_state_with_a_longer_history_is_cut(method):
-    """A state from an older version, with two earlier deviations, is cut to EXTRAPOLATION_HISTORY."""
+    """A state with more earlier deviations than EXTRAPOLATION_HISTORY is cut to it."""
     medium, radius = plane_medium(SMALL_WINDOW)
     state = None
     for k in range(MARCH_SLABS - 1):
@@ -683,8 +683,8 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
     """Weak pumping: the start scaled by the intensity sums is exact on an absorbed beam.
 
     The deviation is linear in I, so on a beam of fixed shape losing a factor q of its power per
-    slab the scaled start is exact, and the unscaled linear start misses by
-    ((1 - q) / q)^2 of the deviation (closed form, 0.0625 at q = 0.8): the start of the same
+    slab the scaled start is exact, and the unscaled quadratic start misses by
+    ((1 - q) / q)^3 of the deviation (closed form, 0.0156 at q = 0.8): the start of the same
     state without its intensity sums, a three-field SlabState, end to end. The slabs before
     the last are solved on the window; the last is also passed f times finer, whose start must
     take the sum of the window's pixels (at f = 2 the fine sum, about 4 times more, would put
@@ -707,7 +707,7 @@ def test_scaled_start_is_exact_on_a_weak_absorbed_beam(case):
     _, exact = chi_map(medium, last, None, WEAK_TOLERANCE, method)
     three_fields = SlabState(state.deviation, state.residual, state.history)
     _, _, plain = _chi_map_start(medium, passed, three_fields, method)
-    closed = ((1 - ABSORBED_DRIFT) / ABSORBED_DRIFT) ** 2
+    closed = ((1 - ABSORBED_DRIFT) / ABSORBED_DRIFT) ** (EXTRAPOLATION_HISTORY + 1)
     plain_error = _max_error(plain, np.asarray(exact.deviation))
     assert abs(plain_error - closed) <= WEAK_PLAIN_RTOL * closed
     assert _max_error(start, np.asarray(exact.deviation)) <= WEAK_START_ERROR
@@ -1126,7 +1126,7 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result():
     assert cold is None
     assert own is states[0].deviation
     assert from_own.deviation is not own
-    for start, solution in extrapolated:  # linear: new arrays
+    for start, solution in extrapolated:  # extrapolated: new arrays
         assert solution.deviation is start
     intensity_sum = float(np.sum(last))
     numpy_start = _expected_start(

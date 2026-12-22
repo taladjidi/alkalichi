@@ -37,6 +37,7 @@ from alkalichi.nonlocal_chi import (
     TRAPPING_NODE_STRETCH,
     TRAPPING_PHOTON_NODES,
     TRAPPING_SLAB_SHARE,
+    TWO_BEAM_HISTORY,
     SlabState,
     Transport,
     TrappingClosure,
@@ -234,7 +235,7 @@ THIN_RTOL = 3e-5  # closed R vs first flight; measured 9.3e-6 (O(k R) 7e-6 from 
 REDISTRIBUTED = 0.6319  # docs/explanation/radiation-trapping.md, The source (p = 0.63 at 150 C); Gamma 3.8118e7, Gamma_self 6.5441e7 s^-1 measured 2026-12-13
 TRAPPED_POWER = 5.0  # W; the record beam
 MARCH_PHOTON_NODES = 8  # photon nodes of the warm-march test: its cold slab takes 49-51 evaluations, 2 x 2 x 8 of them its Jacobian
-MARCH_SLABS = 3  # slabs of the warm-march test
+WARM_MARCH_SLABS = 3  # slabs of the warm-march test
 MARCH_POWER_RATIO = (
     0.97  # power ratio of its consecutive slabs, as after 3 % absorption
 )
@@ -597,30 +598,32 @@ def test_restart_drops_the_history_and_waits_for_a_new_sequence_of_sums():
         _absorbed_sums(ABSORBED_RATIO, SUMS_HELD),
     )
     restarted = state.restart()
-    assert _deviations(restarted) == (deviation,)
+    assert _deviations(restarted, EXTRAPOLATION_HISTORY) == (deviation,)
     assert restarted.intensity_sums == state.intensity_sums[:1]
     scaled = []
     for slab in range(SUMS_HELD):
         intensity_sum = BEAM_SUM * ABSORBED_RATIO**slab
-        count = len(_deviations(restarted))
+        count = len(_deviations(restarted, EXTRAPOLATION_HISTORY))
         coefficients = _start_coefficients(
             count, restarted.intensity_sums, intensity_sum
         )
         scaled.append(coefficients != _extrapolation_coefficients(count))
-        restarted = _next_state(restarted, deviation, 0.0, intensity_sum)
+        restarted = _next_state(
+            restarted, deviation, 0.0, intensity_sum, EXTRAPOLATION_HISTORY
+        )
     assert scaled == [False] * (SUMS_HELD - 1) + [True]
 
 
-def test_scaled_start_misses_a_saturated_deviation_by_the_closed_form():
+@pytest.mark.parametrize("count", (TWO_BEAM_HISTORY + 1, EXTRAPOLATION_HISTORY + 1))
+def test_scaled_start_misses_a_saturated_deviation_by_the_closed_form(count):
     """Saturation, a constant deviation: the unscaled start is exact, the scaled one misses.
 
-    sum_k c_k q^(k+1) = 2 q - q^2 = 1 - (1 - q)^2 of the constant. On the 1 W march's
+    sum_k c_k q^(k+1) = 1 - (1 - q)^count of the constant, count deviations combined. On the 1 W march's
     decay the sums pass SCALED_START_MISS and the start is scaled, so it misses; on a beam losing
     1 % a slab they do not, and the start is plain, so it is exact.
     """
-    count = EXTRAPOLATION_HISTORY + 1
     for ratio, miss in (
-        (ABSORBED_RATIO, (1 - ABSORBED_RATIO) ** 2),
+        (ABSORBED_RATIO, (1 - ABSORBED_RATIO) ** count),
         (SATURATED_RATIO, 0.0),
     ):
         sums = _absorbed_sums(ratio, SUMS_HELD)
@@ -682,8 +685,8 @@ def test_intensity_sum_follows_the_power_not_the_shape():
 def test_radial_march_extrapolates_the_initial_guess():
     """The radial grid (method "jax") starts from the extrapolation too; chi stays the cold chi.
 
-    Kernel convolutions of the 7th slab, measured on this commit: 171 cold, 123 from the last
-    deviation, 86 linear.
+    Kernel convolutions of the 7th slab, measured on this commit: 95 cold, 71 from the last
+    deviation, 52 linear, 38 quadratic.
     """
     medium = nonlocal_medium(
         RADIAL, CONSERVING_TABLE, default_transport(CONSERVING_TABLE)
@@ -709,8 +712,8 @@ def test_radial_march_extrapolates_the_initial_guess():
             np.asarray(chi), np.asarray(reference), rtol=WARM_RTOL
         )
         counts.append(convolutions)
-    previous, linear = counts
-    assert linear < previous < cold
+    previous, *extrapolated = counts
+    assert max(extrapolated) < previous < cold
     longer = state._replace(history=(*state.history, state.deviation))
     *_, start = _counted_start(counting, last, longer)
     assert (
@@ -1819,7 +1822,7 @@ def test_warm_trapped_march_closes_in_fewer_evaluations(trapped, method, scale):
         excitation_loss=_scaled_loss(trapped, scale),
     )
     state, closures = None, []
-    for slab in range(MARCH_SLABS):
+    for slab in range(WARM_MARCH_SLABS):
         intensity = gaussian(
             TRAPPED_PIXELS.r, TRAPPED_POWER * MARCH_POWER_RATIO**slab, WAIST
         )

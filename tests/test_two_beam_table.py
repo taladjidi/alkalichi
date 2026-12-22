@@ -2,7 +2,7 @@
 
 import dataclasses
 import math
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import jax.numpy as jnp
 import numpy as np
@@ -14,6 +14,7 @@ from alkalichi.constants import CELL_RADIUS, RB87, SPIN_EXCHANGE_CROSS_SECTION
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE as CHI_TOLERANCE,
+    TWO_BEAM_HISTORY,
     Transport,
     _default_method,
     _intensity_sum,
@@ -94,6 +95,10 @@ NATIVE_DEFECT = (
     0.3e-3,
     0.4e-3,
 )  # W/m^2, m, m; peak, 1/e^2 radius and x offset of the defect map, inside MIXED_DEFECT
+MARCH_SLABS = 4  # slabs of the two-beam march: the last starts from a full history
+MARCH_DRIFT = (
+    0.99  # power ratio of consecutive slabs of that march, as after 1 % absorption
+)
 NATIVE_WARM = 0.98  # power of the warm slab, as after 2 % absorption
 ZEEMAN_SLOW = 18  # 8 populations + Re, Im of 5 Delta m = 2, 4 same-F coherences
 ZEEMAN_KEPT = 10  # one per mirror orbit: 5 populations, Re of the 3 self-mirrored coherences, Re, Im of the (-2, 0) ~ (0, 2) pair
@@ -564,6 +569,33 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
     }
     errors = contrast_error(warm[method][0], warm[reference][0], medium.chi_zero)
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@pytest.mark.parametrize("method", ["native", "jax"])
+def test_two_beam_march_starts_linearly(method):
+    """A two-beam state keeps TWO_BEAM_HISTORY earlier deviations: the start is linear."""
+    medium, fluid, defect = _two_beam_plane()
+    state = None
+    for slab in range(MARCH_SLABS):
+        previous = state
+        power = MARCH_DRIFT**slab
+        with patch.object(
+            nonlocal_chi,
+            "_start_coefficients",
+            wraps=nonlocal_chi._start_coefficients,
+        ) as spy:
+            _, state = chi_maps(
+                medium,
+                power * fluid,
+                power * defect,
+                initial=previous,
+                method=method,
+            )
+    assert len(state.history) == TWO_BEAM_HISTORY
+    assert state.history[0] is previous.deviation
+    spy.assert_called_once()
+    assert spy.call_args.args[0] == TWO_BEAM_HISTORY + 1
 
 
 @needs_cuda
