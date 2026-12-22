@@ -28,9 +28,9 @@ struct FinePass {
     double* chi;             // [n_readouts][fx Wx][fy Wy] complex interleaved
     int64_t fine_y;          // fy Wy
     int64_t fine_pixels;     // fx Wx fy Wy: the stride of the intensity axes and the chi planes
-    int64_t table;           // entries n_nodes n_defect V g of one readout table
+    int64_t table;           // entries n_nodes n_defect V n_table of one readout table
     int64_t n_chunks;        // column chunks per fine row
-    int64_t scratch;         // doubles per thread: the tile and one pixel's V g
+    int64_t scratch;         // doubles per thread: the tile, one pixel's V g and its readout_row
 };
 
 // tile[jj][e] = sum_k wx_k delta_e(box row sx.box[k], box column of coarse window column
@@ -92,7 +92,7 @@ void interpolate_column(const double* tile, const unsigned char* valid, int64_t 
 // mask) for every readout table: the rows bilinear in (I_f, I_d) at its intensities.
 void read_grid_pixel(const FinePass& f, int64_t pixel, const double* delta) {
     const Slab& s = f.s;
-    const int64_t g = s.n_ground, n_v = s.n_velocity, n_e = n_v * g;
+    const int64_t g = s.n_table, n_v = s.n_velocity, n_e = n_v * g;
     int32_t i = 0, k = 0;
     double t = 0.0, u = 0.0;
     node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], i, t);
@@ -112,14 +112,14 @@ void read_grid_pixel(const FinePass& f, int64_t pixel, const double* delta) {
 // gives its chi bit for bit under -ffp-contract=fast: one loop over every table did not (1 ulp).
 void read_pixel(const FinePass& f, int64_t pixel, const double* delta) {
     const Slab& s = f.s;
-    const int64_t n_e = s.n_velocity * s.n_ground;
+    const int64_t n_e = s.n_velocity * s.n_table;
     int32_t node = 0;
     double t = 0.0;
     node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], node, t);
-    chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal, f.fine.readout + 2 * node * n_e,
+    chi_pixel(s.n_table, s.n_velocity, 1, f.fine.thermal, f.fine.readout + 2 * node * n_e,
               f.fine.trace + node * n_e, t, delta, f.chi + 2 * pixel);
     for (int64_t r = 1; r < f.fine.n_readouts; ++r) {
-        chi_pixel(s.n_ground, s.n_velocity, 1, f.fine.thermal,
+        chi_pixel(s.n_table, s.n_velocity, 1, f.fine.thermal,
                   f.fine.readout + 2 * (r * f.table + node * n_e), f.fine.trace + node * n_e, t,
                   delta, f.chi + 2 * (r * f.fine_pixels + pixel));
     }
@@ -148,10 +148,11 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
             interpolate_column(tile, valid, n_e, w / fy - first,
                                static_cast<double>(w % fy) / static_cast<double>(fy), delta);
         }
+        const double* values = readout_row(s, on_mask ? delta : nullptr, 1, delta + n_e).values;
         if (s.n_defect > 1) {
-            read_grid_pixel(f, u * f.fine_y + w, on_mask ? delta : nullptr);
+            read_grid_pixel(f, u * f.fine_y + w, values);
         } else {
-            read_pixel(f, u * f.fine_y + w, on_mask ? delta : nullptr);
+            read_pixel(f, u * f.fine_y + w, values);
         }
     }
 }
@@ -159,16 +160,16 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
 void fine_readout(const Slab& s, const ak_context& ctx, const ak_slab_fine& fine,
                   const double* deviation, double* chi) {
     const int32_t threads = apply_threads(s, ctx);
-    const int64_t n_e = s.n_velocity * s.n_ground;
+    const int64_t n_e = s.n_velocity * s.n_ground, n_table = s.n_velocity * s.n_table;
     const FinePass f{s,
                      fine,
                      deviation,
                      chi,
                      fine.factor_y * s.window_y,
                      fine.factor_x * s.window_x * fine.factor_y * s.window_y,
-                     s.n_nodes * s.n_defect * n_e,
+                     s.n_nodes * s.n_defect * n_table,
                      (s.window_y + COLUMN_CHUNK - 1) / COLUMN_CHUNK,
-                     (COLUMN_CHUNK + FINE_TAPS) * n_e};
+                     (COLUMN_CHUNK + FINE_TAPS) * n_e + n_table};
     std::vector<double> scratch(static_cast<std::size_t>(threads * f.scratch));
     parallel_for(fine.factor_x * s.window_x * f.n_chunks, threads, 1, [&](int64_t item, int32_t t) {
         fine_chunk(f, item, scratch.data() + t * f.scratch);

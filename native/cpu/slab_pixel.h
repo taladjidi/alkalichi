@@ -24,12 +24,17 @@
 
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {
-    if (g == 8) {
-        body(std::integral_constant<int, 8>{});
-    } else if (g == 5) {
-        body(std::integral_constant<int, 5>{});
-    } else {
-        body(std::integral_constant<int, 0>{});
+    switch (g) {
+    case 4: // one beam on a reduced slab (ak_slab_reduction), Rb D1 and D2
+        return body(std::integral_constant<int, 4>{});
+    case 5:
+        return body(std::integral_constant<int, 5>{});
+    case 8:
+        return body(std::integral_constant<int, 8>{});
+    case 9: // two beams on a reduced slab
+        return body(std::integral_constant<int, 9>{});
+    default:
+        return body(std::integral_constant<int, 0>{});
     }
 }
 
@@ -257,6 +262,28 @@ AK_HOST_DEVICE inline ChiTerm chi_term(int64_t g, int64_t v, int64_t pixels, con
 AK_HOST_DEVICE inline const double* class_values(const double* deviation, int64_t g, int64_t v,
                                                  int64_t pixels) {
     return deviation != nullptr ? deviation + v * g * pixels : nullptr;
+}
+
+// A pixel's deviation in the columns of the readout tables (SlabTables n_table): `deviation` itself
+// (delta[v][c] at (v g + c) stride), or on a reduced slab its copy in `row` ([V][g + 1], stride 1)
+// with 0 in the last column. Null stays null.
+struct ReadoutRow {
+    const double* values;
+    int64_t stride;
+};
+
+inline ReadoutRow readout_row(const SlabTables& s, const double* deviation, int64_t stride,
+                              double* row) {
+    if (s.reduced.n_levels == 0 || deviation == nullptr) {
+        return {deviation, stride};
+    }
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t c = 0; c < s.n_ground; ++c) {
+            row[v * s.n_table + c] = deviation[(v * s.n_ground + c) * stride];
+        }
+        row[v * s.n_table + s.n_ground] = 0.0;
+    }
+    return {row, 1};
 }
 
 // chi (re, im) of one window pixel: sum_v chi_term in class order, from 0. deviation points at the

@@ -44,6 +44,7 @@ from alkalichi.nonlocal_chi import (
     _intensity_sum,
     _native_initial,
     _slab,
+    _window,
     chi_map,
 )
 from bench_slab_stages import (
@@ -61,6 +62,7 @@ from bench_slab_stages import (
     _native_solve,
     _significant,
     gaussian_intensity,
+    peak_rss_bytes,
 )
 
 SLABS = 6  # intensities of the march: the last 3 hold a full history and are measured
@@ -97,6 +99,11 @@ def _arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "--tolerance", type=float, default=SOLVE_TOLERANCE, help="relative residual"
+    )
+    parser.add_argument(
+        "--whole-cell",
+        action="store_true",
+        help="solve the whole cell where the window alone would do",
     )
     parser.add_argument(
         "--host-check", action="store_true", help="metal: check every class in float64"
@@ -145,7 +152,12 @@ def _guesses(
     for held, name in enumerate(GUESSES):
         begin = time.perf_counter()
         cut = state._replace(history=state.history[:held])
-        initial = STARTS[method](medium, cut, _intensity_sum(medium.grid, intensity))
+        initial = STARTS[method](
+            medium,
+            cut,
+            _intensity_sum(medium.grid, intensity),
+            reduced=_window(medium, method, tolerance),
+        )
         start_s = time.perf_counter() - begin
         row[name] = {
             **_timed(medium, intensity, initial, method, threads, tolerance),
@@ -187,6 +199,13 @@ def main() -> None:
         )
     )
     grid = medium.grid
+    if args.whole_cell:
+        medium.slabs["window"] = None
+    begin = time.perf_counter()
+    reduced = _window(medium, args.method, args.tolerance)
+    window_s = time.perf_counter() - begin
+    _slab(medium, args.method, reduced)
+    slab_s = time.perf_counter() - begin - window_s
     state, rows = None, []
     base = (
         _gpu_used() if args.method == "cuda" else 0
@@ -210,6 +229,7 @@ def main() -> None:
     print(json.dumps({
         "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
         "method": args.method, "certify": args.certify, "threads": None if args.method == "cuda" else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
+        "whole_cell": reduced is None, "window_setup_s": _significant(window_s), "slab_setup_s": _significant(slab_s), "peak_rss": peak_rss_bytes(),
         "window": list(grid.window_shape()), "box": list(grid.box_shape), "pixel_m": pixel, "pixels": pixels,
         "V": n_velocity, "g": n_ground, "restart": KRYLOV_DIMENSION, "tolerance": args.tolerance,
         "temperature_k": T_OWNER, "detuning_hz": DETUNING, "power_w": args.power, "waist_m": WAIST,

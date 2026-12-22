@@ -50,10 +50,11 @@ template <int SUMS> __device__ void block_sums(double (&values)[SUMS]) {
 }
 
 // The reductions' scratch for one solve of Krylov dimension `restart` over n_velocity classes:
-// block partials [max(SWEEP_BLOCKS, rows)][slots], their sums, and a pinned copy for the host.
-// slots: the most values one pass sums, the restart + 2 of dots (up to restart + 1 vectors and w .
-// w), the START_SUMS of advance_start or the n_velocity of drive_norms; rows: the blocks of a pixel
-// kernel that also sums through it (the true residual, the drive norms).
+// block partials [max(SWEEP_BLOCKS, rows)][slots], their sums, and the sums in pinned memory, which
+// the kernels write directly (mapped memory, CUDA C++ guide). slots: the most values one pass sums,
+// the restart + 2 of orthogonalise (up to restart vectors, w . w before and after), the START_SUMS
+// of advance_start or the n_velocity of drive_norms; rows: the blocks of a pixel kernel that also
+// sums through it (the true residual, the drive norms).
 struct Sweeps {
     int64_t slots;
     Device<double> partial, sums;
@@ -64,15 +65,17 @@ struct Sweeps {
           sums(device<double>(slots)), host(pinned<double>(slots)) {}
 };
 
-// h[i] = U_i . w for i < count, h[count] = w . w, U_i = vectors + i n; waits for them.
+// One Gram-Schmidt step: h[i] = U_i . w for i < count and h[count] = w . w, U_i = vectors + i n,
+// then w -= sum_i squares_i h_i U_i (the coefficients rounded to T) on the device, so that the host
+// waits once; returns |w| after it.
 template <class T>
-void dots(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n, const T* w,
-          double* h);
+double orthogonalise(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n,
+                     const double* squares, T* w, double* h);
 // w -= sum_i c_i U_i for i < count (c_i rounded to T); returns |w| (waits for it).
 template <class T>
 double update(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, int64_t n,
               const double* c, T* w);
-// Vectors of n reals a `dots` sweep reads: count basis vectors and w.
+// Vectors of n reals the dot products of `orthogonalise` read: count basis vectors and w.
 inline int64_t dots_moved(int64_t count) { return count + 1; }
 // Vectors of n reals an `update` sweep moves: count basis vectors read, w read and written.
 inline int64_t update_moved(int64_t count) { return count + 2; }

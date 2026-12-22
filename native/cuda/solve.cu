@@ -31,6 +31,7 @@
 // GMRES, float64 under AK_F64, every class checked in float64 and corrected, no margin.
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <type_traits>
@@ -133,22 +134,16 @@ template <class T> struct Krylov {
     GmresStep step(int64_t k, double* scale, double* h) {
         const int64_t count = k + 1;
         T* w = column(count);
+        std::vector<double> squares(static_cast<std::size_t>(count));
+        std::transform(scale, scale + count, squares.begin(), [](double a) { return a * a; });
         apply_operator<T>(s, stream, clock, v, column(k), scale[k], stored, w);
         ++calls;
         clock.mark(STAGE_SWEEPS);
-        dots(sweeps, stream, basis, count, n, w, h);
-        moved += dots_moved(count);
-        std::vector<double> c(static_cast<std::size_t>(count));
-        for (int64_t i = 0; i < count; ++i) {
-            h[i] *= scale[i];
-            c[static_cast<std::size_t>(i)] = h[i] * scale[i];
-        }
-        const double before = std::sqrt(h[count]);
-        clock.mark(STAGE_SWEEPS);
-        moved += update_moved(count);
-        const double after = update(sweeps, stream, basis, count, n, c.data(), w);
+        const double after = orthogonalise(sweeps, stream, basis, count, n, squares.data(), w, h);
+        moved += dots_moved(count) + update_moved(count);
+        std::transform(h, h + count, scale, h, std::multiplies<>());
         clock.add_to(stage_ms); // the stream is idle: recycle the events of this iteration
-        return {before, after};
+        return {std::sqrt(h[count]), after};
     }
 
     // `form`: the formed residual's coefficients, or null.
@@ -298,8 +293,9 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const T* 
     }
 }
 
-// Entries of one trace table, [n_nodes][n_defect][V][g] (a readout table has twice as many reals).
-int64_t table_size(const CudaSlab& s) { return s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; }
+// Entries of one trace table, [n_nodes][n_defect][V][n_table] (a readout table has twice as many
+// reals).
+int64_t table_size(const CudaSlab& s) { return s.n_nodes * s.n_defect * s.n_velocity * s.n_table; }
 
 // `count` doubles at src as the kernels read them: src itself in device memory, else its device
 // copy, kept in `copy` (a table uploaded on every solve: 265 MB, 62 ms at the fit's 145 x 241
@@ -334,22 +330,29 @@ struct ProblemTables {
     const double* trace;
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
         : intensity(device_copy(p.intensity, intensity_maps(s) * s.window_x * s.window_y, stream)),
-          thermal(device_copy(p.thermal, s.n_ground, stream)),
+          thermal(device_copy(p.thermal, s.n_table, stream)),
           readout(on_device(p.readout, AK_COMPLEX_PARTS * p.n_readouts * table_size(s), stream,
                             readout_copy)),
           trace(on_device(p.trace, table_size(s), stream, trace_copy)) {}
 };
 
-// The slab's drive_table at p_th thermal (host) on the device in float64, formed and uploaded
-// again only when p_th differs from the last solve's (as native/cpu/slab_solve.cpp slab_drives),
-// and room for its float32 rows (narrow_classes).
+// `table` on the device in float64 as s.wide_drive, and room for its float32 rows (narrow_classes).
+void store_drives(CudaSlab& s, const std::vector<double>& table, cudaStream_t stream) {
+    s.wide_drive = device_copy(table.data(), std::ssize(table), stream);
+    s.drive = device<float>(std::ssize(table));
+}
+
+// The slab's drive_table at p_th thermal (host), formed and stored again only when p_th differs
+// from the last solve's (as native/cpu/slab_solve.cpp slab_drives); a reduced slab's own drive.
 void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
-    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
-        s.drives_thermal.empty()) {
+    if (s.reduced.n_levels > 0) {
+        if (s.wide_drive == nullptr) {
+            store_drives(s, s.reduced.drive, stream);
+        }
+    } else if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
+               s.drives_thermal.empty()) {
         s.drives_thermal.clear();
-        const std::vector<double> table = drive_table(s, thermal);
-        s.wide_drive = device_copy(table.data(), table_size(s), stream);
-        s.drive = device<float>(table_size(s));
+        store_drives(s, drive_table(s, thermal), stream);
         s.drives_thermal.assign(thermal, thermal + s.n_ground);
     }
 }

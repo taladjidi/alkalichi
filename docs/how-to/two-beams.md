@@ -101,7 +101,7 @@ print("state.deviation:", np.shape(state.deviation))
 assert tuple(chi) == ("D2", "D1")
 assert all(c.shape == (PIXELS, PIXELS) and c.dtype == np.complex128 for c in chi.values())
 assert fluid.max() < table.fluid_intensities[-1] and defect.max() < table.defect_intensities[-1]
-assert np.shape(state.deviation)[:2] == (table.n_velocity, table.thermal.size)
+assert np.shape(state.deviation)[0] == table.n_velocity
 ```
 
 `chi_maps` returns two things:

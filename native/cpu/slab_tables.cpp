@@ -57,6 +57,26 @@ ak_status check_medium(const ak_slab_medium& m, bool accepts_dense) {
     return box && window && tables && nodes_valid(m.nodes, m.n_nodes) ? AK_OK : AK_E_SHAPE;
 }
 
+// ak_slab_medium's reduction, once check_medium has passed.
+ak_status check_reduction(const ak_slab_medium& m, bool accepted) {
+    const ak_slab_reduction& r = *m.reduction;
+    if (!accepted || m.convolution != nullptr || m.defect_mode != AK_DEFECT_INTERPOLATE ||
+        m.n_ground >= MAX_GROUND || r.n_levels < 1 || r.n_modes < 1) {
+        return AK_E_SHAPE;
+    }
+    if (r.level == nullptr || r.multiplier == nullptr || r.wall_x == nullptr ||
+        r.wall_y == nullptr || r.wall_core == nullptr || r.drive == nullptr) {
+        return AK_E_ARG;
+    }
+    if (!aligned(r.level) || !aligned(r.multiplier) || !aligned(r.wall_x) || !aligned(r.wall_y) ||
+        !aligned(r.wall_core) || !aligned(r.drive)) {
+        return AK_E_ALIGN;
+    }
+    const bool levels = std::all_of(r.level, r.level + m.n_ground,
+                                    [&r](int32_t l) { return l >= 0 && l < r.n_levels; });
+    return levels ? AK_OK : AK_E_SHAPE;
+}
+
 // Mask segment of one row of n values: false if a value is not 0 or 1 or the 1s are not
 // contiguous. An empty row has start == end == 0.
 bool row_span(const double* row, int64_t n, RowSpan& span) {
@@ -113,12 +133,47 @@ void copy_tables(const ak_slab_medium& m, SlabTables& s) {
     }
 }
 
-void copy_multiplier(const double* multiplier, SlabTables& s) {
+// `count` multipliers [count][Bx][half] times 1 / (Bx By).
+std::vector<double> scaled_multipliers(const double* multiplier, int64_t count,
+                                       const SlabTables& s) {
     const double scale = 1.0 / (static_cast<double>(s.box_x) * static_cast<double>(s.box_y));
-    s.multiplier.resize(static_cast<std::size_t>(s.box_x * s.half));
-    for (std::size_t i = 0; i < s.multiplier.size(); ++i) {
-        s.multiplier[i] = scale * multiplier[i];
+    std::vector<double> scaled(static_cast<std::size_t>(count * s.box_x * s.half));
+    for (std::size_t i = 0; i < scaled.size(); ++i) {
+        scaled[i] = scale * multiplier[i];
     }
+    return scaled;
+}
+
+// The drives [nodes][V][g] of a reduction, class-major as drive_table.
+std::vector<double> class_major_drive(const double* drive, const SlabTables& s) {
+    const int64_t g = s.n_ground, n_k = s.n_nodes * s.n_defect;
+    std::vector<double> table(static_cast<std::size_t>(s.n_velocity * n_k * g));
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t k = 0; k < n_k; ++k) {
+            const double* row = drive + (k * s.n_velocity + v) * g;
+            std::copy(row, row + g, table.data() + (v * n_k + k) * g);
+        }
+    }
+    return table;
+}
+
+void copy_reduction(const ak_slab_reduction& r, SlabTables& s) {
+    ReducedTables& t = s.reduced;
+    const int64_t q = r.n_modes;
+    t.n_levels = r.n_levels;
+    t.n_modes = q;
+    t.level.assign(r.level, r.level + s.n_ground);
+    t.multiplier = scaled_multipliers(r.multiplier, r.n_levels, s);
+    t.wall_x.assign(r.wall_x, r.wall_x + s.box_x * q);
+    t.wall_y.resize(static_cast<std::size_t>(q * s.box_y));
+    for (int64_t y = 0; y < s.box_y; ++y) {
+        for (int64_t b = 0; b < q; ++b) {
+            t.wall_y[static_cast<std::size_t>(b * s.box_y + y)] = r.wall_y[y * q + b];
+        }
+    }
+    t.wall_core.assign(r.wall_core, r.wall_core + r.n_levels * q * q * q * q);
+    t.drive = class_major_drive(r.drive, s);
+    s.n_table = s.n_ground + 1;
 }
 
 void set_sizes(const ak_slab_medium& m, SlabTables& s) {
@@ -131,6 +186,7 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
     s.offset_y = m.offset_y;
     s.n_velocity = m.n_velocity;
     s.n_ground = m.n_ground;
+    s.n_table = m.n_ground;
     s.n_nodes = m.n_nodes;
     s.n_defect = m.n_defect_nodes;
     s.weights = m.defect_mode == AK_DEFECT_WEIGHTS;
@@ -156,6 +212,8 @@ ak_status set_generator(SlabTables& s, const double* generator) {
         return AK_E_ARG;
     } else if (!aligned(generator)) {
         return AK_E_ALIGN;
+    } else if (s.reduced.n_levels > 0) {
+        return AK_E_SHAPE;
     } else {
         copy_generator(generator, s);
         s.prepared = false;
@@ -223,10 +281,16 @@ void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window
     }
 }
 
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense) {
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense,
+                       bool accepts_reduction) {
     const ak_status checked = check_medium(m, accepts_dense);
     if (checked != AK_OK) {
         return checked;
+    }
+    const ak_status reduction =
+        m.reduction == nullptr ? AK_OK : check_reduction(m, accepts_reduction);
+    if (reduction != AK_OK) {
+        return reduction;
     }
     set_sizes(m, s);
     const ak_status spans = mask_spans(m.mask, s);
@@ -234,9 +298,12 @@ ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dens
         return spans;
     }
     if (m.convolution == nullptr) {
-        copy_multiplier(m.multiplier, s);
+        s.multiplier = scaled_multipliers(m.multiplier, 1, s);
     }
     copy_tables(m, s);
+    if (m.reduction != nullptr) {
+        copy_reduction(*m.reduction, s);
+    }
     s.nodes.assign(m.nodes, m.nodes + s.n_nodes);
     if (s.n_defect > 1 && !s.weights) {
         s.defect_nodes.assign(m.defect_nodes, m.defect_nodes + s.n_defect);

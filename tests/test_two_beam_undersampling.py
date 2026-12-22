@@ -14,9 +14,10 @@ from alkalichi.nonlocal_chi import (
     Transport,
     _fine_runs,
     _intensity_sum,
+    _packed,
     _restricted,
     _slab,
-    _stacked_readout,
+    _slab_tables,
     chi_maps,
     two_beam_medium,
 )
@@ -287,10 +288,8 @@ def test_cuda_float64_readout_is_the_native_one(case, factor):
         np.stack((fluid, defect)),
         (factor, factor),
         _fine_runs(coarse, (factor, factor)),
-        coarse.table.thermal,
-        _stacked_readout(coarse),
-        coarse.table.trace,
-        state.deviation,
+        *_slab_tables(coarse),
+        _packed(coarse, state.deviation),
     )
     native_chi = SLAB_LIBRARIES["native"].slab_fine_chi(_slab(coarse), *arguments)
     cuda_chi = SLAB_LIBRARIES["cuda"].slab_fine_chi(

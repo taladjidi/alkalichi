@@ -17,10 +17,9 @@ from alkalichi.nonlocal_chi import (
     NonlocalMedium,
     SlabState,
     Transport,
-    _box_state_shape,
-    _boxed,
     _trapped_jax_solve,
     _trapped_library_solve,
+    box_deviation,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -221,7 +220,7 @@ def _transfer_fields(
     radius, nodes = defect
     grid = medium.grid
     window = crop(
-        _boxed(medium, deviation, _box_state_shape(medium)),
+        box_deviation(medium, deviation),
         grid.window_shape(),
         tuple(grid.offset),
     )

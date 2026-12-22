@@ -317,6 +317,8 @@ class DwellRows : public RowWork {
         partial_[DWELL_SUMS * x + 1] = norm;
     }
 
+    bool plain() const override { return true; }
+
   private:
     const Slab& s_;
     const double* intensity_;
@@ -399,22 +401,25 @@ template <int G> void block_column(const Slab& s, const ClassTables& k, int64_t 
 // chi of window row wx.
 void chi_row(const Slab& s, const ChiTables& tables, const double* deviation, double* chi,
              int64_t wx) {
-    const int64_t x = wx + s.offset_x, g = s.n_ground, n_v = s.n_velocity;
+    const int64_t x = wx + s.offset_x, g = s.n_table, n_v = s.n_velocity;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    std::vector<double> buffer(static_cast<std::size_t>(n_v * g));
     for (int64_t wy = 0; wy < s.window_y; ++wy) {
         const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
         const bool on_mask = j >= span.start && j < span.end;
-        const double* values = on_mask ? deviation + span.packed + j - span.start : nullptr;
+        const auto [values, stride] =
+            readout_row(s, on_mask ? deviation + span.packed + j - span.start : nullptr, s.pixels,
+                        buffer.data());
         if (s.weights) {
-            chi_pixel(g, n_v, s.pixels, tables.thermal,
+            chi_pixel(g, n_v, stride, tables.thermal,
                       pixel_terms(s, tables.readout, 2 * n_v * g, w, s.n_defect),
                       pixel_terms(s, tables.trace, n_v * g, w, s.n_defect), values, chi + 2 * w);
         } else if (s.n_defect > 1) {
-            chi_pixel(g, n_v, s.pixels, tables.thermal, corners(s, tables.readout, 2 * n_v * g, w),
+            chi_pixel(g, n_v, stride, tables.thermal, corners(s, tables.readout, 2 * n_v * g, w),
                       corners(s, tables.trace, n_v * g, w), values, chi + 2 * w);
         } else {
             const int64_t node = s.node_index[w] * n_v * g;
-            chi_pixel(g, n_v, s.pixels, tables.thermal, tables.readout + 2 * node,
+            chi_pixel(g, n_v, stride, tables.thermal, tables.readout + 2 * node,
                       tables.trace + node, s.node_weight[w], values, chi + 2 * w);
         }
     }

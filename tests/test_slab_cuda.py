@@ -41,6 +41,7 @@ from conftest import (
     SMALL_WINDOW,
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_MULTIPLIER,
+    SYNTHETIC_RATE_SCALE,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
     InterfaceOnly,
@@ -56,6 +57,7 @@ from conftest import (
     radial_medium,
     synthetic_case,
     synthetic_solve,
+    two_axis_case,
 )
 
 SEED = 20261202  # random y
@@ -70,6 +72,15 @@ CONVOLUTION_CHI_RTOL = {
     "float32": 2e-5,
 }  # max |chi_cuda - chi_native| / max |chi_native| of each solver; "float32" stops at a residual
 # of 1e-6 and reaches 7.5e-7 on the fused boxes, 1.0e-5 on (14, 12) (cuFFT), RTX 3050
+LEVEL_SCALES = (
+    1.0,
+    0.6,
+    0.3,
+)  # multipliers of a reduced slab's levels, over the first's
+WALL_MODES, WALL_SHARE = (
+    3,
+    0.5,
+)  # modes per axis of its wall, whose part is of its flights' order
 COMBINE_SHAPE = (
     3,
     5,
@@ -448,15 +459,15 @@ def test_unknown_solver_raises():
 
 @needs_cuda
 @pytest.mark.parametrize("power", [POWER, 0.0], ids=["lit", "dark"])
-def test_device_intensity_gives_the_host_chi_on_the_device(power):
+def test_device_intensity_gives_the_host_chi_on_the_device(power, slab_pixels):
     # Same solve, same inputs: the chi of a device intensity is the host path's to the bit.
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(slab_pixels)
     intensity = gaussian(radius, power, WAIST)
     host, host_state = chi_map(medium, intensity, method="cuda")
     chi, state = chi_map(medium, cuda.DeviceArray.from_host(intensity), method="cuda")
     assert isinstance(chi, cuda.DeviceArray)
     assert chi.dtype == np.complex128
-    assert chi.shape == (SMALL_WINDOW, SMALL_WINDOW)
+    assert chi.shape == (slab_pixels, slab_pixels)
     np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))
     assert state.residual == host_state.residual
     if power == 0.0:
@@ -536,8 +547,7 @@ def test_non_finite_residual_raises():
     holed[3, 3] = np.nan
     with pytest.raises(RuntimeError, match="did not converge: relative residual nan"):
         chi_map(medium, holed, method="cuda")
-    _, state = chi_map(medium, intensity, method="cuda")
-    poisoned = np.full(state.deviation.shape, np.nan)
+    poisoned = np.full(library_solve(cuda, medium, intensity).deviation.shape, np.nan)
     assert math.isnan(library_solve(cuda, medium, intensity, poisoned).residual)
 
 
@@ -609,7 +619,7 @@ def test_device_array_refuses_copies(duplicate):
 
 
 @needs_cuda
-def test_states_hand_over_between_methods():
+def test_states_hand_over_between_methods(slab_pixels):
     """Each method's state starts the others; the GPU state is a converged native state.
 
     The deviations are not compared entry by entry: GMRES in float32 and in float64 stop at
@@ -621,7 +631,7 @@ def test_states_hand_over_between_methods():
     one operator call per class, as from its own state (tests/test_slab_solve_native.py
     test_own_state_costs_one_call_per_class).
     """
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(slab_pixels)
     intensity = gaussian(radius, POWER, WAIST)
     _, cpu_state = chi_map(medium, intensity, method="native")
     _, gpu_state = chi_map(medium, intensity, method="cuda")
@@ -631,7 +641,10 @@ def test_states_hand_over_between_methods():
     via_jax, _ = chi_map(medium, WARM_FACTOR * intensity, gpu_state, method="jax")
     for chi in (from_cpu, from_gpu, via_jax):
         assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-    handed = library_solve(native, medium, intensity, np.asarray(gpu_state.deviation))
+    whole = library_solve(
+        cuda, medium, intensity
+    )  # library_solve's slab: the whole cell
+    handed = library_solve(native, medium, intensity, np.asarray(whole.deviation))
     assert handed.operator_calls <= medium.table.n_velocity
     assert handed.formed_classes == 0
 
@@ -695,13 +708,13 @@ def test_slab_create_names_the_remedies_when_out_of_memory(monkeypatch):
 
 
 @needs_cuda
-def test_cuda_march_keeps_the_callers_states():
+def test_cuda_march_keeps_the_callers_states(slab_pixels):
     """chi_map writes each slab's solution over the start it formed, never over a state.
 
     The first warm slab starts from the state's own deviation, the later ones from new
     extrapolated starts (cuda.combine): no state's deviation or history changes afterwards.
     """
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(slab_pixels)
     state, states, kept = None, [], []
     for k in range(MARCH_SLABS):
         intensity = gaussian(radius, POWER * POWER_DRIFT**k, WAIST * WAIST_DRIFT**k)
@@ -758,6 +771,46 @@ def test_convolution_matches_native_on_every_box(box, solver):
     "float32" has no float64 correction: an inexact float32 transform would show in its chi.
     """
     case = _boxed(synthetic_case(), box)
+    reference = synthetic_solve(native, case).chi
+    np.testing.assert_allclose(
+        synthetic_solve(cuda, case, solver=solver).chi,
+        reference,
+        rtol=0,
+        atol=CONVOLUTION_CHI_RTOL[solver] * np.abs(reference).max(),
+    )
+
+
+def _reduced_case(case, box):
+    """_boxed as a reduced slab of random levels: one multiplier per level, wall modes and a drive."""
+    boxed = _boxed(case, box)
+    rng = np.random.default_rng(SEED)
+    drive_shape = np.shape(case["nodes"])[:-1]
+    level = np.arange(drive_shape[-1]) % len(LEVEL_SCALES)
+    modes = (rng.uniform(-1.0, 1.0, (side, WALL_MODES)) for side in box)
+    core = rng.uniform(-1.0, 1.0, (len(LEVEL_SCALES), WALL_MODES**2, WALL_MODES**2))
+    # the wall's part of the operator below WALL_SHARE of the multipliers' largest value
+    pixels = np.count_nonzero(boxed["mask"])
+    core *= WALL_SHARE * SYNTHETIC_MULTIPLIER[1] / (WALL_MODES**4 * pixels)
+    reduction = native.Reduction(
+        level,
+        np.multiply.outer(LEVEL_SCALES, boxed["multiplier"]),
+        *modes,
+        core,
+        rng.uniform(0.0, SYNTHETIC_RATE_SCALE, drive_shape),
+    )
+    return {**boxed, "rate": 0.0, "reduction": reduction}
+
+
+@needs_cuda
+@pytest.mark.parametrize("solver", CONVOLUTION_CHI_RTOL)
+@pytest.mark.parametrize("box", CONVOLUTION_BOXES)
+@pytest.mark.parametrize("build", [synthetic_case, two_axis_case])
+def test_reduced_solve_matches_native_on_every_box(build, box, solver):
+    """A reduced slab's chi is native's: two components of one field have two multipliers.
+
+    On the fused boxes by pairs of columns, by cuFFT on the others; and the wall's modes.
+    """
+    case = _reduced_case(build(), box)
     reference = synthetic_solve(native, case).chi
     np.testing.assert_allclose(
         synthetic_solve(cuda, case, solver=solver).chi,

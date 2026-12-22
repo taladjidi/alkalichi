@@ -32,8 +32,8 @@ std::vector<float> narrowed(const std::vector<double>& values) {
     return std::vector<float>(values.begin(), values.end());
 }
 
-// The box of a plane slab and its convolution with the multiplier full [Bx][By] in T; cuFFT's
-// transforms of type `type`.
+// The box of a plane slab and its convolutions in T: with the multiplier full [Bx][By] unless it is
+// empty, and a reduced slab's R_l; cuFFT's transforms of type `type`.
 template <class T>
 void build_box(const CudaSlab& s, const std::vector<double>& full, cufftType type,
                Arithmetic<T>& a) {
@@ -42,8 +42,21 @@ void build_box(const CudaSlab& s, const std::vector<double>& full, cufftType typ
     if (!a.lit.has_value()) {
         const std::vector<T> weight(full.begin(), full.end());
         a.spectrum_weight = device_copy(weight.data(), std::ssize(weight), nullptr);
+        const std::vector<T> levels(s.reduced.multiplier.begin(), s.reduced.multiplier.end());
+        a.level_weight = device_copy(levels.data(), std::ssize(levels), nullptr);
         make_plan(s, type, a.plan);
     }
+    a.wall = make_wall<T>(s);
+}
+
+// The levels of the two components of each field; an odd last one is paired with itself.
+Device<int2> packed_levels(const CudaSlab& s) {
+    const std::vector<int32_t>& level = s.reduced.level;
+    std::vector<int2> packed;
+    for (std::size_t c = 0; c < level.size(); c += AK_COMPLEX_PARTS) {
+        packed.push_back({level[c], level[std::min(c + 1, level.size() - 1)]});
+    }
+    return device_copy(packed.data(), std::ssize(packed), nullptr);
 }
 
 // inverse[(v nodes + window[i]) gg + e] = packed[(v count + i) gg + e] of the `total` packed
@@ -122,7 +135,10 @@ void build_device(CudaSlab& s, const ak_slab_medium& m) {
         s.fields = (s.n_ground + AK_COMPLEX_PARTS - 1) / AK_COMPLEX_PARTS;
         const std::vector<double> full = full_multiplier(s);
         build_box(s, full, CUFFT_Z2Z, s.wide);
-        build_box(s, full, CUFFT_C2C, s.narrow);
+        // on a reduced slab G serves the dwell time alone, in float64
+        const bool reduced = s.reduced.n_levels > 0;
+        build_box(s, reduced ? std::vector<double>{} : full, CUFFT_C2C, s.narrow);
+        s.packed_levels = packed_levels(s);
     }
 }
 
@@ -172,7 +188,7 @@ extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_s
     }
     try {
         auto slab = std::make_shared<CudaSlab>();
-        const ak_status status = build_tables(*medium, *slab, medium->convolution != nullptr);
+        const ak_status status = build_tables(*medium, *slab, medium->convolution != nullptr, true);
         if (status != AK_OK) {
             return status;
         }

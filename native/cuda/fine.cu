@@ -48,7 +48,7 @@ struct NodeAxes {
     const double* nodes = nullptr;        // [n_nodes] I_f
     const double* defect_nodes = nullptr; // [n_defect] I_d; null with one axis
     int64_t n_nodes = 0, n_defect = 1;
-    int64_t n_readouts = 1; // readout tables [n_readouts][n_nodes][n_defect][V][g]
+    int64_t n_readouts = 1; // readout tables [n_readouts][n_nodes][n_defect][V][n_table]
 };
 
 // The float32 tables of chi32_kernel and chi32_grid_kernel on the device, by value: the `tables`
@@ -56,7 +56,7 @@ struct NodeAxes {
 // (index i n_defect + k of n = n_nodes n_defect) and class v, N0 = r_ik,v . p_th and D0 =
 // tr_ik,v . p_th; chi_ref(i, k) = sum_v N0 / D0.
 struct NarrowTables {
-    const float4* entry = nullptr;       // [n][V g] (re r, im r, tr, 0)
+    const float4* entry = nullptr;       // [n][V n_table] (re r, im r, tr, 0)
     const float4* klass = nullptr;       // [n][V] (re N0, im N0, D0, 0)
     const float4* step = nullptr;        // [n][V] klass(i + 1, k) - klass(i, k), 0 past the last
     const float4* across = nullptr;      // [n][V] klass(i, k + 1) - klass(i, k); two axes only
@@ -127,7 +127,8 @@ __global__ void tile_kernel(FineBand b, const double* deviation, double* tile,
 }
 
 // chi of fine pixel i of the band for every readout table: node lookup at its intensity, on the
-// fine mask the y pass of interpolate_column (slab_fine.cpp) into delta[e][i], then chi_pixel
+// fine mask the y pass of interpolate_column (slab_fine.cpp) into delta[v][c][i]
+// (c < n_table), then chi_pixel
 // (read_pixel and read_grid_pixel of slab_fine.cpp, in their forms). intensity [axes][stride],
 // chi [n_readouts][stride].
 __global__ void fine_chi_kernel(FineBand b, ChiTables tables, NodeAxes axes,
@@ -138,7 +139,8 @@ __global__ void fine_chi_kernel(FineBand b, ChiTables tables, NodeAxes axes,
         return;
     }
     const Geometry& geo = b.geo;
-    const int64_t n_e = geo.n_velocity * geo.n_ground;
+    const int64_t n_v = geo.n_velocity, g = geo.n_ground, n_e = n_v * g;
+    const int64_t n_table = geo.n_table, n_t = n_v * n_table;
     const int64_t r = i / b.fine_y, w = i % b.fine_y, u = b.first + r;
     int32_t node = 0;
     double t = 0.0;
@@ -163,32 +165,35 @@ __global__ void fine_chi_kernel(FineBand b, ChiTables tables, NodeAxes axes,
                     sum += wy[k] * row[e * b.columns + k];
                 }
             }
-            delta[e * b.stride + i] = sum;
+            delta[(e / g * n_table + e % g) * b.stride + i] = sum;
+        }
+        for (int64_t e = g; e < n_t && n_table > g; e += n_table) {
+            delta[e * b.stride + i] = 0.0; // a reduced slab's last column
         }
     }
     const double* pixel_delta = on_mask ? delta + i : nullptr;
-    const int64_t table = axes.n_nodes * axes.n_defect * n_e; // entries of one readout table
+    const int64_t table = axes.n_nodes * axes.n_defect * n_t; // entries of one readout table
     if (axes.n_defect > 1) {
         int32_t k = 0;
         double weight = 0.0;
         node_lookup(axes.defect_nodes, axes.n_defect, intensity[b.stride + i], k, weight);
-        const int64_t low = (node * axes.n_defect + k) * n_e;
-        const Corners<double> trace{tables.trace + low, axes.n_defect * n_e, n_e, t, weight};
+        const int64_t low = (node * axes.n_defect + k) * n_t;
+        const Corners<double> trace{tables.trace + low, axes.n_defect * n_t, n_t, t, weight};
         for (int64_t q = 0; q < axes.n_readouts; ++q) {
             const Corners<double> rows{tables.readout + AK_COMPLEX_PARTS * (q * table + low),
-                                       AK_COMPLEX_PARTS * axes.n_defect * n_e,
-                                       AK_COMPLEX_PARTS * n_e, t, weight};
-            chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal, rows, trace,
-                      pixel_delta, chi + AK_COMPLEX_PARTS * (q * b.stride + i));
+                                       AK_COMPLEX_PARTS * axes.n_defect * n_t,
+                                       AK_COMPLEX_PARTS * n_t, t, weight};
+            chi_pixel(n_table, n_v, b.stride, tables.thermal, rows, trace, pixel_delta,
+                      chi + AK_COMPLEX_PARTS * (q * b.stride + i));
         }
     } else {
-        chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal,
-                  tables.readout + AK_COMPLEX_PARTS * node * n_e, tables.trace + node * n_e, t,
+        chi_pixel(n_table, n_v, b.stride, tables.thermal,
+                  tables.readout + AK_COMPLEX_PARTS * node * n_t, tables.trace + node * n_t, t,
                   pixel_delta, chi + AK_COMPLEX_PARTS * i);
         for (int64_t q = 1; q < axes.n_readouts; ++q) {
-            chi_pixel(geo.n_ground, geo.n_velocity, b.stride, tables.thermal,
-                      tables.readout + AK_COMPLEX_PARTS * (q * table + node * n_e),
-                      tables.trace + node * n_e, t, pixel_delta,
+            chi_pixel(n_table, n_v, b.stride, tables.thermal,
+                      tables.readout + AK_COMPLEX_PARTS * (q * table + node * n_t),
+                      tables.trace + node * n_t, t, pixel_delta,
                       chi + AK_COMPLEX_PARTS * (q * b.stride + i));
         }
     }
@@ -256,6 +261,7 @@ __global__ void chi32_kernel(FineBand b, NarrowTables tables, const double* inte
         return;
     }
     const int64_t g = width<G>(b.geo.n_ground), n_v = b.geo.n_velocity, n_e = n_v * g;
+    const int64_t n_table = g + b.geo.n_table - b.geo.n_ground, n_t = n_v * n_table;
     const int64_t r = i / b.fine_y, w = i % b.fine_y, u = b.first + r;
     int32_t node = 0;
     float t = 0.0f;
@@ -272,15 +278,15 @@ __global__ void chi32_kernel(FineBand b, NarrowTables tables, const double* inte
         wy[k] = table[k];
     }
     const float* row = tile + r * n_e * b.columns + column;
-    const float4* r0 = tables.entry + node * n_e;
-    const float4* r1 = r0 + n_e;
+    const float4* r0 = tables.entry + node * n_t;
+    const float4* r1 = r0 + n_t;
     float2 sum = tables.offset[node];
     for (int64_t v = 0; v < n_v; ++v) {
         const float4 n0 = tables.klass[node * n_v + v], step = tables.step[node * n_v + v];
         float dn_re = t * step.x, dn_im = t * step.y, dd = t * step.z;
         for (int64_t c = 0; c < g && on_mask; ++c) {
-            const int64_t e = v * g + c;
-            const float delta = column_delta(row, b.columns, wy, e);
+            const int64_t e = v * n_table + c;
+            const float delta = column_delta(row, b.columns, wy, v * g + c);
             const float4 a = r0[e], z = r1[e];
             dn_re += ((1.0f - t) * a.x + t * z.x) * delta;
             dn_im += ((1.0f - t) * a.y + t * z.y) * delta;
@@ -306,6 +312,7 @@ __global__ void chi32_grid_kernel(FineBand b, NarrowTables tables, const double*
         return;
     }
     const int64_t g = width<G>(b.geo.n_ground), n_v = b.geo.n_velocity, n_e = n_v * g;
+    const int64_t n_table = g + b.geo.n_table - b.geo.n_ground, n_t = n_v * n_table;
     const int64_t r = i / b.fine_y, w = i % b.fine_y, u = b.first + r;
     int32_t fluid = 0, defect = 0;
     float t = 0.0f, s = 0.0f;
@@ -328,10 +335,10 @@ __global__ void chi32_grid_kernel(FineBand b, NarrowTables tables, const double*
     const int64_t n = tables.n_nodes * tables.n_defect, node = fluid * tables.n_defect + defect;
     const float* row = tile + r * n_e * b.columns + column;
     for (int64_t q = 0; q < tables.tables; ++q) {
-        const float4* r00 = tables.entry + (q * n + node) * n_e;
-        const float4* r10 = r00 + tables.n_defect * n_e;
-        const float4* r01 = r00 + n_e;
-        const float4* r11 = r10 + n_e;
+        const float4* r00 = tables.entry + (q * n + node) * n_t;
+        const float4* r10 = r00 + tables.n_defect * n_t;
+        const float4* r01 = r00 + n_t;
+        const float4* r11 = r10 + n_t;
         const int64_t first = (q * n + node) * n_v;
         float2 sum = tables.offset[q * n + node];
         for (int64_t v = 0; v < n_v; ++v) {
@@ -341,8 +348,8 @@ __global__ void chi32_grid_kernel(FineBand b, NarrowTables tables, const double*
             float dn_im = w10 * along.y + w01 * across.y + w11 * diagonal.y;
             float dd = w10 * along.z + w01 * across.z + w11 * diagonal.z;
             for (int64_t c = 0; c < g && on_mask; ++c) {
-                const int64_t e = v * g + c;
-                const float delta = column_delta(row, b.columns, wy, e);
+                const int64_t e = v * n_table + c;
+                const float delta = column_delta(row, b.columns, wy, v * g + c);
                 const float4 a = r00[e], z = r10[e], y = r01[e], x = r11[e];
                 dn_re += (w00 * a.x + w10 * z.x + w01 * y.x + w11 * x.x) * delta;
                 dn_im += (w00 * a.y + w10 * z.y + w01 * y.y + w11 * x.y) * delta;
@@ -390,7 +397,7 @@ std::vector<float> weight_table(int64_t factor) {
 
 // entry[e] = (re r, im r, tr, 0) of every readout table, node and population, rounded to float32.
 std::vector<float4> entry_table(const SlabTables& s, const ak_slab_fine& fine) {
-    const int64_t count = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground;
+    const int64_t count = s.n_nodes * s.n_defect * s.n_velocity * s.n_table;
     std::vector<float4> entry(static_cast<std::size_t>(fine.n_readouts * count));
     for (int64_t e = 0; e < fine.n_readouts * count; ++e) {
         entry[static_cast<std::size_t>(e)] =
@@ -453,7 +460,7 @@ NarrowTables launch_tables(const SlabTables& s, const HostTables& host, const De
                            int64_t first, int64_t count) {
     const int64_t n = s.n_nodes * s.n_defect, classes = n * s.n_velocity;
     const bool grid = s.n_defect > 1;
-    NarrowTables t{d.entry.get() + first * classes * s.n_ground,
+    NarrowTables t{d.entry.get() + first * classes * s.n_table,
                    d.klass.get() + first * classes,
                    d.step.get() + first * classes,
                    grid ? d.across.get() + first * classes : nullptr,
@@ -517,24 +524,25 @@ void store_band(const FineBand& b, int64_t n_readouts, int64_t fine_pixels, cons
 // The float64 fine readout on `stream`, band by band; waits for it.
 void fine_readout(const CudaSlab& s, cudaStream_t stream, const ak_slab_fine& fine,
                   const double* deviation, double* chi) {
-    const int64_t n_e = s.n_velocity * s.n_ground, n = s.n_nodes * s.n_defect;
+    const int64_t n_e = s.n_velocity * s.n_ground, n_t = s.n_velocity * s.n_table;
+    const int64_t n = s.n_nodes * s.n_defect;
     const int64_t fine_x = fine.factor_x * s.window_x, fine_y = fine.factor_y * s.window_y;
     const int64_t columns = s.window_y + FINE_TAPS - 1, pixels = fine_x * fine_y;
     const int64_t axes = s.n_defect > 1 ? 2 : 1, n_readouts = fine.n_readouts;
-    const int64_t rows = band_rows(
-        static_cast<int64_t>(sizeof(double)) *
-                (n_e * (columns + fine_y) + (axes + AK_COMPLEX_PARTS * n_readouts) * fine_y) +
-            columns,
-        fine_x);
+    const int64_t rows =
+        band_rows(static_cast<int64_t>(sizeof(double)) *
+                          (n_e * columns + (n_t + axes + AK_COMPLEX_PARTS * n_readouts) * fine_y) +
+                      columns,
+                  fine_x);
     const Device<int32_t> runs = device_copy(fine.runs, AK_COMPLEX_PARTS * fine_x, stream);
-    const Device<double> thermal = device_copy(fine.thermal, s.n_ground, stream);
+    const Device<double> thermal = device_copy(fine.thermal, s.n_table, stream);
     const Device<double> readout =
-        device_copy(fine.readout, AK_COMPLEX_PARTS * n_readouts * n * n_e, stream);
-    const Device<double> trace = device_copy(fine.trace, n * n_e, stream);
+        device_copy(fine.readout, AK_COMPLEX_PARTS * n_readouts * n * n_t, stream);
+    const Device<double> trace = device_copy(fine.trace, n * n_t, stream);
     FineBand b = fine_band(s, fine, rows, runs.get());
     const Device<double> tile = device<double>(rows * n_e * columns);
     const Device<unsigned char> valid = device<unsigned char>(rows * columns);
-    const Device<double> delta = device<double>(n_e * b.stride);
+    const Device<double> delta = device<double>(n_t * b.stride);
     const Device<double> intensity = device<double>(axes * b.stride);
     const Device<double> band_chi = device<double>(AK_COMPLEX_PARTS * n_readouts * b.stride);
     const ChiTables tables{thermal.get(), readout.get(), trace.get()};

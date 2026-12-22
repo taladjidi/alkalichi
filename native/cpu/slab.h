@@ -30,6 +30,9 @@ struct ThreadScratch {
 struct Workspace {
     std::vector<ThreadScratch> scratch;
     RealBuffer dense_in, dense_out, sent;
+    // [2][g][Bx][q] on a reduced slab: the fields' products with wall_y per row, then the wall's
+    // part of the output on wall_y
+    RealBuffer wall;
 };
 
 // Anonymous private mapping of `bytes` bytes (page-aligned), unmapped on destruction; data() is
@@ -65,7 +68,8 @@ struct Slab : SlabTables {
     ColumnPlan columns; // along x; lit: the box rows from the first to the last with a mask pixel
     int64_t lit_first = 0;
     std::vector<double> column_weight; // the multiplier as band_weight; empty with a matrix one
-    Workspace buffers;                 // one scratch slot per pool thread
+    std::vector<std::vector<double>> level_weight; // [L] band_weight of each reduction level
+    Workspace buffers;                             // one scratch slot per pool thread
     // ak_slab_solve's lanes (a matrix convolution only): one scratch slot each, made by the first
     // solve on that many lanes
     std::vector<Workspace> lanes;
@@ -94,6 +98,8 @@ class RowWork {
     virtual ~RowWork() = default;
     virtual void fill(int64_t x, double* rows) const = 0;
     virtual void drain(int64_t x, const double* rows) const = 0;
+    // On a reduced slab: convolve with G itself instead of R_l (the dwell time).
+    virtual bool plain() const { return false; }
 };
 
 // Shared with the solver (slab_solve.cpp); defined in slab.cpp.
@@ -115,8 +121,9 @@ void finish_prepare(Slab& s, double tau, int32_t threads);
 // ak_slab_prepare once the arguments are checked: the window's interpolation from the intensity
 // [axes][Wx][Wy] and the node inverses; prepared is false until both are complete.
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
-// G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
-// (columns.h), rows (c2r, drain); with a matrix convolution rows (fill), the HODLR product
+// G * f (R_l f on a reduced slab, unless work.plain()) of the first `components` fields in three
+// blocked passes: rows (fill, r2c), column bands (columns.h), rows (c2r, drain); with a matrix
+// convolution rows (fill), the HODLR product
 // (sends, then blocks of output pixels), rows (drain). Writes the buffers of w, which holds a
 // scratch slot per thread. Adds the wall ms of each pass to stage_ms[0..2] unless null.
 void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_t components,

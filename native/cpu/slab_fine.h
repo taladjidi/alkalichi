@@ -87,7 +87,7 @@ struct ClassSums {
 };
 
 inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine, int64_t table) {
-    const int64_t g = s.n_ground, n_v = s.n_velocity, n = s.n_nodes * s.n_defect;
+    const int64_t g = s.n_table, n_v = s.n_velocity, n = s.n_nodes * s.n_defect;
     const double* readout = fine.readout + AK_COMPLEX_PARTS * table * n * n_v * g;
     ClassSums sums{std::vector<std::complex<double>>(static_cast<std::size_t>(n * n_v)),
                    std::vector<double>(static_cast<std::size_t>(n * n_v)),

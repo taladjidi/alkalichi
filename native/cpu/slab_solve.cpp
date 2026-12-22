@@ -581,8 +581,12 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     return r_norm / reference;
 }
 
-// drive_table at p_th thermal, formed again only when p_th differs from the last solve's.
+// drive_table at p_th thermal, formed again only when p_th differs from the last solve's; a
+// reduced slab's own drive.
 const std::vector<double>& slab_drives(Slab& s, const double* thermal) {
+    if (s.reduced.n_levels > 0) {
+        return s.reduced.drive;
+    }
     if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
         s.drives.empty()) {
         s.drives = drive_table(s, thermal);
@@ -861,7 +865,7 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const Classes c{p, initial, deviation, drives.data(), report.tau, n, stride};
     add_results(solve_classes(s, c, lanes, threads), lanes, report);
     const Clock::time_point start = Clock::now();
-    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // entries per readout
+    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_table; // entries per readout
     for (int64_t r = 0; r < p.n_readouts; ++r) {
         const ChiTables tables{p.thermal, p.readout + 2 * r * table, p.trace};
         chi_readout(s, tables, deviation, chi + 2 * r * s.window_x * s.window_y, threads);

@@ -39,11 +39,23 @@ struct RowSpan {
     int64_t start = 0, end = 0, packed = 0;
 };
 
+// ak_slab_reduction, copied: n_levels = 0 without one.
+struct ReducedTables {
+    int64_t n_levels = 0, n_modes = 0;
+    std::vector<int32_t> level;     // [g]
+    std::vector<double> multiplier; // [L][Bx][half], times 1 / (Bx By)
+    std::vector<double> wall_x;     // [Bx][q]
+    std::vector<double> wall_y;     // [q][By]
+    std::vector<double> wall_core;  // [L][q^2][q^2]
+    std::vector<double> drive;      // [V][n_nodes][n_defect][g], as drive_table
+};
+
 struct SlabTables {
     // fixed by ak_slab_create
     int64_t box_x = 0, box_y = 0, half = 0; // half = box_y / 2 + 1
     int64_t window_x = 0, window_y = 0, offset_x = 0, offset_y = 0;
     int64_t n_velocity = 0, n_ground = 0, n_nodes = 0, pixels = 0; // pixels = P
+    int64_t n_table = 0;  // columns of the thermal, readout and trace rows: g, g + 1 if reduced
     int64_t n_defect = 1; // I_d nodes; 1: one intensity axis; AK_DEFECT_WEIGHTS: the terms K
     bool weights = false; // ak_slab_medium defect_mode AK_DEFECT_WEIGHTS
     int64_t n_base = 1; // terms whose drive subtracts S0 and that M reads: n_defect unless weights
@@ -54,6 +66,7 @@ struct SlabTables {
     std::vector<double> outside;      // [V][g][g] S0, column-major blocks
     std::vector<double> nodes;        // [n_nodes] table intensities I_k, W/m^2
     std::vector<double> defect_nodes; // [n_defect] I_d nodes, W/m^2; empty with one axis
+    ReducedTables reduced;            // ak_slab_medium reduction
     // set by ak_slab_prepare
     bool prepared = false;
     std::vector<double> inverse;         // [V][n_nodes][n_defect][g][g] (1 - tau S_k)^-1, as S
@@ -109,13 +122,16 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
 // generator): [V][n_nodes][n_defect][g][g] column-major blocks, flat node k = i n_defect + j.
 void copy_generator(const double* generator, SlabTables& s);
 // ak_slab_set_tables's host part: AK_E_ARG null generator, AK_E_ALIGN off the ABI alignment, else
-// copy_generator and prepared false (the next prepare inverts the new nodes).
+// copy_generator and prepared false (the next prepare inverts the new nodes); AK_E_SHAPE on a
+// reduced slab, whose drive would no longer be the generator's.
 ak_status set_generator(SlabTables& s, const double* generator);
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
 // column-major tables. A medium with a convolution or a weight is AK_E_ARG unless accepts_dense
-// (the library takes them: the CPU library, which copies them itself).
-ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense = false);
+// (the library takes them: the CPU library, which copies them itself); one with a reduction is
+// AK_E_SHAPE unless accepts_reduction.
+ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense = false,
+                       bool accepts_reduction = false);
 // Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners; the base
 // terms of nodes i and i + 1 with AK_DEFECT_WEIGHTS), ascending.
 std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index);

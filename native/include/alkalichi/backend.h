@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 34 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 35 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -70,6 +70,18 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
 #define AK_SLAB_STAGES 3 /* stage_ms of ak_slab_apply: pass 1 rows (M, gamma_c + S, r2c), pass 2 column bands (forward, multiplier and inverse in one kernel) or the HODLR product (convolution), pass 3 rows (c2r, M y - conv) */
 typedef int64_t ak_slab;
 #define AK_SLAB_MAX_LEVELS 16 /* HODLR levels of ak_slab_medium convolution at most: 2^16 leaves */
+/* A slab whose unknowns are the pixels of the mask only, the vapour around them eliminated (alkalichi/window.py):
+   R_l = G (1 - c_l G)^-1 of the whole cell takes G's place, one per eigenvalue c_l of the dark operator, and the
+   components are its eigenvectors'. R_l is a convolution plus, on a box row x and column y,
+   sum_(a, b, a', b') wall_x[x][a] wall_y[y][b] C_l[a q + b][a' q + b'] wall_x[x'][a'] wall_y[y'][b'], the wall's part. */
+typedef struct {
+  int32_t n_levels, n_modes;       /* L >= 1; q >= 1 */
+  const int32_t *level;            /* [g] level l in [0, L) of each component */
+  const double *multiplier;        /* [L][Bx][By/2+1] the convolutions, unnormalised, as ak_slab_medium multiplier */
+  const double *wall_x, *wall_y;   /* [Bx][q], [By][q], 0 off the mask's rows and columns */
+  const double *wall_core;         /* [L][q^2][q^2] C_l */
+  const double *drive;             /* [n_nodes][n_defect_nodes][V][g] the drive at the table nodes, in place of (S - S0) p_th */
+} ak_slab_reduction;
 typedef struct {
   int32_t box_x, box_y;            /* Bx, By >= 1: box pixels */
   int32_t window_x, window_y;      /* Wx, Wy >= 1: window pixels */
@@ -100,6 +112,11 @@ typedef struct {
                                       (every library); else AK_E_SHAPE */
   int32_t n_base;                  /* AK_DEFECT_WEIGHTS: the first n_base in [1, K] terms are bases, the others slopes (else AK_E_SHAPE);
                                       not read with AK_DEFECT_INTERPOLATE */
+  const ak_slab_reduction *reduction; /* NULL: none. Else (the CPU and CUDA libraries; AK_E_SHAPE on Metal, with a convolution, with
+                                      AK_DEFECT_WEIGHTS, or for g = 32) R_l takes G's place in the operator, multiplier (G) serves the
+                                      dwell time only, and the thermal, readout and trace rows of ak_slab_problem and ak_slab_fine have
+                                      g + 1 columns: the last one's deviation is 0 (a population the reduction holds at p_th). Its
+                                      ak_slab_set_tables is AK_E_SHAPE */
 } ak_slab_medium;
 /* The second table axis (ak_slab_medium defect_mode). AK_DEFECT_INTERPOLATE: the defect intensity I_d, looked up per
    pixel on defect_nodes (ak_slab_prepare). AK_DEFECT_WEIGHTS: K terms per node, X[i][k], weighted per pixel by the caller:

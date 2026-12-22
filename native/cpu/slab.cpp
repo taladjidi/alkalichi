@@ -98,16 +98,21 @@ bool allocate_scratch(const Slab& s, int64_t slots, Workspace& w) {
     return ok;
 }
 
-// One scratch slot per pool thread, and the spectrum of the FFT, after plan_box: false if memory
-// cannot be had.
+// One scratch slot per pool thread, the spectrum of the FFT and a reduced slab's wall buffer, after
+// plan_box: false if memory cannot be had.
 bool allocate_buffers(Slab& s) {
     const bool fft = !s.dense;
     if (fft) {
         s.spectrum = complex_buffer(
             static_cast<std::size_t>(s.n_ground * s.columns.lit * padded_columns(s.half)));
     }
+    const bool reduced = s.reduced.n_levels > 0;
+    if (reduced) {
+        s.buffers.wall =
+            real_buffer(static_cast<std::size_t>(2 * s.n_ground * s.box_x * s.reduced.n_modes));
+    }
     const bool scratch = allocate_scratch(s, Pool::max_threads(), s.buffers);
-    return scratch && (!fft || s.spectrum != nullptr);
+    return scratch && (!fft || s.spectrum != nullptr) && (!reduced || s.buffers.wall != nullptr);
 }
 
 // Box pixels up to the last mask pixel: the rows of the matrix product.
@@ -164,17 +169,23 @@ ak_status copy_block(const ak_slab_medium& m, Slab& s) {
     return s.block.empty() || s.block.back() < s.convolution.leaf ? AK_OK : AK_E_SHAPE;
 }
 
-// The columns' plan and weight, which replaces the multiplier.
+// The columns' plan and weights, which replace the multipliers.
 void plan_box(Slab& s) {
     const LitRows rows = rows_of(s);
     s.lit_first = rows.first;
     s.columns = plan_columns(s.box_x, std::max<int64_t>(1, std::ssize(rows.spans))); // 1: no pixel
     s.column_weight = band_weight(s.columns, s.multiplier, s.half);
     s.multiplier = std::vector<double>();
+    const int64_t size = s.box_x * s.half;
+    for (int64_t l = 0; l < s.reduced.n_levels; ++l) {
+        const double* level = s.reduced.multiplier.data() + l * size;
+        s.level_weight.push_back(band_weight(s.columns, {level, level + size}, s.half));
+    }
+    s.reduced.multiplier = std::vector<double>();
 }
 
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
-    const ak_status built = build_tables(m, s, true);
+    const ak_status built = build_tables(m, s, true, true);
     if (built != AK_OK) {
         return built;
     }
@@ -248,7 +259,75 @@ struct Passes {
     const Workspace& buffers;
     const RowWork& work;
     int64_t components;
+    bool reduced; // R_l of a reduced slab, not G
 };
+
+// ---- the wall's part of R_l (ak_slab_reduction)
+
+// The q values of component c and box row x in the wall buffer's half 0 (input) or 1 (output).
+double* wall_row(const Passes& a, int64_t half, int64_t c, int64_t x) {
+    const Slab& s = a.slab;
+    return a.buffers.wall.get() + ((half * s.n_ground + c) * s.box_x + x) * s.reduced.n_modes;
+}
+
+// The products of row x's fields with the modes along y.
+void project_row(const Passes& a, int64_t x, const double* rows) {
+    const Slab& s = a.slab;
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    for (int64_t c = 0; c < a.components; ++c) {
+        const double* f = rows + c * row_stride(s);
+        double* out = wall_row(a, 0, c, x);
+        for (int64_t b = 0; b < s.reduced.n_modes; ++b) {
+            const double* mode = s.reduced.wall_y.data() + b * s.box_y;
+            double sum = 0.0;
+            for (int64_t j = span.start; j < span.end; ++j) {
+                sum += mode[j] * f[j];
+            }
+            out[b] = sum;
+        }
+    }
+}
+
+// Component c: the modes along x of the projected rows, C_l, and back to rows of y modes.
+void wall_component(const Passes& a, int64_t c) {
+    const Slab& s = a.slab;
+    const int64_t q = s.reduced.n_modes, qq = q * q;
+    const double* wall_x = s.reduced.wall_x.data();
+    const double* core = s.reduced.wall_core.data() + s.reduced.level[c] * qq * qq;
+    std::vector<double> in(static_cast<std::size_t>(qq), 0.0), out(in);
+    for (int64_t x = s.lit_first; x < s.lit_first + s.columns.lit; ++x) {
+        const double* row = wall_row(a, 0, c, x);
+        for (int64_t e = 0; e < qq; ++e) {
+            in[e] += wall_x[x * q + e / q] * row[e % q];
+        }
+    }
+    for (int64_t e = 0; e < qq * qq; ++e) {
+        out[e / qq] += core[e] * in[e % qq];
+    }
+    for (int64_t x = s.lit_first; x < s.lit_first + s.columns.lit; ++x) {
+        double* row = wall_row(a, 1, c, x);
+        std::fill(row, row + q, 0.0);
+        for (int64_t e = 0; e < qq; ++e) {
+            row[e % q] += wall_x[x * q + e / q] * out[e];
+        }
+    }
+}
+
+// Adds the wall's part to row x's convolved fields, on the mask segment.
+void expand_row(const Passes& a, int64_t x, double* rows) {
+    const Slab& s = a.slab;
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    for (int64_t c = 0; c < a.components; ++c) {
+        double* f = rows + c * row_stride(s);
+        const double* in = wall_row(a, 1, c, x);
+        for (int64_t b = 0; b < s.reduced.n_modes; ++b) {
+            const double* mode = s.reduced.wall_y.data() + b * s.box_y;
+            for (int64_t j = span.start; j < span.end; ++j) {
+                f[j] += in[b] * mode[j];
+            }
+        }
+    }
+}
 
 // Pass 1 of row x, one of the lit rows.
 void forward_row(const Passes& a, int64_t x, int32_t thread) {
@@ -257,11 +336,17 @@ void forward_row(const Passes& a, int64_t x, int32_t thread) {
     if (span.start == span.end) {
         for (int64_t c = 0; c < a.components; ++c) {
             std::memset(spectrum_row(s, c, x), 0, sizeof(fftw_complex) * padded_columns(s.half));
+            if (a.reduced) {
+                std::fill_n(wall_row(a, 0, c, x), s.reduced.n_modes, 0.0);
+            }
         }
         return; // off the cell: a zero row
     }
     double* rows = a.buffers.scratch[static_cast<std::size_t>(thread)].rows.get();
     a.work.fill(x, rows);
+    if (a.reduced) {
+        project_row(a, x, rows);
+    }
     for (int64_t c = 0; c < a.components; ++c) {
         fftw_complex* spectrum = spectrum_row(s, c, x);
         s.transforms->row_forward(rows + c * row_stride(s), spectrum);
@@ -272,12 +357,16 @@ void forward_row(const Passes& a, int64_t x, int32_t thread) {
 int64_t band_count(const Slab& s) { return padded_columns(s.half) / BAND_WIDTH; }
 
 // Pass 2, task = component * band_count + band: columns along x, multiplied, back.
-void column_band(const Slab& s, const Workspace& w, ColumnKernels kernels, int64_t task,
-                 int32_t thread) {
-    const int64_t band = task % band_count(s);
-    fftw_complex* field = spectrum_row(s, task / band_count(s), s.lit_first) + band * BAND_WIDTH;
-    convolve_band(s.columns, kernels, s.column_weight.data() + band * BAND_WIDTH * s.box_x, field,
-                  padded_columns(s.half), w.scratch[static_cast<std::size_t>(thread)].band.get());
+void column_band(const Passes& a, ColumnKernels kernels, int64_t task, int32_t thread) {
+    const Slab& s = a.slab;
+    const int64_t component = task / band_count(s), band = task % band_count(s);
+    const std::vector<double>& weight =
+        a.reduced ? s.level_weight[static_cast<std::size_t>(s.reduced.level[component])]
+                  : s.column_weight;
+    fftw_complex* field = spectrum_row(s, component, s.lit_first) + band * BAND_WIDTH;
+    convolve_band(s.columns, kernels, weight.data() + band * BAND_WIDTH * s.box_x, field,
+                  padded_columns(s.half),
+                  a.buffers.scratch[static_cast<std::size_t>(thread)].band.get());
 }
 
 // ---- the matrix passes (a HODLR convolution)
@@ -329,6 +418,9 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
     for (int64_t c = 0; c < a.components; ++c) {
         s.transforms->row_inverse(spectrum_row(s, c, x), rows + c * row_stride(s));
     }
+    if (a.reduced) {
+        expand_row(a, x, rows);
+    }
     a.work.drain(x, rows);
 }
 
@@ -336,7 +428,7 @@ void inverse_row(const Passes& a, int64_t x, int32_t thread) {
 
 void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_t components,
                   int32_t threads, double* stage_ms) {
-    const Passes a{s, w, work, components};
+    const Passes a{s, w, work, components, s.reduced.n_levels > 0 && !work.plain()};
     double ms[AK_SLAB_STAGES];
     Clock::time_point start = Clock::now();
     // the rows from the first to the last with a mask pixel (FFT), else all: dense_* skip the dark
@@ -359,7 +451,10 @@ void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_
     } else {
         const ColumnKernels kernels = select_column_kernels();
         parallel_for(components * band_count(s), threads, 1,
-                     [&](int64_t k, int32_t t) { column_band(s, w, kernels, k, t); });
+                     [&](int64_t k, int32_t t) { column_band(a, kernels, k, t); });
+        for (int64_t c = 0; a.reduced && c < components; ++c) {
+            wall_component(a, c);
+        }
     }
     ms[1] = elapsed_ms(start);
     start = Clock::now();

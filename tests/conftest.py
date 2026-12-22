@@ -8,6 +8,7 @@ the library's ak_plan_destroy, which only the tests call.
 
 import dataclasses
 import functools
+import math
 import os
 import pathlib
 import shutil
@@ -18,7 +19,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, disk_cache, metal, native
+from alkalichi import cuda, disk_cache, metal, native, nonlocal_chi
 from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
 from alkalichi.basis import Basis, Level, build_basis
 from alkalichi.constants import (
@@ -99,6 +100,7 @@ STATUS_POLES = 0  # ak_class_status AK_CLASS_POLES in backend.h: poles valid
 STATUS_FALLBACK = 1  # AK_CLASS_FALLBACK: LU at every node (NaN for a non-finite class)
 SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dimension
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap slab tests
+REDUCED_WINDOW = 64  # pixels per side of the slab tests that solve the window alone (alkalichi.window): at 32 its error is above the default tolerance's share
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption
 BROKEN_ENTRY = (
     1,
@@ -276,6 +278,32 @@ def plane_medium(
     return medium, np.hypot(x[:, None], x[None, :])
 
 
+def always_reduced(medium, method, tolerance, n_threads=native.N_THREADS):
+    """nonlocal_chi._window at any size, tolerance and error."""
+    reduced = nonlocal_chi._reduced(medium)
+    if reduced is None or method not in nonlocal_chi.WINDOW_SIZES:
+        return None
+    medium.slabs["window"] = reduced = reduced.with_wall(math.inf, n_threads)
+    return reduced
+
+
+def never_reduced(medium, method, tolerance, n_threads=native.N_THREADS):
+    """nonlocal_chi._window of a medium solved on its whole cell."""
+    return None
+
+
+@pytest.fixture(params=["cell", "window"])
+def slab_pixels(request, monkeypatch):
+    """Pixels per side of a plane_medium whose "native" and "cuda" slabs are the whole cell's, then the window's alone."""
+    match request.param:
+        case "cell":
+            monkeypatch.setattr(nonlocal_chi, "_window", never_reduced)
+            return SMALL_WINDOW
+        case _:
+            monkeypatch.setattr(nonlocal_chi, "_window", always_reduced)
+            return REDUCED_WINDOW
+
+
 def radial_medium(
     points, cross_section=VELOCITY_CHANGING_CROSS_SECTION, n_velocity=None
 ):
@@ -420,7 +448,7 @@ def keep_solve(solutions, solve, *args, **kwargs):
 
 
 def solved_cold(medium, intensity, method):
-    """The library's SlabSolution of chi_map's cold solve by method, its deviation on the host."""
+    """The library's SlabSolution of chi_map's cold solve, its deviation on the host."""
     library = SLAB_LIBRARIES[method]
     solutions = []
     solve = library.slab_solve
@@ -496,6 +524,58 @@ def operator_residuals(medium, intensity, deviation) -> np.ndarray:
     error = np.asarray(applied - rhs).reshape(classes, -1)
     drive = _drive_norms(pixel_drive, medium.mask, window_shape, offset)
     return np.linalg.norm(error, axis=1) / (float(tau) * np.asarray(drive))
+
+
+def window_residuals(medium, intensity, deviation) -> np.ndarray:
+    """operator_residuals of a deviation on the window alone (one beam), its system applied in NumPy.
+
+    a = R [(S - S0) a + drive] in the scaled basis of WindowSlab: R of each level by its multiplier
+    and its wall core, on the slab's box.
+    """
+    grid, table = medium.grid, medium.table
+    tau = _slab_data(
+        np.asarray(intensity), table.intensities, table.generator, table.readout, table.trace,
+        table.thermal, medium.convolve, medium.mask, medium.weight, grid.window_shape(),
+        tuple(grid.box_shape), tuple(grid.offset),
+    )[4]  # fmt: skip
+    reduced = nonlocal_chi._reduced(medium)
+    slab = reduced.slab(table.generator)
+    parts, box = slab["reduction"], slab["mask"].shape
+    n_modes = parts.wall_x.shape[1]
+    lit = tuple(
+        slice(o, o + n)
+        for o, n in zip(slab["offset"], slab["window_shape"], strict=True)
+    )
+    domain = tuple(slice(s.stop - s.start) for s in reduced.domain)
+    index, weight = interpolation_weights(table.intensities, jnp.asarray(intensity))
+    generator, drive = (
+        np.asarray(interpolate_rows(jnp.asarray(nodes), index, weight))
+        for nodes in (slab["generator"], parts.drive)
+    )
+    field = np.zeros((*np.shape(deviation)[:2], *box))
+    field[(..., *domain)] = np.reshape(
+        deviation, (*np.shape(deviation)[:2], *(s.stop for s in domain))
+    )
+    source = np.zeros_like(field)
+    source[(..., *lit)] = np.einsum(
+        "xyvlk,vkxy->vlxy", generator, field[(..., *lit)]
+    ) + np.moveaxis(drive, (0, 1), (2, 3))
+    image = np.fft.irfft2(parts.multipliers[parts.level] * np.fft.rfft2(source), s=box)
+    modes = np.einsum("vlxy,xa,yb->vlab", source, parts.wall_x, parts.wall_y)
+    modes = np.einsum(
+        "lij,vlj->vli", parts.core[parts.level], modes.reshape(*modes.shape[:2], -1)
+    ).reshape(*modes.shape[:2], n_modes, n_modes)
+    image += np.einsum("vlab,xa,yb->vlxy", modes, parts.wall_x, parts.wall_y)
+    error = (image - field)[(..., *domain)].reshape(len(field), -1)
+    norms = np.linalg.norm(np.moveaxis(drive, 2, 0).reshape(len(field), -1), axis=1)
+    return np.linalg.norm(error, axis=1) / (float(tau) * norms)
+
+
+def slab_residuals(medium, intensity, deviation) -> np.ndarray:
+    """The true residuals of a state's deviation in the system it solves, the window's or the cell's."""
+    on_window = nonlocal_chi._state_layout(medium, deviation) == "window"
+    residuals = window_residuals if on_window else operator_residuals
+    return residuals(medium, intensity, deviation)
 
 
 def class_reference(y, case, velocity):
@@ -601,6 +681,8 @@ def synthetic_problem(case) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     rng = np.random.default_rng(SYNTHETIC_SEED)
     rows = np.shape(case["nodes"])[:-1]  # node axes, V, g
+    if "reduction" in case:
+        rows = (*rows[:-1], rows[-1] + 1)
     thermal = rng.uniform(*SYNTHETIC_THERMAL, rows[-1])
     readout = rng.standard_normal(rows) + 1j * rng.standard_normal(rows)
     return thermal, readout, rng.uniform(*SYNTHETIC_TRACE, rows)
@@ -639,13 +721,15 @@ def synthetic_unknowns(case) -> int:
 def synthetic_solve(library, case, **options):
     """library.slab_solve of a synthetic case's problem on a slab of its own, destroyed on return.
 
-    The slab has two intensity axes if case holds "defect_nodes". options: keywords of the
+    The slab has two intensity axes if case holds "defect_nodes", and is a reduced one if it holds
+    "reduction" (native.Reduction). options: keywords of the
     library's slab_solve (solver).
     """
+    reduced = {"reduction": case["reduction"]} if "reduction" in case else {}
     slab_id = library.slab_create(
         np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
         np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
-        case["window_shape"], case["offset"], defect_nodes=case.get("defect_nodes"),
+        case["window_shape"], case["offset"], defect_nodes=case.get("defect_nodes"), **reduced,
     )  # fmt: skip
     try:
         return library.slab_solve(

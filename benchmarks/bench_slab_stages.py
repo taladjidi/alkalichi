@@ -479,9 +479,10 @@ def _native_solve(
     Returns:
         The library's SlabSolution.
     """
-    table = medium.table
+    reduced = nonlocal_chi._window(medium, method, tolerance)
     arguments = (
-        nonlocal_chi._slab(medium, method), intensity, table.thermal, table.readout, table.trace, tolerance, restart,
+        nonlocal_chi._slab(medium, method, reduced), intensity, *nonlocal_chi._slab_tables(medium, reduced),
+        nonlocal_chi._solve_tolerance(reduced, tolerance, nonlocal_chi.WINDOW_SHARE), restart,
         MAX_RESTARTS, initial,
     )  # fmt: skip
     match method:
@@ -570,7 +571,7 @@ def _native_summary(
 
 
 def _native_memory_gib(
-    medium,
+    box: tuple[int, int],
     packed_shape: tuple[int, int, int],
     threads: int,
     restart: int = KRYLOV_DIMENSION,
@@ -579,11 +580,11 @@ def _native_memory_gib(
 
     The Krylov mapping (restart + 1 float32 and 2 float64 vectors of g P), the output
     deviation (V g P), the class starts (CLASS_START_BYTES per g P), the spectrum (g Bx H complex) and the per-thread scratch (g rows of
-    By, a band of 8 x Bx complex). An upper bound: the mapping's pages past the deepest
+    By, a band of 8 x Bx complex), on the solved slab's box. An upper bound: the mapping's pages past the deepest
     Arnoldi cycle stay untouched.
     """
     n_velocity, n_ground, pixels = packed_shape
-    box_x, box_y = medium.grid.box_shape
+    box_x, box_y = box
     basis = (restart + 1) * REAL_BYTES["float32"]
     vectors = (basis + (2 + n_velocity) * REAL + CLASS_START_BYTES) * n_ground * pixels
     spectrum = n_ground * box_x * (box_y // 2 + 1) * COMPLEX
@@ -688,10 +689,14 @@ def _native_main(args: argparse.Namespace) -> None:
         medium, np.asarray(intensity)
     )  # a radial slab's layout
     grid = medium.grid
-    window_shape, box_shape = grid.window_shape(), tuple(grid.box_shape)
+    window_shape = grid.window_shape()
     on_gpu = args.method == "cuda"
     before = _gpu_used() if on_gpu else 0
-    nonlocal_chi._slab(medium, args.method)
+    reduced = nonlocal_chi._window(medium, args.method, args.tolerance)
+    nonlocal_chi._slab(medium, args.method, reduced)
+    # the slab solved: the cell's, or the window's alone
+    mask = medium.mask if reduced is None else reduced.mask
+    box_shape = tuple(grid.box_shape if reduced is None else mask.shape)
     gpu_mib = (
         _gpu_memory(medium, intensity, before, args.tolerance, args.restart)
         if on_gpu
@@ -713,7 +718,7 @@ def _native_main(args: argparse.Namespace) -> None:
             stage_bytes(
                 shape[1],
                 box_shape,
-                lit_rows(medium.mask),
+                lit_rows(mask),
                 shape[2],
                 math.prod(window_shape),
             )
@@ -723,14 +728,14 @@ def _native_main(args: argparse.Namespace) -> None:
     print(json.dumps({
         "method": args.method, "machine": platform.machine(), "system": platform.system(), "cpu_count": os.cpu_count(),
         "threads": None if on_gpu else args.threads, "load_average": [_significant(x) for x in os.getloadavg()],
-        "window": list(window_shape), "box": list(box_shape), "pixel_m": args.pixel, "pixels": shape[2],
+        "window": list(window_shape), "box": list(box_shape), "whole_cell": reduced is None, "pixel_m": args.pixel, "pixels": shape[2],
         "n_velocity": shape[0], "n_ground": shape[1], "restart": args.restart, "tolerance": args.tolerance,
         "power_w": POWER, "detuning_hz": DETUNING, "tau_s": cold.tau, "call_bytes": call_bytes,
         "ceiling_gb_s": None if on_gpu else args.ceiling,
         "cold": _native_summary(cold, cold_s, call_bytes, args.ceiling, stages),
         "warm": _native_summary(warm, warm_s, call_bytes, args.ceiling, stages),
         "peak_after_setup": after_setup, "peak_after_cold_solve": after_solve,
-        "memory_closed_form_gib": None if on_gpu or args.radial else _native_memory_gib(medium, shape, args.threads, args.restart),
+        "memory_closed_form_gib": None if on_gpu or args.radial else _native_memory_gib(box_shape, shape, args.threads, args.restart),
         "gpu_mib": gpu_mib,
     }))  # fmt: skip
 

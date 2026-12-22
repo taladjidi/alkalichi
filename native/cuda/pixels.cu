@@ -135,16 +135,29 @@ __global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y
     }
 }
 
+// Component c of the convolution at box pixel i, with the wall's part.
+template <class T>
+__device__ T convolved(const Geometry& geo, const Complex<T>* box, const WallField<T>& wall,
+                       int64_t c, int64_t i) {
+    const T value = component<T>(geo, box, c, i);
+    if (wall.modes == 0) {
+        return value;
+    }
+    const auto pixel = static_cast<uint32_t>(i), side = static_cast<uint32_t>(geo.box_y);
+    return value + wall_at(wall, c, pixel / side, pixel % side);
+}
+
 // Pass 3: out = stored - conv (A M y).
 template <class T>
-__global__ void drain_kernel(Geometry geo, const T* stored, const Complex<T>* box, T* out) {
+__global__ void drain_kernel(Geometry geo, const T* stored, const Complex<T>* box,
+                             WallField<T> wall, T* out) {
     const int64_t p = thread_index();
     if (p >= geo.pixels) {
         return;
     }
     for (int64_t c = 0; c < geo.n_ground; ++c) {
         const int64_t e = c * geo.pixels + p;
-        out[e] = stored[e] - component<T>(geo, box, c, geo.box_of[p]);
+        out[e] = stored[e] - convolved(geo, box, wall, c, geo.box_of[p]);
     }
 }
 
@@ -160,6 +173,29 @@ template <class T> __global__ void multiply_kernel(Geometry geo, const T* weight
         z.x *= m;
         z.y *= m;
         box[f * geo.plane + i] = z;
+    }
+}
+
+// multiply_kernel on a reduced slab, field f's real and imaginary parts with the multipliers of
+// levels packed[f]: thread i takes frequency k, ky < half, and -k (mix). weight [L][Bx][half].
+template <class T>
+__global__ void multiply_levels_kernel(Geometry geo, const int2* packed, const T* weight,
+                                       Complex<T>* box) {
+    const int64_t half = geo.box_y / 2 + 1, box_x = geo.plane / geo.box_y, i = thread_index();
+    const int64_t x = i / half, y = i % half;
+    const int64_t at = x * geo.box_y + y;
+    const int64_t mirror = (box_x - x) % box_x * geo.box_y + (geo.box_y - y) % geo.box_y;
+    // ky = -ky: both k and -k are among the threads
+    if (x >= box_x || ((geo.box_y - y) % geo.box_y == y && mirror < at)) {
+        return;
+    }
+    for (int64_t f = 0; f < geo.fields; ++f) {
+        Complex<T>* field = box + f * geo.plane;
+        const int2 level = packed[f];
+        Complex<T> z = field[at], w = {field[mirror].x, -field[mirror].y};
+        mix(z, w, weight[level.x * box_x * half + i], weight[level.y * box_x * half + i]);
+        field[mirror] = {w.x, -w.y};
+        field[at] = z;
     }
 }
 
@@ -252,14 +288,15 @@ __global__ void fill_kernel(Geometry geo, ClassArrays<T> k, const T* table, cons
 // to O.
 template <class T, class O>
 __global__ void residual_kernel(Geometry geo, const T* stored, const O* rhs, const Complex<T>* box,
-                                bool negate, double unit, O* r, double* partial, int64_t slots) {
+                                WallField<T> wall, bool negate, double unit, O* r, double* partial,
+                                int64_t slots) {
     const int64_t p = thread_index();
     double sums[1] = {0.0};
     if (p < geo.pixels) {
         const int64_t i = geo.box_of[p];
         for (int64_t c = 0; c < geo.n_ground; ++c) {
             const int64_t e = c * geo.pixels + p;
-            T value = component<T>(geo, box, c, i);
+            T value = convolved(geo, box, wall, c, i);
             value -= stored != nullptr ? stored[e] : T(0);
             value += rhs != nullptr ? static_cast<T>(rhs[e]) : T(0);
             r[e] = static_cast<O>(static_cast<double>(negate ? -value : value) / unit);
@@ -389,6 +426,38 @@ __global__ void chi_kernel(Geometry geo, ChiTables tables, const double* deviati
     }
 }
 
+// chi_kernel on a reduced slab: the last column of the tables' rows has no deviation (n_table).
+template <int G>
+__global__ void chi_reduced_kernel(Geometry geo, ChiTables tables, const double* deviation,
+                                   double* chi) {
+    const int64_t w = thread_index();
+    if (w >= geo.window_x * geo.window_y) {
+        return;
+    }
+    const int64_t x = w / geo.window_y + geo.offset_x, j = w % geo.window_y + geo.offset_y;
+    const int64_t p = geo.packed_of[x * geo.box_y + j];
+    const int64_t n = width<G>(geo.n_ground), g = n + 1, n_v = geo.n_velocity, row = n_v * g;
+    const int64_t node = geo.node_index[w] * row;
+    double re = 0.0, im = 0.0;
+    for (int64_t v = 0; v < n_v; ++v) {
+        double values[stack_size<G>() + 1];
+        for (int64_t c = 0; c < g; ++c) {
+            values[c] = c < n && p >= 0 ? deviation[(v * n + c) * geo.pixels + p] : 0.0;
+        }
+        const ChiTerm term =
+            geo.n_defect > 1
+                ? chi_term(g, v, 1, tables.thermal,
+                           corners(geo, tables.readout, AK_COMPLEX_PARTS * row, w),
+                           corners(geo, tables.trace, row, w), values)
+                : chi_term(g, n_v, v, 1, tables.thermal, tables.readout + AK_COMPLEX_PARTS * node,
+                           tables.trace + node, geo.node_weight[w], values);
+        re += term.re;
+        im += term.im;
+    }
+    chi[AK_COMPLEX_PARTS * w] = re;
+    chi[AK_COMPLEX_PARTS * w + 1] = im;
+}
+
 // strength[w] = sqrt(sum_v |(S - S0) p_th|^2) of window pixel w, S interpolated on two axes
 // (native/cpu/slab_operator.cpp drive_strength) from the float64 drive_table; block = entries of
 // one class's table.
@@ -481,6 +550,27 @@ void convolve(const CudaSlab& s, const Geometry& geo, cudaStream_t stream, int64
     check(transform(a.plan.handle, a.box.get(), CUFFT_INVERSE));
 }
 
+// The operator's convolution of every field: `convolve`, or on a reduced slab R_l, whose wall part
+// is left in the wall's rows.
+template <class T> void respond(const CudaSlab& s, const Geometry& geo, cudaStream_t stream) {
+    const Arithmetic<T>& a = arithmetic<T>(s);
+    if (s.reduced.n_levels == 0) {
+        convolve<T>(s, geo, stream, s.fields);
+        return;
+    }
+    project_wall<T>(a.wall, stream, a.box.get());
+    if (a.lit.has_value()) {
+        convolve_levels<T>(*a.lit, stream, s.fields, s.packed_levels.get(), a.box.get());
+        return;
+    }
+    check(cufftSetStream(a.plan.handle, stream));
+    check(transform(a.plan.handle, a.box.get(), CUFFT_FORWARD));
+    multiply_levels_kernel<T><<<blocks(s.box_x * s.half), THREADS, 0, stream>>>(
+        geo, s.packed_levels.get(), a.level_weight.get(), a.box.get());
+    check_launch();
+    check(transform(a.plan.handle, a.box.get(), CUFFT_INVERSE));
+}
+
 } // namespace
 
 Geometry geometry(const CudaSlab& s) {
@@ -495,6 +585,7 @@ Geometry geometry(const CudaSlab& s) {
     geo.n_ground = s.n_ground;
     geo.n_velocity = s.n_velocity;
     geo.fields = s.fields;
+    geo.n_table = s.n_table;
     geo.n_defect = s.n_defect;
     geo.rate = s.rate;
     geo.packed_of = s.packed_of.get();
@@ -557,9 +648,10 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
     });
     check_launch();
     clock.mark(STAGE_CONVOLVE);
-    convolve<T>(s, geo, stream, s.fields);
+    respond<T>(s, geo, stream);
     clock.mark(STAGE_DRAIN);
-    drain_kernel<T><<<blocks(geo.pixels), THREADS, 0, stream>>>(geo, stored, box, out);
+    drain_kernel<T><<<blocks(geo.pixels), THREADS, 0, stream>>>(geo, stored, box,
+                                                                arithmetic<T>(s).wall.field(), out);
     check_launch();
 }
 
@@ -589,11 +681,12 @@ Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock
     });
     check_launch();
     clock.mark(terms.call ? STAGE_CONVOLVE : STAGE_SETUP);
-    convolve<T>(s, geo, stream, s.fields);
+    respond<T>(s, geo, stream);
     clock.mark(terms.call ? STAGE_DRAIN : STAGE_SETUP);
     const T* subtract = y == nullptr ? nullptr : terms.direct ? y : stored;
     residual_kernel<T, O><<<blocks(geo.pixels), THREADS, 0, stream>>>(
-        geo, subtract, terms.rhs, box, terms.negate, terms.unit, r, sw.partial.get(), sw.slots);
+        geo, subtract, terms.rhs, box, arithmetic<T>(s).wall.field(), terms.negate, terms.unit, r,
+        sw.partial.get(), sw.slots);
     check_launch();
     reduce(sw, stream, blocks(geo.pixels), RESIDUAL_SUMS);
     return {std::sqrt(sw.host[RESIDUAL_NORM]), std::sqrt(sw.host[RESIDUAL_DRIVE])};
@@ -673,8 +766,14 @@ void warm_starts(const CudaSlab& s, cudaStream_t stream, double tau, const doubl
 void chi_readout(const CudaSlab& s, cudaStream_t stream, const ChiTables& tables,
                  const double* deviation, double* chi) {
     const Geometry geo = geometry(s);
-    chi_kernel<<<blocks(geo.window_x * geo.window_y), THREADS, 0, stream>>>(geo, tables, deviation,
-                                                                            chi);
+    const unsigned count = blocks(geo.window_x * geo.window_y);
+    if (s.reduced.n_levels > 0) {
+        with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+            chi_reduced_kernel<G><<<count, THREADS, 0, stream>>>(geo, tables, deviation, chi);
+        });
+    } else {
+        chi_kernel<<<count, THREADS, 0, stream>>>(geo, tables, deviation, chi);
+    }
     check_launch();
 }
 

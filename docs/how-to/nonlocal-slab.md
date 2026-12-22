@@ -132,7 +132,7 @@ The state holds the solutions of the last three slabs with one beam, of the last
 beams. Each is velocity classes × ground states × pixels of the cell on the box with
 `method="native"`, `"cuda"` or `"metal"` (at 512² × 25 µm, 5 × 810 693 float64 per class:
 0.18 GiB with the default mesh's 6 classes at −2.5 GHz, 0.57 GiB with 19 uniform classes, 0.92 GiB
-with 19 classes and the 8 ground states of `use_reflection=False`; half as much in float32 with `"metal"` at a tolerance above 2·10⁻⁶), and ×
+with 19 classes and the 8 ground states of `use_reflection=False`; half as much in float32 with `"metal"` at a tolerance above 2·10⁻⁶; 4 × 267 289 per class, 0.05 GiB with 6 classes, where `"native"` or `"cuda"` solves the window alone, see below), and ×
 pixels of the padded box with `method="jax"` (2160² there, about 5.8 times more). With
 `method="native"` or `"cuda"` the extrapolated start is a new array, formed in one
 pass of the library, and the new solution is written over it, never over your state: four
@@ -141,7 +141,7 @@ as the class is solved, with no start array, into the GPU's float32 buffer: thre
 new solution), beside the Krylov basis of one velocity class (with `"native"`,
 `KRYLOV_DIMENSION` + 1 = 31 float32 vectors and 2 float64 ones of ground states × cell
 pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB at
-512² × 25 µm, 0.85 GiB with 8 ground states). With `method="jax"` the start and the new solution are
+512² × 25 µm, 0.85 GiB with 8 ground states, 0.14 GiB on the window alone). With `method="jax"` the start and the new solution are
 separate: about five, four with two beams.
 
 `chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten
@@ -152,7 +152,16 @@ times faster than the JAX solve on a plane window; on a radial grid 12 times at 
 extension is not built; both agree to the tolerance, and a state from one method starts the
 other. Treat the state as opaque (cut its history with `state.restart()` as above): with
 `method="native"` its `deviation` is a NumPy array packed on the cell's pixels (or nodes),
-not a box. On a radial grid the extension applies the convolution in the hierarchical
+not a box. On a plane window inside the cell and away from its wall `"native"` and `"cuda"`
+solve the populations on the window alone ({mod}`alkalichi.window`): off it the atoms see no light, so
+their populations follow from those on the window, the flights that meet the wall included.
+The `deviation` then holds the window's pixels only, solved to 0.6 of `tolerance` (0.5 with two beams).
+They solve the whole cell where the estimated error of doing so (`WindowSlab.error`, which grows
+towards the wall) is above 0.6 of `tolerance`, below a tolerance of 2·10⁻⁶, on slabs too small for
+100 marched ones to repay the setup (`WINDOW_SIZES`, `TWO_BEAM_WINDOW_SIZES`, by the slab's size; at
+a tolerance of 3·10⁻⁵ two of the measured cases take longer, 109 and 383 slabs), with two beams on
+`"native"` above a tolerance of 10⁻⁵, with `trapping=`, and with the excitation transfer.
+A run keeps one grid: its states do not start a slab on another window. On a radial grid the extension applies the convolution in the hierarchical
 low-rank form of the JAX solve ({doc}`../explanation/nonlocal`): 1.29 million doubles
 (10 MB) for a 2048-node grid, against 3.45 million for a dense matrix on the 1858 nodes
 inside the cell. It runs that solve on `RADIAL_THREADS` threads, the nodes on rows of
@@ -261,25 +270,24 @@ solve, `check_threads` sizes the float64 check.
 the table keeps: one per $m \to -m$ pair, 5 of the 8 sublevels
 ({doc}`../explanation/nonlocal`).
 
-1. If it is packed (`method="native"` or `"cuda"`, three axes), put it on the box with
-   {func}`~alkalichi.native.unpack` and the medium's mask (`np.asarray` first for a
-   `"cuda"` state).
+1. Put it on the medium's box with {func}`~alkalichi.nonlocal_chi.box_deviation`, whatever
+   the method, and take the window: a slab solved on its window alone holds nothing beyond it.
 2. Map it to every sublevel with `pumping.orbit`; row $s$ is the sublevel
    `basis.ground[s]` of the table's basis.
 3. Label each row with `basis.labels`: its `.f` and `.m`.
 
 ```{code-cell} python
-from alkalichi import native
+from alkalichi.ballistic import crop
+from alkalichi.nonlocal_chi import box_deviation
 from alkalichi.table import production_basis
 
 basis = production_basis()  # the default basis of build_pumping_table
-deviation = state.deviation
-if np.ndim(deviation) == 3:  # packed on the cell's pixels
-    deviation = native.unpack(np.asarray(medium.mask), deviation)
+grid = medium.grid
+deviation = crop(box_deviation(medium, state.deviation), grid.window_shape(), grid.offset)
 sublevels = np.einsum("sg,vg...->vs...", pumping.orbit, deviation)
 for s, level in enumerate(basis.ground):
     label = basis.labels[level]
-    print(f"F = {label.f}, m = {label.m:+d}: delta summed over classes and pixels "
+    print(f"F = {label.f}, m = {label.m:+d}: delta summed over classes and window "
           f"{sublevels[:, s].sum():+.3e}")
 ```
 

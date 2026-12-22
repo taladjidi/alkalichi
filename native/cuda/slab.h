@@ -14,13 +14,15 @@
 #include "slab_pixel.h"
 #include "slab_tables.h"
 #include "sweeps.h"
+#include "wall.h"
 
 // State of one tier-2 plane slab on the GPU (ak_slab_* of alkalichi/cuda.h): the shared host
 // tables (native/cpu/slab_tables.h), their device copies, the complex box and its transforms, in
 // float64 and in float32 (the float32 solve of AK_F32 and AK_MIXED). The box holds ceil(g / 2)
 // complex fields, components 2f and 2f + 1 of a packed vector in the real and imaginary parts of
 // field f: the multiplier is real and even, so one complex transform convolves two real
-// components.
+// components. On a reduced slab (ak_slab_reduction) the two have a multiplier each (lit_fft.h mix),
+// and the wall's modes are added to the convolution (wall.h).
 
 // The operator's passes, in order: stages 0-2 of ak_slab_report.stage_ms (AK_SLAB_STAGES).
 constexpr int STAGE_PUMP = 0, STAGE_CONVOLVE = 1, STAGE_DRAIN = 2;
@@ -56,6 +58,7 @@ struct Geometry {
     int64_t box_y = 0, plane = 0; // plane = Bx By
     int64_t window_x = 0, window_y = 0, offset_x = 0, offset_y = 0;
     int64_t pixels = 0, n_ground = 0, n_velocity = 0, fields = 0;
+    int64_t n_table = 0;  // columns of the thermal, readout and trace rows (SlabTables)
     int64_t n_defect = 1; // I_d nodes; 1: one intensity axis
     double rate = 0.0;
     const int32_t* packed_of = nullptr;    // [Bx][By] packed index of a box pixel, -1 off the mask
@@ -110,7 +113,9 @@ template <class T> struct Arithmetic {
     Device<Complex<T>> box; // [fields][Bx][By]
     std::optional<LitTransform<T>> lit;
     Device<T> spectrum_weight; // cuFFT: [Bx][By] the multiplier on the full grid / (Bx By)
+    Device<T> level_weight;    // cuFFT on a reduced slab: ReducedTables multiplier
     FftPlan plan;              // cuFFT
+    Wall<T> wall;
 };
 
 struct Radial; // radial.cu
@@ -118,6 +123,7 @@ struct Radial; // radial.cu
 struct CudaSlab : SlabTables {
     int64_t fields = 0;                // 0 on a radial slab: no box
     Device<int32_t> packed_of, box_of; // Geometry
+    Device<int2> packed_levels;        // [fields] on a reduced slab: the levels of its components
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;

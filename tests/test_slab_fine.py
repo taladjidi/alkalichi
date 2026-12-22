@@ -150,11 +150,12 @@ def _fine_chi(
     medium, intensity, factors, deviation, n_threads=native.N_THREADS, method="native",
     **options,
 ):  # fmt: skip
-    """The method's slab_fine_chi of deviation; options go to it (cuda: solver)."""
-    table = medium.table
+    """The method's slab_fine_chi of deviation, on the slab it was solved on; options go to it (cuda: solver)."""
+    window = nonlocal_chi._state_layout(medium, deviation) == "window"
+    reduced = nonlocal_chi._reduced(medium) if window else None
     return nonlocal_chi.SLAB_LIBRARIES[method].slab_fine_chi(
-        _slab(medium, method), intensity, factors, _fine_runs(medium, factors),
-        table.thermal, table.readout, table.trace, deviation, n_threads, **options,
+        _slab(medium, method, reduced), intensity, factors, _fine_runs(medium, factors),
+        *nonlocal_chi._slab_tables(medium, reduced), deviation, n_threads, **options,
     )  # fmt: skip
 
 
@@ -389,13 +390,13 @@ def test_library_matches_the_jax_reference(method, window):
     assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
     # The method's own slab solved it (no fallback); "cuda" read chi out on the GPU (no CPU
     # slab exists) and keeps its state on the device, the others on the host.
-    assert method in medium.slabs
+    assert method in medium.slabs or ("window", method) in medium.slabs
     if method == "cuda":
-        assert "native" not in medium.slabs
+        assert "native" not in medium.slabs and ("window", "native") not in medium.slabs
         assert isinstance(state.deviation, cuda.DeviceArray)
     else:
         assert isinstance(state.deviation, np.ndarray)
-    assert state.deviation.shape == nonlocal_chi._packed_shape(medium, method)
+    assert nonlocal_chi._state_layout(medium, state.deviation) in ("packed", "window")
 
 
 @NEEDS_METAL

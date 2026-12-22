@@ -82,7 +82,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 34  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 35  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -216,7 +216,43 @@ class _SlabMedium(ctypes.Structure):
         ("block", ctypes.c_int32),
         ("defect_mode", ctypes.c_int32),
         ("n_base", ctypes.c_int32),
+        ("reduction", ctypes.c_void_p),
     ]
+
+
+class _SlabReduction(ctypes.Structure):
+    """Mirror of ak_slab_reduction in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("n_levels", ctypes.c_int32),
+        ("n_modes", ctypes.c_int32),
+        ("level", ctypes.c_void_p),
+        ("multiplier", ctypes.c_void_p),
+        ("wall_x", ctypes.c_void_p),
+        ("wall_y", ctypes.c_void_p),
+        ("wall_core", ctypes.c_void_p),
+        ("drive", ctypes.c_void_p),
+    ]
+
+
+class Reduction(NamedTuple):
+    """The arrays of ak_slab_reduction (`slab_create` reduction; alkalichi/window.py forms them).
+
+    Attributes:
+        level: Level of each component [g], int32.
+        multipliers: One multiplier per level [L, Bx, By // 2 + 1], unnormalised.
+        wall_x: The wall's q modes along x [Bx, q], 0 off the mask's rows.
+        wall_y: Those along y [By, q].
+        core: The wall's part between products of modes [L, q^2, q^2].
+        drive: The drive at the table nodes [n_nodes, [n_defect,] V, g].
+    """
+
+    level: np.ndarray
+    multipliers: np.ndarray
+    wall_x: np.ndarray
+    wall_y: np.ndarray
+    core: np.ndarray
+    drive: np.ndarray
 
 
 class _SlabProblem(ctypes.Structure):
@@ -313,6 +349,7 @@ class _SlabShape(NamedTuple):
         n_defect: Nodes of the second intensity axis I_d; 1 for a slab of one axis. With weights,
             the K terms per node.
         weights: Whether the slab is of AK_DEFECT_WEIGHTS (`slab_create`'s n_base).
+        reduced: Whether it was made with a `Reduction`.
     """
 
     window_shape: tuple[int, int]
@@ -322,6 +359,12 @@ class _SlabShape(NamedTuple):
     n_nodes: int
     n_defect: int = 1
     weights: bool = False
+    reduced: bool = False
+
+    @property
+    def n_table(self) -> int:
+        """Columns of the thermal, readout and trace rows: g, or g + 1 on a reduced slab."""
+        return self.n_ground + self.reduced
 
     @property
     def node_shape(self) -> tuple[int, ...]:
@@ -1749,6 +1792,45 @@ def _check_slab_arrays(
         )
 
 
+def _reduction_struct(
+    reduction: Reduction | None, box: tuple[int, int], drive_shape: tuple[int, ...]
+) -> tuple[_SlabReduction | None, Reduction | None]:
+    """The ak_slab_reduction of reduction and the host arrays it points to (None: none).
+
+    Args:
+        reduction: `slab_create`'s.
+        box: Shape of the slab's mask (Bx, By).
+        drive_shape: (*node axes, V, g).
+
+    Raises:
+        ValueError: If an array does not fit the others or the slab.
+    """
+    if reduction is None:
+        return None, None
+    level = np.require(reduction.level, dtype=np.int32, requirements=HOST_LAYOUT)
+    kept = Reduction(
+        level,
+        *(
+            np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
+            for a in reduction[1:]
+        ),
+    )
+    n_levels, n_modes = kept.multipliers.shape[0], kept.wall_x.shape[-1]
+    expected = (
+        drive_shape[-1:],
+        (n_levels, box[0], _rfft_length(box[1])),
+        (box[0], n_modes),
+        (box[1], n_modes),
+        (n_levels, n_modes**2, n_modes**2),
+        drive_shape,
+    )
+    got = tuple(a.shape for a in kept)
+    if got != expected:
+        raise ValueError(f"need the reduction's arrays {expected}, got {got}")
+    struct = _SlabReduction(n_levels, n_modes, *(a.ctypes.data for a in kept))
+    return struct, kept
+
+
 def _matrix_rows(matrix: HierarchicalMatrix) -> int:
     """Rows N = leaf 2^L of a HODLR matrix, padding included."""
     return matrix.diagonal.shape[0] * matrix.diagonal.shape[1]
@@ -1827,6 +1909,7 @@ def _create_slab(
     weight=None,
     block=0,
     n_base=0,
+    reduction=None,
 ) -> int:
     """`slab_create` on library lib (CPU, CUDA or Metal), its shapes recorded in slabs.
 
@@ -1842,6 +1925,7 @@ def _create_slab(
         block: Pixels of the solve's coarse block (CPU and Metal, with a convolution), else 0.
         n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (any library; generator
             [n_nodes, K, V, g, g], no defect_nodes); 0 for AK_DEFECT_INTERPOLATE.
+        reduction: The Reduction of a slab of the mask's pixels alone (CPU and CUDA libraries), else None.
 
     Returns:
         The slab id.
@@ -1861,6 +1945,7 @@ def _create_slab(
         mask, multiplier, nodes, generator, outside, defect, convolution, area, terms
     )
     factors, levels, leaf, ranks = _hierarchical_factors(convolution)
+    reduced, _kept = _reduction_struct(reduction, mask.shape, generator.shape[:-1])
     n_defect = terms or (1 if defect is None else defect.shape[0])
     medium = _SlabMedium(
         *mask.shape, *window_shape, *offset, *outside.shape[:2], nodes.shape[0], n_defect, rate,
@@ -1868,6 +1953,7 @@ def _create_slab(
         generator.ctypes.data, outside.ctypes.data, _address(factors), _address(area),
         levels, leaf, (ctypes.c_int32 * SLAB_MAX_LEVELS)(*ranks), block,
         AK_DEFECT_WEIGHTS if n_base > 0 else AK_DEFECT_INTERPOLATE, n_base,
+        None if reduced is None else ctypes.addressof(reduced),
     )  # fmt: skip
     out = ctypes.c_int64(0)
     check(
@@ -1882,6 +1968,7 @@ def _create_slab(
         nodes.shape[0],
         n_defect,
         n_base > 0,
+        reduction is not None,
     )
     return int(out.value)
 
@@ -1901,6 +1988,7 @@ def slab_create(
     weight=None,
     block=0,
     n_base=0,
+    reduction: Reduction | None = None,
 ) -> int:
     """Create the native operator A M y of one slab medium (ak_slab_create).
 
@@ -1932,6 +2020,9 @@ def slab_create(
             no defect_nodes; the intensity of a prepare or solve is then [1 + 2K, Wx, Wy]
             (I, then a_k, b_k: pixel w's table is sum_k a_k S[i, k] + b_k S[i + 1, k], i its
             node of I; the base weights must sum to 1). 0 for node interpolation.
+        reduction: The wall and the convolutions of a slab whose unknowns are the mask's pixels
+            alone (window.WindowSlab.slab), in place of the multiplier's; the thermal, readout and
+            trace rows of its solves then have g + 1 columns, the last with deviation 0.
 
     Returns:
         The slab id; free it with `slab_destroy`.
@@ -1950,6 +2041,7 @@ def slab_create(
         weight=weight,
         block=block,
         n_base=n_base,
+        reduction=reduction,
     )
 
 
@@ -2128,9 +2220,9 @@ def _check_solve_arrays(
 ) -> None:
     """Raise ValueError unless intensity is the slab's window, thermal [g] and initial [V, g, P]."""
     packed = (shape.n_velocity, shape.n_ground, shape.pixels)
-    if arrays[0].shape != shape.intensity_shape or arrays[1].shape != (shape.n_ground,):
+    if arrays[0].shape != shape.intensity_shape or arrays[1].shape != (shape.n_table,):
         raise ValueError(
-            f"need intensity {shape.intensity_shape} and thermal ({shape.n_ground},), "
+            f"need intensity {shape.intensity_shape} and thermal ({shape.n_table},), "
             f"got {arrays[0].shape}, {arrays[1].shape}"
         )
     elif initial_shape is not None and initial_shape != packed:
@@ -2151,7 +2243,7 @@ def _check_readout(
     Returns:
         R, 1 for one table.
     """
-    nodes = (*shape.node_shape, shape.n_velocity, shape.n_ground)
+    nodes = (*shape.node_shape, shape.n_velocity, shape.n_table)
     stacked = readouts and readout.ndim == len(nodes) + 1 and readout.shape[0] >= 1
     if (
         readout.shape[1:] if stacked else readout.shape
@@ -2386,7 +2478,7 @@ def _check_fine_arrays(
     expected = [
         (*axes, fx * wx, fy * wy),
         (fx * wx, 2),
-        (shape.n_ground,),
+        (shape.n_table,),
         (shape.n_velocity, shape.n_ground, shape.pixels),
     ]
     got = [a.shape for a in arrays]

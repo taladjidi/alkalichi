@@ -838,6 +838,7 @@ each states at its top the later commit that landed or superseded it.
 | [cuda-setup](profiles/2026-12-22-cuda-setup.md) | CUDA plane solve: setup stage in float32 |
 | [metal-convolution](profiles/2026-12-22-metal-convolution.md) | Metal plane solve: pruned transform against VkFFT |
 | [metal-class-starts](profiles/2026-12-22-metal-class-starts.md) | Metal plane solve: velocity classes started from the ones before them |
+| [window-only](profiles/2026-12-22-window-only.md) | plane solve on the window alone, `"native"` and `"cuda"`: timings, size rule, errors |
 | [cpu-convolution](profiles/2026-12-22-cpu-convolution.md) | CPU plane solve: one pruned kernel per column band against FFTW |
 | [velocity-cutoff](profiles/2026-12-22-velocity-cutoff.md) | velocity cutoff 5 instead of 6: class counts, errors and timings |
 | [cylinder-operator](profiles/2026-12-22-cylinder-operator.md) | photon collision probabilities of the trapped closure: native kernel against NumPy |

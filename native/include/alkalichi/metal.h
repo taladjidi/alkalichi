@@ -117,8 +117,8 @@ ak_status ak_metal_slab_stats(ak_slab slab, ak_metal_stats *out); /* of the slab
 ak_status ak_metal_slab_solve_from(ak_slab slab, const ak_context *ctx, const ak_slab_problem *problem,
                                    const double *const *terms /*[count]*/, const double *coefficients /*[count]*/,
                                    int32_t count, double *deviation, double *chi, ak_slab_report *report);
-/* Device buffers for ak_slab_solve_device and ak_slab_fine_chi_device (new symbols only: AK_ABI_VERSION
-   stays 32). A caller-owned MTL::Buffer of shared storage on the process's Metal device, retained by
+/* Device buffers for ak_slab_solve_device and ak_slab_fine_chi_device (new symbols only: they changed
+   no AK_ABI_VERSION). A caller-owned MTL::Buffer of shared storage on the process's Metal device, retained by
    the library until ak_metal_buffer_release; the caller must not use it afterwards. Contents are host
    visible (shared storage), so the copies are host memcpys and the calls block until the solve
    completes, as ak_slab_solve does. */

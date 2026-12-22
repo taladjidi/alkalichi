@@ -66,6 +66,7 @@ from alkalichi.rates import (
     redistributed_share,
     spin_exchange_rate,
 )
+from alkalichi.window import WindowSlab, window_slab
 
 if TYPE_CHECKING:
     from scipy.interpolate import CubicSpline
@@ -109,6 +110,17 @@ TRANSFER_CLOSURE_SHARE = 1.0  # closure tolerance over chi_map's tolerance: max 
 TRAPPING_PRECLOSURE_NODES = 256  # radial nodes of the radial pre-closure that starts a cold trapped plane slab (_radial_start): record table, -2.5 GHz, 5 W, w 2.23 mm, K 64, sigma_vc 1e-18 m^2, plane 256^2 native: from the closed ln R and Jacobian of radial 256 the plane closes in 8 evaluations, of radial 64 in 15, while the radial closure costs 26.7 s at 256 against 25.7 s at 64, its cost per evaluation K-bound (P3 jacobian-probe.log, M3 Max, 2026-12-17)
 TRAPPING_PRECLOSURE_EXTENT = 2.0  # radius_max of the pre-closure's radial grid over the cell radius, above 1 (check_radial_grid): 25.4 mm at R = 12.7 mm, the record radial grid's 25 mm (docs/explanation/two-beams.md RADIAL_EXTENT) to 2 %
 TRAPPING_BACKTRACK = 0.5  # factor of each shrinking; Phi(R) > 0 as R -> 0 (laser-excited emission alone), so the start rates shrink to where Phi is positive
+WINDOW_SHARE = 0.6  # over the tolerance: the most that a reduced slab's own error (WindowSlab.error) may be, and the residual one beam is solved to (_solve_tolerance)
+TWO_BEAM_WINDOW_SHARE = 0.5  # the same residual with two beams: at 0.6 a cold "native" slab (128^2, 170 C, 1e-5) is 1.02 tolerances off the converged cell where the whole cell is 0.82, at 0.5 0.89 (benchmarks/profiles/2026-12-22-window-only.md)
+WINDOW_SIZES = {
+    "native": (1.9e6, 50_000, math.inf),
+    "cuda": (3.4e6, 0, math.inf),
+}  # library methods that solve a slab on its window alone where they can: the least unknowns (classes x levels x pixels) and pixels of the whole cell, from which 100 marched slabs repay its setup at tolerance 1e-5, and the loosest tolerance. One beam at -2.5 GHz from 144^2 on an M3 Max, from 192^2 on an RTX 3050 (12.8 mm window; 109 slabs at 192^2 and tolerance 3e-5); "native" marches slower on it at 96^2, 28 500 pixels in the cell (benchmarks/profiles/2026-12-22-window-only.md)
+TWO_BEAM_WINDOW_SIZES = {
+    "native": (0, 50_000, 1e-5),
+    "cuda": (7e6, 0, math.inf),
+}  # the same with two beams, in the 12.8 mm window: "native" from 128^2, and not above 1e-5, since at 3e-5 it marches 15 % slower at 128^2 and 8 % slower at 192^2, and one slab in 18 at 256^2 is further from the converged chi than the whole cell's, 1.04 tolerances against 1.01; "cuda" from 15 classes at 128^2 (383 slabs there at 150 C and 3e-5) and 9 at 160^2 (same profile)
+WINDOW_TOLERANCE = 2e-6  # below it the whole cell is solved: a choice, not a bound, since WindowSlab.error is never under the measured error in the 60 cases of the same profile
 SLAB_LIBRARIES = {
     "native": native,
     "cuda": cuda,
@@ -237,9 +249,11 @@ class NonlocalMedium:
         slabs: Internal: the slab ids of the library methods ("native", "cuda", "metal"), {method: slab
             id}, each created on first use and destroyed with the medium, the fine masks of
             chi_map's fine readouts, {("runs", f_x, f_y): runs}, and the readout and trace
-            tables of method "cuda" on the GPU, {("tables", "cuda"): (readout, trace)}, and the
+            tables of method "cuda" on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, and the
             radial medium of a trapped plane medium's pre-closure, {("preclosure", "radial"):
-            medium} (_preclosure_medium), the radius-axis slabs of a trapped medium's closure,
+            medium} (_preclosure_medium), the reduced slab (_reduced) and its library slabs and
+            tables, {"window": WindowSlab or None, ("window", method): slab id, ("tables",
+            "window"): tables}, the cell's pixel count, {"pixels": P}, the radius-axis slabs of a trapped medium's closure,
             {("trapped", method): slab id}, and the slabs and tables of the excitation
             transfer, {("transfer", method): slab id} and {("tables", "transfer"): tables}.
             Not carried by
@@ -277,7 +291,13 @@ class SlabState(NamedTuple):
             "jax"; packed on the cell's pixels in row-major box order, ``(n_velocity, n_g, P)``
             (alkalichi.native.pack), from method "native" and, in float32 above a tolerance of
             2e-6, from method "metal"; the same on the GPU (alkalichi.cuda.DeviceArray) from
-            method "cuda". Every method takes every form.
+            method "cuda". Where "native" and "cuda" solve a plane slab on its window alone
+            (chi_map), they hold its deviation on the window and window.MARGIN pixels around it,
+            in S0's eigenbasis without the conserved sum, ``(n_velocity, n_g - 1, P)``.
+            Every method takes every form (from the last one the start of a whole cell is 0 off
+            the window); box_deviation gives delta on the box from any. A state serves one grid:
+            the window's form has that window's pixels, so another window of the same cell
+            refuses it (ValueError), as another box refuses the other forms.
             n_g counts the table's kept slow coordinates (populations; on a TwoBeamTable also
             ground Zeeman coherences): on a reflection-reduced table each is one representative;
             ``np.einsum("sg,vg...->vs...", table.orbit, delta)`` gives every one on the box
@@ -287,7 +307,7 @@ class SlabState(NamedTuple):
             velocity classes; "native" and "cuda" may form it from the last Krylov basis, the
             same to rounding.
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY
-            (TWO_BEAM_HISTORY with two beams), each in either form; chi_map starts the next slab from their extrapolation
+            (TWO_BEAM_HISTORY with two beams), each in any form; chi_map starts the next slab from their extrapolation
             (see _start_coefficients).
         intensity_sums: _intensity_sum of this slab and of the slabs before it, newest first, up
             to SUMS_HELD (more than the deviations held, whether or not the history is cut):
@@ -863,39 +883,107 @@ def _converged(state: SlabState, tolerance: float) -> SlabState:
         return state
 
 
-def _packed_shape(
-    medium: "NonlocalMedium | TwoBeamMedium", method: str
-) -> tuple[int, int, int]:
-    """(n_velocity, n_g, P) of a packed deviation, from the medium's slab of library method."""
-    shape = SLAB_LIBRARIES[method].slab_shape(_slab(medium, method))
-    return (shape.n_velocity, shape.n_ground, shape.pixels)
+def _reduced(medium: "NonlocalMedium | TwoBeamMedium") -> WindowSlab | None:
+    """The medium's slab on its window alone (alkalichi.window), None where only the whole cell is solved.
 
-
-def _packing_method(deviation) -> str:
-    """The library method whose slab gives a packed deviation's shape: "cuda" for a DeviceArray."""
-    return "cuda" if isinstance(deviation, cuda.DeviceArray) else "native"
-
-
-def _state_layout(
-    medium: "NonlocalMedium | TwoBeamMedium", deviation, box: tuple, method: str
-) -> str:
-    """The form of a state's deviation, "box" or "packed"; ValueError if it fits neither.
-
-    Args:
-        medium: The medium the state is used on.
-        deviation: SlabState.deviation.
-        box: (n_velocity, n_g, *box_shape) of a box state.
-        method: Library method whose slab gives the packed shape; it creates no other slab.
-
-    Returns:
-        "box" or "packed".
+    Kept in medium.slabs by "window" from the first call, without its wall until _window needs it. A trapped
+    medium's S varies off the window with the trapping rates, and the excitation transfer
+    couples the classes: both need the whole cell.
     """
-    packs = SLAB_LIBRARIES[method].available()
+    if "window" not in medium.slabs:
+        table, grid = medium.table, medium.grid
+        trapped = getattr(medium, "trapping", None) is not None
+        coupled = getattr(table, "transfer", None) is not None
+        medium.slabs["window"] = (
+            window_slab(
+                grid,
+                medium.transport,
+                np.asarray(medium.convolve.keywords["multiplier"]),
+                table.generator,
+                table.thermal,
+            )
+            if isinstance(grid, PlaneGrid) and not trapped and not coupled
+            else None
+        )
+    return medium.slabs["window"]
+
+
+def _repays_window(
+    medium: "NonlocalMedium | TwoBeamMedium", method: str, tolerance: float
+) -> bool:
+    """Whether library method gains by solving slabs of this size to tolerance on their window alone.
+
+    By size and tolerance, not by a timing: a slab is always solved the same way.
+    """
+    if method not in WINDOW_SIZES or tolerance < WINDOW_TOLERANCE:
+        return False
+    shape = _packed_shape(medium)
+    two_beams = isinstance(medium, TwoBeamMedium)
+    sizes = TWO_BEAM_WINDOW_SIZES if two_beams else WINDOW_SIZES
+    unknowns, pixels, loosest = sizes[method]
+    return math.prod(shape) >= unknowns and shape[-1] >= pixels and tolerance <= loosest
+
+
+def _window(
+    medium: "NonlocalMedium | TwoBeamMedium",
+    method: str,
+    tolerance: float,
+    n_threads: int = native.N_THREADS,
+) -> WindowSlab | None:
+    """The reduced slab that library method solves to tolerance, None if it solves the whole cell.
+
+    The whole cell where the window does not repay its setup (_repays_window), and where the
+    reduction's own error (WindowSlab.error) is above WINDOW_SHARE of the tolerance: near the wall,
+    or at a tight tolerance. n_threads: host threads of the setup, on the first call.
+    """
+    reduced = _reduced(medium) if _repays_window(medium, method, tolerance) else None
+    if reduced is None:
+        return None
+    bound = WINDOW_SHARE * tolerance
+    medium.slabs["window"] = reduced = reduced.with_wall(bound, n_threads)
+    return reduced if reduced.wall is not None and reduced.error <= bound else None
+
+
+def _solve_tolerance(
+    reduced: WindowSlab | None, tolerance: float, share: float
+) -> float:
+    """The residual to solve to: share of the tolerance for a reduced slab (_window), which has an error of its own."""
+    return tolerance if reduced is None else share * tolerance
+
+
+def _packed_shape(
+    medium: "NonlocalMedium | TwoBeamMedium",
+) -> tuple[int, int, int]:
+    """(n_velocity, n_g, P) of a deviation packed on the cell's P pixels; P is counted once."""
+    if "pixels" not in medium.slabs:
+        medium.slabs["pixels"] = int(np.count_nonzero(np.asarray(medium.mask)))
+    n_velocity, n_ground = medium.outside.shape[:2]
+    return (n_velocity, n_ground, medium.slabs["pixels"])
+
+
+def _window_shape(medium: "NonlocalMedium | TwoBeamMedium") -> tuple[int, ...]:
+    """(n_velocity, n_g - 1, P) of a window state's deviation, () without a reduced slab.
+
+    Its pixels are this grid's: a window state of another window in the same cell fits no medium but its own.
+    """
+    reduced = _reduced(medium)
+    return () if reduced is None else reduced.shape(medium.outside.shape[0])
+
+
+def _state_layout(medium: "NonlocalMedium | TwoBeamMedium", deviation) -> str:
+    """The form of a state's deviation: "box", "packed" or "window" (SlabState).
+
+    Raises:
+        ValueError: If it fits none.
+    """
+    box = _box_state_shape(medium)
     match tuple(deviation.shape):
         case shape if shape == box:
             return "box"
-        case shape if packs and shape == _packed_shape(medium, method):
+        case shape if shape == _packed_shape(medium):
             return "packed"
+        case shape if shape[1] == box[1] - 1 and shape == _window_shape(medium):
+            return "window"
         case shape:
             raise ValueError(
                 f"initial state shape {shape} fits neither the medium's box {box} nor its packed pixels"
@@ -1011,41 +1099,78 @@ def _keep_slab(
     method: str,
     generator: np.ndarray,
     nodes: np.ndarray,
+    reduced: WindowSlab | None = None,
     **extra,
 ) -> int:
-    """Create library method's slab with generator, nodes and extra, keep it in medium.slabs[key], destroy it with the medium."""
+    """Create library method's slab with generator, nodes and extra, keep it in medium.slabs[key], destroy it with the medium.
+
+    The slab is the whole cell's, or the medium's reduced one.
+    """
     library = SLAB_LIBRARIES[method]
-    slab_id = library.slab_create(
-        rate=medium.transport.rate,
-        nodes=nodes,
-        generator=generator,
-        outside=np.asarray(medium.outside),
-        **_slab_geometry(medium),
-        **extra,
-    )
+    if reduced is None:
+        slab: dict = {
+            "rate": medium.transport.rate,
+            "generator": generator,
+            "outside": np.asarray(medium.outside),
+            **_slab_geometry(medium),
+        }
+    else:
+        slab = reduced.slab(generator)
+    slab_id = library.slab_create(nodes=nodes, **slab, **extra)
     medium.slabs[key] = slab_id
     weakref.finalize(medium, library.slab_destroy, slab_id)
     return slab_id
 
 
-def _slab(medium: "NonlocalMedium | TwoBeamMedium", method: str = "native") -> int:
+def _slab(
+    medium: "NonlocalMedium | TwoBeamMedium",
+    method: str = "native",
+    reduced: WindowSlab | None = None,
+) -> int:
     """The slab of library method of a medium: created on first use, destroyed with the medium.
 
     A two-beam medium's slab has two intensity axes (I_f, I_d). A radial medium's is laid out
-    on rows (_slab_geometry).
+    on rows (_slab_geometry). With reduced (_window) it is the slab of the window alone, kept in
+    medium.slabs by ("window", method), whose tables are _slab_tables'.
     """
-    if method not in medium.slabs:
+    key = method if reduced is None else ("window", method)
+    if key not in medium.slabs:
         table = medium.table
         two_beams = isinstance(table, TwoBeamTable)
         _keep_slab(
             medium,
-            method,
+            key,
             method,
             table.generator,
             table.fluid_intensities if two_beams else table.intensities,
+            reduced,
             **({"defect_nodes": table.defect_intensities} if two_beams else {}),
         )
-    return medium.slabs[method]
+    return medium.slabs[key]
+
+
+def _slab_tables(
+    medium: "NonlocalMedium | TwoBeamMedium", reduced: WindowSlab | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The thermal, readout and trace tables of a medium's slab (_slab), in the basis of reduced.
+
+    The readout of a two-beam medium stacks both lines, [2, ...] in TWO_BEAM_LINES order. Kept
+    in medium.slabs by ("tables", "cell") or ("tables", "window") from the first call: the
+    stack copies the whole table (212 MB, 5.2 ms a slab on the fit's 145 x 241 nodes, M3 Max,
+    10 % of a fit solve).
+    """
+    key = ("tables", "cell" if reduced is None else "window")
+    if key not in medium.slabs:
+        table = medium.table
+        rows = np.asarray if reduced is None else reduced.rows
+        medium.slabs[key] = (
+            table.thermal if reduced is None else reduced.thermal,
+            np.stack([rows(table.readout[line]) for line in TWO_BEAM_LINES])
+            if isinstance(table, TwoBeamTable)
+            else rows(table.readout),
+            rows(table.trace),
+        )
+    return medium.slabs[key]
 
 
 def _extrapolation_coefficients(count: int) -> tuple[float, ...]:
@@ -1256,34 +1381,58 @@ def _next_state(
         return SlabState(deviation, residual, history, (intensity_sum, *sums))
 
 
+def _on_box(
+    medium: "NonlocalMedium | TwoBeamMedium", deviation, layout: str
+) -> np.ndarray:
+    """A state's deviation of the form layout (_state_layout) on the medium's box, on the host.
+
+    A window state is 0 off its domain there: a start for the whole cell, not its solution.
+    """
+    match layout:
+        case "packed":
+            return native.unpack(np.asarray(medium.mask), np.asarray(deviation))
+        case "window":
+            reduced = _reduced(medium)
+            assert reduced is not None  # the layout is the reduced slab's
+            return reduced.extend(np.asarray(deviation))
+        case _:
+            return np.asarray(deviation)
+
+
 def _packed(
     medium: "NonlocalMedium | TwoBeamMedium",
     deviation: Array | np.ndarray | cuda.DeviceArray,
-    method: str,
+    reduced: WindowSlab | None = None,
 ) -> np.ndarray:
-    """A state's deviation packed on the host for ak_slab_solve.
+    """A state's deviation on the host for ak_slab_solve on the medium's slab, whole or reduced.
 
     Args:
-        medium: The plane medium the state is used on.
-        deviation: A deviation of the state, box (method "jax") or packed (a library method).
-        method: The library method of the solve, whose slab gives the packed shape.
+        medium: The medium the state is used on.
+        deviation: A deviation of the state, in any form (_state_layout).
+        reduced: The reduced slab solved (_window), None for the whole cell.
 
     Returns:
-        It packed on the cell's pixels: the array itself if a packed NumPy array, else a new
-        array: a host copy of a packed DeviceArray or JAX array (whose host view is read-only),
-        packed from the box if boxed. Only the array itself may be the caller's.
+        It packed on the cell's pixels, or on the reduced slab's: the array itself if
+        a NumPy array of that form, else a new array: a host copy of a DeviceArray or JAX array
+        (whose host view is read-only), converted through the box from another form. Only the
+        array itself may be the caller's.
 
     Raises:
-        ValueError: If it fits neither form (_state_layout).
+        ValueError: If it fits no form (_state_layout).
     """
-    layout = _state_layout(medium, deviation, _box_state_shape(medium), method)
-    match layout:
-        case "packed" if isinstance(deviation, np.ndarray | cuda.DeviceArray):
-            return np.asarray(deviation)
-        case "packed":
-            return np.array(deviation)
-        case _:
-            return native.pack(np.asarray(medium.mask), np.asarray(deviation))
+    layout = _state_layout(medium, deviation)
+    if layout == ("packed" if reduced is None else "window"):
+        return (
+            np.asarray(deviation)
+            if isinstance(deviation, np.ndarray | cuda.DeviceArray)
+            else np.array(deviation)
+        )
+    box = _on_box(medium, deviation, layout)
+    return (
+        native.pack(np.asarray(medium.mask), box)
+        if reduced is None
+        else reduced.restrict(box)
+    )
 
 
 def _library_start(library, deviations: tuple, coefficients: tuple[float, ...]):
@@ -1310,6 +1459,7 @@ def _native_initial(
     initial: SlabState | None,
     intensity_sum: float,
     library=native,
+    reduced: WindowSlab | None = None,
 ) -> np.ndarray | metal.Start | None:
     """The initial deviation packed on the host, extrapolated there from the state's deviations.
 
@@ -1318,6 +1468,7 @@ def _native_initial(
         initial: The previous slab's state, or None.
         intensity_sum: The slab's _intensity_sum (_start_coefficients).
         library: alkalichi.native, or alkalichi.metal (_library_start).
+        reduced: The reduced slab solved (_window), None for the whole cell.
 
     Returns:
         None without a state; the state's deviation packed (itself if it is a host packed
@@ -1330,7 +1481,7 @@ def _native_initial(
         deviations = _deviations(initial, _history_held(medium))
         return _library_start(
             library,
-            tuple(_packed(medium, d, "native") for d in deviations),
+            tuple(_packed(medium, d, reduced) for d in deviations),
             _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
         )
 
@@ -1338,31 +1489,35 @@ def _native_initial(
 def _on_device(
     medium: "NonlocalMedium | TwoBeamMedium",
     deviation: Array | np.ndarray | cuda.DeviceArray,
+    reduced: WindowSlab | None = None,
 ) -> cuda.DeviceArray:
     """A state's deviation packed on the GPU.
 
     Args:
         medium: The plane medium the state is used on.
-        deviation: A deviation of the state, box (method "jax") or packed (a library method).
+        deviation: A deviation of the state, in any form (_state_layout).
+        reduced: The reduced slab solved (_window), None for the whole cell.
 
     Returns:
-        It packed on the cell's pixels: the array itself if a packed DeviceArray, else packed
-        on the host (`_packed`) and uploaded.
+        It in the form of the slab: the array itself if a DeviceArray of that form, else
+        converted on the host (`_packed`) and uploaded.
 
     Raises:
-        ValueError: If it fits neither form (_state_layout), as with the other methods.
+        ValueError: If it fits no form (_state_layout), as with the other methods.
     """
-    layout = _state_layout(medium, deviation, _box_state_shape(medium), "cuda")
-    if layout == "packed" and isinstance(deviation, cuda.DeviceArray):
+    held = "packed" if reduced is None else "window"
+    layout = _state_layout(medium, deviation)
+    if layout == held and isinstance(deviation, cuda.DeviceArray):
         return deviation
     else:
-        return cuda.DeviceArray.from_host(_packed(medium, deviation, "cuda"))
+        return cuda.DeviceArray.from_host(_packed(medium, deviation, reduced))
 
 
 def _device_initial(
     medium: "NonlocalMedium | TwoBeamMedium",
     initial: SlabState | None,
     intensity_sum: float,
+    reduced: WindowSlab | None = None,
 ) -> cuda.DeviceArray | None:
     """The initial deviation on the GPU, extrapolated there from the state's deviations.
 
@@ -1370,6 +1525,7 @@ def _device_initial(
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
         intensity_sum: The slab's _intensity_sum (_start_coefficients).
+        reduced: The reduced slab solved (_window), None for the whole cell.
 
     Returns:
         None without a state; the state's deviation itself without a history (uploaded if on
@@ -1382,7 +1538,7 @@ def _device_initial(
         deviations = _deviations(initial, _history_held(medium))
         return _library_start(
             cuda,
-            tuple(_on_device(medium, d) for d in deviations),
+            tuple(_on_device(medium, d, reduced) for d in deviations),
             _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
         )
 
@@ -1413,6 +1569,7 @@ def _library_solve(
     slab: int | None = None,
     fill=0.0,
     n_threads: int = native.N_THREADS,
+    reduced: WindowSlab | None = None,
 ) -> tuple[np.ndarray | cuda.DeviceArray, SlabState]:
     """ak_slab_solve of library method on the medium's slab: the whole solve and the readout in one call.
 
@@ -1431,6 +1588,7 @@ def _library_solve(
             (uploaded by each "cuda" solve), else None for the medium's (_slab) and tables.
         fill: The intensity's entries on a radial box's padding pixels (_on_rows).
         n_threads: Host threads of slab_solve (capped at RADIAL_THREADS on a radial grid).
+        reduced: The reduced slab to solve on (_window), whose tables the problem holds, or None.
 
     Returns:
         The library's chi and the converged state (`_converged`).
@@ -1438,15 +1596,16 @@ def _library_solve(
     tolerance = problem.tolerance
     match method:
         case "cuda":
-            start = _device_initial(medium, initial, intensity_sum)
-            problem = _device_tables(medium, problem) if slab is None else problem
+            start = _device_initial(medium, initial, intensity_sum, reduced)
+            if slab is None:
+                problem = _device_tables(medium, problem, reduced)
         case _:
             start = _native_initial(
-                medium, initial, intensity_sum, SLAB_LIBRARIES[method]
+                medium, initial, intensity_sum, SLAB_LIBRARIES[method], reduced
             )
     fresh = initial is not None and start is not initial.deviation
     solution = SLAB_LIBRARIES[method].slab_solve(
-        _slab(medium, method) if slab is None else slab,
+        _slab(medium, method, reduced) if slab is None else slab,
         _on_rows(medium, problem[0], fill),
         *problem[1:],
         initial=start,
@@ -1464,21 +1623,24 @@ def _library_solve(
 
 
 def _device_tables(
-    medium: "NonlocalMedium | TwoBeamMedium", problem: _LibraryProblem
+    medium: "NonlocalMedium | TwoBeamMedium",
+    problem: _LibraryProblem,
+    reduced: WindowSlab | None,
 ) -> _LibraryProblem:
     """The solve's problem with the medium's readout and trace tables on the GPU.
 
-    Kept in medium.slabs by ("tables", "cuda") from the first call, so that no solve uploads
-    them again (265 MB, 62 ms a slab on the fit's 145 x 241 nodes, RTX 3050).
+    Kept in medium.slabs by ("tables", "cuda", whether reduced) from the first call, so that no
+    solve uploads them again (265 MB, 62 ms a slab on the fit's 145 x 241 nodes, RTX 3050).
 
     Args:
         medium: The medium whose tables problem holds (_native_chi_map, _native_chi_maps).
         problem: cuda.slab_solve's (intensity, thermal, readout, trace, ...) arguments.
+        reduced: The reduced slab whose tables (_slab_tables) problem holds, or None.
 
     Returns:
         problem with readout and trace replaced by their device copies.
     """
-    key = ("tables", "cuda")
+    key = ("tables", "cuda", reduced is not None)
     if key not in medium.slabs:
         medium.slabs[key] = (
             cuda.DeviceArray.from_host(problem.readout, np.complex128),
@@ -1501,13 +1663,14 @@ def _native_chi_map(
     A device intensity ("cuda" only) gives chi on the device, complex128.
     n_threads: host threads of the library solves.
     """
-    table = medium.table
+    reduced = _window(medium, method, tolerance, n_threads)
+    thermal, readout, trace = _slab_tables(medium, reduced)
     problem = _LibraryProblem(
         intensity=intensity,
-        thermal=table.thermal,
-        readout=table.readout,
-        trace=table.trace,
-        tolerance=tolerance,
+        thermal=thermal,
+        readout=readout,
+        trace=trace,
+        tolerance=_solve_tolerance(reduced, tolerance, WINDOW_SHARE),
         krylov_dimension=KRYLOV_DIMENSION,
         max_restarts=MAX_RESTARTS,
     )
@@ -1518,34 +1681,33 @@ def _native_chi_map(
         _intensity_sum(medium.grid, intensity),
         method,
         n_threads=n_threads,
+        reduced=reduced,
     )
     return chi if isinstance(chi, cuda.DeviceArray) else jnp.asarray(chi), state
 
 
-def _boxed(
+def box_deviation(
     medium: "NonlocalMedium | TwoBeamMedium",
     deviation: Array | np.ndarray | cuda.DeviceArray,
-    box: tuple,
 ) -> Array:
-    """A state's deviation on the box for _solve.
+    """Delta of a state on the medium's box, (n_velocity, n_g, *box_shape), from any method's form.
 
     Args:
-        medium: The medium the state is used on.
-        deviation: A deviation of the state, box (method "jax") or packed (a library method).
-        box: (n_velocity, n_g, *box_shape) of a box deviation.
+        medium: The medium the state was solved on.
+        deviation: SlabState.deviation, or an entry of its history.
 
     Returns:
-        It on the box: the array itself if boxed, unpacked from the cell's pixels if not.
+        delta = F - p_th. A slab solved on its window alone (SlabState) holds it on the window
+        and window.MARGIN pixels around it: it is 0 beyond, not solved there.
 
     Raises:
-        ValueError: If it fits neither form (_state_layout).
+        ValueError: If it fits no form of the medium's states.
     """
-    if _state_layout(medium, deviation, box, _packing_method(deviation)) == "box":
+    layout = _state_layout(medium, deviation)
+    if layout == "box":
         return jnp.asarray(deviation)
     else:
-        return jnp.asarray(
-            native.unpack(np.asarray(medium.mask), np.asarray(deviation))
-        )
+        return jnp.asarray(_on_box(medium, deviation, layout))
 
 
 def _jax_initial(
@@ -1560,7 +1722,7 @@ def _jax_initial(
     else:
         deviations = _deviations(initial, _history_held(medium))
         return _extrapolate(
-            tuple(_boxed(medium, d, box) for d in deviations),
+            tuple(box_deviation(medium, d) for d in deviations),
             _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
         )
 
@@ -1850,15 +2012,13 @@ def _native_fine_chi_map(
     _, state = _native_chi_map(
         medium, coarse, initial, tolerance, method, n_threads=n_threads
     )
-    table = medium.table
+    reduced = _window(medium, method, tolerance, n_threads)
     chi = SLAB_LIBRARIES[method].slab_fine_chi(
-        _slab(medium, method),
+        _slab(medium, method, reduced),
         intensity,
         (fx, fy),
         _fine_runs(medium, factors),
-        table.thermal,
-        table.readout,
-        table.trace,
+        *_slab_tables(medium, reduced),
         state.deviation,
         n_threads=n_threads,
     )
@@ -1881,7 +2041,7 @@ def _jax_fine_chi_map(
     """
     fx, fy = factors
     _, state = _jax_chi_map(medium, intensity[::fx, ::fy], initial, tolerance)
-    box = _boxed(medium, state.deviation, _box_state_shape(medium))
+    box = box_deviation(medium, state.deviation)
     deviation = _fine_deviation(medium, grid, box, factors)
     readout, trace = _fine_tables(medium.table, intensity)
     return _chi(deviation, jnp.asarray(medium.table.thermal), readout, trace), state
@@ -1947,7 +2107,11 @@ def chi_map(
     """Nonlocal susceptibility of one slab for a frozen intensity map.
 
     Method "native" runs the whole solve and the readout in one call of the CPU library
-    (alkalichi.native.slab_solve, float64), "cuda" in one call of the CUDA library
+    (alkalichi.native.slab_solve, float64), on the window alone where the dark rest of the cell
+    can be eliminated (alkalichi.window: a plane window inside the cell and away from its wall,
+    v_z kept, no trapping and no excitation transfer, WindowSlab.error <= WINDOW_SHARE of the
+    tolerance, the solve going to that share too), at a tolerance of WINDOW_TOLERANCE or more, and
+    where a march repays the setup (WINDOW_SIZES); "cuda" the same in one call of the CUDA library
     (alkalichi.cuda.slab_solve, never picked by default): float32 GMRES, a class accepted on the
     GPU when its float32 residual plus a measured margin (not a rigorous bound) meets the
     tolerance, else certified in float64 and corrected until it meets it
@@ -2205,10 +2369,10 @@ class TwoBeamMedium:
         weight: Area weight of each box node for inner products: 1 on a plane, r on a radial grid.
         chi_zero: Line name mapped to its total chi with both beams off (thermal state); complex.
         slabs: Internal: method name mapped to its library's slab id, as NonlocalMedium.slabs,
-            and the stacked readout of the library methods, {("tables", "readout"): array}, the
+            and the tables of the library methods, {("tables", "cell"): (thermal, readout, trace)}, the
             undersampled media, {("undersampling", f): medium}, the fine masks of the fine
             readouts, {("runs", f, f): runs}, and the readout and trace tables of method "cuda"
-            on the GPU, {("tables", "cuda"): (readout, trace)}.
+            on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -2313,20 +2477,6 @@ def _two_beam_slab_data(
     return pixel_generator, pixel_readouts, pixel_trace, rhs, tau, drive
 
 
-def _stacked_readout(medium: "TwoBeamMedium") -> np.ndarray:
-    """The readout tables of both lines in one array [2, ...], in TWO_BEAM_LINES order.
-
-    Kept in medium.slabs by ("tables", "readout") from the first call: the stack copies the
-    whole table (212 MB, 5.2 ms a slab on the fit's 145 x 241 nodes, M3 Max, 10 % of a fit solve).
-    """
-    key = ("tables", "readout")
-    if key not in medium.slabs:
-        medium.slabs[key] = np.stack(
-            [medium.table.readout[line] for line in TWO_BEAM_LINES]
-        )
-    return medium.slabs[key]
-
-
 def _native_chi_maps(
     medium: TwoBeamMedium,
     fluid: np.ndarray,
@@ -2341,19 +2491,26 @@ def _native_chi_maps(
     Both chi maps come from one allocation [2, Wx, Wy] complex128, in TWO_BEAM_LINES order.
     n_threads: host threads of the library solves.
     """
-    table = medium.table
+    reduced = _window(medium, method, tolerance, n_threads)
+    thermal, readout, trace = _slab_tables(medium, reduced)
     problem = _LibraryProblem(
         intensity=np.stack((fluid, defect)),
-        thermal=table.thermal,
-        readout=_stacked_readout(medium),
-        trace=table.trace,
-        tolerance=tolerance,
+        thermal=thermal,
+        readout=readout,
+        trace=trace,
+        tolerance=_solve_tolerance(reduced, tolerance, TWO_BEAM_WINDOW_SHARE),
         krylov_dimension=TWO_BEAM_KRYLOV_DIMENSION,
         max_restarts=MAX_RESTARTS,
     )
     intensity_sum = _intensity_sum(medium.grid, fluid, defect)
     chi, state = _library_solve(
-        medium, problem, initial, intensity_sum, method, n_threads=n_threads
+        medium,
+        problem,
+        initial,
+        intensity_sum,
+        method,
+        n_threads=n_threads,
+        reduced=reduced,
     )
     # chi_maps hands a host intensity, so every library's chi is on the host
     assert isinstance(chi, np.ndarray)
@@ -2515,15 +2672,13 @@ def _native_fine_chi_maps(
         method,
         n_threads=n_threads,
     )
-    table = coarse.table
+    reduced = _window(coarse, method, tolerance, n_threads)
     chi = SLAB_LIBRARIES[method].slab_fine_chi(
-        _slab(coarse, method),
+        _slab(coarse, method, reduced),
         np.stack((fluid, defect)),
         (f, f),
         _fine_runs(coarse, (f, f)),
-        table.thermal,
-        _stacked_readout(coarse),
-        table.trace,
+        *_slab_tables(coarse, reduced),
         state.deviation,
         n_threads=n_threads,
     )
@@ -2558,7 +2713,7 @@ def _jax_fine_chi_maps(
         initial,
         tolerance,
     )
-    box = _boxed(coarse, state.deviation, _box_state_shape(coarse))
+    box = box_deviation(coarse, state.deviation)
     deviation = _fine_deviation(coarse, grid, box, (f, f))
     readouts, trace = _fine_grid_tables(coarse.table, fluid, defect)
     thermal = jnp.asarray(coarse.table.thermal)
@@ -2591,7 +2746,8 @@ def chi_maps(
     chi_map's "metal" scheme: each class accepted on the GPU or checked and corrected in
     float64 on the host); "cuda" on an NVIDIA GPU (alkalichi.cuda.slab_solve, chi_map's "cuda"
     scheme: each class accepted on the GPU or checked and corrected in float64 there); "jax" is the jitted JAX GMRES (chi_map's "jax"). All solve the same
-    system to the same tolerance.
+    system to the same tolerance; "native" and "cuda" on the window alone under chi_map's rule, with
+    TWO_BEAM_WINDOW_SIZES and to TWO_BEAM_WINDOW_SHARE of the tolerance.
 
     With undersampling f > 1 the slab is solved on a grid f times coarser and chi read out on
     the window: the same medium on every f-th point of the window's axes (built on the first
@@ -2649,7 +2805,8 @@ def chi_maps(
         Line name ("D2", "D1") mapped to chi on the window, complex (with a library method,
         views of one [2, n_x, n_y] complex128 array in TWO_BEAM_LINES order); and the
         SlabState (box deviation ``(n_velocity, n_s, *box_shape)`` with "jax", packed on the
-        cell's pixels ``(n_velocity, n_s, P)`` with a library method), of the coarse medium
+        cell's pixels ``(n_velocity, n_s, P)`` or, where chi_map's rule solves the window alone,
+        on its own ``(n_velocity, n_s - 1, P)`` with a library method), of the coarse medium
         with undersampling f > 1.
 
     Raises:
@@ -3234,7 +3391,7 @@ def _node_values(
     grid = medium.grid
     deviation, tables = evaluation
     window = crop(
-        _boxed(medium, deviation, _box_state_shape(medium)),
+        box_deviation(medium, deviation),
         grid.window_shape(),
         tuple(grid.offset),
     )

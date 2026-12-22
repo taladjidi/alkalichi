@@ -449,6 +449,7 @@ def slab_create(
     weight=None,
     block=0,
     n_base=0,
+    reduction: native.Reduction | None = None,
 ) -> int:
     """Create the operator A M y of one slab medium on the GPU (ak_slab_create).
 
@@ -472,6 +473,8 @@ def slab_create(
         block: Its coarse block's pixels, the first ones, g * block <= 2048.
         n_base: With n_base >= 1, a slab of per-pixel term weights (AK_DEFECT_WEIGHTS,
             native.slab_create); 0 for node interpolation.
+        reduction: The wall and the convolutions of a slab of the mask's pixels alone
+            (native.slab_create), or None; its multipliers even.
 
     Returns:
         The slab id of the CUDA library; free it with `slab_destroy`.
@@ -486,6 +489,9 @@ def slab_create(
     if multiplier is not None:
         multiplier = np.asarray(multiplier, dtype=np.float64)
         native._check_even(multiplier, "CUDA")
+    if reduction is not None:
+        for level in reduction.multipliers:
+            native._check_even(np.asarray(level), "CUDA")
     return native._create_slab(
         _library(),
         _SLABS,
@@ -496,6 +502,7 @@ def slab_create(
         weight=weight,
         block=block,
         n_base=n_base,
+        reduction=reduction,
     )
 
 
