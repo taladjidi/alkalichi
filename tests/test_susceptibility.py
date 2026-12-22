@@ -67,9 +67,11 @@ NATURAL_RATES = collision_rates(
 BAD_ISOTOPE_FRACTIONS = (0.0, -0.1, 1.5, math.nan, math.inf)  # outside (0, 1]
 K = 2 * np.pi / RB87_D2.wavelength["D2"]  # rad/m; D2 wavenumber
 MESH41 = tuple(jnp.asarray(a) for a in doppler_mesh(41))
+# share of the atoms on the mesh, 1 - 2.28e-12: the tails past VELOCITY_CUTOFF are dropped
+ATOMS41 = float(np.sum(MESH41[1]))
 REGRESSION = {
     -2e9: (
-        0.002795762666810686 + 1.1574563251709454e-05j,
+        0.002795762671057312 + 1.1574567978693625e-05j,
         0.0026881536472699594 + 1.0951957747056658e-05j,
         0.0014492302105536606 + 4.108037549550055e-06j,
     ),
@@ -90,9 +92,7 @@ TRAPPING_STEP = (
 )
 TRAPPING_INTENSITY = 1e4  # W/m^2; owner range
 TRAPPING_RATES = (1e3, 1e6, 1e8)  # s^-1; laser-off trapping rates, weak to saturating
-EXCITED_RTOL = (
-    1e-12  # relative; laser-off <n_e>, measured 6.7e-16 (41 nodes sum to 1 to rounding)
-)
+EXCITED_RTOL = 1e-12  # relative; laser-off <n_e>, measured 4.4e-16 (41 nodes hold ATOMS41 of the atoms)
 BAD_FACTORS = (
     1.0,
     1.5,
@@ -101,7 +101,7 @@ BAD_FACTORS = (
     math.inf,
     (0.5, 1.0),
 )  # trapping factors outside [0, 1), scalar or per F
-UPTAKE_ATOL = 1e-14  # absolute, per thermal share; laser-off <a_F> / p_th,F vs 1 - 1.5 n_e; measured 1.2e-15
+UPTAKE_ATOL = 1e-14  # absolute, per thermal share; laser-off <a_F> / p_th,F vs (1 - 1.5 n_e) ATOMS41; measured 7.8e-16
 PER_F_FACTORS = (0.9, 0.0)  # f_1, f_2 of the per-F closure check
 # f_1, f_2 two decades apart: R_2 / R_1 = 7.5e-3 and 2.2e-3 at -2 GHz, 1e4 W/m^2; measured
 # per-F balance at most 1.2e-13 (the Newton steps converge on both F together)
@@ -134,7 +134,7 @@ NONLINEAR_REFERENCE_POINTS = (
     201  # nodes; converged to 1e-15 at these detunings (measured)
 )
 NONLINEAR_INTENSITIES = (1e4, 6.4e5)  # W/m^2; owner range, low and peak
-NONLINEAR_DETUNINGS = (-2e9, -5e9)  # Hz; default mesh 21 and 17 nodes
+NONLINEAR_DETUNINGS = (-2e9, -5e9)  # Hz; default mesh 19 and 15 nodes
 # Lab detuning -> (chi(1e4), chi(6.4e5)) for the Zeeman basis, reference F2_F3p (measured at 33f5a8c,
 # after 10a5dee moved chi_NL by 3e-5).
 ZEEMAN_REGRESSION = {
@@ -562,7 +562,7 @@ def test_excited_population_laser_off(trapping):
     rates = RATES._replace(trapping=trapping)
     population = excited_population(0.0, **_kwargs(-2e9, rates=rates))
     gamma = RB87_D2.decay_rate["D2"]
-    expected = trapping / (gamma + float(RATES.transit) + 1.5 * trapping)
+    expected = ATOMS41 * trapping / (gamma + float(RATES.transit) + 1.5 * trapping)
     assert float(population) == pytest.approx(expected, rel=EXCITED_RTOL)
 
 
@@ -583,7 +583,7 @@ def test_uptake_laser_off(trapping):
     excited = trapping / (gamma + float(RATES.transit) + 1.5 * trapping)
     np.testing.assert_allclose(
         np.asarray(balance.uptake) / thermal,
-        1 - (1 + D2_STIMULATED_RATIO) * excited,
+        ATOMS41 * (1 - (1 + D2_STIMULATED_RATIO) * excited),
         rtol=0,
         atol=UPTAKE_ATOL,
     )

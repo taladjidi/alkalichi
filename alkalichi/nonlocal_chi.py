@@ -2749,8 +2749,8 @@ class PhotonSide(NamedTuple):
         emission: Voigt emission weights of each component (trapping.voigt_emission).
         chords: S(s) of each component (trapping.chord_table) up to 2 R W / p_th,F, the
             longest bleached flight: b_F = a_F / p_th,F <= W / p_th,F, a_F <= 1 per atom
-            in each class and W the sum of the Doppler weights (table.weights; 1 + 1e-4
-            from 13 uniform classes, 3.385 at 3).
+            in each class and W the sum of the Doppler weights (table.weights; 1 + 1.3e-6
+            from 13 uniform classes, 2.821 at 3).
         transfer: q C[G, F]: component_transfer times q = Gamma / (Gamma + Gamma_loc), the
             share of excited atoms that decay before the table's local rate replaces them.
         thermal: Thermal population p_th,F of each ground F, (n_F,).

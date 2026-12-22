@@ -52,7 +52,7 @@ ZEEMAN = build_basis("Rb87", ("D2",), "zeeman")
 HYPERFINE = build_basis("Rb87", ("D2",), "hyperfine")
 K = 2 * np.pi / ZEEMAN.wavelength["D2"]
 CHI_ZERO = (
-    0.0027957626668106863 + 1.1574563251709454e-05j
+    0.0027957626710573130 + 1.1574567978693647e-05j
 )  # measured, Zeeman, n_velocity 41
 GRID_POINTS = 3073  # 512 x 6 + 1
 _SUP = build_superoperators(ZEEMAN)
@@ -60,28 +60,28 @@ _RATES = collision_rates(ZEEMAN, "D2", T_OWNER, WAIST)
 _DELTA = core_detuning(ZEEMAN, DETUNING)
 _MESH = tuple(jnp.asarray(a) for a in doppler_mesh(N_VELOCITY))
 DEFAULT_VELOCITY = {
-    -2e9: 23,
-    -5e9: 17,
-    0.0: 1701,
+    -2e9: 19,
+    -5e9: 15,
+    0.0: 1419,
 }  # measured, Zeeman; doppler_tolerance 6.78e-11 (DOPPLER_SAFETY 1.15)
 GRADED_VELOCITY = {
-    0.0: 127,
-    -0.25e9: 127,
-    -1e9: 99,
-    6.8e9: 465,
-}  # measured, Zeeman; graded default classes, where the trapezoid takes 1701, 1687 and 1315; at +6.8 GHz the chi(I) check doubled the mesh
+    0.0: 119,
+    -0.25e9: 119,
+    -1e9: 92,
+    6.8e9: 433,
+}  # measured, Zeeman; graded default classes, where the trapezoid takes 1419, 1407 and 1097; at +6.8 GHz the chi(I) check doubled the mesh
 HERMITE_VELOCITY = {
     -2e9: 10,
     -2.5e9: 6,
     -5e9: 4,
-}  # measured, Zeeman; Gauss-Hermite default classes, where the trapezoid takes 23, 19 and 17
+}  # measured, Zeeman; Gauss-Hermite default classes, where the trapezoid takes 19, 15 and 15
 REFUSED_DETUNING = -2.5e9  # Hz; off resonance, where the default mesh is Gauss-Hermite
-REFUSED_UNIFORM_VELOCITY = 19  # classes; the trapezoid of REFUSED_DETUNING
+REFUSED_UNIFORM_VELOCITY = 15  # classes; the trapezoid of REFUSED_DETUNING
 ACCEPT_ANY_SHARE = 1e9  # of the tolerance; the Gauss-Hermite search then takes 2 nodes
 TRANSFER_DETUNINGS = (0.0, -1e9)  # Hz; on resonance and on the flank of the F=2 line
 TRANSFER_DENSITY = 3  # nodes per decade of the transfer tables, solved node by node
 UNIFORM_VELOCITY = (
-    1701  # classes; the trapezoid of 0 GHz, the largest of the default meshes
+    1419  # classes; the trapezoid of 0 GHz, the largest of the default meshes
 )
 MESH_DETUNING = -0.25e9  # Hz; near resonance, where the default mesh is graded
 TRAPPING_DETUNING = 6.8e9  # Hz; the F=1 line, where the chi(I) check doubles the mesh
@@ -106,7 +106,7 @@ POLES_FLOAT32_BAND = (
     5e-9,
 )  # same for the native float32 pole table; measured 5.18e-10 (M3 Max), x10 either way
 RESONANCE = 0.0  # Hz from F2_F3p; on resonance some classes take the LU fallback of the pole setup
-RESONANCE_VELOCITY = 201  # Doppler nodes of the on-resonance comparison; the 1701-node trapezoid costs 3.9 s in "direct"
+RESONANCE_VELOCITY = 201  # Doppler nodes of the on-resonance comparison; a 1701-node trapezoid costs 3.9 s in "direct"
 RESONANCE_RTOL = 2e-11  # relative per node, poles vs direct at 0 GHz; measured 2.19e-12 at 1701 uniform classes
 GPU_VELOCITY = 21  # Doppler nodes of the GPU batch-size default check
 GPU_BATCH = 64  # GPU_MATRICES_PER_STEP 1344 / 21

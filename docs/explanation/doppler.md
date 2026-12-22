@@ -146,17 +146,17 @@ nodes suffice.
 
 ## The velocity mesh
 
-alkalichi computes this integral with the trapezoid rule on $x \in [-6, 6]$
+alkalichi computes this integral with the trapezoid rule on $x \in [-5, 5]$
 ({func}`alkalichi.doppler.doppler_mesh`, the mesh of an explicit `n_velocity`; the default mesh
 is a shorter rule off resonance and a graded one near it, see the last two sections),
 
 $$
 \chi \simeq \sum_{j=-(n-1)/2}^{(n-1)/2} w_j\,\chi_{u x_j}, \qquad
-x_j = j h, \quad h = \frac{12}{n-1}, \quad w_j = h\,\frac{e^{-x_j^2}}{\sqrt\pi},
+x_j = j h, \quad h = \frac{10}{n-1}, \quad w_j = h\,\frac{e^{-x_j^2}}{\sqrt\pi},
 $$
 
 with the two end weights halved; the Gaussian weight at the edges is
-$e^{-36} = 2.3\times10^{-16}$ (asserted on a library mesh in {doc}`../derivations/doppler`). The mesh has an odd number $n$ of nodes so that $x = 0$ is
+$e^{-25} = 1.4\times10^{-11}$ (asserted on a library mesh in {doc}`../derivations/doppler`). The mesh has an odd number $n$ of nodes so that $x = 0$ is
 one of them. The figure shows the imaginary part of the integrand
 $\chi_{ux}\,e^{-x^2}/\sqrt\pi$ at weak field, at −2 GHz and on the F = 2 → F′ = 3
 resonance, with the nodes {func}`~alkalichi.susceptibility.default_velocity_points`
@@ -193,12 +193,12 @@ axes[0].set(ylabel=r"Im $\chi_{ux}\,e^{-x^2}/\sqrt{\pi}$")
 plt.show()
 ```
 
-At −2 GHz the integrand is smooth: the class resonant with F = 2 → F′ = 3 lies at
-$x = -5.5$, where the Gaussian has removed almost all atoms, and the narrow resonances
-leave only small bumps. On resonance, each hyperfine line is a Lorentzian peak of half
-width $\gamma_\perp/ku \approx 0.02$ in $x$, at a class the Gaussian does not suppress
-($x = 0$ for F′ = 3, 0.73 for F′ = 2, 1.16 for F′ = 1), and the trapezoid rule needs
-a node spacing comparable to that width.
+At −2 GHz the integrand is smooth: the class resonant with F = 2 → F′ = 3 lies at $x = -5.5$, beyond
+the edge of the mesh, where the Gaussian has removed almost all atoms, and the narrow resonances
+leave only small bumps. On resonance, each hyperfine line is a Lorentzian peak of half width
+$\gamma_\perp/ku \approx 0.02$ in $x$, at a class the Gaussian does not suppress ($x = 0$ for F′ =
+3, 0.73 for F′ = 2, 1.16 for F′ = 1), and the trapezoid rule needs a node spacing comparable to that
+width.
 
 ## How many nodes
 
@@ -211,19 +211,19 @@ $y = \gamma_\perp/(ku)$:
 - the pole of the Lorentzian, $\propto e^{-x_r^2 + y^2}\,/\,(e^{2\pi y/h} - 1)$;
 - the Gaussian itself, $\propto e^{-\pi^2/h^2}$.
 
-{func}`alkalichi.susceptibility.default_velocity_points` sums this estimate over the
-weak-field Lorentzians of every ground–excited pair, with
-$\gamma_\perp = (\Gamma + \Gamma_\mathrm{self})/2 + \Gamma_t$, and returns the smallest
-odd mesh whose estimate is below a tolerance on $|\delta\chi|$. The tolerance comes from
-the phase budget of the experiment ({func}`alkalichi.table.doppler_tolerance`): the
-phase error over a cell of length $L$ is $kL|\delta\chi|/2$; the budget is π/5000 over
-20 cm, a hundredth of π/50, the accuracy the lab quotes for its interferometric phase
-measurement (a figure of the lab, not of a publication). The Doppler average gets one
-tenth of that budget, with a safety factor 1.15 on the estimate (`PHASE_TARGET`,
-`DOPPLER_SHARE` and `DOPPLER_SAFETY` in {mod}`alkalichi.table`). 1.15 covers the largest
-ratio of actual to estimated error, 1.14, measured where the estimate exceeds 10⁻¹² of a
-unit-amplitude line; below, the ratio reaches 2.2, and 13 between 10⁻¹⁴ and 10⁻¹³ (the
-floor of the scan), on errors of at most 1.05 × 10⁻¹², 6.1 × 10⁻¹³ of the line's peak
+{func}`alkalichi.susceptibility.default_velocity_points` sums this estimate over the weak-field
+Lorentzians of every ground–excited pair, with $\gamma_\perp = (\Gamma + \Gamma_\mathrm{self})/2 +
+\Gamma_t$, and returns the smallest odd mesh whose estimate is below a tolerance on $|\delta\chi|$.
+The tolerance comes from the phase budget of the experiment
+({func}`alkalichi.table.doppler_tolerance`): the phase error over a cell of length $L$ is
+$kL|\delta\chi|/2$; the budget is π/5000 over 20 cm, a hundredth of π/50, the accuracy the lab
+quotes for its interferometric phase measurement (a figure of the lab, not of a publication). The
+Doppler average gets one tenth of that budget, with a safety factor 1.15 on the estimate
+(`PHASE_TARGET`, `DOPPLER_SHARE` and `DOPPLER_SAFETY` in {mod}`alkalichi.table`). The actual error
+reaches 1.006 times the estimate where the estimate exceeds 10⁻¹⁰ of a unit-amplitude line, and the
+tolerance is above that: 3.4 × 10⁻⁹ of the summed amplitudes of the line at 150 °C, 3.9 × 10⁻¹⁰ at
+200 °C. Below, the estimate leaves out the tails cut at $|x| = 5$, whose error is at most 1.3 ×
+10⁻¹¹
 ([`doppler_safety_floor.py`](https://github.com/taladjidi/alkalichi/blob/490cc882a907ace4bc650958c1104efceb3658c9/docs/research/checks/doppler_safety_floor.py)).
 
 The figure compares the actual error of the weak-field $\chi(0)$ at −2 GHz with that tolerance.
@@ -261,13 +261,13 @@ checks that the same mesh also meets the tolerance at saturating intensity.
 
 ## Off resonance: a Gauss–Hermite rule
 
-Off resonance the uniform mesh spends its nodes on the Gaussian, not on the light: 19 at
-−2.5 GHz, where $\chi_{ux}$ varies little over the thermal distribution. The Gauss–Hermite rule
-of $n$ nodes ({func}`alkalichi.doppler.hermite_mesh`) has the Gaussian built in: it integrates
-$P(x)\,e^{-x^2}/\sqrt{\pi}$ exactly for every polynomial $P$ of degree up to $2n - 1$
-([DLMF §3.5(v)](https://dlmf.nist.gov/3.5#v)). Its error is therefore set by how well a
-polynomial follows $\chi_{ux}$ over the atoms: it falls fast when every resonance lies outside
-the thermal distribution, and not at all in practice when one lies inside.
+Off resonance the uniform mesh spends its nodes on the Gaussian, not on the light: 15 at −2.5 GHz,
+where $\chi_{ux}$ varies little over the thermal distribution. The Gauss–Hermite rule of $n$ nodes
+({func}`alkalichi.doppler.hermite_mesh`) has the Gaussian built in: it integrates
+$P(x)\,e^{-x^2}/\sqrt{\pi}$ exactly for every polynomial $P$ of degree up to $2n - 1$ ([DLMF
+§3.5(v)](https://dlmf.nist.gov/3.5#v)). Its error is therefore set by how well a polynomial follows
+$\chi_{ux}$ over the atoms: it falls fast when every resonance lies outside the thermal
+distribution, and not at all in practice when one lies inside.
 
 {func}`alkalichi.doppler.hermite_points` takes the smallest rule, from 2 to 16 nodes, whose
 weak-field $\chi(0)$ is within a quarter of the tolerance of its exact value, the Faddeeva closed
@@ -281,7 +281,7 @@ next mesh when it fails.
 
 Near resonance the uniform mesh spends its nodes where nothing happens: the spacing
 $\approx y/3$ that one Lorentzian of half width $y = \gamma_\perp/ku \approx 0.02$ needs is
-kept over the whole of $x \in [-6, 6]$: 1687 nodes at −0.25 GHz. The default mesh there is
+kept over the whole of $x \in [-5, 5]$: 1407 nodes at −0.25 GHz. The default mesh there is
 graded instead ({func}`alkalichi.doppler.graded_mesh`): a trapezoid rule in the variable
 
 $$
@@ -314,13 +314,13 @@ The size is set in two steps.
 
 | Detuning from `F2_F3p` | Uniform | Default |
 |---|---|---|
-| −5 GHz | 17 | 4 (Gauss–Hermite) |
-| −2.5 GHz | 19 | 6 (Gauss–Hermite) |
-| −2 GHz | 23 | 10 (Gauss–Hermite) |
-| −1 GHz | 1315 | 99 (graded) |
-| −0.25 GHz | 1687 | 127 (graded) |
-| 0 GHz | 1701 | 127 (graded) |
-| +6.8 GHz | 1603 | 465 (graded, doubled twice) |
+| −5 GHz | 15 | 4 (Gauss–Hermite) |
+| −2.5 GHz | 15 | 6 (Gauss–Hermite) |
+| −2 GHz | 19 | 10 (Gauss–Hermite) |
+| −1 GHz | 1097 | 92 (graded) |
+| −0.25 GHz | 1407 | 119 (graded) |
+| 0 GHz | 1419 | 119 (graded) |
+| +6.8 GHz | 1337 | 433 (graded, doubled twice) |
 
 (Rb87 D2, 150 °C, tier-1 rates at a 2.23 mm waist; the counts of
 `tests/test_table.py::test_default_mesh`, which also checks $\chi(I)$ against

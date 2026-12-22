@@ -705,7 +705,7 @@ def _transfer_nodes(
         jnp.asarray(positive),
     )
     _check_converged(np.asarray(points.converged))
-    # the I = 0 fixed point on the mesh's raw weights (sum 1 + 1e-4 at 13 classes)
+    # the I = 0 fixed point on the mesh's raw weights (sum 1 + 1.3e-6 at 13 classes)
     dark = np.asarray(
         dark_transfer_field(basis, line, rates.fine_structure is not None)
     ) * float(np.sum(mesh[1]))

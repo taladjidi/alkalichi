@@ -77,7 +77,7 @@ LINEARISATION_ORDER_FLOOR = 8  # least error(full) / error(refined); exact secon
 LINEARISATION_ROUNDING = 1e-13  # error(refined) below which the ratio is rounding; measured minimum 1.5e-12 (trace, node 2), no array skipped
 MESH_DETUNING = -0.25e9  # Hz; near resonance, where the default mesh is graded
 UNIFORM_VELOCITIES = (
-    1687  # classes; the trapezoid's default at MESH_DETUNING (test_table.py)
+    1407  # classes; the trapezoid's default at MESH_DETUNING (test_table.py)
 )
 MESH_SHIFTS = ((0.0, 1.0), (0.2, 1.0), (0.0, 1.5))  # as SHIFTS: the reference, x_1, Y
 FIELD_ATOL = 1e-12  # mean field per atom, graded against uniform mesh; measured 3.2e-14 (M3 Max, 2026-12-21)

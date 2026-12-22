@@ -929,7 +929,7 @@ def test_off_centre_window_sees_the_wall_on_the_cell_axis(method):
 
 @pytest.mark.parametrize("method", PLANE_METHODS)
 def test_plane_window_matches_radial_grid_in_production(method):
-    # Production path: default table (23 Doppler classes, 64 nodes per decade), 64^2 window of
+    # Production path: default table (10 Doppler classes, 64 nodes per decade), 64^2 window of
     # 12 mm in the padded box with the wall at CELL_RADIUS, against the radial grid.
     # Measured max |d chi_plane - d chi_radial| / max |d chi_radial| at 0.5 W and 5 W: 3.4e-5 and 2.5e-5 at the
     # default sigma_vc, 3.3e-5 and 2.3e-5 at sigma_SE, 3.3e-5 and 2.7e-5 at 2.5e-17 m^2 (box, p9c-docs-plane.log, 2026-12-16).

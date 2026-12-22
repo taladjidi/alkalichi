@@ -15,7 +15,7 @@ compiles, best of three, from two runs:
 | `table.method`, solver | Detuning | Points per decade (intensities) | `n_velocity` | Time |
 |---|---|---|---|---|
 | `"poles"`, float64 | −2 GHz | 512 (3073) | 23 | 1.4–1.6 ms |
-| `"poles"`, float64 | 0 GHz, `n_velocity=1701` (the uniform mesh; the default is now graded, 127 classes, not timed here) | 512 (3073) | 1701 | 18–21 ms |
+| `"poles"`, float64 | 0 GHz, `n_velocity=1701` (the default uniform mesh until 2026-12-22; it now has 1419 nodes, and the default is graded, 119 classes, not timed here) | 512 (3073) | 1701 | 18–21 ms |
 | `"poles"`, `solver="float32"` | −2 GHz | 512 (3073) | 23 | 1.1–1.5 ms |
 | `"direct"`, float64 | −2 GHz | 32 (193) | 23 | 0.37–0.41 s |
 | `"direct"`, float64 | −2 GHz | 512 (3073) | 23 | 2.7–4.0 s |

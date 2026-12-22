@@ -277,7 +277,7 @@ def test_zero_node_readout_is_linear_susceptibility():
 
 NEAR_RESONANCE = (
     -0.25e9
-)  # Hz from F2_F3p; the default mesh is graded here (127 classes, trapezoid 1687)
+)  # Hz from F2_F3p; the default mesh is graded here (119 classes, trapezoid 1407)
 REFERENCE_VELOCITY = (
     8001  # converged trapezoid; agrees with 6001 nodes to 2.7e-15 in chi
 )

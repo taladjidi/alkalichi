@@ -402,7 +402,7 @@ power law is only an approximation over 0.1–4 mm.
 
 We repeated the scan at the detuning of that experiment: −2.2 GHz from the ⁸⁵Rb F = 3 → F′ = 2/3
 crossover (`Rb85_co`), 201 Doppler classes. With 201 classes, tier-1 $\Delta n$ differs from
-that with the default mesh of the default ⁸⁷Rb basis, on which this detuning lies 1.23 GHz
+that with the uniform mesh that was then the default on the ⁸⁷Rb basis, on which this detuning lies 1.23 GHz
 below F = 2 → F′ = 3 (1043 classes at $w_0$ = 0.1 mm to 1097 at 4 mm), by at most
 $7\times10^{-4}$ at 0.1 mm to $8\times10^{-3}$ at 4 mm, far below the fit errors (measured
 once: {func}`~alkalichi.table.build_chi_table` with `n_velocity=201` against the default,

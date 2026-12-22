@@ -7,13 +7,11 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import wofz
 
-VELOCITY_CUTOFF = (
-    6.0  # |v|/u; Gaussian weight exp(-36) = 2.3e-16 (docs/derivations/doppler.md)
-)
+VELOCITY_CUTOFF = 5.0  # |v|/u; the tails dropped hold erfc(5) = 1.5e-12 of the atoms, at most 0.03 of doppler_tolerance on chi(0) (Rb87 D2, 100-200 C, -10 to +12 GHz); classes of weight below 1e-16 can stall the two-beam slab solve (benchmarks/profiles/2026-12-22-velocity-cutoff.md)
 MIN_POINTS = 3  # nodes; smallest odd mesh that is a trapezoid rule with a centre node
-MAX_POINTS = 40001  # nodes; search cap, 24x the 1689 of the Rb87 D2 resonance at 423 K
+MAX_POINTS = 40001  # nodes; search cap, 28x the 1419 of the Rb87 D2 resonance at 423 K
 HERMITE_MIN_POINTS = 2  # nodes; first size the Gauss-Hermite search tries
-HERMITE_MAX_POINTS = 16  # nodes; last size it tries, under the 17 nodes of the smallest default trapezoid (Rb87 D2, 60-200 C)
+HERMITE_MAX_POINTS = 16  # nodes; last size it tries, about the 13 to 17 nodes of the smallest default trapezoids (Rb87 D2, 60-200 C)
 HERMITE_SHARE = 0.25  # of the tolerance on chi(0) that the Gauss-Hermite rule may use; its error on chi(I) reaches 2.7 times the one on chi(0) (Rb87 D2, 100-200 C, -10 to +12 GHz, measured 2026-12-22)
 GRADED_MIN_POINTS = 9  # nodes; first size the graded search tries
 GRADED_STEP = 2  # nodes between two sizes of the graded search
@@ -30,8 +28,9 @@ def doppler_mesh(n_points: int) -> tuple[np.ndarray, np.ndarray]:
     """Trapezoid nodes and weights for the Gaussian velocity average exp(-x^2) / sqrt(pi).
 
     The nodes are x = v / u on [-VELOCITY_CUTOFF, VELOCITY_CUTOFF]. The weights sum to 1 only
-    up to the trapezoid error of the mesh: 3.385 at n = 3, 1 + 1e-4 at n = 13, 1 + 2.5e-12 at
-    n = 21, 1 to rounding from n = 41 (measured on this function).
+    up to the trapezoid error of the mesh: 2.821 at n = 3, 1 + 1.3e-6 at n = 13, 1 + 1.6e-11 at
+    n = 17, 1 - 2.3e-12 at n = 41, the share cut with the tails, erfc(5) = 1.5e-12, and the
+    halved end weight (measured on this function).
 
     Args:
         n_points: Number of nodes, odd and at least 3. An odd n keeps x = 0 on the mesh.
@@ -310,8 +309,9 @@ def quadrature_error(
 
     It is an estimate, not a bound: on one Voigt profile with y = 0.0227 (Rb87 D2 at 423 K,
     waist 2.23 mm), x_r from -6 to 6 every 0.01, odd n_points from 9 to 2999 and an estimate
-    above 1e-12, actual / estimate spans 0.047 (n_points = 9, |x_r| = 0.75) to 1.15
-    (n_points = 2425, |x_r| = 0.28).
+    above 1e-10, actual / estimate spans 0.036 (n_points = 17, |x_r| = 5.06) to 1.006
+    (n_points = 565, |x_r| = 4.03). Below about 1e-11 the tails cut at VELOCITY_CUTOFF, which
+    it leaves out, dominate for x_r near the edge.
 
     Args:
         n_points: Number of mesh nodes, as in doppler_mesh.
@@ -380,7 +380,7 @@ def convolution_grid(
     chi(Delta) = sum_x w_x chi_class(Delta - k u x) is a discrete convolution:
     np.convolve(chi_class(classes), weights, mode="valid") is chi on laser. The weights
     are the doppler_mesh rule with node spacing step / doppler_width, cut at
-    VELOCITY_CUTOFF (end nodes not halved: their weight is below 2.3e-16).
+    VELOCITY_CUTOFF (end nodes not halved: their weight is below 1.4e-11).
 
     Args:
         span: First and last laser detuning, any frequency unit.

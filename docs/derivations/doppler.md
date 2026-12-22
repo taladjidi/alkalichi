@@ -175,10 +175,10 @@ assert sp.limit(peak_ratio * k * speed / gamma, gamma, 0) == sp.sqrt(sp.pi)
 ## The velocity mesh
 
 {func}`alkalichi.doppler.doppler_mesh` applies the trapezoid rule to the average in $x$
-on $[-6, 6]$: an odd number $n$ of nodes $x_j = jh$, $h = 12/(n - 1)$, weights
+on $[-5, 5]$: an odd number $n$ of nodes $x_j = jh$, $h = 10/(n - 1)$, weights
 $W_j = h\,e^{-x_j^2}/\sqrt\pi$, the two end weights halved. The cut drops a fraction
-$\operatorname{erfc}(6)$ of the atoms, below the rounding of a unit sum, so the error is
-that of the trapezoid rule on the whole line. By Poisson summation
+$\operatorname{erfc}(5) = 1.5\times10^{-12}$ of the atoms, far below the tolerance the mesh is
+chosen for, so the error is that of the trapezoid rule on the whole line. By Poisson summation
 ([Trefethen and Weideman, eq. (5.10)](https://people.maths.ox.ac.uk/trefethen/sirev56-3_385.pdf#page=17)),
 it is the sum of the aliases $\hat g(2\pi j/h)$, $j \neq 0$, of the Fourier transform
 $\hat g(\xi) = \int g(x)\,e^{-i\xi x}\,\mathrm{d}x$ of $g(x) = e^{-x^2}/[\sqrt\pi(z - x)]$.
@@ -262,14 +262,15 @@ TEMPERATURE = ZERO_CELSIUS + 150.0  # K; reference regime of the explanation pag
 WAIST = 2.23e-3  # m, 1/e^2 radius; reference regime of the explanation pages
 DETUNINGS = 2 * np.pi * np.array([-5e9, -2e9, -1e8, 0.0, 3e7, 2e9, 5e9])  # rad/s; resonance to both far wings
 NODES = (9, 41, 401)  # mesh sizes of the alias check, Gaussian- to pole-alias dominated
-CLASS_CENTRES = np.array([0.0, -2.0, -5.5])  # x_r of the alias check, resonance to far wing
+CLASS_CENTRES = np.array([0.0, -2.0, -4.0])  # x_r of the alias check, resonance to far wing
 GAUSSIAN_ORDERS = np.arange(1, 4)[:, None]  # j = +-1 to +-3; exp(-9 pi^2 / h^2) = 7e-18 at h = 1.5
-RATIO_FLOOR = 1e-12  # estimates below are at rounding level, as in the quadrature_error docstring
-ALIAS_TOLERANCE = 1e-13  # relative to |<1/(z - x)>|; measured 1.2e-14
-ESTIMATE_TOLERANCE = 1e-12  # relative; measured 3.9e-14
+RATIO_FLOOR = 1e-10  # the quadrature_error docstring quotes the ratio above it; below, the cut tails count
+ALIAS_TOLERANCE = 3e-11  # relative to |<1/(z - x)>|; measured 1.7e-11, the halved end weights and the tails cut at |x| = 5
+ESTIMATE_TOLERANCE = 1e-12  # relative; measured 8.1e-14
 RATIO_MIN = 0.05  # actual / estimated error; measured 0.06 (n = 9, x_r = -2)
-RATIO_MAX = 1.15  # upper end quoted in the quadrature_error docstring; measured 1.00
-EDGE_WEIGHT = "2.3e-16"  # exp(-36), the Gaussian weight at the mesh edge quoted in alkalichi/doppler.py
+RATIO_MAX = 1.01  # the quadrature_error docstring quotes 1.006; measured 1.00
+EDGE_WEIGHT = "1.4e-11"  # exp(-25), the Gaussian weight at the mesh edge quoted in alkalichi/doppler.py
+ATOMS_OUTSIDE = "1.5e-12"  # erfc(5), the fraction of the atoms beyond the mesh, as in the text
 GRID_SPAN = (-2e9, 2e9)  # Hz; laser detunings of the convolution check, resonance to the -2 GHz wing
 GRID_POINTS_PER_WIDTH = 2  # class-grid nodes per half width gamma_perp, as on the explanation pages
 GRID_TOLERANCE = 1e-5  # relative to max |chi|; measured 7.2e-6, the pole alias at h = y / 2
@@ -328,7 +329,7 @@ assert grid_error <= GRID_TOLERANCE
 cutoff = sp.nsimplify(doppler_mesh(NODES[0])[0][-1])
 outside = 2 * sp.integrate(sp.exp(-(x**2)) / sp.sqrt(sp.pi), (x, cutoff, sp.oo))
 assert sp.simplify((outside - sp.erfc(cutoff)).rewrite(sp.erf)) == 0
-assert float(outside) < np.finfo(float).eps
+assert f"{float(outside):.1e}" == ATOMS_OUTSIDE
 assert f"{float(sp.exp(-(cutoff**2))):.1e}" == EDGE_WEIGHT
 
 # trapezoid error of doppler_mesh against the alias sum, and the estimate of quadrature_error
@@ -365,7 +366,7 @@ print(f"actual / estimated trapezoid error: {min(ratios):.2f} to {max(ratios):.2
 The solver reproduces the Voigt profile within the tolerance the library sets itself on
 its default mesh, and to $7\times10^{-6}$ of the peak on the convolution grid of the
 figures, whose spacing $h = y/2$ leaves the two nearest pole aliases, $2e^{-2\pi y/h} = 2e^{-4\pi} = 7.0\times10^{-6}$; the
-alias sum is the trapezoid error to rounding, and {func}`~alkalichi.doppler.quadrature_error` is the estimate derived here,
+alias sum is the trapezoid error to $2\times10^{-11}$ of the average, what the halved end weights and the tails cut at $|x| = 5$ leave, and {func}`~alkalichi.doppler.quadrature_error` is the estimate derived here,
 within a factor 0.06 to 1 of the actual error. The default mesh reaches the tolerance on
 resonance by construction: it is the smallest mesh whose estimate meets it, and there the
 pole alias, which the estimate gives exactly, is the whole error. The margin is

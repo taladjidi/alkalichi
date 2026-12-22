@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from alkalichi.doppler import (
     HERMITE_SHARE,
+    VELOCITY_CUTOFF,
     VoigtTarget,
     convolution_grid,
     doppler_mesh,
@@ -23,7 +24,7 @@ DOPPLER_WIDTH = (
 )
 GAMMA_PERP = 0.0226508 * DOPPLER_WIDTH  # rad/s; gamma_perp / (k u) of the owner cell
 TOLERANCE = 1e-10  # target |trapezoid - exact| of the unit-amplitude Voigt profile
-# actual / quadrature_error: 0.565 (-2 GHz) to 1.0001 at these n; 0.047-1.15 over n >= 9 (quadrature_error docstring)
+# actual / quadrature_error: 0.651 (-2 GHz) to 1.0005 at these n; 0.036-1.006 over n >= 9 (quadrature_error docstring)
 ESTIMATE_BAND = (0.3, 1.15)
 UNREACHABLE = {
     "gamma_perp": 1e-6,
@@ -35,8 +36,8 @@ GRADED_CENTRES_HZ = (
     0.0,
     -0.5e9,
 )  # Lorentzian centres, Hz; near resonance the default is graded
-GRADED_RATIO = 10  # trapezoid / graded nodes, at least; measured 2051 / 79 (0 Hz), 1891 / 74 (-0.5 GHz)
-# Gaussian moments of the graded mesh: measured 2.0e-9 worst (x^2, 0 Hz); the 19-node wing trapezoid has 9.8e-9
+GRADED_RATIO = 10  # trapezoid / graded nodes, at least; measured 1709 / 72 (0 Hz), 1577 / 67 (-0.5 GHz)
+# Gaussian moments of the graded mesh: measured 6.2e-11 worst (x^2, -0.5 GHz); the 17-node wing trapezoid has 6.5e-10
 GRADED_MOMENT_ATOL = 1e-8
 NEST_ATOL = 1e-9  # x; the map inversion is good to GRADED_INVERSE_ATOL = 1e-10
 NEST_RTOL = 1e-6  # nodes agree to 1e-10 and the weight varies on the scale y = 0.0227
@@ -44,21 +45,25 @@ HERMITE_CENTRES = {
     -2e9: 10,
     -3e9: 6,
     3e9: 6,
-}  # Lorentzian centres, Hz: nodes; measured, in the wing, where the uniform mesh takes 19
+}  # Lorentzian centres, Hz: nodes; measured, in the wing, where the uniform mesh takes 17
 HERMITE_MOMENT_RTOL = 1e-13  # of Gamma((m+1)/2)/sqrt(pi); measured 2.2e-15 at n = 16
 GRID_SPAN = (-3e9, 3e9)  # Hz; laser detunings of the convolution check
 GRID_POINTS_PER_WIDTH = 8  # grid nodes per half width; the docs use 2 (7.2e-6 relative)
 GRID_TOLERANCE = (
     1e-11  # relative; measured 1.25e-12 (rounding; pole alias exp(-2 pi 8) = 1.5e-22)
 )
+MASS_ATOL = 1e-12  # sum w against erf(5); measured 7.5e-13 (n = 41), 3.7e-14 (n = 1061)
+MOMENT_ATOL = 3e-11  # sum w x^2 against its integral over the mesh's span; measured 1.8e-11 (n = 41), 4.6e-14 (n = 1061)
 
 
 @pytest.mark.parametrize("n", [41, 1061])
 def test_gaussian_moments(n):
     x, w = doppler_mesh(n)
-    assert np.sum(w) == pytest.approx(1.0, abs=1e-13)
+    v = VELOCITY_CUTOFF
+    assert np.sum(w) == pytest.approx(math.erf(v), abs=MASS_ATOL)
     assert np.sum(w * x) == pytest.approx(0.0, abs=1e-15)
-    assert np.sum(w * x**2) == pytest.approx(0.5, abs=1e-13)
+    second = math.erf(v) / 2 - v * math.exp(-(v**2)) / math.sqrt(math.pi)
+    assert np.sum(w * x**2) == pytest.approx(second, abs=MOMENT_ATOL)
 
 
 def _voigt_error(mesh, centre):
