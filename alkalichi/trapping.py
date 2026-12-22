@@ -882,6 +882,43 @@ def trapped_rates(
     return decay_rate * net / (np.asarray(thermal)[:, None] * bleach)
 
 
+def rescattering_gain(
+    operators: Sequence[CylinderOperator],
+    transfer: np.ndarray,
+    pumped: np.ndarray,
+    emitting: np.ndarray,
+    absorbed: np.ndarray,
+) -> np.ndarray:
+    """Share of each absorption rate that comes from the trapping uptake of every component and annulus, through one re-emission.
+
+    The atoms that take up R_G a_G on annulus a emit C[G, F] of it on component F, of which
+    M_F[b, a] is absorbed on annulus b: G[(F, b), (G, a)] = M_F[b, a] w_F[a] C[G, F] (R_G a_G)[a]
+    / A_F[b], the derivative of ln A_F[b] in ln (R_G a_G)[a].
+
+    Args:
+        operators: Collision probabilities of each component on the same annuli, ascending F.
+        transfer: C[G, F], (n_F, n_F) (component_holstein_solve).
+        pumped: Trapping uptake R_G a_G per atom, s^-1, (n_F, n).
+        emitting: Share w_F of that uptake which is emitted again, (n_F, n).
+        absorbed: Absorption rate A_F = Gamma M_F e_F per atom, s^-1, (n_F, n).
+
+    Returns:
+        G, (n_F n, n_F n), flattened as the rates: F first, then the annulus.
+    """
+    count = len(operators)
+    return np.block(
+        [
+            [
+                _reabsorption_matrix(operators[f])
+                * (emitting[f] * transfer[g, f] * pumped[g])
+                / absorbed[f][:, None]
+                for g in range(count)
+            ]
+            for f in range(count)
+        ]
+    )
+
+
 def reabsorbed(operator: CylinderOperator, excitation: np.ndarray) -> np.ndarray:
     """M n: excitations per atom by photons from the excited fraction n, in units of Gamma.
 

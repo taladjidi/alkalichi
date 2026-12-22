@@ -128,8 +128,8 @@ PACKAGE_DIRECTORY = os.path.dirname(
 TWO_BEAM_CACHE_PREFIX = (
     "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
 )
-TRAPPING_RATE_MAX = 7.2e8  # s^-1; largest trapping rate R_trap,F of a TrappedTable (design.md Q1; m1d-chebyshev.log: Chebyshev fit measured up to it)
-TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; worst probe chi error 1.4e-5 of max |chi - chi(0, 0)| at 21, 7.6e-5 at 17 (m1d, m1e)
+TRAPPING_RATE_MAX = 3.6e9  # s^-1; largest trapping rate R_trap,F of a TrappedTable: 5 times the 7.2e8 of design.md Q1, which closed rates near resonance exceed (2.6e9 at 150 C, -0.5 GHz, 5 W, 2026-12-22)
+TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; probe chi error at 21 against direct builds, rates 3e2 to 3.4e9 s^-1, of max |chi - chi(0, 0)|: 7e-8 (150 C, -2.5 GHz), 2e-5 (150 C, -0.25 GHz), 8e-5 (100 C, -0.25 GHz), 4e-9 at zero intensity (2026-12-22)
 TRAPPED_GROUND_COUNT = 2  # ground hyperfine levels F of the production basis (Rb87 F = 1, 2); a TrappedTable serves no other count
 LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
 TRAPPING_BATCH_CLASSES = 512  # (rate pair, Doppler class) items eliminated per batch of build_trapped_table: a power of two, the class count all_class_factors compiles for
@@ -1961,10 +1961,13 @@ def interpolate_grid(
 
 
 def trapping_rate_nodes(decay_rate: float, rate_max: float, count: int) -> np.ndarray:
-    """Chebyshev-Lobatto nodes of the trapping rate on the variable s = R / (R + Gamma).
+    """Chebyshev-Lobatto nodes of the trapping rate on the variable s = ln(1 + R / Gamma).
 
-    R_k = Gamma s_k / (1 - s_k) with s_k = s_max (1 - cos(pi k / (count - 1))) / 2 and
-    s_max = rate_max / (rate_max + Gamma): R_0 = 0 exactly, R_(count-1) = rate_max.
+    Linear in R below Gamma and logarithmic above, where the steady state varies over decades of
+    R. R_k = Gamma (exp(s_k) - 1) with s_k = s_max (1 - cos(pi k / (count - 1))) / 2 and
+    s_max = ln(1 + rate_max / Gamma): R_0 = 0 exactly, R_(count-1) = rate_max. Gamma is the best
+    scale of 3e6, 1e7, Gamma, 1e8 and 3e8 s^-1; s = R / (R + sqrt(Gamma rate_max)) errs 100
+    times more at -2.5 GHz (150 C, rate_max 3.6e9, 21 nodes, 2026-12-22).
 
     Args:
         decay_rate: Natural decay rate Gamma of the line, s^-1.
@@ -1979,18 +1982,18 @@ def trapping_rate_nodes(decay_rate: float, rate_max: float, count: int) -> np.nd
     """
     if count < 2:
         raise ValueError(f"need at least 2 rate nodes, got {count}")
-    s_max = rate_max / (rate_max + decay_rate)
+    s_max = np.log1p(rate_max / decay_rate)
     s = s_max * (1 - np.cos(np.pi * np.arange(count) / (count - 1))) / 2
-    nodes = decay_rate * s / (1 - s)
-    nodes[-1] = rate_max  # the map s / (1 - s) can round above rate_max
+    nodes = decay_rate * np.expm1(s)
+    nodes[-1] = rate_max  # expm1 can round above rate_max
     return nodes
 
 
 def trapping_weights(nodes, rate, decay_rate: float) -> Array:
     """Barycentric Chebyshev-Lobatto weights of the nodes of trapping_rate_nodes at the rates.
 
-    The polynomial is in s = R / (R + Gamma). Where s equals a node the weights are exactly
-    one-hot (no division by zero, finite gradients); traceable by jax.
+    The polynomial is in s = ln(1 + R / Gamma). Where s equals a node the weights are
+    exactly one-hot (no division by zero, finite gradients); traceable by jax.
 
     Args:
         nodes: Node rates from trapping_rate_nodes, s^-1, (count,).
@@ -2001,9 +2004,9 @@ def trapping_weights(nodes, rate, decay_rate: float) -> Array:
         The weights, shape rate.shape + (count,), summing to 1 over the last axis.
     """
     nodes = jnp.asarray(nodes)
-    s_nodes = nodes / (nodes + decay_rate)
+    s_nodes = jnp.log1p(nodes / decay_rate)
     rate = jnp.asarray(rate)
-    difference = (rate / (rate + decay_rate))[..., None] - s_nodes
+    difference = jnp.log1p(rate / decay_rate)[..., None] - s_nodes
     hit = difference == 0
     sign = (-1.0) ** jnp.arange(nodes.size)
     end = jnp.ones(nodes.size).at[jnp.array([0, -1])].set(0.5)

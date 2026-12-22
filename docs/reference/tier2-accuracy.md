@@ -160,14 +160,15 @@ nodes, $\sigma_\mathrm{vc}$ = 1.0e-18 m²), cold start, M3 Max, native unless no
 | uniform 128 | 16.921 | 19.160 | 178 s |
 | uniform 192 | 16.929 | 19.176 | 720 s |
 | uniform 256 | 16.930 | 19.184 | 2,088 s |
-| graded 32 | 16.921 | 19.085 | |
-| graded 64 (default) | 16.928 | 19.158 | 26.7 s (28.7 s Metal) |
-| graded 128 | 16.928 | 19.183 | 185 s |
+| graded 32 | 16.932 | 19.085 | 1.3 s |
+| graded 64 (default) | 16.921 | 19.157 | 1.2 s (0.8 s Metal) |
+| graded 128 | 16.930 | 19.183 | 3.0 s |
 
-The graded values extrapolate to about 19.195 for $F$ = 2: 64 graded nodes do what 128
-uniform ones did, at the cost of 64. At $\sigma_\mathrm{vc}$ = 2.5e-17 m² graded 128 nodes
-give 16.894 / 19.173. The error reaching $\chi$ of one cold slab, $|\delta\chi|/|\chi|$
-against graded 128 nodes:
+The graded rows were measured on 2026-12-22; the uniform ones on 2026-12-17, with the former
+velocity mesh and a closure that took 137 evaluations at 64 nodes. The graded values
+extrapolate to about 19.195 for $F$ = 2: 64 graded nodes do what 128 uniform ones did, at
+the cost of 64. At $\sigma_\mathrm{vc}$ = 2.5e-17 m² graded 128 nodes give 16.894 / 19.173.
+The error reaching $\chi$ of one cold slab, $|\delta\chi|/|\chi|$ against graded 128 nodes:
 
 | Photon nodes | 0 mm | 2 mm | 4 mm | 6 mm | 11.5 mm |
 |---|---|---|---|---|---|
@@ -175,12 +176,11 @@ against graded 128 nodes:
 | graded 64 | 8.5e-3 | 2.3e-2 | 7.6e-3 | 2.1e-3 | 4.3e-4 |
 | uniform 128 | 1.2e-2 | 1.0e-2 | 5.6e-3 | 9.8e-4 | 6.5e-4 |
 
-("uniform" here is $a$ = 0.01.) On a plane grid (64 photon nodes, Metal) the closure
-matches the radial one: $\ln R_F(0)$ = 16.933 / 19.158 at 512² (171 s) and
-16.934 / 19.158 at 768² (367 s; both cold with the plane's own finite-difference Jacobian,
-before the radial pre-closure), within 0.006 / 0.001 of radial; on the uniform nodes it
-was 17.002 / 19.080 at 512², 16.992 / 19.083 at 768² and 16.995 / 19.082 at 1024², 0.074 off
-radial for $F$ = 1.
+("uniform" here is $a$ = 0.01.) On a plane grid (64 photon nodes, Metal) the closure matches
+the radial one: $\ln R_F(0)$ = 16.933 / 19.158 at 512² (4.5 s) and 16.934 / 19.158 at 768²
+(8.4 s; both cold), within 0.013 / 0.001 of radial; on the uniform nodes it was 17.002 /
+19.080 at 512², 16.992 / 19.083 at 768² and 16.995 / 19.082 at 1024², 0.074 off radial for
+$F$ = 1.
 
 The grading trades accuracy at the wall for accuracy in the beam. Error of $\ln R_{F=2}(r)$
 at 64 nodes against 256 uniform ones (150 °C; $F$ = 1 the same beyond 4 mm):

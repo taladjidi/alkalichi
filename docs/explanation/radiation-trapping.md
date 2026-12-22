@@ -771,37 +771,36 @@ balance slab by slab, with the ballistic transport of the atoms, on a radial gri
 one-beam table (`pumping.build_trapped_table`). The unknowns are $\ln R_F$ on
 `photon_nodes` annuli (64 by default), graded toward the axis, where the beam makes the
 excitation vary and the flat annuli err most ({doc}`../reference/tier2-accuracy`, photon
-nodes); each step of a quasi-Newton (Broyden) iteration is one slab solve at those rates
-(`pumping.trapped_slice`) and one photon solve. The photon side takes the slab's own decay
-into each F (the `decay` rows of the table), less the emission of its trapping-excited
-atoms, as the emission of the laser excitation, keeps the share $p$ of it (**The source**:
-the rest is Rayleigh light, not trapped), and bleaches each component by
-$b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows. At the fixed point the excitation
-is $p$ times the laser emission plus the whole trapping-excited emission, with no branching
-model: $C$ only carries the multiple scattering of the iterates. The emission spectrum is
-the Voigt one. The closed rates go to `SlabState.trapping` and start the next slab. On
-eight slabs at the entrance of the working point (5 W, −2.5 GHz, 256 radial nodes, 64
-photon nodes, $p$ = 0.632, $\sigma_\mathrm{vc}$ = 1.0e-18 m²) the first slab takes 137
-evaluations, a finite-difference Jacobian among them (26.7 s on an M3 Max, native), and the
-next ones 2 to 5 (0.37 to 0.93 s). On the axis $R_F$ = 2.25 × 10⁷ / 2.09 × 10⁸ s⁻¹ and
-$b_F$ = 0.748 / 0.079; without the Rayleigh share ($p$ = 1) they would be 4.00 × 10⁷ / 3.58
-× 10⁸ s⁻¹ and 0.493 / 0.054. With a uniform beam, no transport and one photon annulus, the
-closure gives the tier-1 fixed point (`susceptibility.trapping_fixed_point`, the fixed-$f$
-closure, which applies the same share $p$) to 3 × 10⁻⁵. On a plane grid the window must
-hold the whole cell; the slab's emission and uptake are averaged over the photon annuli. On
-a 768² plane at the same point (Metal, M3 Max) the cold first slab took 367 s (137
-evaluations, its own finite-difference Jacobian) and closes to the radial $\ln R_F(0)$
-within 0.006 / 0.001. A cold plane slab now first closes a radial medium of 256 nodes on
-the annulus mean of its beam (the cold closure above), then starts from that closure's
-rates and Jacobian, which share its photon nodes: it closes to the same tolerance in 7
-evaluations, 30.4 s against 81.8 s at 256² (native) and 32.2 s against 124.4 s at 512²
-(Metal), $\chi$ within 2.5 × 10⁻⁶ of the finite-difference start (M3 Max, 2026-12-17). If
-that start fails, the slab warns and builds its own Jacobian. A march measured
-on 2026-12-14, at $\sigma_\mathrm{vc}$ = 2.5e-17 m² on the former nodes, took 101 s for its
-first 768² slab and 1.5 s (2 to 4 evaluations) for the next ones; it was not repeated. The
-closed rates converge to first order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.025
-below its value at 128 for $F$ = 2 ({doc}`../reference/tier2-accuracy`). Two beams are not
-trapped yet.
+nodes); a quasi-Newton iteration solves $\ln\Phi_F(r) = \ln R_F(r)$, $\Phi$ the rates that
+the light trapped at $R$ gives back. Each evaluation is one slab solve at those rates
+(`pumping.trapped_slice`) and one photon solve. The first Jacobian takes one more slab solve
+per ground F: it lets the atoms of a node answer the rates of that node alone, and leaves
+their transport between nodes to the updates, which go on reproducing the last 40 steps
+([Gay and Schnabel's projected Broyden
+update](https://doi.org/10.1016/b978-0-12-468660-1.50014-1)). The photon side takes the
+slab's own decay into each F (the `decay` rows of the table), less the emission of its
+trapping-excited atoms, as the emission of the laser excitation, keeps the share $p$ of it
+(**The source**: the rest is Rayleigh light, not trapped), and bleaches each component by
+$b_F = a_F / p_{\mathrm{th},F}$ from its `uptake` rows. At the fixed point the excitation is
+$p$ times the laser emission plus the whole trapping-excited emission; away from it, $\Phi$
+sums the further re-emissions of the light absorbed, branched by $C$. The emission spectrum
+is the Voigt one. The closed rates, the Jacobian and those steps go to `SlabState.trapping`
+and start the next slab; where they leave $|\ln\Phi - \ln R|$ above 0.3, as after a jump of
+the power by about a quarter, the slab starts cold. On eight slabs at the entrance of the
+working point (5 W, −2.5 GHz, 256 radial nodes, 64 photon nodes, $p$ = 0.632,
+$\sigma_\mathrm{vc}$ = 1.0e-18 m², the power falling by 3 % a slab) the first slab takes 15
+evaluations (1.2 s on an M3 Max, native), the second 9 (0.28 s) and the next ones 5 (0.16
+s). On the axis $R_F$ = 2.23 × 10⁷ / 2.09 × 10⁸ s⁻¹ and $b_F$ = 0.752 / 0.079; without the
+Rayleigh share ($p$ = 1) they would be 3.97 × 10⁷ / 3.58 × 10⁸ s⁻¹ and 0.496 / 0.054. With a
+uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed point
+(`susceptibility.trapping_fixed_point`, the fixed-$f$ closure, which applies the same share
+$p$) to 3 × 10⁻⁵. On a plane grid the window must hold the whole cell; the slab's emission
+and uptake are averaged over the photon annuli. On a plane the first slab takes 16
+evaluations at 256² (2.2 s, native), 17 at 512² (4.5 s, Metal) and 16 at 768² (8.4 s,
+Metal), the third and later ones 4 or 5 (0.4 s, 0.9 to 1.1 s and 1.9 to 2.4 s); at 768² it
+closes to the radial $\ln R_F(0)$ within 0.013 / 0.001. The closed rates converge to first
+order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.026 below its value at 128 for $F$
+= 2 ({doc}`../reference/tier2-accuracy`). Two beams are not trapped yet.
 
 **Collisional loss of the trapped excitation.** Off by default.
 `nonlocal_medium(..., trapping=trapped_table, excitation_loss=loss)`, with `loss` from
@@ -850,13 +849,12 @@ re-emitted many times before it escapes. Cold closures at the working point (5 W
 | all | 1.60 × 10⁷ / 1.55 × 10⁸ | −7.140 | −5.734 | −1.407 | 2.307 × 10⁻⁶ |
 
 The full loss lowers the on-axis trapped rates by 29 and 26 %, and the phase rate by 4.0 %
-on the axis and 10.6 % at 2 mm, so the difference between the two grows by 37 %. Each
-closure takes the same 137 or 138 evaluations and 23 s as without the loss. A prototype of
-the same loss that lets 5P₁/₂ atoms return to 5P₃/₂
+on the axis and 10.6 % at 2 mm, so the difference between the two grows by 37 %. A prototype
+of the same loss that lets 5P₁/₂ atoms return to 5P₃/₂
 ([`closure_loss.py`](https://github.com/taladjidi/alkalichi/blob/8202d23b2339ede5f3f1f64b8fdc71eae432ed0b/docs/research/checks/excitation_budget/closure_loss.py),
 [output](https://github.com/taladjidi/alkalichi/blob/8202d23b2339ede5f3f1f64b8fdc71eae432ed0b/docs/research/checks/excitation_budget/closure_loss.out))
-gives −7.148 and −5.756 rad/mm, and −7.26 to −7.07 and −6.00 to −5.59 over the error bars
-of the rates.
+gives −7.148 and −5.756 rad/mm, and −7.26 to −7.07 and −6.00 to −5.59 over the error bars of
+the rates.
 
 The loss does not model:
 

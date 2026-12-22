@@ -68,6 +68,7 @@ CONSERVATION_ATOL = (
     1e-12  # rows + escape, absorbed + escaped vs emitted; measured 1e-15 and 6e-14
 )
 RECIPROCITY_RTOL = 1e-12  # of max area P; measured 3e-18
+ROW_SUM_RTOL = 1e-12  # rows of rescattering_gain against 1: rounding
 ESCAPE_RTOL = 1e-5  # uniform-source escape vs the line integral; measured 2.6e-6
 RADIAL_NODES = 64
 STRENGTH_RTOL = 1e-4  # int k dnu vs the Einstein-A sum rule; measured 1.5e-5 (the grid stops at +-1 THz)
@@ -978,6 +979,28 @@ def test_identical_components_are_one_line(component_cell):
         trapping.holstein_solve(operators[1], sources.sum(axis=0)),
         rtol=COMPONENT_RTOL,
     )
+
+
+def test_rescattering_gain_rows_sum_to_one_when_all_light_is_rescattered(
+    component_cell,
+):
+    """All absorbed light comes from re-emitted trapping uptake: the shares of each absorption rate add to 1."""
+    radius, operators, _, transfer = component_cell
+    decay_rate = RB87.lines["D2"].decay_rate
+    pumped = np.random.default_rng(0).uniform(0.5, 1.5, (2, radius.size))
+    survival = 1 - (1 - SURVIVAL_EDGE) * radius / CELL_RADIUS
+    emission = survival * (transfer.T @ pumped) / decay_rate
+    absorbed = decay_rate * np.array(
+        [trapping.reabsorbed(op, e) for op, e in zip(operators, emission, strict=True)]
+    )
+    gain = trapping.rescattering_gain(
+        operators,
+        transfer,
+        pumped,
+        np.broadcast_to(survival, pumped.shape),
+        absorbed,
+    )
+    np.testing.assert_allclose(gain.sum(axis=1), 1.0, rtol=ROW_SUM_RTOL)
 
 
 @pytest.mark.parametrize("survival", (None, SURVIVAL))

@@ -1,4 +1,5 @@
 import dataclasses
+import itertools
 import math
 from typing import Any
 from unittest import mock
@@ -20,6 +21,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import (
+    TRAPPED_GROUND_COUNT,
     TRAPPING_POINTS_PER_DECADE,
     WAIST_FOR_RATES,
     _eliminate,
@@ -122,6 +124,13 @@ RECORD_SCALE_RATES = [
     (1.2e8, 6.4e8),
 ]  # s^-1; rates over which the chi scale is taken (m1b records)
 TRAPPED_CHI_TOLERANCE = 2e-3  # of max |chi - chi(0, 0)|; measured 8.6e-4 coarse-I + 8e-8 Chebyshev (m1c, m1d)
+INTERPOLATION_RATES = (
+    1e5,
+    1e7,
+    7.0e8,
+    3.4e9,
+)  # s^-1; trapping rates of the rate-axis test, off the nodes, up to near TRAPPING_RATE_MAX
+INTERPOLATION_CHI_TOLERANCE = 1e-7  # of max |chi - chi(0, 0)|, on the coarse intensities; measured 2.4e-8 with s = ln(1 + R / Gamma), 2.8e-6 with s = R / (R + sqrt(Gamma rate_max)), 9.1e-3 with s = R / (R + Gamma) (rate_max 3.6e9, 2026-12-22)
 TRAPPED_NODE_RTOL = 1e-12  # relative; the same builds at the same nodes
 BALANCE_RTOL = 1e-9  # relative; excitation against decay of the steady state, roundoff of the elimination
 BALANCE_INTENSITY = 1e5  # W/m^2
@@ -625,13 +634,16 @@ def test_trapped_slice_at_zero_rate_is_the_table(trapped):
     assert not np.any(drive)
 
 
+def _on_coarse(count):
+    """Indices of the coarse-grid nodes in a full grid of `count` intensities (zero first)."""
+    return np.concatenate([[0], 1 + np.arange(0, count - 1, FULL_PER_COARSE)])
+
+
 def test_trapped_slice_at_nodes_is_the_direct_build(trapped):
     pair = [trapped.rates[i] for i in TRAPPED_NODE_PAIR]
     direct = _direct_build(trapped, pair, TRAPPING_POINTS_PER_DECADE)
     generator, readout, trace, _ = trapped_slice(trapped, np.array(pair)[:, None])
-    on_coarse = np.concatenate(
-        [[0], 1 + np.arange(0, trapped.table.intensities.size - 1, FULL_PER_COARSE)]
-    )
+    on_coarse = _on_coarse(trapped.table.intensities.size)
     generator, readout, trace = (a[on_coarse] for a in (generator, readout, trace))
     for got, want in (
         (generator[:, 0], direct.generator),
@@ -663,6 +675,29 @@ def test_trapped_slice_between_nodes(trapped):
         got = trapped_slice(trapped, np.array(pair)[:, None])
         approx = _probe_chi(*(np.asarray(a)[:, 0] for a in got[:3]), thermal, transit)
         assert np.max(np.abs(approx - chi)) <= TRAPPED_CHI_TOLERANCE * scale
+
+
+def test_trapped_slice_interpolates_the_rates(trapped):
+    basis = production_basis()
+    transit = float(transit_rate(TEMPERATURE, basis.mass, TRANSIT_WAIST))
+    thermal = trapped.table.thermal
+    on_coarse = _on_coarse(trapped.table.intensities.size)
+    zero = _direct_build(trapped, [0.0, 0.0], TRAPPING_POINTS_PER_DECADE)
+    chi0 = _probe_chi(zero.generator, zero.readout, zero.trace, thermal, transit)
+    errors, changes = [], []
+    for pair in itertools.product(INTERPOLATION_RATES, repeat=TRAPPED_GROUND_COUNT):
+        direct = _direct_build(trapped, list(pair), TRAPPING_POINTS_PER_DECADE)
+        chi = _probe_chi(
+            direct.generator, direct.readout, direct.trace, thermal, transit
+        )
+        got = trapped_slice(trapped, np.array(pair)[:, None])
+        approx = _probe_chi(
+            *(np.asarray(a)[on_coarse, 0] for a in got[:3]), thermal, transit
+        )
+        errors.append(np.max(np.abs(approx - chi)))
+        changes.append(np.max(np.abs(chi - chi0)))
+    error = max(errors) / max(changes)
+    assert error <= INTERPOLATION_CHI_TOLERANCE, error
 
 
 def _steady(generator, trace, source):

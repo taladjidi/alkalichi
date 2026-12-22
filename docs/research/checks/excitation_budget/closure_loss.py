@@ -46,7 +46,11 @@ from alkalichi import nonlocal_chi, trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.constants import RB87, SPEED_OF_LIGHT
 from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
-from alkalichi.pumping import build_trapped_table, trapped_slice
+from alkalichi.pumping import (
+    build_trapped_table,
+    trapped_slice,
+    trapping_rate_nodes,
+)
 from alkalichi.rates import number_density
 from budget import (
     CROSS_SECTION_LOW,
@@ -75,6 +79,7 @@ SELF_CHECK_SOURCES = (
     1.0,
     0.3,
 )  # source of each component on the axis in the self-check
+CLOSURE_CHI_SHARE = 2e-5  # of the stock contrast |chi - chi outside the cell|, two closures to SOLVE_TOLERANCE in ln R on forms with one fixed point; measured 4.4e-6 (native, M3 Max, 2026-12-22)
 
 
 @dataclass(frozen=True)
@@ -137,8 +142,8 @@ def lossy_solve(operators, sources, transfer, survival):
     return excited.reshape(count, size)
 
 
-def lossy_photon_rates(photon, decay, uptake, pumped, *, loss, record):
-    """nonlocal_chi._photon_rates with the survival of loss(n); record takes the node values."""
+def lossy_photon_rates(photon, _rates, decay, uptake, pumped, *, loss, record):
+    """The closure's photon side with the survival of loss(n), from the light the atoms take up (Phi of 635ac13; same fixed point as nonlocal_chi._photon_rates); record takes the node values."""
     decay_rate = photon.trapped.decay_rate
     bleach = uptake / photon.thermal[:, None]
     operators = [
@@ -281,6 +286,12 @@ def main():
         )
         print(f"table built into {path}", flush=True)
     trapped = pickle.loads(path.read_bytes())
+    assert np.allclose(
+        trapped.rates,
+        trapping_rate_nodes(trapped.decay_rate, trapped.rate_max, trapped.rates.size),
+        rtol=1e-12,
+        atol=0,
+    ), "the pickled table has another rate axis: delete it and rerun"
     grid = radial_grid(RADIAL_NODES, RADIAL_EXTENT)
     radius = np.asarray(grid.r)
     medium = nonlocal_medium(
@@ -307,9 +318,9 @@ def main():
         loss = partial(loss_rate, density=density, escape=escape, variant=variant)
         chi, closure, record, wall = closed(medium, intensity, loss)
         if not variant.lost:
-            assert np.array_equal(chi, stock_chi), (
-                "no loss differs from the stock closure"
-            )
+            assert np.max(np.abs(chi - stock_chi)) <= CLOSURE_CHI_SHARE * np.max(
+                np.abs(stock_chi - stock_chi[-1])
+            ), "no loss differs from the stock closure"
         print(
             row(variant, chi, closure, record, wall, radius, photon.radius, wavenumber),
             flush=True,
