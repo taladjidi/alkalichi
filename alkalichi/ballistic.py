@@ -191,6 +191,12 @@ def _kernel_window(radius, flat: float, taper: float) -> np.ndarray:
     return fall / (fall + rise)
 
 
+def _mirrored(half: np.ndarray, size: int) -> np.ndarray:
+    """Rows 0 to size // 2 of a function even in its periodic row index, continued to all size rows."""
+    index = np.arange(size)
+    return half[np.minimum(index, size - index)]
+
+
 def _windowed_long_flight_multiplier(
     grid: "PlaneGrid",
     speed: float,
@@ -199,7 +205,9 @@ def _windowed_long_flight_multiplier(
     flat: float,
     taper: float,
 ) -> np.ndarray:
-    """rfft2 multiplier of G_T(r) window(r) summed over its periodic images on the box of a PlaneGrid.
+    """rfft2 multiplier, kx >= 0, of G_T(r) window(r) summed over its periodic images on a PlaneGrid's box.
+
+    The images' sum is even along x and y: it is evaluated on the quadrant x, y >= 0.
 
     Args:
         grid: Plane grid whose box is the period.
@@ -210,7 +218,7 @@ def _windowed_long_flight_multiplier(
         taper: Roll-off width of the window, m.
 
     Returns:
-        Multiplier, s, of shape ``rfft2`` of the box.
+        Rows 0 to n_x // 2 of the multiplier of shape ``rfft2`` of the box, s.
     """
     # imported here, not at the top (as integrate in kernel): keeps scipy.interpolate off the package import
     from scipy import interpolate
@@ -223,21 +231,22 @@ def _windowed_long_flight_multiplier(
         * _kernel_window(radii, flat, taper),
     )
     steps = (_spacing(grid.x), _spacing(grid.y))
+    rows, columns = grid.box_shape
     offsets = [
-        np.fft.fftfreq(n) * n * h for n, h in zip(grid.box_shape, steps, strict=True)
+        np.arange(n // 2 + 1) * h for n, h in zip(grid.box_shape, steps, strict=True)
     ]
     periods = [n * h for n, h in zip(grid.box_shape, steps, strict=True)]
-    kernel = np.zeros(grid.box_shape)
-    for shift_x, shift_y in itertools.product((-1, 0, 1), repeat=2):
+    quadrant = np.zeros([offset.size for offset in offsets])
+    # the images at +1 lie beyond the period, 4R + taper or more (check_plane_box), out of reach
+    for shift_x, shift_y in itertools.product((-1, 0), repeat=2):
         distance = np.hypot(
             offsets[0][:, None] + shift_x * periods[0],
             offsets[1][None, :] + shift_y * periods[1],
         )
-        kernel += np.where(distance < reach, profile(np.minimum(distance, reach)), 0.0)
-    multiplier = steps[0] * steps[1] * np.fft.rfft2(kernel).real
-    mirror = (-np.arange(multiplier.shape[0])) % multiplier.shape[0]
-    # even to the bit in kx, as the CUDA and Metal slabs need (native._check_even): rfft2 rounds kx and -kx apart
-    return (multiplier + multiplier[mirror]) / 2
+        inside = distance < reach
+        quadrant[inside] += profile(distance[inside])
+    kernel = _mirrored(_mirrored(quadrant, rows).T, columns).T
+    return steps[0] * steps[1] * np.fft.rfft2(kernel).real[: rows // 2 + 1]
 
 
 def _cell_multiplier(
@@ -256,13 +265,14 @@ def _cell_multiplier(
     """
     flat, taper = 2 * cell_radius, KERNEL_TAPER * cell_radius
     flight_time = flat / (SHORT_FLIGHT_REACH * speed)
-    wavenumber = grid.wavenumber()
+    rows = grid.box_shape[0]
+    wavenumber = grid.wavenumber()[: rows // 2 + 1]
     short = kernel_multiplier(wavenumber, speed, rate) - long_flight_multiplier(
         wavenumber, speed, rate, flight_time
     )
-    return short + _windowed_long_flight_multiplier(
-        grid, speed, rate, flight_time, flat, taper
-    )
+    long = _windowed_long_flight_multiplier(grid, speed, rate, flight_time, flat, taper)
+    # mirrored: even to the bit in kx, as the CUDA and Metal slabs need (native._check_even); rfft2 rounds kx and -kx apart
+    return _mirrored(short + long, rows)
 
 
 def _check_rate(rate: float) -> None:
