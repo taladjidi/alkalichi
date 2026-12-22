@@ -31,6 +31,26 @@ The largest error of χ over the largest |χ|, against a solve at residual 1e-9 
 before and 8e-6 to 1.4e-5 after on the smooth beam, 1.2e-4 before and 1.3e-4 after with 50 % structure: the tolerance
 bounds the residual, not χ.
 
+## CUDA
+
+RTX 3050, method "cuda" (float32 GMRES, accepted on the device), `benchmarks/bench_slab_march.py --slabs 5`, −2.5 GHz, 19 classes, smooth
+beam, tolerance 1e-5, restart 30: the third slab, from zero, from the previous slab, and from the linear extrapolation of the last two. "Setup" is the
+stage that prepares each class (drive, start, preconditioned start).
+
+| Side | Start | Calls | Time (ms) | Setup (ms) |
+|---|---|---|---|---|
+| 128 | zero | 197 → 140 | 95 → 68 | 9.4 → 10.9 |
+| 128 | previous | 115 → 80 | 50 → 43 | 7.0 → 11.2 |
+| 128 | linear | 58 → 46 | 28.4 → 29.5 | 6.9 → 11.0 |
+| 256 | zero | 197 → 140 | 250 → 177 | 24 → 26 |
+| 256 | previous | 115 → 80 | 138 → 114 | 17 → 29 |
+| 256 | linear | 58 → 46 | 79 → 80 | 16 → 29 |
+| 512 | zero | 197 → 140 | 1052 → 734 | 95 → 88 |
+| 512 | previous | 115 → 80 | 565 → 457 | 55 → 95 |
+| 512 | linear | 58 → 46 | 312 → 312 | 51 → 95 |
+
+A marched slab with the linear start gains no time there: forming the start and its differences in float64 costs what the 20 % fewer calls save.
+
 ## Limits
 
 - Order 3 saves calls on the first slab only, and order 2 costs more than order 1 on marched slabs with two beams.
