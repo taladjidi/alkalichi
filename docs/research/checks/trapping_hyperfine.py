@@ -35,10 +35,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from alkalichi.liouvillian import (
-    build_full_superoperators,
+    build_superoperators,
     hermitian_maps,
     polarisation_sector,
-    restrict,
     trapping_complex,
 )
 from alkalichi.pumping import TWO_BEAM_LINES, TWO_BEAM_POLARISATION
@@ -70,11 +69,10 @@ def ground_mask(basis, f):
 
 def split_side(basis):
     """Restricted real per-F trapping operators, the complex ones, and the kept coordinates."""
-    full = build_full_superoperators(basis, None, TWO_BEAM_POLARISATION)
-    keep = polarisation_sector(basis, dict(full.axes))
+    sup = build_superoperators(basis, None, TWO_BEAM_POLARISATION)
+    keep = polarisation_sector(basis, dict(sup.axes))
     v, _ = hermitian_maps(basis.energy.size)
     complex_ops = dict(zip(GROUND_F, trapping_complex(basis, "D2"), strict=True))
-    sup = restrict(full, keep)
     return tuple(jnp.asarray(m) for m in sup.trapping["D2"]), complex_ops, keep, v
 
 

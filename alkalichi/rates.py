@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from alkalichi.constants import (
@@ -55,6 +56,7 @@ def vapour_pressure(temperature):
     return LOG10_BASE ** (VAPOUR_A_TORR + coeff_a - coeff_b / temperature) * TORR
 
 
+@jax.jit
 def number_density(temperature):
     """Vapour number density of Rb, ideal gas at the Steck 2.3.4 eq. 1 vapour pressure.
 

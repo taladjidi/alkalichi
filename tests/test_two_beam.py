@@ -20,7 +20,6 @@ from alkalichi.liouvillian import (
     hermitian_maps,
     load_transfer_kernel,
     polarisation_sector,
-    restrict,
 )
 from alkalichi.rates import most_probable_speed
 from alkalichi.steady import (
@@ -126,10 +125,8 @@ def _operating_point():
 def _atom_superoperators(basis, axes):
     """Sector superoperators with each line along a given atom axis, bypassing the lab choice."""
     factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
-    return restrict(
-        _axis_superoperators(basis, factor, axes, load_transfer_kernel()),
-        polarisation_sector(basis, axes),
-    )
+    keep = polarisation_sector(basis, axes)
+    return _axis_superoperators(basis, factor, axes, load_transfer_kernel(), keep)
 
 
 def _state(sup, drives, rates):

@@ -178,13 +178,15 @@ def commutator(h: np.ndarray) -> np.ndarray:
     return -1j * (np.kron(h, eye) - np.kron(eye, h.T))
 
 
-def dissipator(jump: np.ndarray) -> np.ndarray:
-    """Superoperator of the Lindblad dissipator for one unit-rate jump matrix."""
-    ldl = jump.conj().T @ jump
-    eye = np.eye(jump.shape[0])
-    return (
-        np.kron(jump, jump.conj()) - 0.5 * np.kron(ldl, eye) - 0.5 * np.kron(eye, ldl.T)
-    )
+def dissipator(*jumps: np.ndarray) -> np.ndarray:
+    """Superoperator of the Lindblad dissipators of unit-rate jump matrices, summed."""
+    n = jumps[0].shape[0]
+    rows = np.array(jumps).reshape(len(jumps), n * n)
+    gain = (rows.T @ rows.conj()).reshape(n, n, n, n).swapaxes(1, 2)  # J_ab J*_cd
+    ldl = sum((jump.conj().T @ jump for jump in jumps), np.zeros((n, n)))
+    eye = np.eye(n)
+    loss = np.kron(ldl, eye) + np.kron(eye, ldl.T)
+    return gain.reshape(n * n, n * n) - 0.5 * loss
 
 
 def to_real(sup: np.ndarray, v: csr_array, w: csr_array) -> np.ndarray:
@@ -195,9 +197,12 @@ def to_real(sup: np.ndarray, v: csr_array, w: csr_array) -> np.ndarray:
     couplings only.
 
     Raises:
-        ValueError: If the restricted superoperator is not real within IMAG_TOLERANCE.
+        ValueError: If the superoperator on the coordinates v and w keep is not real within
+            IMAG_TOLERANCE.
     """
-    r = w @ sup @ v
+    # the entries of vec(rho) that w reads and v fills
+    read, filled = np.unique(w.indices), np.unique(v.nonzero()[0])
+    r = w[:, read] @ sup[np.ix_(read, filled)] @ v[filled]
     scale = max(1.0, float(np.max(np.abs(r))))
     if np.max(np.abs(r.imag)) > IMAG_TOLERANCE * scale:
         raise ValueError("superoperator does not preserve Hermiticity")
@@ -271,17 +276,15 @@ def trapping_complex(basis: Basis, line: str) -> np.ndarray:
     Returns:
         Shape (n_F, n*n, n*n), ascending F.
     """
-    n = basis.energy.size
     absorption = _absorption_jumps(basis, line)
     uptake = sum(np.diag(k.T @ k) for k in absorption)
     scale = 1 / float(np.dot(basis.rho_thermal, uptake))
     groups = []
     for projector in ground_projectors(basis):
-        total = np.zeros((n * n, n * n), dtype=complex)
-        for jump, absorb in zip(basis.decay[line], absorption, strict=True):
-            total += dissipator(projector @ jump) + dissipator(absorb @ projector)
-        groups.append(scale * total)
-    return np.array(groups)
+        emitted = [projector @ jump for jump in basis.decay[line]]
+        absorbed = [absorb @ projector for absorb in absorption]
+        groups.append(scale * dissipator(*emitted, *absorbed))
+    return np.array(groups, dtype=complex)
 
 
 def emission_rows(basis: Basis, line: str, v: csr_array) -> np.ndarray:
@@ -915,35 +918,41 @@ def delta_m_sector(basis: Basis) -> np.ndarray:
     return np.array(indices, dtype=int)
 
 
-def _restrict_matrix(matrix: np.ndarray, keep: np.ndarray) -> np.ndarray:
-    """Rows and columns of a square matrix at the kept indices."""
-    return matrix[np.ix_(keep, keep)]
+def _kept_coordinates(
+    basis: Basis, axes: Mapping[str, str], fine_structure: bool
+) -> np.ndarray:
+    """Indices in x of the invariant sector build_superoperators keeps, index 0 (the population of level 0) first."""
+    if basis.resolution != "zeeman":
+        return np.arange(basis.energy.size**2)
+    elif fine_structure:
+        return np.intersect1d(
+            polarisation_sector(basis, axes),
+            dark_line_sector(basis, FINE_STRUCTURE_LINE),
+        )
+    else:
+        return polarisation_sector(basis, axes)
 
 
-def restrict(sup: SuperOperators, keep: np.ndarray) -> SuperOperators:
-    """Restrict the superoperators to the kept real coordinates x.
-
-    Index 0 must stay kept, so the population of level 0 is still x[0].
-    """
-    return SuperOperators(
-        constant=_restrict_matrix(sup.constant, keep),
-        detuning={line: _restrict_matrix(m, keep) for line, m in sup.detuning.items()},
-        rabi={line: _restrict_matrix(m, keep) for line, m in sup.rabi.items()},
-        self_broadening={
-            line: _restrict_matrix(m, keep) for line, m in sup.self_broadening.items()
-        },
-        transit=_restrict_matrix(sup.transit, keep),
-        ground_relaxation=_restrict_matrix(sup.ground_relaxation, keep),
-        trapping={line: m[:, keep][:, :, keep] for line, m in sup.trapping.items()},
-        emission={line: rows[:, keep] for line, rows in sup.emission.items()},
-        thermal=sup.thermal[keep],
-        trace_row=sup.trace_row[keep],
-        readout={line: row[keep] for line, row in sup.readout.items()},
-        transfer={line: m[:, keep][:, :, keep] for line, m in sup.transfer.items()},
-        transfer_rows={line: rows[:, keep] for line, rows in sup.transfer_rows.items()},
-        axes=sup.axes,
-        fine_structure=sup.fine_structure,
-    )
+def _build_settings(
+    basis: Basis,
+    coherence_factor: float | None,
+    polarisation: Mapping[str, str] | None,
+    transfer_kernel: TransferKernel | None,
+    fine_structure: bool,
+) -> tuple[float, dict[str, str], TransferKernel]:
+    """The coherence factor, atom axis per line and kernel that build_full_superoperators' arguments stand for, checked."""
+    if coherence_factor is None:
+        factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
+    else:
+        factor = coherence_factor
+    axes = quantisation_axes(basis, polarisation)  # validates the polarisation
+    if basis.resolution == "hyperfine":
+        # isotropic coupling (axis_dipole): no sector, so every line is stored along z
+        axes = dict.fromkeys(basis.lines, QUANTISATION_AXIS)
+    kernel = load_transfer_kernel() if transfer_kernel is None else transfer_kernel
+    if fine_structure:
+        check_fine_structure_basis(basis)
+    return factor, axes, kernel
 
 
 def build_full_superoperators(
@@ -979,18 +988,11 @@ def build_full_superoperators(
         ValueError: If polarisation names a line not in the basis or an unknown axis, or
             fine_structure is on with a basis check_fine_structure_basis refuses.
     """
-    if coherence_factor is None:
-        factor = _default_coherence_factor(ISOTOPES[basis.isotope].nuclear_spin)
-    else:
-        factor = coherence_factor
-    axes = quantisation_axes(basis, polarisation)  # validates the polarisation
-    if basis.resolution == "hyperfine":
-        # isotropic coupling (axis_dipole): no sector, so every line is stored along z
-        axes = dict.fromkeys(basis.lines, QUANTISATION_AXIS)
-    kernel = load_transfer_kernel() if transfer_kernel is None else transfer_kernel
-    if fine_structure:
-        check_fine_structure_basis(basis)
-    return _axis_superoperators(basis, factor, axes, kernel, fine_structure)
+    factor, axes, kernel = _build_settings(
+        basis, coherence_factor, polarisation, transfer_kernel, fine_structure
+    )
+    everything = np.arange(basis.energy.size**2)
+    return _axis_superoperators(basis, factor, axes, kernel, everything, fine_structure)
 
 
 def check_fine_structure_basis(basis: Basis) -> None:
@@ -1050,16 +1052,16 @@ def _axis_superoperators(
     coherence_factor: float,
     axes: Mapping[str, str],
     transfer_kernel: TransferKernel,
+    keep: np.ndarray,
     fine_structure: bool = False,
 ) -> SuperOperators:
-    """Superoperators on all real coordinates, each line along its atom axis in axes."""
+    """Superoperators on the real coordinates keep of x (0 first), each line along its atom axis in axes."""
     n = basis.energy.size
     v, w = hermitian_maps(n)
-    constant = np.zeros((n * n, n * n), dtype=complex)
-    constant += commutator(np.diag(basis.energy))
+    v, w = v[:, keep], w[keep]
+    constant = commutator(np.diag(basis.energy))
     for line in basis.lines:
-        for jump in basis.decay[line]:
-            constant += basis.decay_rate[line] * dissipator(jump)
+        constant += basis.decay_rate[line] * dissipator(*basis.decay[line])
     self_broadening = {
         line: to_real(np.diag(-0.5 * _dephasing_mask(basis, line).reshape(-1)), v, w)
         for line in basis.lines
@@ -1082,7 +1084,7 @@ def _axis_superoperators(
             for line in basis.lines
         },
         self_broadening=self_broadening,
-        transit=-np.eye(n * n),
+        transit=-np.eye(keep.size),
         ground_relaxation=to_real(_ground_relaxation(basis, coherence_factor), v, w),
         trapping={
             line: np.array(
@@ -1092,7 +1094,7 @@ def _axis_superoperators(
         },
         emission={line: emission_rows(basis, line, v) for line in basis.lines},
         thermal=(w @ np.diag(basis.rho_thermal).reshape(-1)).real,
-        trace_row=np.array([1.0] * n + [0.0] * (n * n - n)),
+        trace_row=(np.eye(n).reshape(-1) @ v).real,
         readout={
             line: _line_readout(basis, line, axis_dipole(basis, line, axes[line]), v)
             for line in basis.lines
@@ -1161,24 +1163,19 @@ def build_superoperators(
         ValueError: If polarisation names a line not in the basis or an unknown axis, or
             fine_structure is on with a basis check_fine_structure_basis refuses.
     """
-    sup = build_full_superoperators(
+    factor, axes, kernel = _build_settings(
         basis, coherence_factor, polarisation, transfer_kernel, fine_structure
     )
-    if basis.resolution != "zeeman":
-        return sup
-    elif fine_structure:
-        keep = np.intersect1d(
-            polarisation_sector(basis, dict(sup.axes)),
-            dark_line_sector(basis, FINE_STRUCTURE_LINE),
-        )
-        restricted = restrict(sup, keep)
+    keep = _kept_coordinates(basis, axes, fine_structure)
+    sup = _axis_superoperators(basis, factor, axes, kernel, keep, fine_structure)
+    if fine_structure:
         return dataclasses.replace(
-            restricted,
-            rabi=_without(restricted.rabi, FINE_STRUCTURE_LINE),
-            readout=_without(restricted.readout, FINE_STRUCTURE_LINE),
+            sup,
+            rabi=_without(sup.rabi, FINE_STRUCTURE_LINE),
+            readout=_without(sup.readout, FINE_STRUCTURE_LINE),
         )
     else:
-        return restrict(sup, polarisation_sector(basis, dict(sup.axes)))
+        return sup
 
 
 def _without(terms: dict[str, np.ndarray], line: str) -> dict[str, np.ndarray]:

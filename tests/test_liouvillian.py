@@ -234,14 +234,19 @@ def test_delta_m_sector_is_invariant(isotope, lines, size):
         for part in _parts(full, line):
             assert np.count_nonzero(part[np.ix_(drop, keep)]) == 0
     assert np.count_nonzero(full.thermal[drop]) == 0
-    assert build_superoperators(basis).constant.shape == (size, size)
+    sector = build_superoperators(basis)
+    assert sector.constant.shape == (size, size)
+    for line in lines:
+        for part, whole in zip(_parts(sector, line), _parts(full, line), strict=True):
+            np.testing.assert_array_equal(part, whole[np.ix_(keep, keep)])
 
 
 @pytest.mark.parametrize(("isotope", "lines", "axes", "size"), HALF_TURN_CASES)
 def test_half_turn_sector_is_invariant(isotope, lines, axes, size):
     """No part of L, built for these atom axes, leaks out of the half-turn sector."""
     basis = build_basis(isotope, lines, "zeeman")
-    full = _axis_superoperators(basis, 0.5, axes, load_transfer_kernel())
+    everything = np.arange(basis.energy.size**2)
+    full = _axis_superoperators(basis, 0.5, axes, load_transfer_kernel(), everything)
     keep = half_turn_sector(basis, axes)
     assert keep.size == size
     drop = np.setdiff1d(np.arange(basis.energy.size**2), keep)
