@@ -5,6 +5,7 @@ import math
 import jax
 import pytest
 from alkalichi import saturable
+from alkalichi.doppler import doppler_mesh
 from alkalichi.saturable import fit_saturable
 from alkalichi.susceptibility import (
     chi_prefactor,
@@ -153,6 +154,9 @@ def test_two_level_at_rest(two_level, detuning):
     )
     delta = float(core_detuning(two_level, detuning, REFERENCE))
     n2, alpha, i_sat, chi_zero = _two_level_saturable(two_level, rates, delta)
+    # at rest every class is the same atom, so chi is the closed form times the weight sum, 1 - 2.3e-12 (tails cut at VELOCITY_CUTOFF)
+    share = doppler_mesh(N_VELOCITY)[1].sum()
+    n2, alpha = share * n2, share * alpha
     fit = fit_saturable(table)
     # n2 = 0 on resonance: its error is weighed by the index change it makes at saturation
     assert abs(fit.n2 - n2) * CHI_PER_N2 * i_sat <= TWO_LEVEL_RTOL * abs(chi_zero)
