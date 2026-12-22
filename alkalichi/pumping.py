@@ -17,6 +17,8 @@ PumpingTable.orbit maps them back to every sublevel.
 import functools
 import inspect
 import math
+import os
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -110,6 +112,19 @@ MESH_CHECK_RATES = (
     1e5,
     math.inf,
 )  # s^-1; relaxation rates of the check, around the transit rate |v|/w (1.3e5 at 2.23 mm and |v| = u) from slow atoms to the unpumped limit
+MESH_REFINE_RATES = (
+    1e3,
+    1e5,
+)  # s^-1; relaxation rates that judge the refined mesh. Classes enough there leave at most 1.1e-4 of contrast at 1e6 s^-1; at infinite rate the per-class switch of GROWTH_RATE_LIMIT, not the mesh, sets the error (47 cases, 80 to 170 C, 2026-12-22)
+MESH_CONTRAST_SHARE = 1e-5  # of the contrast chi(I) - chi(0), an error of chi the refined mesh may keep; nonlocal_chi.SOLVE_TOLERANCE
+MESH_TOLERANCE_SLACK = 2.0  # of doppler_tolerance, the same in weak field: uniform_mesh takes the smallest count within the tolerance, so its own error already sits near 1
+MESH_TABLE_BYTES = 4e9  # largest table a refinement may make: 1815 classes at 8 nodes per decade and the default ranges
+REAL_BYTES = 8  # of a float64 item
+COMPLEX_BYTES = 16  # of a complex128 item
+GIGABYTE = 1e9  # bytes
+PACKAGE_DIRECTORY = os.path.dirname(
+    __file__
+)  # frames a warning skips to point at the caller
 TWO_BEAM_CACHE_PREFIX = (
     "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
 )
@@ -1158,7 +1173,8 @@ class TwoBeamTable:
         n_velocity: Number of Doppler nodes.
         velocities: Doppler nodes x = v_z / u, (n_velocity,): the uniform doppler_mesh for an
             explicit n_velocity, else the default mesh of _two_beam_mesh (a Gauss-Hermite rule
-            where one meets the tolerance, else the uniform mesh of both lines).
+            where one meets the tolerance, else the uniform mesh of both lines, refined where
+            they are too few).
         weights: Doppler weights of the nodes, (n_velocity,); readout already carries them.
     """
 
@@ -1513,7 +1529,10 @@ def build_two_beam_table(
         n_velocity: Doppler mesh size: a count gives the uniform trapezoid
             doppler_mesh(n_velocity); None (default) gives the smallest Gauss-Hermite rule within
             the tier-1 doppler_tolerance on a coarse table of the same intensities, else the uniform mesh of
-            the two lines (doppler.uniform_mesh) at that tolerance (_two_beam_mesh), with Gamma_t replaced by local_rate.
+            the two lines (doppler.uniform_mesh) at that tolerance, refined with a UserWarning
+            where a strong defect beam needs more classes (_two_beam_mesh), with Gamma_t replaced
+            by local_rate. The warning comes when the table is built, not when it is read from the
+            cache.
         cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
 
     Returns:
@@ -1658,11 +1677,13 @@ def _two_beam_mesh(
     The default is the smallest Gauss-Hermite rule, from hermite_points up to HERMITE_NODE_SHARE
     of the nodes of doppler.uniform_mesh, whose chi of both lines (_two_beam_local_chi) stays
     within the tier-1 doppler_tolerance of the one on a mesh MESH_CHECK_REFINEMENT times finer
-    than the uniform one, at every node of a table of MESH_CHECK_NODES_PER_DECADE. It is the
-    uniform mesh when no rule passes, and without the native kernel. No rule passes near
-    resonance, nor under a defect beam strong enough to shift a line into the thermal
-    distribution, where the uniform mesh is not within the tolerance either (Rb87, 150 C,
-    -3.64 / +2.50 GHz: at 1e8 W/m^2).
+    than the uniform one, at every node of a table of MESH_CHECK_NODES_PER_DECADE. When no rule
+    passes it is the uniform mesh, refined (_refined_mesh) until chi converges at
+    MESH_REFINE_RATES, with a UserWarning when classes were added or MESH_TABLE_BYTES stopped
+    it; it is the plain uniform mesh without the native kernel. No rule passes near resonance,
+    where the uniform mesh is kept, nor under a defect beam strong enough to shift a line into
+    the thermal distribution, where it is refined (Rb87, +3 / +2 GHz, defect to 3e7 W/m^2: 15
+    to 225 classes at 146 C).
     """
     if settings.n_velocity is not None:
         return doppler_mesh(settings.n_velocity)
@@ -1680,20 +1701,98 @@ def _two_beam_mesh(
         for line in TWO_BEAM_LINES
     ]
     uniform = uniform_mesh(targets)
+    if split is None or not native.available():
+        return uniform
+    tolerance = np.array([target.tolerance for target in targets])[:, None, None]
+    problem = (basis, _mesh_check_settings(settings), rates, sup, split)
+    rule = _hermite_rule(targets, uniform, tolerance, problem)
+    if rule is not None:
+        return rule
+    largest = MESH_TABLE_BYTES / _class_bytes(settings, len(split.reps))
+    mesh, error = _refined_mesh(uniform, tolerance, largest, problem)
+    _warn_refined(uniform[0].size, mesh[0].size, error)
+    return mesh
+
+
+def _hermite_rule(
+    targets: list,
+    uniform: tuple[np.ndarray, np.ndarray],
+    tolerance: np.ndarray,
+    problem: tuple,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """The smallest Gauss-Hermite rule of _two_beam_mesh that passes its check, or None."""
     limit = int(HERMITE_NODE_SHARE * uniform[0].size) + 1
     smallest = hermite_points(targets, limit)
-    if smallest is None or split is None or not native.available():
-        return uniform
-    problem = (basis, _mesh_check_settings(settings), rates, sup, split)
+    if smallest is None:
+        return None
     fine = doppler_mesh(MESH_CHECK_REFINEMENT * (uniform[0].size - 1) + 1)
     reference = _two_beam_local_chi(_two_beam_table_on(fine, *problem))
-    tolerance = np.array([target.tolerance for target in targets])[:, None, None]
     for n_points in range(smallest, limit):
         mesh = hermite_mesh(n_points)
         chi = _two_beam_local_chi(_two_beam_table_on(mesh, *problem))
         if np.all(np.abs(chi - reference) <= tolerance):
             return mesh
-    return uniform
+    return None
+
+
+def _refined_mesh(
+    uniform: tuple[np.ndarray, np.ndarray],
+    tolerance: np.ndarray,
+    largest: float,
+    problem: tuple,
+) -> tuple[tuple[np.ndarray, np.ndarray], float]:
+    """uniform, its steps halved until chi at MESH_REFINE_RATES moves by less than _accepted_error or the next mesh passes largest classes; and that last move over the accepted one."""
+    mesh = uniform
+    chi = _two_beam_local_chi(_two_beam_table_on(mesh, *problem), MESH_REFINE_RATES)
+    while True:
+        finer = doppler_mesh(2 * mesh[0].size - 1)
+        middle = _two_beam_table_on((finer[0][1::2], finer[1][1::2]), *problem)
+        finer_chi = chi / 2 + _two_beam_local_chi(
+            middle, MESH_REFINE_RATES
+        )  # nested trapezoid: the old nodes at half their weight
+        error = float(
+            np.max(np.abs(finer_chi - chi) / _accepted_error(finer_chi, tolerance))
+        )
+        if not math.isfinite(error):
+            raise FloatingPointError(
+                f"two-beam chi is not finite on {finer[0].size} velocity classes"
+            )
+        if error <= 1 or finer[0].size > largest:
+            return mesh, error
+        mesh, chi = finer, finer_chi
+
+
+def _accepted_error(chi: np.ndarray, tolerance: np.ndarray) -> np.ndarray:
+    """Largest error of chi, (n_rates, 2, n_f, n_d), at each node: MESH_TOLERANCE_SLACK of the tolerance, or MESH_CONTRAST_SHARE of the largest contrast at or below its intensities."""
+    contrast = np.abs(chi - chi[..., :1, :1])
+    largest = np.maximum.accumulate(np.maximum.accumulate(contrast, -1), -2)
+    return np.maximum(MESH_TOLERANCE_SLACK * tolerance, MESH_CONTRAST_SHARE * largest)
+
+
+def _class_bytes(settings: _TwoBeamSettings, n_g: int) -> int:
+    """Bytes per velocity class of a TwoBeamTable of n_g ground coordinates: real generator and trace, complex readout of both lines."""
+    fluid = _node_axis(*settings.fluid_range, settings.points_per_decade).size
+    defect = _node_axis(*settings.defect_range, settings.points_per_decade).size
+    return (
+        fluid
+        * defect
+        * ((n_g**2 + n_g) * REAL_BYTES + len(TWO_BEAM_LINES) * n_g * COMPLEX_BYTES)
+    )
+
+
+def _warn_refined(start: int, count: int, error: float) -> None:
+    """Warn that the default two-beam mesh went from start to count classes, or that MESH_TABLE_BYTES stopped it with that error."""
+    if error > 1:
+        message = f"{count} velocity classes leave {error:.2g} times the accepted error of chi, and {2 * count - 1} would make a table above {MESH_TABLE_BYTES / GIGABYTE:.2g} GB"
+    elif count > start:
+        message = f"{start} velocity classes are too few under these beams, refined to {count}"
+    else:
+        return
+    warnings.warn(
+        f"build_two_beam_table: {message}; n_velocity sets the count",
+        UserWarning,
+        skip_file_prefixes=(PACKAGE_DIRECTORY,),
+    )
 
 
 def _mesh_check_settings(settings: _TwoBeamSettings) -> _TwoBeamSettings:
@@ -1706,11 +1805,13 @@ def _mesh_check_settings(settings: _TwoBeamSettings) -> _TwoBeamSettings:
     return settings._replace(points_per_decade=min(settings.points_per_decade, density))
 
 
-def _two_beam_local_chi(table: TwoBeamTable) -> np.ndarray:
-    """Local steady-state chi of both lines, (n_rates, 2, n_f, n_d), each class relaxing to thermal at each of MESH_CHECK_RATES."""
-    rates = np.array(MESH_CHECK_RATES)[:, None, None, None, None, None]
-    system = np.eye(table.thermal.size) - table.generator / rates
-    source = table.thermal[:, None] + table.source[:, None] / rates
+def _two_beam_local_chi(
+    table: TwoBeamTable, rates: tuple[float, ...] = MESH_CHECK_RATES
+) -> np.ndarray:
+    """Local steady-state chi of both lines, (n_rates, 2, n_f, n_d), each class relaxing to thermal at each of the rates, s^-1."""
+    rate = np.array(rates)[:, None, None, None, None, None]
+    system = np.eye(table.thermal.size) - table.generator / rate
+    source = table.thermal[:, None] + table.source[:, None] / rate
     state = np.linalg.solve(system, np.broadcast_to(source, (*system.shape[:-1], 1)))
     rows = np.stack([table.readout[line] for line in TWO_BEAM_LINES])[:, None]
     readout = np.sum(rows * state[..., 0], axis=-1)

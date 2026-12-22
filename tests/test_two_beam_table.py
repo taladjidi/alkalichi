@@ -2,6 +2,8 @@
 
 import dataclasses
 import math
+import types
+import warnings
 from unittest.mock import Mock, patch
 
 import jax.numpy as jnp
@@ -60,7 +62,24 @@ COLD_STRONG_DEFECT = (
     353.15,
     (3e9, 2e9),
     MESH_DEFECT,
-)  # K, Hz, W/m^2; at 3e7 the uniform mesh of 17 is itself off by 1e5 tolerances, below 1e6 it is not
+)  # K, Hz, W/m^2; at 3e7 the uniform mesh of 13 is itself off by 3e4 accepted errors
+NEAR_UNIFORM_COUNT = (
+    15  # uniform mesh at NEAR_RESONANCE, TEMPERATURE; measured 2026-12-22
+)
+COLD_UNIFORM_COUNT = 13  # uniform mesh at COLD_STRONG_DEFECT; measured 2026-12-22
+COLD_REFINED_COUNT = (
+    385  # its refinement to MESH_REFINE_RATES convergence; measured 2026-12-22
+)
+COLD_REFERENCE_COUNT = 769  # one halving finer than COLD_REFINED_COUNT
+STRONG_DEFECT_SHARE = (
+    1e-5  # of the largest contrast, pumping.MESH_CONTRAST_SHARE's bound
+)
+CLASS_BYTES_SETTINGS = types.SimpleNamespace(
+    fluid_range=(pumping.FLUID_INTENSITY_MIN, pumping.INTENSITY_MAX),
+    defect_range=MESH_DEFECT,
+    points_per_decade=1,
+)  # what _class_bytes reads of the COLD_STRONG_DEFECT table's settings
+KEPT_COORDINATES = 10  # n_s of TwoBeamTable on the Zeeman basis
 NARROW_RANGE = (1e5, 2e5)  # W/m^2; under half a decade
 FINE_VELOCITY = (
     73  # Doppler nodes, 4 times finer than the uniform mesh of 19 at OFF_RESONANCE
@@ -793,20 +812,93 @@ def test_default_mesh_meets_the_tolerance():
         assert np.max(error[:, k]) <= doppler_tolerance(wavelength)
 
 
-@pytest.mark.parametrize(
-    "temperature, detunings, defect_range",
-    [(TEMPERATURE, NEAR_RESONANCE, MESH_DEFECT), COLD_STRONG_DEFECT],
-)
-def test_default_mesh_is_uniform_where_no_rule_meets_the_tolerance(
-    temperature, detunings, defect_range
-):
-    """Near resonance, and where a strong defect defeats the uniform mesh on some nodes of the table only."""
-    table = build_two_beam_table(
-        temperature, *detunings, defect_range=defect_range, points_per_decade=1
+def test_accepted_error_follows_the_contrast_below_each_node():
+    """Twice the tolerance, or MESH_CONTRAST_SHARE of the largest contrast at or below a node."""
+    chi = np.array([[[[1.0, 3.0, 2.0], [1.5, 1.0, 6.0]]]])
+    tolerance = np.array([4e-6])[:, None, None]
+    expected = np.array([[[[8e-6, 2e-5, 2e-5], [8e-6, 2e-5, 5e-5]]]])
+    np.testing.assert_allclose(
+        pumping._accepted_error(chi, tolerance), expected, rtol=1e-12
     )
+
+
+def _build_cold_strong_defect(**kwargs):
+    """The uncached COLD_STRONG_DEFECT table at 1 node per decade."""
+    temperature, detunings, defect_range = COLD_STRONG_DEFECT
+    return build_two_beam_table(
+        temperature,
+        *detunings,
+        defect_range=defect_range,
+        points_per_decade=1,
+        cache=False,
+        **kwargs,
+    )
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_class_bytes_is_the_size_of_a_table():
+    """_class_bytes per class times the classes is what generator, trace and readouts hold."""
+    table = _build_cold_strong_defect(n_velocity=COLD_UNIFORM_COUNT)
+    arrays = [table.generator, table.trace, *table.readout.values()]
+    size = pumping._class_bytes(CLASS_BYTES_SETTINGS, table.thermal.size)
+    assert size * table.n_velocity == sum(array.nbytes for array in arrays)
+
+
+def test_default_mesh_is_uniform_near_resonance():
+    """No rule passes, and the uniform mesh is already converged: kept, without a warning."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        table = build_two_beam_table(
+            TEMPERATURE,
+            *NEAR_RESONANCE,
+            defect_range=MESH_DEFECT,
+            points_per_decade=1,
+            cache=False,
+        )
     np.testing.assert_array_equal(
-        table.velocities, doppler.doppler_mesh(table.n_velocity)[0]
+        table.velocities, doppler.doppler_mesh(NEAR_UNIFORM_COUNT)[0]
     )
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_default_mesh_is_refined_under_a_strong_defect():
+    """Refined with a warning to within the accepted error of a finer mesh, unlike the uniform one."""
+    with pytest.warns(UserWarning, match=f"refined to {COLD_REFINED_COUNT}") as record:
+        table = _build_cold_strong_defect()
+    assert record[0].filename == __file__
+    np.testing.assert_array_equal(
+        table.velocities, doppler.doppler_mesh(COLD_REFINED_COUNT)[0]
+    )
+    fine = _build_cold_strong_defect(n_velocity=COLD_REFERENCE_COUNT)
+    coarse = _build_cold_strong_defect(n_velocity=COLD_UNIFORM_COUNT)
+    reference, chi, coarse_chi = (
+        pumping._two_beam_local_chi(t, pumping.MESH_REFINE_RATES)
+        for t in (fine, table, coarse)
+    )
+    contrast = np.abs(reference - reference[..., :1, :1]).max(axis=(-2, -1))
+    accepted = STRONG_DEFECT_SHARE * contrast
+    assert np.all(np.abs(chi - reference).max(axis=(-2, -1)) <= accepted)
+    assert not np.all(np.abs(coarse_chi - reference).max(axis=(-2, -1)) <= accepted)
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@pytest.mark.parametrize(("allowed", "expected"), [(1, 13), (30, 25)])
+def test_default_mesh_refinement_stops_at_the_table_size(
+    allowed, expected, monkeypatch
+):
+    """A refinement stops before a mesh MESH_TABLE_BYTES does not allow, and says so."""
+    size = pumping._class_bytes(CLASS_BYTES_SETTINGS, KEPT_COORDINATES)
+    monkeypatch.setattr(pumping, "MESH_TABLE_BYTES", allowed * size)
+    with pytest.warns(UserWarning, match="would make a table above"):
+        table = _build_cold_strong_defect()
+    assert table.n_velocity == expected
+
+
+def test_explicit_velocity_count_does_not_warn():
+    """n_velocity is taken as given, without a check."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _build_cold_strong_defect(n_velocity=COLD_UNIFORM_COUNT)
 
 
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
