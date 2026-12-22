@@ -20,6 +20,9 @@ compiles, best of three, from two runs:
 | `"direct"`, float64 | −2 GHz | 32 (193) | 23 | 0.37–0.41 s |
 | `"direct"`, float64 | −2 GHz | 512 (3073) | 23 | 2.7–4.0 s |
 
+The −2 GHz rows were measured on the uniform mesh of 23 classes, the default until 2026-12-22; it
+is now a Gauss–Hermite rule of 10.
+
 The `"direct"` rows were measured with `method="direct"` (removed 2026-12-09) with the
 extension built; the same JAX solve now runs without the native extension, with trapping
 on, or for a rank below `min_rank`.
@@ -98,8 +101,8 @@ table = build_chi_table(423.15, 2.23e-3, -2.0e9, solver="mixed")
 
 ## Fewer velocity classes
 
-`n_velocity` replaces the default Doppler mesh, which is chosen to meet the phase budget
-and is graded near resonance ({doc}`../explanation/doppler`), by a uniform mesh of that
+`n_velocity` replaces the default Doppler mesh, chosen to meet the phase budget (a Gauss–Hermite
+rule off resonance, a graded mesh near it: {doc}`../explanation/doppler`), by a uniform mesh of that
 size. A smaller odd value is faster and less accurate; check the change of `table.chi`
 against the default before relying on it.
 
@@ -130,7 +133,7 @@ Changing the precision clears the JAX caches, so the next build compiles again. 
 {func}`~alkalichi.nonlocal_chi.chi_map` solves one linear system per velocity class with
 restarted GMRES ({doc}`../explanation/nonlocal`). Its time is the number of operator
 applications ("calls") times the time of one. Five choices set it, largest gain first; the numbers
-are at −2.5 GHz, 5 W, 150 °C (19 velocity classes), each with the record in
+are at −2.5 GHz, 5 W, 150 °C (19 velocity classes, the default until 2026-12-22; it is now 6), each with the record in
 [benchmarks/](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) that gives its commit, its load and its command.
 Unless stated they were measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; with
 $\sigma_\mathrm{vc}$ = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16) each class needs more calls, and a cold slab at 128² takes 4.1
@@ -151,7 +154,7 @@ No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ =
 
 Each row against `"native"` on the same machine (M3 Max, 16 threads; RTX 3050 beside a
 Ryzen 3 4100, 8 threads). A march slab starts from the linear extrapolation of the last two slabs (the quadratic through three until 2026-12-12), a cold one
-from zero. The quadratic took 71–83 calls a slab at 256² on Metal on a smooth 1 % drift (1 % less power and 1 % more waist per slab) against 104–110 for the linear start, and about twice the linear start's calls on the NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: default reduced table (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
+from zero. The quadratic took 71–83 calls a slab at 256² on Metal on a smooth 1 % drift (1 % less power and 1 % more waist per slab) against 104–110 for the linear start, and about twice the linear start's calls on the NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: the reduced table of that time (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
 populations, a wall-less box the size of the window. Tolerance 10⁻⁵ unless stated.
 
 | `method=` | Beams, machine | Window | March slab | Cold slab | `"native"`, march; cold | Source |

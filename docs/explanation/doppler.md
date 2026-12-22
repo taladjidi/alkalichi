@@ -147,8 +147,8 @@ nodes suffice.
 ## The velocity mesh
 
 alkalichi computes this integral with the trapezoid rule on $x \in [-6, 6]$
-({func}`alkalichi.doppler.doppler_mesh`; near resonance the default mesh is graded, see
-the last section),
+({func}`alkalichi.doppler.doppler_mesh`, the mesh of an explicit `n_velocity`; the default mesh
+is a shorter rule off resonance and a graded one near it, see the last two sections),
 
 $$
 \chi \simeq \sum_{j=-(n-1)/2}^{(n-1)/2} w_j\,\chi_{u x_j}, \qquad
@@ -259,6 +259,24 @@ The estimate is built from the weak-field limit. The test
 [`test_default_mesh_nonlinear`](https://github.com/taladjidi/alkalichi/blob/103d8cdfbde415be0eefdef160706a918f91dafa/tests/test_susceptibility.py#L180)
 checks that the same mesh also meets the tolerance at saturating intensity.
 
+## Off resonance: a Gauss–Hermite rule
+
+Off resonance the uniform mesh spends its nodes on the Gaussian, not on the light: 19 at
+−2.5 GHz, where $\chi_{ux}$ varies little over the thermal distribution. The Gauss–Hermite rule
+of $n$ nodes ({func}`alkalichi.doppler.hermite_mesh`) has the Gaussian built in: it integrates
+$P(x)\,e^{-x^2}/\sqrt{\pi}$ exactly for every polynomial $P$ of degree up to $2n - 1$
+([DLMF §3.5(v)](https://dlmf.nist.gov/3.5#v)). Its error is therefore set by how well a
+polynomial follows $\chi_{ux}$ over the atoms: it falls fast when every resonance lies outside
+the thermal distribution, and not at all in practice when one lies inside.
+
+{func}`alkalichi.doppler.hermite_points` takes the smallest rule, from 2 to 16 nodes, whose
+weak-field $\chi(0)$ is within a quarter of the tolerance of its exact value, the Faddeeva closed
+form of the Voigt profile ({func}`alkalichi.doppler.voigt_error`). The quarter leaves room for
+$\chi(I)$, whose error reached 2.7 times the one on $\chi(0)$: over 245 settings of Rb87 D2 the
+worst error on $\chi(I)$, from 1 to $10^6$ W/m², was 0.51 of the tolerance. The table builders
+then check the rule on $\chi(I)$, as they do the graded mesh (step 2 below), and fall back on the
+next mesh when it fails.
+
 ## Near resonance: a graded mesh
 
 Near resonance the uniform mesh spends its nodes where nothing happens: the spacing
@@ -281,9 +299,9 @@ $w_j = h_t\,e^{-x_j^2} / (\sqrt{\pi}\,dt/dx)$, halved at the two ends.
 The size is set in two steps.
 
 1. {func}`alkalichi.doppler.velocity_mesh` takes the smallest size whose weak-field
-   $\chi(0)$ is within the tolerance of its exact value, the Faddeeva closed form of the
-   Voigt profile ({func}`alkalichi.doppler.voigt_error`), and adds a quarter. The uniform
-   mesh is kept when it is not larger, which is the case from about −2 GHz outward.
+   $\chi(0)$ is within the tolerance of its exact value
+   ({func}`alkalichi.doppler.voigt_error`), and adds a quarter. The uniform mesh is kept when
+   it is not larger.
 2. $\chi(0)$ does not bound the error at high intensity: a light-shifted feature of width
    $y$ can sit between the poles, as on the F = 1 line (+6.8 GHz from `F2_F3p`) between
    $10^4$ and $3 \times 10^5$ W/m². The table builders therefore compare $\chi(I)$, from
@@ -296,13 +314,15 @@ The size is set in two steps.
 
 | Detuning from `F2_F3p` | Uniform | Default |
 |---|---|---|
-| −2 GHz | 23 | 23 (uniform) |
-| −1 GHz | 1315 | 99 |
-| −0.25 GHz | 1687 | 127 |
-| 0 GHz | 1701 | 127 |
-| +6.8 GHz | 1603 | 465 (doubled twice) |
+| −5 GHz | 17 | 4 (Gauss–Hermite) |
+| −2.5 GHz | 19 | 6 (Gauss–Hermite) |
+| −2 GHz | 23 | 10 (Gauss–Hermite) |
+| −1 GHz | 1315 | 99 (graded) |
+| −0.25 GHz | 1687 | 127 (graded) |
+| 0 GHz | 1701 | 127 (graded) |
+| +6.8 GHz | 1603 | 465 (graded, doubled twice) |
 
 (Rb87 D2, 150 °C, tier-1 rates at a 2.23 mm waist; the counts of
-`tests/test_table.py::test_default_mesh_near_resonance`, which also checks $\chi(I)$ against
+`tests/test_table.py::test_default_mesh`, which also checks $\chi(I)$ against
 a uniform mesh of 8001 nodes.) An explicit `n_velocity` always gives the uniform mesh.
 {func}`~alkalichi.pumping.build_two_beam_table` keeps the uniform default.

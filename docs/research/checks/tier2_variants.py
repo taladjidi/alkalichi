@@ -47,7 +47,8 @@ def run(table, pixel=100e-6, window=128, tol=1e-5, transport=None):
     return bins, med.chi_zero, float(np.max(np.asarray(inten))), st.residual
 
 t0 = time.perf_counter()
-base_table = build_pumping_table(T, DET)
+# the uniform mesh of the record: v = 0 in the middle, doubled below
+base_table = build_pumping_table(T, DET, n_velocity=19)
 print("table s", round(time.perf_counter() - t0, 1), "n_velocity", base_table.n_velocity,
       "I_max node", base_table.intensities[-1], "u", base_table.speed, "R_SE", base_table.spin_exchange_rate)
 base, chi0, ipk, res = run(base_table)

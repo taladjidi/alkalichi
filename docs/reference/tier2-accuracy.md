@@ -33,7 +33,7 @@ The test suite checks tier 2 against these limits.
 Operator calls (matrix-vector products) per velocity class of one cold slab, each class with
 its own GMRES (restart 30), counting the initial and the final true residual, measured with
 `benchmarks/bench_slab_gmres.py` on the Apple M3 Max (JAX, float64) at 150 °C, −2.5 GHz, 19
-Doppler classes of 5 ground populations: $w$ = 2.23 mm at 0.5 and 5 W on a 64² window of
+Doppler classes (the default until 2026-12-22) of 5 ground populations: $w$ = 2.23 mm at 0.5 and 5 W on a 64² window of
 12 mm, and $w_0$ = 0.1 mm at 0.56 W on 2048 radial nodes (2026-12-04).
 
 | Preconditioner | $10^{-5}$ (default), $w$ = 2.23 mm | $10^{-6}$, $w$ = 2.23 mm | $10^{-5}$ / $10^{-6}$, $w_0$ = 0.1 mm |

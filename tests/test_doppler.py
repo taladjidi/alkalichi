@@ -5,9 +5,12 @@ import math
 import numpy as np
 import pytest
 from alkalichi.doppler import (
+    HERMITE_SHARE,
     VoigtTarget,
     convolution_grid,
     doppler_mesh,
+    hermite_mesh,
+    hermite_points,
     quadrature_error,
     velocity_mesh,
     velocity_meshes,
@@ -37,7 +40,12 @@ GRADED_RATIO = 10  # trapezoid / graded nodes, at least; measured 2051 / 79 (0 H
 GRADED_MOMENT_ATOL = 1e-8
 NEST_ATOL = 1e-9  # x; the map inversion is good to GRADED_INVERSE_ATOL = 1e-10
 NEST_RTOL = 1e-6  # nodes agree to 1e-10 and the weight varies on the scale y = 0.0227
-WING_CENTRE_HZ = -2e9  # Hz; in the wing the trapezoid is smaller and stays the default
+HERMITE_CENTRES = {
+    -2e9: 10,
+    -3e9: 6,
+    3e9: 6,
+}  # Lorentzian centres, Hz: nodes; measured, in the wing, where the uniform mesh takes 19
+HERMITE_MOMENT_RTOL = 1e-13  # of Gamma((m+1)/2)/sqrt(pi); measured 2.2e-15 at n = 16
 GRID_SPAN = (-3e9, 3e9)  # Hz; laser detunings of the convolution check
 GRID_POINTS_PER_WIDTH = 8  # grid nodes per half width; the docs use 2 (7.2e-6 relative)
 GRID_TOLERANCE = (
@@ -100,13 +108,47 @@ def test_velocity_mesh_graded_near_resonance(centre_hz):
     assert velocity_points(*target) >= GRADED_RATIO * x.size
 
 
-def test_velocity_mesh_wing_is_trapezoid():
-    """In the wing the trapezoid of velocity_points is smaller and is returned as is."""
-    target = _unit_target(WING_CENTRE_HZ)
-    x, w = velocity_mesh([target])
-    expected = doppler_mesh(velocity_points(*target))
-    np.testing.assert_array_equal(x, expected[0])
-    np.testing.assert_array_equal(w, expected[1])
+@pytest.mark.parametrize("n", [2, 6, 16])
+def test_hermite_mesh_moments(n):
+    """The rule of n nodes has the Gaussian moments up to degree 2 n - 1, and not degree 2 n."""
+    x, w = hermite_mesh(n)
+    for m in range(2 * n + 1):
+        scale = math.gamma((m + 1) / 2) / math.sqrt(math.pi)
+        exact = 0.0 if m % 2 else scale
+        error = abs(np.sum(w * x**m) - exact) / scale
+        if m < 2 * n:
+            assert error <= HERMITE_MOMENT_RTOL
+        else:
+            assert error > HERMITE_MOMENT_RTOL
+
+
+@pytest.mark.parametrize(("centre_hz", "n"), HERMITE_CENTRES.items())
+def test_velocity_meshes_wing_is_hermite(centre_hz, n):
+    """In the wing the default is the smallest Gauss-Hermite rule within its share of the tolerance.
+
+    The uniform mesh of velocity_points is the only other one.
+    """
+    target = _unit_target(centre_hz)
+    hermite, uniform = velocity_meshes([target])
+    for mesh, expected in (
+        (hermite, hermite_mesh(n)),
+        (uniform, doppler_mesh(velocity_points(*target))),
+        (velocity_mesh([target]), hermite),
+    ):
+        np.testing.assert_array_equal(mesh[0], expected[0])
+        np.testing.assert_array_equal(mesh[1], expected[1])
+    centre = target.centres[0]
+    assert _voigt_error(hermite, centre) <= HERMITE_SHARE * TOLERANCE
+    assert _voigt_error(hermite_mesh(n - 1), centre) > HERMITE_SHARE * TOLERANCE
+
+
+def test_hermite_points_none():
+    """No size where a pole lies inside the distribution, or from the limit on."""
+    for centre_hz in GRADED_CENTRES_HZ:
+        target = _unit_target(centre_hz)
+        assert hermite_points([target], velocity_points(*target)) is None
+    for centre_hz, n in HERMITE_CENTRES.items():
+        assert hermite_points([_unit_target(centre_hz)], n) is None
 
 
 def test_velocity_points_out_of_range():

@@ -224,8 +224,8 @@ class PumpingTable:
         resolution: Level resolution of the basis.
         n_velocity: Number of Doppler nodes.
         velocities: Doppler nodes x = v_z / u, (n_velocity,): the uniform doppler_mesh for an
-            explicit n_velocity, else the default mesh of table._velocity_mesh (graded near resonance and checked on
-            chi(I), uniform in the wing).
+            explicit n_velocity, else the default mesh of table._velocity_mesh (Gauss-Hermite off resonance,
+            graded near it, and checked on chi(I)).
         weights: Doppler weights of the nodes, (n_velocity,); readout already carries them.
         transfer: The excitation transfer linearised about mu*(I) (TransferTerms) when the
             rates carry it (rates.transfer_field set); generator, readout and trace are then
@@ -918,7 +918,7 @@ def build_pumping_table(
         points_per_decade: Nodes per decade of intensity.
         n_velocity: Doppler mesh size: a count gives the uniform trapezoid
             doppler_mesh(n_velocity); None (default) gives the default mesh of table._velocity_mesh
-            (graded near resonance and checked on chi(I), uniform in the wing) at the tier-1
+            (Gauss-Hermite off resonance, graded near it, and checked on chi(I)) at the tier-1
             doppler_tolerance, with Gamma_t replaced by local_rate. The table records the nodes and weights.
         use_reflection: Keep one population per m -> -m pair when the table is symmetric;
             False keeps every sublevel.

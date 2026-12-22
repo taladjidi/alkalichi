@@ -52,7 +52,6 @@ from alkalichi.pumping import build_pumping_table, interpolation_weights, interp
 from alkalichi.reference import _segments, _window, _sample_intensity, _padded_rows
 from alkalichi.transport import (CollisionModel, default_kinetics, thermal_ensemble, advance,
                                  MEAN_RELATIVE_SPEED, TRANSVERSE_AXES as TRANSVERSE)
-from alkalichi.doppler import doppler_mesh
 
 T, WAIST, DET, POWER, PIXEL, WINDOW, STEP, LENGTH = 423.15, 2.23e-3, -2.5e9, 5.0, 100e-6, 128, 1e-6, 0.2
 BINS, B = 12, 16
@@ -85,8 +84,7 @@ kin = dataclasses.replace(kin, model=CollisionModel.TRANSVERSE,
 assert abs(kin.speed - table.speed) < 1e-9 * table.speed, (kin.speed, table.speed)
 
 # classes
-_, w = doppler_mesh(table.n_velocity)
-w = np.asarray(w)
+w = np.asarray(table.weights)
 alloc = np.maximum(w, w.max() / 20)
 counts = np.floor(n_atoms * alloc / alloc.sum()).astype(int)
 counts[np.argmax(w)] += n_atoms - counts.sum()

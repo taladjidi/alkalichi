@@ -139,13 +139,13 @@ To sweep $f$ in a table, build one table per value,
 `build_chi_table(**common, trapping_factor=f)`. The pole method has no trapping term:
 with trapping on, `build_chi_table` falls back to the direct method with a `UserWarning`,
 and solves the closure at every intensity. At 64
-points per decade (385 intensities, 19 velocity classes, float64, one CPU device, second
+points per decade (385 intensities, 19 velocity classes, the default until 2026-12-22, float64, one CPU device, second
 call once compiled) such a table took 2.4 s on an M3 Max
 (`docs/research/checks/trapping_sweep.py`; it varies with load).
 
 Trapping changes $\chi_\mathrm{NL} = \chi(I) - \chi(0)$ in two ways, of opposite signs
 (150 °C, −2.5 GHz from the F = 2 → F′ = 3 line, $f = 0.63$, $p$ = 0.632, production basis, 19 velocity
-classes; changes relative to $\operatorname{Re}\chi_\mathrm{NL}$ at $f = 0$, both against
+classes, the default until 2026-12-22; changes relative to $\operatorname{Re}\chi_\mathrm{NL}$ at $f = 0$, both against
 the trapping-free $\chi(0)$ that `build_chi_table` stores as `chi_zero`):
 
 | I (W/m²) | linear shift $\chi(0, R) - \chi(0, 0)$ | saturation $\chi(I, R) - \chi(0, R)$ | total |

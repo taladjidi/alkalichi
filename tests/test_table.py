@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import (
+    doppler,
     native,
     susceptibility as susceptibility_module,
     table as table_module,
@@ -69,6 +70,14 @@ GRADED_VELOCITY = {
     -1e9: 99,
     6.8e9: 465,
 }  # measured, Zeeman; graded default classes, where the trapezoid takes 1701, 1687 and 1315; at +6.8 GHz the chi(I) check doubled the mesh
+HERMITE_VELOCITY = {
+    -2e9: 10,
+    -2.5e9: 6,
+    -5e9: 4,
+}  # measured, Zeeman; Gauss-Hermite default classes, where the trapezoid takes 23, 19 and 17
+REFUSED_DETUNING = -2.5e9  # Hz; off resonance, where the default mesh is Gauss-Hermite
+REFUSED_UNIFORM_VELOCITY = 19  # classes; the trapezoid of REFUSED_DETUNING
+ACCEPT_ANY_SHARE = 1e9  # of the tolerance; the Gauss-Hermite search then takes 2 nodes
 TRANSFER_DETUNINGS = (0.0, -1e9)  # Hz; on resonance and on the flank of the F=2 line
 TRANSFER_DENSITY = 3  # nodes per decade of the transfer tables, solved node by node
 UNIFORM_VELOCITY = (
@@ -266,9 +275,11 @@ def test_default_method_is_poles(table):
     assert table.method == "poles"
 
 
-@pytest.mark.parametrize(("detuning", "n_velocity"), GRADED_VELOCITY.items())
-def test_default_mesh_near_resonance(detuning, n_velocity):
-    """Without n_velocity the mesh near resonance is graded, and its chi is converged.
+@pytest.mark.parametrize(
+    ("detuning", "n_velocity"), (HERMITE_VELOCITY | GRADED_VELOCITY).items()
+)
+def test_default_mesh(detuning, n_velocity):
+    """Without n_velocity the mesh is Gauss-Hermite off resonance and graded near it, and its chi is converged.
 
     The count is the mesh of table._velocity_mesh; chi stays within doppler_tolerance of the
     REFERENCE_VELOCITY trapezoid at chi_zero and at every node up to 1e6 W/m^2.
@@ -298,6 +309,23 @@ def _mesh_call(detuning, rates):
         delta=core_detuning(ZEEMAN, detuning, table_module.DEFAULT_DETUNING_REFERENCE),
         intensity_range=(table_module.INTENSITY_MIN, table_module.INTENSITY_MAX),
     )
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_default_mesh_refuses_hermite(monkeypatch):
+    """A Gauss-Hermite rule accepted on chi(0) and wrong on chi(I) is refused by the chi(I) check."""
+    monkeypatch.setattr(doppler, "HERMITE_SHARE", ACCEPT_ANY_SHARE)
+    delta = core_detuning(
+        ZEEMAN, REFUSED_DETUNING, table_module.DEFAULT_DETUNING_REFERENCE
+    )
+    tolerance = doppler_tolerance(ZEEMAN.wavelength["D2"])
+    expected = doppler_mesh(
+        default_velocity_points(ZEEMAN, "D2", _RATES, delta, tolerance)
+    )
+    x, w = _mesh_call(REFUSED_DETUNING, _RATES)
+    assert x.size == REFUSED_UNIFORM_VELOCITY
+    np.testing.assert_array_equal(x, expected[0])
+    np.testing.assert_array_equal(w, expected[1])
 
 
 def test_default_mesh_without_pole_table(monkeypatch):

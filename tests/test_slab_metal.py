@@ -89,6 +89,7 @@ TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6
 TIER1_RTOL = 1e-6  # chi of the uniform beam against tier 1 at TIER1_TOLERANCE
 TIGHT_TOLERANCE = 1e-9  # below the float32 floor: met by the float64 refinements alone
 CORRECTED_TOLERANCE = 2.5e-6  # above metal.DEVICE_MARGIN so the state is float32, low enough that classes miss it on the device and are corrected (2 refinements on the 1024-node medium at sigma_vc = SKUPIN_CROSS_SECTION)
+CORRECTED_CLASSES = 19  # uniform classes: on the 6 of the default mesh every class meets CORRECTED_TOLERANCE on the device
 FORCING_SCALE = (
     1e3  # inner_scale that stops the float32 solve at 1e-2: every class fails its check
 )
@@ -726,9 +727,10 @@ def _record_lit_radial_solve(
     monkeypatch,
     points=RADIAL_POINTS_CASES[0],
     cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+    n_velocity=None,
 ):
-    """Run a lit radial chi_map of `points` nodes at sigma_vc = `cross_section` on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
-    medium, radius = radial_medium(points, cross_section)
+    """Run a lit radial chi_map of `points` nodes at sigma_vc = `cross_section` (`n_velocity` classes, the default's if None) on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
+    medium, radius = radial_medium(points, cross_section, n_velocity)
     calls = []
     solve = metal.slab_solve
     monkeypatch.setattr(
@@ -798,10 +800,10 @@ def test_radial_tight_tolerance_is_met_by_corrections(monkeypatch):
 def test_radial_float32_state_is_corrected(monkeypatch):
     """Above the device margin the state is float32, and the float64 check still sends missed classes to corrections.
 
-    At sigma_vc = 2.5e-17 m^2: at the default every class meets CORRECTED_TOLERANCE on the device and none is refined (Mac push hook, 2026-12-16).
+    At sigma_vc = 2.5e-17 m^2: at the default every class meets CORRECTED_TOLERANCE on the device and none is refined (Mac push hook, 2026-12-16); on CORRECTED_CLASSES uniform classes.
     """
     medium, solve, args, kwargs, _ = _record_lit_radial_solve(
-        monkeypatch, RADIAL_POINTS_CASES[1], SKUPIN_CROSS_SECTION
+        monkeypatch, RADIAL_POINTS_CASES[1], SKUPIN_CROSS_SECTION, CORRECTED_CLASSES
     )
     args = (
         *args[:RADIAL_TOLERANCE_ARGUMENT],

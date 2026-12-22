@@ -231,11 +231,12 @@ def _checked_mesh(
 ) -> tuple[np.ndarray, np.ndarray]:
     """The first of doppler.velocity_meshes whose chi(I) agrees with the next one's within the tolerance.
 
-    The graded mesh is sized on chi(0). At high intensity a light-shifted feature of width
+    Every mesh is sized on chi(0). At high intensity a light-shifted feature of width
     gamma_perp / (k u) can sit between the poles (Rb87 D2 at +6.8 GHz from F2_F3p, 1e4 to
-    3e5 W/m^2), which chi(0) does not see: chi(I) on the mesh of n nodes is compared with the
-    mesh of 2 n - 1 nodes (the same nodes plus the midpoints), and the finer one is taken
-    while they differ by more than target.tolerance. The loop ends at the uniform mesh.
+    3e5 W/m^2), which chi(0) does not see: chi(I) on the mesh is compared with chi(I) on the next
+    one (the graded or uniform mesh after the Gauss-Hermite rule, twice the nodes less one after
+    a graded mesh), and the next one is taken while they differ by more than target.tolerance.
+    The loop ends at the uniform mesh.
     """
     meshes = velocity_meshes([target])
     mesh, chi = next(meshes), None
@@ -261,15 +262,17 @@ def _velocity_mesh(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Doppler mesh of a table: doppler_mesh(n_velocity) for a count, else the default at the line's doppler_tolerance.
 
-    The default is the graded mesh of _checked_mesh where the native pole table can check it
-    (_pole_checkable), else the uniform mesh of default_velocity_points. The check runs at
+    The default is the mesh of _checked_mesh (Gauss-Hermite off resonance, graded near it) where
+    the native pole table can check it (_pole_checkable), else the uniform mesh of default_velocity_points. The check runs at
     MESH_CHECK_POINTS_PER_DECADE over intensity_range, with rates.trapping at 0 and the
     excitation transfer off, so it depends neither on the table's own grid density nor on
     those rates: every rate pair of a trapped table takes the mesh of its R = 0 table. With
     the transfer on, chi(I) on that mesh stays within the tolerance of the uniform one: Rb87 D2
     at 150 C, tier-1 rates at a 2.23 mm waist, 1 to 1e6 W/m^2, ten detunings from -1.5 to
-    +7.3 GHz from F2_F3p, the worst (-1.5 GHz) at 0.99 of the tolerance (2026-12-21). Another
-    cell needs its own check, against an explicit n_velocity.
+    +7.3 GHz from F2_F3p, the worst (-1.5 GHz) at 0.99 of the tolerance (2026-12-21).
+    With trapping or the transfer on, the Gauss-Hermite rule at -2.5 GHz stays within 0.24 of it
+    (same cell, trapping_factor 0.5, 2026-12-22). Another cell needs its own check, against an
+    explicit n_velocity.
 
     Args:
         n_velocity: Node count of the uniform mesh, or None for the default.
@@ -654,8 +657,8 @@ def build_chi_table(
         points_per_decade: Grid nodes per decade of intensity.
         n_velocity: Doppler mesh size: a count gives the uniform trapezoid
             doppler_mesh(n_velocity); None (default) gives the mesh of _velocity_mesh at the
-            doppler_tolerance of the line: graded near resonance and checked on chi(I)
-            where the native pole table is available, uniform otherwise and in the wing.
+            doppler_tolerance of the line: Gauss-Hermite off resonance, graded near it, and checked
+            on chi(I) where the native pole table is available, uniform otherwise.
         devices: Devices the intensities are split over (direct method); defaults to
             jax.devices(). Checked for both methods; the first sets the default solver.
         batch_size: Intensities per lax.map step on each device (direct method); defaults

@@ -1,4 +1,4 @@
-"""Doppler quadrature on a Gaussian velocity weight, in numpy: uniform trapezoid and graded (sinh-map) trapezoid meshes."""
+"""Doppler quadrature on a Gaussian velocity weight, in numpy: Gauss-Hermite, uniform trapezoid and graded (sinh-map) trapezoid meshes."""
 
 import math
 from collections.abc import Iterator, Sequence
@@ -12,6 +12,9 @@ VELOCITY_CUTOFF = (
 )
 MIN_POINTS = 3  # nodes; smallest odd mesh that is a trapezoid rule with a centre node
 MAX_POINTS = 40001  # nodes; search cap, 24x the 1689 of the Rb87 D2 resonance at 423 K
+HERMITE_MIN_POINTS = 2  # nodes; first size the Gauss-Hermite search tries
+HERMITE_MAX_POINTS = 16  # nodes; last size it tries, under the 17 nodes of the smallest default trapezoid (Rb87 D2, 60-200 C)
+HERMITE_SHARE = 0.25  # of the tolerance on chi(0) that the Gauss-Hermite rule may use; its error on chi(I) reaches 2.7 times the one on chi(0) (Rb87 D2, 100-200 C, -10 to +12 GHz, measured 2026-12-22)
 GRADED_MIN_POINTS = 9  # nodes; first size the graded search tries
 GRADED_STEP = 2  # nodes between two sizes of the graded search
 GRADED_MARGIN = 1.25  # node factor over the smallest size meeting the tolerance on chi(0); without it chi(I) reaches 10x the tolerance (+1 GHz), with it 0.3x (Rb87 D2, 150 C, -1.5 to +1 GHz, measured 2026-12-18)
@@ -49,6 +52,23 @@ def doppler_mesh(n_points: int) -> tuple[np.ndarray, np.ndarray]:
         w[0] /= 2.0
         w[-1] /= 2.0
         return x, w
+
+
+def hermite_mesh(n_points: int) -> tuple[np.ndarray, np.ndarray]:
+    """Gauss-Hermite nodes and weights for the Gaussian velocity average exp(-x^2) / sqrt(pi).
+
+    The rule is exact on polynomials in x up to degree 2 n_points - 1. On a Lorentzian whose
+    pole lies outside the thermal distribution it converges in a few nodes, where the
+    trapezoid still has to span the whole Gaussian; on a pole inside it does not converge.
+
+    Args:
+        n_points: Number of nodes, at least 1.
+
+    Returns:
+        Nodes x (increasing) and weights w, each of shape (n_points,); the weights sum to 1.
+    """
+    x, w = np.polynomial.hermite.hermgauss(n_points)
+    return x, w / math.sqrt(math.pi)
 
 
 class VoigtTarget(NamedTuple):
@@ -212,12 +232,33 @@ def graded_points(targets: Sequence[VoigtTarget], limit: int) -> int | None:
     return None
 
 
+def hermite_points(targets: Sequence[VoigtTarget], limit: int) -> int | None:
+    """Smallest Gauss-Hermite size whose voigt_error is within HERMITE_SHARE of every tolerance, or None.
+
+    Args:
+        targets: The weak-field chi(0) of each line the mesh serves, with its tolerance.
+        limit: Node count from which the rule is not worth it (the uniform count).
+
+    Returns:
+        The size, from HERMITE_MIN_POINTS to HERMITE_MAX_POINTS and below limit, or None.
+    """
+    for n_points in range(HERMITE_MIN_POINTS, min(limit, HERMITE_MAX_POINTS + 1)):
+        mesh = hermite_mesh(n_points)
+        if all(
+            voigt_error(mesh, target) <= HERMITE_SHARE * target.tolerance
+            for target in targets
+        ):
+            return n_points
+    return None
+
+
 def velocity_meshes(
     targets: Sequence[VoigtTarget],
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """The graded mesh of one or more lines and its doublings, then the uniform mesh.
+    """The Gauss-Hermite rule of one or more lines off resonance, the graded mesh and its doublings near it, then the uniform mesh.
 
-    The graded mesh is graded_mesh on the targets' poles with graded_points nodes: chi(0) is
+    The Gauss-Hermite rule is hermite_mesh with hermite_points nodes, when there is such a
+    size. The graded mesh is graded_mesh on the targets' poles with graded_points nodes: chi(0) is
     checked against its exact closed form (voigt_error). chi(0) does not bound the error at
     high intensity, where a light-shifted feature can sit away from the poles: a table builder
     compares its own chi(I) on two consecutive meshes. Each doubling takes n to 2 n - 1, the
@@ -235,6 +276,9 @@ def velocity_meshes(
     """
     uniform = uniform_mesh(targets)
     limit = uniform[0].size
+    n_points = hermite_points(targets, limit)
+    if n_points is not None:
+        yield hermite_mesh(n_points)
     n_points = graded_points(targets, limit)
     if n_points is not None:
         poles, width = _mesh_poles(targets)
@@ -245,7 +289,7 @@ def velocity_meshes(
 
 
 def velocity_mesh(targets: Sequence[VoigtTarget]) -> tuple[np.ndarray, np.ndarray]:
-    """Default Doppler mesh of one or more lines, the first of velocity_meshes: graded near resonance, uniform when that is smaller."""
+    """Default Doppler mesh of one or more lines, the first of velocity_meshes: Gauss-Hermite off resonance, graded near it, uniform when that is smaller."""
     return next(velocity_meshes(targets))
 
 

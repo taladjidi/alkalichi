@@ -45,7 +45,7 @@ print("method:", table.method)
 print("chi(0) =", table.chi_zero)
 ```
 
-You should see 3073 intensities from 1 to 10⁶ W/m², 23 velocity classes, the method
+You should see 3073 intensities from 1 to 10⁶ W/m², 10 velocity classes, the method
 `"poles"` (or `"direct"` if the native library is not built: the numbers are the same,
 it is only slower), and $\chi(0) \approx 2.80\times10^{-3} + 1.16\times10^{-5}\,i$.
 `table.chi` holds $\chi$ at each intensity of the grid and `table.chi_zero` the
@@ -107,7 +107,7 @@ $\Delta n \approx -3.66\times10^{-4}$ and $\alpha \approx 59.5$ m⁻¹, below $\
 ```{code-cell} python
 :tags: [remove-cell]
 # The numbers the text quotes, to the digits it gives.
-assert (table.n_points, table.intensity_min, table.intensity_max, table.n_velocity) == (3073, 1.0, 1e6, 23)
+assert (table.n_points, table.intensity_min, table.intensity_max, table.n_velocity) == (3073, 1.0, 1e6, 10)
 assert table.method in ("poles", "direct")
 assert (f"{table.chi_zero.real:.2e}", f"{table.chi_zero.imag:.2e}") == ("2.80e-03", "1.16e-05")
 assert (f"{delta_n[0] / intensity[0]:.2e}", f"{delta_n[-1]:.1e}") == ("-5.99e-09", "-7.1e-04")

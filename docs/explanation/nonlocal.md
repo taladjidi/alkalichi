@@ -356,8 +356,8 @@ errors and run times of both.
 
 ## Results at 150 °C, −2 GHz
 
-These results were measured once (2026-12-16) with the default tables (23 Doppler
-classes, 1 to 1e6 W/m²), the default transport ($u$ = 284.5 m/s,
+These results were measured once (2026-12-16) with the default tables of that date (23 uniform
+Doppler classes, 1 to 1e6 W/m²), the default transport ($u$ = 284.5 m/s,
 $\gamma_c$ = 4.58e4 s⁻¹, $\ell$ = 6.21 mm, $R$ = 12.7 mm) and a 128² window of 12 mm;
 tier 1 takes the transit rate of the waist. They are not recomputed when the page is
 built. The last two columns are the ratio with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$

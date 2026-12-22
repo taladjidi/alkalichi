@@ -272,9 +272,11 @@ def plane_medium(
     return medium, np.hypot(x[:, None], x[None, :])
 
 
-def radial_medium(points, cross_section=VELOCITY_CHANGING_CROSS_SECTION):
-    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT at sigma_vc = cross_section (m^2), and its radius."""
-    table = slab_table()
+def radial_medium(
+    points, cross_section=VELOCITY_CHANGING_CROSS_SECTION, n_velocity=None
+):
+    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT at sigma_vc = cross_section (m^2), and its radius; n_velocity classes, the default's if None."""
+    table = slab_table(n_velocity)
     grid = radial_grid(points, RADIAL_EXTENT)
     transport = default_transport(table, velocity_changing_cross_section=cross_section)
     return nonlocal_medium(grid, table, transport), grid.r
