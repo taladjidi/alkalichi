@@ -65,10 +65,15 @@ from conftest import (
 
 FEW_CLASSES = 3  # velocity classes of the few-classes test: fewer than metal.LANES
 GRID_LANES_AT = (
-    (128, 4),
-    (256, 3),
-    (512, 2),
-)  # window side in pixels, and the lanes the default takes there (native/metal/solve.cpp GRID_LANES)
+    (128, "cold", 4),
+    (256, "cold", 3),
+    (512, "cold", 1),
+    (512, "linear", 2),
+)  # window side in pixels, start, and the lanes the default takes there (native/metal/solve.cpp GRID_LANES)
+LINEAR = (
+    2.0,
+    -1.0,
+)  # linear start coefficients: with 2 terms or more no class starts from another (native/metal/solve.cpp EXTRAPOLATED_TERMS)
 MEMORY_WINDOW = 128  # pixels per side: a 288^2 box (nonlocal_chi.METAL_MIN_BOX_PIXELS)
 FLOOR_WINDOW = 128  # pixels per side of the float32 floor test (mixed-precision study)
 POWER_DRIFT = 0.99  # power ratio of consecutive march slabs (tests/test_slab_cuda.py)
@@ -82,7 +87,6 @@ FLOOR_SLACK = (
 FLOOR_CALLS = (
     1.3  # float32 calls over the float64 solve's: 215 / 181 = 1.19 in the study
 )
-FLOOR_REFERENCE_CALLS = 309  # float64 calls of the floor test with every class from `initial`, as Metal starts them: native at 76266f8, cold, FLOOR_WINDOW, 23 classes, FLOOR_TOLERANCE, M3 Max, 2026-12-22
 REPORT_RTOL = 2e-5  # reported residual over the float64 one, at most 1 + this: the 1e-5 margin on the reference tau |m (S - S0) p_th| (native/metal/solve.cpp TAU_MARGIN) plus the float32 tau's 1e-7 error
 TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TAU_MARGIN (native/metal/solve.cpp)
 TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
@@ -335,8 +339,8 @@ def test_device_acceptance_takes_no_device_application(restart):
 @pytest.mark.parametrize(
     ("options", "tolerance", "state"),
     [
-        ({"host_check": True}, SOLVE_TOLERANCE, np.float32),
-        ({}, FLOOR_TOLERANCE, np.float64),
+        ({"host_check": True, "lanes": 1}, SOLVE_TOLERANCE, np.float32),
+        ({"lanes": 1}, FLOOR_TOLERANCE, np.float64),
     ],
 )
 def test_host_check_checks_every_class(options, tolerance, state):
@@ -344,8 +348,8 @@ def test_host_check_checks_every_class(options, tolerance, state):
 
     The reported residual is the float64 one of the state returned, within the reference's
     margin: float32 under host_check at the default tolerance (a refined class is rounded, then
-    checked again), float64 at the margin. chi is native's to the tolerance: the two solves stop at
-    different GMRES steps.
+    checked again), float64 at the margin. On one lane every class starts from the one before it, as
+    native's: the same GMRES steps, so the same chi to CHI_RTOL.
     """
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
@@ -361,7 +365,7 @@ def test_host_check_checks_every_class(options, tolerance, state):
     assert residuals.max() <= tolerance
     _assert_bound(solved.residual, residuals.max())
     cpu = library_solve(native, medium, intensity, tolerance=tolerance)
-    assert chi_error(solved.chi, cpu.chi, medium.chi_zero) <= HANDOVER_SLACK * tolerance
+    assert chi_error(solved.chi, cpu.chi, medium.chi_zero) <= CHI_RTOL
 
 
 @needs_metal
@@ -372,7 +376,8 @@ def test_float32_floor_at_tolerance_1e6():
     gpu = library_solve(metal, medium, intensity, tolerance=FLOOR_TOLERANCE)
     true = operator_residuals(medium, intensity, gpu.deviation).max()
     assert true <= FLOOR_SLACK * FLOOR_TOLERANCE
-    assert gpu.operator_calls <= FLOOR_CALLS * FLOOR_REFERENCE_CALLS
+    cpu = library_solve(native, medium, intensity, tolerance=FLOOR_TOLERANCE)
+    assert gpu.operator_calls <= FLOOR_CALLS * cpu.operator_calls
 
 
 @needs_metal
@@ -456,7 +461,8 @@ def test_start_is_its_sum_rounded_to_the_state(tolerance):
 
     Bitwise the same deviation, chi and operator calls as the start summed in NumPy and rounded
     to state_dtype(tolerance) (float32, or float64 at the margin), each class's start being
-    summed in float64 on the host as it is solved; the Start's arrays are not written.
+    summed in float64 on the host as it is solved; the Start's arrays are not written. The
+    rounded sum is passed as two terms, since a single array also starts classes from each other.
     """
     medium, radius = plane_medium(SMALL_WINDOW)
     intensities = [
@@ -474,8 +480,13 @@ def test_start_is_its_sum_rounded_to_the_state(tolerance):
     folded = library_solve(
         metal, medium, last, metal.combine(QUADRATIC, arrays), tolerance=tolerance
     )
+    rounded = summed.astype(state)
     explicit = library_solve(
-        metal, medium, last, summed.astype(state), tolerance=tolerance
+        metal,
+        medium,
+        last,
+        metal.combine((1.0, 0.0), (rounded, rounded)),
+        tolerance=tolerance,
     )
     assert folded.deviation.dtype == state
     np.testing.assert_array_equal(folded.deviation, explicit.deviation)
@@ -575,6 +586,15 @@ def test_default_method_picks_metal_from_its_box(monkeypatch):
     assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "jax"
 
 
+def _linear_start(medium, radius):
+    """The linear Start of a slab at POWER from the two before it, POWER_DRIFT apart."""
+    states = [
+        library_solve(metal, medium, gaussian(radius, POWER / POWER_DRIFT**k, WAIST))
+        for k in (1, 2)
+    ]
+    return metal.combine(LINEAR, tuple(state.deviation for state in states))
+
+
 @needs_metal
 @pytest.mark.parametrize(
     "options",
@@ -587,17 +607,49 @@ def test_default_method_picks_metal_from_its_box(monkeypatch):
     ],
 )
 def test_schedule_does_not_change_the_result(options):
-    """Lanes, overlap and the check's threads change timings only: bitwise the same deviation and chi."""
+    """From an extrapolated start, lanes, overlap and the check's threads change timings only: bitwise the same deviation and chi."""
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
-    reference = library_solve(metal, medium, intensity)
+    start = _linear_start(medium, radius)
+    reference = library_solve(metal, medium, intensity, start)
     try:
         metal.configure(**options)
-        solved = library_solve(metal, medium, intensity)
+        solved = library_solve(metal, medium, intensity, start)
     finally:
         metal.configure()
     np.testing.assert_array_equal(solved.deviation, reference.deviation)
     np.testing.assert_array_equal(solved.chi, reference.chi)
+
+
+@needs_metal
+@pytest.mark.parametrize("previous", [False, True], ids=["cold", "previous"])
+def test_lanes_of_a_chained_solve_agree(previous):
+    """Cold or from the previous slab, a class starts from those before it on its lane: chi agrees at any lanes to the tolerance.
+
+    Without overlap it is the one-lane solve, bitwise.
+    """
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    start = None
+    if previous:
+        before = gaussian(radius, POWER / WARM_FACTOR, WAIST)
+        start = library_solve(metal, medium, before).deviation
+    cpu = library_solve(native, medium, intensity)
+    solved = {}
+    try:
+        for lanes in range(1, metal.LANES + 1):
+            metal.configure(lanes=lanes)
+            solved[lanes] = library_solve(metal, medium, intensity, start)
+        metal.configure(overlap=False)
+        inline = library_solve(metal, medium, intensity, start)
+    finally:
+        metal.configure()
+    for solution in solved.values():
+        assert solution.residual <= SOLVE_TOLERANCE
+        error = chi_error(solution.chi, cpu.chi, medium.chi_zero)
+        assert error <= HANDOVER_SLACK * SOLVE_TOLERANCE
+    np.testing.assert_array_equal(inline.deviation, solved[1].deviation)
+    np.testing.assert_array_equal(inline.chi, solved[1].chi)
 
 
 @needs_metal
@@ -606,11 +658,12 @@ def test_fewer_classes_than_lanes_solve_as_one_lane():
     medium, radius = plane_medium(SMALL_WINDOW, FEW_CLASSES)
     assert medium.table.n_velocity == FEW_CLASSES < metal.LANES
     intensity = gaussian(radius, POWER, WAIST)
+    start = _linear_start(medium, radius)
     solved, device_mb = {}, {}
     try:
         for lanes in (1, FEW_CLASSES, metal.LANES, metal.GRID_LANES):
             metal.configure(lanes=lanes)
-            solved[lanes] = library_solve(metal, medium, intensity)
+            solved[lanes] = library_solve(metal, medium, intensity, start)
             device_mb[lanes] = metal.slab_stats(_slab(medium, "metal")).device_mb
     finally:
         metal.configure()
@@ -621,10 +674,10 @@ def test_fewer_classes_than_lanes_solve_as_one_lane():
     assert device_mb[1] < device_mb[FEW_CLASSES]
 
 
-def _device_mb(medium, intensity, lanes):
-    """Device memory of a cold solve on `lanes` lanes (the caller restores the options)."""
+def _device_mb(medium, intensity, lanes, start=None):
+    """Device memory of a solve from `start` on `lanes` lanes (the caller restores the options)."""
     metal.configure(lanes=lanes)
-    library_solve(metal, medium, intensity)
+    library_solve(metal, medium, intensity, start)
     return metal.slab_stats(_slab(medium, "metal")).device_mb
 
 
@@ -643,18 +696,20 @@ def test_each_lane_holds_its_own_device_memory():
 
 
 @needs_metal
-@pytest.mark.parametrize(("window", "lanes"), GRID_LANES_AT)
-def test_default_lanes_follow_the_grid(window, lanes):
-    """The default takes the lanes of the grid's size: that count's device memory, not one lane less."""
+@pytest.mark.parametrize(("window", "order", "lanes"), GRID_LANES_AT)
+def test_default_lanes_follow_the_grid(window, order, lanes):
+    """The default takes the lanes of the grid's size and start: that count's device memory, not another's."""
     medium, radius = plane_medium(window)
     intensity = gaussian(radius, POWER, WAIST)
+    start = _linear_start(medium, radius) if order == "linear" else None
+    other = lanes % metal.LANES + 1
     try:
-        by_grid = _device_mb(medium, intensity, metal.GRID_LANES)
-        chosen = _device_mb(medium, intensity, lanes)
-        fewer = _device_mb(medium, intensity, lanes - 1)
+        by_grid = _device_mb(medium, intensity, metal.GRID_LANES, start)
+        chosen = _device_mb(medium, intensity, lanes, start)
+        different = _device_mb(medium, intensity, other, start)
     finally:
         metal.configure()
-    assert by_grid == chosen > fewer
+    assert by_grid == chosen != different
 
 
 def test_configure_rejects_bad_options():

@@ -320,7 +320,8 @@ pixel by pixel by $(1 - \tau S)^{-1}$, where
 $\tau = \langle I, G\circledast I\rangle/\langle I, I\rangle$ is $\tilde G$ averaged over
 the beam spectrum: $1/\gamma_c$ for a wide beam and about $w/u$ for a narrow one. The
 previous slab's $\delta$ is a good starting guess for the next. Within a slab each velocity class also
-starts from the classes solved before it (methods "native" and "cuda" on plane grids). GMRES restarts every
+starts from the classes solved before it (the library methods, on plane grids; `"metal"` only when
+the slab itself starts from zero or from the previous $\delta$ alone). GMRES restarts every
 `KRYLOV_DIMENSION` = 30 steps (`TWO_BEAM_KRYLOV_DIMENSION`, also 30, in the two-beam solve)
 and stops at the relative residual `SOLVE_TOLERANCE` = 1e-5 ({mod}`alkalichi.nonlocal_chi`).
 The CPU library keeps its Krylov basis in float32 and adds a bound on that rounding to the

@@ -99,6 +99,7 @@ NEEDS_DEVICE = pytest.mark.skipif(
 NEEDS_METAL = pytest.mark.skipif(
     not metal.available(), reason="Metal extension or Metal device missing"
 )  # marks a march that runs method "metal"
+START_CLASSES = 23  # uniform velocity classes of the class-start tests, where the three bounds below were measured
 COMMON_ERROR_CALLS = 56  # max operator calls with one error on every start: 49 measured, 210 when each class solves it anew (M3 Max)
 COLD_CALLS = 198  # max operator calls of a cold solve: 180 measured, 249 from zero starts (M3 Max)
 BAD_START_EXTRA_CALLS = 13  # max extra operator calls of one bad class start: 10 (first) and 8 (middle) measured (M3 Max)
@@ -440,37 +441,54 @@ def test_own_state_costs_one_call_per_class():
     np.testing.assert_allclose(again.chi, cold.chi, rtol=RESOLVE_CHI_RTOL)
 
 
-@pytest.mark.parametrize("library", [native, pytest.param(cuda, marks=needs_cuda)])
+@pytest.fixture(
+    params=[
+        native,
+        pytest.param(cuda, marks=needs_cuda),
+        pytest.param(metal, marks=needs_metal),
+    ],
+    ids=["native", "cuda", "metal"],
+)
+def library(request):
+    """A library that starts each class from the ones before it, Metal on one lane as the others."""
+    if request.param is metal:
+        metal.configure(lanes=1)
+        yield metal
+        metal.configure()
+    else:
+        yield request.param
+
+
 def test_an_error_common_to_all_classes_is_solved_once(library):
     """A class starts from initial plus the error of the classes before it.
 
     With one error on every class's start, class 0 solves it; class 1 starts from its own
-    initial and solves the error again; the later ones only check their start.
+    initial and solves the error again; the later ones only check their start, on Metal with
+    the first Arnoldi step beside it: one more call a class.
     """
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW, START_CLASSES)
     intensity = gaussian(radius, POWER, WAIST)
     deviation = np.asarray(
         library_solve(library, medium, intensity, tolerance=1e-8).deviation
     )
     start = deviation + 0.1 * deviation[len(deviation) // 2]
     solved = library_solve(library, medium, intensity, start)
-    assert solved.operator_calls <= COMMON_ERROR_CALLS
+    checks = START_CLASSES if library is metal else 0
+    assert solved.operator_calls <= COMMON_ERROR_CALLS + checks
 
 
-@pytest.mark.parametrize("library", [native, pytest.param(cuda, marks=needs_cuda)])
 def test_a_cold_class_starts_from_the_ones_before_it(library):
     """A cold class extrapolates the classes before it instead of starting from zero."""
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW, START_CLASSES)
     intensity = gaussian(radius, POWER, WAIST)
     solved = library_solve(library, medium, intensity)
     assert solved.operator_calls <= COLD_CALLS
 
 
-@pytest.mark.parametrize("library", [native, pytest.param(cuda, marks=needs_cuda)])
 @pytest.mark.parametrize("bad", [0.0, 0.5], ids=["first", "middle"])
 def test_a_bad_start_costs_its_own_class_only(library, bad):
     """One class with a wrong start, at fraction `bad` of the classes, costs about one solve."""
-    medium, radius = plane_medium(SMALL_WINDOW)
+    medium, radius = plane_medium(SMALL_WINDOW, START_CLASSES)
     intensity = gaussian(radius, POWER, WAIST)
     deviation = np.asarray(
         library_solve(library, medium, intensity, tolerance=1e-8).deviation

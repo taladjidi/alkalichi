@@ -244,12 +244,13 @@ by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="met
 raises `ValueError`).
 
 The GPU holds the slab and, per class being solved (by default four at once at 128², three at 256²
-and two from 512², the fastest of each measured on the M3 Max), its Krylov basis and start in
-float32 and one transform box: 163 MB at 128², 486 MB at 256² and 1.30 GB at 512²
-(`alkalichi.metal.slab_stats` on the M3 Max), in memory it shares with the CPU; at 1024² × 12.5 µm
-the same per-pixel count gives about 5 GB (a closed form, not measured). These figures predate one
-more vector per class (+47 MB at 768², two lanes, 2026-12-12). `alkalichi.metal.configure` sets
-process-wide options: `lanes` (1 to 4) fixes the classes solved at once, each lane holding 40, 161
+and two from 512², one there on the first two slabs of a march; the fastest of each measured on the
+M3 Max), its Krylov basis and start in float32 and one transform box: 163 MB at 128², 486 MB at 256²
+and 1.30 GB at 512² (`alkalichi.metal.slab_stats` on the M3 Max), in memory it shares with the CPU;
+at 1024² × 12.5 µm the same per-pixel count gives about 5 GB (a closed form, not measured). These
+figures predate four more vectors per class with one beam, three with two (one is 47 MB at 768²,
+two lanes, 2026-12-12). `alkalichi.metal.configure` sets process-wide options: `lanes` (1 to 4)
+fixes the classes solved at once, each lane holding 40, 161
 and 617 MB at 128², 256² and 512²; one lane is 1.9 and 1.3 times slower than the default at 128² and
 256² (14.3 against 7.5 ms and 24.9 against 18.6 ms), `overlap=False` checks each class after its
 solve, `check_threads` sizes the float64 check.

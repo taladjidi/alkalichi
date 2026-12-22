@@ -2053,8 +2053,8 @@ def chi_map(
         guess and the new deviation are separate: about 5 deviations at peak. Method "metal"
         keeps its states on the host and adds, in shared GPU memory, per lane (classes solved at
         once: by default 4, 3 and 2 at 128^2, 256^2 and 512^2, metal.configure) the Krylov basis
-        and the start of one class, (KRYLOV_DIMENSION + 9) n_g P float32 (the pipelined steps'
-        look-ahead vector included), and a
+        and the starts of one class, (KRYLOV_DIMENSION + 10 + top) n_g P float32 (the pipelined
+        steps' look-ahead vector included; top is 2 with one beam, 1 with two), and a
         float32 transform box, beside its slab; its float64 check
         holds one CPU slab. Method "cuda" keeps its states on the GPU
         (cuda.DeviceArray): its device peak is

@@ -89,7 +89,7 @@ typedef struct {
   int32_t overlap;       /* 1 (default): check class v while the device solves v + 1; 0: check after each class */
   int32_t check_threads; /* threads of the float64 check; 0 (default): ctx->n_threads */
   double inner_scale;    /* float32 stopping tolerance / tolerance; 1 by default; > 1 forces refinements (tests) */
-  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES; 0 (default): by the grid, 4 up to g P = 506341, 3 up to 2026471, else 2 (native/metal/solve.cpp GRID_LANES); each lane holds its own vectors and box (device_mb); at most n_velocity; overlap 0 uses 1 */
+  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES; 0 (default): by the grid, 4 up to g P = 506341, 3 up to 2026471, else 2, or 1 where the classes start from each other (native/metal/solve.cpp GRID_LANES); that start, taken with no initial or a single one, makes the solution depend on the lanes within the tolerance; each lane holds its own vectors and box (device_mb); at most n_velocity; overlap 0 uses 1 */
   int32_t host_check;    /* 1: check every class in float64 (no device acceptance); 0 (default): accept on the device */
 } ak_metal_options;
 typedef struct {

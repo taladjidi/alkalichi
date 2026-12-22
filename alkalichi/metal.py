@@ -386,11 +386,14 @@ def configure(
             solve stops early and the float64 check sends classes to refinement (tests).
         lanes: Classes solved at once, each by its own host thread so that one's round trip hides
             behind another's GPU work, 1 to LANES; GRID_LANES (the default) takes 4 up to a class
-            vector length g P of 506341, 3 up to 2026471, else 2: the fastest of 2 to 4 measured
-            on the M3 Max at g P = 253065, 1013105 and 4053465 (windows of 128^2, 256^2 and 512^2
-            at 5 ground states), the bounds being their geometric means (native/metal/solve.cpp
-            GRID_LANES). Never more than the velocity classes; overlap=False uses
-            1. Each lane holds its own Krylov basis and transform box on the device.
+            vector length g P of 506341, 3 up to 2026471, else 2: the fastest of 2 to 4 measured on
+            the M3 Max at g P = 253065, 1013105 and 4053465 (windows of 128^2, 256^2 and 512^2 at 5
+            ground states), the bounds being their geometric means (native/metal/solve.cpp
+            GRID_LANES). Above 2026471 a cold start or a single initial takes 1, faster than 2 at
+            512^2. From either, each class starts from the ones solved before it on its lane, so there
+            the lanes change the solution within the tolerance; from a `Start` of 2 arrays or more
+            they do not. Never more than the velocity classes; overlap=False uses 1. Each lane
+            holds its own Krylov basis and transform box on the device.
         host_check: Check every class in float64 on the CPU (the residual is then certified); False
             accepts a class on the device when the float32 residual its GMRES ended on (formed
             from its Krylov basis, or the operator's) plus the measured margin (2e-6;

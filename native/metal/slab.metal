@@ -4,12 +4,12 @@
 // bilinearly on node index i n_defect + k (slab_pixel.h Corners); one of AK_DEFECT_WEIGHTS
 // (n_base > 0) sums its n_defect terms at the caller's weights on node index i n_defect
 // (slab_pixel.h Weighted). The host prepends the defines G (ground states), SWEEP_THREADS (threads
-// of a sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, and
-// FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this
-// source at run time with fast math off. Tables are column-major g x g blocks, class-major
-// [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P]; the box is [FIELDS][Bx][By] complex
-// numbers, component c the real (c even) or imaginary part of field c / 2: the multiplier is real
-// and even, so one complex transform convolves two real fields.
+// of a sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, START_SUMS
+// from native/cpu/class_starts.h, and FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h
+// (slab.cpp kernel_prelude), and compiles this source at run time with fast math off. Tables are
+// column-major g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P];
+// the box is [FIELDS][Bx][By] complex numbers, component c the real (c even) or imaginary part of
+// field c / 2: the multiplier is real and even, so one complex transform convolves two real fields.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -305,25 +305,30 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
     put_box(geo, box, at.box, d);
 }
 
-// y = M^-1 delta (warm start) up to the interpolation, without a per-pixel solve: M and S are the
-// bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k, so y0 =
-// (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the correction
+// y = M^-1 delta (warm start: delta the class's initial plus the first start_order differences,
+// native/cpu/class_starts.h start_entry) up to the interpolation, without a per-pixel solve: M and
+// S are the bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k, so y0
+// = (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the correction
 // y = y0 + (1 - tau S)(delta - M y0) leaves M y = (1 - E^2) delta. Off the window y = (1 - tau S0)
 // delta, exact. AK_DEFECT_WEIGHTS: S of the base terms, as M's.
-kernel void warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
-                 device const int* node_index [[buffer(2)]],
-                 device const float* node_weight [[buffer(3)]],
-                 device const float* inverse [[buffer(4)]],
-                 device const float* outside [[buffer(5)]], constant float& tau [[buffer(6)]],
-                 device const float* delta [[buffer(7)]], device float* y [[buffer(8)]],
-                 device const float* defect_weight [[buffer(9)]],
-                 device const int* order [[buffer(10)]],
-                 device const float* generator [[buffer(11)]], uint i [[thread_position_in_grid]]) {
+kernel void
+warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
+     device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
+     device const float* inverse [[buffer(4)]], device const float* outside [[buffer(5)]],
+     constant float& tau [[buffer(6)]], device const float* delta [[buffer(7)]],
+     device float* y [[buffer(8)]], device const float* defect_weight [[buffer(9)]],
+     device const int* order [[buffer(10)]], device const float* generator [[buffer(11)]],
+     device const float* differences [[buffer(12)]], device const uint& start_order [[buffer(13)]],
+     uint i [[thread_position_in_grid]]) {
     const Pixel at = ordered_pixel(geo, order, packed_of, i);
     const int w = at.window;
     float b[G], pumped[G];
-    for (int c = 0; c < G; ++c) {
-        b[c] = delta[at.packed + c * geo.pixels];
+    for (uint c = 0; c < G; ++c) {
+        const uint e = at.packed + c * geo.pixels;
+        b[c] = delta[e];
+        for (uint j = 0; j < start_order; ++j) {
+            b[c] += differences[j * G * geo.pixels + e];
+        }
     }
     if (w < 0) {
         matvec(outside + geo.velocity * GG, b, pumped);
@@ -487,6 +492,56 @@ kernel void start_scale(device const float* partial [[buffer(0)]],
                         constant uint& groups [[buffer(1)]], constant float& sign [[buffer(2)]],
                         device float* scale [[buffer(3)]]) {
     scale[0] = sign / sqrt(compensated_sum(partial, groups, 1));
+}
+
+// native/cpu/class_starts.h advance_entry per chunk of SWEEP_CHUNK entries, `initial` without its
+// extrapolation: the `top` differences advanced by the last solved class, partial[group stride + j]
+// = |nabla^j E|^2 for j <= top. The class and the differences are in units of its device_scale,
+// the result in the next class's: ratio = the former over the latter, a power of two.
+kernel void
+advance_start(device const float* solution [[buffer(0)]], device const float* initial [[buffer(1)]],
+              device float* differences [[buffer(2)]], device float* partial [[buffer(3)]],
+              constant uint3& layout [[buffer(4)]], // n, stride, top
+              constant float& ratio [[buffer(5)]], uint group [[threadgroup_position_in_grid]],
+              uint local [[thread_position_in_threadgroup]],
+              uint lane [[thread_index_in_simdgroup]],
+              uint simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float scratch[(SWEEP_THREADS / SIMD) * START_SUMS];
+    float sums[START_SUMS] = {0.0f};
+    const uint n = layout.x, top = layout.z;
+    const uint end = min(n, (group + 1) * SWEEP_CHUNK);
+    for (uint e = group * SWEEP_CHUNK + local; e < end; e += SWEEP_THREADS) {
+        float next = ratio * (solution[e] - initial[e]);
+        for (uint j = 0; j < top; ++j) {
+            const float before = ratio * differences[j * n + e];
+            differences[j * n + e] = next;
+            sums[j] = fma(next, next, sums[j]);
+            next -= before;
+        }
+        sums[top] = fma(next, next, sums[top]);
+    }
+    group_sums<START_SUMS>(sums, scratch, lane, simd);
+    if (simd == 0 && lane < START_SUMS) {
+        partial[group * layout.y + lane] = sums[0];
+    }
+}
+
+// native/cpu/class_starts.h next_order from advance_start's partial sums. One thread.
+kernel void next_order(device const float* partial [[buffer(0)]],
+                       constant uint4& layout [[buffer(1)]], // groups, stride, solved, top
+                       constant uint& cold [[buffer(2)]], constant float& gain [[buffer(3)]],
+                       device uint& order [[buffer(4)]]) {
+    const uint solved = layout.z;
+    float least = compensated_sum(partial, layout.x, layout.y);
+    uint best = solved == 1 && cold != 0 && least > 0.0f ? 1 : 0;
+    for (uint k = 1; k <= min(solved - 1, layout.w); ++k) {
+        const float sum = compensated_sum(partial + k, layout.x, layout.y);
+        if (sum < gain * least) {
+            best = k;
+            least = sum;
+        }
+    }
+    order = best;
 }
 
 // w -= sum_i c_i U_i (i < count), or w = -sum_i c_i U_i if `assign`; partial[group] = the chunk's

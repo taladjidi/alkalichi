@@ -17,6 +17,7 @@
 #include <string>
 #include <thread>
 
+#include "class_starts.h"
 #include "export.h"
 #include "kernels_source.h"
 #include "lit_fft.h"
@@ -92,12 +93,13 @@ const Gpu& gpu() {
 }
 
 // The defines slab.metal takes from the host: its one definition of each value is slab.h's,
-// slab_fine.h's or radial_control.h's.
+// class_starts.h's, slab_fine.h's or radial_control.h's.
 std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
            std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
-           "u\n#define FINE_TAPS " + std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " +
-           std::to_string(FINE_FIRST) + "\n#define FINE_READOUTS " + std::to_string(FINE_READOUTS) +
+           "u\n#define START_SUMS " + std::to_string(START_SUMS) + "\n#define FINE_TAPS " +
+           std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " + std::to_string(FINE_FIRST) +
+           "\n#define FINE_READOUTS " + std::to_string(FINE_READOUTS) +
            "\n#define RADIAL_RESTART " + std::to_string(RADIAL_RESTART) +
            "\n#define RADIAL_BLOCK " + std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " +
            std::to_string(RADIAL_SIMDS) + "\n#define PHASE_RESIDUAL " +
@@ -127,6 +129,8 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         k->dwell = Owned(pipeline(device, l, "dwell_sums"));
         k->coefficients = Owned(pipeline(device, l, "coefficients"));
         k->start_scale = Owned(pipeline(device, l, "start_scale"));
+        k->advance_start = Owned(pipeline(device, l, "advance_start"));
+        k->next_order = Owned(pipeline(device, l, "next_order"));
         k->update = Owned(pipeline(device, l, "update"));
         k->fill = Owned(pipeline(device, l, "fill"));
         k->copy = Owned(pipeline(device, l, "copy"));
