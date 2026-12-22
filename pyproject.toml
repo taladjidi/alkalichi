@@ -10,7 +10,6 @@ dependencies = [
   "jax>=0.12.2",  # the version build-system.requires builds against
   "numpy>=2",
   "scipy",
-  "sympy>=1.14",
 ]
 
 [project.optional-dependencies]
@@ -20,6 +19,7 @@ cuda = ["jax[cuda13]"]
 [dependency-groups]
 dev = [
   "pytest>=7.0",
+  "sympy>=1.14",  # independent reference of the tests
   # Records which lines each test runs in .testmondata; `pytest --testmon` reruns only tests whose code changed.
   "pytest-testmon>=2.4",
   "ruff",
@@ -36,6 +36,7 @@ docs = [
   "sphinx-book-theme",
   "sphinx-copybutton",
   "matplotlib>=3.11.2",
+  "sympy>=1.14",  # the derivation pages
 ]
 
 [build-system]

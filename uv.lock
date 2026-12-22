@@ -35,7 +35,6 @@ dependencies = [
     { name = "jax" },
     { name = "numpy" },
     { name = "scipy" },
-    { name = "sympy" },
 ]
 
 [package.optional-dependencies]
@@ -51,6 +50,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-testmon" },
     { name = "ruff" },
+    { name = "sympy" },
     { name = "ty" },
 ]
 docs = [
@@ -60,6 +60,7 @@ docs = [
     { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "sphinx-book-theme" },
     { name = "sphinx-copybutton" },
+    { name = "sympy" },
 ]
 
 [package.metadata]
@@ -68,7 +69,6 @@ requires-dist = [
     { name = "jax", extras = ["cuda13"], marker = "extra == 'cuda'" },
     { name = "numpy", specifier = ">=2" },
     { name = "scipy" },
-    { name = "sympy", specifier = ">=1.14" },
 ]
 provides-extras = ["cuda"]
 
@@ -80,6 +80,7 @@ dev = [
     { name = "pytest", specifier = ">=7.0" },
     { name = "pytest-testmon", specifier = ">=2.4" },
     { name = "ruff" },
+    { name = "sympy", specifier = ">=1.14" },
     { name = "ty", specifier = "==0.0.112" },
 ]
 docs = [
@@ -88,6 +89,7 @@ docs = [
     { name = "sphinx" },
     { name = "sphinx-book-theme" },
     { name = "sphinx-copybutton" },
+    { name = "sympy", specifier = ">=1.14" },
 ]
 
 [[package]]

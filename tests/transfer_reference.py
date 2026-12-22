@@ -7,10 +7,11 @@ electron is replaced (isotropic plus a memory of its orientation), the nucleus a
 """
 
 import functools
+from fractions import Fraction
 from typing import NamedTuple
 
 import numpy as np
-from alkalichi.basis import Basis, _to_rational
+from alkalichi.basis import Basis
 from alkalichi.constants import GROUND_J, ISOTOPES
 from alkalichi.liouvillian import ground_projectors, spin_exchange_complex
 from sympy import Rational
@@ -26,6 +27,11 @@ SUDDEN_ELASTIC = (
 )  # g_k, k = 1, 2, 3; destruction - transfer over 9.233
 SUDDEN_GROUND_DEPOLARISATION = 1.325 / 9.233  # g_d
 SUDDEN_MEMORY = 0.576  # share of the population-normalised orientation kept
+
+
+def to_rational(value: Fraction | int) -> Rational:
+    """Converts a Fraction or an int to a sympy Rational."""
+    return Rational(value.numerator, value.denominator)
 
 
 def _projections(spin: Rational) -> list[Rational]:
@@ -50,7 +56,7 @@ def electron_coupling(
     Returns:
         Shape (len(indices), (2I+1)(2J+1)), orthogonal when indices is the whole manifold.
     """
-    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
+    spin = to_rational(ISOTOPES[basis.isotope].nuclear_spin)
     columns = [
         (m_i, m_j) for m_i in _projections(spin) for m_j in _projections(electron_spin)
     ]
@@ -190,8 +196,8 @@ def _transfer_maps(basis: Basis, line: str, memory: float) -> _TransferMaps:
     source s and target t.
     """
     excited, ground = np.asarray(basis.excited[line]), np.asarray(basis.ground)
-    j_excited = _to_rational(ISOTOPES[basis.isotope].lines[line].excited_j)
-    j_ground = _to_rational(GROUND_J)
+    j_excited = to_rational(ISOTOPES[basis.isotope].lines[line].excited_j)
+    j_ground = to_rational(GROUND_J)
     u_excited = electron_coupling(basis, excited, j_excited)
     u_ground = electron_coupling(basis, ground, j_ground)
     t_excited, t_ground = (
@@ -243,7 +249,7 @@ def sudden_superoperators(basis: Basis, line: str) -> np.ndarray:
             + block_superoperator(n, maps.ground, maps.ground, loss)
         )
     ones = np.ones((len(out_terms), len(out_terms)))  # sudden: every defect weight 1
-    j_excited = _to_rational(ISOTOPES[basis.isotope].lines[line].excited_j)
+    j_excited = to_rational(ISOTOPES[basis.isotope].lines[line].excited_j)
     elastic = [
         block_superoperator(
             n,

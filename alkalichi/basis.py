@@ -5,9 +5,8 @@ from fractions import Fraction
 from typing import NamedTuple
 
 import numpy as np
-from sympy import Rational
-from sympy.physics.wigner import wigner_3j, wigner_6j
 
+from alkalichi.angular import clebsch_gordan, wigner_6j
 from alkalichi.constants import GROUND_J, ISOTOPES, MHZ, SPEED_OF_LIGHT
 
 LINE_ORDER = ("D1", "D2")  # line names, in level order
@@ -81,11 +80,6 @@ class Basis:
     transverse_dipole: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
 
 
-def _to_rational(value: Fraction | int) -> Rational:
-    """Converts a Fraction or an int to a sympy Rational."""
-    return Rational(value.numerator, value.denominator)
-
-
 def reduced_f_ratio(
     f: int, fp: int, j: Fraction, jp: Fraction, nuclear_spin: Fraction
 ) -> float:
@@ -103,16 +97,12 @@ def reduced_f_ratio(
     """
     phase = int(fp + j + 1 + nuclear_spin)
     weight = np.sqrt(float((2 * fp + 1) * (2 * j + 1)))
-    six_j = float(
-        wigner_6j(
-            _to_rational(j), _to_rational(jp), 1, fp, f, _to_rational(nuclear_spin)
-        )
-    )
+    six_j = wigner_6j(j, jp, 1, fp, f, nuclear_spin)
     return (-1) ** phase * weight * six_j
 
 
 def _zeeman_ratio(f: int, m: int, fp: int, mp: int, q: int, reduced: float) -> float:
-    """Zeeman dipole element in units of <J||er||J'> (Steck eq. 35).
+    """Zeeman dipole element in units of <J||er||J'> (Steck eq. 35, written as <F' m' 1 q | F m>).
 
     Args:
         f: Ground total angular momentum F.
@@ -125,10 +115,7 @@ def _zeeman_ratio(f: int, m: int, fp: int, mp: int, q: int, reduced: float) -> f
     Returns:
         The dimensionless dipole element.
     """
-    sign = (-1) ** (fp - 1 + m)
-    weight = np.sqrt(2 * f + 1)
-    three_j = float(wigner_3j(fp, 1, f, mp, q, -m))
-    return reduced * sign * weight * three_j
+    return reduced * clebsch_gordan(fp, 1, f, mp, q, m)
 
 
 def _check_choice(what: str, value: object, allowed: tuple[str, ...]) -> None:

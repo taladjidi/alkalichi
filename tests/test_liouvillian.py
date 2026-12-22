@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from alkalichi import liouvillian
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import (
     _absorption_jumps,
@@ -60,6 +61,9 @@ TRANSFER_ATOL = (
 )
 READOUT_ATOL = 1e-14  # absolute, units of <J||er||J'>; rows vs readout and direct sum; measured 0, 1.7e-16
 RANDOM_SEED = 0  # random density matrix of the readout check
+ENTRY_FLOOR = (
+    1e-10  # relative to a term's scale; between rounding residues and true couplings
+)
 
 
 def _parts(sup, line):
@@ -76,7 +80,29 @@ def _parts(sup, line):
 
 def test_hermitian_maps_are_inverse():
     v, w = hermitian_maps(4)
-    np.testing.assert_allclose(w @ v, np.eye(16), atol=1e-15)
+    np.testing.assert_allclose((w @ v).toarray(), np.eye(16), atol=1e-15)
+
+
+def _real_terms(sup):
+    """Every real superoperator matrix of sup, the transfer terms included."""
+    terms = [sup.constant, sup.transit, sup.ground_relaxation]
+    for group in (sup.detuning, sup.rabi, sup.self_broadening):
+        terms += group.values()
+    for stacks in (sup.trapping, sup.transfer):
+        terms += [term for stack in stacks.values() for term in stack]
+    return [np.asarray(term) for term in terms]
+
+
+def test_real_terms_hold_no_rounding_residues(monkeypatch):
+    basis = build_basis("Rb87", ("D1", "D2"), "zeeman")
+    kept = _real_terms(build_superoperators(basis))
+    monkeypatch.setattr(liouvillian, "NOISE_RTOL", 0.0)
+    raw = _real_terms(build_superoperators(basis))
+    for term, unthresholded in zip(kept, raw, strict=True):
+        scale = max(1.0, float(np.max(np.abs(unthresholded))))
+        np.testing.assert_array_equal(
+            term != 0, np.abs(unthresholded) > ENTRY_FLOOR * scale
+        )
 
 
 @pytest.mark.parametrize(("isotope", "lines", "resolution"), INVARIANT_CASES)

@@ -24,7 +24,6 @@ from alkalichi.constants import (
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     TransferKernel,
-    _to_rational,
     build_full_superoperators,
     build_superoperators,
     ground_projectors,
@@ -63,7 +62,12 @@ from conftest import (
     lab_detuning,
     transit_rate,
 )
-from transfer_reference import electron_coupling, spherical_tensors, sudden_liouvillian
+from transfer_reference import (
+    electron_coupling,
+    spherical_tensors,
+    sudden_liouvillian,
+    to_rational,
+)
 
 LINE = "D2"
 DETUNING = (
@@ -458,8 +462,8 @@ def engine_observables(terms: np.ndarray) -> dict[str, float]:
     out["el_FB_change"] = float(
         (vec[1] @ by_excited @ vec[0] + vec[0] @ by_excited @ vec[1]).real / size[0]
     )
-    j_excited = _to_rational(ISOTOPES[BASIS.isotope].lines[LINE].excited_j)
-    j_ground = _to_rational(GROUND_J)
+    j_excited = to_rational(ISOTOPES[BASIS.isotope].lines[LINE].excited_j)
+    j_ground = to_rational(GROUND_J)
     excited_rates = [
         -_channel(by_ground, t, t)
         for t in (_electron_tensors(excited, j_excited, k) for k in range(4))

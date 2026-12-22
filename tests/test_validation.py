@@ -47,8 +47,8 @@ from alkalichi.susceptibility import (
 from alkalichi.table import build_chi_table
 from conftest import OWNER_TEMPERATURE as T_OWNER, OWNER_WAIST as WAIST
 from pytest import approx
-from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan
+from transfer_reference import to_rational
 
 WAISTS = (1.115e-3, 2.23e-3, 4.46e-3)  # m; owner waist halved and doubled
 FAR_DETUNINGS = (-5e9, -10e9, -20e9)  # Hz from F2_F3p; owner far-detuning set
@@ -323,11 +323,6 @@ class ZeemanClosed(NamedTuple):
     exchange: np.ndarray
 
 
-def _rational(value):
-    """Exact sympy Rational of a Fraction."""
-    return Rational(value.numerator, value.denominator)
-
-
 def _m_values(j):
     """Magnetic quantum numbers j, j - 1, ..., -j of angular momentum j."""
     return [j - k for k in range(int(2 * j) + 1)]
@@ -335,7 +330,7 @@ def _m_values(j):
 
 def _coupled_rows(j, shifts):
     """Rows <F m|m_J m_I> = <J m_J I m_I|F m>, F then m ascending; columns m_J outer, m_I inner."""
-    spin = _rational(RB87.nuclear_spin)
+    spin = to_rational(RB87.nuclear_spin)
     return np.array(
         [
             [
@@ -351,7 +346,7 @@ def _coupled_rows(j, shifts):
 
 def _electronic_dipole(q, j_excited):
     """<J m_J|d_q|J' m_J'> = <J m_J|J' m_J'; 1 q> in units of <J||er||J'> (Steck eq. 34, J level)."""
-    j = _rational(GROUND_J)
+    j = to_rational(GROUND_J)
     return np.array(
         [
             [
@@ -378,8 +373,8 @@ def _exchange_map(ground):
 def _zeeman_closed():
     """Rb87 D2 dipoles, jumps, energies and exchange map from the |m_J, m_I> states."""
     line = RB87.lines["D2"]
-    j_excited = _rational(line.excited_j)
-    ground = _coupled_rows(_rational(GROUND_J), RB87.ground_shift)
+    j_excited = to_rational(line.excited_j)
+    ground = _coupled_rows(to_rational(GROUND_J), RB87.ground_shift)
     excited = _coupled_rows(j_excited, line.excited_shift)
     nuclear_eye = np.eye(int(2 * RB87.nuclear_spin) + 1)
     dipole = {

@@ -42,10 +42,10 @@ from typing import NamedTuple
 
 import numpy as np
 from jax import tree_util
-from sympy import Rational
-from sympy.physics.wigner import clebsch_gordan
+from scipy.sparse import csr_array
 
-from alkalichi.basis import Basis, Level, _to_rational
+from alkalichi.angular import clebsch_gordan
+from alkalichi.basis import Basis, Level
 from alkalichi.constants import (
     GROUND_J,
     ISOTOPES,
@@ -59,6 +59,7 @@ ELECTRON_SPIN_CASIMIR = (
     0.75  # dimensionless; S(S+1) for S = 1/2, Happer form S.rho.S - 3/4 rho
 )
 IMAG_TOLERANCE = 1e-9  # relative; W L V must be real for a Hermiticity-preserving L
+NOISE_RTOL = 1e-14  # relative; rounding residues of W L V are below 6e-17 of a term's scale, its smallest true entry is above 2e-8 (Rb87 and Rb85, D1 and D2, Zeeman basis)
 # Dimensionless; notes/research/collisions.md: default ground coherence factor (6I+1)/(8I+4).
 COHERENCE_NUMERATOR_SLOPE = 6.0
 COHERENCE_NUMERATOR_OFFSET = 1.0
@@ -156,33 +157,18 @@ tree_util.register_dataclass(
 )  # a pytree, so that jitted functions take it as an argument (pumping._node_map, pumping._zero_nodes)
 
 
-def _fill_pair(
-    v: np.ndarray, w: np.ndarray, n: int, pair: tuple[int, int], k: int
-) -> None:
-    """Fill the Re and Im columns of V and rows of W for the pair (i, j) at index k."""
-    i, j = pair
-    ij = i * n + j
-    ji = j * n + i
-    v[ij, k] = v[ji, k] = 1
-    v[ij, k + 1] = 1j
-    v[ji, k + 1] = -1j
-    w[k, ij] = w[k, ji] = 0.5
-    w[k + 1, ij] = -0.5j
-    w[k + 1, ji] = 0.5j
-
-
-def hermitian_maps(n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Return (V, W), complex (n*n, n*n), mapping real coordinates x to vec(rho) and back."""
-    v = np.zeros((n * n, n * n), dtype=complex)
-    w = np.zeros((n * n, n * n), dtype=complex)
-    for i in range(n):
-        v[i * n + i, i] = 1
-        w[i, i * n + i] = 1
-    k = n
-    for i in range(n):
-        for j in range(i + 1, n):
-            _fill_pair(v, w, n, (i, j), k)
-            k += 2
+def hermitian_maps(n: int) -> tuple[csr_array, csr_array]:
+    """Return (V, W), sparse complex (n*n, n*n), mapping real coordinates x to vec(rho) and back."""
+    i, j = np.triu_indices(n, 1)
+    population = np.arange(n)
+    k = n + 2 * np.arange(i.size)  # Re rho_ij; Im rho_ij follows
+    ij, ji = i * n + j, j * n + i
+    vec = np.concatenate([population * (n + 1), ij, ji, ij, ji])
+    x = np.concatenate([population, k, k, k + 1, k + 1])
+    sizes = [n, i.size, i.size, i.size, i.size]
+    shape = (n * n, n * n)
+    v = csr_array((np.repeat([1, 1, 1, 1j, -1j], sizes), (vec, x)), shape=shape)
+    w = csr_array((np.repeat([1, 0.5, 0.5, -0.5j, 0.5j], sizes), (x, vec)), shape=shape)
     return v, w
 
 
@@ -201,8 +187,12 @@ def dissipator(jump: np.ndarray) -> np.ndarray:
     )
 
 
-def to_real(sup: np.ndarray, v: np.ndarray, w: np.ndarray) -> np.ndarray:
+def to_real(sup: np.ndarray, v: csr_array, w: csr_array) -> np.ndarray:
     """Restrict a complex superoperator to the real coordinates x.
+
+    Entries of modulus at most NOISE_RTOL times the largest (at least 1) are rounding
+    residues and are zeroed, so that the sparsity pattern of the native plans holds true
+    couplings only.
 
     Raises:
         ValueError: If the restricted superoperator is not real within IMAG_TOLERANCE.
@@ -212,7 +202,7 @@ def to_real(sup: np.ndarray, v: np.ndarray, w: np.ndarray) -> np.ndarray:
     if np.max(np.abs(r.imag)) > IMAG_TOLERANCE * scale:
         raise ValueError("superoperator does not preserve Hermiticity")
     else:
-        return r.real
+        return np.where(np.abs(r.real) > NOISE_RTOL * scale, r.real, 0.0)
 
 
 def _coherence_mask(n: int, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
@@ -294,7 +284,7 @@ def trapping_complex(basis: Basis, line: str) -> np.ndarray:
     return np.array(groups)
 
 
-def emission_rows(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
+def emission_rows(basis: Basis, line: str, v: csr_array) -> np.ndarray:
     """Real rows (n_F, n*n), ascending F, giving the decay into ground F per unit Gamma of the line.
 
     Row F is Tr[A_F rho] with A_F = sum_J J^T P_F J over the line's decay jumps J, so that
@@ -310,7 +300,7 @@ def emission_rows(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
     return np.array(rows)
 
 
-def component_readouts(basis: Basis, line: str, v: np.ndarray) -> np.ndarray:
+def component_readouts(basis: Basis, line: str, v: csr_array) -> np.ndarray:
     """Complex readout rows (n_F, n*n), ascending F, of the lines F' -> F of each ground F.
 
     Row F gives sum_(g in F, e) mu_ge rho_eg with the dipole along the quantisation axis
@@ -412,7 +402,7 @@ def _projector(n: int, indices: np.ndarray) -> np.ndarray:
 
 
 def _line_readout(
-    basis: Basis, line: str, dipole: np.ndarray, v: np.ndarray
+    basis: Basis, line: str, dipole: np.ndarray, v: csr_array
 ) -> np.ndarray:
     """Complex row giving sum_ge mu_ge rho_eg for one line, mu_ge = dipole[g, e]."""
     n = basis.energy.size
@@ -538,19 +528,14 @@ def _dephasing_mask(basis: Basis, line: str) -> np.ndarray:
     return mask
 
 
-def _uncoupled_states(nuclear_spin: Fraction) -> list[tuple[Rational, Rational]]:
+def _uncoupled_states(nuclear_spin: Fraction) -> list[tuple[Fraction, Fraction]]:
     """Uncoupled (m_I, m_S) pairs: m_I = I..-I, each with m_S = +1/2 then -1/2."""
-    spin = _to_rational(nuclear_spin)
-    m_i_values = [spin - k for k in range(int(2 * spin) + 1)]
-    return [
-        (m_i, m_s)
-        for m_i in m_i_values
-        for m_s in (_to_rational(GROUND_J), -_to_rational(GROUND_J))
-    ]
+    m_i_values = [nuclear_spin - k for k in range(int(2 * nuclear_spin) + 1)]
+    return [(m_i, m_s) for m_i in m_i_values for m_s in (GROUND_J, -GROUND_J)]
 
 
 def _uncoupled_spin_operators(
-    states: list[tuple[Rational, Rational]],
+    states: list[tuple[Fraction, Fraction]],
 ) -> tuple[np.ndarray, np.ndarray]:
     """Electron S_+ and S_z in the uncoupled basis; S_+ couples each (m_I, +1/2) to (m_I, -1/2)."""
     dim = len(states)
@@ -561,23 +546,15 @@ def _uncoupled_spin_operators(
 
 
 def _coupling_matrix(
-    basis: Basis, states: list[tuple[Rational, Rational]]
+    basis: Basis, states: list[tuple[Fraction, Fraction]]
 ) -> np.ndarray:
     """Clebsch-Gordan rows <S m_S, I m_I | F m>: one per ground Zeeman level, columns in the uncoupled basis; the electron spin is coupled first, then the nucleus, as in the dipoles (Steck eqs. 35-36)."""
-    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
+    spin = ISOTOPES[basis.isotope].nuclear_spin
     u = np.zeros((basis.ground.size, len(states)))
     for row, index in enumerate(basis.ground):
         label = basis.labels[index]
         for col, (m_i, m_s) in enumerate(states):
-            coupling = clebsch_gordan(
-                _to_rational(GROUND_J),
-                spin,
-                Rational(label.f),
-                m_s,
-                m_i,
-                Rational(label.m),
-            )
-            u[row, col] = float(coupling)
+            u[row, col] = clebsch_gordan(GROUND_J, spin, label.f, m_s, m_i, label.m)
     return u
 
 
@@ -722,15 +699,15 @@ def _coupled_tensors(f_row: int, f_column: int, rank: int) -> np.ndarray:
             b = a - f_row + f_column - q  # m2 = m1 - q
             if 0 <= b <= 2 * f_column:
                 m_a, m_b = a - f_row, b - f_column
-                out[q + rank, a, b] = (-1) ** (f_column - m_b) * float(
-                    clebsch_gordan(f_row, f_column, rank, m_a, -m_b, q)
+                out[q + rank, a, b] = (-1) ** (f_column - m_b) * clebsch_gordan(
+                    f_row, f_column, rank, m_a, -m_b, q
                 )
     return out
 
 
 def _kernel_tensors(
     basis: Basis, line: str, kernel: TransferKernel
-) -> tuple[np.ndarray, dict[tuple[int, int], int]]:
+) -> tuple[csr_array, dict[tuple[int, int], int]]:
     """Every T^k_q(pair) of the kernel embedded in vec(rho), (n_components, n*n), and the row of q = -k per (k, pair)."""
     n = basis.energy.size
     members = _level_members(basis, line)
@@ -747,7 +724,7 @@ def _kernel_tensors(
                         tensor
                     )
                     rows.append(embedded.reshape(-1))
-    return np.array(rows), first
+    return csr_array(np.array(rows)), first
 
 
 def transfer_kernel_complex(
@@ -782,16 +759,21 @@ def transfer_kernel_complex(
     out_row = np.array([first[(k, o)] for k, o in zip(rank, out_pair, strict=True)])
     in_row = np.array([first[(k, i)] for k, i in zip(rank, in_pair, strict=True)])
     n_powers = kernel.coefficients.shape[0]
-    weights = np.zeros((n_powers, len(levels), len(tensors), len(tensors)), complex)
+    n_tensors = tensors.shape[0]
+    weights = np.zeros((n_powers, len(levels), n_tensors, n_tensors), complex)
     weights[:, part[entry], out_row[entry] + q, in_row[entry] + q] = (
         kernel.coefficients[:, entry]
     )
-    out = tensors.T @ weights.reshape(-1, *weights.shape[2:]) @ tensors
-    return out
+    return np.array(
+        [
+            tensors.T @ (term @ tensors)
+            for term in weights.reshape(-1, n_tensors, n_tensors)
+        ]
+    )
 
 
 def transfer_rows(
-    basis: Basis, line: str, v: np.ndarray, fine_structure: bool = False
+    basis: Basis, line: str, v: csr_array, fine_structure: bool = False
 ) -> np.ndarray:
     """Real mean-field rows (n_levels, n*n): Tr[P_l rho] per level of transfer_levels."""
     return np.array(
@@ -804,23 +786,13 @@ def transfer_rows(
 
 def _manifold_coupling(basis: Basis, members: np.ndarray, j: Fraction) -> np.ndarray:
     """<J m_J, I m_I | F m> of each level |F m> of a manifold of electronic J, (len(members), (2J+1)(2I+1)), columns m_J major, both descending (as _uncoupled_states)."""
-    spin = _to_rational(ISOTOPES[basis.isotope].nuclear_spin)
-    electronic = _to_rational(j)
-    m_j = [electronic - k for k in range(int(2 * electronic) + 1)]
+    spin = ISOTOPES[basis.isotope].nuclear_spin
+    m_j = [j - k for k in range(int(2 * j) + 1)]
     m_i = [spin - k for k in range(int(2 * spin) + 1)]
     return np.array(
         [
             [
-                float(
-                    clebsch_gordan(
-                        electronic,
-                        spin,
-                        Rational(basis.labels[i].f),
-                        a,
-                        b,
-                        Rational(basis.labels[i].m),
-                    )
-                )
+                clebsch_gordan(j, spin, basis.labels[i].f, a, b, basis.labels[i].m)
                 for a in m_j
                 for b in m_i
             ]
@@ -1040,7 +1012,7 @@ def check_fine_structure_basis(basis: Basis) -> None:
 
 
 def fine_structure_terms(
-    basis: Basis, self_broadening: np.ndarray, v: np.ndarray, w: np.ndarray
+    basis: Basis, self_broadening: np.ndarray, v: csr_array, w: csr_array
 ) -> np.ndarray:
     """Real fine-structure terms of transfer[TRANSFER_LINE], (FINE_STRUCTURE_TERMS, n*n, n*n).
 
@@ -1056,8 +1028,8 @@ def _transfer_terms(
     basis: Basis,
     line: str,
     transfer_kernel: TransferKernel,
-    v: np.ndarray,
-    w: np.ndarray,
+    v: csr_array,
+    w: csr_array,
     fine_structure: np.ndarray | None,
 ) -> np.ndarray:
     """Real transfer terms of line: the kernel's, then fine_structure's (None for none)."""

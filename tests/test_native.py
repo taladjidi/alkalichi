@@ -47,14 +47,14 @@ from conftest import (
 
 # Rb87 D2 Zeeman live order of the 6-term reduced pattern (53 live states), frozen from the reduction.
 ZEEMAN_ORDER = (
-    11, 5, 23, 25, 24, 26, 41, 10, 42, 12, 27, 29, 50, 28, 30, 8, 49, 37, 39, 48, 14, 38, 40, 7, 47, 13,
-    35, 46, 19, 17, 33, 31, 52, 22, 2, 1, 4, 20, 18, 0, 6, 3, 9, 15, 16, 21, 32, 34, 36, 43, 44, 45, 51,
+    11, 5, 23, 25, 24, 26, 41, 10, 42, 12, 29, 27, 14, 39, 37, 30, 28, 8, 49, 50, 40, 38, 7, 47, 48, 13,
+    35, 17, 19, 21, 31, 33, 22, 36, 18, 20, 1, 32, 6, 0, 2, 34, 3, 4, 9, 15, 16, 43, 44, 45, 46, 51, 52,
 )  # fmt: skip
 OMEGAS = (1e7, 1e9)  # rad/s
 AK_PLAN_ERROR = 5  # ak_status AK_E_PLAN in backend.h
 AK_SHAPE_ERROR = 1  # ak_status AK_E_SHAPE in backend.h
 ZEEMAN_SIZE = 53  # reduced Rb87 D2 Zeeman system, states
-ZEEMAN_NNZ = 355  # nonzeros of the reduced Rb87 D2 Zeeman pattern
+ZEEMAN_NNZ = 307  # nonzeros of the reduced Rb87 D2 Zeeman pattern
 UNREDUCED_SIZE = 106  # unreduced Rb87 D2 Zeeman system, states
 TABLE_INDICES = (
     0,
