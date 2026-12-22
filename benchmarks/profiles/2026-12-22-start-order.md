@@ -41,8 +41,10 @@ Gauss-Hermite mesh), the trapped one 6. The trapped march closes each slab in se
 | radial, 512 nodes, 2 mm slabs, 0.5 W | metal | 7792 | 7026 | −10 % |
 | trapped, 256², 4 mm slabs | native | 21409 | 21251 | −1 % |
 | trapped, 256², 4 mm slabs | metal | 25589 | 25532 | 0 % |
+| trapped, 256², 8 mm slabs | native | 18029 | 18039 | 0 % |
+| trapped, 256², 8 mm slabs | metal | 18889 | 18892 | 0 % |
 
-At 2048 nodes the radial counts are the same within 2 %. The last slab's χ differs between the two starts by at most 2.3e-5 of the contrast.
+At 2048 nodes the radial counts are the same within 2 %. The last slab's χ differs between the two starts by at most 3.0e-5 of the contrast.
 
 Picking the order slab by slab, from each order's miss on the intensity itself, gains nothing over this fixed rule on the same marches.
 
