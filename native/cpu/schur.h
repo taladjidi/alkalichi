@@ -1,11 +1,12 @@
 #ifndef ALKALICHI_CPU_SCHUR_H
 #define ALKALICHI_CPU_SCHUR_H
 
-// Real Schur form of the reduced k x k matrix of the pole setup (N3, poles.cpp schur_form), on
-// the calling thread. Ports of LAPACK 3.12.1 dgehd2 (with dlarfg) and dlahqr (with dlanv2), for
-// wantt = wantz = true and the whole matrix (ilo = 1, ihi = n), carrying an nz x n block of rows
-// instead of a full Z. In the library, so that no reflector of these 17 x 17 problems goes through
-// a call to the BLAS and LAPACK of SciPy (Accelerate or OpenBLAS). Matrices are column-major.
+// Real Schur form of the reduced k x k matrix of the pole setup (N3, poles.cpp schur_form), and
+// the eigenvalues of the k x k pumping generators (pumping.cpp growth_rate), on the calling thread.
+// Ports of LAPACK 3.12.1 dgehd2 (with dlarfg) and dlahqr (with dlanv2), for wantt = wantz = true
+// and the whole matrix (ilo = 1, ihi = n), carrying an nz x n block of rows instead of a full Z. In
+// the library, so that no reflector of these 17 x 17 problems goes through a call to the BLAS and
+// LAPACK of SciPy (Accelerate or OpenBLAS). Matrices are column-major.
 
 #include <limits>
 

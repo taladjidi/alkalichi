@@ -93,6 +93,7 @@ TWO_BEAM_RESOLUTION = (
 FLUID_INTENSITY_MIN = 1e2  # W/m^2; lowest positive fluid node, 1.7e-4 of the 6.0e5 W/m^2 peak (5 W, 2.3 mm)
 DEFECT_INTENSITY_MIN = 1e1  # W/m^2; lowest positive defect node, 4e-7 of the 2.5e7 W/m^2 peak (140 mW, 60 um)
 DEFECT_INTENSITY_MAX = 3e7  # W/m^2; above the 2.5e7 W/m^2 peak of 140 mW at 60 um
+TWO_BEAM_BATCH_NODES = 8  # fluid nodes per native call: their buffers take 0.5 GB at 829 classes, the table 2
 TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
 PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
 TWO_BEAM_CACHE_SIZE = 2  # tables build_two_beam_table keeps in memory; the radial fit's is 0.8 GB (32 nodes per decade, fluid to 3e6 and defect to 3e8 W/m^2) and it alternates two
@@ -473,16 +474,25 @@ def _split_nodes(rabi, split, factors, *, edge: bool) -> tuple[Any, Any]:
 def _native_split_nodes(rabi, split, factors) -> tuple[np.ndarray, np.ndarray]:
     """elimination.native_nodes, with the plain Schur complement (K = 1) on the items whose generator grows.
 
-    The kernel returns every item's growth rate; the growing items alone are computed again, with K = 1.
+    On a lone block the kernel itself does it, item by item, from the same factored S_O. The
+    blocks of a pair take the same K: their growing items are computed again, with K = 1.
 
     Raises:
         RuntimeError: If a generator still has an eigenvalue above GROWTH_RATE_LIMIT (a non-finite
             generator counts as growing).
     """
     rabi = np.asarray(rabi, dtype=float)
-    generator, rows, growth = elimination.native_nodes(rabi, factors, split.blocks)
+    alone = len(split.blocks) == 1
+    generator, rows, growth = elimination.native_nodes(
+        rabi,
+        factors,
+        split.blocks,
+        growth_limit=GROWTH_RATE_LIMIT if alone else np.inf,
+    )
     bad = growth > GROWTH_RATE_LIMIT
-    if bad.any():
+    if alone:
+        _check_growth(int(bad.sum()))
+    elif bad.any():
         nodes = np.flatnonzero(bad.any(axis=1))
         plain, plain_rows, growth = elimination.native_nodes(
             rabi[nodes], factors, split.blocks, plain=bad[nodes]
@@ -1362,6 +1372,52 @@ def _two_beam_grid(
     return tuple(out)
 
 
+def _two_beam_batches(pairs: np.ndarray, split, factors) -> tuple[np.ndarray, ...]:
+    """_two_beam_pairs from the packed_class_factors, TWO_BEAM_BATCH_NODES fluid nodes at a time.
+
+    Each batch goes straight into the grid's arrays: the kernel's buffers are read-only, and those
+    of the whole grid would take the table's memory a second time.
+    """
+    shape = (*pairs.shape[:2], len(factors[0]), len(split.reps))
+    grid = (
+        np.empty((*shape, shape[-1])),
+        np.empty(shape, dtype=complex),
+        np.empty(shape, dtype=complex),
+        np.empty(shape),
+    )
+    for start in range(0, len(pairs), TWO_BEAM_BATCH_NODES):
+        batch = pairs[start : start + TWO_BEAM_BATCH_NODES]
+        local = _two_beam_nodes(batch.reshape(-1, 2), split, factors, edge=True)
+        for whole, part in zip(grid, local, strict=True):
+            whole[start : start + len(batch)] = np.reshape(
+                part, (*batch.shape[:2], *whole.shape[2:])
+            )
+    return grid
+
+
+def _two_beam_pairs(pairs: np.ndarray, split, **kwargs) -> tuple[np.ndarray, ...]:
+    """The TwoBeamPumping of every Rabi pair of the grid (n_f, n_d, 2), writable (n_f, n_d, ...).
+
+    The native kernel takes edge and interior nodes alike; the other paths compile a map for each.
+    """
+    if split is not None and native.available():
+        packed = elimination.packed_class_factors(split.blocks, kwargs["detunings"])
+        return _two_beam_batches(pairs, split, packed)
+    else:
+        factors = (
+            None
+            if split is None
+            else elimination.all_class_factors(split.blocks, kwargs["detunings"])
+        )
+        edge_pairs = np.concatenate([pairs[0, :], pairs[1:, 0]])
+        interior_pairs = pairs[1:, 1:].reshape(-1, 2)
+        edge, interior = (
+            _two_beam_nodes(jnp.asarray(p), split, factors, edge=e, **kwargs)
+            for p, e in ((edge_pairs, True), (interior_pairs, False))
+        )
+        return _two_beam_grid(edge, interior, pairs.shape[:2])
+
+
 def _two_beam_basis(basis: Basis | None) -> Basis:
     """basis, or the Rb87 basis of both lines at TWO_BEAM_RESOLUTION.
 
@@ -1577,8 +1633,6 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
     ]
     fluid_rabi, defect_rabi = np.meshgrid(*rabi, indexing="ij")
     pairs = np.stack([fluid_rabi, defect_rabi], axis=-1)
-    edge_pairs = np.concatenate([pairs[0, :], pairs[1:, 0]])
-    interior_pairs = pairs[1:, 1:].reshape(-1, 2)
     kwargs = {
         "sup": sup,
         "detunings": jnp.stack(
@@ -1615,23 +1669,16 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
         kwargs["ground_relaxation"],
         reduce=True,
     )
-    factors = (
-        None
-        if split is None
-        else elimination.all_class_factors(split.blocks, kwargs["detunings"])
-    )
-    edge, interior = (
-        _two_beam_nodes(jnp.asarray(p), split, factors, edge=e, **kwargs)
-        for p, e in ((edge_pairs, True), (interior_pairs, False))
-    )
-    generator, fluid_readout, defect_readout, trace = _two_beam_grid(
-        edge, interior, pairs.shape[:2]
+    generator, fluid_readout, defect_readout, trace = _two_beam_pairs(
+        pairs, split, **kwargs
     )
     scale = {
         line: float(chi_prefactor(rates[line].density, basis.reduced_dipole[line]))
         * weights
         for line in TWO_BEAM_LINES
     }
+    for line, rows in zip(TWO_BEAM_LINES, (fluid_readout, defect_readout), strict=True):
+        rows *= scale[line][:, None]
     thermal = np.asarray(sup.thermal[slow])
     if split is None:
         reps, orbit = (
@@ -1644,12 +1691,7 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
         fluid_intensities=nodes[0],
         defect_intensities=nodes[1],
         generator=generator,
-        readout={
-            line: scale[line][:, None] * rows
-            for line, rows in zip(
-                TWO_BEAM_LINES, (fluid_readout, defect_readout), strict=True
-            )
-        },
+        readout=dict(zip(TWO_BEAM_LINES, (fluid_readout, defect_readout), strict=True)),
         trace=trace,
         thermal=thermal[reps],
         source=local_rate * thermal[reps],

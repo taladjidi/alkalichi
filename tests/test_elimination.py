@@ -552,6 +552,18 @@ def test_native_split_nodes_is_the_jax_path(reduce):
     assert _deviation(rows, jax_rows) < SPLIT_RTOL
 
 
+def test_lone_block_is_on_the_table_coordinates_with_its_lines_apart():
+    """A lone block needs no projection, and its coherences are those of D2, then those of D1."""
+    split, _, _ = _native_setup(True)
+    (block,) = split.blocks
+    for side in (block.embed, block.project):
+        np.testing.assert_array_equal(side, np.eye(block.a.shape[-1]))
+    coupled = [np.asarray(t).any(axis=1) for t in block.d_oo[1:]]
+    line = np.argmax(coupled[: len(TWO_BEAM_LINES)], axis=0)
+    assert set(line) == {0, 1}
+    assert (np.diff(line) >= 0).all()
+
+
 @pytest.mark.skipif(not native.available(), reason="native extension not built")
 def test_native_growth_of_a_non_finite_generator_is_infinite():
     """NaN factors give a NaN generator: every growth is +inf, and the call does not raise."""
@@ -562,6 +574,18 @@ def test_native_growth_of_a_non_finite_generator_is_infinite():
     mode = np.full((rabi.shape[0], packed.shape[0]), native.PumpingMode.CORRECTED)
     growth = native.pumping_nodes(packed, rows_o, rabi, block.a.shape[-1], mode)[2]
     assert (growth == np.inf).all()
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@pytest.mark.parametrize("line", range(len(TWO_BEAM_LINES)))
+def test_native_growth_at_a_nan_rabi_frequency_is_infinite(line):
+    """A NaN on one line leaves zeros beside NaN in S_O: growth +inf on that node only, no zero pivot."""
+    split, factors, rabi = _native_setup(True)
+    broken = rabi.copy()
+    broken[0, line] = np.nan
+    growth = elimination.native_nodes(broken, factors, split.blocks)[2]
+    assert (growth[0] == np.inf).all()
+    assert np.isfinite(growth[1:]).all()
 
 
 @pytest.mark.skipif(not native.available(), reason="native extension not built")

@@ -79,7 +79,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 32  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 33  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -1417,6 +1417,7 @@ def pumping_nodes(
     rabi: np.ndarray,
     k: int,
     mode: np.ndarray,
+    growth_limit: float = np.inf,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per-item stage of elimination._block_pumping on one block, every class and node, one FFI call.
 
@@ -1429,12 +1430,13 @@ def pumping_nodes(
         rabi: Rabi frequencies per node and line, rad/s, [N, L].
         k: Slow coordinates of the block.
         mode: PumpingMode per node and class, int32 [N, V].
+        growth_limit: A CORRECTED item whose growth exceeds it, s^-1, is given as PLAIN instead.
 
     Returns:
-        Generator [N, V, k, k] and real rows [N, V, 2 (L + 1), k]: each readout per unit Omega
-        of its line, or its slope where that Omega is 0; growth [N, V]: largest real part of the
-        generator's eigenvalues, s^-1 (inf when the generator is not finite, -inf on a skipped
-        item).
+        The kernel's buffers, read-only: generator [N, V, k, k] and complex rows [N, V, L + 1, k],
+        each readout per unit Omega of its line, or its slope where that Omega is 0; growth
+        [N, V]: largest real part of the generator's eigenvalues, s^-1 (inf when the generator is
+        not finite, -inf on a skipped item).
 
     Raises:
         RuntimeError: If the library is not available.
@@ -1444,7 +1446,7 @@ def pumping_nodes(
     shapes = (
         jax.ShapeDtypeStruct((rabi.shape[0], factors.shape[0], k, k), jnp.float64),
         jax.ShapeDtypeStruct(
-            (rabi.shape[0], factors.shape[0], rows_o.shape[1], k), jnp.float64
+            (rabi.shape[0], factors.shape[0], rabi.shape[1] + 1, k), jnp.complex128
         ),
         jax.ShapeDtypeStruct((rabi.shape[0], factors.shape[0]), jnp.float64),
     )
@@ -1456,6 +1458,7 @@ def pumping_nodes(
                 np.asarray(rows_o),
                 np.asarray(rabi),
                 np.asarray(mode, dtype=np.int32),
+                growth_limit=np.float64(growth_limit),
             )
         return np.asarray(generator), np.asarray(rows), np.asarray(growth)
     except jax.errors.JaxRuntimeError as error:

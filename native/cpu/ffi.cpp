@@ -124,11 +124,11 @@ bool valid_modes(const ffi::Buffer<ffi::S32>& mode) {
 }
 
 // factors [V, F], rows_o [n_o, R] (the column-major R x n_o rows), rabi [N, L], mode [N, V],
-// generator [N, V, k, k], rows [N, V, R, k], growth [N, V] with R = 2 (L + 1) and F =
+// generator [N, V, k, k], complex rows [N, V, L + 1, k], growth [N, V] with R = 2 (L + 1) and F =
 // pumping_factor_size(n_o, k, L): the shape of pumping_nodes, or an error.
 ffi::Error pumping_shape(const ffi::Buffer<ffi::F64>& factors, const ffi::Buffer<ffi::F64>& rows_o,
                          const ffi::Buffer<ffi::F64>& rabi, const ffi::Buffer<ffi::S32>& mode,
-                         ffi::ResultBuffer<ffi::F64> generator, ffi::ResultBuffer<ffi::F64> rows,
+                         ffi::ResultBuffer<ffi::F64> generator, ffi::ResultBuffer<ffi::C128> rows,
                          ffi::ResultBuffer<ffi::F64> growth, PumpingShape& shape) {
     const auto f = factors.dimensions();
     const auto o = rows_o.dimensions();
@@ -149,10 +149,10 @@ ffi::Error pumping_shape(const ffi::Buffer<ffi::F64>& factors, const ffi::Buffer
     if (!ranks || o[1] != n_rows ||
         f[1] != pumping_factor_size(shape.n_o, shape.k, shape.n_lines) || m[0] != r[0] ||
         m[1] != f[0] || g[0] != r[0] || g[1] != f[0] || g[3] != g[2] || w[0] != r[0] ||
-        w[1] != f[0] || w[2] != n_rows || w[3] != g[2] || t[0] != r[0] || t[1] != f[0]) {
+        w[1] != f[0] || w[2] != shape.n_lines + 1 || w[3] != g[2] || t[0] != r[0] || t[1] != f[0]) {
         return ffi::Error(ffi::ErrorCode::kInvalidArgument,
                           "alkalichi_cpu_pumping: expected factors [V,F], rows_o [n_o,2(L+1)], "
-                          "rabi [N,L], mode [N,V], generator [N,V,k,k], rows [N,V,2(L+1),k], "
+                          "rabi [N,L], mode [N,V], generator [N,V,k,k], rows [N,V,L+1,k], "
                           "growth [N,V]");
     } else if (!valid_modes(mode)) {
         return ffi::Error(ffi::ErrorCode::kInvalidArgument,
@@ -165,22 +165,18 @@ ffi::Error pumping_shape(const ffi::Buffer<ffi::F64>& factors, const ffi::Buffer
 // pumping_nodes on one thread per physical core.
 ffi::Error pumping_impl(ffi::Buffer<ffi::F64> factors, ffi::Buffer<ffi::F64> rows_o,
                         ffi::Buffer<ffi::F64> rabi, ffi::Buffer<ffi::S32> mode,
-                        ffi::ResultBuffer<ffi::F64> generator, ffi::ResultBuffer<ffi::F64> rows,
-                        ffi::ResultBuffer<ffi::F64> growth) {
+                        ffi::ResultBuffer<ffi::F64> generator, ffi::ResultBuffer<ffi::C128> rows,
+                        ffi::ResultBuffer<ffi::F64> growth, double growth_limit) {
     PumpingShape shape;
     ffi::Error error = pumping_shape(factors, rows_o, rabi, mode, generator, rows, growth, shape);
-    const ak_lapack* lapack = lapack_routines();
     if (error.failure()) {
         return error;
-    } else if (lapack == nullptr) {
-        return ffi::Error(ffi::ErrorCode::kFailedPrecondition,
-                          "alkalichi_cpu_pumping: LAPACK routines are not bound");
     } else {
         try {
             const int64_t item =
                 pumping_nodes(shape, factors.typed_data(), rows_o.typed_data(), rabi.typed_data(),
-                              mode.typed_data(), generator->typed_data(), rows->typed_data(),
-                              growth->typed_data(), *lapack, Pool::physical_cores());
+                              mode.typed_data(), growth_limit, generator->typed_data(),
+                              rows->typed_data(), growth->typed_data(), Pool::physical_cores());
             if (item >= 0) {
                 return ffi::Error(ffi::ErrorCode::kInvalidArgument,
                                   "alkalichi_cpu_pumping: zero pivot in S_O or K at item " +
@@ -235,6 +231,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(alkalichi_cpu_pumping, pumping_impl,
                                   .Arg<ffi::Buffer<ffi::F64>>()
                                   .Arg<ffi::Buffer<ffi::S32>>()
                                   .Ret<ffi::Buffer<ffi::F64>>()
+                                  .Ret<ffi::Buffer<ffi::C128>>()
                                   .Ret<ffi::Buffer<ffi::F64>>()
-                                  .Ret<ffi::Buffer<ffi::F64>>());
+                                  .Attr<double>("growth_limit"));
 #pragma GCC visibility pop

@@ -66,7 +66,8 @@ class Blocks(NamedTuple):
     Attributes:
         embed: The block's slow coordinates into the table's kept slow coordinates, (n_out, k).
         project: The table's kept slow coordinates onto the block's, (k, n_out): a generator g
-            of the block enters the table as embed g project, rows r as r project.
+            of the block enters the table as embed g project, rows r as r project. A lone block
+            is on the table's coordinates: both are the identity.
         a: Omega-free slow-slow terms, (1 + n_lines + n_extra, k, k).
         b_e: Omega-free slow-E terms, (1 + n_lines + n_extra, k, n_e).
         c_e: Omega-free E-slow terms, (1 + n_lines + n_extra, n_e, k).
@@ -341,24 +342,32 @@ def _project(
     free: Sequence[np.ndarray],
     rabi: Sequence[np.ndarray],
     rows: Sequence[np.ndarray],
+    *,
+    alone: bool,
 ) -> Blocks:
-    """Blocks of one transform (columns on x) from the kept (reps, orbit), the terms and the rows."""
+    """Blocks of one transform (columns on x) from the kept (reps, orbit), the terms and the rows; alone: the split's only block."""
     t_s, t_e, t_o = transform
     reps, orbit = kept
     on_slow = t_s[slow].toarray()
+    embed, project = on_slow[reps], on_slow.T @ orbit
+    if alone:  # the table's coordinates: their dual basis on the left, their basis on the right
+        left, right = t_s @ sparse.csc_array(embed.T), t_s @ sparse.csc_array(project)
+        embed = project = np.eye(len(reps))
+    else:
+        left = right = t_s
     return Blocks(
-        embed=jnp.asarray(on_slow[reps]),
-        project=jnp.asarray(on_slow.T @ orbit),
-        a=_stack(free, t_s, t_s),
-        b_e=_stack(free, t_s, t_e),
-        c_e=_stack(free, t_e, t_s),
+        embed=jnp.asarray(embed),
+        project=jnp.asarray(project),
+        a=_stack(free, left, right),
+        b_e=_stack(free, left, t_e),
+        c_e=_stack(free, t_e, right),
         d_ee=_stack(free, t_e, t_e),
         d_oo=_stack(free, t_o, t_o),
         r_oe=_stack(rabi, t_o, t_e),
         r_eo=_stack(rabi, t_e, t_o),
-        r_os=_stack(rabi, t_o, t_s),
-        r_so=_stack(rabi, t_s, t_o),
-        rows_s=jnp.asarray(np.stack([t_s.T @ r for r in rows])),
+        r_os=_stack(rabi, t_o, right),
+        r_so=_stack(rabi, left, t_o),
+        rows_s=jnp.asarray(np.stack([right.T @ r for r in rows])),
         rows_e=jnp.asarray(np.stack([t_e.T @ r for r in rows])),
         rows_o=jnp.asarray(np.stack([t_o.T @ r for r in rows])),
     )
@@ -381,6 +390,12 @@ def _feed(terms: Sequence[np.ndarray], rows: np.ndarray) -> None:
     n_x = rows.shape[-1]
     for term, fed in zip(terms, rows, strict=True):
         term[n_x:, :n_x] = fed
+
+
+def _by_line(odd: np.ndarray, detuning: Sequence[np.ndarray]) -> np.ndarray:
+    """odd, the coherences of each line together: whole blocks of S_O's terms are then zero, which the native kernel skips."""
+    owned = [t[odd].any(axis=1) for t in detuning]
+    return odd[np.argsort(np.argmax(owned, axis=0), kind="stable")]
 
 
 def fast_split(
@@ -439,7 +454,7 @@ def fast_split(
         _feed(free[:1], counters.rate[None])
         _feed(rabi, counters.rabi)
     even = fast[~optical[fast]]
-    odd = fast[optical[fast]]
+    odd = _by_line(fast[optical[fast]], free[1 : 1 + len(lines)])
     if optical[slow].any() or not _is_split(
         free, rabi, np.concatenate([slow, even]), odd
     ):
@@ -450,7 +465,10 @@ def fast_split(
             p, thermal.size, slow, even, odd, reduce, [*rows, thermal]
         )
         blocks = (
-            _project(t, slow, (reps, orbit), free, rabi, rows) for t in transforms
+            _project(
+                t, slow, (reps, orbit), free, rabi, rows, alone=len(transforms) == 1
+            )
+            for t in transforms
         )
         return Split(tuple(blocks), reps, orbit)
 
@@ -696,9 +714,18 @@ def _packed_factors(factors: ClassFactors) -> np.ndarray:
         _real_rows(f.rows_s, axis=1),
         rex,
     )
-    return np.concatenate(
-        [_column_major(m).reshape(n_velocity, -1) for m in fields], axis=1
-    )
+    ends = np.cumsum([m[0].size for m in fields])
+    packed = np.empty((n_velocity, ends[-1]))
+    for m, end in zip(fields, ends, strict=True):  # one field's copy at a time
+        packed[:, end - m[0].size : end] = _column_major(m).reshape(n_velocity, -1)
+    return packed
+
+
+def packed_class_factors(
+    split: tuple[Blocks, ...], detunings
+) -> tuple[np.ndarray, ...]:
+    """all_class_factors in the kernel's layout, for several native_nodes calls: the unpacked ones are freed."""
+    return tuple(_packed_factors(f) for f in all_class_factors(split, detunings))
 
 
 def _modes(plain, shape: tuple[int, int]) -> np.ndarray:
@@ -712,33 +739,47 @@ def _modes(plain, shape: tuple[int, int]) -> np.ndarray:
 
 
 def native_nodes(
-    rabi, factors: Sequence[ClassFactors], split: Sequence[Blocks], plain=None
+    rabi,
+    factors: Sequence[ClassFactors | np.ndarray],
+    split: Sequence[Blocks],
+    plain=None,
+    growth_limit: float = np.inf,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """node_map through native.pumping_nodes: a line whose Omega is exactly 0 takes its slope.
 
     Args:
         rabi: Rabi frequencies per node and line, rad/s, (n_nodes, n_lines).
-        factors: all_class_factors of split.
+        factors: all_class_factors or packed_class_factors of split.
         split: Split.blocks of fast_split.
         plain: None, or bool (n_nodes, n_velocity): the items computed with K = 1, the others
             skipped (zeros, growth -inf).
+        growth_limit: Growth of a block's generator, s^-1, above which the block is computed with
+            K = 1. Only for a lone block: two blocks of an item take the same K.
 
     Returns:
-        Numpy arrays: generator (n_nodes, n_velocity, n_out, n_out), complex rows (n_nodes,
-        n_velocity, n_lines + 1, n_out), as node_map, and growth (n_nodes, n_velocity), the
-        largest real part of the generator's eigenvalues over the blocks, s^-1.
+        Numpy arrays, those of the kernel (read-only) for a lone block: generator (n_nodes,
+        n_velocity, n_out, n_out), complex rows (n_nodes, n_velocity, n_lines + 1, n_out), as
+        node_map, and growth (n_nodes, n_velocity), the largest real part of the generator's
+        eigenvalues over the blocks, s^-1.
     """
     rabi = np.asarray(rabi, dtype=float)
-    n_rows = rabi.shape[1] + 1
-    generator, rows, growth = 0.0, 0.0, -np.inf
+    nodes = []
     for f, b in zip(factors, split, strict=True):
         k = b.a.shape[-1]
         rows_o = np.ascontiguousarray(_real_rows(np.asarray(b.rows_o), axis=0).T)
-        packed = _packed_factors(f)
+        packed = f if isinstance(f, np.ndarray) else _packed_factors(f)
         mode = _modes(plain, (rabi.shape[0], packed.shape[0]))
-        g, r, rate = native.pumping_nodes(packed, rows_o, rabi, k, mode)
-        embed, project = np.asarray(b.embed), np.asarray(b.project)
-        generator = generator + embed @ g @ project
-        rows = rows + (r[..., :n_rows, :] + 1j * r[..., n_rows:, :]) @ project
-        growth = np.maximum(growth, rate)
-    return np.asarray(generator), np.asarray(rows), np.asarray(growth)
+        nodes.append(native.pumping_nodes(packed, rows_o, rabi, k, mode, growth_limit))
+    if len(split) == 1:
+        return nodes[0]
+    else:
+        embed, project = (
+            [np.asarray(m) for m in side]
+            for side in zip(*((b.embed, b.project) for b in split), strict=True)
+        )
+        generators, rows, growth = zip(*nodes, strict=True)
+        return (
+            sum(e @ g @ p for e, g, p in zip(embed, generators, project, strict=True)),
+            sum(r @ p for r, p in zip(rows, project, strict=True)),
+            np.maximum.reduce(growth),
+        )
