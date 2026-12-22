@@ -1690,7 +1690,7 @@ def box_deviation(
     medium: "NonlocalMedium | TwoBeamMedium",
     deviation: Array | np.ndarray | cuda.DeviceArray,
 ) -> Array:
-    """Delta of a state on the medium's box, (n_velocity, n_g, *box_shape), from any method's form.
+    """Delta of a state on the medium's box, ``(n_velocity, n_g, *box_shape)``, from any method's form.
 
     Args:
         medium: The medium the state was solved on.
