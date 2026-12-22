@@ -74,7 +74,7 @@ extern "C" {
      (benchmarks/profiles/2026-12-03-metal-solve.md, "Fine readout"), at factor 1 too: not ak_slab_solve's chi bit
      for bit, as the CPU entry's is. The slab keeps the readout's buffers (about
      n_e (Wx + 5)(Wy + 5) 4 bytes, the 32 MB tile and 12 bytes per fine pixel) until it is destroyed.
-   - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel (the box transform is real).
+   - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel: the box transforms two populations at once, one in the real part and one in the imaginary part.
    Errors as backend.h, and AK_E_DEVICE for no Metal device or a failed command buffer, AK_E_PLAN for a VkFFT or Metal
    compiler failure, AK_E_MEMORY when a buffer cannot be had; a CPU slab call's status is returned as is. */
 #define AK_METAL_REFINEMENTS 3 /* correction solves per class at most */

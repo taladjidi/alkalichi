@@ -65,6 +65,10 @@ std::vector<int32_t> packed_indices(const SlabTables& s);
 // The box pixel of each packed index: the inverse of packed_indices.
 std::vector<int32_t> box_indices(const SlabTables& s);
 
+// The scaled rfft2 multiplier [Bx][half] on the full grid [Bx][By]: m(x, j) for j < half, else
+// the even extension m(-x mod Bx, By - j).
+std::vector<double> full_multiplier(const SlabTables& s);
+
 // D_k = (S_k - S0) p_th of every class v and node k, [V][n_nodes][n_defect][g], in float64: every
 // drive interpolates these (slab_pixel.h drive), the float32 ones narrowed, so its rounding is
 // relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam). A slope term

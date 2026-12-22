@@ -8,9 +8,10 @@
 
 #include "slab_tables.h"
 
-// Host plan of the CUDA library's fused, pruned convolution of a plane slab's box: the radices of
-// each axis, the multiplier in the order the transforms leave the frequencies
-// (native/cuda/lit_fft.cu), and the box rows from the first to the last that hold a mask pixel.
+// Host plan of the fused, pruned convolution of a plane slab's box, shared by the CUDA and Metal
+// libraries (lit_fft.cu, lit_fft.metal): the radices of each axis, the multiplier in the order the
+// transforms leave the frequencies, and the box rows from the first to the last that hold a mask
+// pixel.
 
 constexpr int RADICES[] = {16, 15, 12, 10, 9, 8, 6, 5, 4, 3, 2}; // of a stage, descending
 constexpr int LIT_STAGES = 5;                                    // stages of a line at most

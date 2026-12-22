@@ -6,6 +6,7 @@ in float64 on the CPU: residuals are checked against the float64 operator
 """
 
 import functools
+import locale
 import math
 
 import numpy as np
@@ -42,9 +43,12 @@ from conftest import (
     SKUPIN_CROSS_SECTION,
     SMALL_WINDOW,
     SYNTHETIC_CHI_RTOL,
+    SYNTHETIC_MULTIPLIER,
+    SYNTHETIC_SEED,
     SYNTHETIC_TOLERANCE,
     WARM_FACTOR,
     chi_error,
+    even_case,
     gaussian,
     keep_solve,
     library_solve,
@@ -53,6 +57,7 @@ from conftest import (
     operator_residuals,
     plane_medium,
     radial_medium,
+    synthetic_case,
     synthetic_solve,
     tier1,
     transit_table,
@@ -114,6 +119,14 @@ RADIAL_MAX_RESTARTS_ARGUMENT = (
 FULL_BLOCK_POINTS = (
     64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
 )
+CONVOLUTION_BOXES = (
+    (10, 12),
+    (30, 72),
+    (120, 240),
+    (540, 64),
+    (14, 12),
+    (12, 13),
+)  # box sides: unequal, transformed in 2 and 3 stages (native/cpu/lit_plan.h plan_axis) with odd radices; 14 and 13 by VkFFT
 FULL_BLOCK_CALLS = 4  # operator calls per class when Q = (A M)^-1: the first residual, one Arnoldi step and the next residual; float32 E^-1 leaves 7e-6 after that step, so some classes take a second cycle: 81 calls over 23 classes measured (M3 Max), 456 without the block
 
 
@@ -193,8 +206,8 @@ def test_cold_and_warm_are_certified_and_match_native():
 
 
 @needs_metal
-def test_box_without_convolution_matches_native(monkeypatch):
-    """A box side with a prime factor above 5 takes the separable transforms (native/metal/slab.cpp make_transform): chi is native's."""
+def test_box_without_pruned_transforms_matches_native(monkeypatch):
+    """A box side with a prime factor above 5 is transformed by VkFFT (native/metal/slab.cpp encode_vkfft): chi is native's."""
     monkeypatch.setattr(
         ballistic, "_fast_size", lambda minimum: 14 * math.ceil(minimum / 14)
     )
@@ -882,6 +895,52 @@ def test_synthetic_solve_matches_native(count):
     generic ground-count kernels (the library compiled at G = 3).
     """
     case = lookup_case(count)
+    reference = synthetic_solve(native, case)
+    solved = synthetic_solve(metal, case)
+    assert max(solved.residual, reference.residual) <= SYNTHETIC_TOLERANCE
+    np.testing.assert_allclose(
+        solved.chi,
+        reference.chi,
+        rtol=0,
+        atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
+    )
+
+
+def _boxed(case, box):
+    """The synthetic case in the far corner of a larger box, with a random even multiplier of its own."""
+    mask = np.zeros(box)
+    rows, columns = np.shape(case["mask"])
+    mask[-rows:, -columns:] = case["mask"]
+    rng = np.random.default_rng(SYNTHETIC_SEED)
+    multiplier = rng.uniform(
+        *SYNTHETIC_MULTIPLIER, (box[0], np.fft.rfftfreq(box[1]).size)
+    )
+    return even_case({**case, "mask": mask, "multiplier": multiplier})
+
+
+@needs_metal
+@pytest.mark.parametrize("box", CONVOLUTION_BOXES)
+def test_convolution_matches_native_on_every_box(box):
+    """Every plan of the box's transforms gives native's chi: a wrong root or order moves it by O(1)."""
+    _assert_box_matches_native(box)
+
+
+@needs_metal
+def test_convolution_compiles_under_a_comma_locale():
+    """The kernels' source is the same under a decimal-comma locale, so they compile and agree."""
+    try:
+        locale.setlocale(locale.LC_NUMERIC, "fr_FR.UTF-8")
+    except locale.Error:
+        pytest.skip("no fr_FR.UTF-8 locale")
+    try:
+        _assert_box_matches_native((18, 20))
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, "C")
+
+
+def _assert_box_matches_native(box):
+    """Metal gives native's chi for the synthetic case in a box of this size."""
+    case = _boxed(synthetic_case(), box)
     reference = synthetic_solve(native, case)
     solved = synthetic_solve(metal, case)
     assert max(solved.residual, reference.residual) <= SYNTHETIC_TOLERANCE

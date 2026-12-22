@@ -96,14 +96,17 @@ if(ALKALICHI_METAL)
   file(READ native/metal/slab.metal ALKALICHI_METAL_KERNELS_SOURCE)
   file(READ native/metal/radial.metal ALKALICHI_METAL_RADIAL_SOURCE)
   string(APPEND ALKALICHI_METAL_KERNELS_SOURCE "${ALKALICHI_METAL_RADIAL_SOURCE}")
+  # lit_fft.metal: a string of its own, compiled per box size.
+  file(READ native/metal/lit_fft.metal ALKALICHI_METAL_LIT_SOURCE)
   configure_file(native/metal/kernels_source.h.in ${CMAKE_CURRENT_BINARY_DIR}/kernels_source.h @ONLY)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/slab.metal
-               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/radial.metal)
+               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/radial.metal
+               ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/lit_fft.metal)
   # The host tables, the HODLR product and the thread pool of the CPU library, compiled in (no
   # link to it); the radial solve's coarse block is factored by Accelerate's LAPACK.
   add_library(_alkalichi_metal SHARED native/metal/slab.cpp native/metal/solve.cpp native/metal/fine.cpp
-              native/metal/radial.cpp native/cpu/slab_tables.cpp native/cpu/hierarchical.cpp
+              native/metal/radial.cpp native/metal/lit_fft.cpp native/cpu/slab_tables.cpp native/cpu/hierarchical.cpp
               native/cpu/radial_host.cpp native/cpu/pool.cpp)
   add_dependencies(_alkalichi_metal alkalichi_vkfft_source)
   set_target_properties(_alkalichi_metal PROPERTIES

@@ -1,13 +1,14 @@
 // Tier-2 plane slab operator on the Apple GPU (ak_slab_create and _destroy of alkalichi/metal.h):
-// the device, the kernels, the registry, the float32 tables, the
-// VkFFT transform of the box. The only translation unit that includes vkFFT.h, which holds
-// metal-cpp's implementation (NS_PRIVATE_IMPLEMENTATION and the like).
-// vkFFT.h first: it defines the metal-cpp implementation macros before Metal.hpp is included.
+// the device, the kernels, the registry, the float32 tables, and the VkFFT transforms of a box that
+// lit_fft.h does not plan. The only translation unit that includes vkFFT.h, which holds metal-cpp's
+// implementation (NS_PRIVATE_IMPLEMENTATION and the like). vkFFT.h first: it defines the metal-cpp
+// implementation macros before Metal.hpp is included.
 #include <vkFFT.h>
 
 #include "slab.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -18,6 +19,7 @@
 
 #include "export.h"
 #include "kernels_source.h"
+#include "lit_fft.h"
 #include "pool.h"
 #include "radial.h"
 #include "radial_control.h"
@@ -25,16 +27,47 @@
 #include "slab_pixel.h"
 #include "slab_registry.h"
 
+Owned<MTL::Library> compile_library(MTL::Device* device, const std::string& source) {
+    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
+    options->setFastMathEnabled(false);
+    NS::Error* error = nullptr;
+    Owned<MTL::Library> library(device->newLibrary(
+        NS::String::string(source.c_str(), NS::UTF8StringEncoding), options, &error));
+    options->release();
+    pool->release();
+    if (library.get() == nullptr) {
+        throw Failure{AK_E_PLAN};
+    } else {
+        return library;
+    }
+}
+
+MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, const char* name) {
+    MTL::Function* function =
+        library->newFunction(NS::String::string(name, NS::UTF8StringEncoding));
+    if (function == nullptr) {
+        throw Failure{AK_E_PLAN};
+    }
+    NS::Error* error = nullptr;
+    MTL::ComputePipelineState* made = device->newComputePipelineState(function, &error);
+    function->release();
+    if (made == nullptr) {
+        throw Failure{AK_E_PLAN};
+    } else {
+        return made;
+    }
+}
+
 namespace {
 
 constexpr int FFT_FORWARD = -1, FFT_INVERSE = 1; // VkFFTAppend directions
-constexpr uint64_t COALESCED_BYTES = 16;     // VkFFT coalescedMemory: 32 or 64 split an axis of the
-                                             // 1125^2 box (2026-12-03-metal-kernels.md)
-constexpr int64_t LOOKUP_ROWS = 16;          // window rows per pool chunk of the node lookup
-constexpr int64_t NARROW_NODES = 64;         // g x g inverses per pool chunk of their float32 copy
-constexpr std::size_t MIN_BUFFER_BYTES = 16; // least bytes of a buffer: none is made empty
+constexpr int64_t LOOKUP_ROWS = 16;              // window rows per pool chunk of the node lookup
+constexpr int64_t NARROW_NODES = 64;          // g x g inverses per pool chunk of their float32 copy
+constexpr std::size_t MIN_BUFFER_BYTES = 16;  // least bytes of a buffer: none is made empty
 constexpr std::size_t BUFFER_ALIGNMENT = 256; // bytes: ak_metal_buffer_create rounds up to this
-constexpr uint32_t MULTIPLY_GROUP_X = 64, MULTIPLY_GROUP_Y = 4; // threads of a multiply group
+constexpr int64_t TILE_X = 8, TILE_Y = 32;    // box rows and columns of a tile of pixel_order
+constexpr int64_t ORDER_GROUPS = 16;          // pixel groups per pool chunk of their sort
 
 SlabRegistry<MetalSlab> g_slabs;
 std::mutex g_cpu_lock;
@@ -58,22 +91,6 @@ const Gpu& gpu() {
     return instance;
 }
 
-MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, const char* name) {
-    MTL::Function* function =
-        library->newFunction(NS::String::string(name, NS::UTF8StringEncoding));
-    if (function == nullptr) {
-        throw Failure{AK_E_PLAN};
-    }
-    NS::Error* error = nullptr;
-    MTL::ComputePipelineState* made = device->newComputePipelineState(function, &error);
-    function->release();
-    if (made == nullptr) {
-        throw Failure{AK_E_PLAN};
-    } else {
-        return made;
-    }
-}
-
 // The defines slab.metal takes from the host: its one definition of each value is slab.h's,
 // slab_fine.h's or radial_control.h's.
 std::string kernel_prelude(int64_t g) {
@@ -91,27 +108,18 @@ std::string kernel_prelude(int64_t g) {
            std::to_string(GEMM_COLUMNS) + "u\n";
 }
 
-// slab.metal compiled after kernel_prelude, fast math off (the float32 error budget of
-// 2026-12-03-metal-kernels.md assumes IEEE division and no reassociation).
+// slab.metal compiled after kernel_prelude.
 std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
     NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-    const std::string source = kernel_prelude(g) + ALKALICHI_METAL_KERNELS;
-    MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
-    options->setFastMathEnabled(false);
-    NS::Error* error = nullptr;
-    Owned<MTL::Library> library(device->newLibrary(
-        NS::String::string(source.c_str(), NS::UTF8StringEncoding), options, &error));
-    options->release();
-    if (library.get() == nullptr) {
-        pool->release();
-        throw Failure{AK_E_PLAN};
-    }
     auto k = std::make_shared<Kernels>();
-    MTL::Library* l = library.get();
     try {
+        const Owned<MTL::Library> library =
+            compile_library(device, kernel_prelude(g) + ALKALICHI_METAL_KERNELS);
+        MTL::Library* l = library.get();
         k->pump = Owned(pipeline(device, l, "pump"));
         k->precondition = Owned(pipeline(device, l, "precondition"));
         k->drain = Owned(pipeline(device, l, "drain"));
+        k->clear_outside = Owned(pipeline(device, l, "clear_outside"));
         k->multiply = Owned(pipeline(device, l, "multiply"));
         k->drive = Owned(pipeline(device, l, "drive"));
         k->warm = Owned(pipeline(device, l, "warm"));
@@ -193,6 +201,43 @@ struct TransportMedium {
     }
 };
 
+// The box indices x By + j of the mask pixels, tile after tile: a run of them lies close in the box
+// along both axes, so its intensities, and then its nodes, differ little.
+std::vector<int32_t> tiled_pixels(const SlabTables& s) {
+    std::vector<int32_t> order;
+    order.reserve(static_cast<std::size_t>(s.pixels));
+    for (int64_t x0 = 0; x0 < s.box_x; x0 += TILE_X) {
+        for (int64_t j0 = 0; j0 < s.box_y; j0 += TILE_Y) {
+            for (int64_t x = x0; x < std::min(x0 + TILE_X, s.box_x); ++x) {
+                const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+                for (int64_t j = std::max(j0, span.start); j < std::min(j0 + TILE_Y, span.end);
+                     ++j) {
+                    order.push_back(static_cast<int32_t>(x * s.box_y + j));
+                }
+            }
+        }
+    }
+    return order;
+}
+
+template <class T> Buffer device_copy(MTL::Device* device, const std::vector<T>& values) {
+    Buffer b = shared_buffer(device, values.size() * sizeof(T));
+    std::copy(values.begin(), values.end(), host<T>(b));
+    return b;
+}
+
+// The convolution of the box: its pruned transforms where lit_plan.h plans them, and the
+// multiplier in their order.
+void build_convolution(MetalSlab& s) {
+    const std::vector<double> full = full_multiplier(s);
+    s.lit = make_lit_convolution(s);
+    if (s.lit != nullptr) {
+        s.multiplier32 = device_copy(s.device, lit_weight<float>(s.lit->row, s.lit->column, full));
+    } else {
+        s.multiplier32 = float_copy(s.device, full);
+    }
+}
+
 // The device side and the transport slab of a slab whose host tables are built.
 void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     const Gpu& g = gpu();
@@ -203,15 +248,7 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
         s.queue = g.queue;
     }
     s.kernels = kernels_for(s.device, s.n_ground);
-    const std::vector<int32_t> packed = packed_indices(s);
-    s.packed_of = shared_buffer(s.device, packed.size() * sizeof(int32_t));
-    std::copy(packed.begin(), packed.end(), host<int32_t>(s.packed_of));
-    s.kernel = shared_buffer(s.device, s.multiplier.size() * 2 * sizeof(float));
-    float* kernel = host<float>(s.kernel);
-    for (std::size_t i = 0; i < s.multiplier.size(); ++i) {
-        kernel[2 * i] = static_cast<float>(s.multiplier[i]);
-        kernel[2 * i + 1] = 0.0f;
-    }
+    s.packed_of = device_copy(s.device, packed_indices(s));
     s.generator32 = float_copy(s.device, s.generator);
     s.outside32 = float_copy(s.device, s.outside);
     const int64_t count = s.window_x * s.window_y;
@@ -219,14 +256,14 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     s.node_weight = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(float));
     s.defect_weight =
         shared_buffer(s.device, static_cast<std::size_t>(weight_axes(s) * count) * sizeof(float));
-    s.pixel_order =
-        shared_buffer(s.device, static_cast<std::size_t>(s.box_x * s.box_y) * sizeof(int32_t));
     s.inverse32 = shared_buffer(s.device, s.generator.size() * sizeof(float));
     s.inverse_outside32 = shared_buffer(s.device, s.outside.size() * sizeof(float));
     if (medium.convolution != nullptr) {
         s.radial = make_radial(s, medium);
         return; // no box: tau and the solve run on the HODLR matrix, unchecked
     }
+    s.pixel_order = device_copy(s.device, tiled_pixels(s));
+    build_convolution(s);
     make_lane(s, 0); // dwell_time and a one-lane solve
     s.transport_scale = s.rate > 0.0 ? std::exp2(std::round(std::log2(s.rate))) : 1.0;
     const TransportMedium transport(medium, s.transport_scale);
@@ -245,17 +282,12 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
 
 } // namespace
 
-// A VkFFT application on the box: g real fields of Bx x By transformed in place, either a
-// convolution (the transforms and the product with the slab's kernel in one VkFFTAppend) or the
-// transforms alone (the product by the multiply kernel between them).
+// A VkFFT application on the box: its complex fields transformed in place.
 struct Transform {
     VkFFTApplication app{};
-    MTL::Buffer* buffer = nullptr; // VkFFT keeps the address of these pointers and of the sizes
+    MTL::Buffer* buffer = nullptr; // VkFFT keeps the address of this pointer and of the size
     uint64_t bytes = 0;
-    MTL::Buffer* kernel = nullptr;
-    uint64_t kernel_bytes = 0;
     bool made = false;
-    bool convolution = false;
     Transform() = default;
     Transform(const Transform&) = delete;
     Transform& operator=(const Transform&) = delete;
@@ -268,80 +300,44 @@ struct Transform {
 
 namespace {
 
-// Whether n has no prime factor above 5: the box sides whose convolution was checked against the
-// separable transforms (2026-12-13, sides 6 to 2400).
-bool five_smooth(int64_t n) {
-    for (const int64_t p : {2, 3, 5}) {
-        while (n % p == 0) {
-            n /= p;
-        }
-    }
-    return n == 1;
-}
-
-VkFFTResult initialize(VkFFTApplication& app, const VkFFTConfiguration& config) {
-    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-    const VkFFTResult result = initializeVkFFT(&app, config);
-    pool->release();
-    return result;
-}
-
-// The convolution where VkFFT plans it in one upload an axis (one split into several gives wrong
-// sums) and its shaders compile (a 1458 side does not), else the separable transforms.
-void make_transform(MetalSlab& s, int32_t lane) {
-    s.fft[lane] = std::make_unique<Transform>();
-    Transform& t = *s.fft[lane];
-    t.buffer = s.box[lane].get();
-    t.bytes = t.buffer->length();
-    t.kernel = s.kernel.get();
-    t.kernel_bytes = t.kernel->length();
+std::unique_ptr<Transform> make_transform(const MetalSlab& s, const Buffer& box) {
+    auto t = std::make_unique<Transform>();
+    t->buffer = box.get();
+    t->bytes = t->buffer->length();
     VkFFTConfiguration config{};
     config.FFTdim = 2;
     config.size[0] = static_cast<uint64_t>(s.box_y); // contiguous axis
     config.size[1] = static_cast<uint64_t>(s.box_x);
-    config.performR2C = 1; // in place: rows padded to 2 (By / 2 + 1) floats
+    config.numberBatches = static_cast<uint64_t>(box_fields(s));
     config.device = s.device;
     config.queue = s.queue;
-    config.buffer = &t.buffer;
-    config.bufferSize = &t.bytes;
-    config.normalize = 0; // the kernel holds 1 / (Bx By); vkfft_metal_convolution.patch keeps
-                          // the convolution's inverse unscaled too
-    config.coalescedMemory = COALESCED_BYTES;
-    if (five_smooth(s.box_x) && five_smooth(s.box_y)) {
-        VkFFTConfiguration convolution = config;
-        // the g fields as coordinate features share the kernel's one plane (the patch)
-        convolution.coordinateFeatures = static_cast<uint64_t>(s.n_ground);
-        convolution.performConvolution = 1;
-        convolution.kernel = &t.kernel;
-        convolution.kernelSize = &t.kernel_bytes;
-        if (initialize(t.app, convolution) != VKFFT_SUCCESS) {
-            // initializeVkFFT deleted (and zeroed) the application: the separable plan below
-        } else if (t.app.localFFTPlan->numAxisUploads[0] == 1 &&
-                   t.app.localFFTPlan->numAxisUploads[1] == 1) {
-            t.made = true;
-            t.convolution = true;
-            return;
-        } else {
-            deleteVkFFT(&t.app); // zeroes the application
-        }
-    }
-    config.numberBatches = static_cast<uint64_t>(s.n_ground);
-    if (initialize(t.app, config) != VKFFT_SUCCESS) {
+    config.buffer = &t->buffer;
+    config.bufferSize = &t->bytes;
+    config.normalize = 0; // the multiplier holds 1 / (Bx By)
+    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    const VkFFTResult result = initializeVkFFT(&t->app, config);
+    pool->release();
+    if (result != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
     } else {
-        t.made = true;
+        t->made = true;
+        return t;
     }
 }
 
 } // namespace
 
 void make_lane(MetalSlab& s, int32_t lane) {
-    // a transform that failed is made again, on a new box
-    if (s.fft[lane] == nullptr || !s.fft[lane]->made) {
-        s.box[lane] = shared_buffer(
-            s.device, static_cast<std::size_t>(s.n_ground * s.box_x * 2 * s.half) * sizeof(float));
-        make_transform(s, lane);
+    if (s.box[lane].get() != nullptr) {
+        return;
     }
+    Buffer box = shared_buffer(
+        s.device, static_cast<std::size_t>(box_fields(s) * s.box_x * s.box_y * AK_COMPLEX_PARTS) *
+                      sizeof(float));
+    if (s.lit == nullptr) {
+        s.fft[lane] = make_transform(s, box);
+    }
+    s.box[lane] = std::move(box); // last: a lane whose transform failed is made again
 }
 
 MetalSlab::~MetalSlab() {
@@ -613,7 +609,6 @@ Buffer shared_buffer(MTL::Device* device, std::size_t bytes) {
 
 Geo geometry(const MetalSlab& s, int64_t v) {
     return {static_cast<uint32_t>(s.box_x),    static_cast<uint32_t>(s.box_y),
-            static_cast<uint32_t>(2 * s.half), static_cast<uint32_t>(s.half),
             static_cast<uint32_t>(s.window_x), static_cast<uint32_t>(s.window_y),
             static_cast<uint32_t>(s.offset_x), static_cast<uint32_t>(s.offset_y),
             static_cast<uint32_t>(s.pixels),   static_cast<uint32_t>(s.n_nodes),
@@ -651,36 +646,23 @@ void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
     }
 }
 
-// pixel_order of the pixel-kernel group tiles (PIXEL_GROUP_Y box rows by PIXEL_GROUP_X columns,
-// clipped at the box edge) of tile row `tile_x`, after the node lookup: each tile's box indices in
-// order of (key, index), key the node index on the window, -1 on the mask off it, -2 off the mask.
-// A thread computes one pixel of its own tile either way: the order changes no arithmetic.
-void order_tile_row(MetalSlab& s, int64_t tile_x) {
-    const int32_t* packed = host<int32_t>(s.packed_of);
+// pixel_order's pixels of pixel-kernel group `group`, after the node lookup, in order of (key, box
+// index), key the node index on the window, -1 off it: the order changes no arithmetic.
+void order_group(MetalSlab& s, int64_t group) {
     int32_t* order = host<int32_t>(s.pixel_order);
-    const int64_t x0 = tile_x * PIXEL_GROUP_Y, x1 = std::min<int64_t>(x0 + PIXEL_GROUP_Y, s.box_x);
-    std::vector<std::pair<int32_t, int32_t>> tile; // (key, box index)
-    for (int64_t j0 = 0; j0 < s.box_y; j0 += PIXEL_GROUP_X) {
-        const int64_t j1 = std::min<int64_t>(j0 + PIXEL_GROUP_X, s.box_y);
-        tile.clear();
-        for (int64_t x = x0; x < x1; ++x) {
-            for (int64_t j = j0; j < j1; ++j) {
-                const int64_t k = x * s.box_y + j, wx = x - s.offset_x, wy = j - s.offset_y;
-                const bool window = wx >= 0 && wx < s.window_x && wy >= 0 && wy < s.window_y;
-                const int32_t key =
-                    packed[k] < 0 ? -2
-                    : window      ? s.host_index[static_cast<std::size_t>(wx * s.window_y + wy)]
-                                  : -1;
-                tile.emplace_back(key, static_cast<int32_t>(k));
-            }
-        }
-        std::sort(tile.begin(), tile.end());
-        auto next = tile.begin();
-        for (int64_t x = x0; x < x1; ++x) {
-            for (int64_t j = j0; j < j1; ++j) {
-                order[x * s.box_y + j] = (next++)->second;
-            }
-        }
+    const int64_t first = group * PIXEL_GROUP;
+    const int64_t count = std::min<int64_t>(PIXEL_GROUP, s.pixels - first);
+    std::array<std::pair<int32_t, int32_t>, PIXEL_GROUP> keyed; // (key, box index)
+    for (int64_t i = 0; i < count; ++i) {
+        const int32_t k = order[first + i];
+        const int64_t wx = k / s.box_y - s.offset_x, wy = k % s.box_y - s.offset_y;
+        const bool window = wx >= 0 && wx < s.window_x && wy >= 0 && wy < s.window_y;
+        keyed[static_cast<std::size_t>(i)] = {
+            window ? s.host_index[static_cast<std::size_t>(wx * s.window_y + wy)] : -1, k};
+    }
+    std::sort(keyed.begin(), keyed.begin() + count);
+    for (int64_t i = 0; i < count; ++i) {
+        order[first + i] = keyed[static_cast<std::size_t>(i)].second;
     }
 }
 
@@ -692,8 +674,8 @@ void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
     parallel_for(s.window_x, threads, LOOKUP_ROWS,
                  [&s, intensity](int64_t x, int32_t) { lookup_row(s, intensity, x); });
     if (s.radial == nullptr) { // a radial slab runs no pixel kernel
-        parallel_for((s.box_x + PIXEL_GROUP_Y - 1) / PIXEL_GROUP_Y, threads, 1,
-                     [&s](int64_t tile_x, int32_t) { order_tile_row(s, tile_x); });
+        parallel_for((s.pixels + PIXEL_GROUP - 1) / PIXEL_GROUP, threads, ORDER_GROUPS,
+                     [&s](int64_t group, int32_t) { order_group(s, group); });
     }
 }
 
@@ -719,34 +701,46 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     e->setComputePipelineState(pipe);
-    e->dispatchThreads(
-        MTL::Size(static_cast<NS::UInteger>(s.box_y), static_cast<NS::UInteger>(s.box_x), 1),
-        MTL::Size(PIXEL_GROUP_X, PIXEL_GROUP_Y, 1));
+    e->dispatchThreads(MTL::Size(static_cast<NS::UInteger>(s.pixels), 1, 1),
+                       MTL::Size(PIXEL_GROUP, 1, 1));
 }
 
-void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
+namespace {
+
+// encode_transform by VkFFT, for a box that has no pruned transforms.
+void encode_vkfft(Batch& batch, const MetalSlab& s, int32_t lane) {
+    MTL::ComputeCommandEncoder* e = batch.encoder();
+    const Geo geo = geometry(s, 0);
+    const MTL::Size grid(static_cast<NS::UInteger>(s.box_x * s.box_y), 1, 1);
+    const MTL::Size threads(PIXEL_GROUP, 1, 1);
     VkFFTLaunchParams launch{};
     launch.commandBuffer = batch.buffer();
-    launch.commandEncoder = batch.encoder();
+    launch.commandEncoder = e;
+    e->setComputePipelineState(s.kernels->clear_outside.get());
+    e->setBytes(&geo, sizeof(geo), 0);
+    e->setBuffer(s.packed_of.get(), 0, 1);
+    e->setBuffer(s.box[lane].get(), 0, 2);
+    e->dispatchThreads(grid, threads);
     if (VkFFTAppend(&s.fft[lane]->app, FFT_FORWARD, &launch) != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
     }
-    if (s.fft[lane]->convolution) {
-        return; // the product and the inverse ran in the append
-    }
-    MTL::ComputeCommandEncoder* e = batch.encoder();
-    const Geo geo = geometry(s, 0);
-    const auto fields = static_cast<uint32_t>(s.n_ground);
     e->setComputePipelineState(s.kernels->multiply.get());
     e->setBytes(&geo, sizeof(geo), 0);
-    e->setBuffer(s.kernel.get(), 0, 1);
+    e->setBuffer(s.multiplier32.get(), 0, 1);
     e->setBuffer(s.box[lane].get(), 0, 2);
-    e->setBytes(&fields, sizeof(fields), 3);
-    e->dispatchThreads(
-        MTL::Size(static_cast<NS::UInteger>(s.half), static_cast<NS::UInteger>(s.box_x), 1),
-        MTL::Size(MULTIPLY_GROUP_X, MULTIPLY_GROUP_Y, 1));
+    e->dispatchThreads(grid, threads);
     if (VkFFTAppend(&s.fft[lane]->app, FFT_INVERSE, &launch) != VKFFT_SUCCESS) {
         throw Failure{AK_E_PLAN};
+    }
+}
+
+} // namespace
+
+void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
+    if (s.lit != nullptr) {
+        encode_lit_convolution(batch, s, lane);
+    } else {
+        encode_vkfft(batch, s, lane);
     }
 }
 
@@ -780,6 +774,7 @@ void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Bu
     e->setBuffer(s.box[lane].get(), 0, 3);
     e->setBuffer(out, out_at, 4);
     e->setBytes(&subtract, sizeof(subtract), 5);
+    e->setBuffer(s.pixel_order.get(), 0, 6);
     dispatch_pixels(batch, s, s.kernels->drain.get());
 }
 
@@ -829,6 +824,7 @@ double dwell_time(const MetalSlab& s, const double* intensity) {
     e->setBuffer(s.packed_of.get(), 0, 1);
     e->setBuffer(values.get(), 0, 2);
     e->setBuffer(s.box[0].get(), 0, 3);
+    e->setBuffer(s.pixel_order.get(), 0, 4);
     dispatch_pixels(batch, s, s.kernels->intensity.get());
     encode_transform(batch, s, 0);
     e->setBytes(&geo, sizeof(geo), 0);

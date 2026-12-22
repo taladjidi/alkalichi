@@ -7,17 +7,19 @@
 // of a sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, and
 // FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this
 // source at run time with fast math off. Tables are column-major g x g blocks, class-major
-// [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P]; the box is [G][Bx][row] floats, row = 2
-// (By / 2 + 1), transformed in place by VkFFT (real to complex).
+// [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P]; the box is [FIELDS][Bx][By] complex
+// numbers, component c the real (c even) or imaginary part of field c / 2: the multiplier is real
+// and even, so one complex transform convolves two real fields.
 #include <metal_stdlib>
 using namespace metal;
 
 #define GG (G * G)
+#define FIELDS ((G + 1) / 2)
 
 constant uint SIMD = 32; // lanes of a SIMD group on Apple GPUs
 
 struct Geo {
-    uint box_x, box_y, row, half_y; // row: floats per padded box row; half_y = By / 2 + 1
+    uint box_x, box_y;
     uint window_x, window_y, offset_x, offset_y;
     uint pixels, n_nodes, velocity; // velocity: the class of the dispatch
     float rate;                     // gamma_c, s^-1
@@ -157,15 +159,34 @@ inline void precondition_pixel(constant Geo& geo, device const int* node_index,
     }
 }
 
-// Box pixel (x, j) of the pixel-kernel thread at grid (gx, gy): pixel_order[gy][gx] (slab.cpp
-// order_tile_row, a permutation within the thread's group tile).
-inline uint2 ordered_pixel(constant Geo& geo, device const int* order, uint2 gid) {
-    const uint k = uint(order[gid.y * geo.box_y + gid.x]);
-    return uint2(k / geo.box_y, k % geo.box_y);
+// The mask pixel a pixel-kernel thread takes: its box index x By + j, its packed index and its
+// window index (-1 off the window).
+struct Pixel {
+    uint box, packed;
+    int window;
+};
+
+// The pixel of thread i: pixel_order[i] (slab.cpp order_group).
+inline Pixel ordered_pixel(constant Geo& geo, device const int* order, device const int* packed_of,
+                           uint i) {
+    const uint k = uint(order[i]);
+    return {k, uint(packed_of[k]), window_of(geo, k / geo.box_y, k % geo.box_y)};
 }
 
-// Pass 1 of A M (scale y): stored = x = M (scale y), box = (gamma_c + S) x, zero off the mask.
-// Grid (By, Bx), the pixels in pixel_order.
+// Component c of box pixel k, in floats from the box's start.
+inline uint box_at(constant Geo& geo, uint k, uint c) {
+    return 2 * (c / 2 * geo.box_x * geo.box_y + k) + c % 2;
+}
+
+// The G components of box pixel k; for odd G the last imaginary part is 0.
+inline void put_box(constant Geo& geo, device float* box, uint k, thread const float* value) {
+    for (uint c = 0; c < 2 * FIELDS; ++c) {
+        box[box_at(geo, k, c)] = c < G ? value[c] : 0.0f;
+    }
+}
+
+// Pass 1 of A M (scale y): stored = x = M (scale y), box = (gamma_c + S) x on the mask. Grid (P),
+// the pixels in pixel_order, as every pixel kernel.
 kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                  device const int* node_index [[buffer(2)]],
                  device const float* node_weight [[buffer(3)]],
@@ -175,26 +196,13 @@ kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
                  device const float* outside [[buffer(7)]], device const float* y [[buffer(8)]],
                  constant float& scale [[buffer(9)]], device float* stored [[buffer(10)]],
                  device float* box [[buffer(11)]], device const float* defect_weight [[buffer(12)]],
-                 device const int* order [[buffer(13)]], uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= geo.box_y || gid.y >= geo.box_x) {
-        return;
-    }
-    const uint2 at = ordered_pixel(geo, order, gid);
-    const uint x = at.x, j = at.y;
-    const uint plane = geo.box_x * geo.row;
-    device float* field = box + x * geo.row + j;
-    const int p = packed_of[x * geo.box_y + j];
-    if (p < 0) {
-        for (int c = 0; c < G; ++c) {
-            field[c * plane] = 0.0f;
-        }
-        return;
-    }
+                 device const int* order [[buffer(13)]], uint i [[thread_position_in_grid]]) {
+    const Pixel at = ordered_pixel(geo, order, packed_of, i);
+    const int w = at.window;
     float yv[G], xv[G], pv[G];
     for (int c = 0; c < G; ++c) {
-        yv[c] = scale * y[uint(p) + c * geo.pixels];
+        yv[c] = scale * y[at.packed + c * geo.pixels];
     }
-    const int w = window_of(geo, x, j);
     precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside, w, yv,
                        xv);
     if (w >= 0) {
@@ -204,12 +212,13 @@ kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
         matvec(outside + geo.velocity * GG, xv, pv);
     }
     for (int c = 0; c < G; ++c) {
-        stored[uint(p) + c * geo.pixels] = xv[c];
-        field[c * plane] = pv[c] + geo.rate * xv[c];
+        stored[at.packed + c * geo.pixels] = xv[c];
+        pv[c] += geo.rate * xv[c];
     }
+    put_box(geo, box, at.box, pv);
 }
 
-// delta = M y on the mask (apply_preconditioner). Grid (By, Bx), the pixels in pixel_order.
+// delta = M y on the mask (apply_preconditioner).
 kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                          device const int* node_index [[buffer(2)]],
                          device const float* node_weight [[buffer(3)]],
@@ -218,143 +227,108 @@ kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* pack
                          device const float* y [[buffer(6)]], device float* delta [[buffer(7)]],
                          device const float* defect_weight [[buffer(8)]],
                          device const int* order [[buffer(9)]],
-                         uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= geo.box_y || gid.y >= geo.box_x) {
-        return;
-    }
-    const uint2 at = ordered_pixel(geo, order, gid);
-    const uint x = at.x, j = at.y;
-    const int p = packed_of[x * geo.box_y + j];
-    if (p < 0) {
-        return;
-    }
+                         uint i [[thread_position_in_grid]]) {
+    const Pixel at = ordered_pixel(geo, order, packed_of, i);
     float yv[G], xv[G];
     for (int c = 0; c < G; ++c) {
-        yv[c] = y[uint(p) + c * geo.pixels];
+        yv[c] = y[at.packed + c * geo.pixels];
     }
     precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside,
-                       window_of(geo, x, j), yv, xv);
+                       at.window, yv, xv);
     for (int c = 0; c < G; ++c) {
-        delta[uint(p) + c * geo.pixels] = xv[c];
+        delta[at.packed + c * geo.pixels] = xv[c];
     }
 }
 
 // Pass 3: out = stored - box on the mask (subtract != 0, the operator), or out = box (the
-// right-hand side). Grid (By, Bx).
+// right-hand side).
 kernel void drain(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                   device const float* stored [[buffer(2)]], device const float* box [[buffer(3)]],
                   device float* out [[buffer(4)]], constant uint& subtract [[buffer(5)]],
-                  uint2 gid [[thread_position_in_grid]]) {
-    const uint j = gid.x, x = gid.y;
-    if (j >= geo.box_y || x >= geo.box_x) {
-        return;
-    }
-    const int p = packed_of[x * geo.box_y + j];
-    if (p < 0) {
-        return;
-    }
-    const uint plane = geo.box_x * geo.row;
-    device const float* field = box + x * geo.row + j;
+                  device const int* order [[buffer(6)]], uint i [[thread_position_in_grid]]) {
+    const Pixel at = ordered_pixel(geo, order, packed_of, i);
     for (int c = 0; c < G; ++c) {
-        const uint e = uint(p) + c * geo.pixels;
-        const float conv = field[c * plane];
+        const uint e = at.packed + c * geo.pixels;
+        const float conv = box[box_at(geo, at.box, c)];
         out[e] = subtract != 0 ? stored[e] - conv : conv;
     }
 }
 
-// spectrum *= the real multiplier (times 1 / (Bx By)), the real part of the slab's kernel, in the
-// `fields` fields: the separable transforms' product (slab.cpp make_transform). Grid (half, Bx).
-kernel void multiply(constant Geo& geo [[buffer(0)]], device const float2* multiplier [[buffer(1)]],
-                     device float2* spectrum [[buffer(2)]], constant uint& fields [[buffer(3)]],
-                     uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= geo.half_y || gid.y >= geo.box_x) {
+// The box off the mask = 0, before VkFFT, which reads all of it. Grid (Bx By).
+kernel void clear_outside(constant Geo& geo [[buffer(0)]],
+                          device const int* packed_of [[buffer(1)]],
+                          device float2* box [[buffer(2)]], uint k [[thread_position_in_grid]]) {
+    if (packed_of[k] >= 0) {
         return;
     }
-    const uint i = gid.y * geo.half_y + gid.x;
-    const float m = multiplier[i].x;
-    const uint plane = geo.box_x * geo.half_y;
-    for (uint f = 0; f < fields; ++f) {
-        spectrum[f * plane + i] *= m;
+    for (uint f = 0; f < FIELDS; ++f) {
+        box[f * geo.box_x * geo.box_y + k] = float2(0.0f);
     }
 }
 
-// The drive (1 - t) D_i + t D_(i+1) on the window and the mask, zero elsewhere: D_k = (S_k - S0)
+// spectrum *= the real multiplier [Bx][By] (times 1 / (Bx By)), between VkFFT's transforms. Grid
+// (Bx By).
+kernel void multiply(constant Geo& geo [[buffer(0)]], device const float* multiplier [[buffer(1)]],
+                     device float2* spectrum [[buffer(2)]], uint k [[thread_position_in_grid]]) {
+    for (uint f = 0; f < FIELDS; ++f) {
+        spectrum[f * geo.box_x * geo.box_y + k] *= multiplier[k];
+    }
+}
+
+// The drive (1 - t) D_i + t D_(i+1) on the window, zero on the mask off it: D_k = (S_k - S0)
 // p_th formed in float64 on the host (native/cpu/slab_tables.h drive_table), so that S ~ S0 does
 // not cancel in float32; equal to slab_pixel.h drive in exact arithmetic. Two axes: the four nodes'
-// D bilinearly; AK_DEFECT_WEIGHTS its K terms' D weighted. Grid (By, Bx).
+// D bilinearly; AK_DEFECT_WEIGHTS its K terms' D weighted.
 kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                   device const int* node_index [[buffer(2)]],
                   device const float* node_weight [[buffer(3)]],
                   device const float* table [[buffer(4)]], device float* box [[buffer(5)]],
                   device const float* defect_weight [[buffer(6)]],
-                  uint2 gid [[thread_position_in_grid]]) {
-    const uint j = gid.x, x = gid.y;
-    if (j >= geo.box_y || x >= geo.box_x) {
-        return;
-    }
-    const uint plane = geo.box_x * geo.row;
-    device float* field = box + x * geo.row + j;
-    const int w = window_of(geo, x, j);
-    if (packed_of[x * geo.box_y + j] < 0 || w < 0) {
+                  device const int* order [[buffer(7)]], uint i [[thread_position_in_grid]]) {
+    const Pixel at = ordered_pixel(geo, order, packed_of, i);
+    const int w = at.window;
+    float d[G] = {0.0f};
+    if (w >= 0) {
+        const float t = node_weight[w];
+        device const float* d0 = table + node_at(geo, node_index, w, G);
         for (int c = 0; c < G; ++c) {
-            field[c * plane] = 0.0f;
+            if (geo.n_base > 0) {
+                d[c] = interpolate_terms(d0, geo.n_defect * G, G, defect_weight + w,
+                                         geo.window_x * geo.window_y, geo.n_defect, c);
+            } else if (geo.n_defect > 1) {
+                d[c] = interpolate(d0, geo.n_defect * G, G, t, defect_weight[w], c);
+            } else {
+                d[c] = (1.0f - t) * d0[c] + t * d0[G + c];
+            }
         }
-        return;
     }
-    const float t = node_weight[w];
-    device const float* d0 = table + node_at(geo, node_index, w, G);
-    if (geo.n_base > 0) {
-        for (int c = 0; c < G; ++c) {
-            field[c * plane] = interpolate_terms(d0, geo.n_defect * G, G, defect_weight + w,
-                                                 geo.window_x * geo.window_y, geo.n_defect, c);
-        }
-        return;
-    }
-    if (geo.n_defect > 1) {
-        const float u = defect_weight[w];
-        for (int c = 0; c < G; ++c) {
-            field[c * plane] = interpolate(d0, geo.n_defect * G, G, t, u, c);
-        }
-        return;
-    }
-    device const float* d1 = d0 + G;
-    for (int c = 0; c < G; ++c) {
-        field[c * plane] = (1.0f - t) * d0[c] + t * d1[c];
-    }
+    put_box(geo, box, at.box, d);
 }
 
 // y = M^-1 delta (warm start) up to the interpolation, without a per-pixel solve: M and S are the
 // bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k, so y0 =
 // (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the correction
 // y = y0 + (1 - tau S)(delta - M y0) leaves M y = (1 - E^2) delta. Off the window y = (1 - tau S0)
-// delta, exact. AK_DEFECT_WEIGHTS: S of the base terms, as M's. Grid (By, Bx), the pixels in
-// pixel_order.
-kernel void
-warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
-     device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
-     device const float* inverse [[buffer(4)]], device const float* outside [[buffer(5)]],
-     constant float& tau [[buffer(6)]], device const float* delta [[buffer(7)]],
-     device float* y [[buffer(8)]], device const float* defect_weight [[buffer(9)]],
-     device const int* order [[buffer(10)]], device const float* generator [[buffer(11)]],
-     uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= geo.box_y || gid.y >= geo.box_x) {
-        return;
-    }
-    const uint2 at = ordered_pixel(geo, order, gid);
-    const uint x = at.x, j = at.y;
-    const int p = packed_of[x * geo.box_y + j];
-    if (p < 0) {
-        return;
-    }
+// delta, exact. AK_DEFECT_WEIGHTS: S of the base terms, as M's.
+kernel void warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
+                 device const int* node_index [[buffer(2)]],
+                 device const float* node_weight [[buffer(3)]],
+                 device const float* inverse [[buffer(4)]],
+                 device const float* outside [[buffer(5)]], constant float& tau [[buffer(6)]],
+                 device const float* delta [[buffer(7)]], device float* y [[buffer(8)]],
+                 device const float* defect_weight [[buffer(9)]],
+                 device const int* order [[buffer(10)]],
+                 device const float* generator [[buffer(11)]], uint i [[thread_position_in_grid]]) {
+    const Pixel at = ordered_pixel(geo, order, packed_of, i);
+    const int w = at.window;
     float b[G], pumped[G];
     for (int c = 0; c < G; ++c) {
-        b[c] = delta[uint(p) + c * geo.pixels];
+        b[c] = delta[at.packed + c * geo.pixels];
     }
-    const int w = window_of(geo, x, j);
     if (w < 0) {
         matvec(outside + geo.velocity * GG, b, pumped);
         for (int c = 0; c < G; ++c) {
-            y[uint(p) + c * geo.pixels] = b[c] - tau * pumped[c];
+            y[at.packed + c * geo.pixels] = b[c] - tau * pumped[c];
         }
         return;
     }
@@ -370,28 +344,20 @@ warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
     }
     matvec_pixel(geo, node_index, node_weight, defect_weight, generator, bases, w, r, pumped);
     for (int c = 0; c < G; ++c) {
-        y[uint(p) + c * geo.pixels] = y0[c] + (r[c] - tau * pumped[c]);
+        y[at.packed + c * geo.pixels] = y0[c] + (r[c] - tau * pumped[c]);
     }
 }
 
-// Field 0 = I on the window and the mask, 0 elsewhere and in the other fields (dwell time). Grid
-// (By, Bx).
+// Component 0 = I on the window, 0 on the mask off it and in the other components (dwell time).
 kernel void intensity_field(constant Geo& geo [[buffer(0)]],
                             device const int* packed_of [[buffer(1)]],
                             device const float* intensity [[buffer(2)]],
-                            device float* box [[buffer(3)]],
-                            uint2 gid [[thread_position_in_grid]]) {
-    const uint j = gid.x, x = gid.y;
-    if (j >= geo.box_y || x >= geo.box_x) {
-        return;
-    }
-    const uint plane = geo.box_x * geo.row;
-    device float* field = box + x * geo.row + j;
-    const int w = window_of(geo, x, j);
-    field[0] = w >= 0 && packed_of[x * geo.box_y + j] >= 0 ? intensity[w] : 0.0f;
-    for (int c = 1; c < G; ++c) {
-        field[c * plane] = 0.0f;
-    }
+                            device float* box [[buffer(3)]], device const int* order [[buffer(4)]],
+                            uint i [[thread_position_in_grid]]) {
+    const Pixel at = ordered_pixel(geo, order, packed_of, i);
+    float value[G] = {0.0f};
+    value[0] = at.window >= 0 ? intensity[at.window] : 0.0f;
+    put_box(geo, box, at.box, value);
 }
 
 // Sums each of S values over the threadgroup into values[0] of lane i of SIMD group 0 (sum i):
@@ -416,7 +382,7 @@ inline void group_sums(thread float (&values)[S], threadgroup float* scratch, ui
 }
 
 // Per window chunk of SWEEP_CHUNK pixels: partial[2 group] = sum I (G * I), partial[2 group + 1] =
-// sum I^2 on the window and the mask; box field 0 holds G * I. One group per chunk.
+// sum I^2 on the window and the mask; box component 0 holds G * I. One group per chunk.
 kernel void dwell_sums(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
                        device const float* intensity [[buffer(2)]],
                        device const float* box [[buffer(3)]], device float* partial [[buffer(4)]],
@@ -430,9 +396,10 @@ kernel void dwell_sums(constant Geo& geo [[buffer(0)]], device const int* packed
     const uint end = min(count, (group + 1) * SWEEP_CHUNK);
     for (uint w = group * SWEEP_CHUNK + local; w < end; w += SWEEP_THREADS) {
         const uint x = w / geo.window_y + geo.offset_x, j = w % geo.window_y + geo.offset_y;
-        if (packed_of[x * geo.box_y + j] >= 0) {
+        const uint k = x * geo.box_y + j;
+        if (packed_of[k] >= 0) {
             const float value = intensity[w];
-            sums[0] = fma(value, box[x * geo.row + j], sums[0]);
+            sums[0] = fma(value, box[box_at(geo, k, 0)], sums[0]);
             sums[1] = fma(value, value, sums[1]);
         }
     }

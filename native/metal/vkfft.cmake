@@ -1,8 +1,6 @@
 # VkFFT 1.3.4 (MIT, https://github.com/DTolm/VkFFT/blob/v1.3.4/LICENSE), header only, and the
 # metal-cpp its tarball ships (Apache-2.0, metal-cpp/LICENSE.txt), as NLSE's native/metal builds
-# them: patched for upstream issue 226 (vkfft_metal_autorelease.patch, NLSE's), and for the plane
-# slab's convolution (vkfft_metal_convolution.patch: normalize honoured in the fused inverse, one
-# kernel plane shared by the coordinate features). Fetched at
+# them: patched for upstream issue 226 (vkfft_metal_autorelease.patch, NLSE's). Fetched at
 # configure time, once per machine: the tarball is kept in ALKALICHI_VKFFT_DOWNLOAD_DIR and
 # fetched again only when its SHA-256 does not match. Without network, set ALKALICHI_VKFFT_URL to
 # a local copy, or build without Metal (ALKALICHI_METAL=0).
@@ -74,8 +72,7 @@ endfunction()
 
 alkalichi_vkfft_fetch("${ALKALICHI_VKFFT_TARBALL}")
 
-set(ALKALICHI_VKFFT_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/vkfft_metal_autorelease.patch
-    ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/vkfft_metal_convolution.patch)
+set(ALKALICHI_VKFFT_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/native/metal/vkfft_metal_autorelease.patch)
 # The source directory is named by the patches' digest, as NLSE's: another patch set extracts
 # afresh instead of patching a patched tree.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ALKALICHI_VKFFT_PATCHES})

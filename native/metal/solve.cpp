@@ -24,6 +24,7 @@
 #include "checks.h"
 #include "export.h"
 #include "gmres_control.h"
+#include "lit_fft.h"
 #include "pool.h"
 #include "radial.h"
 #include "slab.h"
@@ -309,6 +310,7 @@ void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v)
     e->setBuffer(vec.drive.get(), 0, 4);
     e->setBuffer(s.box[vec.lane].get(), 0, 5);
     e->setBuffer(s.defect_weight.get(), 0, 6);
+    e->setBuffer(s.pixel_order.get(), 0, 7);
     dispatch_pixels(batch, s, s.kernels->drive.get());
     encode_transform(batch, s, vec.lane);
     e->setBytes(&geo, sizeof(geo), 0);
@@ -317,6 +319,7 @@ void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v)
     e->setBuffer(s.box[vec.lane].get(), 0, 3);
     e->setBuffer(vec.b.get(), 0, 4);
     e->setBytes(&keep, sizeof(keep), 5);
+    e->setBuffer(s.pixel_order.get(), 0, 6);
     dispatch_pixels(batch, s, s.kernels->drain.get());
 }
 
@@ -1304,9 +1307,14 @@ const std::vector<double>& slab_drives(MetalSlab& s, const double* thermal) {
 double slab_buffer_bytes(const MetalSlab& s, int32_t lanes) {
     double bytes = 0.0;
     for (const Buffer* buffer :
-         {&s.packed_of, &s.kernel, &s.generator32, &s.outside32, &s.inverse32, &s.inverse_outside32,
-          &s.node_index, &s.node_weight, &s.defect_weight, &s.pixel_order}) {
+         {&s.packed_of, &s.multiplier32, &s.generator32, &s.outside32, &s.inverse32,
+          &s.inverse_outside32, &s.node_index, &s.node_weight, &s.defect_weight, &s.pixel_order}) {
         bytes += static_cast<double>(buffer->get()->length());
+    }
+    if (s.lit != nullptr) {
+        for (const Buffer* buffer : {&s.lit->spans, &s.lit->row_roots, &s.lit->column_roots}) {
+            bytes += static_cast<double>(buffer->get()->length());
+        }
     }
     for (int32_t lane = 0; lane < lanes; ++lane) {
         bytes += static_cast<double>(s.box[lane].get()->length());

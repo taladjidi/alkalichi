@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "alkalichi/metal.h"
@@ -14,15 +15,16 @@
 #include "slab_tables.h"
 
 // State of one tier-2 plane slab on the Apple GPU (ak_slab_* of alkalichi/metal.h): the shared
-// host tables (native/cpu/slab_tables.h), their float32 copies in shared-storage buffers, the real
-// box [g][Bx][2 (By / 2 + 1)] that VkFFT transforms in place, and the float64 CPU slab that
+// host tables (native/cpu/slab_tables.h), their float32 copies in shared-storage buffers, the box
+// [ceil(g / 2)][Bx][By] of complex numbers convolved in place, component c the real (c even) or
+// imaginary part of field c / 2, read and written on the mask alone, and the float64 CPU slab that
 // certifies a solve (native/metal/solve.cpp): `transport`, rate -lambda (lambda = transport_scale,
 // the power of 2 nearest the medium's rate, 1 for rate 0), S = S0 = 0, prepared with tau = 0, so
 // that its operator is u -> u + m G * (lambda u): one application gives b - A delta.
 // slab.cpp is the only translation unit that includes vkFFT.h (it holds metal-cpp's
 // implementation); the others see the transform through encode_transform.
 
-constexpr uint32_t PIXEL_GROUP_X = 32, PIXEL_GROUP_Y = 8; // threads of a pixel kernel group
+constexpr uint32_t PIXEL_GROUP = 256;   // threads of a pixel kernel group
 constexpr uint32_t SWEEP_THREADS = 256; // threads of a sweep group (defined for slab.metal too)
 constexpr uint32_t SWEEP_CHUNK =
     8192;                        // entries of one float32 partial sum (defined for slab.metal)
@@ -82,8 +84,9 @@ struct HeldBuffers {
 
 // Every kernel of slab.metal compiled for one ground-state count (the "#define G" prefix).
 struct Kernels {
-    Owned<MTL::ComputePipelineState> pump, precondition, drain, multiply, drive, warm, intensity,
-        dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi, fine_chi_grid;
+    Owned<MTL::ComputePipelineState> pump, precondition, drain, clear_outside, multiply, drive,
+        warm, intensity, dwell, coefficients, start_scale, update, fill, copy, fine_rows, fine_chi,
+        fine_chi_grid;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK];       // dots_1 .. dots_8
     Owned<MTL::ComputePipelineState> arnoldi[ARNOLDI_DOTS]; // arnoldi_1 .. arnoldi_16
     Owned<MTL::ComputePipelineState> radial_pixels, radial_block, radial_gemm, radial_arnoldi,
@@ -92,7 +95,7 @@ struct Kernels {
 
 // The kernels' geometry argument (slab.metal Geo), by value through setBytes.
 struct Geo {
-    uint32_t box_x, box_y, row, half_y;
+    uint32_t box_x, box_y;
     uint32_t window_x, window_y, offset_x, offset_y;
     uint32_t pixels, n_nodes, velocity;
     float rate;
@@ -100,28 +103,32 @@ struct Geo {
     uint32_t n_base; // 0 unless AK_DEFECT_WEIGHTS
 };
 
-struct Transform; // a VkFFT application on the box (slab.cpp)
-struct Radial;    // a radial slab's HODLR operator and solve buffers (radial.cpp)
+struct LitConvolution; // the pruned convolution of the box (lit_fft.h)
+struct Transform;      // a VkFFT application on the box (slab.cpp)
+struct Radial;         // a radial slab's HODLR operator and solve buffers (radial.cpp)
 
 struct MetalSlab : SlabTables {
     MTL::Device* device = nullptr;      // the process's (gpu() in slab.cpp)
     MTL::CommandQueue* queue = nullptr; // the process's
     std::shared_ptr<const Kernels> kernels;
-    Buffer packed_of;              // [Bx][By] int packed index of a box pixel, -1 off the mask
-    Buffer kernel;                 // [Bx][half] float2 (multiplier times 1 / (Bx By), 0)
-    Buffer generator32, outside32; // float copies of the SlabTables arrays
+    Buffer packed_of; // [Bx][By] int packed index of a box pixel, -1 off the mask
+    std::unique_ptr<LitConvolution> lit; // null: VkFFT transforms the box
+    // float multiplier times 1 / (Bx By): in the order of `lit` (lit_weight), else [Bx][By]
+    Buffer multiplier32;
+    Buffer generator32, outside32;       // float copies of the SlabTables arrays
     Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
     Buffer node_index;                   // [Wx][Wy] int, set by prepare
     Buffer node_weight;                  // [Wx][Wy] float, set by prepare
     Buffer defect_weight; // [Wx][Wy] float u of two axes, or [2K][Wx][Wy] the term weights of
                           // AK_DEFECT_WEIGHTS, set by prepare
-    // [Bx][By] int box index x By + j the pixel-kernel thread at (x, j) takes, set by prepare: each
-    // group's tile sorted by node, so that a SIMD group's lanes read the same table blocks
+    // [P] int box index x By + j of the mask pixel a pixel-kernel thread takes, in tiles of the box
+    // (tiled_pixels); each prepare sorts every group's by node, so that a SIMD group's lanes read
+    // the same table blocks
     Buffer pixel_order;
-    // per lane: [g][Bx][row] float, row = 2 half; lane 0's made with the slab, another's by
-    // make_lane before its first solve, then kept
+    // per lane: [ceil(g / 2)][Bx][By] float2; lane 0's made with the slab, another's by make_lane
+    // before its first solve, then kept
     Buffer box[AK_METAL_LANES];
-    std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box
+    std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box; null with `lit`
     std::vector<int32_t> host_index; // [Wx][Wy] the float64 interpolation of the last prepare
     std::vector<double> host_weight;
     std::vector<double> host_defect_weight;        // as defect_weight; empty with one axis
@@ -172,7 +179,11 @@ class Batch {
 // Failure(AK_E_DEVICE) if it failed.
 double gpu_ms(MTL::CommandBuffer* buffer);
 
-// Shared by slab.cpp and solve.cpp; defined in slab.cpp.
+// Shared by the translation units; defined in slab.cpp.
+// `source` compiled with fast math off (the float32 error budget of 2026-12-03-metal-kernels.md
+// assumes IEEE division and no reassociation), and one of its kernels. Throw Failure(AK_E_PLAN).
+Owned<MTL::Library> compile_library(MTL::Device* device, const std::string& source);
+MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, const char* name);
 std::shared_ptr<MetalSlab> find_slab(ak_slab id);
 // Caller-owned shared MTLBuffers (ak_metal_buffer_* of alkalichi/metal.h), retained until release.
 // find_metal_buffer retains the buffer and returns it with its created size, or nullptr if the
@@ -199,6 +210,10 @@ const ak_metal_cpu& cpu();
 // A shared-storage buffer of `bytes` (at least 16), zeroed; throws Failure(AK_E_MEMORY).
 Buffer shared_buffer(MTL::Device* device, std::size_t bytes);
 template <class T> T* host(const Buffer& b) { return static_cast<T*>(b.get()->contents()); }
+// Complex fields of the box: two components each.
+inline int64_t box_fields(const SlabTables& s) {
+    return (s.n_ground + AK_COMPLEX_PARTS - 1) / AK_COMPLEX_PARTS;
+}
 Geo geometry(const MetalSlab& s, int64_t v);
 // The window's interpolation (float64 on the host, float on the device) from the intensity
 // [axes][Wx][Wy] (node_lookup on each axis, node index i n_defect + k).
@@ -209,10 +224,10 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads);
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);
 // The lane's box and its transform, unless made already. Throws Failure (AK_E_MEMORY, AK_E_PLAN).
 void make_lane(MetalSlab& s, int32_t lane);
-// The lane's box: forward real-to-complex transform, the multiplier, the inverse, on the encoder
-// (one VkFFT convolution where make_lane could plan one).
+// The lane's box convolved with the multiplier, on the encoder: read and written on the mask alone,
+// its other values lost.
 void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane);
-// Grid (By, Bx) of a pixel kernel; dispatches `pipe` with the threads per group above.
+// Dispatches the pixel kernel `pipe`, one thread per mask pixel.
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe);
 // out = A M (scale y) of class v on the lane's box; x = M (scale y) into `stored`. Offsets are in
 // bytes.

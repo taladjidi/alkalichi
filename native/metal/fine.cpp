@@ -23,7 +23,8 @@ namespace {
 constexpr std::size_t TILE_BYTES = std::size_t{32} << 20;
 constexpr int64_t PATCH_CHUNK = 8;       // patch rows per pool chunk of the narrowing
 constexpr int64_t WIDEN_CHUNK = 1 << 16; // floats per pool chunk of the widening
-constexpr int64_t ENTRY = 4;             // floats per entry of the tables
+constexpr uint32_t FINE_GROUP_X = 32, FINE_GROUP_Y = 8; // threads of a fine kernel group
+constexpr int64_t ENTRY = 4;                            // floats per entry of the tables
 
 // slab.metal FineGeo.
 struct FineGeo {
@@ -197,7 +198,7 @@ void run_bands(const MetalSlab& s, const FineBuffers& b, FineGeo fg, const Table
     const int64_t per = grid ? FINE_READOUTS : 1;
     Batch batch(s);
     MTL::ComputeCommandEncoder* e = batch.encoder();
-    const MTL::Size group(PIXEL_GROUP_X, PIXEL_GROUP_Y, 1);
+    const MTL::Size group(FINE_GROUP_X, FINE_GROUP_Y, 1);
     for (int64_t first = 0; first < fine_x; first += band_rows) {
         fg.first_row = static_cast<uint32_t>(first);
         fg.band_rows = static_cast<uint32_t>(std::min(band_rows, fine_x - first));

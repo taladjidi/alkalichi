@@ -19,22 +19,6 @@ constexpr int64_t PACK_NODES = 64; // g x g inverses per pool chunk of their pac
 
 SlabRegistry<CudaSlab> g_slabs;
 
-// The scaled rfft2 multiplier [Bx][half] on the full grid [Bx][By]: m(x, j) for j < half, else
-// the even extension m(-x mod Bx, By - j).
-std::vector<double> full_multiplier(const SlabTables& s) {
-    std::vector<double> full(static_cast<std::size_t>(s.box_x * s.box_y));
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        for (int64_t j = 0; j < s.box_y; ++j) {
-            const bool stored = j < s.half;
-            const int64_t row = stored ? x : (s.box_x - x) % s.box_x;
-            const int64_t column = stored ? j : s.box_y - j;
-            full[static_cast<std::size_t>(x * s.box_y + j)] =
-                s.multiplier[static_cast<std::size_t>(row * s.half + column)];
-        }
-    }
-    return full;
-}
-
 // An in-place plan of `fields` transforms of the box, of cuFFT type `type`.
 void make_plan(const CudaSlab& s, cufftType type, FftPlan& plan) {
     int dims[FFT_RANK] = {static_cast<int>(s.box_x), static_cast<int>(s.box_y)};

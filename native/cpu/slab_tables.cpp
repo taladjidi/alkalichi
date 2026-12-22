@@ -285,6 +285,20 @@ std::vector<int32_t> packed_indices(const SlabTables& s) {
     return packed;
 }
 
+std::vector<double> full_multiplier(const SlabTables& s) {
+    std::vector<double> full(static_cast<std::size_t>(s.box_x * s.box_y));
+    for (int64_t x = 0; x < s.box_x; ++x) {
+        for (int64_t j = 0; j < s.box_y; ++j) {
+            const bool stored = j < s.half;
+            const int64_t row = stored ? x : (s.box_x - x) % s.box_x;
+            const int64_t column = stored ? j : s.box_y - j;
+            full[static_cast<std::size_t>(x * s.box_y + j)] =
+                s.multiplier[static_cast<std::size_t>(row * s.half + column)];
+        }
+    }
+    return full;
+}
+
 std::vector<double> drive_table(const SlabTables& s, const double* thermal) {
     const int64_t g = s.n_ground, gg = g * g, nodes = s.n_nodes * s.n_defect;
     std::vector<double> table(static_cast<std::size_t>(s.n_velocity * nodes * g), 0.0);
