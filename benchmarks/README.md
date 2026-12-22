@@ -835,4 +835,5 @@ each states at its top the later commit that landed or superseded it.
 | [plane-metal-profile](profiles/2026-12-12-plane-metal-profile.md) | the fit's plane two-beam cell on Metal, 768²: stages, each dispatch kind against the roofline, why the calls double, a non-deterministic run, levers by ceiling ([raw](https://github.com/taladjidi/alkalichi/blob/2694fdbf15e4b3e428573e13a98f3d3ddf69d5c7/benchmarks/profiles/2026-12-12-plane-metal-profile.log)) |
 | [trapped-table](profiles/2026-12-22-trapped-table.md) | table with radiation trapping: one split and one elimination for every rate pair |
 | [cuda-convolution](profiles/2026-12-22-cuda-convolution.md) | CUDA plane solve: pruned transform against cuFFT |
+| [cuda-setup](profiles/2026-12-22-cuda-setup.md) | CUDA plane solve: setup stage in float32 |
 | [metal-convolution](profiles/2026-12-22-metal-convolution.md) | Metal plane solve: pruned transform against VkFFT |

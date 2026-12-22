@@ -166,17 +166,17 @@ AK_HOST_DEVICE inline void drive(int64_t g, const Table& table, T* d) {
 
 // values = M^-1 values with M = (1 - t) M_i + t M_(i+1), a0 = M_i (LU with partial pivoting); a
 // singular M gives 0, starting the pixel from y = 0.
-template <int G>
-AK_HOST_DEVICE inline void unprecondition(int64_t g_, const double* a0, double t, double* values) {
+template <int G, class T>
+AK_HOST_DEVICE inline void unprecondition(int64_t g_, const T* a0, T t, T* values) {
     const int64_t g = width<G>(g_), gg = g * g;
-    double a[G > 0 ? G * G : MAX_GROUND * MAX_GROUND]; // G > 0: no 8 KiB frame per GPU thread
+    T a[G > 0 ? G * G : MAX_GROUND * MAX_GROUND]; // G > 0: no frame of MAX_GROUND^2 per GPU thread
     int pivots[G > 0 ? G : MAX_GROUND];
     for (int64_t e = 0; e < gg; ++e) {
-        a[e] = (1.0 - t) * a0[e] + t * a0[gg + e];
+        a[e] = (T(1) - t) * a0[e] + t * a0[gg + e];
     }
     if (small_getrf(static_cast<int>(g), a, pivots) != 0) {
         for (int64_t c = 0; c < g; ++c) {
-            values[c] = 0.0;
+            values[c] = T(0);
         }
     } else {
         small_getrs(static_cast<int>(g), 1, a, pivots, values);
@@ -185,17 +185,17 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const double* a0, double t
 
 // unprecondition on two axes or terms: M the pixel's interpolated node inverses (Corners or
 // Weighted).
-template <int G, class Table>
-AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, double* values) {
+template <int G, class Table, class T>
+AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, T* values) {
     const int64_t g = width<G>(g_), gg = g * g;
-    double a[G > 0 ? G * G : MAX_GROUND * MAX_GROUND];
+    T a[G > 0 ? G * G : MAX_GROUND * MAX_GROUND];
     int pivots[G > 0 ? G : MAX_GROUND];
     for (int64_t e = 0; e < gg; ++e) {
         a[e] = interpolate(inverse, e);
     }
     if (small_getrf(static_cast<int>(g), a, pivots) != 0) {
         for (int64_t c = 0; c < g; ++c) {
-            values[c] = 0.0;
+            values[c] = T(0);
         }
     } else {
         small_getrs(static_cast<int>(g), 1, a, pivots, values);
@@ -203,9 +203,9 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, doub
 }
 
 // values = (1 - tau S0) values: M0^-1 off the window.
-AK_HOST_DEVICE inline void unprecondition_outside(int64_t g, const double* outside, double tau,
-                                                  double* values) {
-    double pumped[MAX_GROUND];
+template <class T>
+AK_HOST_DEVICE inline void unprecondition_outside(int64_t g, const T* outside, T tau, T* values) {
+    T pumped[MAX_GROUND];
     matvec<0>(g, outside, values, pumped);
     for (int64_t c = 0; c < g; ++c) {
         values[c] -= tau * pumped[c];

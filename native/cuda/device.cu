@@ -6,6 +6,7 @@
 #include "alkalichi/cuda.h"
 #include "export.h"
 #include "slab_tables.h"
+#include "sweeps.h"
 
 ak_status status_of(cudaError_t result) {
     if (result == cudaSuccess) {
@@ -90,16 +91,27 @@ void StageClock::add_to(double* stage_ms) {
 
 namespace {
 
-__global__ void combine_kernel(Terms terms, int64_t n, double* out) {
-    const int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x;
-    if (e >= n) {
-        return;
+// out = the sum of the COUNT terms, over n entries.
+template <int COUNT> __global__ void combine_kernel(Terms terms, int64_t n, double* out) {
+    const int64_t stride = int64_t{gridDim.x} * blockDim.x;
+    for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < n; e += stride) {
+        double sum = 0.0;
+        for (int k = 0; k < COUNT; ++k) {
+            sum += terms.coefficients[k] * terms.arrays[k][e];
+        }
+        out[e] = sum;
     }
-    double sum = 0.0;
-    for (int32_t k = 0; k < terms.count; ++k) {
-        sum += terms.coefficients[k] * terms.arrays[k][e];
+}
+
+// combine_kernel<terms.count>, terms.count in [COUNT, AK_COMBINE_MAX_TERMS].
+template <int COUNT> void launch_combine(const Terms& terms, int64_t n, double* out) {
+    if constexpr (COUNT < AK_COMBINE_MAX_TERMS) {
+        if (terms.count != COUNT) {
+            launch_combine<COUNT + 1>(terms, n, out);
+            return;
+        }
     }
-    out[e] = sum;
+    combine_kernel<COUNT><<<SWEEP_BLOCKS, THREADS>>>(terms, n, out);
 }
 
 // The terms of a combine call; throws Failure{AK_E_ARG} for a null array.
@@ -157,7 +169,7 @@ extern "C" AK_EXPORT ak_status ak_cuda_combine(double* out, const double* const*
     }
     try {
         const Terms terms = combine_terms(arrays, coefficients, count);
-        combine_kernel<<<blocks(n), THREADS>>>(terms, n, out);
+        launch_combine<1>(terms, n, out);
         check_launch();
         check(cudaStreamSynchronize(nullptr));
         return AK_OK;

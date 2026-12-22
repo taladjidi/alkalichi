@@ -40,6 +40,7 @@ from alkalichi.susceptibility import collision_rates, core_detuning
 from alkalichi.table import doppler_tolerance
 from conftest import (
     CHI_SLACK,
+    OFF_RESONANCE,
     OWNER_TEMPERATURE as TEMPERATURE,
     InterfaceOnly,
     contrast_error,
@@ -53,10 +54,6 @@ DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
 NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
 CROSS_SECTION_FACTOR = 2  # sigma_SE scaling of the cache-key test
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
-OFF_RESONANCE = (
-    -3.6423e9,
-    2.5036e9,
-)  # Hz from F2_F3p and D1_F2_F2p; NLSE's vortex shedding
 NEAR_RESONANCE = (-2.5e9, 2e9)  # Hz from F2_F3p and D1_F2_F2p
 MESH_DEFECT = (1e3, 3e7)  # W/m^2; up to build_two_beam_table's default top
 COLD_STRONG_DEFECT = (

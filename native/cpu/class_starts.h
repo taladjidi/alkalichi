@@ -16,6 +16,7 @@
 // third slab at -2.5 GHz (19 classes), 1444, 954, 733, 873 on the third slab at -1 GHz (99
 // classes): one beam, 128^2, 5 W, 50 % structure, tolerance 1e-5, native, M3 Max, 2026-12-22.
 constexpr int32_t START_ORDER = 2;
+constexpr int32_t TWO_BEAM_START_ORDER = 1;     // with two beams (start_cap)
 constexpr int32_t START_SUMS = START_ORDER + 1; // |nabla^j E|^2, j = 0..START_ORDER
 
 // Order k replaces the best lower order where |nabla^k E|^2 is below this fraction of its square. A
@@ -23,8 +24,9 @@ constexpr int32_t START_SUMS = START_ORDER + 1; // |nabla^j E|^2, j = 0..START_O
 // `initial`; the calls of a normal slab do not depend on it between 0.25 and 1.
 constexpr double START_GAIN = 0.5;
 
-struct ClassStarts {
-    double* start;      // [n], the start of the class being solved
+// T: double on the CPU and under AK_F64, float in the CUDA float32 solve.
+template <class T> struct ClassStarts {
+    T* start;           // [n], the start of the class being solved
     float* differences; // [top][n], nabla^j E of the last solved class, 0 before class 0
     int64_t n;
     int32_t top; // order cap: differences kept
@@ -34,31 +36,33 @@ struct ClassStarts {
 // slab, whatever the class count: cold then two marched slabs, 99 classes, 2587, 1060, 1309 calls
 // at order 1 against 1648, 1388, 2014 at order 2; one beam on 829 classes, 5188, 2175, 2946 against
 // 1628, 1485, 1699 (128^2, 5 W, 50 % structure, tolerance 1e-5, native, M3 Max, 2026-12-22).
-inline int32_t start_cap(bool two_beams) { return two_beams ? 1 : START_ORDER; }
+inline int32_t start_cap(bool two_beams) { return two_beams ? TWO_BEAM_START_ORDER : START_ORDER; }
 
 // Entry e of the start of order `order` from the class's initial value there.
-AK_HOST_DEVICE inline double start_entry(const ClassStarts& c, int64_t e, double initial,
-                                         int32_t order) {
-    double sum = initial;
+template <class T>
+AK_HOST_DEVICE inline T start_entry(const ClassStarts<T>& c, int64_t e, T initial, int32_t order) {
+    T sum = initial;
     for (int32_t j = 0; j < order; ++j) {
-        sum += static_cast<double>(c.differences[j * c.n + e]);
+        sum += static_cast<T>(c.differences[j * c.n + e]);
     }
     return sum;
 }
 
 // Entry e of the differences once the class started at `order` is solved, their squares added to
 // sums [START_SUMS]. initial = start - its extrapolation: the solution may have overwritten it.
-AK_HOST_DEVICE inline void advance_entry(const ClassStarts& c, int64_t e, double solution,
+template <class T>
+AK_HOST_DEVICE inline void advance_entry(const ClassStarts<T>& c, int64_t e, double solution,
                                          int32_t order, double* sums) {
-    double next = start_entry(c, e, solution - c.start[e], order);
+    const double error = solution - static_cast<double>(c.start[e]);
+    T next = start_entry(c, e, static_cast<T>(error), order);
     for (int32_t j = 0; j < c.top; ++j) {
         float& kept = c.differences[j * c.n + e];
-        const double before = static_cast<double>(kept);
+        const T before = static_cast<T>(kept);
         kept = static_cast<float>(next);
-        sums[j] += next * next;
+        sums[j] += static_cast<double>(next) * next;
         next -= before;
     }
-    sums[c.top] += next * next;
+    sums[c.top] += static_cast<double>(next) * next;
 }
 
 // The order of the next class's start after `solved` classes, from the last one's sums. nabla^k

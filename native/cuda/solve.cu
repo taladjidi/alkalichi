@@ -22,8 +22,8 @@
 // one float64 true residual of delta, and while it misses the tolerance (at most MAX_CORRECTIONS
 // times) a cold float32 GMRES of A M y_c = r to the same absolute tolerance (no lower than
 // STOP_FLOOR of r), delta += M y_c. A class still above it fails the solve (AK_E_CONVERGE).
-// Each class's float32 problem is divided by its drive_scale (narrow_class): drive, warm start and
-// a correction's r over it, delta = drive_scale M y, so that no float32 square underflows.
+// Each class's float32 problem is divided by its drive_scale (narrow_classes): drive, warm start
+// and a correction's r over it, delta = drive_scale M y, so that no float32 square underflows.
 //
 // A plane slab starts each class from those solved before it (class_starts.h).
 //
@@ -264,9 +264,8 @@ ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, d
 // aiming that margin below the tolerance) or certified in float64 (certified_class); a drive that
 // is 0 in float32 is judged, and solved, from its float64 residual.
 template <class T>
-ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const double* initial,
-                        double tau, const double* wide_table, T* rhs,
-                        std::optional<double> margin) {
+ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const T* initial, double tau,
+                        const double* wide_table, T* rhs, std::optional<double> margin) {
     if (initial != nullptr) {
         kr.clock.mark(STAGE_SETUP);
         warm_start<T>(kr.s, kr.stream, kr.v, tau, initial, table_unit<T>(kr.s, kr.v), kr.y);
@@ -343,7 +342,7 @@ struct ProblemTables {
 
 // The slab's drive_table at p_th thermal (host) on the device in float64, formed and uploaded
 // again only when p_th differs from the last solve's (as native/cpu/slab_solve.cpp slab_drives),
-// and room for its float32 rows (narrow_class).
+// and room for its float32 rows (narrow_classes).
 void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
     if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
         s.drives_thermal.empty()) {
@@ -356,7 +355,7 @@ void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
 }
 
 // Class v's rows of the drive table in T: float64's, or narrowed to float32 over table_unit
-// (narrow_class).
+// (narrow_classes).
 template <class T> const T* table_of(const CudaSlab& s, int64_t v) {
     const int64_t rows = v * s.n_nodes * s.n_defect * s.n_ground;
     if constexpr (std::is_same_v<T, float>) {
@@ -383,12 +382,17 @@ void read_chi(const CudaSlab& s, cudaStream_t stream, const ProblemTables& table
     check(cudaStreamSynchronize(stream));
 }
 
-// Class v's float32 drive rows for this solve: s.drive_scale[v] = device_scale (gmres_control.h)
-// of its reference tau |d| in float64, the rows of s.wide_drive over it in s.drive (as
-// native/metal/solve.cpp narrow_drive), so that no float32 square of its GMRES underflows.
-void narrow_class(CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v, double tau) {
-    s.drive_scale[static_cast<std::size_t>(v)] = device_scale(tau * drive_norm(s, stream, sw, v));
-    narrow_drive(s, stream, v, s.drive_scale[static_cast<std::size_t>(v)]);
+// Every class's float32 drive rows for this solve: s.drive_scale[v] = device_scale
+// (gmres_control.h) of its reference tau |d| in float64, the rows of s.wide_drive over it in
+// s.drive (as native/metal/solve.cpp narrow_drive), so that no float32 square of its GMRES
+// underflows.
+void narrow_classes(CudaSlab& s, cudaStream_t stream, Sweeps& sw, double tau) {
+    s.drive_scale = drive_norms(s, stream, sw);
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        double& scale = s.drive_scale[static_cast<std::size_t>(v)];
+        scale = device_scale(tau * scale);
+        narrow_drive(s, stream, v, scale);
+    }
 }
 
 // Every class in T, each started from those solved before it (class_starts.h); returns whether
@@ -400,7 +404,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     const int64_t n = s.n_ground * s.pixels;
     const int64_t restart = p.restart; // int64 before the arithmetic below
     Device<T> vectors = device<T>((restart + 1 + EXTRA_VECTORS<T>)*n);
-    Sweeps sweeps(restart, blocks(s.pixels));
+    Sweeps sweeps(restart, s.n_velocity, blocks(s.pixels));
     T* basis = vectors.get();
     T* y = basis + (restart + 1) * n;
     T* stored = y + n;
@@ -409,13 +413,15 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     const std::optional<double> margin =
         device_margin(mixed && options().certify == 0, p.tolerance);
     bool met = true;
-    Device<double> start = device<double>(n);
+    Device<T> start = device<T>(n);
     const int32_t top = start_cap(s.n_defect > 1 && !s.weights);
     Device<float> differences = device<float>(top * n);
     check(cudaMemsetAsync(differences.get(), 0, top * n * sizeof(float), stream));
-    const ClassStarts starts{start.get(), differences.get(), n, top};
+    const ClassStarts<T> starts{start.get(), differences.get(), n, top};
     int32_t order = 0;
-    s.drive_scale.assign(static_cast<std::size_t>(s.n_velocity), 1.0);
+    if constexpr (std::is_same_v<T, float>) {
+        narrow_classes(s, stream, sweeps, report.tau);
+    }
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
         clock.mark(STAGE_SETUP);
@@ -426,7 +432,6 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
             x = delta;
         } else {
             x = stored;
-            narrow_class(s, stream, sweeps, v, report.tau);
         }
         Krylov<T> kr{s,         stream, clock,
                      sweeps,    v,      n,

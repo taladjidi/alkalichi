@@ -88,6 +88,7 @@ from alkalichi.susceptibility import (
     trapping_fixed_point,
 )
 from conftest import (
+    CHI_SLACK,
     D2_WAVELENGTH,
     OWNER_DETUNING as DETUNING,
     OWNER_TEMPERATURE as TEMPERATURE,
@@ -96,7 +97,9 @@ from conftest import (
     START_RTOL,
     TRANSIT_N_VELOCITY as N_VELOCITY,
     TRANSIT_NODES as NODES,
+    chi_error,
     gaussian,
+    needs_cuda,
     needs_metal,
     tier1,
     transit_rate,
@@ -1351,6 +1354,15 @@ def test_plane_preclosure_reaches_the_difference_fixed_point(trapped, method, re
     )
     evaluations = _assert_difference_fixed_point(trapped, method, chi, state.trapping)
     assert state.trapping.evaluations < evaluations
+
+
+@needs_cuda
+def test_cuda_trapped_plane_matches_native(trapped):
+    """A cold trapped slab, on a window that holds its cell, closes to the native chi with method "cuda". Catches a wrong chi or a NaN, not a slow start (tests/test_slab_cuda.py test_own_state_costs_one_call_per_class counts the calls)."""
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    reference, _ = chi_map(medium, intensity, method="native")
+    chi, _ = chi_map(medium, intensity, method="cuda")
+    assert chi_error(chi, reference, medium.chi_zero) < CHI_SLACK * SOLVE_TOLERANCE
 
 
 class _FakeTrapped:

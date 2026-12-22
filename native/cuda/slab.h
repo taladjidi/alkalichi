@@ -6,6 +6,7 @@
 #include <mutex>
 #include <optional>
 #include <type_traits>
+#include <vector>
 
 #include "alkalichi/backend.h"
 #include "device.h"
@@ -124,7 +125,7 @@ struct CudaSlab : SlabTables {
     // formed for, kept for the next solve (solve.cu slab_drives)
     Device<double> wide_drive;
     Device<float> drive;             // class v's rows over drive_scale[v], per solve
-    std::vector<double> drive_scale; // per class (solve.cu narrow_class)
+    std::vector<double> drive_scale; // per class (solve.cu narrow_classes)
     std::vector<double> drives_thermal;
     std::shared_ptr<Radial> radial; // a slab with a HODLR convolution (radial.h), else null
     std::mutex busy;                // serialises the solves and fine readouts of this slab
@@ -203,19 +204,19 @@ template <class T, class O> struct ResidualTerms {
 template <class T, class O>
 Residual true_residual(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Sweeps& sw,
                        int64_t v, const ResidualTerms<T, O>& terms, const T* y, T* stored, O* r);
-// |m (S - S0) p_th| of class v in float64 from s.wide_drive (the drive sum of a true residual,
-// without its convolution); waits for it.
-double drive_norm(const CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v);
+// |m (S - S0) p_th| of every class in float64 from s.wide_drive, in one launch (the drive sums of
+// the true residuals, without their convolutions); sw.slots >= V; waits for them.
+std::vector<double> drive_norms(const CudaSlab& s, cudaStream_t stream, Sweeps& sw);
 // Class v's rows of s.drive = its rows of s.wide_drive over scale, rounded to float32.
 void narrow_drive(CudaSlab& s, cudaStream_t stream, int64_t v, double scale);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for
 // I = 0 (as native/cpu/slab_operator.h dwell_time; I the drive strength with two axes); waits for
 // it.
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity);
-// y = M^-1 delta / scale of class v in float64, written in T (as native/cpu/slab_operator.h
-// warm_start), scale that of the device problem.
+// y = M^-1 delta / scale of class v in T (as native/cpu/slab_operator.h warm_start), scale that of
+// the device problem.
 template <class T>
-void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, const double* delta,
+void warm_start(const CudaSlab& s, cudaStream_t stream, int64_t v, double tau, const T* delta,
                 double scale, T* y);
 // warm_start of every class in one launch: delta and y [V][g][P], scales [V] on the device.
 template <class T>

@@ -2,6 +2,7 @@
 
 import copy
 import ctypes
+import functools
 import math
 import pickle
 
@@ -9,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from alkalichi import cuda, native, nonlocal_chi
+from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
@@ -16,14 +18,20 @@ from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     _slab,
     chi_map,
+    chi_maps,
+    default_transport,
+    two_beam_medium,
 )
+from alkalichi.pumping import build_two_beam_table
 from conftest import (
     BROKEN_ENTRY,
     CHI_SLACK,
     DARK_CHI_RTOL,
     LOOKUP_CASE_IDS,
     LOOKUP_CASES,
+    OFF_RESONANCE,
     OWNER_POWER as POWER,
+    OWNER_TEMPERATURE,
     OWNER_WAIST as WAIST,
     RADIAL_POINTS_CASES,
     RESIDUAL_ATOL,
@@ -39,6 +47,7 @@ from conftest import (
     chi_error,
     even_case,
     gaussian,
+    keep_solve,
     library_solve,
     lookup_case,
     needs_cuda,
@@ -112,6 +121,12 @@ FULL_BLOCK_CALLS = (
 )
 AK_E_SHAPE = native.AK_STATUS_NAMES.index("AK_E_SHAPE")  # ak_status in backend.h
 AK_E_ARG = native.AK_STATUS_NAMES.index("AK_E_ARG")  # ak_status in backend.h
+OWN_STATE_WINDOW = 64  # pixels per side of the one-beam own-state window
+OWN_STATE_DEFECT_RANGE = (1e1, 1e8)  # W/m^2; its defect axis
+OWN_STATE_VELOCITIES = 5  # its Doppler nodes
+OWN_STATE_PIXELS = 128  # pixels per side of its window
+OWN_STATE_PITCH = 25e-6  # m
+OWN_STATE_DEFECT = (0.14, 60e-6)  # W, m; its defect beam
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
 
@@ -143,6 +158,54 @@ def test_cuda_matches_native_cold_and_warm(window):
         assert solved.residual <= SOLVE_TOLERANCE
         assert isinstance(solved.deviation, cuda.DeviceArray)
         assert np.asarray(chi).shape == (window, window)
+
+
+def _one_beam_solve(n_velocity):
+    """chi_map of the owner's beam on the 64-per-decade table, as a function of the start."""
+    medium, radius = plane_medium(OWN_STATE_WINDOW, n_velocity)
+    intensity = gaussian(radius, POWER, WAIST)
+    return functools.partial(chi_map, medium, intensity, method="cuda")
+
+
+def _two_beam_solve():
+    """chi_maps on a table of the default density, 8 per decade, as a function of the start."""
+    table = build_two_beam_table(
+        OWNER_TEMPERATURE,
+        *OFF_RESONANCE,
+        defect_range=OWN_STATE_DEFECT_RANGE,
+        n_velocity=OWN_STATE_VELOCITIES,
+    )
+    x = (np.arange(OWN_STATE_PIXELS) - OWN_STATE_PIXELS // 2) * OWN_STATE_PITCH
+    medium = two_beam_medium(
+        plane_grid(x, x, np.inf), table, default_transport(table, np.inf)
+    )
+    radius = np.hypot(x[:, None], x[None, :])
+    fluid = gaussian(radius, POWER, WAIST)
+    defect = gaussian(radius, *OWN_STATE_DEFECT)
+    return functools.partial(chi_maps, medium, fluid, defect, method="cuda")
+
+
+@needs_cuda
+@pytest.mark.parametrize(
+    "case",
+    [
+        functools.partial(_one_beam_solve, None),
+        functools.partial(_one_beam_solve, 19),
+        _two_beam_solve,
+    ],
+    ids=["one-beam", "one-beam-19", "two-beam"],
+)
+def test_own_state_costs_one_call_per_class(case, monkeypatch):
+    """A slab restarted from its own solution takes the call per class that checks it, as with the float64 warm start of c951cef: M^-1 is as good on a coarse two-beam table as on a fine one-beam one."""
+    solve = case()
+    _, state = solve()
+    solutions = []
+    monkeypatch.setattr(
+        cuda, "slab_solve", functools.partial(keep_solve, solutions, cuda.slab_solve)
+    )
+    solve(initial=state._replace(history=()))
+    (own,) = solutions
+    assert own.operator_calls == state.deviation.shape[0]
 
 
 @needs_cuda

@@ -63,21 +63,27 @@ __global__ void update_kernel(const T* vectors, int64_t n, Coefficients<T> c, T*
     }
 }
 
-// start = the start of order `order` from initial (null: 0).
-__global__ void form_start_kernel(ClassStarts starts, const double* initial, int32_t order) {
+// start = the start of order ORDER from initial (null: 0), summed in float64.
+template <int ORDER, class T>
+__global__ void form_start_kernel(ClassStarts<T> starts, const double* initial) {
+    const ClassStarts<double> wide{nullptr, starts.differences, starts.n, starts.top};
     const int64_t stride = int64_t{gridDim.x} * blockDim.x;
     for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < starts.n; e += stride) {
-        starts.start[e] = start_entry(starts, e, initial != nullptr ? initial[e] : 0.0, order);
+        const double value = initial != nullptr ? initial[e] : 0.0;
+        starts.start[e] = static_cast<T>(start_entry(wide, e, value, ORDER));
     }
 }
 
-// The differences advanced by solution; partial[block][j] = sum over the block of |nabla^j E|^2.
-__global__ void advance_start_kernel(ClassStarts starts, const double* solution, int32_t order,
-                                     double* partial, int64_t slots) {
+// The TOP differences advanced by the solution of the class started at ORDER; partial[block][j] =
+// sum over the block of |nabla^j E|^2.
+template <int TOP, int ORDER, class T>
+__global__ void advance_start_kernel(ClassStarts<T> starts, const double* solution, double* partial,
+                                     int64_t slots) {
+    starts.top = TOP; // a constant: the loops unroll and the sums stay in registers
     double sums[START_SUMS] = {};
     const int64_t stride = int64_t{gridDim.x} * blockDim.x;
     for (int64_t e = int64_t{blockIdx.x} * blockDim.x + threadIdx.x; e < starts.n; e += stride) {
-        advance_entry(starts, e, solution[e], order, sums);
+        advance_entry(starts, e, solution[e], ORDER, sums);
     }
     block_sums(sums);
     if (threadIdx.x == 0) {
@@ -127,6 +133,33 @@ void launch_update(int count, cudaStream_t stream, const T* vectors, int64_t n,
         <<<SWEEP_BLOCKS, THREADS, 0, stream>>>(vectors, n, c, w, sw.partial.get(), sw.slots);
 }
 
+// form_start_kernel<order>, order in [ORDER, START_ORDER].
+template <int ORDER, class T>
+void launch_form(int32_t order, cudaStream_t stream, const ClassStarts<T>& starts,
+                 const double* initial) {
+    if constexpr (ORDER < START_ORDER) {
+        if (order != ORDER) {
+            launch_form<ORDER + 1>(order, stream, starts, initial);
+            return;
+        }
+    }
+    form_start_kernel<ORDER, T><<<SWEEP_BLOCKS, THREADS, 0, stream>>>(starts, initial);
+}
+
+// advance_start_kernel<TOP, order>, order in [ORDER, TOP].
+template <int TOP, int ORDER, class T>
+void launch_advance(int32_t order, cudaStream_t stream, const ClassStarts<T>& starts,
+                    const double* solution, Sweeps& sw) {
+    if constexpr (ORDER < TOP) {
+        if (order != ORDER) {
+            launch_advance<TOP, ORDER + 1>(order, stream, starts, solution, sw);
+            return;
+        }
+    }
+    advance_start_kernel<TOP, ORDER, T>
+        <<<SWEEP_BLOCKS, THREADS, 0, stream>>>(starts, solution, sw.partial.get(), sw.slots);
+}
+
 } // namespace
 
 void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count) {
@@ -138,16 +171,21 @@ void reduce(Sweeps& sw, cudaStream_t stream, int64_t rows, int64_t count) {
     check(cudaStreamSynchronize(stream));
 }
 
-void form_start(cudaStream_t stream, const ClassStarts& starts, const double* initial,
+template <class T>
+void form_start(cudaStream_t stream, const ClassStarts<T>& starts, const double* initial,
                 int32_t order) {
-    form_start_kernel<<<SWEEP_BLOCKS, THREADS, 0, stream>>>(starts, initial, order);
+    launch_form<0>(order, stream, starts, initial);
     check_launch();
 }
 
-void advance_start(Sweeps& sw, cudaStream_t stream, const ClassStarts& starts,
+template <class T>
+void advance_start(Sweeps& sw, cudaStream_t stream, const ClassStarts<T>& starts,
                    const double* solution, int32_t order, double* sums) {
-    advance_start_kernel<<<SWEEP_BLOCKS, THREADS, 0, stream>>>(starts, solution, order,
-                                                               sw.partial.get(), sw.slots);
+    if (starts.top == START_ORDER) {
+        launch_advance<START_ORDER, 0>(order, stream, starts, solution, sw);
+    } else { // start_cap
+        launch_advance<TWO_BEAM_START_ORDER, 0>(order, stream, starts, solution, sw);
+    }
     check_launch();
     reduce(sw, stream, SWEEP_BLOCKS, START_SUMS);
     std::copy(sw.host.get(), sw.host.get() + START_SUMS, sums);
@@ -184,6 +222,12 @@ double update(Sweeps& sw, cudaStream_t stream, const T* vectors, int64_t count, 
 }
 
 // The instances solve.cu uses.
+template void form_start<double>(cudaStream_t, const ClassStarts<double>&, const double*, int32_t);
+template void form_start<float>(cudaStream_t, const ClassStarts<float>&, const double*, int32_t);
+template void advance_start<double>(Sweeps&, cudaStream_t, const ClassStarts<double>&,
+                                    const double*, int32_t, double*);
+template void advance_start<float>(Sweeps&, cudaStream_t, const ClassStarts<float>&, const double*,
+                                   int32_t, double*);
 template void dots<double>(Sweeps&, cudaStream_t, const double*, int64_t, int64_t, const double*,
                            double*);
 template void dots<float>(Sweeps&, cudaStream_t, const float*, int64_t, int64_t, const float*,

@@ -118,6 +118,10 @@ TWO_BEAM_DETUNINGS = (
     -4e9,
     2.5e9,
 )  # Hz; fluid and defect lines of profile_radial.py's table
+OFF_RESONANCE = (
+    -3.6423e9,
+    2.5036e9,
+)  # Hz from F2_F3p and D1_F2_F2p; NLSE's vortex shedding
 TWO_BEAM_FLUID_RANGE = (1e3, 3e6)  # W/m^2; its fluid axis (radial.py FLUID_TOP)
 TWO_BEAM_DEFECT_RANGE = (1e3, 3e8)  # W/m^2; its defect axis (radial.py DEFECT_TOP)
 TWO_BEAM_VELOCITIES = 3  # Doppler nodes: enough classes for the batched solve

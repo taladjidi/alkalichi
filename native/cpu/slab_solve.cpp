@@ -718,7 +718,8 @@ const double* class_initial(const Classes& c, int64_t v, int64_t n) {
 }
 
 // The start of order `order` of the class whose initial is `initial` (null: 0) into c.start.
-void form_start(const ClassStarts& c, const double* initial, int32_t order, int32_t threads) {
+void form_start(const ClassStarts<double>& c, const double* initial, int32_t order,
+                int32_t threads) {
     parallel_for((c.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK, threads, 1, [&](int64_t chunk, int32_t) {
         const int64_t end = std::min(c.n, (chunk + 1) * SWEEP_CHUNK);
         for (int64_t e = chunk * SWEEP_CHUNK; e < end; ++e) {
@@ -729,8 +730,8 @@ void form_start(const ClassStarts& c, const double* initial, int32_t order, int3
 
 // The differences advanced by the solution of the class started at `order`, their squared norms in
 // sums [START_SUMS], added in chunk order: the same at any thread count.
-void advance_start(const ClassStarts& c, const double* solution, int32_t order, double* sums,
-                   int32_t threads) {
+void advance_start(const ClassStarts<double>& c, const double* solution, int32_t order,
+                   double* sums, int32_t threads) {
     const int64_t chunks = (c.n + SWEEP_CHUNK - 1) / SWEEP_CHUNK;
     std::vector<double> partial(static_cast<std::size_t>(chunks * START_SUMS));
     parallel_for(chunks, threads, 1, [&](int64_t chunk, int32_t) {
@@ -772,7 +773,7 @@ bool map_starts(Slab& s) {
 }
 
 // The class starts laid out on the slab's mapping (map_starts).
-ClassStarts mapped_starts(const Slab& s) {
+ClassStarts<double> mapped_starts(const Slab& s) {
     const int64_t packed = s.n_ground * s.pixels;
     auto* start = static_cast<double*>(s.starts->data());
     return {start, reinterpret_cast<float*>(start + packed), packed, slab_start_cap(s)};
@@ -783,7 +784,7 @@ ClassStarts mapped_starts(const Slab& s) {
 void solve_in_order(const Slab& s, const Classes& c, Lane& lane, int32_t threads,
                     std::vector<ClassResult>& results) {
     const int64_t packed = s.n_ground * s.pixels;
-    const ClassStarts starts = mapped_starts(s);
+    const ClassStarts<double> starts = mapped_starts(s);
     int32_t order = 0;
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         const Clock::time_point formed = Clock::now();

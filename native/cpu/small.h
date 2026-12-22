@@ -8,12 +8,13 @@
 
 // Own column-major kernels for the small dense blocks of the pole setup (N3). Accelerate's
 // dgetrf, dgetrs and dgemm do not scale over threads at n <= 29 (rev4 notes), so each thread runs
-// these. Sizes are int, as in LAPACK. small_getrf and small_getrs also run on the GPU (the
-// warm start of native/cuda/solve.cu).
+// these. Sizes are int, as in LAPACK. small_getrf and small_getrs also solve each pixel's warm
+// start (slab_pixel.h unprecondition): in double on the CPU, in double or float on the GPU
+// (native/cuda).
 
 // LU factorisation with partial pivoting, as LAPACK dgetrf: piv[k] is the row swapped with row k.
 // Returns 0, or k + 1 when the pivot of column k is exactly zero (the factorisation stops there).
-AK_HOST_DEVICE inline int small_getrf(int n, double* a, int* piv) {
+template <class T> AK_HOST_DEVICE inline int small_getrf(int n, T* a, int* piv) {
     for (int k = 0; k < n; ++k) {
         int p = k;
         for (int i = k + 1; i < n; ++i) {
@@ -22,7 +23,7 @@ AK_HOST_DEVICE inline int small_getrf(int n, double* a, int* piv) {
             }
         }
         piv[k] = p;
-        if (a[p + k * n] == 0.0) {
+        if (a[p + k * n] == T(0)) {
             return k + 1;
         }
         if (p != k) {
@@ -30,12 +31,12 @@ AK_HOST_DEVICE inline int small_getrf(int n, double* a, int* piv) {
                 std::swap(a[k + j * n], a[p + j * n]);
             }
         }
-        const double r = 1.0 / a[k + k * n];
+        const T r = T(1) / a[k + k * n];
         for (int i = k + 1; i < n; ++i) {
             a[i + k * n] *= r;
         }
         for (int j = k + 1; j < n; ++j) {
-            const double x = a[k + j * n];
+            const T x = a[k + j * n];
             for (int i = k + 1; i < n; ++i) {
                 a[i + j * n] -= a[i + k * n] * x;
             }
@@ -47,8 +48,8 @@ AK_HOST_DEVICE inline int small_getrf(int n, double* a, int* piv) {
 // Solves A X = B with the factors of small_getrf; B is n x nrhs, overwritten by X. The columns
 // are interleaved inside each elimination step (independent chains); each column sees the same
 // operations in the same order as a column-at-a-time solve.
-AK_HOST_DEVICE inline void small_getrs(int n, int nrhs, const double* a, const int* piv,
-                                       double* b) {
+template <class T>
+AK_HOST_DEVICE inline void small_getrs(int n, int nrhs, const T* a, const int* piv, T* b) {
     for (int k = 0; k < n; ++k) {
         if (piv[k] != k) {
             for (int c = 0; c < nrhs; ++c) {
@@ -57,21 +58,21 @@ AK_HOST_DEVICE inline void small_getrs(int n, int nrhs, const double* a, const i
         }
     }
     for (int j = 0; j < n; ++j) {
-        const double* aj = a + j * n;
+        const T* aj = a + j * n;
         for (int c = 0; c < nrhs; ++c) {
-            double* col = b + c * n;
-            const double x = col[j];
+            T* col = b + c * n;
+            const T x = col[j];
             for (int i = j + 1; i < n; ++i) {
                 col[i] -= aj[i] * x;
             }
         }
     }
     for (int j = n - 1; j >= 0; --j) {
-        const double* aj = a + j * n;
+        const T* aj = a + j * n;
         for (int c = 0; c < nrhs; ++c) {
-            double* col = b + c * n;
+            T* col = b + c * n;
             col[j] /= aj[j];
-            const double x = col[j];
+            const T x = col[j];
             for (int i = 0; i < j; ++i) {
                 col[i] -= aj[i] * x;
             }
