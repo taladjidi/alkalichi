@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, disk_cache, metal, native, nonlocal_chi, pumping
+from alkalichi import cuda, disk_cache, doppler, metal, native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, RB87, SPIN_EXCHANGE_CROSS_SECTION
@@ -37,6 +37,7 @@ from alkalichi.pumping import (
     two_beam_pumping,
 )
 from alkalichi.susceptibility import collision_rates, core_detuning
+from alkalichi.table import doppler_tolerance
 from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,
@@ -52,6 +53,21 @@ DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
 NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
 CROSS_SECTION_FACTOR = 2  # sigma_SE scaling of the cache-key test
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
+OFF_RESONANCE = (
+    -3.6423e9,
+    2.5036e9,
+)  # Hz from F2_F3p and D1_F2_F2p; NLSE's vortex shedding
+NEAR_RESONANCE = (-2.5e9, 2e9)  # Hz from F2_F3p and D1_F2_F2p
+MESH_DEFECT = (1e3, 3e7)  # W/m^2; up to build_two_beam_table's default top
+COLD_STRONG_DEFECT = (
+    353.15,
+    (3e9, 2e9),
+    MESH_DEFECT,
+)  # K, Hz, W/m^2; at 3e7 the uniform mesh of 17 is itself off by 1e5 tolerances, below 1e6 it is not
+NARROW_RANGE = (1e5, 2e5)  # W/m^2; under half a decade
+FINE_VELOCITY = (
+    73  # Doppler nodes, 4 times finer than the uniform mesh of 19 at OFF_RESONANCE
+)
 RADIAL = radial_grid(128, 25e-3)  # m; beyond the cell wall (12.7 mm)
 FLUID_BEAM = (5.0, 2.3e-3)  # W, m; owner fluid beam
 DEFECT_BEAM = (0.09, 1e-3)  # W, m; a defect wide enough for 128 radial nodes
@@ -754,6 +770,63 @@ def test_strong_narrow_defect_converges(growth_table):
     )
     _, state = chi_maps(medium, fluid, defect)
     assert state.residual <= DEFECT_RESIDUAL_SLACK * nonlocal_chi.SOLVE_TOLERANCE
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_default_mesh_meets_the_tolerance():
+    """Off resonance the default is a Gauss-Hermite rule, near resonance the uniform mesh.
+
+    chi of both lines at a finite transit rate, on the table's own nodes (denser than the ones
+    the check of _two_beam_mesh compares), against a mesh FINE_VELOCITY fine: within the tier-1
+    doppler_tolerance.
+    """
+    kwargs = {"fluid_range": NODES, "defect_range": MESH_DEFECT, "points_per_decade": 3}
+    table = build_two_beam_table(TEMPERATURE, *OFF_RESONANCE, **kwargs)
+    fine = build_two_beam_table(
+        TEMPERATURE, *OFF_RESONANCE, n_velocity=FINE_VELOCITY, **kwargs
+    )
+    hermite = doppler.hermite_mesh(table.n_velocity)
+    np.testing.assert_array_equal(table.velocities, hermite[0])
+    np.testing.assert_array_equal(table.weights, hermite[1])
+    error = np.abs(
+        pumping._two_beam_local_chi(table) - pumping._two_beam_local_chi(fine)
+    )
+    for k, line in enumerate(TWO_BEAM_LINES):
+        wavelength = pumping._two_beam_basis(None).wavelength[line]
+        assert np.max(error[:, k]) <= doppler_tolerance(wavelength)
+
+
+@pytest.mark.parametrize(
+    "temperature, detunings, defect_range",
+    [(TEMPERATURE, NEAR_RESONANCE, MESH_DEFECT), COLD_STRONG_DEFECT],
+)
+def test_default_mesh_is_uniform_where_no_rule_meets_the_tolerance(
+    temperature, detunings, defect_range
+):
+    """Near resonance, and where a strong defect defeats the uniform mesh on some nodes of the table only."""
+    table = build_two_beam_table(
+        temperature, *detunings, defect_range=defect_range, points_per_decade=1
+    )
+    np.testing.assert_array_equal(
+        table.velocities, doppler.doppler_mesh(table.n_velocity)[0]
+    )
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+def test_default_mesh_of_a_range_under_a_decade():
+    """The check puts a node at both ends of a range narrower than its own spacing."""
+    table = build_two_beam_table(TEMPERATURE, *OFF_RESONANCE, fluid_range=NARROW_RANGE)
+    np.testing.assert_array_equal(
+        table.velocities, doppler.hermite_mesh(table.n_velocity)[0]
+    )
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@pytest.mark.parametrize("fluid_range", [(1e5, 1e5), (0.0, 1e5)])
+def test_default_mesh_rejects_an_empty_range(fluid_range):
+    """The check divides by the range's decades: a bad range still raises table_points' ValueError."""
+    with pytest.raises(ValueError, match="intensity_min < intensity_max"):
+        build_two_beam_table(TEMPERATURE, *OFF_RESONANCE, fluid_range=fluid_range)
 
 
 @pytest.fixture

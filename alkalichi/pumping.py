@@ -16,6 +16,7 @@ PumpingTable.orbit maps them back to every sublevel.
 
 import functools
 import inspect
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -32,7 +33,7 @@ from alkalichi.constants import (
     DETUNING_REFERENCES,
     SPIN_EXCHANGE_CROSS_SECTION,
 )
-from alkalichi.doppler import doppler_mesh, uniform_mesh
+from alkalichi.doppler import doppler_mesh, hermite_mesh, hermite_points, uniform_mesh
 from alkalichi.elimination import Counters
 from alkalichi.liouvillian import (
     SuperOperators,
@@ -97,6 +98,18 @@ TWO_BEAM_BATCH_NODES = 8  # fluid nodes per native call: their buffers take 0.5 
 TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
 PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
 TWO_BEAM_CACHE_SIZE = 2  # tables build_two_beam_table keeps in memory; the radial fit's is 0.8 GB (32 nodes per decade, fluid to 3e6 and defect to 3e8 W/m^2) and it alternates two
+MESH_CHECK_NODES_PER_DECADE = 1  # of both axes, for the check of the default two-beam mesh; 2 and 4 give the same meshes (Rb87, 80 to 180 C, seven detuning pairs, defect to 3e7 and 1e8 W/m^2, measured 2026-12-22)
+HERMITE_NODE_SHARE = (
+    0.5  # of the uniform mesh's nodes; largest Gauss-Hermite rule worth its check
+)
+MESH_CHECK_REFINEMENT = (
+    4  # steps of the check's reference mesh per step of the uniform one
+)
+MESH_CHECK_RATES = (
+    1e3,
+    1e5,
+    math.inf,
+)  # s^-1; relaxation rates of the check, around the transit rate |v|/w (1.3e5 at 2.23 mm and |v| = u) from slow atoms to the unpumped limit
 TWO_BEAM_CACHE_PREFIX = (
     "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
 )
@@ -1144,7 +1157,8 @@ class TwoBeamTable:
         resolution: Level resolution of the basis.
         n_velocity: Number of Doppler nodes.
         velocities: Doppler nodes x = v_z / u, (n_velocity,): the uniform doppler_mesh for an
-            explicit n_velocity, else the uniform mesh of both lines (doppler.uniform_mesh).
+            explicit n_velocity, else the default mesh of _two_beam_mesh (a Gauss-Hermite rule
+            where one meets the tolerance, else the uniform mesh of both lines).
         weights: Doppler weights of the nodes, (n_velocity,); readout already carries them.
     """
 
@@ -1444,26 +1458,6 @@ def _two_beam_detunings(
     return detuning, delta
 
 
-def _two_beam_mesh(
-    n_velocity: int | None, basis: Basis, rates: Mapping, delta: Mapping
-) -> tuple[np.ndarray, np.ndarray]:
-    """doppler_mesh(n_velocity) for a given count, else the uniform mesh of TWO_BEAM_LINES at their doppler_tolerance (uniform_mesh)."""
-    if n_velocity is None:
-        targets = [
-            voigt_target(
-                basis,
-                line,
-                rates[line],
-                delta[line],
-                doppler_tolerance(basis.wavelength[line]),
-            )
-            for line in TWO_BEAM_LINES
-        ]
-        return uniform_mesh(targets)
-    else:
-        return doppler_mesh(n_velocity)
-
-
 class _TwoBeamSettings(NamedTuple):
     """build_two_beam_table's arguments as plain floats: hashable, and the cache key."""
 
@@ -1517,8 +1511,9 @@ def build_two_beam_table(
         defect_range: The same for the defect.
         points_per_decade: Nodes per decade on both axes.
         n_velocity: Doppler mesh size: a count gives the uniform trapezoid
-            doppler_mesh(n_velocity); None (default) gives the uniform mesh of the two
-            lines (doppler.uniform_mesh) at the tier-1 doppler_tolerance, with Gamma_t replaced by local_rate.
+            doppler_mesh(n_velocity); None (default) gives the smallest Gauss-Hermite rule within
+            the tier-1 doppler_tolerance on a coarse table of the same intensities, else the uniform mesh of
+            the two lines (doppler.uniform_mesh) at that tolerance (_two_beam_mesh), with Gamma_t replaced by local_rate.
         cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
 
     Returns:
@@ -1607,25 +1602,139 @@ def _cached_two_beam_table(
 
 def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTable:
     """The TwoBeamTable of settings on basis (build_two_beam_table's computation)."""
-    (
-        temperature,
-        fluid_detuning,
-        defect_detuning,
-        local_rate,
-        fluid_range,
-        defect_range,
-        points_per_decade,
-        n_velocity,
-        spin_exchange_cross_section,
-    ) = settings
-    detuning, delta = _two_beam_detunings(basis, fluid_detuning, defect_detuning)
-    rates = _two_beam_rates(basis, temperature, local_rate, spin_exchange_cross_section)
-    velocities, weights = _two_beam_mesh(n_velocity, basis, rates, delta)
+    rates = _two_beam_rates(
+        basis,
+        settings.temperature,
+        settings.local_rate,
+        settings.spin_exchange_cross_section,
+    )
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+    split = _two_beam_split(basis, sup, rates)
+    mesh = _two_beam_mesh(basis, settings, rates, sup, split)
+    return _two_beam_table_on(mesh, basis, settings, rates, sup, split)
+
+
+def _two_beam_split(basis: Basis, sup: SuperOperators, rates: Mapping):
+    """elimination.fast_split of the two-beam operators at zero field, with the reflection reduction."""
+    slow, fast, _ = ground_block_indices(basis, sup)
+    broadening, trapping = _two_beam_line_rates(rates)
+    drives = _two_beam_drives(
+        jnp.zeros(len(TWO_BEAM_LINES)),
+        jnp.zeros(len(TWO_BEAM_LINES)),
+        broadening,
+        trapping,
+    )
+    shared = rates[TWO_BEAM_LINES[0]]
+    return elimination.fast_split(
+        basis,
+        sup,
+        slow,
+        fast,
+        drives,
+        shared.transit,
+        shared.ground_relaxation,
+        reduce=True,
+    )
+
+
+def _two_beam_line_rates(rates: Mapping) -> tuple[Array, Array]:
+    """Self-broadening and trapping rates of TWO_BEAM_LINES, each (2,), s^-1."""
+    broadening = jnp.stack([rates[line].self_broadening for line in TWO_BEAM_LINES])
+    trapping = jnp.stack(
+        [jnp.asarray(rates[line].trapping, dtype=float) for line in TWO_BEAM_LINES]
+    )
+    return broadening, trapping
+
+
+def _two_beam_mesh(
+    basis: Basis,
+    settings: _TwoBeamSettings,
+    rates: Mapping,
+    sup: SuperOperators,
+    split,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Doppler mesh of a two-beam table: doppler_mesh(n_velocity) for a count, else the default.
+
+    The default is the smallest Gauss-Hermite rule, from hermite_points up to HERMITE_NODE_SHARE
+    of the nodes of doppler.uniform_mesh, whose chi of both lines (_two_beam_local_chi) stays
+    within the tier-1 doppler_tolerance of the one on a mesh MESH_CHECK_REFINEMENT times finer
+    than the uniform one, at every node of a table of MESH_CHECK_NODES_PER_DECADE. It is the
+    uniform mesh when no rule passes, and without the native kernel. No rule passes near
+    resonance, nor under a defect beam strong enough to shift a line into the thermal
+    distribution, where the uniform mesh is not within the tolerance either (Rb87, 150 C,
+    -3.64 / +2.50 GHz: at 1e8 W/m^2).
+    """
+    if settings.n_velocity is not None:
+        return doppler_mesh(settings.n_velocity)
+    _, delta = _two_beam_detunings(
+        basis, settings.fluid_detuning, settings.defect_detuning
+    )
+    targets = [
+        voigt_target(
+            basis,
+            line,
+            rates[line],
+            delta[line],
+            doppler_tolerance(basis.wavelength[line]),
+        )
+        for line in TWO_BEAM_LINES
+    ]
+    uniform = uniform_mesh(targets)
+    limit = int(HERMITE_NODE_SHARE * uniform[0].size) + 1
+    smallest = hermite_points(targets, limit)
+    if smallest is None or split is None or not native.available():
+        return uniform
+    problem = (basis, _mesh_check_settings(settings), rates, sup, split)
+    fine = doppler_mesh(MESH_CHECK_REFINEMENT * (uniform[0].size - 1) + 1)
+    reference = _two_beam_local_chi(_two_beam_table_on(fine, *problem))
+    tolerance = np.array([target.tolerance for target in targets])[:, None, None]
+    for n_points in range(smallest, limit):
+        mesh = hermite_mesh(n_points)
+        chi = _two_beam_local_chi(_two_beam_table_on(mesh, *problem))
+        if np.all(np.abs(chi - reference) <= tolerance):
+            return mesh
+    return uniform
+
+
+def _mesh_check_settings(settings: _TwoBeamSettings) -> _TwoBeamSettings:
+    """Settings at MESH_CHECK_NODES_PER_DECADE, or denser where a range under a decade needs it for a node at both ends."""
+    ranges = (settings.fluid_range, settings.defect_range)
+    for low, high in ranges:
+        table_points(low, high, settings.points_per_decade)  # raises on a bad range
+    decades = min(math.log10(high / low) for low, high in ranges)
+    density = max(MESH_CHECK_NODES_PER_DECADE, math.ceil(1 / decades))
+    return settings._replace(points_per_decade=min(settings.points_per_decade, density))
+
+
+def _two_beam_local_chi(table: TwoBeamTable) -> np.ndarray:
+    """Local steady-state chi of both lines, (n_rates, 2, n_f, n_d), each class relaxing to thermal at each of MESH_CHECK_RATES."""
+    rates = np.array(MESH_CHECK_RATES)[:, None, None, None, None, None]
+    system = np.eye(table.thermal.size) - table.generator / rates
+    source = table.thermal[:, None] + table.source[:, None] / rates
+    state = np.linalg.solve(system, np.broadcast_to(source, (*system.shape[:-1], 1)))
+    rows = np.stack([table.readout[line] for line in TWO_BEAM_LINES])[:, None]
+    readout = np.sum(rows * state[..., 0], axis=-1)
+    trace = np.sum(table.trace * state[..., 0], axis=-1)
+    return np.moveaxis(np.sum(readout / trace, axis=-1), 0, 1)
+
+
+def _two_beam_table_on(
+    mesh: tuple[np.ndarray, np.ndarray],
+    basis: Basis,
+    settings: _TwoBeamSettings,
+    rates: Mapping,
+    sup: SuperOperators,
+    split,
+) -> TwoBeamTable:
+    """The TwoBeamTable of settings on the Doppler mesh, whatever settings.n_velocity."""
+    velocities, weights = mesh
+    detuning, delta = _two_beam_detunings(
+        basis, settings.fluid_detuning, settings.defect_detuning
+    )
     slow, fast, coordinates = ground_block_indices(basis, sup)
     nodes = (
-        _node_axis(*fluid_range, points_per_decade),
-        _node_axis(*defect_range, points_per_decade),
+        _node_axis(*settings.fluid_range, settings.points_per_decade),
+        _node_axis(*settings.defect_range, settings.points_per_decade),
     )
     rabi = [
         rabi_frequency(axis, basis.reduced_dipole[line])
@@ -1633,6 +1742,7 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
     ]
     fluid_rabi, defect_rabi = np.meshgrid(*rabi, indexing="ij")
     pairs = np.stack([fluid_rabi, defect_rabi], axis=-1)
+    broadening, trapping = _two_beam_line_rates(rates)
     kwargs = {
         "sup": sup,
         "detunings": jnp.stack(
@@ -1642,33 +1752,13 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
             ],
             axis=-1,
         ),
-        "self_broadening": jnp.stack(
-            [rates[line].self_broadening for line in TWO_BEAM_LINES]
-        ),
-        "trapping": jnp.stack(
-            [jnp.asarray(rates[line].trapping, dtype=float) for line in TWO_BEAM_LINES]
-        ),
+        "self_broadening": broadening,
+        "trapping": trapping,
         "transit": rates[TWO_BEAM_LINES[0]].transit,
         "ground_relaxation": rates[TWO_BEAM_LINES[0]].ground_relaxation,
         "slow": tuple(slow.tolist()),
         "fast": tuple(fast.tolist()),
     }
-    drives = _two_beam_drives(
-        jnp.zeros(len(TWO_BEAM_LINES)),
-        jnp.zeros(len(TWO_BEAM_LINES)),
-        kwargs["self_broadening"],
-        kwargs["trapping"],
-    )
-    split = elimination.fast_split(
-        basis,
-        sup,
-        slow,
-        fast,
-        drives,
-        kwargs["transit"],
-        kwargs["ground_relaxation"],
-        reduce=True,
-    )
     generator, fluid_readout, defect_readout, trace = _two_beam_pairs(
         pairs, split, **kwargs
     )
@@ -1694,13 +1784,13 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
         readout=dict(zip(TWO_BEAM_LINES, (fluid_readout, defect_readout), strict=True)),
         trace=trace,
         thermal=thermal[reps],
-        source=local_rate * thermal[reps],
+        source=settings.local_rate * thermal[reps],
         orbit=orbit,
         coordinates=coordinates,
-        local_rate=local_rate,
-        speed=float(most_probable_speed(temperature, basis.mass)),
+        local_rate=settings.local_rate,
+        speed=float(most_probable_speed(settings.temperature, basis.mass)),
         spin_exchange_rate=float(rates[TWO_BEAM_LINES[0]].ground_relaxation),
-        temperature=temperature,
+        temperature=settings.temperature,
         detuning=detuning,
         isotope=basis.isotope,
         wavelength={line: float(basis.wavelength[line]) for line in TWO_BEAM_LINES},

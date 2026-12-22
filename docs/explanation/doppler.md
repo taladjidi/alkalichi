@@ -325,4 +325,12 @@ The size is set in two steps.
 (Rb87 D2, 150 °C, tier-1 rates at a 2.23 mm waist; the counts of
 `tests/test_table.py::test_default_mesh`, which also checks $\chi(I)$ against
 a uniform mesh of 8001 nodes.) An explicit `n_velocity` always gives the uniform mesh.
-{func}`~alkalichi.pumping.build_two_beam_table` keeps the uniform default.
+
+{func}`~alkalichi.pumping.build_two_beam_table` never takes a graded mesh, and takes a
+Gauss–Hermite rule only where a check over the table's intensities passes: a strong
+defect beam can shift a line into the thermal distribution, which the weak-field estimate does
+not see. $\chi(I_f, I_d)$ of both lines, on a table of one node per decade and at transit rates
+$10^3$, $10^5$ s⁻¹ and infinity, must stay within the tolerance of the one on a mesh four times
+finer. The first rule that passes is kept, the uniform mesh when none does.
+Between the nodes of that coarse table the error can exceed the tolerance slightly (1.6 times it in the worst
+case found).
