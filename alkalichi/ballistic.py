@@ -45,7 +45,7 @@ BOX_MARGIN = (
 LONG_FLIGHT_LAYER = 40.0  # long_flight_kernel integrates v = 1 / t down to gamma / LAYER, where exp(-gamma / v) = exp(-40) = 4e-18
 LONG_FLIGHT_KERNEL_NODES = 16  # Gauss-Legendre nodes per dyadic panel in v of long_flight_kernel: G * Gaussian on a plane grid 1.4e-15 of the peak (box, 2026-12-16)
 KERNEL_PROFILE_NODES = 4097  # radii on [0, 2R + taper] of the cubic spline of the windowed long-flight kernel: 6.6 um apart at R = 12.7 mm, against its width u T = 5 mm
-FFT_LEVEL_NS = 2.05  # ns per box point and per log2(n) of one slab convolution's FFTW transforms at n^2 (g = 5: r2c and c2r rows, c2c column bands), fit with FFT_ODD_NS over the 5- and 7-smooth n in [240, 1300], rms 1.8 ns; M3 Max, one thread, MEASURE plans (benchmarks/profiles/2026-12-03-cpu-levers.md)
+FFT_LEVEL_NS = 2.05  # ns per box point and per log2(n) of the FFTW transforms on both axes of one slab convolution at n^2 (g = 5), before the columns got their own kernel (native/cpu/columns.cpp); fit with FFT_ODD_NS over the 5- and 7-smooth n in [240, 1300], rms 1.8 ns; M3 Max, one thread, MEASURE plans (benchmarks/profiles/2026-12-03-cpu-levers.md)
 FFT_ODD_NS = 8.5  # ns per box point added at odd n, where r2c lacks the half-length complex transform; same fit (1125: 27 ns per point measured, 1152: 20)
 SHORT_FLIGHT_REACH = 5.0  # widths u T of the short-flight kernel in the gap R_max - R of a radial grid (RadialGrid.ballistic_convolver): its Gaussian tail exp(-(d / (u T))^2) reaches the QDHT's continuation beyond R_max at exp(-25) = 1.4e-11; G * Gaussian against the closed form 2.1e-15 of the peak at 4 and at 5 on 2048 nodes on 16 mm, 60 and 150 C (measured 2026-12-16); on a plane grid T = 2R / (REACH u), the short flights then end within the window's flat part 2R
 LONG_FLIGHT_CUTOFF = 11.4  # k u T where the long-flight quadrature stops: G~_T(k) <= exp(-(k u T / 2)^2) G~_T(0) = 7.7e-15 G~_T(0) there (long_flight_multiplier)
@@ -518,7 +518,7 @@ def _fast_size(minimum: int) -> int:
 
 
 def _fft_cost(n: int) -> float:
-    """Modelled FFTW time of one slab convolution (g = 5) on an n^2 box, ns."""
+    """Modelled time of one slab convolution (g = 5) on an n^2 box with FFTW on both axes, ns."""
     return n * n * (FFT_LEVEL_NS * math.log2(n) + FFT_ODD_NS * (n % 2))
 
 

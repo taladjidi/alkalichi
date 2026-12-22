@@ -13,7 +13,7 @@ execute_process(
 
 file(GLOB CPU_SOURCES CONFIGURE_DEPENDS native/cpu/*.cpp)
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  list(FILTER CPU_SOURCES EXCLUDE REGEX "(lu|eval)_avx2\\.cpp$")
+  list(FILTER CPU_SOURCES EXCLUDE REGEX "(lu|eval|columns)_avx2\\.cpp$")
 endif()
 add_library(_alkalichi_cpu SHARED ${CPU_SOURCES})
 set_target_properties(_alkalichi_cpu PROPERTIES
@@ -40,7 +40,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
   endif()
 endif()
 
-# FFTW 3.3.11, static, for the tier-2 slab transforms (fft.cpp): links it into _alkalichi_cpu.
+# FFTW 3.3.11, static, for the tier-2 slab's row transforms (fft.cpp): links it into _alkalichi_cpu.
 include(native/cpu/fftw.cmake)
 
 install(TARGETS _alkalichi_cpu LIBRARY DESTINATION alkalichi)

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "slab_tables.h"
@@ -11,7 +12,7 @@
 // Host plan of the fused, pruned convolution of a plane slab's box, shared by the CUDA and Metal
 // libraries (lit_fft.cu, lit_fft.metal): the radices of each axis, the multiplier in the order the
 // transforms leave the frequencies, and the box rows from the first to the last that hold a mask
-// pixel.
+// pixel. The CPU library's columns (columns.cpp) take the radices, the order and the rows.
 
 constexpr int RADICES[] = {16, 15, 12, 10, 9, 8, 6, 5, 4, 3, 2}; // of a stage, descending
 constexpr int LIT_STAGES = 5;                                    // stages of a line at most
@@ -70,16 +71,21 @@ inline std::optional<LitAxis> plan_axis(int64_t n, int max_shift, int64_t size, 
     return std::nullopt;
 }
 
-// The frequency at each point of a transformed line: the digits of the point in reverse order.
-inline std::vector<int64_t> frequencies(const LitAxis& axis) {
-    std::vector<int64_t> f(static_cast<std::size_t>(axis.n));
-    for (int at = 0; at < axis.n; ++at) {
-        int m = axis.n, rest = at, weight = 1, frequency = 0;
-        for (int s = 0; s < axis.stages; ++s) {
-            m /= axis.radix[s];
+inline std::span<const int> stages_of(const LitAxis& axis) {
+    return {axis.radix, static_cast<std::size_t>(axis.stages)};
+}
+
+// The frequency at each of the n points of a line transformed by the stages `radix`: the digits of
+// the point in reverse order.
+inline std::vector<int64_t> frequencies(int n, std::span<const int> radix) {
+    std::vector<int64_t> f(static_cast<std::size_t>(n));
+    for (int at = 0; at < n; ++at) {
+        int m = n, rest = at, weight = 1, frequency = 0;
+        for (const int r : radix) {
+            m /= r;
             frequency += weight * (rest / m);
             rest %= m;
-            weight *= axis.radix[s];
+            weight *= r;
         }
         f[static_cast<std::size_t>(at)] = frequency;
     }
@@ -91,7 +97,8 @@ inline std::vector<int64_t> frequencies(const LitAxis& axis) {
 template <class T>
 std::vector<T> lit_weight(const LitAxis& row, const LitAxis& column,
                           const std::vector<double>& full) {
-    const std::vector<int64_t> fx = frequencies(column), fy = frequencies(row);
+    const std::vector<int64_t> fx = frequencies(column.n, stages_of(column)),
+                               fy = frequencies(row.n, stages_of(row));
     const int64_t lines = int64_t{1} << column.shift, box_x = column.n, box_y = row.n;
     std::vector<T> weight(static_cast<std::size_t>((box_y + lines - 1) / lines * lines * box_x));
     for (int64_t c = 0; c < box_y; ++c) {

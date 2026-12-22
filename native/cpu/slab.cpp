@@ -9,6 +9,7 @@
 
 #include "checks.h"
 #include "export.h"
+#include "lit_plan.h"
 #include "pool.h"
 #include "slab_operator.h"
 #include "slab_pixel.h"
@@ -70,8 +71,10 @@ int64_t row_stride(const Slab& s) { return (s.box_y + ROW_ALIGN - 1) / ROW_ALIGN
 
 namespace {
 
+// Of box row x, one of the s.columns.lit rows from s.lit_first on.
 fftw_complex* spectrum_row(const Slab& s, int64_t component, int64_t x) {
-    return s.spectrum.get() + (component * s.box_x + x) * s.half;
+    return s.spectrum.get() +
+           (component * s.columns.lit + x - s.lit_first) * padded_columns(s.half);
 }
 
 // Doubles per pixel of the dense pass's buffers: g rounded up to even, the product's SIMD pairs.
@@ -79,7 +82,7 @@ int64_t dense_width(const Slab& s) { return (s.n_ground + 1) / 2 * 2; }
 
 // ---- ak_slab_create
 
-// `slots` scratch slots in w, each with a band of the FFT unless the slab has a matrix
+// `slots` scratch slots in w, each with the columns' unless the slab has a matrix
 // convolution: false if memory cannot be had.
 bool allocate_scratch(const Slab& s, int64_t slots, Workspace& w) {
     const bool fft = !s.dense;
@@ -88,18 +91,20 @@ bool allocate_scratch(const Slab& s, int64_t slots, Workspace& w) {
     for (ThreadScratch& slot : w.scratch) {
         slot.rows = real_buffer(static_cast<std::size_t>(s.n_ground * row_stride(s)));
         if (fft) {
-            slot.band = complex_buffer(static_cast<std::size_t>(BAND_WIDTH * s.box_x));
+            slot.band = complex_buffer(column_scratch(s.columns));
         }
         ok = ok && slot.rows != nullptr && (!fft || slot.band != nullptr);
     }
     return ok;
 }
 
-// One scratch slot per pool thread, and the spectrum of the FFT: false if memory cannot be had.
+// One scratch slot per pool thread, and the spectrum of the FFT, after plan_box: false if memory
+// cannot be had.
 bool allocate_buffers(Slab& s) {
     const bool fft = !s.dense;
     if (fft) {
-        s.spectrum = complex_buffer(static_cast<std::size_t>(s.n_ground * s.box_x * s.half));
+        s.spectrum = complex_buffer(
+            static_cast<std::size_t>(s.n_ground * s.columns.lit * padded_columns(s.half)));
     }
     const bool scratch = allocate_scratch(s, Pool::max_threads(), s.buffers);
     return scratch && (!fft || s.spectrum != nullptr);
@@ -159,6 +164,15 @@ ak_status copy_block(const ak_slab_medium& m, Slab& s) {
     return s.block.empty() || s.block.back() < s.convolution.leaf ? AK_OK : AK_E_SHAPE;
 }
 
+// The columns' plan and weight, which replaces the multiplier.
+void plan_box(Slab& s) {
+    const LitRows rows = rows_of(s);
+    s.lit_first = rows.first;
+    s.columns = plan_columns(s.box_x, std::max<int64_t>(1, std::ssize(rows.spans))); // 1: no pixel
+    s.column_weight = band_weight(s.columns, s.multiplier, s.half);
+    s.multiplier = std::vector<double>();
+}
+
 ak_status build_slab(const ak_slab_medium& m, Slab& s) {
     const ak_status built = build_tables(m, s, true);
     if (built != AK_OK) {
@@ -168,6 +182,12 @@ ak_status build_slab(const ak_slab_medium& m, Slab& s) {
         s.weight.assign(m.weight, m.weight + s.box_x * s.box_y);
     }
     s.dense = m.convolution != nullptr;
+    if (!s.dense) {
+        plan_box(s);
+    }
+    if (!s.columns.ok) {
+        return AK_E_PLAN;
+    }
     if (!allocate_buffers(s)) {
         return AK_E_MEMORY;
     }
@@ -178,8 +198,7 @@ ak_status build_slab(const ak_slab_medium& m, Slab& s) {
         return AK_E_SHAPE;
     }
     s.transforms = std::make_unique<BoxTransforms>(
-        static_cast<int>(s.box_x), static_cast<int>(s.box_y), s.buffers.scratch[0].rows.get(),
-        s.spectrum.get(), s.buffers.scratch[0].band.get());
+        static_cast<int>(s.box_y), s.buffers.scratch[0].rows.get(), s.spectrum.get());
     return s.transforms->ok() ? AK_OK : AK_E_PLAN;
 }
 
@@ -231,61 +250,34 @@ struct Passes {
     int64_t components;
 };
 
+// Pass 1 of row x, one of the lit rows.
 void forward_row(const Passes& a, int64_t x, int32_t thread) {
     const Slab& s = a.slab;
     const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
     if (span.start == span.end) {
         for (int64_t c = 0; c < a.components; ++c) {
-            std::memset(spectrum_row(s, c, x), 0, sizeof(fftw_complex) * s.half);
+            std::memset(spectrum_row(s, c, x), 0, sizeof(fftw_complex) * padded_columns(s.half));
         }
         return; // off the cell: a zero row
     }
     double* rows = a.buffers.scratch[static_cast<std::size_t>(thread)].rows.get();
     a.work.fill(x, rows);
     for (int64_t c = 0; c < a.components; ++c) {
-        s.transforms->row_forward(rows + c * row_stride(s), spectrum_row(s, c, x));
+        fftw_complex* spectrum = spectrum_row(s, c, x);
+        s.transforms->row_forward(rows + c * row_stride(s), spectrum);
+        std::memset(spectrum + s.half, 0, sizeof(fftw_complex) * (padded_columns(s.half) - s.half));
     }
 }
 
-void gather_band(const Slab& s, const fftw_complex* field, int64_t first, int64_t width,
-                 fftw_complex* band) {
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        std::memcpy(band + x * width, field + x * s.half + first, sizeof(fftw_complex) * width);
-    }
-}
-
-void multiply_band(const Slab& s, int64_t first, int64_t width, fftw_complex* band) {
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        const double* m = s.multiplier.data() + x * s.half + first;
-        fftw_complex* b = band + x * width;
-        for (int64_t j = 0; j < width; ++j) {
-            b[j][0] *= m[j];
-            b[j][1] *= m[j];
-        }
-    }
-}
-
-void scatter_band(const Slab& s, const fftw_complex* band, int64_t first, int64_t width,
-                  fftw_complex* field) {
-    for (int64_t x = 0; x < s.box_x; ++x) {
-        std::memcpy(field + x * s.half + first, band + x * width, sizeof(fftw_complex) * width);
-    }
-}
-
-int64_t band_count(const Slab& s) { return (s.half + BAND_WIDTH - 1) / BAND_WIDTH; }
+int64_t band_count(const Slab& s) { return padded_columns(s.half) / BAND_WIDTH; }
 
 // Pass 2, task = component * band_count + band: columns along x, multiplied, back.
-void column_band(const Slab& s, const Workspace& w, int64_t task, int32_t thread) {
-    const int64_t component = task / band_count(s);
-    const int64_t first = task % band_count(s) * BAND_WIDTH;
-    const int64_t width = std::min<int64_t>(BAND_WIDTH, s.half - first);
-    fftw_complex* band = w.scratch[static_cast<std::size_t>(thread)].band.get();
-    fftw_complex* field = spectrum_row(s, component, 0);
-    gather_band(s, field, first, width, band);
-    s.transforms->band_forward(band, static_cast<int>(width));
-    multiply_band(s, first, width, band);
-    s.transforms->band_inverse(band, static_cast<int>(width));
-    scatter_band(s, band, first, width, field);
+void column_band(const Slab& s, const Workspace& w, ColumnKernels kernels, int64_t task,
+                 int32_t thread) {
+    const int64_t band = task % band_count(s);
+    fftw_complex* field = spectrum_row(s, task / band_count(s), s.lit_first) + band * BAND_WIDTH;
+    convolve_band(s.columns, kernels, s.column_weight.data() + band * BAND_WIDTH * s.box_x, field,
+                  padded_columns(s.half), w.scratch[static_cast<std::size_t>(thread)].band.get());
 }
 
 // ---- the matrix passes (a HODLR convolution)
@@ -347,8 +339,10 @@ void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_
     const Passes a{s, w, work, components};
     double ms[AK_SLAB_STAGES];
     Clock::time_point start = Clock::now();
-    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) {
-        return a.slab.dense ? dense_forward_row(a, x, t) : forward_row(a, x, t);
+    // the rows from the first to the last with a mask pixel (FFT), else all: dense_* skip the dark
+    const int64_t first = s.dense ? 0 : s.lit_first, rows = s.dense ? s.box_x : s.columns.lit;
+    parallel_for(rows, threads, ROW_CHUNK, [&a, first](int64_t k, int32_t t) {
+        return a.slab.dense ? dense_forward_row(a, first + k, t) : forward_row(a, first + k, t);
     });
     ms[0] = elapsed_ms(start);
     start = Clock::now();
@@ -363,13 +357,14 @@ void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_
         parallel_for(receive_tasks(h), threads, 1,
                      [&](int64_t k, int32_t) { receive(h, in, sent, width, columns, out, k); });
     } else {
+        const ColumnKernels kernels = select_column_kernels();
         parallel_for(components * band_count(s), threads, 1,
-                     [&s, &w](int64_t k, int32_t t) { column_band(s, w, k, t); });
+                     [&](int64_t k, int32_t t) { column_band(s, w, kernels, k, t); });
     }
     ms[1] = elapsed_ms(start);
     start = Clock::now();
-    parallel_for(s.box_x, threads, ROW_CHUNK, [&a](int64_t x, int32_t t) {
-        return a.slab.dense ? dense_inverse_row(a, x, t) : inverse_row(a, x, t);
+    parallel_for(rows, threads, ROW_CHUNK, [&a, first](int64_t k, int32_t t) {
+        return a.slab.dense ? dense_inverse_row(a, first + k, t) : inverse_row(a, first + k, t);
     });
     ms[2] = elapsed_ms(start);
     if (stage_ms != nullptr) {

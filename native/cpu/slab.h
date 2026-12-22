@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "alkalichi/backend.h"
+#include "columns.h"
 #include "fft.h"
 #include "hierarchical.h"
 #include "slab_tables.h"
@@ -17,7 +18,7 @@
 // State of one tier-2 plane slab operator (ak_slab_* in backend.h): the shared host tables
 // (slab_tables.h) and the CPU transforms and scratch.
 
-// One thread's scratch: g real rows of By and one band of BAND_WIDTH x Bx complex.
+// One thread's scratch: g real rows of By and the columns' (column_scratch).
 struct ThreadScratch {
     RealBuffer rows;
     ComplexBuffer band;
@@ -59,7 +60,11 @@ struct Slab : SlabTables {
     std::vector<double> node_weight;   // [Wx][Wy] t, of I_f's node i + 1
     std::vector<double> defect_weight; // [Wx][Wy] u, of I_d's node k + 1; empty with one axis;
                                        // AK_DEFECT_WEIGHTS: [2K][Wx][Wy] the term weights
-    ComplexBuffer spectrum;            // [g][Bx][half] of the class being applied (FFT)
+    // [g][columns.lit][padded_columns] of the class being applied, box rows from lit_first on (FFT)
+    ComplexBuffer spectrum;
+    ColumnPlan columns; // along x; lit: the box rows from the first to the last with a mask pixel
+    int64_t lit_first = 0;
+    std::vector<double> column_weight; // the multiplier as band_weight; empty with a matrix one
     Workspace buffers;                 // one scratch slot per pool thread
     // ak_slab_solve's lanes (a matrix convolution only): one scratch slot each, made by the first
     // solve on that many lanes
@@ -111,7 +116,7 @@ void finish_prepare(Slab& s, double tau, int32_t threads);
 // [axes][Wx][Wy] and the node inverses; prepared is false until both are complete.
 void prepare(Slab& s, const ak_context& ctx, double tau, const double* intensity);
 // G * f of the first `components` fields in three blocked passes: rows (fill, r2c), column bands
-// (multiplier), rows (c2r, drain); with a matrix convolution rows (fill), the HODLR product
+// (columns.h), rows (c2r, drain); with a matrix convolution rows (fill), the HODLR product
 // (sends, then blocks of output pixels), rows (drain). Writes the buffers of w, which holds a
 // scratch slot per thread. Adds the wall ms of each pass to stage_ms[0..2] unless null.
 void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_t components,

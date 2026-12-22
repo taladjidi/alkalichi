@@ -436,11 +436,17 @@ def _split(
             "calls_per_class": _significant(solve["operator_calls"] / n_velocity)}  # fmt: skip
 
 
+def lit_rows(mask) -> int:
+    """Box rows from the mask's first to its last: those of the native slab's spectrum."""
+    rows = np.flatnonzero(np.asarray(mask).any(axis=1))
+    return int(rows[-1] - rows[0]) + 1
+
+
 def stage_bytes(
-    n_ground: int, box: tuple[int, int], pixels: int, window: int
+    n_ground: int, box: tuple[int, int], rows: int, pixels: int, window: int
 ) -> list[int]:
     """Nominal bytes of the three passes of one native operator call (bench_slab_native.py)."""
-    spectrum = n_ground * box[0] * (box[1] // 2 + 1)
+    spectrum = n_ground * rows * (box[1] // 2 + 1)
     tables = (INDEX + REAL) * window
     return [
         REAL * n_ground * pixels + COMPLEX * spectrum + tables,
@@ -703,7 +709,15 @@ def _native_main(args: argparse.Namespace) -> None:
     call_bytes = (
         None
         if on_gpu or args.radial  # plane FFT byte model
-        else sum(stage_bytes(shape[1], box_shape, shape[2], math.prod(window_shape)))
+        else sum(
+            stage_bytes(
+                shape[1],
+                box_shape,
+                lit_rows(medium.mask),
+                shape[2],
+                math.prod(window_shape),
+            )
+        )
     )
     stages = STAGE_NAMES[args.method]
     print(json.dumps({

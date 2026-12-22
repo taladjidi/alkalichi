@@ -67,7 +67,7 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
    precision not AK_F64; AK_E_ALIGN pointer not 8-byte aligned; AK_E_DEVICE memory not AK_HOST; AK_E_PLAN unknown slab, apply
    before prepare, or an FFTW plan failed; AK_E_MEMORY allocation failed. An exactly singular 1 - tau S_k gives NaN
    in that node's inverse (no status). */
-#define AK_SLAB_STAGES 3 /* stage_ms of ak_slab_apply: pass 1 rows (M, gamma_c + S, r2c), pass 2 column bands (c2c, multiplier, c2c) or the HODLR product (convolution), pass 3 rows (c2r, M y - conv) */
+#define AK_SLAB_STAGES 3 /* stage_ms of ak_slab_apply: pass 1 rows (M, gamma_c + S, r2c), pass 2 column bands (forward, multiplier and inverse in one kernel) or the HODLR product (convolution), pass 3 rows (c2r, M y - conv) */
 typedef int64_t ak_slab;
 #define AK_SLAB_MAX_LEVELS 16 /* HODLR levels of ak_slab_medium convolution at most: 2^16 leaves */
 typedef struct {

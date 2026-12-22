@@ -4,9 +4,10 @@ Usage: uv run python benchmarks/bench_slab_native.py --window 512 --threads 16 [
 The window keeps bench_slab_stages.py's 12.8 mm side (pixel = WINDOW * PIXEL / window) and its
 working point. Each stage is the best of --repeats warm calls. Bytes are nominal, each array read or
 written once per stage: pass 1 reads y (8 g P) and the node indices and weights (12 W) and writes
-the row spectra (16 g Bx H); pass 2 reads and writes them (32 g Bx H) and reads the multiplier
-(8 Bx H); pass 3 reads them (16 g Bx H) and y, writes out (16 g P) and reads the indices and
-weights again (12 W). H = By // 2 + 1, P the mask pixels, W the window pixels. The node tables
+the row spectra (16 g R H); pass 2 reads and writes them (32 g R H) and reads the multiplier
+(8 Bx H); pass 3 reads them (16 g R H) and y, writes out (16 g P) and reads the indices and
+weights again (12 W). R is the box rows from the mask's first to its last, H = By // 2 + 1, P the
+mask pixels, W the window pixels. The node tables
 (V n_nodes g^2) stay in cache. "jax_matvec" is nonlocal_chi._preconditioned on the full box, same
 size and class (V // 2) but on XLA's own threads (--threads does not reach it); --no-jax omits it and
 the per-pixel tables it needs, which take V g^2 W doubles (2.5 GB at 512^2). "pack" and "unpack"
@@ -41,6 +42,7 @@ from bench_slab_stages import (
     _significant,
     _slab,
     best_seconds,
+    lit_rows,
     stage_bytes,
 )
 
@@ -138,7 +140,9 @@ def main() -> None:
     stage_ms = _best_stages(slab_id, velocity, packed, args.threads, args.repeats)
     native.slab_destroy(slab_id)
     window = shapes[0][0] * shapes[0][1]
-    per_stage = stage_bytes(n_ground, shapes[1], packed.shape[1], window)
+    per_stage = stage_bytes(
+        n_ground, shapes[1], lit_rows(mask), packed.shape[1], window
+    )
     rates = [b / GIGA / (ms / MS) for b, ms in zip(per_stage, stage_ms, strict=True)]
     total_ms = float(stage_ms.sum())
     total_rate = sum(per_stage) / GIGA / (total_ms / MS)

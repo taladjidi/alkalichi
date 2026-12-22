@@ -6,6 +6,7 @@ kernel builds it: (1 - tau S_k)^-1 at the table nodes, interpolated per pixel li
 
 import ctypes
 import functools
+import itertools
 import math
 from concurrent.futures import ThreadPoolExecutor
 
@@ -27,6 +28,8 @@ from alkalichi.pumping import (
     interpolation_weights,
 )
 from conftest import (
+    BASELINE_ENV,
+    BASELINE_ON,
     DEFECT_NODES,
     LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
@@ -77,6 +80,43 @@ BLOCK_LEAF_POINTS = (
     600  # radial nodes of the block-limit test: 305 in the cell, first HODLR leaf 300
 )
 BLOCK_LEAF_EXTENT = 25e-3  # m; their grid's radius
+
+PIXEL = 50e-6  # m; pitch of the closed-form convolution's box
+KERNEL_CURVATURE = (
+    np.array([[1.0, 0.4], [0.4, 0.7]]) / (35e-6) ** 2
+)  # m^-2; Q of K(r) = exp(-r Q r / 2), tilted (not even in x alone) and as narrow as a pixel, so
+# that every frequency of the box counts
+KERNEL_REACH = 9.0  # standard deviations past which K is below a double's rounding
+FORM_COLUMNS = 21  # By: two bands of columns, the second partial
+FORM_COMPONENTS = 3  # fields convolved at once
+FORM_SOURCES = 5  # source pixels at most
+FORM_RATE = 1.0  # s^-1; gamma_c, so that A M y = y - G * y with S = 0
+# Bx: every side to 130 (the primes included), then sides whose middle stages take the radices left
+# (625: four stages)
+FORM_SIDES = (
+    *range(1, 131),
+    162,
+    200,
+    210,
+    315,
+    360,
+    420,
+    450,
+    504,
+    512,
+    540,
+    625,
+    630,
+    840,
+)
+FORM_ROWS = {
+    "most": 0.75,  # the first stage's butterflies have lit inputs past their first half
+    "cell": 0.5,  # they have none
+    "row": 0.0,  # one row
+}  # lit fraction of the box rows
+FORM_SKIP = 5  # the first lit row is side // FORM_SKIP
+FORM_START, FORM_END, FORM_SKEW = 2, 11, 3  # row x is lit from START + x % SKEW to END
+FORM_ATOL = 1e-14  # of the largest output; 5.9e-16 at most on M3 Max and 5.1e-16 on a Ryzen 3 4100, both ISA settings (measured)
 
 
 def _status(name: str) -> int:
@@ -216,6 +256,80 @@ def test_prepare_replaces_tau_and_map():
         assert error <= RTOL
     finally:
         native.slab_destroy(slab_id)
+
+
+def _periodic_gaussian(offsets: np.ndarray, box: tuple[int, int]) -> np.ndarray:
+    """K of KERNEL_CURVATURE summed over the box's images, at pixel offsets [..., 2]."""
+    reach = KERNEL_REACH / np.sqrt(np.linalg.eigvalsh(KERNEL_CURVATURE)[0]) / PIXEL
+    images = [np.arange(-(n := math.ceil(reach / side) + 1), n + 1) for side in box]
+    total = np.zeros(offsets.shape[:-1])
+    for image in itertools.product(*images):
+        r = PIXEL * (offsets + np.array(image) * box)
+        total += np.exp(-0.5 * np.einsum("...i,ij,...j", r, KERNEL_CURVATURE, r))
+    return total
+
+
+def _gaussian_multiplier(box: tuple[int, int]) -> np.ndarray:
+    """The rfft2 of _periodic_gaussian on the box: its Fourier transform summed over the aliases."""
+    covariance = np.linalg.inv(KERNEL_CURVATURE)
+    reach = KERNEL_REACH / np.sqrt(np.linalg.eigvalsh(covariance)[0])
+    aliases = np.arange(-(n := math.ceil(reach * PIXEL / (2 * np.pi)) + 1), n + 1)
+    index = np.stack(
+        np.meshgrid(np.arange(box[0]), np.arange(box[1] // 2 + 1), indexing="ij"), -1
+    )
+    total = np.zeros(index.shape[:-1])
+    for alias in itertools.product(aliases, aliases):
+        k = 2 * np.pi / PIXEL * (index / box + np.array(alias))
+        total += np.exp(-0.5 * np.einsum("...i,ij,...j", k, covariance, k))
+    return total * 2 * np.pi * np.sqrt(np.linalg.det(covariance)) / PIXEL**2
+
+
+def _form_mask(kind: str, side: int) -> np.ndarray:
+    """The mask [side, FORM_COLUMNS]: all pixels, or FORM_ROWS of the rows but one dark inside."""
+    mask = np.zeros((side, FORM_COLUMNS))
+    if kind == "all":
+        mask[:] = 1.0
+    else:
+        first, rows = side // FORM_SKIP, max(1, math.ceil(FORM_ROWS[kind] * side))
+        for x in range(first, first + rows):
+            mask[x, FORM_START + x % FORM_SKEW : FORM_END] = 1.0
+        if rows > 2:  # so that the first and the last stay lit
+            mask[first + 1] = 0.0
+    return mask
+
+
+def _form_error(side: int, kind: str) -> float:
+    """Largest error of slab_apply's convolution of point sources against the closed form."""
+    box, rng = (side, FORM_COLUMNS), np.random.default_rng(SEED + side)
+    mask, g = _form_mask(kind, side), FORM_COMPONENTS
+    pixels = np.argwhere(mask)
+    sources = rng.choice(len(pixels), min(FORM_SOURCES, len(pixels)), replace=False)
+    y = np.zeros((g, len(pixels)))
+    y[:, sources] = rng.standard_normal((g, len(sources)))
+    kernel = _periodic_gaussian(pixels[:, None] - pixels[sources], box)
+    expected = y[:, sources] @ kernel.T
+    slab_id = native.slab_create(
+        mask, _gaussian_multiplier(box), FORM_RATE, np.array([0.0, 1.0]),
+        np.zeros((2, 1, g, g)), np.zeros((1, g, g)), (1, 1), (0, 0),
+    )  # fmt: skip
+    try:
+        native.slab_prepare(slab_id, 0.0, np.zeros((1, 1)))
+        out, _ = native.slab_apply(slab_id, 0, y)
+    finally:
+        native.slab_destroy(slab_id)
+    return np.max(np.abs(y - out - expected)) / np.max(np.abs(expected))
+
+
+@pytest.mark.parametrize("baseline", [False, True], ids=["dispatched", "baseline"])
+@pytest.mark.parametrize("kind", ["all", *FORM_ROWS])
+def test_convolution_of_points_is_the_periodic_gaussian(kind, baseline, monkeypatch):
+    """G * of point sources is the sum of the kernels at their distance, on a box of any side."""
+    if baseline:
+        monkeypatch.setenv(BASELINE_ENV, BASELINE_ON)
+    else:
+        monkeypatch.delenv(BASELINE_ENV, raising=False)
+    errors = {side: _form_error(side, kind) for side in FORM_SIDES}
+    assert max(errors.values()) <= FORM_ATOL, max(errors, key=errors.get)
 
 
 def test_two_slabs_alive():

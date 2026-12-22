@@ -2,7 +2,7 @@
 # FFTW 3.3.11 (GPL-2.0-or-later, https://www.fftw.org/fftw3_doc/License-and-Copyright.html),
 # built from its release tarball by its own configure: static, PIC, its symbols hidden, double
 # precision, every SIMD flavour of the architecture compiled in and picked at run time. Linked
-# into _alkalichi_cpu with the slab transforms (fft.cpp, slab.cpp). No FFTW threads: the slab
+# into _alkalichi_cpu with the slab's row transforms (fft.cpp, columns.cpp). No FFTW threads: the slab
 # runs single-threaded 1D plans on alkalichi's pool (native/cpu/pool.h).
 #
 # Built once per machine and key, at configure time, into a prefix kept between builds
