@@ -2618,6 +2618,28 @@ def _check_restriction(restriction) -> None:
         )
 
 
+def _averaged_host(intensity: np.ndarray, factor: int, axis: int) -> np.ndarray:
+    """_averaged of a host array, summed over strided views.
+
+    Every shift is a slice of the window, the negative ones wrapped by one coarse pixel, where
+    jnp.take gathers through an index array. The axis is a whole multiple of factor
+    (_check_undersampling).
+    """
+    window = np.moveaxis(intensity, axis, 0)
+    total = np.zeros_like(window[::factor], dtype=np.result_type(intensity, np.float32))
+    half = factor // AVERAGE_SIDES
+    for shift in range(-half, half + 1):
+        weight = AVERAGE_END_WEIGHT if AVERAGE_SIDES * abs(shift) == factor else 1.0
+        part = window[shift % factor :: factor]
+        if shift < 0:
+            total[1:] += weight * part[:-1]
+            total[0] += weight * part[-1]
+        else:
+            total += weight * part
+    total /= factor
+    return np.moveaxis(total, 0, axis)
+
+
 def _averaged(intensity, factor: int, axis: int):
     """Mean of intensity about every factor-th pixel of an axis, periodic in the window.
 
@@ -2625,12 +2647,13 @@ def _averaged(intensity, factor: int, axis: int):
     factor) at half weight: the weights a window pixel gets from the coarse ones sum to 1,
     so the sum of the averages is the window's sum over factor.
     """
-    xp = np if isinstance(intensity, np.ndarray) else jnp
+    if isinstance(intensity, np.ndarray):
+        return _averaged_host(intensity, factor, axis)
     centres = np.arange(0, intensity.shape[axis], factor)
     half = factor // AVERAGE_SIDES
     total = sum(
         (AVERAGE_END_WEIGHT if AVERAGE_SIDES * abs(shift) == factor else 1.0)
-        * xp.take(intensity, centres + shift, axis=axis, mode="wrap")
+        * jnp.take(intensity, centres + shift, axis=axis, mode="wrap")
         for shift in range(-half, half + 1)
     )
     return total / factor
@@ -2825,6 +2848,8 @@ def chi_maps(
             f"{np.shape(fluid_intensity)} and {np.shape(defect_intensity)}"
         )
     _check_undersampling(medium, undersampling)
+    # a NumPy unsigned integer has no negative shifts (_averaged)
+    undersampling = int(undersampling)
     _check_restriction(restriction)
     coarse = (
         medium if undersampling == 1 else _undersampled_medium(medium, undersampling)

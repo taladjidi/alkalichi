@@ -70,6 +70,12 @@ GPU_READOUT_ERROR = 1e-6  # max |chi_gpu - chi_native| / max |chi_native - chi_z
 CUDA_FLOAT64_ERROR = 1e-12  # as GPU_READOUT_ERROR, solver "float64", same deviation: rounding only (tests/test_slab_fine.py CUDA_READOUT_RTOL); 5.2e-15 to 3.0e-14 measured (RTX 3050)
 AVERAGE_MODES = (1, 3)  # periods in the window of the test cosine along x and along y
 AVERAGE_ROUNDING = 1e-12  # the averaged restriction of an order-1 map against its closed form: round-off only
+HOST_FACTORS = (2, 3, 4)  # undersampling of the host averaging test: odd and even ends
+HOST_WINDOW = (
+    24,
+    36,
+)  # window pixels, a multiple of HOST_FACTORS; unequal, so that a swapped axis cannot pass
+HOST_ROUNDING = 4  # host average against jnp.take, in eps of the dtype: round-off only; 0.0 eps measured, float32 and float64 (M3 Max)
 WARM = 0.98  # power of the warm slab, as after 2 % absorption
 RADIAL_POINTS, RADIAL_RADIUS = (
     128,
@@ -214,6 +220,41 @@ def test_restriction_is_checked():
     with pytest.raises(ValueError, match="restriction must be one of"):
         chi_maps(
             medium, fluid, defect, method="jax", undersampling=2, restriction="mean"
+        )
+
+
+@NEEDS_NATIVE
+def test_unsigned_undersampling_is_the_int_one():
+    """A NumPy unsigned f averages over the same pixels as the int: its shifts go negative."""
+    medium, fluid, defect = _inner()
+    unsigned, plain = (
+        chi_maps(
+            medium,
+            fluid,
+            defect,
+            method="native",
+            undersampling=factor,
+            restriction="averaged",
+        )[0]
+        for factor in (np.uint8(2), 2)
+    )
+    for line in TWO_BEAM_LINES:
+        np.testing.assert_array_equal(
+            np.asarray(unsigned[line]), np.asarray(plain[line])
+        )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("factor", HOST_FACTORS)
+def test_averaged_host_restriction_is_the_jax_one(factor, dtype):
+    """The host's strided views against jnp.take, C-ordered and transposed windows."""
+    base = np.random.default_rng(0).random(HOST_WINDOW, dtype)
+    for window in (base, base.T):
+        host = _restricted(window, factor, "averaged")
+        reference = np.asarray(_restricted(jnp.asarray(window), factor, "averaged"))
+        assert host.dtype == reference.dtype == dtype
+        np.testing.assert_allclose(
+            host, reference, rtol=HOST_ROUNDING * np.finfo(dtype).eps, atol=0
         )
 
 
