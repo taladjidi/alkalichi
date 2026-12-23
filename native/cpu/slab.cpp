@@ -283,27 +283,32 @@ void project_row(const Passes& a, int64_t x, const double* rows) {
     }
 }
 
-// Component c: the modes along x of the projected rows, C_l, and back to rows of y modes.
+// Component c: the modes along x of the projected rows, C_l, and back to rows of y modes. Reads
+// pass 1's rows alone, so it runs beside the column bands.
 void wall_component(const Passes& a, int64_t c) {
     const Slab& s = a.slab;
     const int64_t q = s.reduced.n_modes, qq = q * q;
-    const double* wall_x = s.reduced.wall_x.data();
     const double* core = s.reduced.wall_core.data() + s.reduced.level[c] * qq * qq;
     std::vector<double> in(static_cast<std::size_t>(qq), 0.0), out(in);
     for (int64_t x = s.lit_first; x < s.lit_first + s.columns.lit; ++x) {
-        const double* row = wall_row(a, 0, c, x);
-        for (int64_t e = 0; e < qq; ++e) {
-            in[e] += wall_x[x * q + e / q] * row[e % q];
+        const double *row = wall_row(a, 0, c, x), *mode = s.reduced.wall_x.data() + x * q;
+        for (int64_t i = 0; i < q; ++i) {
+            for (int64_t j = 0; j < q; ++j) {
+                in[i * q + j] += mode[i] * row[j];
+            }
         }
     }
-    for (int64_t e = 0; e < qq * qq; ++e) {
-        out[e / qq] += core[e] * in[e % qq];
+    for (int64_t e = 0; e < qq; ++e) {
+        out[e] = dot(core + e * qq, in.data(), 0, qq);
     }
     for (int64_t x = s.lit_first; x < s.lit_first + s.columns.lit; ++x) {
+        const double* mode = s.reduced.wall_x.data() + x * q;
         double* row = wall_row(a, 1, c, x);
         std::fill(row, row + q, 0.0);
-        for (int64_t e = 0; e < qq; ++e) {
-            row[e % q] += wall_x[x * q + e / q] * out[e];
+        for (int64_t i = 0; i < q; ++i) {
+            for (int64_t j = 0; j < q; ++j) {
+                row[j] += mode[i] * out[i * q + j];
+            }
         }
     }
 }
@@ -445,11 +450,10 @@ void convolve_box(const Slab& s, const Workspace& w, const RowWork& work, int64_
                      [&](int64_t k, int32_t) { receive(h, in, sent, width, columns, out, k); });
     } else {
         const ColumnKernels kernels = select_column_kernels();
-        parallel_for(components * band_count(s), threads, 1,
-                     [&](int64_t k, int32_t t) { column_band(a, kernels, k, t); });
-        for (int64_t c = 0; a.reduced && c < components; ++c) {
-            wall_component(a, c);
-        }
+        const int64_t walls = a.reduced ? components : 0;
+        parallel_for(walls + components * band_count(s), threads, 1, [&](int64_t k, int32_t t) {
+            return k < walls ? wall_component(a, k) : column_band(a, kernels, k - walls, t);
+        });
     }
     ms[1] = elapsed_ms(start);
     start = Clock::now();
