@@ -278,12 +278,7 @@ void project_row(const Passes& a, int64_t x, const double* rows) {
         const double* f = rows + c * row_stride(s);
         double* out = wall_row(a, 0, c, x);
         for (int64_t b = 0; b < s.reduced.n_modes; ++b) {
-            const double* mode = s.reduced.wall_y.data() + b * s.box_y;
-            double sum = 0.0;
-            for (int64_t j = span.start; j < span.end; ++j) {
-                sum += mode[j] * f[j];
-            }
-            out[b] = sum;
+            out[b] = dot(s.reduced.wall_y.data() + b * s.box_y, f, span.start, span.end);
         }
     }
 }

@@ -109,6 +109,9 @@ busy ones less those that poll for work in the pool.
 
 - `project_row` sums `mode[j] * f[j]` in source order, so the compiler may not reorder it: the machine code multiplies in pairs but adds one value
   after the other, eight dependent additions for eight entries.
+  Done since the profile: it calls the solver's `dot`, eight partial sums. Warm slab −5 % at one256 (20.2 → 19.1 ms) and −10 % at one512
+  (65.6 → 59.2 ms), first slab −1.5 and −5 % (181 → 178 ms, 402 → 381 ms), same operator calls, χ within 7e-12 of its maximum. Medians of 6
+  alternated runs of 40 slabs, power swing as above, 9cb843c against the patch, 16 threads.
 - Tables: the dense LU kernels take 58 % (trapped, near resonance) and 71 % (two beams) of the busy samples, the Schur step 17 and 6 %, the
   assembly of the terms 10 and 15 %; 10.6 and 14.5 threads are busy.
 
@@ -201,7 +204,7 @@ Measured gains first, then ceilings: the share of the time a lever could remove 
 | 1 | Two beams on Metal: pipelined steps at restart 15 | warm slab −11 to −18 %, −5 to −9 % at σ_vc 2.5e-17; first slab −34 to −40 % | measured | a way back to 30: a strong 15 µm defect at σ_vc 1.0e-18 stalls at 15 ([krylov-f32](2026-12-05-krylov-f32.md)) |
 | 2 | Near resonance: start from the slab before (`last`) | −25 % calls, −23 % solve time against quadratic; linear −15 % and −17 %; same error | measured | a rule that picks the start: quadratic stays best at −2.5 GHz, linear for two beams |
 | 3 | Two beams on the CPU: one basis read a step | Krylov sweeps 40 % of the busy samples | ceiling; about half of it if the reads dominate (not measured) | the pipelined recurrence in `slab_solve.cpp` |
-| 4 | One beam on the CPU: vectorised sums in `project_row` | 10 % (256²) and 15 % (512²) of the busy samples | ceiling | a local change of one loop |
+| 4 | One beam on the CPU: vectorised sums in `project_row` | warm slab −5 % (256²) and −10 % (512²) | measured | done |
 | 5 | Metal: a parallel sum in `coefficients` | 6 to 9 % of the GPU time | ceiling | a compensated sum over SIMD groups; lever 1 removes the kernel with two beams |
 | 6 | CPU, small grids: threads that wait | 8.8 of 16 threads work at one256, 7.3 at trapped256; 15 to 22 % of the busy samples poll | ceiling | longer or fewer parallel passes; no design tried |
 

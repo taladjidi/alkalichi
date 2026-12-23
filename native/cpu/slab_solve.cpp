@@ -55,8 +55,6 @@ constexpr int64_t WORK_VECTORS = 2; // float64 vectors next to the float32 basis
 // Unit roundoff of float32, 2^-24 (IEEE 754 binary32, round to nearest): a basis vector rounded to
 // float32 is within it of the unit vector it stores, in norm (subnormal entries add < 1e-38).
 constexpr double BASIS_ROUNDING = 0x1p-24;
-constexpr int64_t LANES =
-    8; // independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains
 // Doubles of the formed residual one sweep task holds on its stack at a time: 8 KiB, in L1 (256,
 // 1024 and 4096 time alike in bench_slab_march.py).
 constexpr int64_t FORM_BLOCK = 1024;
@@ -171,26 +169,6 @@ void reduce_chunks(const Vectors& vec, int64_t count, double* sums) {
 
 double* chunk_partial(const Vectors& vec, int64_t c) {
     return vec.partial.data() + c * (vec.restart + 2);
-}
-
-// sum a[e] b[e] over [begin, end) in LANES partial sums, added in a fixed order; a float a (a basis
-// vector) is widened.
-template <class A> double dot(const A* a, const double* b, int64_t begin, int64_t end) {
-    double lanes[LANES] = {};
-    int64_t e = begin;
-    for (; e + LANES <= end; e += LANES) {
-        for (int64_t l = 0; l < LANES; ++l) {
-            lanes[l] += static_cast<double>(a[e + l]) * b[e + l];
-        }
-    }
-    double sum = 0.0;
-    for (int64_t l = 0; l < LANES; ++l) {
-        sum += lanes[l];
-    }
-    for (; e < end; ++e) {
-        sum += static_cast<double>(a[e]) * b[e];
-    }
-    return sum;
 }
 
 // Chunk c of the Gram-Schmidt dots: <V_i, w> for i < count, then <w, w>.

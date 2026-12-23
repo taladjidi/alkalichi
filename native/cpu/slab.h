@@ -18,6 +18,9 @@
 // State of one tier-2 plane slab operator (ak_slab_* in backend.h): the shared host tables
 // (slab_tables.h) and the CPU transforms and scratch.
 
+// Independent partial sums of a dot product: 4 NEON or 2 AVX2 FMA chains.
+constexpr int64_t DOT_LANES = 8;
+
 // One thread's scratch: g real rows of By and the columns' (column_scratch).
 struct ThreadScratch {
     RealBuffer rows;
@@ -101,6 +104,26 @@ class RowWork {
     // On a reduced slab: convolve with G itself instead of R_l (the dwell time).
     virtual bool plain() const { return false; }
 };
+
+// sum a[e] b[e] over [begin, end) in DOT_LANES partial sums, added in a fixed order; a float a (a
+// basis vector of slab_solve.cpp) is widened.
+template <class A> double dot(const A* a, const double* b, int64_t begin, int64_t end) {
+    double lanes[DOT_LANES] = {};
+    int64_t e = begin;
+    for (; e + DOT_LANES <= end; e += DOT_LANES) {
+        for (int64_t l = 0; l < DOT_LANES; ++l) {
+            lanes[l] += static_cast<double>(a[e + l]) * b[e + l];
+        }
+    }
+    double sum = 0.0;
+    for (int64_t l = 0; l < DOT_LANES; ++l) {
+        sum += lanes[l];
+    }
+    for (; e < end; ++e) {
+        sum += static_cast<double>(a[e]) * b[e];
+    }
+    return sum;
+}
 
 // Shared with the solver (slab_solve.cpp); defined in slab.cpp.
 std::shared_ptr<Slab> find_slab(ak_slab id);
