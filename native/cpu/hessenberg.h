@@ -1,9 +1,11 @@
 #ifndef ALKALICHI_CPU_HESSENBERG_H
 #define ALKALICHI_CPU_HESSENBERG_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 // The small problem of one Arnoldi cycle of the tier-2 GMRES, on the host for both libraries
@@ -59,6 +61,90 @@ inline void triangularise(Hessenberg& hs, int64_t k, double* h) {
     hs.sn[static_cast<std::size_t>(k)] = sn;
     rotate(h, k, cs, sn);
     rotate(hs.beta.data(), k, cs, sn);
+}
+
+// The relation A V_k = sum_j h[k ld + j] V_j + d_k of one Arnoldi cycle (j <= k + 1), ld = restart
+// + 1, A the preconditioned operator, V_j = (unrounded V_j) + e_j the stored vectors, |e_j| <=
+// rounding. d_k = sum_j (direct[k ld + j] e_j + through[k ld + j] A e_j): kept as coefficients,
+// which cancel from column to column where the sum of the columns' norms would grow
+// (native/cpu/slab_solve.cpp).
+struct Relation {
+    int64_t ld;
+    double rounding;
+    std::vector<double> h, direct, through; // [restart][ld]
+    Relation(int32_t restart, double rounding_)
+        : ld(restart + 1), rounding(rounding_), h(static_cast<std::size_t>(restart * ld)),
+          direct(h.size()), through(h.size()) {}
+};
+
+// Column k from the coefficients of A V_k [k + 2]: h_(k+1) times the unrounded V_(k+1) is what
+// is left of A V_k, so d_k = -h_(k+1) e_(k+1).
+inline void single_column(Relation& rel, int64_t k, const double* column) {
+    const int64_t at = k * rel.ld;
+    std::copy(column, column + k + 2, rel.h.begin() + at);
+    std::fill_n(rel.direct.begin() + at, rel.ld, 0.0);
+    std::fill_n(rel.through.begin() + at, rel.ld, 0.0);
+    rel.direct[static_cast<std::size_t>(at + k + 1)] = -column[k + 1];
+}
+
+// next = (next - sum_(i <= k) h_i column_i) / h_(k+1), next column k + 1 of `columns` and h column
+// k of the relation.
+inline void solve_column(const double* h, int64_t k, int64_t ld, double* columns) {
+    double* next = columns + (k + 1) * ld;
+    for (int64_t i = 0; i <= k; ++i) {
+        for (int64_t j = 0; j <= i + 1; ++j) {
+            next[j] -= h[i] * columns[i * ld + j];
+        }
+    }
+    for (int64_t j = 0; j <= k + 2; ++j) {
+        next[j] /= h[k + 1];
+    }
+}
+
+// Column k + 1 from column k, h, and the coefficients p of A (A V_k) = sum_(j <= k + 2) p_j V_j -
+// p_(k+1) e_(k+1) - p_(k+2) e_(k+2): A V_(k+1) = (A (A V_k) - sum_(i <= k) h_i A V_i) / h_(k+1) +
+// A e_(k+1).
+inline void block_column(Relation& rel, int64_t k, const double* p) {
+    const int64_t at = (k + 1) * rel.ld;
+    std::copy(p, p + k + 3, rel.h.begin() + at);
+    std::fill_n(rel.direct.begin() + at, rel.ld, 0.0);
+    std::fill_n(rel.through.begin() + at, rel.ld, 0.0);
+    rel.direct[static_cast<std::size_t>(at + k + 1)] = -p[k + 1];
+    rel.direct[static_cast<std::size_t>(at + k + 2)] = -p[k + 2];
+    const double* h = rel.h.data() + k * rel.ld;
+    for (std::vector<double>* columns : {&rel.h, &rel.direct, &rel.through}) {
+        solve_column(h, k, rel.ld, columns->data());
+    }
+    rel.through[static_cast<std::size_t>(at + k + 1)] += 1.0;
+}
+
+// Bound of |sum_(k < count) z_k d_k|: rounding (sum_j |direct z|_j + |A| sum_j |through z|_j), |A|
+// taken as the largest |A V_k|, i.e. the largest column of h. That is an estimate from below: 0.61
+// to 0.98 of |A| from four columns on for A = I + G diag(c) in 1-D, n = 256, where the error stayed
+// under 0.46 of the bound (2026-12-23).
+inline double defect_bound(const Relation& rel, int64_t count, const double* z) {
+    double direct = 0.0, through = 0.0, gain = 0.0;
+    for (int64_t j = 0; j <= count; ++j) {
+        double along = 0.0, across = 0.0;
+        for (int64_t k = j > 0 ? j - 1 : 0; k < count; ++k) { // column k holds j <= k + 1
+            along += rel.direct[static_cast<std::size_t>(k * rel.ld + j)] * z[k];
+            across += rel.through[static_cast<std::size_t>(k * rel.ld + j)] * z[k];
+        }
+        direct += std::abs(along);
+        through += std::abs(across);
+    }
+    for (int64_t k = 0; k < count; ++k) {
+        const double* h = rel.h.data() + k * rel.ld;
+        gain = std::max(gain, std::inner_product(h, h + k + 2, h, 0.0));
+    }
+    return rel.rounding * (direct + std::sqrt(gain) * through);
+}
+
+// Column k of the relation into the small problem: R's column k, the rotations and beta.
+inline void add_column(Hessenberg& hs, int64_t k, const Relation& rel) {
+    std::vector<double> h(rel.h.begin() + k * rel.ld, rel.h.begin() + k * rel.ld + k + 2);
+    triangularise(hs, k, h.data());
+    std::copy(h.begin(), h.end() - 1, hs.r.begin() + k * rel.ld);
 }
 
 // z = R^-1 beta over the first `count` rows (back substitution).

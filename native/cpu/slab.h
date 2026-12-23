@@ -125,6 +125,30 @@ template <class A> double dot(const A* a, const double* b, int64_t begin, int64_
     return sum;
 }
 
+// out = {a . b, a . c} over [begin, end), a read once.
+template <class A>
+void dot_pair(const A* a, const double* b, const double* c, int64_t begin, int64_t end,
+              double* out) {
+    double first[DOT_LANES] = {}, second[DOT_LANES] = {};
+    int64_t e = begin;
+    for (; e + DOT_LANES <= end; e += DOT_LANES) {
+        for (int64_t l = 0; l < DOT_LANES; ++l) {
+            const double x = static_cast<double>(a[e + l]);
+            first[l] += x * b[e + l];
+            second[l] += x * c[e + l];
+        }
+    }
+    out[0] = out[1] = 0.0;
+    for (int64_t l = 0; l < DOT_LANES; ++l) {
+        out[0] += first[l];
+        out[1] += second[l];
+    }
+    for (; e < end; ++e) {
+        out[0] += static_cast<double>(a[e]) * b[e];
+        out[1] += static_cast<double>(a[e]) * c[e];
+    }
+}
+
 // Shared with the solver (slab_solve.cpp); defined in slab.cpp.
 std::shared_ptr<Slab> find_slab(ak_slab id);
 ak_status check_context_f64(const ak_context* ctx);

@@ -168,20 +168,19 @@ ranges are two runs, four on the RTX 3050, each the best of three marches of 10 
   [quadratic extrapolation](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md)
   of the last three slabs with one beam, the linear one of the last two with two beams.
 - The first slab starts from zero, on a new medium in a process that has already compiled. With one beam at 256² and 512², `"native"` and `"cuda"` solve the window alone, and the
-  first slab of a medium also forms the flights that meet the wall: 0.14 and 0.25 s on the M3 Max, 0.5 to 0.84 s with `"cuda"`
-  ([window-only](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-22-window-only.md) "Setup").
-  The table was timed before that setup was cut by 34 to 47 %: medians of the first slab went from 183 to 142 ms at 256² and 433 to 328 ms at 512² on the
-  M3 Max, and from 730 to 380 ms and 1.15 to 0.76 s with `"cuda"` (`benchmarks/profiles/2026-12-23-wall-setup.md`).
-- The two-beam `"metal"` row was timed later, at restart 15 (`benchmarks/profiles/2026-12-23-kernel-counters.md`, "The defaults, timed again").
+  first slab of a medium also forms the flights that meet the wall: 0.08 and 0.12 s on the M3 Max, 0.31 and 0.61 s with `"cuda"` (`benchmarks/profiles/2026-12-23-wall-setup.md`).
+  The `"cuda"` rows were timed when it took 0.60 and 1.0 s: since then the first slab went from 730 to 380 ms at 256² and from 1.15 to 0.76 s at 512².
+- The two-beam `"metal"` row was timed later, at restart 15 (`benchmarks/profiles/2026-12-23-kernel-counters.md`, "The defaults, timed again"), and the `"native"` rows after that, with two Arnoldi steps per pass over the
+  Krylov basis (`benchmarks/profiles/2026-12-23-cpu-sweeps.md`, "The defaults, timed again").
 
 | Machine | `method=` | Beams | March slab, 128², 256², 512² | First slab, 128², 256², 512² |
 |---|---|---|---|---|
-| M3 Max | `"native"` | one | 11.0–11.2 ms; 17.8–17.9 ms; 59.2–59.4 ms | 39.5–41.5 ms; 208–209 ms; 474–477 ms |
-| M3 Max | `"native"` | two | 27.1–28.3 ms; 142–145 ms; 692–700 ms | 63.8–64.7 ms; 246–248 ms; 941–949 ms |
+| M3 Max | `"native"` | one | 9.9–12.1 ms; 18.2–18.9 ms; 44.4–47.6 ms | 39.9–45.5 ms; 153–156 ms; 299–318 ms |
+| M3 Max | `"native"` | two | 23.0–31.4 ms; 110–123 ms; 518–548 ms | 47.1–61.2 ms; 170–191 ms; 671–705 ms |
 | M3 Max | `"metal"` | one | 3.3–3.5 ms; 8.0–8.3 ms; 38.4–39.8 ms | 23.5–25.0 ms; 69.2–69.8 ms; 200–203 ms |
 | M3 Max | `"metal"` | two | 8.1–8.2 ms; 21.5–21.6 ms; 103 ms | 26.2–26.7 ms; 51.3–52.5 ms; 137 ms |
-| Ryzen 3 4100 | `"native"` | one | 42.6–48.2 ms; 61.0–66.6 ms; 226–232 ms | 150–169 ms; 774–886 ms; 1.89–2.00 s |
-| Ryzen 3 4100 | `"native"` | two | 84.5–106.9 ms; 606–646 ms; 2.87–2.93 s | 202–245 ms; 901–1074 ms; 3.71–3.77 s |
+| Ryzen 3 4100 | `"native"` | one | 37.2–37.8 ms; 54.6–54.8 ms; 194–197 ms | 140–165 ms; 510–515 ms; 1.16–1.18 s |
+| Ryzen 3 4100 | `"native"` | two | 87.7–89.9 ms; 567–578 ms; 2.73–2.89 s | 184 ms; 829–836 ms; 3.43–3.54 s |
 | RTX 3050 | `"cuda"` | one | 9.9–10.3 ms; 13.4–14.0 ms; 34.0–34.1 ms | 30.6–31.3 ms; 566–741 ms; 1.16–1.58 s |
 | RTX 3050 | `"cuda"` | two | 28.4–28.7 ms; 95.5–95.6 ms; 372 ms | 74.5–75.7 ms; 148 ms; 447–449 ms |
 

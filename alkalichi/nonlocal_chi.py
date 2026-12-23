@@ -771,7 +771,7 @@ def chi_map(
         forms each class's guess as it solves the class, with no guess array, and writes a new
         one): during a call the caller's state (3) and the guess coexist, 4 deviations at peak
         (3 and the new float32 one with "metal"), beside the Krylov basis of one class at a
-        time, (KRYLOV_DIMENSION + 1) n_g P float32 and 2 n_g P float64 with "native", kept
+        time, (KRYLOV_DIMENSION + 1) n_g P float32 and 3 n_g P float64 with "native", kept
         with the medium (a state of another method is converted for the call). With "native" and
         "cuda" the class starts of a plane grid add 8 + 4 top bytes per n_g P (16 with one beam,
         12 with two): one float64 start and top float32 differences. With "jax" the
@@ -1273,7 +1273,7 @@ def chi_maps(
     each on a 256 x 256 window with 17 classes, 28 MB each on a 2048-node radial grid.
     "native" holds the preconditioner per table node, n_velocity n_f n_d n_s^2 x 8 B, the
     state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
-    one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 2 n_s P float64. "metal"
+    one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 3 n_s P float64. "metal"
     holds the node tables in float32 on the GPU and, per class being solved, chi_map's
     "metal" Krylov basis (with TWO_BEAM_METAL_KRYLOV_DIMENSION in place of KRYLOV_DIMENSION
     on a plane grid) and transform box; "cuda" the node tables in float64 on the GPU, its

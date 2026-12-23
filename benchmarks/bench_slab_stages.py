@@ -585,7 +585,7 @@ def _native_memory_gib(
 ) -> float:
     """Closed form of the native solve's memory beside the medium, GiB.
 
-    The Krylov mapping (restart + 1 float32 and 2 float64 vectors of g P), the output
+    The Krylov mapping (restart + 1 float32 and 3 float64 vectors of g P), the output
     deviation (V g P), the class starts (CLASS_START_BYTES per g P), the spectrum (g Bx H complex) and the per-thread scratch (g rows of
     By, a band of 8 x Bx complex), on the solved slab's box. An upper bound: the mapping's pages past the deepest
     Arnoldi cycle stay untouched.
@@ -593,7 +593,7 @@ def _native_memory_gib(
     n_velocity, n_ground, pixels = packed_shape
     box_x, box_y = box
     basis = (restart + 1) * REAL_BYTES["float32"]
-    vectors = (basis + (2 + n_velocity) * REAL + CLASS_START_BYTES) * n_ground * pixels
+    vectors = (basis + (3 + n_velocity) * REAL + CLASS_START_BYTES) * n_ground * pixels
     spectrum = n_ground * box_x * (box_y // 2 + 1) * COMPLEX
     scratch = threads * (n_ground * box_y * REAL + 8 * box_x * COMPLEX)
     return _significant((vectors + spectrum + scratch) / GIB)

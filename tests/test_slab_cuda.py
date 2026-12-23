@@ -233,9 +233,11 @@ def test_own_state_costs_one_call_per_class(case, monkeypatch):
 @needs_cuda
 @pytest.mark.parametrize("use_reflection", [True, False], ids=["reduced", "full"])
 def test_slab_solve_matches_native(use_reflection):
-    """Same GMRES in float64: same calls, tau and chi; the residual the operator's; warm wins.
+    """Same GMRES in float64: same steps, tau and chi; the residual the operator's; warm wins.
 
-    Cold, warm and cold at SHORT_RESTART, where the classes restart.
+    Cold, warm and cold at SHORT_RESTART, where the classes restart. The native solve adds two steps
+    at a time from the fifth on: a class that closes on the first has paid one operator call more.
+    SHORT_RESTART leaves no room for such a block: the calls are equal.
 
     At sigma_vc = 2.5e-17 m^2 (the default until 2026-12-16): one class of the native solve misses its float32 rounding bound and closes on an operator call (249 calls against 248, box, 2026-12-16).
     """
@@ -255,16 +257,17 @@ def test_slab_solve_matches_native(use_reflection):
         library_solve(cuda, medium, intensity, restart=SHORT_RESTART, solver="float64"),
         library_solve(native, medium, intensity, restart=SHORT_RESTART),
     )
-    for solved, reference, drive in (
-        (gpu, cpu, intensity),
-        (gpu_warm, cpu_warm, WARM_FACTOR * intensity),
-        (*short, intensity),
+    classes = gpu.deviation.shape[0]
+    for solved, reference, drive, spare_calls in (
+        (gpu, cpu, intensity, classes),
+        (gpu_warm, cpu_warm, WARM_FACTOR * intensity, classes),
+        (*short, intensity, 0),
     ):
         assert isinstance(solved.deviation, cuda.DeviceArray)
         assert solved.residual == pytest.approx(
             operator_residuals(medium, drive, solved.deviation).max(), abs=RESIDUAL_ATOL
         )
-        assert solved.operator_calls == reference.operator_calls
+        assert 0 <= reference.operator_calls - solved.operator_calls <= spare_calls
         assert solved.tau == pytest.approx(reference.tau, rel=TAU_RTOL)
         np.testing.assert_allclose(
             solved.chi,

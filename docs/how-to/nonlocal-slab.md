@@ -141,9 +141,9 @@ pass of the library, and the new solution is written over it, never over your st
 such arrays at the peak during a call (with `"metal"` each velocity class's start is summed
 as the class is solved, with no start array, into the GPU's float32 buffer: three and the
 new solution), beside the Krylov basis of one velocity class (with `"native"`,
-`KRYLOV_DIMENSION` + 1 = 31 float32 vectors and 2 float64 ones of ground states × cell
-pixels, 140 bytes per entry, kept with the medium between calls: about 0.53 GiB at
-512² × 25 µm, 0.85 GiB with 8 ground states, 0.14 GiB on the window alone). With `method="jax"` the start and the new solution are
+`KRYLOV_DIMENSION` + 1 = 31 float32 vectors and 3 float64 ones of ground states × cell
+pixels, 148 bytes per entry, kept with the medium between calls: about 0.56 GiB at
+512² × 25 µm, 0.89 GiB with 8 ground states, 0.15 GiB on the window alone). With `method="jax"` the start and the new solution are
 separate: about five, four with two beams.
 
 `chi_map` solves in the compiled extension (`method="native"`) when it is built, about ten

@@ -246,7 +246,7 @@ Measured gains first, then ceilings: the share of the time a lever could remove 
 |---|---|---|---|---|
 | 1 | Two beams on Metal: pipelined steps at restart 15 | warm slab −11 to −18 %, −5 to −9 % at σ_vc 2.5e-17; first slab −34 to −40 % | measured | done, on plane grids, with 80 restarts |
 | 2 | Near resonance: start from the slab before (`last`) | −25 % calls, −23 % solve time against quadratic; linear −15 % and −17 %; same error | measured | a rule that picks the start: quadratic stays best at −2.5 GHz, linear for two beams |
-| 3 | Two beams on the CPU: one basis read a step | Krylov sweeps 40 % of the busy samples | ceiling; about half of it if the reads dominate (not measured) | the pipelined recurrence in `slab_solve.cpp` |
+| 3 | Two beams on the CPU: one basis read a step | Krylov sweeps 40 % of the busy samples | ceiling | done otherwise: two steps a read and longer pool tasks, warm slab −15 to −24 % ([cpu-sweeps](2026-12-23-cpu-sweeps.md)) |
 | 4 | One beam on the CPU: vectorised sums in `project_row` | warm slab −5 % (256²) and −10 % (512²) | measured | done |
 | 5 | Metal: a parallel sum in `coefficients` | 6 to 9 % of the GPU time | ceiling | a compensated sum over SIMD groups; lever 1 removes the kernel with two beams |
 | 6 | CPU, small grids: threads that wait | 8.8 of 16 threads work at one256, 7.3 at trapped256; 15 to 22 % of the busy samples poll | ceiling | longer or fewer parallel passes; no design tried |

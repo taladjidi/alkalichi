@@ -163,8 +163,9 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    A M y = b, b = m G * [m (S - S0) p_th], (S - S0) on the window, the drive interpolated from the node drives
    D_k = (S_k - S0) p_th formed in float64 (rounding relative to the drive, not to S0 p_th); Krylov dimension `restart`, at most `max_restarts`
    restarts, stopped once |b - A M y| <= tolerance tau |m (S - S0) p_th| (the deviation the drive builds in one dwell
-   time; b is never formed, each true residual is one convolution of the drive and the pump). Classical Gram-Schmidt in one pass, Givens rotations;
-   the Krylov basis is float32, y, the new vector A M v_k and every true residual float64. A cycle whose Givens estimate
+   time; b is never formed, each true residual is one convolution of the drive and the pump). Classical Gram-Schmidt in one pass, from the
+   fifth step on over two new vectors at once, A M v_k and A M A M v_k; Givens rotations;
+   the Krylov basis is float32, y, the new vectors and every true residual float64. A cycle whose Givens estimate
    meets the tolerance forms its residual from its basis (A M V = V Hbar to the float32 rounding of the basis) and adds
    a bound of that rounding; if the sum meets it too, the class ends with delta = M y per pixel, no operator call and
    the sum as its residual (at least the true one). Else, and after a breakdown, the true
@@ -178,11 +179,11 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    call), factored by LAPACK dgetrf (ak_cpu_set_lapack; AK_E_LAPACK if none is bound) and solved on its factors in the
    library's own code (Accelerate's dgetrs tripled the pool's next pass); an exactly singular E leaves
    that class without the block. y stays M^-1 delta: each cycle moves it by Q V z. A class without drive gets delta = 0 and
-   residual 0. The Krylov basis, y and A M v_k live in an anonymous private mmap kept with the slab for its next solve (remapped when restart
+   residual 0. The Krylov basis, y and the two new vectors live in an anonymous private mmap kept with the slab for its next solve (remapped when restart
    or the shapes change, freed by ak_slab_destroy). deviation may alias initial.
    Errors as ak_slab_apply; AK_E_ARG for a null problem array, restart outside [1, AK_SLAB_MAX_RESTART],
    max_restarts < 0, n_readouts < 1 or lanes < 1 (CPU library). Not converging is not an error: report->residual says so, NaN if a class's residual is NaN. */
-#define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg holds restart^2 doubles (128 MiB) */
+#define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg and the CPU library's Relation hold 4 restart^2 doubles per lane (512 MiB) */
 #define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout; with lanes > 1 the classes' stages are summed over the lanes (thread ms, not wall) */
 typedef struct {
   const double *intensity;   /* [axes][Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare ([1 + 2K][Wx][Wy] with AK_DEFECT_WEIGHTS) */
