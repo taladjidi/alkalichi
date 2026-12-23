@@ -5,6 +5,7 @@ in float64 on the CPU: residuals are checked against the float64 operator
 (conftest.operator_residuals), chi against the float64 native solve.
 """
 
+import dataclasses
 import functools
 import locale
 import math
@@ -592,6 +593,24 @@ def test_default_method_picks_metal_from_its_box(monkeypatch):
     assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "native"
     monkeypatch.setattr(native, "available", lambda: False)
     assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "jax"
+
+
+def test_default_method_of_a_trapped_medium_has_its_own_box(monkeypatch):
+    """method=None on a trapped medium: metal from TRAPPED_METAL_MIN_BOX_PIXELS box pixels."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    trapped = dataclasses.replace(
+        medium, trapping=object()
+    )  # only its presence is read
+    intensity = gaussian(radius, POWER, WAIST)
+    box = math.prod(medium.grid.box_shape)
+    monkeypatch.setattr(metal, "available", lambda: True)
+    monkeypatch.setattr(native, "available", lambda: True)
+    monkeypatch.setattr(nonlocal_chi, "METAL_MIN_BOX_PIXELS", box)
+    monkeypatch.setattr(nonlocal_chi, "TRAPPED_METAL_MIN_BOX_PIXELS", box + 1)
+    assert _default_method(trapped, intensity, SOLVE_TOLERANCE) == "native"
+    assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "metal"
+    monkeypatch.setattr(nonlocal_chi, "TRAPPED_METAL_MIN_BOX_PIXELS", box)
+    assert _default_method(trapped, intensity, SOLVE_TOLERANCE) == "metal"
 
 
 def _linear_start(medium, radius):

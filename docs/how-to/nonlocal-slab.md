@@ -246,11 +246,13 @@ float32 needed a margin that sent 6 to 15 of the 19 classes to the float64 check
 slab times against `"native"`, one beam and two, are in {ref}`slab-times`.
 `method=None` picks it from a box of 288² pixels (`METAL_MIN_BOX_PIXELS`, the smallest
 measured, where it is already the faster) at a tolerance above 2·10⁻⁶ (`metal.DEVICE_MARGIN`,
-where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. Two
-beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it from a box of 80² pixels
-(`TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built
-by default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then
-raises `ValueError`).
+where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. A trapped
+medium picks it from a box of 576² pixels (`TRAPPED_METAL_MIN_BOX_PIXELS`): its closure solves
+at a tighter tolerance, in float64 with every class checked on the CPU, and at 360² the CPU is
+1.4 times faster on warm slabs. Two beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it
+from a box of 80² pixels (`TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built by
+default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then raises
+`ValueError`).
 
 The GPU holds the slab and, per class being solved (by default four at once at 128², three at 256²
 and two from 512², one there on the first two slabs of a march; the fastest of each measured on the

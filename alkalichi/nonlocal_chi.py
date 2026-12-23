@@ -104,6 +104,11 @@ METAL_MIN_BOX_PIXELS = (
 )  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2, where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it
 
 
+TRAPPED_METAL_MIN_BOX_PIXELS = (
+    576 * 576
+)  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, every class checked on the CPU): mean of three warm march slabs 0.39 s against 0.29 s "native" at 360^2, 0.57 against 0.60 s at 576^2, 0.83 against 1.06 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5; benchmarks/profiles/2026-12-23-closure-method.md)
+
+
 TWO_BEAM_METAL_MIN_BOX_PIXELS = (
     80 * 80
 )  # box pixels from which method=None picks "metal" for chi_maps on the Mac: the smallest box measured where Metal is the faster cold and in a march, 16.2 against 27.1 ms a march slab at 80^2, a tie at 64^2 (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-05-chi-maps.md "Metal")
@@ -273,29 +278,36 @@ def _check_method(method: str) -> None:
             )
 
 
+def _metal_min_box(medium: "NonlocalMedium | TwoBeamMedium") -> int:
+    """Box pixels from which method=None picks "metal" for the medium: its kind's constant."""
+    match medium:
+        case TwoBeamMedium():
+            return TWO_BEAM_METAL_MIN_BOX_PIXELS
+        case NonlocalMedium(trapping=None):
+            return METAL_MIN_BOX_PIXELS
+        case _:
+            return TRAPPED_METAL_MIN_BOX_PIXELS
+
+
 def _default_method(
     medium: "NonlocalMedium | TwoBeamMedium", intensity, tolerance: float
 ) -> str:
     """The default solver of a concrete intensity with v_z kept, else "jax".
 
-    On a plane grid "metal" from METAL_MIN_BOX_PIXELS box pixels for one beam
-    (TWO_BEAM_METAL_MIN_BOX_PIXELS for two) at a tolerance above metal.DEVICE_MARGIN (where its
-    state is float32 and classes are accepted on the GPU, the regime its timings were measured
-    in) when the Metal library is available; else "native" with the extension, on either grid.
+    On a plane grid "metal" from _metal_min_box(medium) box pixels at a tolerance above
+    metal.DEVICE_MARGIN when the Metal library is available; else "native" with the extension,
+    on either grid. At the default tolerance a closure solves its slabs below that margin: a
+    trapped medium has its own threshold for it, the excitation transfer keeps the general one
+    (benchmarks/profiles/2026-12-23-closure-method.md).
     """
     concrete = (
         not isinstance(intensity, Tracer) and not medium.transport.axial_redistribution
     )
     plane = concrete and isinstance(medium.grid, PlaneGrid)
     fits = concrete and isinstance(medium.grid, (PlaneGrid, RadialGrid))
-    smallest = (
-        METAL_MIN_BOX_PIXELS
-        if isinstance(medium, NonlocalMedium)
-        else TWO_BEAM_METAL_MIN_BOX_PIXELS
-    )
     gpu = (
         plane
-        and math.prod(medium.grid.box_shape) >= smallest
+        and math.prod(medium.grid.box_shape) >= _metal_min_box(medium)
         and tolerance > metal.DEVICE_MARGIN
         and metal.available()
     )
@@ -664,7 +676,8 @@ def chi_map(
     (alkalichi.cuda.configure(certify=True) certifies every class), or float32 alone under
     set_precision("float32"); "metal" in one call of the
     Metal library (alkalichi.metal.slab_solve, the default on the Mac from METAL_MIN_BOX_PIXELS
-    box pixels at a tolerance above metal.DEVICE_MARGIN): float32 GMRES on the
+    box pixels (TRAPPED_METAL_MIN_BOX_PIXELS on a trapped medium) at a tolerance above
+    metal.DEVICE_MARGIN): float32 GMRES on the
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
     refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class;
@@ -735,7 +748,8 @@ def chi_map(
             tolerance, less where the closure needs it (_Closure.tighten).
         method: "native", "cuda", "metal" or "jax";
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
-            box has METAL_MIN_BOX_PIXELS pixels or more and tolerance > metal.DEVICE_MARGIN,
+            box has METAL_MIN_BOX_PIXELS (TRAPPED_METAL_MIN_BOX_PIXELS on a trapped medium)
+            pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
         n_threads: Host threads of the library solves (slab_solve and slab_fine_chi of the
             method's library); on a radial grid capped at RADIAL_THREADS. "jax" ignores it.
