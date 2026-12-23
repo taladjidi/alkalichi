@@ -322,8 +322,8 @@ the beam spectrum: $1/\gamma_c$ for a wide beam and about $w/u$ for a narrow one
 previous slab's $\delta$ is a good starting guess for the next. Within a slab each velocity class also
 starts from the classes solved before it (the library methods, on plane grids; `"metal"` only when
 the slab itself starts from zero or from the previous $\delta$ alone). GMRES restarts every
-`KRYLOV_DIMENSION` = 30 steps (`TWO_BEAM_KRYLOV_DIMENSION`, also 30, in the two-beam solve)
-and stops at the relative residual `SOLVE_TOLERANCE` = 1e-5 ({mod}`alkalichi.nonlocal_chi`).
+`KRYLOV_DIMENSION` = 30 steps (also 30 in the two-beam solve, `TWO_BEAM_KRYLOV_DIMENSION`, but
+15 with `"metal"` on a plane grid, `TWO_BEAM_METAL_KRYLOV_DIMENSION`) and stops at the relative residual `SOLVE_TOLERANCE` = 1e-5 ({mod}`alkalichi.nonlocal_chi`).
 The CPU library keeps its Krylov basis in float32 and adds a bound on that rounding to the
 residual it reports; the GPU methods solve in float32 and add a measured margin
 ({doc}`../how-to/nonlocal-slab` gives the residual of each method and what a tighter

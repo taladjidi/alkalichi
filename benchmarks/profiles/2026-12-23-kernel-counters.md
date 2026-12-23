@@ -174,7 +174,7 @@ The three starts leave errors of the same size: rms 4e-6 to 3e-5, up to 1e-3 at 
 
 ## Restart 15 against 30 on Metal
 
-At a restart of 15 or less the Metal solve takes pipelined Arnoldi steps, which read the Krylov basis once a step; at today's 30 it takes classical ones,
+At a restart of 15 or less the Metal solve takes pipelined Arnoldi steps, which read the Krylov basis once a step; at 30 it takes classical ones,
 which read it twice and need `coefficients`. Default lanes, two alternated rounds (their mean here; the warm ms of two rounds differ by 5 % at most).
 Marches of 16 slabs, medians from slab 4; the error is that of the last slab against `"native"` at 1e-9, largest over the contrast.
 σ_vc is the default 1.0e-18 m² unless given.
@@ -195,13 +195,56 @@ No solve needed a float64 check.
 
 Lanes, same slabs 12 to 31, one512: 43.3 ms on one lane, 43.7 on two, 43.6 on three; the default, also three lanes but timed first and last, 46.0: no lever.
 
+### The walled cell and a radial grid
+
+The same beams in the cell of default radius, and on the radial grid of `2026-12-23-defaults.py`; three alternated rounds of 16 slabs, medians.
+
+| Two beams | Warm slab, 30 → 15 | Calls | First slab, ms | Error |
+|---|---|---|---|---|
+| 256², wall | 87.7 → 78.4 ms (−11 %) | 86 → 106 | 231 → 167 | 3.5e-6 → 3.8e-6 |
+| 512², wall | 600 → 570 ms (−5 %) | 118 → 161 | 708 → 519 | 9.5e-6 → 5.9e-6 |
+| radial | 4.61 → 6.05 ms (+31 %) | 124 → 159 | 13.2 → 13.3 | 2.6e-6 → 2.8e-6 |
+
+The radial solver has no pipelined steps to gain from, so it stays at 30.
+
+### The defaults, timed again
+
+`2026-12-23-defaults.py` with `"metal"`, two rounds with the change in the tree (parent d9c3635), against the "after" columns of [defaults](2026-12-23-defaults.md) (fad97c1):
+
+| Two beams, no wall | March slab, fad97c1 | now | First slab, fad97c1 | now |
+|---|---|---|---|---|
+| 128² | 9.9–10.2 ms | 8.1–8.2 ms | 43.3–43.4 ms | 26.2–26.7 ms |
+| 256² | 28.8–29.4 ms | 21.5–21.6 ms | 82.0–82.2 ms | 51.3–52.5 ms |
+| 512² | 131–132 ms | 103 ms | 203–206 ms | 137 ms |
+
+Not all of it is the restart: one beam on Metal, which the change does not touch, took 3.1, 7.4–7.5 and 34.5–34.9 ms a march slab in the same rounds against 3.3–3.5, 8.0–8.3 and 38.4–39.8 ms.
+
+### Strong defects
+
+In December restart 15 stalled on a strong 15 µm defect ([krylov-f32](2026-12-05-krylov-f32.md), last section). At d9c3635 it no longer does; which change since then
+cured it was not looked for. 108 cold `chi_maps` on Metal at tolerance 1e-5, 40 restarts, a defect in a uniform fluid of 1e6 W/m² without a wall: detunings −8/+2,
+−3.64/+2.5 and −2.5/+2 GHz, 128² and 256² pixels of 3.7 µm, σ_vc 1.0e-18, 2.05e-18 and 2.5e-17 m², waists 7.5, 15 and 45 µm, peaks 1e7 and 3e7 W/m². All converge at
+both lengths, in 40.4 s at 30 and 27.0 s at 15 (0.53 to 0.93 of the time at 30, median 0.67).
+
+At 15, 19 of the 108 stopped at the 40 restarts and ended on float64 checks and corrections: 40 restarts of 15 are half the steps of 40 of 30. With 80, on 24 of the cases
+(−8/+2 and −3.64/+2.5 GHz, both sizes, σ_vc 1.0e-18 and 2.05e-18 m², the three waists, 1e7 W/m²), one run each:
+
+| Tolerance | 30, 40 restarts | 15, 40 restarts | 15, 80 restarts |
+|---|---|---|---|
+| 1e-5 | 12.7 s, none checked | 8.2 s, 10 checked | 7.5 s, none checked |
+| 3e-6 | 21.1 s, none checked | 13.7 s, 12 checked | 12.3 s, 4 checked |
+
+All of them converge; the 15 µm defect at −8/+2 GHz, 128² and σ_vc 1.0e-18 m² takes 0.44 s at 15 with 80 restarts against 0.70 s at 30. Not measured: other temperatures, 512² strong defects, a warm march on a strong defect.
+
+A third version, 15 pipelined steps then classical ones up to 30, was slower than plain 15 (two256 23.5 ms against 23.0, two512 134.7 against 127.5) and was dropped.
+
 ## Levers, ranked
 
 Measured gains first, then ceilings: the share of the time a lever could remove at most.
 
 | # | Lever | Number | Kind | What it needs |
 |---|---|---|---|---|
-| 1 | Two beams on Metal: pipelined steps at restart 15 | warm slab −11 to −18 %, −5 to −9 % at σ_vc 2.5e-17; first slab −34 to −40 % | measured | a way back to 30: a strong 15 µm defect at σ_vc 1.0e-18 stalls at 15 ([krylov-f32](2026-12-05-krylov-f32.md)) |
+| 1 | Two beams on Metal: pipelined steps at restart 15 | warm slab −11 to −18 %, −5 to −9 % at σ_vc 2.5e-17; first slab −34 to −40 % | measured | done, on plane grids, with 80 restarts |
 | 2 | Near resonance: start from the slab before (`last`) | −25 % calls, −23 % solve time against quadratic; linear −15 % and −17 %; same error | measured | a rule that picks the start: quadratic stays best at −2.5 GHz, linear for two beams |
 | 3 | Two beams on the CPU: one basis read a step | Krylov sweeps 40 % of the busy samples | ceiling; about half of it if the reads dominate (not measured) | the pipelined recurrence in `slab_solve.cpp` |
 | 4 | One beam on the CPU: vectorised sums in `project_row` | warm slab −5 % (256²) and −10 % (512²) | measured | done |

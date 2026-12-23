@@ -57,6 +57,8 @@ from alkalichi.slab import (
     MAX_RESTARTS,
     SLAB_LIBRARIES,
     TWO_BEAM_KRYLOV_DIMENSION,
+    TWO_BEAM_METAL_KRYLOV_DIMENSION,
+    TWO_BEAM_METAL_MAX_RESTARTS,
     TWO_BEAM_WINDOW_SHARE,
     WINDOW_SHARE,
     NonlocalMedium,
@@ -947,6 +949,13 @@ def two_beam_medium(
     )
 
 
+def _two_beam_restarts(method: str, grid: PlaneGrid | RadialGrid) -> tuple[int, int]:
+    """(Krylov dimension, largest number of restarts) of chi_maps' solve by library method on grid."""
+    if method == "metal" and isinstance(grid, PlaneGrid):
+        return TWO_BEAM_METAL_KRYLOV_DIMENSION, TWO_BEAM_METAL_MAX_RESTARTS
+    return TWO_BEAM_KRYLOV_DIMENSION, MAX_RESTARTS
+
+
 def _native_chi_maps(
     medium: TwoBeamMedium,
     fluid: np.ndarray,
@@ -963,14 +972,15 @@ def _native_chi_maps(
     """
     reduced = _window(medium, method, tolerance, n_threads)
     thermal, readout, trace = _slab_tables(medium, reduced)
+    krylov_dimension, max_restarts = _two_beam_restarts(method, medium.grid)
     problem = _LibraryProblem(
         intensity=np.stack((fluid, defect)),
         thermal=thermal,
         readout=readout,
         trace=trace,
         tolerance=_solve_tolerance(reduced, tolerance, TWO_BEAM_WINDOW_SHARE),
-        krylov_dimension=TWO_BEAM_KRYLOV_DIMENSION,
-        max_restarts=MAX_RESTARTS,
+        krylov_dimension=krylov_dimension,
+        max_restarts=max_restarts,
     )
     intensity_sum = _intensity_sum(medium.grid, fluid, defect)
     chi, state = _library_solve(
@@ -1263,7 +1273,8 @@ def chi_maps(
     state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
     one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 2 n_s P float64. "metal"
     holds the node tables in float32 on the GPU and, per class being solved, chi_map's
-    "metal" Krylov basis and transform box; "cuda" the node tables in float64 on the GPU, its
+    "metal" Krylov basis (with TWO_BEAM_METAL_KRYLOV_DIMENSION in place of KRYLOV_DIMENSION
+    on a plane grid) and transform box; "cuda" the node tables in float64 on the GPU, its
     state there and, per class, chi_map's "cuda" Krylov basis and transform box.
 
     Args:

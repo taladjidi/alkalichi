@@ -143,6 +143,9 @@ MARCH_DRIFT = (
     0.99  # power ratio of consecutive slabs of that march, as after 1 % absorption
 )
 NATIVE_WARM = 0.98  # power of the warm slab, as after 2 % absorption
+RESTART_ARGUMENTS = slice(
+    6, 8
+)  # restart and max_restarts among the positional arguments of a library's slab_solve
 ZEEMAN_SLOW = 18  # 8 populations + Re, Im of 5 Delta m = 2, 4 same-F coherences
 ZEEMAN_KEPT = 10  # one per mirror orbit: 5 populations, Re of the 3 self-mirrored coherences, Re, Im of the (-2, 0) ~ (0, 2) pair
 HYPERFINE_SLOW = 2  # F = 1 and F = 2 populations
@@ -615,6 +618,53 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
 
 
 @pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@pytest.mark.parametrize(
+    ("library", "method", "case", "expected"),
+    [
+        pytest.param(
+            metal,
+            "metal",
+            _two_beam_plane,
+            (
+                slab_module.TWO_BEAM_METAL_KRYLOV_DIMENSION,
+                slab_module.TWO_BEAM_METAL_MAX_RESTARTS,
+            ),
+            marks=needs_metal,
+        ),
+        pytest.param(
+            metal,
+            "metal",
+            _two_beam_radial,
+            (slab_module.TWO_BEAM_KRYLOV_DIMENSION, slab_module.MAX_RESTARTS),
+            marks=needs_metal,
+        ),
+        (
+            native,
+            "native",
+            _two_beam_plane,
+            (slab_module.TWO_BEAM_KRYLOV_DIMENSION, slab_module.MAX_RESTARTS),
+        ),
+        pytest.param(
+            cuda,
+            "cuda",
+            _two_beam_plane,
+            (slab_module.TWO_BEAM_KRYLOV_DIMENSION, slab_module.MAX_RESTARTS),
+            marks=needs_cuda,
+        ),
+    ],
+)
+def test_only_plane_metal_takes_the_short_restart(
+    library, method, case, expected, monkeypatch
+):
+    """chi_maps runs GMRES at the short restart with "metal" on a plane grid only."""
+    medium, fluid, defect = case()
+    solve = Mock(wraps=library.slab_solve)
+    monkeypatch.setattr(library, "slab_solve", solve)
+    chi_maps(medium, fluid, defect, method=method)
+    assert solve.call_args.args[RESTART_ARGUMENTS] == expected
+
+
+@pytest.mark.skipif(not native.available(), reason="needs the native extension")
 @pytest.mark.parametrize("method", ["native", "jax"])
 def test_two_beam_march_starts_linearly(method):
     """A two-beam state keeps TWO_BEAM_HISTORY earlier deviations: the start is linear."""
@@ -759,7 +809,7 @@ DEFECT_PEAK_INTENSITY = (
 DEFECT_WAIST = 15e-6  # m; 1/e^2 radius of the defect, minimised from the NLSE run
 DEFECT_POINTS = 128  # pixels per side
 DEFECT_SPAN = 1.9125e-3 / 512  # m; pixel pitch of the 512^2 / 1.9125 mm NLSE run
-DEFECT_RESIDUAL_SLACK = 3.0  # residual over SOLVE_TOLERANCE the strong defect may end on in the ballistic regime (sigma_vc = 1.0e-18 m^2): at restart TWO_BEAM_KRYLOV_DIMENSION = 30 "native" ends at 1.16 after 40 restarts (1.49 at restart 15, 1.00 at 60) and "metal" at 1.00; 1.00 at 2.5e-17 m^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, last section, 2026-12-16)
+DEFECT_RESIDUAL_SLACK = 3.0  # residual over SOLVE_TOLERANCE the strong defect may end on in the ballistic regime (sigma_vc = 1.0e-18 m^2): at restart TWO_BEAM_KRYLOV_DIMENSION = 30 "native" ends at 1.16 after 40 restarts (1.49 at restart 15, 1.00 at 60); "metal" ends at 1.00 at its restart TWO_BEAM_METAL_KRYLOV_DIMENSION = 15; 1.00 at 2.5e-17 m^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, last section; 2026-12-23-kernel-counters.md)
 
 
 @pytest.fixture(scope="module")

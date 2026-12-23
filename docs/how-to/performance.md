@@ -144,7 +144,7 @@ The {ref}`slab times <slab-times>` are at the current defaults. The other number
 2026-12-22; it is now 6) and, unless stated, $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; with
 $\sigma_\mathrm{vc}$ = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16) each class needs more calls, and a cold slab at 128² takes 4.1
 times longer with `"native"` and 2.5 times with `"jax"`.
-None of them was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m², nor at the two-beam restart length of 30 (`TWO_BEAM_KRYLOV_DIMENSION`, 15 when these were measured: on Metal a smooth 256² march then costs +69 % cold and +18 to +24 % warm and holds 1.75 × the Krylov basis, M3 Max, 2026-12-16).
+None of them was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m², nor at the two-beam restart length of 30 (`TWO_BEAM_KRYLOV_DIMENSION`; 15 when these were measured, and still 15 with `"metal"` on a plane grid).
 
 ### Choose the solver
 
@@ -172,13 +172,14 @@ ranges are two runs, four on the RTX 3050, each the best of three marches of 10 
   ([window-only](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-22-window-only.md) "Setup").
   The table was timed before that setup was cut by 34 to 47 %: medians of the first slab went from 183 to 142 ms at 256² and 433 to 328 ms at 512² on the
   M3 Max, and from 730 to 380 ms and 1.15 to 0.76 s with `"cuda"` (`benchmarks/profiles/2026-12-23-wall-setup.md`).
+- The two-beam `"metal"` row was timed later, at restart 15 (`benchmarks/profiles/2026-12-23-kernel-counters.md`, "The defaults, timed again").
 
 | Machine | `method=` | Beams | March slab, 128², 256², 512² | First slab, 128², 256², 512² |
 |---|---|---|---|---|
 | M3 Max | `"native"` | one | 11.0–11.2 ms; 17.8–17.9 ms; 59.2–59.4 ms | 39.5–41.5 ms; 208–209 ms; 474–477 ms |
 | M3 Max | `"native"` | two | 27.1–28.3 ms; 142–145 ms; 692–700 ms | 63.8–64.7 ms; 246–248 ms; 941–949 ms |
 | M3 Max | `"metal"` | one | 3.3–3.5 ms; 8.0–8.3 ms; 38.4–39.8 ms | 23.5–25.0 ms; 69.2–69.8 ms; 200–203 ms |
-| M3 Max | `"metal"` | two | 9.9–10.2 ms; 28.8–29.4 ms; 131–132 ms | 43.3–43.4 ms; 82.0–82.2 ms; 203–206 ms |
+| M3 Max | `"metal"` | two | 8.1–8.2 ms; 21.5–21.6 ms; 103 ms | 26.2–26.7 ms; 51.3–52.5 ms; 137 ms |
 | Ryzen 3 4100 | `"native"` | one | 42.6–48.2 ms; 61.0–66.6 ms; 226–232 ms | 150–169 ms; 774–886 ms; 1.89–2.00 s |
 | Ryzen 3 4100 | `"native"` | two | 84.5–106.9 ms; 606–646 ms; 2.87–2.93 s | 202–245 ms; 901–1074 ms; 3.71–3.77 s |
 | RTX 3050 | `"cuda"` | one | 9.9–10.3 ms; 13.4–14.0 ms; 34.0–34.1 ms | 30.6–31.3 ms; 566–741 ms; 1.16–1.58 s |

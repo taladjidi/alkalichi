@@ -57,7 +57,13 @@ RADIAL_BLOCK_RADIUS = 2e-4  # m; the nodes with r below it are the coarse block 
 KRYLOV_DIMENSION = 30  # GMRES restart length; a class takes 16-28 operator calls to reach SOLVE_TOLERANCE cold on the owner regime, inside one restart cycle (21-32 at 1e-6, 19-31 at 2e-6; 9-20 at sigma_vc = sigma_SE) (benchmarks/profiles/2026-12-04-sigma-vc.md a, docs/reference/tier2-accuracy.md)
 
 
-TWO_BEAM_KRYLOV_DIMENSION = 30  # GMRES restart length of chi_maps's library solves. 15 until 2026-12-16 (cold -10 % and -8 %, warm -5 % and +4 % at 256^2 and 512^2 at sigma_vc = 2.5e-17 m^2): at 1.0e-18 m^2 a strong 15 um defect stalls there (128^2: "metal" raises at 1.2e-5, "native" ends at 1.49e-5 in 4.9 s); at 30 "metal" meets 1e-5 in 2.3 s with classical steps (above native/metal/solve.cpp PIPELINED_RESTART) and "native" ends at 1.16e-5 in 3.8 s, for +69 % cold and +18 to +24 % warm on the smooth 256^2 "metal" march and 1.75 x the "metal" basis, 0.052 to 0.092 GB at 256^2; "metal" also meets 1e-5 at 30 at 2.05e-18 m^2 (benchmarks/profiles/2026-12-05-krylov-f32.md, last section, M3 Max)
+TWO_BEAM_KRYLOV_DIMENSION = 30  # GMRES restart length of chi_maps's library solves, "metal" on a plane grid excepted (TWO_BEAM_METAL_KRYLOV_DIMENSION). At 15 and sigma_vc = 1.0e-18 m^2 "native" ends a strong 15 um defect (128^2) at 1.49e-5 in 4.9 s, at 30 at 1.16e-5 in 3.8 s (benchmarks/profiles/2026-12-05-krylov-f32.md, last section); a radial march slab takes 4.6 ms at 30 and 6.1 at 15 with "metal" (benchmarks/profiles/2026-12-23-kernel-counters.md, "Restart 15 against 30 on Metal") (M3 Max)
+
+
+TWO_BEAM_METAL_KRYLOV_DIMENSION = 15  # the same for "metal" on a plane grid, at most native/metal/solve.cpp PIPELINED_RESTART: its steps then read the Krylov basis once instead of twice (above metal.DEVICE_MARGIN; at a tolerance at or below it they are classical at any length). Against 30 a warm march slab takes 5 to 18 % less and a first one 27 to 40 % less at 256^2 and 512^2, sigma_vc = 1.0e-18 and 2.5e-17 m^2 (benchmarks/profiles/2026-12-23-kernel-counters.md, "Restart 15 against 30 on Metal", M3 Max)
+
+
+TWO_BEAM_METAL_MAX_RESTARTS = 80  # GMRES outer iterations at TWO_BEAM_METAL_KRYLOV_DIMENSION: the steps of MAX_RESTARTS at 30. At 40, 10 of 24 cold strong defects stop at the cap and end on float64 checks and corrections, 8.2 s in all against 7.5 at 80 and 12.7 at restart 30 (same record)
 
 
 MAX_RESTARTS = 40  # GMRES outer iterations
