@@ -17,7 +17,7 @@
 // sweeps at 210 GB/s, the card's DRAM bandwidth (prototype kernels timed on the box, 2026-12-02).
 constexpr int SWEEP_BLOCKS = 640;
 // Basis vectors per sweep kernel, a template parameter (0..SWEEP_MAX instances): the vectors'
-// sums stay in registers. >= KRYLOV_DIMENSION (alkalichi/nonlocal_chi.py), so the default restart
+// sums stay in registers. >= KRYLOV_DIMENSION (alkalichi/slab.py), so the default restart
 // takes one pass.
 constexpr int SWEEP_MAX = 32;
 constexpr int WARP = 32;                    // threads per warp

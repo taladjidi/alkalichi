@@ -9,19 +9,21 @@ from alkalichi import native
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import (
-    SLAB_LIBRARIES,
     SOLVE_TOLERANCE,
-    Transport,
     _fine_runs,
-    _intensity_sum,
-    _packed,
     _restricted,
-    _slab,
-    _slab_tables,
     chi_maps,
     two_beam_medium,
 )
 from alkalichi.pumping import TWO_BEAM_LINES, build_two_beam_table
+from alkalichi.slab import (
+    SLAB_LIBRARIES,
+    Transport,
+    _intensity_sum,
+    _packed,
+    _slab,
+    _slab_tables,
+)
 from conftest import (
     CHI_SLACK,
     OWNER_TEMPERATURE as TEMPERATURE,

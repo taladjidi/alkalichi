@@ -26,7 +26,8 @@ import jax
 jax.config.update("jax_enable_x64", True)
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
-from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium, Transport
+from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
+from alkalichi.slab import Transport
 from alkalichi.propagation import field_intensity, gaussian_field
 from alkalichi.pumping import build_pumping_table
 

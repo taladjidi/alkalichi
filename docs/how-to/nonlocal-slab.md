@@ -39,7 +39,7 @@ figstyle.apply()
    natural-abundance or enriched cell, pass `rates=collision_rates(..., isotope_fraction=eta)`
    ({doc}`cell-parameters`). The table's intensity range is a limit: `chi_map` and `chi_maps` clamp any intensity above the table's top node to that node, without a warning (`intensity_max`, $10^6$ W/m² by default; for two beams $10^6$ W/m² on the fluid axis and $3\times10^7$ W/m² on the defect axis). Compare `intensity.max()` with the table before a run and rebuild with a larger `intensity_max` (`fluid_range`, `defect_range`).
 2. Get the transport of the cell with {func}`~alkalichi.nonlocal_chi.default_transport`;
-   build a {class}`~alkalichi.nonlocal_chi.Transport` yourself to change the speed, the
+   build a {class}`~alkalichi.slab.Transport` yourself to change the speed, the
    collision rate or the cell radius.
 3. Describe your window with {func}`~alkalichi.ballistic.plane_grid`: uniform $x$ and
    $y$ coordinates in m, with the cell axis at $x = y = 0$. For a round beam,
@@ -270,7 +270,7 @@ solve, `check_threads` sizes the float64 check.
 the table keeps: one per $m \to -m$ pair, 5 of the 8 sublevels
 ({doc}`../explanation/nonlocal`).
 
-1. Put it on the medium's box with {func}`~alkalichi.nonlocal_chi.box_deviation`, whatever
+1. Put it on the medium's box with {func}`~alkalichi.slab.box_deviation`, whatever
    the method, and take the window: a slab solved on its window alone holds nothing beyond it.
 2. Map it to every sublevel with `pumping.orbit`; row $s$ is the sublevel
    `basis.ground[s]` of the table's basis.
@@ -278,7 +278,7 @@ the table keeps: one per $m \to -m$ pair, 5 of the 8 sublevels
 
 ```{code-cell} python
 from alkalichi.ballistic import crop
-from alkalichi.nonlocal_chi import box_deviation
+from alkalichi.slab import box_deviation
 from alkalichi.table import production_basis
 
 basis = production_basis()  # the default basis of build_pumping_table

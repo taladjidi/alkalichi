@@ -25,9 +25,15 @@ from alkalichi.liouvillian import (
     delta_m_sector,
     fine_structure_complex,
 )
-from alkalichi.nonlocal_chi import Transport, chi_map, nonlocal_medium
+from alkalichi.nonlocal_chi import (
+    chi_map,
+    nonlocal_medium,
+)
 from alkalichi.pumping import build_pumping_table, build_trapped_table
 from alkalichi.rates import self_broadening_rate
+from alkalichi.slab import (
+    Transport,
+)
 from alkalichi.susceptibility import (
     _transfer_coefficients,
     check_no_transfer,

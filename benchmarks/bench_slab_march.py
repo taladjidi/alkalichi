@@ -35,17 +35,19 @@ import time
 import numpy as np
 from alkalichi import cuda, metal, native
 from alkalichi.nonlocal_chi import (
+    SOLVE_TOLERANCE,
+    chi_map,
+)
+from alkalichi.slab import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
     RESIDUAL_SLACK,
-    SOLVE_TOLERANCE,
     SlabState,
     _device_initial,
     _intensity_sum,
     _native_initial,
     _slab,
     _window,
-    chi_map,
 )
 from bench_slab_stages import (
     DETUNING,

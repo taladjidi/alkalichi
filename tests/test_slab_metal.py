@@ -11,23 +11,31 @@ import math
 
 import numpy as np
 import pytest
-from alkalichi import ballistic, metal, native, nonlocal_chi
+from alkalichi import (
+    ballistic,
+    metal,
+    native,
+    nonlocal_chi,
+    slab,
+)
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
     VELOCITY_CHANGING_CROSS_SECTION,
 )
 from alkalichi.nonlocal_chi import (
-    EXTRAPOLATION_HISTORY,
-    KRYLOV_DIMENSION,
     SOLVE_TOLERANCE,
-    SlabState,
-    Transport,
     _default_method,
     _fine_runs,
-    _slab,
     chi_map,
     nonlocal_medium,
+)
+from alkalichi.slab import (
+    EXTRAPOLATION_HISTORY,
+    KRYLOV_DIMENSION,
+    SlabState,
+    Transport,
+    _slab,
 )
 from conftest import (
     BROKEN_ENTRY,
@@ -763,9 +771,9 @@ def test_radial_matches_native_cold_and_warm(points):
 @needs_metal
 def test_radial_full_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
-    monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
+    monkeypatch.setattr(slab, "RADIAL_BLOCK_RADIUS", np.inf)
     medium, radius = radial_medium(FULL_BLOCK_POINTS)
-    assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
+    assert slab._block_pixels(medium) == np.count_nonzero(medium.mask)
     intensity = gaussian(radius, POWER, WAIST)
     solutions = []
     monkeypatch.setattr(

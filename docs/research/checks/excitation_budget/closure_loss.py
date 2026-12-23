@@ -9,7 +9,7 @@ Model. An excited atom is lost at the rate lambda(n) of budget.channels, n the e
 fraction of its photon node, besides its decay Gamma and the table's local rate: it re-emits
 with the probability w q instead of q = Gamma / (Gamma + Gamma_loc),
 w = 1 / (1 + q lambda / Gamma). The photon solve of the closure
-(nonlocal_chi._photon_rates) becomes, per node,
+(closures._photon_rates) becomes, per node,
 e_F = w sum_G T[G, F] (s_G + M_G e_G)
 (trapping.component_holstein_solve is w = 1), with the sources unchanged: they are defined
 by T^T s = p x the laser emission, and the loss scales both sides by w. The atom side is the
@@ -42,7 +42,7 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-from alkalichi import nonlocal_chi, trapping
+from alkalichi import trapping, closures
 from alkalichi.ballistic import radial_grid
 from alkalichi.constants import RB87, SPEED_OF_LIGHT
 from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
@@ -143,7 +143,7 @@ def lossy_solve(operators, sources, transfer, survival):
 
 
 def lossy_photon_rates(photon, _rates, decay, uptake, pumped, *, loss, record):
-    """The closure's photon side with the survival of loss(n), from the light the atoms take up (Phi of 635ac13; same fixed point as nonlocal_chi._photon_rates); record takes the node values."""
+    """The closure's photon side with the survival of loss(n), from the light the atoms take up (Phi of 635ac13; same fixed point as closures._photon_rates); record takes the node values."""
     decay_rate = photon.trapped.decay_rate
     bleach = uptake / photon.thermal[:, None]
     operators = [
@@ -219,13 +219,13 @@ def closed(medium, intensity, loss):
     The closure's Jacobian stays the lossless one (_photon_gap); its residual, hence the fixed point, has the loss.
     """
     record = {}
-    stock = nonlocal_chi._photon_rates
-    nonlocal_chi._photon_rates = partial(lossy_photon_rates, loss=loss, record=record)
+    stock = closures._photon_rates
+    closures._photon_rates = partial(lossy_photon_rates, loss=loss, record=record)
     clock = time.perf_counter()
     try:
         chi, state = chi_map(medium, intensity, None, method=METHOD)
     finally:
-        nonlocal_chi._photon_rates = stock
+        closures._photon_rates = stock
     return np.asarray(chi), state.trapping, record, time.perf_counter() - clock
 
 
@@ -234,12 +234,12 @@ def wall_escape(medium, intensity):
     photon = medium.trapping
     chi, state = chi_map(medium, intensity, None, method=METHOD)
     rates = state.trapping.rates
-    tables = trapped_slice(photon.trapped, nonlocal_chi._axis_rates(rates))[:3]
-    decay, uptake = nonlocal_chi._contracted_rows(
+    tables = trapped_slice(photon.trapped, closures._axis_rates(rates))[:3]
+    decay, uptake = closures._contracted_rows(
         photon, rates, (photon.trapped.decay, photon.trapped.uptake)
     )
-    pumped = uptake * nonlocal_chi._axis_rates(rates).T[None, :, None, :, None]
-    decay, uptake, pumped = nonlocal_chi._node_values(
+    pumped = uptake * closures._axis_rates(rates).T[None, :, None, :, None]
+    decay, uptake, pumped = closures._node_values(
         medium, photon, intensity, (state.deviation, tables), (decay, uptake, pumped)
     )
     created = (

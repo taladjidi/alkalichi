@@ -271,7 +271,7 @@ below).
 Each collision redraws the transverse velocity $v_\perp$ from the Maxwellian and keeps
 $v_z$ (BGK closure). Keeping $v_z$ is the limit of slow axial velocity changes: each
 Doppler class is transported on its own, and pumping that selects a velocity stays in its
-class. {class}`~alkalichi.nonlocal_chi.Transport` with `axial_redistribution=True` takes
+class. {class}`~alkalichi.slab.Transport` with `axial_redistribution=True` takes
 the opposite limit: a collision redraws $v_z$ too, class $j$ receives
 $\gamma_c \sum_k w_k F_k$ ($w$ the normalised Doppler weights) instead of
 $\gamma_c F_j$, and the classes are solved together (method "jax"). At the working point

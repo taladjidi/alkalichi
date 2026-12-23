@@ -9,20 +9,26 @@ import pickle
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    native,
+    slab,
+)
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
-    EXTRAPOLATION_HISTORY,
-    KRYLOV_DIMENSION,
-    MAX_RESTARTS,
     SOLVE_TOLERANCE,
-    _slab,
     chi_map,
     chi_maps,
     default_transport,
     two_beam_medium,
 )
 from alkalichi.pumping import build_two_beam_table
+from alkalichi.slab import (
+    EXTRAPOLATION_HISTORY,
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    _slab,
+)
 from conftest import (
     BROKEN_ENTRY,
     CHI_SLACK,
@@ -829,14 +835,14 @@ def test_on_host_reads_a_jax_array_by_asarray(monkeypatch):
     # A jax.Array has the interface on a CUDA jaxlib: it is still read by np.asarray.
     values = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
     monkeypatch.setattr(cuda, "host_copy", _no_host_copy)
-    np.testing.assert_array_equal(nonlocal_chi._on_host(jnp.asarray(values)), values)
+    np.testing.assert_array_equal(slab._on_host(jnp.asarray(values)), values)
 
 
 @needs_cuda
 def test_on_host_copies_an_interface_only_array():
     values = np.random.default_rng(SEED).standard_normal(ROUND_TRIP_SHAPE)
     device = InterfaceOnly(cuda.DeviceArray.from_host(values))
-    np.testing.assert_array_equal(nonlocal_chi._on_host(device), values)
+    np.testing.assert_array_equal(slab._on_host(device), values)
 
 
 def _medium_of(kind):
@@ -898,9 +904,9 @@ def test_radial_matches_native_cold_and_warm(monkeypatch, points, solver):
 @needs_cuda
 def test_radial_full_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
-    monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
+    monkeypatch.setattr(slab, "RADIAL_BLOCK_RADIUS", np.inf)
     medium, radius = radial_medium(FULL_BLOCK_POINTS)
-    assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
+    assert slab._block_pixels(medium) == np.count_nonzero(medium.mask)
     intensity = gaussian(radius, POWER, WAIST)
     solutions = []
     solve = cuda.slab_solve

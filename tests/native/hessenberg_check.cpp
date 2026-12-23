@@ -13,9 +13,9 @@
 
 namespace {
 
-constexpr int32_t RESTART = 30;     // Krylov dimension, as KRYLOV_DIMENSION (nonlocal_chi.py)
-constexpr uint64_t SEED = 20261203; // random Hessenberg matrices
-constexpr int TRIALS = 200;         // random cycles per length
+constexpr int32_t RESTART = 30;                 // Krylov dimension, as KRYLOV_DIMENSION (slab.py)
+constexpr uint64_t SEED = 20261203;             // random Hessenberg matrices
+constexpr int TRIALS = 200;                     // random cycles per length
 constexpr int64_t LENGTHS[] = {1, 2, 3, 5, 30}; // cycle lengths `used` checked
 constexpr double BETA_0 = 1.0;                  // |r_old|: a scale, the bound is relative
 

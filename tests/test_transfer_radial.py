@@ -6,14 +6,18 @@ import functools
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi, pumping
+from alkalichi import (
+    closures,
+    native,
+    nonlocal_chi,
+    pumping,
+)
 from alkalichi.ballistic import radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
-    Transport,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -23,6 +27,9 @@ from alkalichi.pumping import (
     build_two_beam_table,
     contract_transfer,
     production_basis,
+)
+from alkalichi.slab import (
+    Transport,
 )
 from alkalichi.susceptibility import (
     chi_prefactor,
@@ -393,7 +400,7 @@ def test_transfer_radial_off_bit_identical(method):
 
 def test_transfer_closure_limit_raises(monkeypatch):
     """A closure that does not converge in TRANSFER_CLOSURE_ITERATIONS slab solves raises RuntimeError."""
-    monkeypatch.setattr(nonlocal_chi, "TRANSFER_CLOSURE_ITERATIONS", 1)
+    monkeypatch.setattr(closures, "TRANSFER_CLOSURE_ITERATIONS", 1)
     table = transfer_table()
     medium = nonlocal_medium(SLAB_GRID, table, default_transport(table))
     with pytest.raises(RuntimeError, match="excitation-transfer closure"):

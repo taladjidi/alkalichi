@@ -7,19 +7,22 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import test_transfer
-from alkalichi import native, nonlocal_chi, pumping
+from alkalichi import (
+    closures,
+    native,
+    pumping,
+    slab,
+)
 from alkalichi.ballistic import crop, plane_grid, radial_grid
+from alkalichi.closures import (
+    TRANSFER_CLOSURE_SHARE,
+    _trapped_jax_solve,
+    _trapped_library_solve,
+)
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.doppler import doppler_mesh
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
-    TRANSFER_CLOSURE_SHARE,
-    NonlocalMedium,
-    SlabState,
-    Transport,
-    _trapped_jax_solve,
-    _trapped_library_solve,
-    box_deviation,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -29,6 +32,12 @@ from alkalichi.pumping import (
     contract_transfer,
     interpolate_grid,
     interpolation_weights,
+)
+from alkalichi.slab import (
+    NonlocalMedium,
+    SlabState,
+    Transport,
+    box_deviation,
 )
 from alkalichi.susceptibility import collision_rates, dark_transfer_field
 from conftest import (
@@ -138,7 +147,7 @@ def test_one_term_weights_are_node_interpolation():
         thermal = rng.uniform(*SYNTHETIC_THERMAL, shape.n_ground)
         numbers = (
             SYNTHETIC_TOLERANCE,
-            nonlocal_chi.KRYLOV_DIMENSION,
+            slab.KRYLOV_DIMENSION,
             SYNTHETIC_RESTARTS,
         )
         expected = native.slab_solve(
@@ -303,7 +312,7 @@ def test_weights_closure_is_the_node_closure(method):
         method=method,
     )
     pixels = np.flatnonzero(SLAB_GRID.r < transport.cell_radius)
-    _, reference = nonlocal_chi._transfer_closure(
+    _, reference = closures._transfer_closure(
         nonlocal_medium(SLAB_GRID, table, transport),
         intensity,
         (None, TIGHT_TOLERANCE),
@@ -483,8 +492,8 @@ def _recorded(raw: list, off_rows, medium, field):
 def test_padded_radial_pixels_are_finite(monkeypatch, method):
     """SLAB_GRID's padding pixels on its 128-pixel row take base weight 1: the library's raw chi and mu are finite there too."""
     raw = []
-    record = functools.partial(_recorded, raw, nonlocal_chi._off_rows)
-    monkeypatch.setattr(nonlocal_chi, "_off_rows", record)
+    record = functools.partial(_recorded, raw, slab._off_rows)
+    monkeypatch.setattr(slab, "_off_rows", record)
     table = transfer_table()
     medium = nonlocal_medium(SLAB_GRID, table, default_transport(table))
     chi_map(medium, beam(SLAB_GRID), method=method)

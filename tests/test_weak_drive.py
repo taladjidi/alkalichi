@@ -14,8 +14,15 @@ import pytest
 from alkalichi import native
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
-from alkalichi.nonlocal_chi import Transport, chi_map, chi_maps, two_beam_medium
+from alkalichi.nonlocal_chi import (
+    chi_map,
+    chi_maps,
+    two_beam_medium,
+)
 from alkalichi.pumping import build_two_beam_table
+from alkalichi.slab import (
+    Transport,
+)
 from conftest import (
     OWNER_TEMPERATURE as TEMPERATURE,
     needs_cuda,

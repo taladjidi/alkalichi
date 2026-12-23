@@ -9,7 +9,7 @@ import sys
 import time
 
 import numpy as np
-from alkalichi import nonlocal_chi as nc
+from alkalichi import closures, slab
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
@@ -34,12 +34,12 @@ def excited(medium, intensity, state):
     rates = closed.rates
     extra = getattr(closed, "broadening", None)
     if extra is None:
-        tables = trapped_slice(photon.trapped, nc._axis_rates(rates))[:3]
-        (decay,) = nc._contracted_rows(photon, rates, (photon.trapped.decay,))
+        tables = trapped_slice(photon.trapped, closures._axis_rates(rates))[:3]
+        (decay,) = closures._contracted_rows(photon, rates, (photon.trapped.decay,))
     else:
-        tables = nc._slab_tables(photon, rates, extra)[:3]
-        (decay,) = nc._contracted_rows(photon, rates, extra, (photon.trapped.decay,))
-    (values,) = nc._node_values(medium, photon, intensity, (state.deviation, tables), (decay,))
+        tables = slab._slab_tables(photon, rates, extra)[:3]
+        (decay,) = closures._contracted_rows(photon, rates, extra, (photon.trapped.decay,))
+    (values,) = closures._node_values(medium, photon, intensity, (state.deviation, tables), (decay,))
     return values.sum(axis=0), extra
 
 

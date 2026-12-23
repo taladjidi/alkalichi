@@ -4,7 +4,7 @@ Usage: uv run python benchmarks/bench_slab_gmres.py --window 64 --pixel 187.5e-6
        uv run python benchmarks/bench_slab_gmres.py --radial 2048 --waist 1e-4 --power 0.56
 The working point of bench_slab_stages.py (150 C, -2.5 GHz, default table; --full-table keeps the
 8 ground populations) under a Gaussian beam of --power and --waist. Each velocity class is solved
-alone from delta = 0 by chi_map's JAX GMRES (nonlocal_chi._solve, restart KRYLOV_DIMENSION, at
+alone from delta = 0 by chi_map's JAX GMRES (slab._solve, restart KRYLOV_DIMENSION, at
 most MAX_RESTARTS cycles) with the right preconditioner M = (1 - tau S)^-1 per pixel at three
 values of tau: "dwell" (chi_map's own, the dwell time of the beam) and "collision" (1 / gamma_c,
 i.e. M = (1 - S / gamma_c)^-1). tau = 0 (M = 1) is not measured: solve_classes stops at
@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from alkalichi.ballistic import RadialGrid
-from alkalichi.nonlocal_chi import (
+from alkalichi.slab import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     _drive_norms,

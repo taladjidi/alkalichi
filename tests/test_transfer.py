@@ -9,7 +9,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi, pumping
+from alkalichi import (
+    closures,
+    native,
+    pumping,
+)
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import (
@@ -35,10 +39,16 @@ from alkalichi.liouvillian import (
     transfer_levels,
     transfer_projectors,
 )
-from alkalichi.nonlocal_chi import Transport, chi_map, nonlocal_medium
+from alkalichi.nonlocal_chi import (
+    chi_map,
+    nonlocal_medium,
+)
 from alkalichi.pumping import build_pumping_table, build_trapped_table
 from alkalichi.rates import transfer_rates
 from alkalichi.reference import reference_beam
+from alkalichi.slab import (
+    Transport,
+)
 from alkalichi.steady import assemble_liouvillian
 from alkalichi.susceptibility import (
     Rates,
@@ -155,7 +165,7 @@ RADIAL_CLOSED_FORM_RTOL = (
 RADIAL_FIELD_PER_CHANGE = 2.0  # 1 / (1 - L) of the two-level closure map (L = 0.5): field error over the closure's last change, measured 1.98-2.0 native and jax at start shifts 1e-3 and 0.5 (M3 Max, 2026-12-17)
 RADIAL_CHI_PER_FIELD = 2.0  # max |chi - chi*| / max |chi| per unit field error of the two-level closure, measured 1.977 native and jax (M3 Max, 2026-12-17)
 RADIAL_ITERATED_ATOL = (
-    RADIAL_FIELD_PER_CHANGE * nonlocal_chi.TRANSFER_CLOSURE_SHARE * EXACT_TOLERANCE
+    RADIAL_FIELD_PER_CHANGE * closures.TRANSFER_CLOSURE_SHARE * EXACT_TOLERANCE
 )  # per atom; a closure stopped at the largest change it accepts (CI measured 7.4e-11 field, 1.47e-10 chi)
 RADIAL_ITERATED_RTOL = (
     RADIAL_CHI_PER_FIELD * RADIAL_ITERATED_ATOL
@@ -683,18 +693,16 @@ def test_transfer_start_predictor(two_level, monkeypatch, method):
     prior = first._replace(
         transfer=first.transfer._replace(field=first.transfer.field + offset)
     )
-    kept = nonlocal_chi._transfer_start(
+    kept = closures._transfer_start(
         medium.table,
-        nonlocal_chi._transfer_prior(prior, second.transfer.radius),
+        closures._transfer_prior(prior, second.transfer.radius),
         second.transfer.intensity,
     )[0]
     np.testing.assert_allclose(
         kept, second.transfer.field + offset, rtol=0, atol=RADIAL_ITERATED_ATOL
     )
-    assert nonlocal_chi._transfer_prior(prior, 2 * second.transfer.radius) is None
-    cold = nonlocal_chi._transfer_start(medium.table, None, second.transfer.intensity)[
-        0
-    ]
+    assert closures._transfer_prior(prior, 2 * second.transfer.radius) is None
+    cold = closures._transfer_start(medium.table, None, second.transfer.intensity)[0]
     np.testing.assert_allclose(
         cold, second.transfer.field, rtol=0, atol=RADIAL_ITERATED_ATOL
     )

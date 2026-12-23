@@ -12,26 +12,20 @@ from unittest import mock
 import jax
 import numpy as np
 import pytest
-from alkalichi import cuda, metal, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    metal,
+    native,
+    nonlocal_chi,
+    slab,
+)
 from alkalichi.ballistic import radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
 )
 from alkalichi.nonlocal_chi import (
-    EXTRAPOLATION_HISTORY,
-    KRYLOV_DIMENSION,
-    MAX_RESTARTS,
-    RESIDUAL_SLACK,
     SOLVE_TOLERANCE,
-    SUMS_HELD,
-    SlabState,
     _default_method,
-    _on_rows,
-    _slab,
-    _slab_data,
-    _start_coefficients,
-    _state_layout,
-    box_deviation,
     chi_map,
     chi_maps,
     default_transport,
@@ -39,6 +33,20 @@ from alkalichi.nonlocal_chi import (
     two_beam_medium,
 )
 from alkalichi.pumping import build_two_beam_table
+from alkalichi.slab import (
+    EXTRAPOLATION_HISTORY,
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    RESIDUAL_SLACK,
+    SUMS_HELD,
+    SlabState,
+    _on_rows,
+    _slab,
+    _slab_data,
+    _start_coefficients,
+    _state_layout,
+    box_deviation,
+)
 from conftest import (
     CHI_SLACK,
     DARK_CHI_RTOL,
@@ -92,7 +100,7 @@ MARCHES = {
 }  # method of each slab of the march test; the crossings hand mixed box, packed, device, float32 and float64 histories over
 SOLVERS = {
     "native": (native, "slab_solve"),
-    "jax": (nonlocal_chi, "_solve"),
+    "jax": (slab, "_solve"),
     "cuda": (cuda, "slab_solve"),
     "metal": (metal, "slab_solve"),
 }  # per method, the function chi_map hands its start to, as its argument `initial`
@@ -115,7 +123,7 @@ FINE_FACTOR = (
 )
 RADIAL_POINTS = 64  # nodes of the weak march's radial grid (as the radial test below)
 RADIAL_EXTENT = 25e-3  # m; its radius
-RADIAL_ROWS_POINTS = 600  # nodes of the radial native-against-JAX tests: 3 rows of nonlocal_chi.RADIAL_ROW (256), the last padded
+RADIAL_ROWS_POINTS = 600  # nodes of the radial native-against-JAX tests: 3 rows of slab.RADIAL_ROW (256), the last padded
 LANE_THREADS = 8  # pool threads of the lanes test
 LANE_CASES = (
     ("radial", 2),
@@ -126,7 +134,7 @@ LANE_CASES = (
 RADIAL_ROW_CASES = (
     256,
     1024,
-)  # nodes per row of the radial slab's box: nonlocal_chi.RADIAL_ROW's default (3 rows of RADIAL_ROWS_POINTS, the padded last row outside the mask) and one row longer than the grid (the mask's own row is padded)
+)  # nodes per row of the radial slab's box: slab.RADIAL_ROW's default (3 rows of RADIAL_ROWS_POINTS, the padded last row outside the mask) and one row longer than the grid (the mask's own row is padded)
 WEAK_CASES = {
     "native": ("native", "plane", 1),
     "jax-radial": ("jax", "radial", 1),
@@ -135,9 +143,7 @@ WEAK_CASES = {
     "jax-fine": ("jax", "plane", FINE_FACTOR),
 }  # method, grid and fine factor of the weak march's last slab
 WEAK_START_ERROR = 1e-3  # max |scaled start - deviation| / max |deviation|: 7.7e-5 measured at WEAK_SCALE, 7.7e-6 at 1e-9 (M3 Max)
-TAU_RTOL = (
-    1e-12  # dwell time, native against nonlocal_chi._dwell_time (rounding of the sums)
-)
+TAU_RTOL = 1e-12  # dwell time, native against slab._dwell_time (rounding of the sums)
 SEED = 20261203  # random arrays of the combine tests
 COMBINE_SHAPE = (
     5,
@@ -236,11 +242,11 @@ def _solve(
 ):
     """native.slab_solve of chi_map's problem (the counts and tau chi_map drops)."""
     reduced = nonlocal_chi._window(medium, "native", tolerance)
-    thermal, readouts, traces = nonlocal_chi._slab_tables(medium, reduced)
+    thermal, readouts, traces = slab._slab_tables(medium, reduced)
     return native.slab_solve(
         _slab(medium, "native", reduced), intensity, thermal,
         readouts if readout is None else readout, traces if trace is None else trace,
-        nonlocal_chi._solve_tolerance(reduced, tolerance, nonlocal_chi.WINDOW_SHARE), restart, max_restarts, initial, n_threads, overwrite=overwrite, lanes=lanes,
+        slab._solve_tolerance(reduced, tolerance, slab.WINDOW_SHARE), restart, max_restarts, initial, n_threads, overwrite=overwrite, lanes=lanes,
     )  # fmt: skip
 
 
@@ -271,7 +277,7 @@ def _radial_medium(points):
 @pytest.mark.parametrize("row", RADIAL_ROW_CASES)
 def test_native_matches_jax_on_a_radial_grid_cold_and_warm(monkeypatch, row):
     """The radial slab (nodes on rows, HODLR convolution, r-weighted dwell) solves the JAX system."""
-    monkeypatch.setattr(nonlocal_chi, "RADIAL_ROW", row)
+    monkeypatch.setattr(slab, "RADIAL_ROW", row)
     medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
     intensity = gaussian(radius, POWER, WAIST)
     jax_cold, jax_state = chi_map(medium, intensity, method="jax")
@@ -323,9 +329,9 @@ def test_lanes_solve_bit_for_bit(grid, lanes):
 
 def test_full_coarse_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1: one Arnoldi step per class solves it."""
-    monkeypatch.setattr(nonlocal_chi, "RADIAL_BLOCK_RADIUS", np.inf)
+    monkeypatch.setattr(slab, "RADIAL_BLOCK_RADIUS", np.inf)
     medium, radius = _radial_medium(RADIAL_POINTS)
-    assert nonlocal_chi._block_pixels(medium) == np.count_nonzero(medium.mask)
+    assert slab._block_pixels(medium) == np.count_nonzero(medium.mask)
     intensity = gaussian(radius, POWER, WAIST)
     solved = _solve(medium, _on_rows(medium, intensity))
     assert solved.operator_calls == solved.formed_classes == medium.table.n_velocity

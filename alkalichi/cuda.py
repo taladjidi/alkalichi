@@ -751,7 +751,7 @@ def slab_fine_chi(
         deviation: The slab's deviation packed [V, g, P]: a DeviceArray (`slab_solve`), or a
             host array (uploaded).
         n_threads: Unused (the device ignores ctx->n_threads, alkalichi/cuda.h); the parameter
-            of native's and metal's `slab_fine_chi`, so nonlocal_chi.SLAB_LIBRARIES calls all alike.
+            of native's and metal's `slab_fine_chi`, so slab.SLAB_LIBRARIES calls all alike.
         solver: The solve's precision, as `slab_solve`'s: "float64" reads out in float64,
             "mixed" and "float32" in float32; None follows the global precision ("mixed" or
             "float32": float32).

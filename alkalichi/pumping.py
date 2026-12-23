@@ -224,7 +224,7 @@ class PumpingTable:
     each kept component is the population of ONE representative sublevel (the first of its
     m -> -m pair in basis.ground order: m <= 0 in the production basis); its mirror has the same
     value, and the pair's total is twice it. This holds for p, thermal, source, S p and
-    SlabState.deviation (alkalichi.nonlocal_chi). The columns of generator, readout and trace
+    SlabState.deviation (alkalichi.slab). The columns of generator, readout and trace
     act on these components with the pair's two columns summed, so readout . p, trace . p and
     chi equal those of the full populations. The solver's relative residual then weights each
     mirror pair once, so SOLVE_TOLERANCE bounds a norm within sqrt(2) of the full one.
@@ -2046,7 +2046,7 @@ class TrappedTable:
             Doppler weight; (n_c, count, count, n_v, n_F, n_g).
         collision: The Rates of the R = 0 table: build_trapped_table's rates argument (or its
             default) with trapping zero and transit replaced by local_rate; the photon side of
-            nonlocal_chi takes its spectra from them.
+            closures takes its spectra from them.
     """
 
     table: PumpingTable

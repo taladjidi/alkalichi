@@ -10,9 +10,32 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, native, nonlocal_chi, trapping
+from alkalichi import (
+    closures as closures_module,
+    cuda,
+    native,
+    slab as slab_module,
+    trapping,
+)
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
+from alkalichi.closures import (
+    TRAPPING_NODE_STRETCH,
+    TRAPPING_PHOTON_NODES,
+    TRAPPING_SLAB_SHARE,
+    TRAPPING_SLAB_SHARE_MIN,
+    TRAPPING_STEP_MAX,
+    _closed_start,
+    _closed_unknowns,
+    _contracted_rows,
+    _descended,
+    _local_jacobian,
+    _node_values,
+    _photon_radii,
+    _photon_side,
+    _survival,
+    _trapped_library_solve,
+)
 from alkalichi.constants import (
     BOLTZMANN,
     ISOTOPES,
@@ -24,44 +47,7 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
-    EXTRAPOLATION_HISTORY,
-    KRYLOV_DIMENSION,
-    MAX_RESTARTS,
-    RADIAL_THREADS,
-    RESIDUAL_SLACK,
-    SCALED_START_MISS,
     SOLVE_TOLERANCE,
-    START_SCALE_RANGE,
-    SUMS_HELD,
-    TRAPPING_NODE_STRETCH,
-    TRAPPING_PHOTON_NODES,
-    TRAPPING_SLAB_SHARE,
-    TRAPPING_SLAB_SHARE_MIN,
-    TRAPPING_STEP_MAX,
-    TWO_BEAM_HISTORY,
-    SlabState,
-    Transport,
-    TrappingClosure,
-    _closed_start,
-    _closed_unknowns,
-    _contracted_rows,
-    _descended,
-    _deviations,
-    _drive_norms,
-    _extrapolate,
-    _extrapolation_coefficients,
-    _intensity_sum,
-    _library_start,
-    _local_jacobian,
-    _next_state,
-    _node_values,
-    _photon_radii,
-    _photon_side,
-    _slab_data,
-    _solve,
-    _start_coefficients,
-    _survival,
-    _trapped_library_solve,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -80,6 +66,30 @@ from alkalichi.rates import (
     excitation_loss,
     excitation_loss_rate,
     number_density,
+)
+from alkalichi.slab import (
+    EXTRAPOLATION_HISTORY,
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    RADIAL_THREADS,
+    RESIDUAL_SLACK,
+    SCALED_START_MISS,
+    START_SCALE_RANGE,
+    SUMS_HELD,
+    TWO_BEAM_HISTORY,
+    SlabState,
+    Transport,
+    TrappingClosure,
+    _deviations,
+    _drive_norms,
+    _extrapolate,
+    _extrapolation_coefficients,
+    _intensity_sum,
+    _library_start,
+    _next_state,
+    _slab_data,
+    _solve,
+    _start_coefficients,
 )
 from alkalichi.susceptibility import (
     collision_rates,
@@ -680,7 +690,7 @@ def test_scaled_start_misses_a_saturated_deviation_by_the_closed_form(count):
 
 def _counted_start(medium, intensity, initial):
     """_convolutions, and the start chi_map handed to _solve (its argument `initial`)."""
-    with mock.patch.object(nonlocal_chi, "_solve", wraps=_solve) as spy:
+    with mock.patch.object(slab_module, "_solve", wraps=_solve) as spy:
         chi, state, convolutions = _convolutions(medium, intensity, initial)
     call = inspect.signature(_solve).bind(*spy.call_args.args, **spy.call_args.kwargs)
     return chi, state, convolutions, np.asarray(call.arguments["initial"])
@@ -1292,7 +1302,7 @@ def test_plane_trapping_closes_to_the_radial_rates(trapped, method, scale):
         np.log(state.trapping.rates), np.log(rates), rtol=0, atol=PLANE_RATES_ATOL
     )
     assert medium.trapping is not None
-    closure = nonlocal_chi._Closure(
+    closure = closures_module._Closure(
         medium, medium.trapping, intensity, None, SOLVE_TOLERANCE, method
     )
     phi = closure.evaluate(np.log(rates).ravel()).rates
@@ -1303,7 +1313,7 @@ def test_tighten_stops_at_the_smallest_share(trapped):
     """The slab tolerance drops tenfold while no step lowers the residual, down to a floor, then raises."""
     medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
     assert medium.trapping is not None
-    closure = nonlocal_chi._Closure(
+    closure = closures_module._Closure(
         medium, medium.trapping, intensity, None, SOLVE_TOLERANCE, CLOSURE_METHOD
     )
     assert closure.slab_share == TRAPPING_SLAB_SHARE
@@ -1328,7 +1338,7 @@ def _local_jacobians(trapped, method):
     )
     _, state = chi_map(medium, intensity, method=method)
     assert medium.trapping is not None and state.trapping is not None
-    closure = nonlocal_chi._Closure(
+    closure = closures_module._Closure(
         medium, medium.trapping, intensity, None, SOLVE_TOLERANCE, method
     )
     unknowns = np.log(state.trapping.rates).ravel() + JACOBIAN_OFFSET
@@ -1371,8 +1381,8 @@ class _LocalSlabClosure:
         laser = LOCAL_SLAB_LASER * np.exp(-2 * (photon.radius / WAIST) ** 2)
         decay = laser + photon.transfer.T @ pumped / decay_rate
         sources = (rates, decay, uptake, pumped)
-        gross, bleach = nonlocal_chi._photon_rates(photon, *sources)
-        self.last = nonlocal_chi._Evaluation(
+        gross, bleach = closures_module._photon_rates(photon, *sources)
+        self.last = closures_module._Evaluation(
             unknowns, None, None, sources, gross, bleach
         )
         return self.last
@@ -1436,7 +1446,7 @@ def test_photon_rates_reject_an_amplifying_bleach(trapped):
     rates, decay, uptake, pumped = closure.evaluate(unknowns).sources
     uptake = uptake.copy()
     uptake[1, 2] *= -1
-    phi, _ = nonlocal_chi._photon_rates(closure.photon, rates, decay, uptake, pumped)
+    phi, _ = closures_module._photon_rates(closure.photon, rates, decay, uptake, pumped)
     assert np.all(np.isnan(phi))
 
 
@@ -1475,7 +1485,9 @@ def _resummed_rates(trapped, method, scale):
     _, state = chi_map(medium, beam, method=method)
     photon = medium.trapping
     assert photon is not None and state.trapping is not None
-    closure = nonlocal_chi._Closure(medium, photon, beam, None, SOLVE_TOLERANCE, method)
+    closure = closures_module._Closure(
+        medium, photon, beam, None, SOLVE_TOLERANCE, method
+    )
     evaluation = closure.evaluate(np.log(state.trapping.rates).ravel())
     rates = _resum_laser_light(photon, evaluation.sources, evaluation.bleach)
     return rates, state.trapping.rates
@@ -1556,14 +1568,14 @@ class _OutOfTableClosure:
 
 def test_closure_converged_by_its_last_step_returns(monkeypatch):
     """A closure that meets its tolerance on the last allowed step is converged, not failed."""
-    monkeypatch.setattr(nonlocal_chi, "TRAPPING_CLOSURE_ITERATIONS", 1)
+    monkeypatch.setattr(closures_module, "TRAPPING_CLOSURE_ITERATIONS", 1)
     closure = _OutOfTableClosure(math.e**2)
     jacobian = np.array([[OUT_OF_TABLE_SLOPE]])
     unknowns, _ = _closed_unknowns(
         closure,
         np.array([1.0]),
         closure.residual(np.array([1.0])),
-        nonlocal_chi._Secant(jacobian, np.empty((0, 1))),
+        closures_module._Secant(jacobian, np.empty((0, 1))),
     )
     np.testing.assert_array_equal(unknowns, [0.0])
 
@@ -1599,24 +1611,24 @@ def test_updated_jacobian_is_the_linear_map_after_n_steps():
     linear = rng.random((SECANT_SIZE, SECANT_SIZE))
     identity = np.eye(SECANT_SIZE)
     steps = identity + SECANT_STEP_SPREAD * rng.random((SECANT_SIZE, SECANT_SIZE))
-    secant = nonlocal_chi._Secant(identity, np.empty((0, SECANT_SIZE)))
+    secant = closures_module._Secant(identity, np.empty((0, SECANT_SIZE)))
     for step in steps:
-        secant = nonlocal_chi._updated(secant, step, linear @ step)
+        secant = closures_module._updated(secant, step, linear @ step)
     np.testing.assert_allclose(secant.jacobian, linear, rtol=0, atol=SECANT_MAP_ATOL)
 
 
 def test_updated_keeps_the_newest_steps():
     """TRAPPING_STEPS_KEPT steps stay, the newest last; a repeated step still gives its change."""
     rng = np.random.default_rng(SECANT_SEED)
-    steps = rng.random((nonlocal_chi.TRAPPING_STEPS_KEPT + 1, SECANT_KEPT_SIZE))
-    secant = nonlocal_chi._Secant(
+    steps = rng.random((closures_module.TRAPPING_STEPS_KEPT + 1, SECANT_KEPT_SIZE))
+    secant = closures_module._Secant(
         np.eye(SECANT_KEPT_SIZE), np.empty((0, SECANT_KEPT_SIZE))
     )
     for step in steps:
-        secant = nonlocal_chi._updated(secant, step, rng.random(SECANT_KEPT_SIZE))
+        secant = closures_module._updated(secant, step, rng.random(SECANT_KEPT_SIZE))
     np.testing.assert_array_equal(secant.steps, steps[1:])
     change = rng.random(SECANT_KEPT_SIZE)
-    repeated = nonlocal_chi._updated(secant, secant.steps[-1], change)
+    repeated = closures_module._updated(secant, secant.steps[-1], change)
     np.testing.assert_allclose(
         repeated.jacobian @ secant.steps[-1], change, rtol=SECANT_REPEAT_RTOL
     )
@@ -1643,17 +1655,17 @@ class _LinearClosure:
 
     def tighten(self, worst):
         self.tightenings += 1
-        self.floor *= nonlocal_chi.TRAPPING_SHARE_STEP
+        self.floor *= closures_module.TRAPPING_SHARE_STEP
 
 
 def _closed_linear(monkeypatch, closure, start, jacobian):
     """_closed_unknowns of a _LinearClosure from the start and the Jacobian (None: built); the ln R and the Jacobians built."""
     build = mock.Mock(return_value=np.array(LINEAR_MAP))
-    monkeypatch.setattr(nonlocal_chi, "_local_jacobian", build)
+    monkeypatch.setattr(closures_module, "_local_jacobian", build)
     secant = (
         None
         if jacobian is None
-        else nonlocal_chi._Secant(jacobian, np.empty((0, start.size)))
+        else closures_module._Secant(jacobian, np.empty((0, start.size)))
     )
     unknowns, _ = _closed_unknowns(closure, start, closure.residual(start), secant)
     return unknowns, build.call_count
@@ -1683,22 +1695,22 @@ def test_closure_rebuilds_after_a_slow_step_far_from_the_root(monkeypatch):
 
 def test_check_ceiling_ignores_a_nan_step():
     """A nan step says nothing about rate_max; rates above it raise, naming it."""
-    nonlocal_chi._check_ceiling(LINEAR_RATE_MAX, np.full(2, np.nan), 1.0)
+    closures_module._check_ceiling(LINEAR_RATE_MAX, np.full(2, np.nan), 1.0)
     above = np.full(2, math.log(LINEAR_RATE_MAX) + LINEAR_CEILING_EXCESS)
     with pytest.raises(RuntimeError, match="rate_max"):
-        nonlocal_chi._check_ceiling(LINEAR_RATE_MAX, above, 1.0)
+        closures_module._check_ceiling(LINEAR_RATE_MAX, above, 1.0)
 
 
 def test_below_rate_max_scales_all_rates_together():
     """A start above rate_max: its largest rate goes to TRAPPING_BACKTRACK of rate_max, the ratios stay; one below is kept."""
     start = np.array(LINEAR_ROOT)
     np.testing.assert_array_equal(
-        nonlocal_chi._below_rate_max(LINEAR_RATE_MAX, start), start
+        closures_module._below_rate_max(LINEAR_RATE_MAX, start), start
     )
     above = start + math.log(LINEAR_RATE_MAX)
-    top = math.log(nonlocal_chi.TRAPPING_BACKTRACK * LINEAR_RATE_MAX)
+    top = math.log(closures_module.TRAPPING_BACKTRACK * LINEAR_RATE_MAX)
     np.testing.assert_allclose(
-        nonlocal_chi._below_rate_max(LINEAR_RATE_MAX, above),
+        closures_module._below_rate_max(LINEAR_RATE_MAX, above),
         start - np.max(start) + top,
         rtol=1e-12,
     )
@@ -1776,7 +1788,7 @@ def test_warm_start_with_a_nan_phi_starts_cold(trapped, monkeypatch):
     cold = state.trapping
     assert cold is not None
     monkeypatch.setattr(
-        nonlocal_chi, "_photon_rates", _NanFirst(nonlocal_chi._photon_rates)
+        closures_module, "_photon_rates", _NanFirst(closures_module._photon_rates)
     )
     _, warm = chi_map(medium, intensity, state, method=CLOSURE_METHOD)
     assert warm.trapping is not None

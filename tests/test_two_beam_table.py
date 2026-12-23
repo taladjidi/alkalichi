@@ -9,17 +9,23 @@ from unittest.mock import Mock, patch
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, disk_cache, doppler, metal, native, nonlocal_chi, pumping
+from alkalichi import (
+    cuda,
+    disk_cache,
+    doppler,
+    metal,
+    native,
+    nonlocal_chi,
+    pumping,
+    slab as slab_module,
+)
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import CELL_RADIUS, RB87, SPIN_EXCHANGE_CROSS_SECTION
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE as CHI_TOLERANCE,
-    TWO_BEAM_HISTORY,
-    Transport,
     _default_method,
-    _intensity_sum,
     chi_map,
     chi_maps,
     default_transport,
@@ -37,6 +43,11 @@ from alkalichi.pumping import (
     interpolate_rows,
     interpolation_weights,
     two_beam_pumping,
+)
+from alkalichi.slab import (
+    TWO_BEAM_HISTORY,
+    Transport,
+    _intensity_sum,
 )
 from alkalichi.susceptibility import collision_rates, core_detuning
 from alkalichi.table import doppler_tolerance
@@ -613,9 +624,9 @@ def test_two_beam_march_starts_linearly(method):
         previous = state
         power = MARCH_DRIFT**slab
         with patch.object(
-            nonlocal_chi,
+            slab_module,
             "_start_coefficients",
-            wraps=nonlocal_chi._start_coefficients,
+            wraps=slab_module._start_coefficients,
         ) as spy:
             _, state = chi_maps(
                 medium,

@@ -60,10 +60,10 @@ class ResidualRows : public RowWork {
 };
 
 // Dwell time tau = <I, G * I> / <I, I> with I on the window and the mask, 0 for I = 0 (as
-// nonlocal_chi._dwell_time); one convolution of one component. Adds its pass times to stage_ms.
+// slab._dwell_time); one convolution of one component. Adds its pass times to stage_ms.
 double dwell_time(const Slab& s, const double* intensity, int32_t threads, double* stage_ms);
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy], over the classes and ground states:
-// the map whose dwell time a slab of two intensity axes takes (nonlocal_chi._two_beam_slab_data).
+// the map whose dwell time a slab of two intensity axes takes (slab._two_beam_slab_data).
 // Needs lookup_nodes; table = drive_table.
 std::vector<double> drive_strength(const Slab& s, const double* table, int32_t threads);
 

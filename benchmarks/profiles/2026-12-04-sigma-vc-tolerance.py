@@ -20,8 +20,10 @@ import numpy as np
 jax.config.update("jax_enable_x64", True)
 from alkalichi.constants import VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.ballistic import plane_grid, radial_grid
-from alkalichi.nonlocal_chi import (
+from alkalichi.slab import (
     KRYLOV_DIMENSION,
+)
+from alkalichi.nonlocal_chi import (
     chi_map,
     default_transport,
     nonlocal_medium,

@@ -114,7 +114,7 @@ assert np.shape(state.deviation)[0] == table.n_velocity
 - a dict from line name to $\chi$ on the window: `chi["D2"]` is the fluid's, `chi["D1"]`
   the defect's, each a complex128 array of the window's shape that includes $\chi(0)$;
   subtract `medium.chi_zero[line]` for the change the light makes;
-- a {class}`~alkalichi.nonlocal_chi.SlabState`, the solved ground state of every velocity
+- a {class}`~alkalichi.slab.SlabState`, the solved ground state of every velocity
   class. Pass it as `initial=` to the next slab's call, which then starts from it.
 
 `method=` picks the solver as in {doc}`nonlocal-slab`: `"native"`, `"metal"`, `"cuda"` or

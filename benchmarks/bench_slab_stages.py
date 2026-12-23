@@ -43,24 +43,31 @@ import time
 import jax
 import jax.numpy as jnp
 import numpy as np
-from alkalichi import cuda, metal, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    metal,
+    native,
+    slab as slab_module,
+)
 from alkalichi.ballistic import RadialGrid, plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
+    METHODS,
+    SOLVE_TOLERANCE,
+    default_transport,
+    nonlocal_medium,
+)
+from alkalichi.pumping import build_pumping_table
+from alkalichi.slab import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
-    METHODS,
     RESIDUAL_SLACK,
-    SOLVE_TOLERANCE,
     _apply_pixels,
     _drive_norms,
     _pixel_inverse,
     _preconditioned,
     _slab_data,
     _solve as solve_classes,
-    default_transport,
-    nonlocal_medium,
 )
-from alkalichi.pumping import build_pumping_table
 from jax import tree_util
 from reference_common import T_OWNER
 
@@ -479,10 +486,10 @@ def _native_solve(
     Returns:
         The library's SlabSolution.
     """
-    reduced = nonlocal_chi._window(medium, method, tolerance)
+    reduced = slab_module._window(medium, method, tolerance)
     arguments = (
-        nonlocal_chi._slab(medium, method, reduced), intensity, *nonlocal_chi._slab_tables(medium, reduced),
-        nonlocal_chi._solve_tolerance(reduced, tolerance, nonlocal_chi.WINDOW_SHARE), restart,
+        slab_module._slab(medium, method, reduced), intensity, *slab_module._slab_tables(medium, reduced),
+        slab_module._solve_tolerance(reduced, tolerance, slab_module.WINDOW_SHARE), restart,
         MAX_RESTARTS, initial,
     )  # fmt: skip
     match method:
@@ -685,15 +692,15 @@ def _gpu_memory(
 def _native_main(args: argparse.Namespace) -> None:
     """Time chi_map's native solve cold and warm and print one JSON line."""
     medium, intensity = _medium(args)
-    intensity = nonlocal_chi._on_rows(
+    intensity = slab_module._on_rows(
         medium, np.asarray(intensity)
     )  # a radial slab's layout
     grid = medium.grid
     window_shape = grid.window_shape()
     on_gpu = args.method == "cuda"
     before = _gpu_used() if on_gpu else 0
-    reduced = nonlocal_chi._window(medium, args.method, args.tolerance)
-    nonlocal_chi._slab(medium, args.method, reduced)
+    reduced = slab_module._window(medium, args.method, args.tolerance)
+    slab_module._slab(medium, args.method, reduced)
     # the slab solved: the cell's, or the window's alone
     mask = medium.mask if reduced is None else reduced.mask
     box_shape = tuple(grid.box_shape if reduced is None else mask.shape)

@@ -32,12 +32,15 @@ import resource
 import time
 
 import numpy as np
-from alkalichi import cuda, metal, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    metal,
+    native,
+    slab as slab_module,
+)
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
-    MAX_RESTARTS,
     SOLVE_TOLERANCE,
-    TWO_BEAM_KRYLOV_DIMENSION,
     TWO_BEAM_LINES,
     chi_map,
     chi_maps,
@@ -46,6 +49,10 @@ from alkalichi.nonlocal_chi import (
     two_beam_medium,
 )
 from alkalichi.pumping import build_pumping_table, build_two_beam_table
+from alkalichi.slab import (
+    MAX_RESTARTS,
+    TWO_BEAM_KRYLOV_DIMENSION,
+)
 
 TEMPERATURE = 423.15  # K; 150 C, owner's regime (HANDOFF.md)
 FLUID_DETUNING = -2.5e9  # Hz from F2_F3p; owner's working point (HANDOFF.md)
@@ -176,7 +183,7 @@ def _install_probes() -> Probes:
         probes.wrap(library, "slab_create")
         probes.wrap(library, "slab_solve")
     for name in ("_native_initial", "_device_initial", "_next_state", "_converged"):
-        probes.wrap(nonlocal_chi, name)
+        probes.wrap(slab_module, name)
     return probes
 
 
@@ -232,8 +239,8 @@ def _two_beam_setup(window: int) -> tuple:
 
 def _shape_record(medium, table, method: str) -> dict:
     """Sizes of method's slab: the closed forms of the CPU library's memory use, GB."""
-    library = nonlocal_chi.SLAB_LIBRARIES[method]
-    shape = library.slab_shape(nonlocal_chi._slab(medium, method))
+    library = slab_module.SLAB_LIBRARIES[method]
+    shape = library.slab_shape(slab_module._slab(medium, method))
     n_f, n_d = len(table.fluid_intensities), len(table.defect_intensities)
     g, v, p = shape.n_ground, shape.n_velocity, shape.pixels
     real = 8
@@ -289,7 +296,7 @@ def _threads(
         restart,
         MAX_RESTARTS,
     )
-    slab_id = nonlocal_chi._slab(medium)
+    slab_id = slab_module._slab(medium)
     for count in counts:
         for repeat in range(repeats):
             solution, wall = _timed(

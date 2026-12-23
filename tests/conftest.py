@@ -19,7 +19,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, disk_cache, metal, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    disk_cache,
+    metal,
+    native,
+    nonlocal_chi,
+    slab as slab_module,
+)
 from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
 from alkalichi.basis import Basis, Level, build_basis
 from alkalichi.constants import (
@@ -31,17 +38,7 @@ from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
-    KRYLOV_DIMENSION,
-    MAX_RESTARTS,
-    SLAB_LIBRARIES,
     SOLVE_TOLERANCE,
-    _drive_norms,
-    _move_grid_last,
-    _operator,
-    _pixel_inverse,
-    _preconditioned,
-    _slab,
-    _slab_data,
     chi_map,
     chi_maps,
     default_transport,
@@ -54,6 +51,18 @@ from alkalichi.pumping import (
     build_two_beam_table,
     interpolate_rows,
     interpolation_weights,
+)
+from alkalichi.slab import (
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    SLAB_LIBRARIES,
+    _drive_norms,
+    _move_grid_last,
+    _operator,
+    _pixel_inverse,
+    _preconditioned,
+    _slab,
+    _slab_data,
 )
 from alkalichi.susceptibility import (
     collision_rates,
@@ -279,16 +288,16 @@ def plane_medium(
 
 
 def always_reduced(medium, method, tolerance, n_threads=native.N_THREADS):
-    """nonlocal_chi._window at any size, tolerance and error."""
-    reduced = nonlocal_chi._reduced(medium)
-    if reduced is None or method not in nonlocal_chi.WINDOW_SIZES:
+    """slab_module._window at any size, tolerance and error."""
+    reduced = slab_module._reduced(medium)
+    if reduced is None or method not in slab_module.WINDOW_SIZES:
         return None
     medium.slabs["window"] = reduced = reduced.with_wall(math.inf, n_threads)
     return reduced
 
 
 def never_reduced(medium, method, tolerance, n_threads=native.N_THREADS):
-    """nonlocal_chi._window of a medium solved on its whole cell."""
+    """slab_module._window of a medium solved on its whole cell."""
     return None
 
 
@@ -538,7 +547,7 @@ def window_residuals(medium, intensity, deviation) -> np.ndarray:
         table.thermal, medium.convolve, medium.mask, medium.weight, grid.window_shape(),
         tuple(grid.box_shape), tuple(grid.offset),
     )[4]  # fmt: skip
-    reduced = nonlocal_chi._reduced(medium)
+    reduced = slab_module._reduced(medium)
     slab = reduced.slab(table.generator)
     parts, box = slab["reduction"], slab["mask"].shape
     n_modes = parts.wall_x.shape[1]
@@ -573,7 +582,7 @@ def window_residuals(medium, intensity, deviation) -> np.ndarray:
 
 def slab_residuals(medium, intensity, deviation) -> np.ndarray:
     """The true residuals of a state's deviation in the system it solves, the window's or the cell's."""
-    on_window = nonlocal_chi._state_layout(medium, deviation) == "window"
+    on_window = slab_module._state_layout(medium, deviation) == "window"
     residuals = window_residuals if on_window else operator_residuals
     return residuals(medium, intensity, deviation)
 

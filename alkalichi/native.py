@@ -2008,7 +2008,7 @@ def slab_create(
             (TwoBeamTable.defect_intensities); None for one axis.
         convolution: G * as a real HODLR matrix over the box pixels in row-major order, of at
             least as many rows as the last mask pixel's index + 1 (a radial grid's,
-            nonlocal_chi._slab_geometry), applied in place of the multiplier; None for the FFT.
+            slab._slab_geometry), applied in place of the multiplier; None for the FFT.
         weight: Area weight of the dwell time's sums on the box [Bx, By] (the radius on a
             radial grid); None for 1.
         block: The first `block` mask pixels (row-major) are slab_solve's coarse block (an exact
@@ -2118,7 +2118,7 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
 
     Args:
         slab_id: From `slab_create`.
-        tau: Dwell time, s (nonlocal_chi._dwell_time).
+        tau: Dwell time, s (slab._dwell_time).
         intensity: I on the window [Wx, Wy], W/m^2; the library interpolates it on the
             slab's nodes as pumping.interpolation_weights. [2, Wx, Wy] (I_f, I_d) for a slab
             of two axes.

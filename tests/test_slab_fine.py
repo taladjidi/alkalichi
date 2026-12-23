@@ -6,23 +6,31 @@ import re
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, metal, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    metal,
+    native,
+    nonlocal_chi,
+    slab as slab_module,
+)
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     FINE_STENCIL,
     SOLVE_TOLERANCE,
-    Transport,
-    _chi,
     _fine_deviation,
     _fine_runs,
     _fine_stencil,
     _fine_tables,
-    _slab,
     chi_map,
     default_transport,
     fine_mask,
     nonlocal_medium,
+)
+from alkalichi.slab import (
+    Transport,
+    _chi,
+    _slab,
 )
 from conftest import (
     CHI_SLACK,
@@ -59,7 +67,7 @@ NEEDS_METAL = pytest.mark.skipif(
 METAL = pytest.param("metal", marks=NEEDS_METAL)
 CUDA = pytest.param("cuda", marks=needs_cuda)
 FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
-FINE_LIBRARIES = [  # methods with a library fine readout (nonlocal_chi.SLAB_LIBRARIES)
+FINE_LIBRARIES = [  # methods with a library fine readout (slab_module.SLAB_LIBRARIES)
     pytest.param("native", marks=NEEDS_NATIVE),
     METAL,
     CUDA,
@@ -151,11 +159,11 @@ def _fine_chi(
     **options,
 ):  # fmt: skip
     """The method's slab_fine_chi of deviation, on the slab it was solved on; options go to it (cuda: solver)."""
-    window = nonlocal_chi._state_layout(medium, deviation) == "window"
-    reduced = nonlocal_chi._reduced(medium) if window else None
-    return nonlocal_chi.SLAB_LIBRARIES[method].slab_fine_chi(
+    window = slab_module._state_layout(medium, deviation) == "window"
+    reduced = slab_module._reduced(medium) if window else None
+    return slab_module.SLAB_LIBRARIES[method].slab_fine_chi(
         _slab(medium, method, reduced), intensity, factors, _fine_runs(medium, factors),
-        *nonlocal_chi._slab_tables(medium, reduced), deviation, n_threads, **options,
+        *slab_module._slab_tables(medium, reduced), deviation, n_threads, **options,
     )  # fmt: skip
 
 
@@ -396,7 +404,7 @@ def test_library_matches_the_jax_reference(method, window):
         assert isinstance(state.deviation, cuda.DeviceArray)
     else:
         assert isinstance(state.deviation, np.ndarray)
-    assert nonlocal_chi._state_layout(medium, state.deviation) in ("packed", "window")
+    assert slab_module._state_layout(medium, state.deviation) in ("packed", "window")
 
 
 @NEEDS_METAL
@@ -589,7 +597,7 @@ def test_fine_readout_rejects_bad_arrays(method):
     runs = _fine_runs(medium, (2, 2))
     arguments = (table.thermal, table.readout, table.trace, state.deviation)
     readout, slab = (
-        nonlocal_chi.SLAB_LIBRARIES[method].slab_fine_chi,
+        slab_module.SLAB_LIBRARIES[method].slab_fine_chi,
         _slab(medium, method),
     )
     with pytest.raises(ValueError, match="factors must be >= 1"):

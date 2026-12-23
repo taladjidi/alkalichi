@@ -18,8 +18,14 @@ import platform
 import time
 
 import numpy as np
-from alkalichi import native, nonlocal_chi
-from alkalichi.nonlocal_chi import KRYLOV_DIMENSION, RESIDUAL_SLACK
+from alkalichi import (
+    native,
+    slab,
+)
+from alkalichi.slab import (
+    KRYLOV_DIMENSION,
+    RESIDUAL_SLACK,
+)
 from bench_slab_stages import (
     MAX_RESTART,
     WARM_FACTOR,
@@ -155,7 +161,7 @@ def main() -> None:
         pixel=args.pixel,
     )
     medium, intensity = _medium(medium_args)
-    intensity = np.asarray(nonlocal_chi._on_rows(medium, np.asarray(intensity)))
+    intensity = np.asarray(slab._on_rows(medium, np.asarray(intensity)))
     cold, cold_solution = _solve(medium, intensity, None, args)
     cold["label"] = "cold"
     cold["device"] = _device_peaks()

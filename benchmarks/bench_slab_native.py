@@ -8,7 +8,7 @@ the row spectra (16 g R H); pass 2 reads and writes them (32 g R H) and reads th
 (8 Bx H); pass 3 reads them (16 g R H) and y, writes out (16 g P) and reads the indices and
 weights again (12 W). R is the box rows from the mask's first to its last, H = By // 2 + 1, P the
 mask pixels, W the window pixels. The node tables
-(V n_nodes g^2) stay in cache. "jax_matvec" is nonlocal_chi._preconditioned on the full box, same
+(V n_nodes g^2) stay in cache. "jax_matvec" is slab._preconditioned on the full box, same
 size and class (V // 2) but on XLA's own threads (--threads does not reach it); --no-jax omits it and
 the per-pixel tables it needs, which take V g^2 W doubles (2.5 GB at 512^2). "pack" and "unpack"
 are the NumPy conversions between the box and the packed layout, which a solver working on packed
@@ -27,7 +27,11 @@ import jax.numpy as jnp
 import numpy as np
 from alkalichi import native
 from alkalichi.ballistic import crop, embed
-from alkalichi.nonlocal_chi import _dwell_time, _pixel_inverse, _preconditioned
+from alkalichi.slab import (
+    _dwell_time,
+    _pixel_inverse,
+    _preconditioned,
+)
 from bench_slab_stages import (
     CEILING,
     DETUNING,
@@ -85,7 +89,7 @@ def _best_stages(
 
 
 def _dwell(medium, intensity, shapes) -> float:
-    """Dwell time tau of the slab, s, as nonlocal_chi._slab_data, without its per-pixel tables."""
+    """Dwell time tau of the slab, s, as slab._slab_data, without its per-pixel tables."""
     window_shape, box_shape, offset = shapes
     lit = crop(medium.mask, window_shape, offset) * jnp.asarray(intensity)
     return float(

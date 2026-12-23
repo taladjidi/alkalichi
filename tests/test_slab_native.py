@@ -1,6 +1,6 @@
-"""Native tier-2 plane slab operator (ak_slab_*) against the JAX operator of nonlocal_chi.
+"""Native tier-2 plane slab operator (ak_slab_*) against the JAX operator of slab.
 
-The reference is nonlocal_chi._preconditioned (A M y) for one class, with M built as the native
+The reference is slab_module._preconditioned (A M y) for one class, with M built as the native
 kernel builds it: (1 - tau S_k)^-1 at the table nodes, interpolated per pixel like S.
 """
 
@@ -13,19 +13,26 @@ from concurrent.futures import ThreadPoolExecutor
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import cuda, metal, native, nonlocal_chi
+from alkalichi import (
+    cuda,
+    metal,
+    native,
+    slab as slab_module,
+)
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.hierarchical import HierarchicalMatrix
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
-    _operator,
-    _slab_data,
     default_transport,
     nonlocal_medium,
 )
 from alkalichi.pumping import (
     interpolate_grid,
     interpolation_weights,
+)
+from alkalichi.slab import (
+    _operator,
+    _slab_data,
 )
 from conftest import (
     BASELINE_ENV,
@@ -416,7 +423,7 @@ def test_create_rejects_a_block_past_the_first_leaf():
     table = slab_table()
     grid = radial_grid(BLOCK_LEAF_POINTS, BLOCK_LEAF_EXTENT)
     medium = nonlocal_medium(grid, table, default_transport(table))
-    geometry = nonlocal_chi._slab_geometry(medium)
+    geometry = slab_module._slab_geometry(medium)
     leaf = geometry["convolution"].diagonal.shape[-1]
     assert leaf < np.count_nonzero(medium.mask)
     arguments = {

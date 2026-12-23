@@ -7,7 +7,12 @@ import warnings
 
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi, window
+from alkalichi import (
+    native,
+    nonlocal_chi,
+    slab as slab_module,
+    window,
+)
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import (
     CELL_RADIUS,
@@ -16,8 +21,16 @@ from alkalichi.constants import (
 )
 from alkalichi.nonlocal_chi import (
     FINE_STENCIL,
-    SLAB_LIBRARIES,
     SOLVE_TOLERANCE,
+    chi_map,
+    chi_maps,
+    default_transport,
+    nonlocal_medium,
+    two_beam_medium,
+)
+from alkalichi.pumping import build_pumping_table, build_two_beam_table
+from alkalichi.slab import (
+    SLAB_LIBRARIES,
     TWO_BEAM_WINDOW_SHARE,
     WINDOW_SHARE,
     WINDOW_TOLERANCE,
@@ -28,13 +41,7 @@ from alkalichi.nonlocal_chi import (
     _state_layout,
     _window,
     box_deviation,
-    chi_map,
-    chi_maps,
-    default_transport,
-    nonlocal_medium,
-    two_beam_medium,
 )
-from alkalichi.pumping import build_pumping_table, build_two_beam_table
 from conftest import (
     OWNER_POWER as POWER,
     OWNER_TEMPERATURE as TEMPERATURE,
@@ -89,7 +96,7 @@ ERROR_CASES = {
 # K, m^2, widths and centre of the window (m), pixels
 BEAM_RANGES = {"fluid_range": (1e3, 1e6), "defect_range": (1e3, 1e5)}  # W/m^2
 # the shipped rule, read at import: any_size replaces it
-NATIVE_TWO_BEAMS = nonlocal_chi.TWO_BEAM_WINDOW_SIZES["native"]
+NATIVE_TWO_BEAMS = slab_module.TWO_BEAM_WINDOW_SIZES["native"]
 
 
 def _axis(pixels, width=WIDTH, centre=0.0):
@@ -128,13 +135,13 @@ def _two_beam_medium():
 @pytest.fixture(autouse=True)
 def any_size(monkeypatch):
     """The size rule off: these windows are smaller than those whose march repays the setup."""
-    sizes = dict.fromkeys(nonlocal_chi.WINDOW_SIZES, (0, 0, math.inf))
+    sizes = dict.fromkeys(slab_module.WINDOW_SIZES, (0, 0, math.inf))
     for name in ("WINDOW_SIZES", "TWO_BEAM_WINDOW_SIZES"):
-        monkeypatch.setattr(nonlocal_chi, name, sizes)
+        monkeypatch.setattr(slab_module, name, sizes)
 
 
 def _whole_tolerance(reduced, tolerance, share):
-    """nonlocal_chi._solve_tolerance without the reduction's error."""
+    """slab_module._solve_tolerance without the reduction's error."""
     return tolerance
 
 
@@ -398,7 +405,7 @@ def test_size_chooses_the_slab(sizes, build, monkeypatch):
         ((unknowns, pixels, 0.99 * SOLVE_TOLERANCE), False),
         ((unknowns, pixels, SOLVE_TOLERANCE), True),
     ):
-        monkeypatch.setattr(nonlocal_chi, sizes, {"native": least})
+        monkeypatch.setattr(slab_module, sizes, {"native": least})
         reduced = _window(medium, "native", SOLVE_TOLERANCE)
         assert (reduced is not None) == on_window
 
@@ -472,7 +479,7 @@ def test_a_refused_window_forms_the_rough_core_once(monkeypatch):
     tail = _reduced(refused).with_wall(0.0, 1).error
     assert 0 < tail < math.inf
     formed.clear()
-    monkeypatch.setattr(nonlocal_chi, "WINDOW_TOLERANCE", 0.0)
+    monkeypatch.setattr(slab_module, "WINDOW_TOLERANCE", 0.0)
     for _ in range(2):
         assert _window(refused, "native", 0.9 * tail / WINDOW_SHARE, 1) is None
     assert formed == [(window.COARSE_PIXELS[0], 1)]
@@ -494,7 +501,7 @@ def test_residual_is_the_windows(method):
 
 
 def _recorded_share(shares, solve_tolerance, reduced, tolerance, share):
-    """nonlocal_chi._solve_tolerance, its share appended to shares."""
+    """slab_module._solve_tolerance, its share appended to shares."""
     shares.append(share)
     return solve_tolerance(reduced, tolerance, share)
 
@@ -509,7 +516,7 @@ def _recorded_share(shares, solve_tolerance, reduced, tolerance, share):
 def test_each_number_of_beams_has_its_share(build, solve, beams, share, monkeypatch):
     """The residual a window is solved to, over the tolerance: smaller with two beams."""
     shares = []
-    recorded = functools.partial(_recorded_share, shares, nonlocal_chi._solve_tolerance)
+    recorded = functools.partial(_recorded_share, shares, slab_module._solve_tolerance)
     monkeypatch.setattr(nonlocal_chi, "_solve_tolerance", recorded)
     medium, x = build(), _axis(WINDOW)
     _, state = solve(medium, *[_beam("gaussian", x, x)] * beams, method="native")

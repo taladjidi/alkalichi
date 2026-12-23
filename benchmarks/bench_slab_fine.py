@@ -38,16 +38,18 @@ from alkalichi import cuda, metal, native
 from alkalichi.ballistic import plane_grid
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
-    KRYLOV_DIMENSION,
-    MAX_RESTARTS,
     SOLVE_TOLERANCE,
     _fine_runs,
-    _slab,
     chi_map,
     default_transport,
     nonlocal_medium,
 )
 from alkalichi.pumping import build_pumping_table
+from alkalichi.slab import (
+    KRYLOV_DIMENSION,
+    MAX_RESTARTS,
+    _slab,
+)
 from bench_slab_stages import (
     WARM_FACTOR,
     _significant,

@@ -53,7 +53,7 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
                    int32_t n_dir, const double *dtheta /*[n_dir][V][6] or NULL*/, int64_t n_rabi, const double *rabi /*[N]*/,
                    double *chi /*[N][2]*/, double *dchi /*[n_dir][N][2] or NULL*/, double *slope, double *cubic /*[2]*/,
                    double *dslope, double *dcubic /*[n_dir][2] or NULL*/, int32_t *status /*[V]*/);
-/* Tier-2 plane slab operator (alkalichi/nonlocal_chi.py _preconditioned): out = A M y for one velocity class v,
+/* Tier-2 plane slab operator (alkalichi/slab.py _preconditioned): out = A M y for one velocity class v,
    A d = d - m G * [(gamma_c + S) d], M = (1 - tau S)^-1 per pixel; S and M interpolated per window pixel between
    table nodes (M from the node inverses), S0 and M0 = (1 - tau S0)^-1 off the window. Box arrays are row-major
    [Bx][By], x the slow axis. A vector is PACKED on the mask: [g][P], P = number of mask pixels, each component the
@@ -98,7 +98,7 @@ typedef struct {
   const double *generator;         /* [n_nodes][n_defect_nodes][V][g][g] S at the table nodes, row-major g x g */
   const double *outside;           /* [V][g][g] S0, off the window */
   const double *convolution;       /* G * as a real HODLR matrix over the box pixels in row-major order (alkalichi/hierarchical.py
-                                      HierarchicalMatrix; a radial grid's QDHT convolution, nonlocal_chi._slab), N = leaf 2^levels rows:
+                                      HierarchicalMatrix; a radial grid's QDHT convolution, slab._slab), N = leaf 2^levels rows:
                                       the diagonal blocks [2^L][leaf][leaf], then per level l = 0 .. L-1 left [2^l][2][h][k_l] and right
                                       [2^l][2][k_l][h], h = N / 2^(l+1), row-major; only rows and columns up to the last mask pixel read.
                                       NULL: the FFT multiplier. Metal and CUDA: leaf a multiple of 64, else AK_E_SHAPE */
@@ -126,7 +126,7 @@ typedef struct {
    a_k + b_k, k < n_base, sum to 1 at each pixel, which is not checked); M takes the base terms only, sum_(k < n_base) a_k
    M[i][k] + b_k M[i+1][k], so only the bases are inverted. One term (K = n_base = 1) with a_0 = 1 - t, b_0 = t is the
    one-axis interpolation; the dwell time is that of the intensity (axis 0) as with one axis. A table of mean fields
-   linearised per node (nonlocal_chi._transfer_tables: X_i at mu*_i, then dX_i/dd_j) is updated per pixel by its
+   linearised per node (closures._transfer_tables: X_i at mu*_i, then dX_i/dd_j) is updated per pixel by its
    weights alone: its tables stay as uploaded. */
 #define AK_DEFECT_INTERPOLATE 0
 #define AK_DEFECT_WEIGHTS 1
@@ -170,7 +170,7 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    the sum as its residual (at least the true one). Else, and after a breakdown, the true
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask, both sums weighted by the medium's weight; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
-   ground states (nonlocal_chi._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
+   ground states (slab._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
    first operator call (A M 0 = 0) of the classes started from zero; warm start y0 = M^-1 delta0 per pixel. Without a matrix
    convolution each class starts from its initial plus the extrapolated deviation of the classes solved before it (native/cpu/class_starts.h). A slab with a coarse block (ak_slab_medium
    block p > 0) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v), Z the g p unit vectors of the block's
@@ -232,7 +232,7 @@ typedef struct {
 } ak_slab_fine;
 ak_status ak_slab_fine_chi(ak_slab slab, const ak_context *ctx, const ak_slab_fine *fine,
                            const double *deviation /*[V][g][P]*/, double *chi /*[n_readouts][fx Wx][fy Wy] complex interleaved*/);
-#define AK_COMBINE_MAX_TERMS 4 /* capacity of one ak_combine or ak_cuda_combine (cuda.h): a march start sums EXTRAPOLATION_HISTORY + 1 = 3 arrays (alkalichi/nonlocal_chi.py) */
+#define AK_COMBINE_MAX_TERMS 4 /* capacity of one ak_combine or ak_cuda_combine (cuda.h): a march start sums EXTRAPOLATION_HISTORY + 1 = 3 arrays (alkalichi/slab.py) */
 /* out = sum_k coefficients[k] arrays[k] over n doubles, blocking; out may be one of the arrays (each element is read
    before it is written). Runs on the pool's threads in chunks of 2 MiB, the size of one transparent huge page, so a
    freshly allocated out is first touched in parallel, each huge page by at most two threads (out need not be 2
