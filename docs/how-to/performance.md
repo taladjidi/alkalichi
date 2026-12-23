@@ -18,13 +18,15 @@ Builds at the defaults for 87Rb D2 at 150 °C; `build_chi_table` with a 2.23 mm 
 | `build_chi_table`, −2 GHz (10 classes) | 338–341 ms | 2.8–2.9 ms | 550–666 ms | 7.7–7.9 ms |
 | `build_chi_table`, 0 GHz (119) | 100–104 ms | 17.7–18.3 ms | 195–203 ms | 48.2–49.9 ms |
 | `build_trapped_table`, −2.5 GHz | 373–384 ms | 137–144 ms | 1.14–1.31 s | 555–630 ms |
-| `build_trapped_table`, −0.25 GHz | 2.63–2.79 s | 2.54–2.69 s | 11.5–13.6 s | 11.9–13.7 s |
+| `build_trapped_table`, −0.25 GHz | 1.96–1.99 s | 1.62 s | 8.0–8.8 s | 8.4–8.6 s |
 | `build_two_beam_table`, −3.64/+2.50 GHz (5) | 791–805 ms | 313–314 ms | 2.59–3.02 s | 1.51–1.89 s |
 | `build_two_beam_table`, −2.5/−2 GHz (691) | 7.19–7.25 s | 7.01–7.06 s | – | – |
 
 The rows ran in this order in one process, so a first build is shorter when an earlier row, or the pumping table
 built after the χ(I) rows, has compiled part of it. A repeat
 is the best of three builds, of one for the trapped tables and the last row, which was not timed on the Ryzen.
+The −0.25 GHz trapped row is two later runs on each machine, at eed5784, which cut its velocity classes from 119 to 74
+({doc}`../explanation/doppler`): 26 to 37 % less time than before.
 
 Machines: Apple M3 Max (16 cores) and AMD Ryzen 3 4100 (8 threads), JAX 0.12.2, Python 3.13, one JAX CPU device, commit
 fad97c1. The configuration, the script and the times before the changes of 21 and 22 December 2026 are in the
