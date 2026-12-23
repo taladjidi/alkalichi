@@ -847,3 +847,4 @@ each states at its top the later commit that landed or superseded it.
 | [wall-setup](profiles/2026-12-23-wall-setup.md) | plane solve on the window alone: the once-per-medium wall setup folded by mirror symmetry |
 | [defaults](profiles/2026-12-23-defaults.md) | every default timed before and after the changes of 21 and 22 December 2026: table builds, first and march slabs, on both machines |
 | [closure-method](profiles/2026-12-23-closure-method.md) | `"metal"` against `"native"` for a trapped medium and for the excitation transfer, by box ([script](profiles/2026-12-23-closure-method.py)) |
+| [kernel-counters](profiles/2026-12-23-kernel-counters.md) | hardware counters of the Metal and CPU slab kernels against the ceilings, CPU stacks, warm starts, restart 15 against 30, levers ranked |
