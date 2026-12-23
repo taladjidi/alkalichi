@@ -326,6 +326,31 @@ The size is set in two steps.
 `tests/test_table.py::test_default_mesh`, which also checks $\chi(I)$ against
 a uniform mesh of 8001 nodes.) An explicit `n_velocity` always gives the uniform mesh.
 
+The one-beam pumping table of the nonlocal slab
+({func}`~alkalichi.pumping.build_pumping_table`) takes a smaller graded mesh. Its solver leaves
+$10^{-5}$ of the light-induced change $\chi(I) - \chi(0)$, which at 150 °C and 5 W is 700 to 2800 times the
+tolerance above between −1 and 0 GHz, so a finer mesh costs time and brings nothing. It starts from the graded
+meshes whose weak-field $\chi(0)$ misses by $10^{-5}$, then $10^{-6}$, of itself, and keeps the first one that
+agrees with the next to $10^{-5}$ of $\chi(I) - \chi(0)$ at every intensity (or to the tolerance). A
+Gauss–Hermite rule, small already, is sized to the tolerance as before; only its check on $\chi(I)$ is looser,
+which keeps it where the tolerance refused it (+3 GHz, intensities to $10^8$ W/m²: 5 classes in place of 15,
+with an error of $4 \times 10^{-7}$ of the change).
+
+| Detuning from `F2_F3p` | Classes, χ(I) table | Classes, pumping table | Slab, before | Slab, after |
+|---|---|---|---|---|
+| −2.5 GHz | 6 | 6 | – | – |
+| −1.5 GHz | 54 | 44 | 90 ms | 75 ms |
+| −1 GHz | 92 | 67 | 151 ms | 113 ms |
+| −0.25 GHz | 119 | 74 | 193 ms | 123 ms |
+| 0 GHz | 119 | 89 | 191 ms | 146 ms |
+| +0.5 GHz | 107 | 79 | 176 ms | 131 ms |
+
+(Rb87 D2, 150 °C; a marched slab of 256² pixels over 12.8 mm, 5 W, waist 2.23 mm, `"cuda"` on an RTX 3050,
+2026-12-23.) From 80 to 170 °C and −4 to +3 GHz the change of mesh moves $\chi$ of the slab by at most
+$6 \times 10^{-7}$ of the light-induced change at 5 W. The check leaves radiation trapping out. With
+trapping rates of 0 to $2.6 \times 10^9$ s⁻¹ (100 to 170 °C, same detunings, 135 cases against a uniform mesh of 3001
+classes), the local $\chi$ is still within the tolerance, or within $1.3 \times 10^{-5}$ of the change at every intensity.
+
 {func}`~alkalichi.pumping.build_two_beam_table` never takes a graded mesh, and takes a
 Gauss–Hermite rule only where a check over the table's intensities passes: a strong defect beam
 can shift a line into the thermal distribution, which the weak-field estimate does not see.

@@ -226,25 +226,40 @@ def _mesh_chi(
     return np.append(chi, chi_zero)
 
 
+def _agree(chi: np.ndarray, finer: np.ndarray, tolerance: float, share: float) -> bool:
+    """Whether two _mesh_chi agree within the tolerance, or within that share of the contrast.
+
+    The contrast is the largest |chi(I) - chi(0)| up to I. The share holds for chi(I) - chi(0) at
+    every I, and for chi(0), whose error is a uniform phase, against the largest contrast of all.
+    """
+    change = finer - chi
+    contrast = np.maximum.accumulate(np.abs(finer[:-1] - finer[-1]))
+    return bool(
+        np.max(np.abs(change)) <= tolerance
+        or (
+            np.all(np.abs(change[:-1] - change[-1]) <= share * contrast)
+            and abs(change[-1]) <= share * contrast[-1]
+        )
+    )
+
+
 def _checked_mesh(
-    target: VoigtTarget, intensities: np.ndarray, pole: dict
+    target: VoigtTarget, intensities: np.ndarray, pole: dict, share: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The first of doppler.velocity_meshes whose chi(I) agrees with the next one's within the tolerance.
+    """The first of doppler.velocity_meshes(share) whose chi(I) agrees with the next one's (_agree).
 
     Every mesh is sized on chi(0). At high intensity a light-shifted feature of width
     gamma_perp / (k u) can sit between the poles (Rb87 D2 at +6.8 GHz from F2_F3p, 1e4 to
     3e5 W/m^2), which chi(0) does not see: chi(I) on the mesh is compared with chi(I) on the next
-    one (the graded or uniform mesh after the Gauss-Hermite rule, twice the nodes less one after
-    a graded mesh), and the next one is taken while they differ by more than target.tolerance.
-    The loop ends at the uniform mesh.
+    one, and the next one is taken while they disagree. The loop ends at the uniform mesh.
     """
-    meshes = velocity_meshes([target])
+    meshes = velocity_meshes([target], share)
     mesh, chi = next(meshes), None
     for finer in meshes:
         if chi is None:
             chi = _mesh_chi(mesh, intensities, pole)
         finer_chi = _mesh_chi(finer, intensities, pole)
-        if np.max(np.abs(finer_chi - chi)) <= target.tolerance:
+        if _agree(chi, finer_chi, target.tolerance, share):
             return mesh
         mesh, chi = finer, finer_chi
     return mesh
@@ -259,10 +274,11 @@ def _velocity_mesh(
     rates: Rates,
     delta: float,
     intensity_range: tuple[float, float],
+    contrast_share: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Doppler mesh of a table: doppler_mesh(n_velocity) for a count, else the default at the line's doppler_tolerance.
 
-    The default is the mesh of _checked_mesh (Gauss-Hermite off resonance, graded near it) where
+    The default is the first mesh _checked_mesh accepts (Gauss-Hermite off resonance, graded near it) where
     the native pole table can check it (_pole_checkable), else the uniform mesh of default_velocity_points. The check runs at
     MESH_CHECK_POINTS_PER_DECADE over intensity_range, with rates.trapping at 0 and the
     excitation transfer off, so it depends neither on the table's own grid density nor on
@@ -282,6 +298,8 @@ def _velocity_mesh(
         rates: Collision and Doppler rates.
         delta: Core detuning of the laser at rest, rad/s.
         intensity_range: Lowest and highest positive node of the table, W/m^2.
+        contrast_share: Error of chi over its contrast chi(I) - chi(0) that a mesh may have
+            (_agree); 0 holds every mesh to the tolerance.
 
     Returns:
         Nodes x and weights w.
@@ -304,7 +322,7 @@ def _velocity_mesh(
                 trapping=0.0, transfer_rates=0.0, transfer_field=None
             ),
         }
-        return _checked_mesh(target, intensities, pole)
+        return _checked_mesh(target, intensities, pole, contrast_share)
 
 
 def _default_batch_size(platform: str, n_velocity: int) -> int | None:

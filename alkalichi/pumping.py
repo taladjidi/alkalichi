@@ -116,7 +116,7 @@ MESH_REFINE_RATES = (
     1e3,
     1e5,
 )  # s^-1; relaxation rates that judge the refined mesh. Classes enough there leave at most 1.1e-4 of contrast at 1e6 s^-1; at infinite rate the per-class switch of GROWTH_RATE_LIMIT, not the mesh, sets the error (47 cases, 80 to 170 C, 2026-12-22)
-MESH_CONTRAST_SHARE = 1e-5  # of the contrast chi(I) - chi(0), an error of chi the refined mesh may keep; nonlocal_chi.SOLVE_TOLERANCE
+MESH_CONTRAST_SHARE = 1e-5  # of the contrast chi(I) - chi(0), an error of chi that the mesh of one beam and the refined one of two may keep; nonlocal_chi.SOLVE_TOLERANCE
 MESH_TOLERANCE_SLACK = 2.0  # of doppler_tolerance, the same in weak field: uniform_mesh takes the smallest count within the tolerance, so its own error already sits near 1
 MESH_TABLE_BYTES = 4e9  # largest table a refinement may make: 1815 classes at 8 nodes per decade and the default ranges
 REAL_BYTES = 8  # of a float64 item
@@ -254,7 +254,7 @@ class PumpingTable:
         n_velocity: Number of Doppler nodes.
         velocities: Doppler nodes x = v_z / u, (n_velocity,): the uniform doppler_mesh for an
             explicit n_velocity, else the default mesh of table._velocity_mesh (Gauss-Hermite off resonance,
-            graded near it, and checked on chi(I)).
+            graded near it, and checked on chi(I)) at MESH_CONTRAST_SHARE.
         weights: Doppler weights of the nodes, (n_velocity,); readout already carries them.
         transfer: The excitation transfer linearised about mu*(I) (TransferTerms) when the
             rates carry it (rates.transfer_field set); generator, readout and trace are then
@@ -956,8 +956,10 @@ def build_pumping_table(
         points_per_decade: Nodes per decade of intensity.
         n_velocity: Doppler mesh size: a count gives the uniform trapezoid
             doppler_mesh(n_velocity); None (default) gives the default mesh of table._velocity_mesh
-            (Gauss-Hermite off resonance, graded near it, and checked on chi(I)) at the tier-1
-            doppler_tolerance, with Gamma_t replaced by local_rate. The table records the nodes and weights.
+            (Gauss-Hermite off resonance, graded near it, and checked on chi(I)), with Gamma_t
+            replaced by local_rate: chi is held to the tier-1 doppler_tolerance or to
+            MESH_CONTRAST_SHARE of its contrast, the looser one. The table records the nodes and
+            weights.
         use_reflection: Keep one population per m -> -m pair when the table is symmetric;
             False keeps every sublevel.
 
@@ -1033,6 +1035,7 @@ def _pumping_table(
         rates=rates,
         delta=delta,
         intensity_range=(intensity_min, intensity_max),
+        contrast_share=MESH_CONTRAST_SHARE,
     )
     slow, fast = slow_fast_indices(basis, sup)
     positive = table_intensities(intensity_min, intensity_max, n_points)

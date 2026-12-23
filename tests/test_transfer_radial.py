@@ -87,7 +87,7 @@ UNIFORM_VELOCITIES = (
     1407  # classes; the trapezoid's default at MESH_DETUNING (test_table.py)
 )
 MESH_SHIFTS = ((0.0, 1.0), (0.2, 1.0), (0.0, 1.5))  # as SHIFTS: the reference, x_1, Y
-FIELD_ATOL = 1e-12  # mean field per atom, graded against uniform mesh; measured 3.2e-14 (M3 Max, 2026-12-21)
+FIELD_ATOL = 1e-10  # mean field per atom (up to 0.7), graded against uniform mesh; measured 2.3e-11 with the 74 classes of MESH_CONTRAST_SHARE (M3 Max, 2026-12-23)
 DARK_ATOL = 1e-12  # closed mu of a dark slab against the dark field, per atom; measured 0 native and jax
 RADIAL_METHODS = [
     pytest.param(

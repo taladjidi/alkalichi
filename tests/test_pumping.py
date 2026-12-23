@@ -287,17 +287,22 @@ def test_zero_node_readout_is_linear_susceptibility():
 NEAR_RESONANCE = (
     -0.25e9
 )  # Hz from F2_F3p; the default mesh is graded here (119 classes, trapezoid 1407)
+LOOSE_VELOCITY = 74  # classes of the default pumping mesh there; measured 2026-12-23
+HERMITE_DETUNING, HERMITE_INTENSITY = 3e9, 1e8  # Hz from F2_F3p, W/m^2
+HERMITE_VELOCITY = 5  # classes kept there, 15 at the tolerance; error measured 2.9e-10, 4e-7 of the contrast
+HERMITE_REFERENCE = 401  # uniform classes; 15 graded ones agree to 7e-12 in chi
 REFERENCE_VELOCITY = (
     8001  # converged trapezoid; agrees with 6001 nodes to 2.7e-15 in chi
 )
 
 
 def test_default_mesh_near_resonance():
-    """The default table near resonance carries the graded mesh of velocity_mesh.
+    """The default table near resonance carries a graded mesh smaller than velocity_mesh's.
 
     Its I = 0 readout is the closed-form Voigt sum chi(0) = i sqrt(pi) / (k u) sum_r a_r
     w((c_r + i gamma_perp) / (k u)), w the Faddeeva function, and its tier-2 chi is the
-    converged tier-1 chi at every node up to INTENSITY_MAX, both within doppler_tolerance.
+    converged tier-1 chi at every node up to INTENSITY_MAX, both within MESH_CONTRAST_SHARE of
+    the largest |chi(I) - chi(0)|.
     """
     if not native.available():
         pytest.skip(f"{REFERENCE_VELOCITY} classes need the native pole table")
@@ -314,10 +319,10 @@ def test_default_mesh_near_resonance():
         target = voigt_target(
             BASIS, "D2", RATES, core_detuning(BASIS, NEAR_RESONANCE), tolerance
         )
-        velocities, weights = velocity_mesh([target])
-        np.testing.assert_array_equal(table.velocities, velocities)
-        np.testing.assert_array_equal(table.weights, weights)
-        assert table.n_velocity == velocities.size < velocity_points(*target)
+        assert table.n_velocity == table.velocities.size == LOOSE_VELOCITY
+        assert (
+            LOOSE_VELOCITY < velocity_mesh([target])[0].size < velocity_points(*target)
+        )
         ku = target.doppler_width
         voigt = (
             1j
@@ -327,7 +332,6 @@ def test_default_mesh_near_resonance():
                 target.amplitudes * wofz((target.centres + 1j * target.gamma_perp) / ku)
             )
         )
-        assert abs(np.sum(table.readout[0] @ table.thermal) - voigt) <= tolerance
         reference = build_chi_table(
             TEMPERATURE,
             WAIST,
@@ -338,7 +342,39 @@ def test_default_mesh_near_resonance():
         )
         tier1 = np.concatenate([[reference.chi_zero], reference.chi])
         tier2 = [_local_chi(table, node) for node in range(table.intensities.size)]
-        assert np.max(np.abs(np.array(tier2) - tier1)) <= tolerance
+        allowed = pumping.MESH_CONTRAST_SHARE * np.max(np.abs(tier1 - tier1[0]))
+        assert allowed > tolerance
+        assert abs(np.sum(table.readout[0] @ table.thermal) - voigt) <= allowed
+        assert np.max(np.abs(np.array(tier2) - tier1)) <= allowed
+
+
+def _hermite_table(**mesh):
+    """The table of the +3 GHz case, up to an intensity where chi(I) refuses the Gauss-Hermite rule at the tolerance."""
+    return build_pumping_table(
+        TEMPERATURE,
+        HERMITE_DETUNING,
+        local_rate=TRANSIT,
+        rates=RATES,
+        intensity_max=HERMITE_INTENSITY,
+        **mesh,
+    )
+
+
+@pytest.mark.skipif(not native.available(), reason="native extension not built")
+def test_default_mesh_keeps_the_hermite_rule_within_the_share(monkeypatch):
+    """A Gauss-Hermite rule that misses the tolerance on chi(I) is kept while within MESH_CONTRAST_SHARE."""
+    table, reference = _hermite_table(), _hermite_table(n_velocity=HERMITE_REFERENCE)
+    chi, converged = (
+        np.array([_local_chi(t, node) for node in range(t.intensities.size)])
+        for t in (table, reference)
+    )
+    error = np.max(np.abs(chi - converged))
+    contrast = np.max(np.abs(converged - converged[0]))
+    assert table.n_velocity == HERMITE_VELOCITY
+    assert doppler_tolerance(BASIS.wavelength["D2"]) < error
+    assert error <= pumping.MESH_CONTRAST_SHARE * contrast
+    monkeypatch.setattr(pumping, "MESH_CONTRAST_SHARE", 0.0)
+    assert _hermite_table().n_velocity > HERMITE_VELOCITY
 
 
 def test_generator_conserves_ground_population_without_local_rate():

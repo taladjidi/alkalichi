@@ -16,6 +16,9 @@ HERMITE_SHARE = 0.25  # of the tolerance on chi(0) that the Gauss-Hermite rule m
 GRADED_MIN_POINTS = 9  # nodes; first size the graded search tries
 GRADED_STEP = 2  # nodes between two sizes of the graded search
 GRADED_MARGIN = 1.25  # node factor over the smallest size meeting the tolerance on chi(0); without it chi(I) reaches 10x the tolerance (+1 GHz), with it 0.3x (Rb87 D2, 150 C, -1.5 to +1 GHz, measured 2026-12-18)
+# of velocity_meshes' share: tolerances of its loose graded meshes on chi(0), over |chi(0)|. The second
+# serves where weak beams refuse the first (-1, 0 and +0.5 GHz; Rb87 D2, 80-170 C, measured 2026-12-23)
+LOOSE_STEPS = (1.0, 0.1)
 GRADED_SAMPLES_PER_WIDTH = 8  # uniform x samples per Lorentzian half width that start the inversion of the graded map
 GRADED_NEWTON_STEPS = 6  # Newton steps of the inversion; 4 reach rounding from the sampled start (Rb87 D2, 60-200 C)
 VELOCITY_SPAN = 2 * VELOCITY_CUTOFF  # |v|/u; length of the velocity interval
@@ -161,10 +164,17 @@ def graded_mesh(
     return x, w
 
 
+def _voigt_averages(target: VoigtTarget) -> np.ndarray:
+    """The exact average of each term of a VoigtTarget, the Faddeeva closed form."""
+    ku = target.doppler_width
+    z = (np.asarray(target.centres) + 1j * target.gamma_perp) / ku
+    return -1j * math.sqrt(math.pi) / ku * wofz(z)
+
+
 def voigt_error(mesh: tuple[np.ndarray, np.ndarray], target: VoigtTarget) -> float:
     """Sum over the terms of |amplitude_r| |mesh average - exact Voigt| of a VoigtTarget.
 
-    The exact average is the Faddeeva closed form (VoigtTarget). Summing the terms' moduli
+    The exact average is the closed form of _voigt_averages. Summing the terms' moduli
     bounds |delta chi(0)| without relying on cancellation between the lines.
 
     Args:
@@ -178,13 +188,8 @@ def voigt_error(mesh: tuple[np.ndarray, np.ndarray], target: VoigtTarget) -> flo
     centres = np.asarray(target.centres)[:, None]
     ku = target.doppler_width
     average = np.sum(w / (centres - ku * x + 1j * target.gamma_perp), axis=1)
-    exact = (
-        -1j
-        * math.sqrt(math.pi)
-        / ku
-        * wofz((np.asarray(target.centres) + 1j * target.gamma_perp) / ku)
-    )
-    return float(np.sum(np.abs(target.amplitudes) * np.abs(average - exact)))
+    error = np.abs(average - _voigt_averages(target))
+    return float(np.sum(np.abs(target.amplitudes) * error))
 
 
 def _mesh_poles(targets: Sequence[VoigtTarget]) -> tuple[np.ndarray, float]:
@@ -251,8 +256,23 @@ def hermite_points(targets: Sequence[VoigtTarget], limit: int) -> int | None:
     return None
 
 
+def _loosened(target: VoigtTarget, share: float) -> VoigtTarget:
+    """The target with its tolerance raised to that share of |chi(0)|, where it is below."""
+    chi_zero = abs(np.sum(np.asarray(target.amplitudes) * _voigt_averages(target)))
+    return target._replace(tolerance=max(target.tolerance, share * float(chi_zero)))
+
+
+def _loose_sizes(targets: Sequence[VoigtTarget], share: float, limit: int) -> list[int]:
+    """Sizes below limit, increasing, of the graded meshes with LOOSE_STEPS of a share of |chi(0)| as tolerance."""
+    sizes = (
+        graded_points([_loosened(target, step * share) for target in targets], limit)
+        for step in LOOSE_STEPS
+    )
+    return sorted({size for size in sizes if size is not None})
+
+
 def velocity_meshes(
-    targets: Sequence[VoigtTarget],
+    targets: Sequence[VoigtTarget], share: float = 0.0
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """The Gauss-Hermite rule of one or more lines off resonance, the graded mesh and its doublings near it, then the uniform mesh.
 
@@ -262,10 +282,12 @@ def velocity_meshes(
     high intensity, where a light-shifted feature can sit away from the poles: a table builder
     compares its own chi(I) on two consecutive meshes. Each doubling takes n to 2 n - 1, the
     same nodes plus the midpoints in t; uniform_mesh ends the sequence in place of the first
-    size that reaches its own.
+    size that reaches its own. Where no Gauss-Hermite rule fits, a share puts smaller graded
+    meshes, whose chi(0) misses the tolerance, before the first (LOOSE_STEPS).
 
     Args:
         targets: The weak-field chi(0) of each line the meshes serve, with its tolerance.
+        share: Error of chi(0), over |chi(0)|, that the smallest graded mesh may have; 0 for none.
 
     Yields:
         Nodes x and weights w.
@@ -278,12 +300,14 @@ def velocity_meshes(
     n_points = hermite_points(targets, limit)
     if n_points is not None:
         yield hermite_mesh(n_points)
-    n_points = graded_points(targets, limit)
-    if n_points is not None:
-        poles, width = _mesh_poles(targets)
-        while n_points < limit:
-            yield graded_mesh(n_points, poles, width)
-            n_points = 2 * n_points - 1
+        share = 0.0
+    n_points = graded_points(targets, limit) or limit
+    poles, width = _mesh_poles(targets)
+    for n_loose in _loose_sizes(targets, share, n_points) if share else ():
+        yield graded_mesh(n_loose, poles, width)
+    while n_points < limit:
+        yield graded_mesh(n_points, poles, width)
+        n_points = 2 * n_points - 1
     yield uniform
 
 

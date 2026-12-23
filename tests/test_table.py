@@ -86,6 +86,7 @@ UNIFORM_VELOCITY = (
 MESH_DETUNING = -0.25e9  # Hz; near resonance, where the default mesh is graded
 TRAPPING_DETUNING = 6.8e9  # Hz; the F=1 line, where the chi(I) check doubles the mesh
 TRAPPING_PAIR = (1e6, 2e6)  # s^-1 per ground F; any nonzero pair
+AGREE_SHARE = 1e-5  # of the contrast; the pumping tables' (pumping.MESH_CONTRAST_SHARE)
 REFERENCE_VELOCITY = (
     8001  # converged trapezoid; agrees with 6001 nodes to 2.7e-15 in chi
 )
@@ -296,6 +297,28 @@ def test_default_mesh(detuning, n_velocity):
         assert table.n_velocity == n_velocity
         assert abs(table.chi_zero - reference.chi_zero) <= tolerance
         assert np.max(np.abs(table.chi - reference.chi)) <= tolerance
+
+
+@pytest.mark.parametrize(
+    ("change", "agrees"),
+    [
+        ((0.9, 0.9, 0.9, -0.9), True),  # every one within the tolerance
+        (
+            (9.0, 90.0, 90.0, 0.0),
+            True,
+        ),  # the share of the largest contrast up to each I
+        ((11.0, 90.0, 90.0, 0.0), False),  # above it at the lowest
+        ((9.0, 90.0, 101.0, 0.0), False),  # and at the highest
+        ((99.0, 99.0, 99.0, 99.0), True),  # a uniform change, within the largest share
+        ((101.0, 101.0, 101.0, 101.0), False),
+    ],
+)
+def test_agree(change, agrees):
+    """Two chi agree within the tolerance, or within a share of the contrast up to each intensity; without a share, within the tolerance alone."""
+    finer = np.array([1e6, 1e7, 1e6, 0.0]) + 5e7  # contrasts 1e6, 1e7, 1e6, then chi(0)
+    chi = finer - np.array(change)
+    assert table_module._agree(chi, finer, 1.0, AGREE_SHARE) == agrees
+    assert table_module._agree(chi, finer, 1.0, 0.0) == (max(np.abs(change)) <= 1.0)
 
 
 def _mesh_call(detuning, rates):

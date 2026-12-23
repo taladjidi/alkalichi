@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 import pytest
+from alkalichi import doppler
 from alkalichi.doppler import (
     HERMITE_SHARE,
     VELOCITY_CUTOFF,
@@ -52,6 +53,8 @@ GRID_POINTS_PER_WIDTH = 8  # grid nodes per half width; the docs use 2 (7.2e-6 r
 GRID_TOLERANCE = (
     1e-11  # relative; measured 1.25e-12 (rounding; pole alias exp(-2 pi 8) = 1.5e-22)
 )
+LOOSE_SHARE = 1e-5  # of |chi(0)|; the share of the pumping tables
+UNGRADED_CENTRE_HZ, UNGRADED_TOLERANCE = 1e9, 1e-13  # a tolerance no graded mesh meets
 MASS_ATOL = 1e-12  # sum w against erf(5); measured 7.5e-13 (n = 41), 3.7e-14 (n = 1061)
 MOMENT_ATOL = 3e-11  # sum w x^2 against its integral over the mesh's span; measured 1.8e-11 (n = 41), 4.6e-14 (n = 1061)
 
@@ -66,12 +69,16 @@ def test_gaussian_moments(n):
     assert np.sum(w * x**2) == pytest.approx(second, abs=MOMENT_ATOL)
 
 
+def _voigt(centre):
+    """The average k u <1 / (centre - k u x + i gamma_perp)>, exact by Faddeeva w."""
+    return -1j * math.sqrt(math.pi) * wofz((centre + 1j * GAMMA_PERP) / DOPPLER_WIDTH)
+
+
 def _voigt_error(mesh, centre):
-    """|mesh average - exact| of k u <1 / (centre - k u x + i gamma_perp)>, exact by Faddeeva w."""
+    """|mesh average - exact| of the average of _voigt."""
     x, w = mesh
     average = DOPPLER_WIDTH * np.sum(w / (centre - DOPPLER_WIDTH * x + 1j * GAMMA_PERP))
-    exact = -1j * math.sqrt(math.pi) * wofz((centre + 1j * GAMMA_PERP) / DOPPLER_WIDTH)
-    return abs(average - exact)
+    return abs(average - _voigt(centre))
 
 
 @pytest.mark.parametrize("centre_hz", CENTRES_HZ)
@@ -211,6 +218,41 @@ def test_velocity_mesh_doubling_nests(centre_hz):
     assert finer[0].size == 2 * base[0].size - 1
     np.testing.assert_allclose(finer[0][::2], base[0], rtol=0, atol=NEST_ATOL)
     np.testing.assert_allclose(finer[1][::2], base[1] / 2, rtol=NEST_RTOL, atol=0)
+
+
+@pytest.mark.parametrize("centre_hz", GRADED_CENTRES_HZ)
+def test_velocity_meshes_with_a_share_start_smaller(centre_hz):
+    """A share puts smaller graded meshes first, within it of the Voigt closed form, and changes none of the others."""
+    target = _unit_target(centre_hz)
+    usual = [x.size for x, _ in velocity_meshes([target])]
+    meshes = list(velocity_meshes([target], LOOSE_SHARE))
+    sizes = [x.size for x, _ in meshes]
+    n_loose = len(sizes) - len(usual)
+    assert n_loose == len(doppler.LOOSE_STEPS)
+    assert sizes[n_loose:] == usual
+    assert sizes == sorted(set(sizes))
+    chi_zero = abs(_voigt(target.centres[0]))
+    for mesh, step in zip(meshes, doppler.LOOSE_STEPS, strict=False):
+        error = _voigt_error(mesh, target.centres[0])
+        assert TOLERANCE < error <= step * LOOSE_SHARE * chi_zero
+
+
+@pytest.mark.parametrize("centre_hz", HERMITE_CENTRES)
+def test_velocity_meshes_with_a_share_keep_the_hermite_rule(centre_hz):
+    """Where a Gauss-Hermite rule fits, a share adds no mesh."""
+    target = _unit_target(centre_hz)
+    usual, loose = (list(velocity_meshes([target], s)) for s in (0.0, LOOSE_SHARE))
+    assert [x.size for x, _ in loose] == [x.size for x, _ in usual]
+
+
+def test_velocity_meshes_with_a_share_and_no_graded_mesh():
+    """Where only the uniform mesh meets the tolerance, a share puts its graded meshes before it."""
+    target = _unit_target(UNGRADED_CENTRE_HZ)._replace(tolerance=UNGRADED_TOLERANCE)
+    (usual,) = (x.size for x, _ in velocity_meshes([target]))
+    *loose, last = (x.size for x, _ in velocity_meshes([target], LOOSE_SHARE))
+    assert last == usual
+    assert len(loose) == len(doppler.LOOSE_STEPS)
+    assert loose == sorted(set(loose)) and loose[-1] < usual
 
 
 def test_velocity_meshes_end_at_the_uniform_mesh():
