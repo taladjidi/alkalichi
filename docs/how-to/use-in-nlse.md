@@ -8,9 +8,9 @@ tells which one a question needs.
 
 The code of this page is not run when the documentation is built, because alkalichi
 does not depend on NLSE. The numbers in the comments come from one run of its Python
-blocks as they stand, with NLSE [3f8a5db8](https://github.com/taladjidi/NLSE/tree/3f8a5db81c17bcec89498b3549cd1fa3606542c8) and the alkalichi it pins,
-[5ba9511](https://github.com/taladjidi/alkalichi/tree/5ba9511086887392ea0d3ecbb8e6592efcdecaa2), on an M3 Max (NLSE's MLX backend); NLSE's gallery example
-[`alkalichi_vapour.py`](https://github.com/taladjidi/NLSE/blob/3f8a5db81c17bcec89498b3549cd1fa3606542c8/examples/alkalichi_vapour.py) runs the same two tiers and prints the same fractions of the
+blocks as they stand, with NLSE [c1dd812c](https://github.com/taladjidi/NLSE/tree/c1dd812cb1e58fee975876fc403fe9b314e6f1fa) and the alkalichi it pins,
+[15eac4a](https://github.com/taladjidi/alkalichi/tree/15eac4a511a97d3179a8f58857161b94703af190), on an M3 Max (NLSE's MLX backend); NLSE's gallery example
+[`alkalichi_vapour.py`](https://github.com/taladjidi/NLSE/blob/c1dd812cb1e58fee975876fc403fe9b314e6f1fa/examples/alkalichi_vapour.py) runs the same two tiers and prints the same fractions of the
 power. To re-run it, install both as below and run the Python blocks in order in one
 Python session.
 
@@ -118,7 +118,7 @@ grid = plane_grid(simu.X, simu.Y, CELL_RADIUS)
 medium = nonlocal_medium(grid, pumping, default_transport(pumping, CELL_RADIUS))
 slabs = NonlocalChi(medium, slab_length=SLAB_LENGTH)
 E_out = slabs.out_field(simu, E_in, LENGTH, verbose=False)
-print(f"{beam_power(simu, E_out):.3f} W")  # 0.721 W
+print(f"{beam_power(simu, E_out):.3f} W")  # 0.698 W
 ```
 
 The two tiers are different models of the medium (local $\chi(I)$ against transported
