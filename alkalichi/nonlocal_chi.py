@@ -733,12 +733,14 @@ def chi_map(
             reference (it holds the fine deviation). Error against the solve
             on the fine grid: docs/how-to/nonlocal-slab.md, "Read chi out on a finer grid".
         initial: Previous slab's state; None starts from delta = 0. GMRES starts from the
-            extrapolation of the state's deviation and its history (up to EXTRAPOLATION_HISTORY
-            earlier slabs): the deviation itself, then linear, then quadratic in the slab index
-            (at most linear with two beams, TWO_BEAM_HISTORY),
-            each deviation divided by its slab's intensity sum and the start multiplied by this
-            slab's where the sums show a sustained decay, as on an absorbed beam
-            (_start_coefficients). It saves iterations when successive intensities are a smooth
+            extrapolation, one slab ahead, of one, two or three of the last solutions (the
+            state's deviation and up to EXTRAPOLATION_HISTORY earlier ones; at most two with
+            two beams, TWO_BEAM_HISTORY), plain or scaled by the intensity sums
+            (_start_coefficients): the choice that would have come closest to the slab just
+            solved, judged on a sample of its entries (_best_start); the first
+            slabs take the highest order held, plain. Scaled, each deviation is divided by its
+            slab's intensity sum and the start multiplied by this slab's.
+            It saves iterations when successive intensities are a smooth
             sequence of evenly spaced slabs, as in a z march; otherwise it costs iterations
             (SlabState.restart starts a new sequence). From any start the solve stops with its
             residual under tolerance; the chi error that leaves depends on the start: 1.3e-5 to
@@ -1284,7 +1286,7 @@ def chi_maps(
         defect_intensity: I_d, the same shape.
         initial: Previous slab's state; None starts from delta = 0. It is extrapolated as in
             chi_map, but at most linearly (TWO_BEAM_HISTORY: the state holds up to 2
-            deviations), with the intensity sum of both beams; a state of either method is
+            deviations), scaled or judged with the intensity sum of both beams; a state of either method is
             accepted. With undersampling f > 1 it must fit the coarse medium: a state of a
             call with the same f.
         tolerance: Relative residual of the linear solve.

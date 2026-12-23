@@ -160,6 +160,17 @@ extern "C" AK_EXPORT ak_status ak_cuda_copy(void* dst, const void* src, int64_t 
     return status_of(cudaMemcpy(dst, src, static_cast<std::size_t>(bytes), kind));
 }
 
+extern "C" AK_EXPORT ak_status ak_cuda_copy_runs(double* dst, const double* src, int64_t runs,
+                                                 int64_t spacing, int64_t length) {
+    if (dst == nullptr || src == nullptr || runs < 0 || length < 0 || length > spacing) {
+        return AK_E_ARG;
+    }
+    const std::size_t width = static_cast<std::size_t>(length) * sizeof(double);
+    const std::size_t pitch = static_cast<std::size_t>(spacing) * sizeof(double);
+    return status_of(cudaMemcpy2D(dst, width, src, pitch, width, static_cast<std::size_t>(runs),
+                                  cudaMemcpyDeviceToHost));
+}
+
 extern "C" AK_EXPORT ak_status ak_cuda_combine(double* out, const double* const* arrays,
                                                const double* coefficients, int32_t count,
                                                int64_t n) {

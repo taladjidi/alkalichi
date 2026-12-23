@@ -109,11 +109,13 @@ tighter one costs and buys is in {doc}`performance`).
 The extrapolation is a polynomial in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
 summed over the window, weighted by $r$ on a radial grid so that it follows the beam's power
-(`state.intensity_sums`). Where those sums show a sustained decay, as
-when an absorbing cell takes the beam's power, each deviation is divided by its slab's sum
-and the start multiplied by the new slab's: at weak pumping, where the deviation is linear
-in the intensity, that start is exact on a beam of fixed shape. On a saturated beam losing
-little power the unscaled start is kept, as on the first slabs of a march (too few sums).
+(`state.intensity_sums`). Each slab starts from one, two or three (at most two with two beams)
+of the last solutions extrapolated one slab ahead, either plain or scaled by those sums (each
+solution divided by its slab's sum and the start multiplied by the new slab's: at weak
+pumping, where the deviation is linear in the intensity, that start is exact on a beam of
+fixed shape). The choice is the one that would have come closest to the slab just solved,
+judged on a sample of its entries (`state.start_rule`); the first slabs take the highest order
+held, plain.
 Whatever the start, the solve stops
 with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
 10⁻⁵ of the contrast along NLSE's 200-slab marches with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ at the default tolerance, measured on 2026-12-03
@@ -121,11 +123,11 @@ with its residual under `tolerance`; the chi error that leaves depends on the st
 Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
 extrapolated start may be further off than the last slab's solution. A state from a much
 dimmer beam is scaled up to the new one only if its sums lie within `START_SCALE_RANGE` of
-the new slab's and decay steadily; else the unscaled start is taken. Where the spacing
+the new slab's; else the unscaled start is taken. Where the spacing
 changes, restart the state of the first slab of the new spacing before passing it on (in
 NLSE's march, $z = 0$ then the slab middles $s/2, 3s/2, \dots$, that is the $s/2$ slab's
-state: `state.restart()`). It keeps that slab's solution and drops the history and the older
-sums, so the next slab starts from that solution alone and extrapolates again as the new
+state: `state.restart()`). It keeps that slab's solution and drops the history, the older
+sums and the start's choice, so the next slab starts from that solution alone and extrapolates again as the new
 sequence's slabs accrue.
 
 The state holds the solutions of the last three slabs with one beam, of the last two with two

@@ -80,6 +80,14 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_int32,
     )
     lib.ak_cuda_copy.restype = ctypes.c_int
+    lib.ak_cuda_copy_runs.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.c_int64,
+    )
+    lib.ak_cuda_copy_runs.restype = ctypes.c_int
     lib.ak_cuda_combine.argtypes = (
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),
@@ -295,6 +303,40 @@ def combine(
         int(
             _library().ak_cuda_combine(
                 out.address, pointers, weights, len(arrays), elements
+            )
+        ),
+    )
+    return out
+
+
+def copy_runs(array: DeviceArray, runs: int, spacing: int, length: int) -> np.ndarray:
+    """Runs of consecutive entries of a device array on the host (ak_cuda_copy_runs).
+
+    Args:
+        array: A float64 DeviceArray, read flat.
+        runs: Number of runs.
+        spacing: Entries from one run's start to the next's.
+        length: Entries of a run, at most spacing.
+
+    Returns:
+        A new (runs, length) float64 array.
+
+    Raises:
+        ValueError: If the array is not float64, or runs * spacing exceeds its elements.
+        RuntimeError: If ak_cuda_copy_runs fails.
+    """
+    elements = array.nbytes // array.dtype.itemsize
+    if array.dtype != np.float64 or runs * spacing > elements:
+        raise ValueError(
+            f"copy_runs takes a float64 DeviceArray of at least {runs * spacing} "
+            f"elements, got {array.dtype} of {elements}"
+        )
+    out = np.empty((runs, length))
+    _check(
+        "ak_cuda_copy_runs",
+        int(
+            _library().ak_cuda_copy_runs(
+                out.ctypes.data, array.address, runs, spacing, length
             )
         ),
     )

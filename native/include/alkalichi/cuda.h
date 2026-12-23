@@ -62,6 +62,9 @@ int32_t ak_cuda_device_count(void); /* CUDA devices; 0 without a device or drive
 ak_status ak_cuda_alloc(int64_t bytes, void **out); /* device memory; *out = NULL for 0 bytes */
 ak_status ak_cuda_free(void *p);                    /* NULL is a no-op */
 ak_status ak_cuda_copy(void *dst, const void *src, int64_t bytes, int32_t to_device); /* blocking; to_device 1: host to device, 0: device to host */
+/* dst[r][e] = src[r spacing + e], r < runs, e < length, device to host, blocking; AK_E_ARG for a null pointer, runs < 0
+   or not 0 <= length <= spacing. */
+ak_status ak_cuda_copy_runs(double *dst, const double *src, int64_t runs, int64_t spacing, int64_t length);
 /* ak_combine of backend.h on device arrays: out = sum_k coefficients[k] arrays[k] over n doubles, on the legacy default
    stream, blocking; out may be one of the arrays. AK_E_ARG for a null pointer, count outside [1, AK_COMBINE_MAX_TERMS]
    or n < 0. */

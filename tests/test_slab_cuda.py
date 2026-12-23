@@ -92,6 +92,11 @@ COMBINE_SHAPE = (
     5,
     7,
 )  # arrays of the combine test: odd sizes, no vector width divides them
+RUNS = (
+    5,
+    7,
+    3,
+)  # runs, spacing, length of the copy_runs test: entries left between runs and after the last
 COMBINE_COEFFICIENTS = (
     3.0,
     -3.0,
@@ -599,6 +604,23 @@ def test_combine_refuses_complex_arrays():
     array = cuda.DeviceArray(COMBINE_SHAPE, np.complex128)
     with pytest.raises(ValueError, match="float64 DeviceArrays"):
         cuda.combine((1.0,), (array,))
+
+
+@needs_cuda
+def test_copy_runs_equals_the_numpy_slice():
+    runs, spacing, length = RUNS
+    host = np.arange(runs * spacing + 1, dtype=np.float64)
+    array = cuda.DeviceArray.from_host(host)
+    np.testing.assert_array_equal(
+        cuda.copy_runs(array, runs, spacing, length),
+        host[: runs * spacing].reshape(runs, spacing)[:, :length],
+    )
+    np.testing.assert_array_equal(slab._sample(array), slab._sample(host))
+    with pytest.raises(ValueError, match="float64 DeviceArray"):
+        cuda.copy_runs(array, runs + 1, spacing, length)
+    with pytest.raises(ValueError, match="float64 DeviceArray"):
+        complex_array = cuda.DeviceArray(COMBINE_SHAPE, np.complex128)
+        cuda.copy_runs(complex_array, 1, 1, 1)
 
 
 @needs_cuda

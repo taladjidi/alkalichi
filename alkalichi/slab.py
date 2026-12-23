@@ -103,19 +103,22 @@ SLAB_LIBRARIES = {
 }  # the slab_* wrappers and slab_fine_chi of each library method
 
 
-EXTRAPOLATION_HISTORY = 2  # earlier deviations a one-beam SlabState keeps, so the start is quadratic, 3 x_n - 3 x_(n-1) + x_(n-2). Total operator calls, linear -> quadratic, with the intensity-sum scaling, M3 Max, -2.5 GHz, 150 C, tolerance 1e-5, split-step intensities: native 256^2, 3771 -> 3365 (1 mm slabs), 2691 -> 2427 (2 mm, 20 % structure), 1396 -> 1317 (2 mm, 0.2 W); Metal, 1619 -> 1451 (4 mm), 1147 -> 1121 (8 mm) (benchmarks/profiles/2026-12-22-start-order.md)
+EXTRAPOLATION_HISTORY = 2  # earlier deviations a one-beam SlabState keeps, so the start is up to quadratic (the order is picked per slab, _best_start), 3 x_n - 3 x_(n-1) + x_(n-2). Total operator calls, linear -> quadratic, with the intensity-sum scaling, M3 Max, -2.5 GHz, 150 C, tolerance 1e-5, split-step intensities: native 256^2, 3771 -> 3365 (1 mm slabs), 2691 -> 2427 (2 mm, 20 % structure), 1396 -> 1317 (2 mm, 0.2 W); Metal, 1619 -> 1451 (4 mm), 1147 -> 1121 (8 mm) (benchmarks/profiles/2026-12-22-start-order.md)
 
 
-TWO_BEAM_HISTORY = 1  # the same with two beams, so the start is linear, 2 x_n - x_(n-1). Operator calls of slabs 3 on with two earlier deviations (quadratic) against one (linear), Metal, M3 Max, SOLVE_TOLERANCE: 187,030 against 96,948 on the fit's plane two-beam cell (401 slabs, 768^2); 129,124 against 76,500 on a radial pair march (200 slabs, 2048 nodes) (benchmarks/profiles/2026-12-12-plane-metal-profile.md "Warm start"); 3316 against 2670 on slabs 0-39 of NLSE's vortex march, native (benchmarks/profiles/2026-12-22-start-order.md)
+TWO_BEAM_HISTORY = 1  # the same with two beams, so the start is at most linear (the order is picked per slab), 2 x_n - x_(n-1). Operator calls of slabs 3 on with two earlier deviations (quadratic) against one (linear), Metal, M3 Max, SOLVE_TOLERANCE: 187,030 against 96,948 on the fit's plane two-beam cell (401 slabs, 768^2); 129,124 against 76,500 on a radial pair march (200 slabs, 2048 nodes) (benchmarks/profiles/2026-12-12-plane-metal-profile.md "Warm start"); 3316 against 2670 on slabs 0-39 of NLSE's vortex march, native (benchmarks/profiles/2026-12-22-start-order.md)
 
 
-SCALED_START_MISS = 1e-4  # relative miss of the plain polynomial on the intensity sums, on this slab and on the last, above which the start is scaled by them (_start_coefficients): on the 5 W, -2.5 GHz NLSE march at sigma_vc = sigma_SE 2.5e-5 at slabs 4-19, where scaling costs 5 calls a slab, 1.7e-4 at 50-99, where it saves 8 (benchmarks/profiles/2026-12-03-march-growth.md)
+START_SCALE_RANGE = 3.0  # a scaled start takes S / S_k in [1/3, 3]: the largest S_k / S of the marches of benchmarks/profiles/2026-12-03-march-growth.md, 1.45 four slabs back at 1 W, times 2; outside it (a jump to another beam, a subnormal sum) the start is unscaled
 
 
-SUMS_HELD = 4  # intensity sums (_intensity_sum each) a SlabState keeps: its slab's and the 3 before it, for the quadratic's miss on the sums on this slab and on the last (_scalable); independent of EXTRAPOLATION_HISTORY, so the scaling rule and SCALED_START_MISS keep their 2026-12-03 calibration
+START_SAMPLE_RUNS = 257  # runs of consecutive entries _sample reads of a deviation, evenly spaced; a prime above any count of velocity classes and of ground populations (up to 145), so it never divides their product and the runs start at many places of the pixel axis, not all on the cell's edge
 
 
-START_SCALE_RANGE = 3.0  # a scaled start takes S / S_k in [1/3, 3]: the largest S_k / S of those marches, 1.45 four slabs back at 1 W, times 2; outside it (a jump to another beam, a subnormal sum) the start is unscaled
+START_SAMPLE_LENGTH = 16  # entries of a run, 4112 in all: the starts picked cost 0.93 to 1.03 times the operator calls of those picked on 1 entry in 64, and the pick no longer grows with the grid (10 marches, "metal", M3 Max, benchmarks/profiles/2026-12-23-start-pick.md)
+
+
+START_RULE_HISTORY = 2  # earlier deviations _best_start needs to judge a rule: with one, only the last deviation itself could be judged
 
 
 @dataclass(frozen=True)
@@ -200,6 +203,18 @@ class NonlocalMedium:
         return {**self.__dict__, "slabs": {}}
 
 
+class StartRule(NamedTuple):
+    """How a slab's start is formed from the deviations held.
+
+    Attributes:
+        order: Deviations combined, the newest first, 1 to 3 (_extrapolation_coefficients).
+        scaled: Whether the combination is scaled by the intensity sums (_start_coefficients).
+    """
+
+    order: int
+    scaled: bool
+
+
 class SlabState(NamedTuple):
     """Solution of one slab, reusable as the next slab's initial guess.
 
@@ -226,16 +241,19 @@ class SlabState(NamedTuple):
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY
             (TWO_BEAM_HISTORY with two beams), each in any form; chi_map starts the next slab from their extrapolation
             (see _start_coefficients).
-        intensity_sums: _intensity_sum of this slab and of the slabs before it, newest first, up
-            to SUMS_HELD (more than the deviations held, whether or not the history is cut):
-            the beams' power up to a constant of the grid (the sum of I over a plane window,
-            W/m^2; of r I over the radial nodes, W/m). () in a state built without them, whose
-            start is then unscaled (_start_coefficients).
+        intensity_sums: _intensity_sum of this slab and of the slabs before it, newest first,
+            one per deviation held (this slab's and one per history entry): the beams' power up
+            to a constant of the grid (the sum of I over a plane window, W/m^2; of r I over the
+            radial nodes, W/m). () in a state built without them, whose start is then unscaled
+            (_start_coefficients).
         trapping: The closed trapping rates of a trapped medium's slab (TrappingClosure), the
             next slab's start; None without trapping. restart() keeps its rates and
             Jacobian and zeroes its drift: no extrapolation spans the change of spacing.
         transfer: The closed excitation-transfer mean fields of the slab (TransferClosure), the
             next slab's start; restart() keeps its fields and zeroes its drift; None on a table without the transfer.
+        start_rule: The start that would have predicted this slab best (_best_start), used for
+            the next slab; None (fewer than two earlier deviations, or of another form) takes
+            the highest order, plain.
     """
 
     deviation: Array | np.ndarray | cuda.DeviceArray
@@ -244,6 +262,7 @@ class SlabState(NamedTuple):
     intensity_sums: tuple[float, ...] = ()
     trapping: "TrappingClosure | None" = None
     transfer: "TransferClosure | None" = None
+    start_rule: StartRule | None = None
 
     def restart(self) -> "SlabState":
         """This state as the first slab of a new evenly spaced sequence.
@@ -252,12 +271,12 @@ class SlabState(NamedTuple):
         the slab middles s/2, 3s/2, ..., the s/2 slab's state, before the 3s/2 slab takes it), so
         that no extrapolation spans the change. An empty history is a supported
         initial: chi_map starts the next slab from the deviation itself, then extrapolates
-        again as the new sequence's deviations accrue; the scaled start returns once SUMS_HELD
-        sums of the new sequence are held (_start_coefficients).
+        again as the new sequence's deviations accrue, and picks the rule again once two earlier
+        deviations of the new sequence can be judged (_best_start).
 
         Returns:
-            The state with no history and only its own slab's intensity sum (the older sums
-            belong to the old spacing); a trapped slab's closure keeps its rates and Jacobian
+            The state with no history, no start rule and only its own slab's intensity sum
+            (the older sums belong to the old spacing); a trapped slab's closure keeps its rates and Jacobian
             and loses its drift (TrappingClosure); a transfer closure keeps its fields and loses its drift (TransferClosure).
         """
         closure = (
@@ -273,6 +292,7 @@ class SlabState(NamedTuple):
         return self._replace(
             history=(),
             intensity_sums=self.intensity_sums[:1],
+            start_rule=None,
             trapping=closure,
             transfer=transfer,
         )
@@ -951,21 +971,6 @@ def _extrapolation_coefficients(count: int) -> tuple[float, ...]:
     return tuple(float((-1) ** k * math.comb(count, k + 1)) for k in range(count))
 
 
-def _plain_miss(coefficients: tuple[float, ...], sums: tuple[float, ...]) -> float:
-    """|S - sum_k c_k S_k| / S: the plain polynomial's relative miss on a slab's intensity sum.
-
-    Args:
-        coefficients: Plain c_k (_extrapolation_coefficients).
-        sums: S of the slab, then S_k of the slabs before it, newest first, at least one more
-            than the coefficients; positive.
-
-    Returns:
-        The miss relative to S.
-    """
-    guess = sum(c * x for c, x in zip(coefficients, sums[1:], strict=False))
-    return abs(sums[0] - guess) / sums[0]
-
-
 def _window_radius(grid: PlaneGrid | RadialGrid) -> np.ndarray:
     """Radius of the grid's window pixels, m, on the window's shape."""
     return np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
@@ -992,38 +997,34 @@ def _intensity_sum(grid: PlaneGrid | RadialGrid, *intensities) -> float:
         return float(sum(np.sum(_on_host(x)) for x in intensities))
 
 
-def _scalable(count: int, sums: tuple[float, ...]) -> bool:
-    """Whether the start of count deviations is scaled by the intensity sums (_start_coefficients).
+def _scalable(order: int, sums: tuple[float, ...]) -> bool:
+    """Whether a start of order deviations may be scaled by the intensity sums.
 
     Args:
-        count: Deviations combined.
-        sums: S of the slab to start, then the held S_k, newest first, at most SUMS_HELD of them.
+        order: Deviations combined.
+        sums: S of the slab to start, then the held S_k, newest first.
 
     Returns:
-        True with more than one deviation, SUMS_HELD sums held, S finite and positive, each S_k
-        within START_SCALE_RANGE of S (which also rejects a non-finite, negative, zero or
-        subnormal S_k, and bounds each coefficient by START_SCALE_RANGE times the plain one),
-        and the plain quadratic's miss on the sums above SCALED_START_MISS both on this slab
-        and on the last.
+        True with more than one deviation, a sum per deviation, S finite and positive, and each
+        S_k used within START_SCALE_RANGE of S (which also rejects a non-finite, negative, zero
+        or subnormal S_k, and bounds each coefficient by START_SCALE_RANGE times the plain one).
     """
-    intensity_sum = sums[0]
-    quadratic = _extrapolation_coefficients(SUMS_HELD - 1)
-    return (
-        count > 1
-        and len(sums) == SUMS_HELD + 1
-        and math.isfinite(intensity_sum)
-        and intensity_sum > 0
-        and all(
-            x <= START_SCALE_RANGE * intensity_sum <= START_SCALE_RANGE**2 * x
-            for x in sums[1:]
+    if order > 1 and len(sums) > order:
+        intensity_sum = sums[0]
+        return (
+            math.isfinite(intensity_sum)
+            and intensity_sum > 0
+            and all(
+                x <= START_SCALE_RANGE * intensity_sum <= START_SCALE_RANGE**2 * x
+                for x in sums[1 : order + 1]
+            )
         )
-        and min(_plain_miss(quadratic, sums), _plain_miss(quadratic, sums[1:]))
-        > SCALED_START_MISS
-    )
+    else:  # one deviation is the start itself; too few sums
+        return False
 
 
 def _start_coefficients(
-    count: int, intensity_sums: tuple[float, ...], intensity_sum: float
+    rule: StartRule, intensity_sums: tuple[float, ...], intensity_sum: float
 ) -> tuple[float, ...]:
     """Unscaled c_k, or c_k S / S_k (the same combination of deviations[k] / S_k, times S).
 
@@ -1031,36 +1032,129 @@ def _start_coefficients(
     deviations[k] / S_k is one map, so the scaled start is exact for any power drift, where the
     unscaled start of count deviations misses by ((1 - q) / q)^count of a deviation proportional
     to q^n, q the power ratio of consecutive slabs. On a saturated beam the deviation no
-    longer follows the power and the scaled start misses by that much on the other side. It is
-    taken only where the plain quadratic missed
-    the sums themselves by more than SCALED_START_MISS on this slab and on the last one: a
-    sustained decay, not a saturated beam losing little power (the 5 W march's slabs 4-19), nor
-    one uneven gap (NLSE's first slab middle, s / 2 after z = 0). One held deviation is never
-    scaled: the start is then that deviation itself, with no pass over it, and a march holds
-    one only on its first slab, where too few sums are held for the rule anyway. The sums are
-    _intensity_sum's, weighted by r on a radial grid: the unweighted sum of the nodes follows
-    the beam's shape near the axis, which fired the scaling on 179 of the 200 slabs of the
-    fit's radial pair march (76,500 operator calls against 48,567 with the weighted sum,
-    Metal, 2048 nodes, 2026-12-12).
+    longer follows the power and the scaled start misses by that much on the other side;
+    _best_start measures which was closer. The sums are _intensity_sum's, weighted by r on a
+    radial grid: the unweighted sum of the nodes follows the beam's shape near the axis.
 
     Args:
-        count: Deviations combined, the newest first (_extrapolation_coefficients).
+        rule: Deviations combined and whether they are scaled.
         intensity_sums: S_k of the slab of the newest deviation and of the slabs before it,
             newest first (SlabState.intensity_sums).
         intensity_sum: S of the slab to start.
 
     Returns:
-        The coefficients of the newest, second newest, ... deviation: scaled where _scalable,
-        else plain.
+        The coefficients of the newest, second newest, ... deviation: scaled where the rule
+        says so and _scalable allows, else plain.
     """
-    plain = _extrapolation_coefficients(count)
-    sums = (intensity_sum, *intensity_sums[:SUMS_HELD])
-    if _scalable(count, sums):
+    plain = _extrapolation_coefficients(rule.order)
+    sums = (intensity_sum, *intensity_sums)
+    if rule.scaled and _scalable(rule.order, sums):
         return tuple(
             c * intensity_sum / x for c, x in zip(plain, sums[1:], strict=False)
         )
-    else:  # one deviation, too few sums, a dark, non-finite or far slab, or no sustained decay
+    else:  # a plain rule, or sums that cannot scale it
         return plain
+
+
+def _start_terms(
+    initial: SlabState, held: int, intensity_sum: float
+) -> tuple[tuple, tuple[float, ...]]:
+    """The deviations a slab's start combines, newest first, and their coefficients.
+
+    Args:
+        initial: The previous slab's state.
+        held: _history_held of the medium.
+        intensity_sum: The started slab's _intensity_sum.
+
+    Returns:
+        The deviations of the state's start_rule (the highest order held, plain, without one)
+        and their coefficients.
+    """
+    deviations = _deviations(initial, held)
+    order, scaled = initial.start_rule or (len(deviations), False)
+    rule = StartRule(min(order, len(deviations)), scaled)
+    return deviations[: rule.order], _start_coefficients(
+        rule, initial.intensity_sums, intensity_sum
+    )
+
+
+def _sample(deviation: Array | np.ndarray | cuda.DeviceArray) -> np.ndarray:
+    """Evenly spaced runs of a deviation's entries, on the host.
+
+    Args:
+        deviation: A deviation of any form.
+
+    Returns:
+        (runs, length) float64 entries: START_SAMPLE_RUNS runs (fewer for a smaller array)
+        evenly spaced over the flat array, of START_SAMPLE_LENGTH entries (fewer where the runs would
+        overlap).
+    """
+    size = math.prod(deviation.shape)
+    runs = min(START_SAMPLE_RUNS, size)
+    spacing = size // runs
+    length = min(START_SAMPLE_LENGTH, spacing)
+    if isinstance(deviation, cuda.DeviceArray):
+        return cuda.copy_runs(deviation, runs, spacing, length)
+    else:
+        flat = np.asarray(deviation).reshape(-1)[: runs * spacing]
+        return flat.reshape(runs, spacing)[:, :length].astype(np.float64)
+
+
+def _start_miss(
+    solved: np.ndarray,
+    earlier: tuple[np.ndarray, ...],
+    coefficients: tuple[float, ...],
+) -> float:
+    """|solved - sum_k c_k earlier[k]|^2 over the samples.
+
+    Args:
+        solved: _sample of the solved slab's deviation.
+        earlier: _sample of the deviations before it, newest first, at least as many as the
+            coefficients.
+        coefficients: c_k of a start.
+
+    Returns:
+        The squared miss of the start on the sampled entries.
+    """
+    guess = sum(c * x for c, x in zip(coefficients, earlier, strict=False))
+    return float(np.sum((solved - guess) ** 2))
+
+
+def _best_start(
+    deviation: Array | np.ndarray | cuda.DeviceArray,
+    earlier: tuple,
+    sums: tuple[float, ...],
+) -> StartRule | None:
+    """The rule whose start would have come closest to a solved slab.
+
+    Args:
+        deviation: The solved slab's deviation.
+        earlier: The deviations before it, newest first.
+        sums: S of the solved slab, then of the earlier ones.
+
+    Returns:
+        The rule of the smallest miss on _sample's entries (the lower order, then plain, on a
+        tie); None with fewer than two earlier deviations, or if one has another type or shape.
+    """
+    if len(earlier) < START_RULE_HISTORY or any(
+        type(d) is not type(deviation) or d.shape != deviation.shape for d in earlier
+    ):
+        return None
+    else:
+        solved = _sample(deviation)
+        samples = tuple(_sample(d) for d in earlier)
+        rules = [
+            StartRule(order, scaled)
+            for order in range(1, len(earlier) + 1)
+            for scaled in (False, True)
+            if not scaled or _scalable(order, sums)
+        ]
+        return min(
+            rules,
+            key=lambda rule: _start_miss(
+                solved, samples, _start_coefficients(rule, sums[1:], sums[0])
+            ),
+        )
 
 
 def _extrapolate(
@@ -1136,15 +1230,21 @@ def _next_state(
 
     Returns:
         The SlabState, whose history is the initial state's deviations, newest first, up to
-        held (references to them, no copy), with the intensity sums of this
-        slab and of the slabs before it, newest first, up to SUMS_HELD.
+        held (references to them, no copy), with the intensity sums of this slab and of the
+        history's, and the start rule of the next slab (_best_start).
     """
     if initial is None:
         return SlabState(deviation, residual, (), (intensity_sum,))
     else:
-        history = _deviations(initial, held)[:held]
-        sums = initial.intensity_sums[: SUMS_HELD - 1]
-        return SlabState(deviation, residual, history, (intensity_sum, *sums))
+        earlier = _deviations(initial, held)
+        sums = (intensity_sum, *initial.intensity_sums[: held + 1])
+        return SlabState(
+            deviation,
+            residual,
+            earlier[:held],
+            sums[: held + 1],
+            start_rule=_best_start(deviation, earlier, sums),
+        )
 
 
 def _on_box(
@@ -1238,17 +1338,19 @@ def _native_initial(
 
     Returns:
         None without a state; the state's deviation packed (itself if it is a host packed
-        array) without a history; else sum_k c_k deviations[k]: a new array formed in one pass
+        array) for a start of one deviation; else sum_k c_k deviations[k]: a new array formed in one pass
         on the CPU library's threads, or a metal.Start (library.combine).
     """
     if initial is None:
         return None
     else:
-        deviations = _deviations(initial, _history_held(medium))
+        deviations, coefficients = _start_terms(
+            initial, _history_held(medium), intensity_sum
+        )
         return _library_start(
             library,
             tuple(_packed(medium, d, reduced) for d in deviations),
-            _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
+            coefficients,
         )
 
 
@@ -1294,18 +1396,20 @@ def _device_initial(
         reduced: The reduced slab solved (_window), None for the whole cell.
 
     Returns:
-        None without a state; the state's deviation itself without a history (uploaded if on
+        None without a state; the state's deviation itself for a start of one deviation (uploaded if on
         the host); else a new DeviceArray, sum_k c_k deviations[k] in one device pass
         (cuda.combine). Host deviations are uploaded for the pass and freed after it.
     """
     if initial is None:
         return None
     else:
-        deviations = _deviations(initial, _history_held(medium))
+        deviations, coefficients = _start_terms(
+            initial, _history_held(medium), intensity_sum
+        )
         return _library_start(
             cuda,
             tuple(_on_device(medium, d, reduced) for d in deviations),
-            _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
+            coefficients,
         )
 
 
@@ -1450,10 +1554,11 @@ def _jax_initial(
     if initial is None:
         return jnp.zeros(box)
     else:
-        deviations = _deviations(initial, _history_held(medium))
+        deviations, coefficients = _start_terms(
+            initial, _history_held(medium), intensity_sum
+        )
         return _extrapolate(
-            tuple(box_deviation(medium, d) for d in deviations),
-            _start_coefficients(len(deviations), initial.intensity_sums, intensity_sum),
+            tuple(box_deviation(medium, d) for d in deviations), coefficients
         )
 
 

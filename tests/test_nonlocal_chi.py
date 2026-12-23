@@ -73,13 +73,15 @@ from alkalichi.slab import (
     MAX_RESTARTS,
     RADIAL_THREADS,
     RESIDUAL_SLACK,
-    SCALED_START_MISS,
+    START_SAMPLE_LENGTH,
+    START_SAMPLE_RUNS,
     START_SCALE_RANGE,
-    SUMS_HELD,
     TWO_BEAM_HISTORY,
     SlabState,
+    StartRule,
     Transport,
     TrappingClosure,
+    _best_start,
     _deviations,
     _drive_norms,
     _extrapolate,
@@ -87,6 +89,7 @@ from alkalichi.slab import (
     _intensity_sum,
     _library_start,
     _next_state,
+    _sample,
     _slab_data,
     _solve,
     _start_coefficients,
@@ -229,13 +232,25 @@ BEAM_SUM = (
     5.0 / 100e-6**2
 )  # W/m^2, intensity summed over the window: 5 W on 100 um pixels, as NLSE's march
 ABSORBED_RATIO = 0.93  # power ratio of consecutive slabs of the 1 W, -2 GHz NLSE march at slab 5 (benchmarks/profiles/2026-12-03-march-growth.md)
-SATURATED_RATIO = 0.99  # that of a beam losing 1 % a slab: the plain polynomial misses its sums by 1e-6, under SCALED_START_MISS
 SUM_RTOL = (
     1e-14  # coefficients against their closed form: rounding of a few products of q
 )
 SUM_ATOL = (
     1e-15  # 1 - sum c_k of the plain start: rounding of 3 - 3 + 1, exact in binary
 )
+RISING_SUMS = (
+    125.0,
+    200.0,
+    320.0,
+)  # S, S / q, S / q^2 of a solved slab and the two before it at q = 5/8: exact in binary, both ratios within START_SCALE_RANGE
+BASIS = np.array(
+    [1.0, -2.0, 3.0, 5.0]
+)  # entries of a small deviation: integers, so polynomials in the slab index are exact
+SAMPLE_SHAPE = (
+    64,
+    4,
+    1001,
+)  # (V, g, P): V g a multiple of 64; P coprime to the runs' step of 4 pixels, so no run repeats a pixel
 CUT_PIXELS = 1  # pixels cut off the last box axis of the wrong-shape state
 POWER_SUM_RTOL = 1e-3  # _intensity_sum of two Gaussians of one power, waists WAIST and 2 WAIST, on RADIAL: 2.2e-4 apart (r-weighted quadrature, measured 2026-12-12, M3 Max); their unweighted sums are in the ratio 0.504
 SHAPE_RATIO_ATOL = 0.01  # the unweighted sums' ratio is 0.504, measured 2026-12-12
@@ -556,10 +571,10 @@ def test_absorbed_slab_converges_from_the_bright_slabs_state(method, grid, ratio
 def test_extrapolation_is_exact_on_polynomials(extrapolator):
     """Count deviations on a polynomial of degree count - 1 in k extrapolate to its next value.
 
-    Counts 1 to 3: _scalable still takes the quadratic's miss on the sums (SUMS_HELD - 1).
+    Counts 1 to 3, the orders a state's history allows.
     """
     module, extrapolate = extrapolator
-    for count in range(1, SUMS_HELD):
+    for count in range(1, EXTRAPOLATION_HISTORY + 2):
         values = np.polynomial.polynomial.polyval(
             np.arange(count + 1), POLYNOMIAL[:count]
         )
@@ -591,20 +606,24 @@ def _absorbed_sums(ratio: float, count: int) -> tuple[float, ...]:
     ),
 )  # c_k S / S_k with S_k = S / q^(k+1)
 def test_start_coefficients_scale_by_the_intensity_sums_or_fall_back(count, expected):
-    """c_k q^(k+1) on a sustained decay with every sum held, finite, positive and in range.
+    """c_k q^(k+1) on a scaled rule with a sum per deviation, finite, positive and in range.
 
-    Else, and for a single deviation (the start is then the deviation itself), the unscaled c_k.
+    Else, on a plain rule, and for a single deviation (the start is then the deviation
+    itself), the unscaled c_k.
     """
     plain = _extrapolation_coefficients(count)
-    held = _absorbed_sums(ABSORBED_RATIO, SUMS_HELD)
-    scaled = _start_coefficients(count, held, BEAM_SUM)
+    rule = StartRule(count, True)
+    held = _absorbed_sums(ABSORBED_RATIO, count)
+    scaled = _start_coefficients(rule, held, BEAM_SUM)
     np.testing.assert_allclose(scaled, expected, rtol=SUM_RTOL)
-    assert _start_coefficients(1, held, BEAM_SUM) == _extrapolation_coefficients(1)
+    assert _start_coefficients(StartRule(count, False), held, BEAM_SUM) == plain
+    assert _start_coefficients(
+        StartRule(1, True), held, BEAM_SUM
+    ) == _extrapolation_coefficients(1)
     dark, far = 0.0, BEAM_SUM * START_SCALE_RANGE**2
     fallbacks = {
         "no sums": ((), BEAM_SUM),
-        "a sum short": (held[: SUMS_HELD - 1], BEAM_SUM),
-        "saturated": (_absorbed_sums(SATURATED_RATIO, SUMS_HELD), BEAM_SUM),
+        "a sum short": (held[: count - 1], BEAM_SUM),
         "dark slab": ((held[0], dark, *held[2:]), BEAM_SUM),
         "negative": ((held[0], -held[1], *held[2:]), BEAM_SUM),
         "inf": ((held[0], math.inf, *held[2:]), BEAM_SUM),
@@ -614,78 +633,117 @@ def test_start_coefficients_scale_by_the_intensity_sums_or_fall_back(count, expe
         "dark next": (held, dark),
     }
     for name, (sums, next_sum) in fallbacks.items():
-        assert _start_coefficients(count, sums, next_sum) == plain, name
+        assert _start_coefficients(rule, sums, next_sum) == plain, name
 
 
-def test_start_is_scaled_only_on_a_decay_of_this_slab_and_the_last():
-    """A large miss of the plain quadratic on one of the two slabs and none on the other: plain.
-
-    Held sums constant at BEAM_SUM: the quadratic misses the last slab by 0 and a slab of
-    q BEAM_SUM by 1 - q. Held sums constant but the newest, q BEAM_SUM: it misses the last slab
-    by (1 - q) / q and hits 3 q - 2 of BEAM_SUM exactly. Both misses exceed SCALED_START_MISS.
-    """
-    count = EXTRAPOLATION_HISTORY + 1
-    plain = _extrapolation_coefficients(count)
-    steady = (BEAM_SUM,) * SUMS_HELD
-    dropped = (ABSORBED_RATIO * BEAM_SUM, *steady[1:])
-    for sums, next_sum in (
-        (steady, ABSORBED_RATIO * BEAM_SUM),
-        (dropped, (3 * ABSORBED_RATIO - 2) * BEAM_SUM),
-    ):
-        assert _start_coefficients(count, sums, next_sum) == plain
-    assert 1 - ABSORBED_RATIO > SCALED_START_MISS
-
-
-def test_restart_drops_the_history_and_waits_for_a_new_sequence_of_sums():
+def test_restart_drops_the_history_and_the_rule():
     """A restarted state starts from its deviation alone, with only its own slab's sum.
 
-    Marching on from it at a sustained decay q, the start is scaled once SUMS_HELD sums of the
-    new sequence are held (the fourth slab after the restart), not before.
+    Marching on from it, the rule is None after one more slab (one earlier deviation) and set
+    after two.
     """
     deviation = np.ones(2)
     state = SlabState(
         deviation,
         0.0,
         (deviation,) * EXTRAPOLATION_HISTORY,
-        _absorbed_sums(ABSORBED_RATIO, SUMS_HELD),
+        _absorbed_sums(ABSORBED_RATIO, EXTRAPOLATION_HISTORY + 1),
+        start_rule=StartRule(2, True),
     )
     restarted = state.restart()
     assert _deviations(restarted, EXTRAPOLATION_HISTORY) == (deviation,)
     assert restarted.intensity_sums == state.intensity_sums[:1]
-    scaled = []
-    for slab in range(SUMS_HELD):
-        intensity_sum = BEAM_SUM * ABSORBED_RATIO**slab
-        count = len(_deviations(restarted, EXTRAPOLATION_HISTORY))
-        coefficients = _start_coefficients(
-            count, restarted.intensity_sums, intensity_sum
-        )
-        scaled.append(coefficients != _extrapolation_coefficients(count))
+    assert restarted.start_rule is None
+    rules = []
+    for slab in range(2):
         restarted = _next_state(
-            restarted, deviation, 0.0, intensity_sum, EXTRAPOLATION_HISTORY
+            restarted,
+            deviation,
+            0.0,
+            BEAM_SUM * ABSORBED_RATIO**slab,
+            EXTRAPOLATION_HISTORY,
         )
-    assert scaled == [False] * (SUMS_HELD - 1) + [True]
+        rules.append(restarted.start_rule)
+    assert rules[0] is None
+    assert rules[1] is not None
 
 
 @pytest.mark.parametrize("count", (TWO_BEAM_HISTORY + 1, EXTRAPOLATION_HISTORY + 1))
 def test_scaled_start_misses_a_saturated_deviation_by_the_closed_form(count):
-    """Saturation, a constant deviation: the unscaled start is exact, the scaled one misses.
+    """Saturation, a constant deviation: the plain start is exact, the scaled one misses.
 
-    sum_k c_k q^(k+1) = 1 - (1 - q)^count of the constant, count deviations combined. On the 1 W march's
-    decay the sums pass SCALED_START_MISS and the start is scaled, so it misses; on a beam losing
-    1 % a slab they do not, and the start is plain, so it is exact.
+    sum_k c_k q^(k+1) = 1 - (1 - q)^count of the constant, count deviations combined.
     """
-    for ratio, miss in (
-        (ABSORBED_RATIO, (1 - ABSORBED_RATIO) ** count),
-        (SATURATED_RATIO, 0.0),
-    ):
-        sums = _absorbed_sums(ratio, SUMS_HELD)
-        coefficients = _start_coefficients(count, sums, BEAM_SUM)
+    sums = _absorbed_sums(ABSORBED_RATIO, count)
+    for scaled, miss in ((True, (1 - ABSORBED_RATIO) ** count), (False, 0.0)):
+        coefficients = _start_coefficients(StartRule(count, scaled), sums, BEAM_SUM)
         assert 1 - sum(coefficients) == pytest.approx(miss, rel=SUM_RTOL, abs=SUM_ATOL)
-    absorbed = _absorbed_sums(ABSORBED_RATIO, SUMS_HELD)
-    assert (1 - ABSORBED_RATIO) ** (
-        SUMS_HELD - 1
-    ) > SCALED_START_MISS  # the sums' own plain miss, scaled
-    assert absorbed[-1] < START_SCALE_RANGE * BEAM_SUM
+
+
+def _polynomial_deviations(degree: int) -> list[np.ndarray]:
+    """Deviations of a polynomial of `degree` in the slab index times BASIS.
+
+    They are of consecutive slabs: the EXTRAPOLATION_HISTORY + 1 a start may combine, and the next.
+    """
+    return [
+        BASIS * np.polyval(POLYNOMIAL[: degree + 1][::-1], n)
+        for n in range(EXTRAPOLATION_HISTORY + 2)
+    ]
+
+
+@pytest.mark.parametrize("degree", (0, 1, 2))
+def test_best_start_takes_the_order_of_a_polynomial_march(degree):
+    """Deviations of a degree in the slab index at constant sums: order degree + 1, plain.
+
+    With the two earlier deviations of a two-beam history the order is at most 2.
+    """
+    *earlier, solved = _polynomial_deviations(degree)
+    sums = (BEAM_SUM,) * 4
+    newest_first = tuple(earlier[::-1])
+    assert _best_start(solved, newest_first, sums) == StartRule(degree + 1, False)
+    two_beam = _best_start(solved, newest_first[:2], sums[:3])
+    assert two_beam == StartRule(min(degree + 1, 2), False)
+
+
+def test_best_start_scales_deviations_proportional_to_the_sums():
+    """Deviations proportional to sums falling as q: a scaled start of order 2 is exact."""
+    solved, *earlier = (BASIS * x for x in RISING_SUMS)
+    assert _best_start(solved, tuple(earlier), RISING_SUMS) == StartRule(2, True)
+
+
+@pytest.mark.parametrize("bad", (0.0, BEAM_SUM * START_SCALE_RANGE**2))
+def test_best_start_stays_plain_without_usable_sums(bad):
+    """A dark sum, or one out of START_SCALE_RANGE: no scaled rule is judged."""
+    solved, *earlier = (BASIS * x for x in RISING_SUMS)
+    sums = (BEAM_SUM, bad, BEAM_SUM)
+    assert not _best_start(solved, tuple(earlier), sums).scaled
+
+
+def test_best_start_needs_two_earlier_deviations_of_the_same_form():
+    """None with one earlier deviation, or with one of another shape."""
+    sums = (BEAM_SUM,) * 3
+    assert _best_start(BASIS, (BASIS,), sums[:2]) is None
+    assert _best_start(BASIS, (BASIS, BASIS[:-1]), sums) is None
+
+
+def test_sample_runs_spread_over_the_pixels():
+    """The runs' first entries take distinct pixels leaving no gap above P / runs + 1.
+
+    An array of fewer entries than runs is returned whole.
+    """
+    pixels = SAMPLE_SHAPE[-1]
+    deviation = np.broadcast_to(np.arange(pixels, dtype=np.float64), SAMPLE_SHAPE)
+    sample = _sample(deviation)
+    assert sample.shape == (
+        START_SAMPLE_RUNS,
+        min(START_SAMPLE_LENGTH, deviation.size // START_SAMPLE_RUNS),
+    )
+    firsts = np.unique(sample[:, 0])
+    assert firsts.size == START_SAMPLE_RUNS
+    gaps = np.diff(np.concatenate(([0.0], firsts, [pixels])))
+    assert gaps.max() <= math.ceil(pixels / START_SAMPLE_RUNS + 1)
+    small = np.arange(START_SAMPLE_RUNS - 1, dtype=np.float32)
+    np.testing.assert_array_equal(_sample(small).ravel(), small)
 
 
 def _counted_start(medium, intensity, initial):
@@ -696,20 +754,20 @@ def _counted_start(medium, intensity, initial):
     return chi, state, convolutions, np.asarray(call.arguments["initial"])
 
 
-def _start_error(start, state, held, intensity_sum) -> float:
-    """Relative error of start against sum_k c_k s_(n-k) over `held` earlier deviations (max norms).
+def _start_error(start, state, rule, intensity_sum) -> float:
+    """Relative error of start against sum_k c_k s_(n-k) of the rule's deviations (max norms).
 
     Args:
         start: The start chi_map handed its solver.
         state: The state it started from.
-        held: Earlier deviations of the state combined.
+        rule: StartRule of the start.
         intensity_sum: The started slab's _intensity_sum: c_k from _start_coefficients.
 
     Returns:
         max |start - expected| / max |expected|.
     """
-    deviations = (state.deviation, *state.history[:held])
-    coefficients = _start_coefficients(held + 1, state.intensity_sums, intensity_sum)
+    deviations = (state.deviation, *state.history[: rule.order - 1])
+    coefficients = _start_coefficients(rule, state.intensity_sums, intensity_sum)
     expected = sum(
         c * np.asarray(d) for c, d in zip(coefficients, deviations, strict=True)
     )
@@ -757,20 +815,20 @@ def test_radial_march_extrapolates_the_initial_guess():
     reference, _, cold = _convolutions(counting, last, None)
     counts = []
     for held in range(EXTRAPOLATION_HISTORY + 1):
-        cut = state._replace(history=state.history[:held])
+        cut = state._replace(history=state.history[:held], start_rule=None)
         chi, _, convolutions, start = _counted_start(counting, last, cut)
-        assert _start_error(start, state, held, intensity_sum) <= START_RTOL
+        rule = StartRule(held + 1, False)
+        assert _start_error(start, state, rule, intensity_sum) <= START_RTOL
         np.testing.assert_allclose(
             np.asarray(chi), np.asarray(reference), rtol=WARM_RTOL
         )
         counts.append(convolutions)
     previous, *extrapolated = counts
     assert max(extrapolated) < previous < cold
-    longer = state._replace(history=(*state.history, state.deviation))
+    longer = state._replace(history=(*state.history, state.deviation), start_rule=None)
     *_, start = _counted_start(counting, last, longer)
-    assert (
-        _start_error(start, state, EXTRAPOLATION_HISTORY, intensity_sum) <= START_RTOL
-    )
+    rule = StartRule(EXTRAPOLATION_HISTORY + 1, False)
+    assert _start_error(start, state, rule, intensity_sum) <= START_RTOL
 
 
 WEAK_DRIVE = (

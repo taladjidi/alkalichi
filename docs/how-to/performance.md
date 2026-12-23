@@ -216,17 +216,20 @@ about 5/8: 1.6 to 1.7 times faster cold on the CPU at 128² to 512² (Ryzen 3 41
 
 ### Pass the state from slab to slab
 
-With `initial=state`, the solve starts from the last three solutions (the last two with two
-beams) extrapolated one slab ahead ({doc}`nonlocal-slab`). The start is formed in one threaded pass of the library (on
-the GPU with `"cuda"`).
+With `initial=state`, each slab starts from one, two or three (at most two with two beams) of
+the last solutions extrapolated one slab ahead, plain or scaled by the intensity sums: the
+choice that would have come closest to the slab just solved, on a sample of its entries; the
+first slabs take the highest order held ({doc}`nonlocal-slab`). The start is formed in one
+threaded pass of the library (on the GPU with `"cuda"`).
 
-The extrapolation assumes evenly spaced slabs. Where the intensity sums show a sustained
-decay it is scaled by them, which cuts the growth absorption causes along $z$: on NLSE's
-200-slab march ([`examples/alkalichi_vapour.py`](https://github.com/taladjidi/NLSE/blob/b23c3c8/examples/alkalichi_vapour.py)
-at NLSE b23c3c8, run over 20 cm, 128² and 256², native, M3 Max) the
-calls per slab at slabs 150–200 go from 112 to 64–65 at 1 W, −2 GHz and from 76–80 to
-56–59 at 5 W, −2.5 GHz, for 11 774–11 893 calls in all against 19 250–19 392 at 1 W and
-9 770–10 038 against 12 261–12 478 at 5 W (`benchmarks/profiles/2026-12-03-march-growth.md`).
+The extrapolation assumes evenly spaced slabs. Scaling by the sums cuts the growth absorption
+causes along $z$. Measured with the earlier rule of 2026-12-03 (scaled where the sums showed a
+sustained decay), on NLSE's 200-slab march
+([`examples/alkalichi_vapour.py`](https://github.com/taladjidi/NLSE/blob/b23c3c8/examples/alkalichi_vapour.py)
+at NLSE b23c3c8, run over 20 cm, 128² and 256², native, M3 Max): the calls per slab at slabs
+150–200 went from 112 to 64–65 at 1 W, −2 GHz and from 76–80 to 56–59 at 5 W, −2.5 GHz, for
+11 774–11 893 calls in all against 19 250–19 392 at 1 W and 9 770–10 038 against
+12 261–12 478 at 5 W (`benchmarks/profiles/2026-12-03-march-growth.md`).
 
 ### Loosen or tighten the tolerance
 

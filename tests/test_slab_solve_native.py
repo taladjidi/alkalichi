@@ -38,8 +38,8 @@ from alkalichi.slab import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     RESIDUAL_SLACK,
-    SUMS_HELD,
     SlabState,
+    StartRule,
     _on_rows,
     _slab,
     _slab_data,
@@ -546,21 +546,21 @@ def _in_layout(medium, deviation, method):
             return reduced.restrict(box)
 
 
-def _expected_start(medium, state, held, method, intensity_sum):
-    """sum_k c_k s_(n-k) over the state's deviation and its first `held` earlier ones.
+def _expected_start(medium, state, rule, method, intensity_sum):
+    """sum_k c_k s_(n-k) over the state's deviations that the rule combines.
 
     Args:
         medium: The plane medium of the march.
         state: The state started from.
-        held: Earlier deviations of the state combined.
+        rule: StartRule of the start.
         method: Layout of the result (_in_layout).
         intensity_sum: The started slab's _intensity_sum: c_k from _start_coefficients.
 
     Returns:
         The start formed in NumPy, in float64 (from float32 "metal" deviations too).
     """
-    deviations = (state.deviation, *state.history[:held])
-    coefficients = _start_coefficients(held + 1, state.intensity_sums, intensity_sum)
+    deviations = (state.deviation, *state.history[: rule.order - 1])
+    coefficients = _start_coefficients(rule, state.intensity_sums, intensity_sum)
     return _host_sum(coefficients, [_in_layout(medium, d, method) for d in deviations])
 
 
@@ -612,9 +612,9 @@ def _chi_map_start(medium, intensity, state, method):
 def test_march_extrapolates_the_initial_guess(methods, slab_pixels):
     """chi_map starts from the extrapolation; it beats the last deviation; chi stays the cold chi.
 
-    The 5th slab is started from the state cut to each count of earlier deviations up to EXTRAPOLATION_HISTORY: each start is the
-    NumPy sum (_expected_start), each extrapolated start takes fewer operator calls than the last deviation alone, and the cut
-    state keeps every intensity sum. At a 1 % loss a slab the start is unscaled.
+    The 5th slab is started from the state with each plain rule in turn, its history whole: each start is the
+    NumPy sum (_expected_start), each extrapolated start takes fewer operator calls than the last deviation alone, and the
+    solved slab keeps the intensity sums of the deviations it holds.
     """
     medium, radius = plane_medium(slab_pixels)
     *earlier, last = (
@@ -625,16 +625,20 @@ def test_march_extrapolates_the_initial_guess(methods, slab_pixels):
     for intensity, method in zip(earlier, methods, strict=False):
         _, state = chi_map(medium, intensity, state, method=method)
     assert len(state.history) == EXTRAPOLATION_HISTORY
-    assert len(state.intensity_sums) == SUMS_HELD
+    assert len(state.intensity_sums) == EXTRAPOLATION_HISTORY + 1
     method = methods[-1]
     intensity_sum = float(np.sum(np.asarray(last)))
     calls = []
-    for held in range(EXTRAPOLATION_HISTORY + 1):
-        cut = state._replace(history=state.history[:held])
-        chi, solved, start = _chi_map_start(medium, last, cut, method)
-        expected = _expected_start(medium, state, held, method, intensity_sum)
+    for order in range(1, EXTRAPOLATION_HISTORY + 2):
+        rule = StartRule(order, False)
+        ruled = state._replace(start_rule=rule)
+        chi, solved, start = _chi_map_start(medium, last, ruled, method)
+        expected = _expected_start(medium, state, rule, method, intensity_sum)
         assert np.abs(start - expected).max() <= START_RTOL * np.abs(expected).max()
-        assert solved.intensity_sums == (intensity_sum, *state.intensity_sums[:-1])
+        assert solved.intensity_sums == (
+            intensity_sum,
+            *state.intensity_sums[:EXTRAPOLATION_HISTORY],
+        )
         packed = _in_layout(medium, start, "native")
         calls.append(_solve(medium, last, packed).operator_calls)
     previous, *extrapolated = calls
@@ -1143,7 +1147,8 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result(slab_p
     """chi_map writes each slab's solution over the start it formed, never over a state.
 
     The start from ak_combine costs the operator calls, and gives the chi, of the NumPy start
-    sum_k c_k s_k (_expected_start), up to its rounding.
+    sum_k c_k s_k (_expected_start), up to its rounding. A start of order 1 with a history held is the
+    last deviation itself, which is not written either.
     """
     medium, radius = plane_medium(slab_pixels)
     *earlier, last = (
@@ -1158,21 +1163,26 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result(slab_p
             states.append(state)
             kept.append(tuple(np.array(a) for a in _arrays(state)))
         chi, _ = chi_map(medium, last, state, method="native")
+        ruled = state._replace(start_rule=StartRule(1, False))
+        chi_map(medium, last, ruled, method="native")
     for held, copies in zip(states, kept, strict=True):
         for array, copied in zip(_arrays(held), copies, strict=True):
             np.testing.assert_array_equal(array, copied)
-    (cold, _), (own, from_own), *extrapolated = calls
+    (cold, _), (own, from_own), *extrapolated, (single, from_single) = calls
     assert cold is None
     assert own is states[0].deviation
     assert from_own.deviation is not own
+    assert single is state.deviation
+    assert from_single.deviation is not single
     for start, solution in extrapolated:  # extrapolated: new arrays
         assert solution.deviation is start
     intensity_sum = float(np.sum(last))
+    assert state.start_rule is not None  # the rule chi_map took
     numpy_start = _expected_start(
-        medium, state, EXTRAPOLATION_HISTORY, "native", intensity_sum
+        medium, state, state.start_rule, "native", intensity_sum
     )
     reference = _solve(medium, last, numpy_start)
-    assert calls[-1][1].operator_calls == reference.operator_calls
+    assert extrapolated[-1][1].operator_calls == reference.operator_calls
     assert chi_error(chi, reference.chi, medium.chi_zero) <= START_CHI_RTOL
 
 
