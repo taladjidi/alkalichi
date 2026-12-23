@@ -30,7 +30,7 @@ double radial_dwell_time(const CudaSlab& s, cudaStream_t stream, const double* i
                          int32_t threads);
 // Every class of a prepared radial slab in T (float for AK_F32 and AK_MIXED, double for AK_F64):
 // warm from `initial` (device [V][g][P], or null for 0), delta = M y into `deviation` (device),
-// each class with drive checked in float64 and corrected up to RADIAL_REFINEMENTS times.
+// each class with drive checked in float64 and corrected up to MAX_CORRECTIONS times.
 // wide_drive: the device drive_table. Marks the clock STAGE_PUMP for the cycles, STAGE_DRAIN for
 // the checks, STAGE_SETUP for the rest. Failure{AK_E_SHAPE} for restart above RADIAL_RESTART,
 // Failure{AK_E_LAPACK} for a singular coarse block.

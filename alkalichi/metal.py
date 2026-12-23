@@ -779,11 +779,10 @@ def slab_fine_chi_device(
     """
     shape = slab_shape(slab_id)
     fine_shape = (
+        *shape.intensity_shape[:-2],
         factors[0] * shape.window_shape[0],
         factors[1] * shape.window_shape[1],
     )
-    if len(shape.node_shape) > 1:  # two intensity axes
-        fine_shape = (len(shape.node_shape), *fine_shape)
     _check_device_buffer(
         intensity, np.dtype(np.float64).itemsize * int(np.prod(fine_shape)), "intensity"
     )
@@ -791,8 +790,6 @@ def slab_fine_chi_device(
         raise TypeError(
             f"deviation must be a MetalBuffer, got {type(deviation).__name__}"
         )
-    if not isinstance(chi, MetalBuffer):
-        raise TypeError(f"chi must be a MetalBuffer, got {type(chi).__name__}")
     packed = shape.n_velocity * shape.n_ground * shape.pixels
     if deviation.nbytes == np.dtype(np.float32).itemsize * packed:
         state = np.float32

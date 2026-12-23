@@ -101,23 +101,6 @@ def reduced_f_ratio(
     return (-1) ** phase * weight * six_j
 
 
-def _zeeman_ratio(f: int, m: int, fp: int, mp: int, q: int, reduced: float) -> float:
-    """Zeeman dipole element in units of <J||er||J'> (Steck eq. 35, written as <F' m' 1 q | F m>).
-
-    Args:
-        f: Ground total angular momentum F.
-        m: Ground magnetic quantum number m.
-        fp: Excited total angular momentum F'.
-        mp: Excited magnetic quantum number m'.
-        q: Spherical dipole component, -1, 0 or 1.
-        reduced: Reduced hyperfine ratio from reduced_f_ratio.
-
-    Returns:
-        The dimensionless dipole element.
-    """
-    return reduced * clebsch_gordan(fp, 1, f, mp, q, m)
-
-
 def _check_choice(what: str, value: object, allowed: tuple[str, ...]) -> None:
     """Raises ValueError unless value is one of the allowed choices."""
     if value not in allowed:
@@ -172,11 +155,15 @@ def _red_matrix(
 def _zeeman_block(
     ground: list[Level], excited: list[Level], red: np.ndarray, q: int
 ) -> np.ndarray:
-    """Returns the (n_ground, n_excited) Zeeman dipole block for component q."""
+    """Returns the (n_ground, n_excited) Zeeman dipole block for component q.
+
+    Elements in units of <J||er||J'>: the reduced hyperfine ratio times <F' m' 1 q | F m>
+    (Steck eq. 35).
+    """
     return np.array(
         [
             [
-                _zeeman_ratio(g.f, _m_of(g), e.f, _m_of(e), q, red[i, k])
+                red[i, k] * clebsch_gordan(e.f, 1, g.f, _m_of(e), q, _m_of(g))
                 for k, e in enumerate(excited)
             ]
             for i, g in enumerate(ground)

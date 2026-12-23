@@ -32,7 +32,6 @@ import os
 import platform
 import time
 
-import numpy as np
 from alkalichi import cuda, metal, native
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
@@ -43,9 +42,8 @@ from alkalichi.slab import (
     KRYLOV_DIMENSION,
     RESIDUAL_SLACK,
     SlabState,
-    _device_initial,
+    _initial,
     _intensity_sum,
-    _native_initial,
     _slab,
     _window,
 )
@@ -59,11 +57,11 @@ from bench_slab_stages import (
     WAIST,
     WINDOW,
     GpuPeak,
+    _beam,
     _gpu_used,
     _medium,
     _native_solve,
     _significant,
-    gaussian_intensity,
     peak_rss_bytes,
 )
 
@@ -76,9 +74,9 @@ GUESSES = (
     "quadratic",
 )  # start from 0, 1, 2 earlier deviations held
 STARTS = {
-    "native": _native_initial,
-    "cuda": _device_initial,
-    "metal": functools.partial(_native_initial, library=metal),
+    "native": functools.partial(_initial, library=native),
+    "cuda": functools.partial(_initial, library=cuda),
+    "metal": functools.partial(_initial, library=metal),
 }  # per method, how chi_map forms the start from a state
 
 
@@ -114,12 +112,6 @@ def _arguments() -> argparse.Namespace:
         "--certify", action="store_true", help="cuda: certify every class in float64"
     )
     return parser.parse_args()
-
-
-def _intensity(grid, power: float, waist: float) -> np.ndarray:
-    """Gaussian beam 2 P / (pi w^2) exp(-2 r^2 / w^2) on the window, W/m^2."""
-    radius_squared = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
-    return gaussian_intensity(radius_squared, power, waist)
 
 
 def _timed(
@@ -191,15 +183,7 @@ def main() -> None:
     elif args.method == "cuda":
         cuda.configure(certify=args.certify)
     pixel = WINDOW * PIXEL / args.window
-    medium, _ = _medium(
-        argparse.Namespace(
-            radial=0,
-            window=args.window,
-            pixel=pixel,
-            dtype="float64",
-            full_table=args.full_table,
-        )
-    )
+    medium, _ = _medium(args.window, pixel, full_table=args.full_table)
     grid = medium.grid
     if args.whole_cell:
         medium.slabs["window"] = None
@@ -215,7 +199,7 @@ def main() -> None:
     for slab in range(args.slabs):
         power = args.power * args.power_drift**slab
         waist = WAIST * args.waist_drift**slab
-        intensity = _intensity(grid, power, waist)
+        intensity = _beam(grid, power, waist)
         # while the history is still filling, no guesses are measured
         if state is not None and len(state.history) == EXTRAPOLATION_HISTORY:
             rows.append({

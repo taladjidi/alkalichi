@@ -16,7 +16,8 @@
 
 #include "slab_pixel.h"
 
-// G and WINDOW: benchmarks/profiles/2026-12-05-chi-maps.md L274.
+// G and WINDOW: benchmarks/profiles/2026-12-05-chi-maps.md "Levers, ranked by gain on an
+// NLSE (warm) slab".
 constexpr int G = 10;                       // ground states of the two-beam slab
 constexpr int64_t WINDOW = 256;             // window side [pixels]
 constexpr int64_t PIXELS = WINDOW * WINDOW; // pixels per sweep

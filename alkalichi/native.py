@@ -7,10 +7,11 @@ NumPy and handed to ak_plan_create.
 The pole kernels need an even-to-odd coupling of rank r >= `min_rank()` (MIN_RANK = 1 in
 native/cpu/checks.cpp): a basis whose light couples no level (r = 0) has no pole. `poles`, `table`,
 `pole_sums`, `pole_sums_jvp` and `pole_susceptibility` raise ValueError below it.
-`slab_create`, `slab_prepare`, `slab_apply`, `slab_solve` and `slab_destroy` wrap the tier-2 plane
-slab operator (ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and `unpack`;
-alkalichi.cuda wraps the CUDA library's through the same private helpers. `combine` forms a linear
-combination of host arrays on the library's threads (ak_combine), as a march start.
+`slab_create`, `slab_prepare`, `slab_apply`, `slab_solve` and `slab_destroy` wrap the tier-2 plane or
+radial slab operator (ak_slab_* in backend.h), on vectors packed on the cell mask by `pack` and
+`unpack`; alkalichi.metal and alkalichi.cuda wrap theirs through the same private helpers.
+`combine` forms a linear combination of host arrays on the library's threads (ak_combine), as a
+march start.
 `cylinder_flux` is the line quadrature of trapping.cylinder_operator (ak_cylinder_flux).
 """
 
@@ -54,13 +55,13 @@ if TYPE_CHECKING:
 
 # threads; one per CPU this process may run on (affinity; os.cpu_count before Python 3.13)
 N_THREADS = getattr(os, "process_cpu_count", os.cpu_count)() or 1
-ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15 (Note 5)
+ID_RTOL = 1e-12  # relative; ID residual measured 8.3e-15
 LIBRARY = "_alkalichi_cpu"  # CMake target, PREFIX ""
 FFI_TABLE = "alkalichi_cpu_table"  # XLA FFI handler symbol in native/cpu/ffi.cpp
-FFI_TABLE_JVP = "alkalichi_cpu_table_jvp"  # its tangent variant (N5), same file
+FFI_TABLE_JVP = "alkalichi_cpu_table_jvp"  # its tangent variant, same file
 FFI_PUMPING = "alkalichi_cpu_pumping"  # batched pumping elimination (native/cpu/pumping.cpp), same file
 LIBRARY_SUFFIXES = (".so", ".dylib")  # Linux, macOS
-REFLECTION_RTOL = 1e-12  # relative; commutation measured 4.3e-17 (cpu.md rev4)
+REFLECTION_RTOL = 1e-12  # relative; commutation measured 4.3e-17
 LAPACK_ROUTINES = (
     "dgeev",
     "zgetrf",
@@ -104,9 +105,7 @@ MATRIX_NDIM = 2  # theta is [B, N_TERMS]
 TENSOR_NDIM = 3  # dtheta is [n_dir, B, N_TERMS]
 PRECISIONS = {"float64": 0, "float32": 1}  # ak_precision AK_F64, AK_F32 in backend.h
 DEAD_DEGREE = 1 << 30  # sentinel degree of eliminated states in min_degree_order
-LIVE_PER_ACCUMULATOR = (
-    2  # live values per readout accumulator (order4.py live-set model)
-)
+LIVE_PER_ACCUMULATOR = 2  # live values per readout accumulator
 SLAB_STAGES = 3  # AK_SLAB_STAGES in backend.h: stage_ms entries of ak_slab_apply
 SLAB_TABLE_NDIM = 4  # generator node table [n_nodes, V, g, g]
 SLAB_MAX_LEVELS = 16  # AK_SLAB_MAX_LEVELS in backend.h: convolution levels
@@ -120,9 +119,7 @@ HODLR_HALVES = (
 SLAB_SOLVE_STAGES = (
     6  # AK_SLAB_SOLVE_STAGES in backend.h: stage_ms entries of ak_slab_solve
 )
-COMBINE_MAX_TERMS = (
-    4  # AK_COMBINE_MAX_TERMS in backend.h: arrays of one combine (native or cuda)
-)
+COMBINE_MAX_TERMS = 4  # AK_COMBINE_MAX_TERMS in backend.h: arrays of one combine (native, metal or cuda)
 SPLINE_TERMS = 4  # AK_SPLINE_TERMS in backend.h: coefficients of a cubic per interval
 KNOT_ATOL = 1e-6  # of a knot spacing: distance of cylinder_flux's knots from uniform ones; ak_cylinder_flux finds the interval by division, and a cubic continued so far past its knot misses the next one by its cube, 1e-18
 HOST_LAYOUT = (
@@ -311,8 +308,8 @@ class SlabSolution(NamedTuple):
             deviation the drive builds in one dwell time): by the operator, or formed from the
             last cycle's float32 basis plus a bound of its rounding (at least the true one) when
             that met the tolerance; for a CUDA
-            "mixed" class accepted on the device, its float32 residual plus the measured margin
-            (alkalichi.cuda.configure).
+            "mixed" or Metal plane class accepted on the device, its float32 residual plus the
+            measured margin (alkalichi.cuda.configure, alkalichi.metal.configure).
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.
         formed_classes: Classes that ended on their formed residual, without a closing
@@ -1254,7 +1251,7 @@ def check_pole_rank(plan_id: int) -> int:
 def poles(
     plan_id: int, theta: np.ndarray, *, cond_max: float = 0.0
 ) -> dict[str, np.ndarray]:
-    """Parity pole setup of each velocity class (Note 5), float64, threaded over classes.
+    """Parity pole setup of each velocity class, float64, threaded over classes.
 
     theta is [V, N_TERMS] (the Rabi column is ignored). cond_max = 0 means the ABI default.
     Returns mu and gamma complex128 [V, rank_oe], slope and cubic complex128 [V] and int32
@@ -1312,7 +1309,7 @@ def table(
     precision: str = "float64",
     cond_max: float = 0.0,
 ) -> dict[str, np.ndarray | None]:
-    """Susceptibility sums chi_k = sum_v w_v c_v(Omega_k)/Omega_k over the velocity classes (N4).
+    """Susceptibility sums chi_k = sum_v w_v c_v(Omega_k)/Omega_k over the velocity classes.
 
     theta is [V, N_TERMS] (the Rabi column is ignored), weight [V], rabi [N] (Omega per node).
     Returns complex128 chi [N], slope and cubic [] (weighted sums over classes) and int32
@@ -1322,7 +1319,7 @@ def table(
     NaN or inf in rabi or weight propagates to its lane or class.
     cond_max = 0 means the ABI default.
     dtheta [n_dir, V, N_TERMS] (Rabi column 0) adds the tangents dchi [n_dir, N], dslope and
-    dcubic [n_dir] (N5; None without dtheta). With dtheta the setup takes the geev path, whose
+    dcubic [n_dir] (None without dtheta). With dtheta the setup takes the geev path, whose
     condition (1-norm of the eigenvector matrix) is stricter: more classes may fall back to LU.
     ValueError if the plan's rank r is below `min_rank()` (see `check_pole_rank`);
     RuntimeError for an unknown plan id.
@@ -1441,7 +1438,7 @@ def pole_sums_jvp(
     """`pole_sums` and its tangents along dtheta [D, V, N_TERMS] (Rabi column 0), one FFI call.
 
     Returns chi, slope, cubic, status as `pole_sums`, then dchi [D, N, 2], dslope and
-    dcubic [D, 2] as (re, im) pairs (N5). Same asynchrony caveat and errors as `pole_sums`.
+    dcubic [D, 2] as (re, im) pairs. Same asynchrony caveat and errors as `pole_sums`.
     The call runs on the CPU device whatever JAX's default device is (the FFI target is CPU
     only); under a caller's jax.jit, commit the inputs to the CPU device (jax.device_put).
     """
@@ -1564,7 +1561,8 @@ def velocity_theta(delta, rates: Rates, velocity) -> jax.Array:
 
     Raises:
         ValueError: If rates.trapping is concrete and not 0 (no pole term carries it).
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+        NotImplementedError: If rates.transfer_field is set
+            (only the untrapped one-beam paths model the excitation transfer).
     """
     check_no_transfer(rates, "velocity_theta")
     x = jnp.asarray(velocity, dtype=jnp.float64)
@@ -1616,7 +1614,7 @@ def _is_zero(tangent) -> bool:
 def _pole_sums_tangent(
     plan_id: int, precision: str, primals: tuple, tangents: tuple
 ) -> tuple[PoleSums, PoleSums]:
-    """Forward-mode rule of `_pole_sums`: theta tangents through `pole_sums_jvp` (N5)."""
+    """Forward-mode rule of `_pole_sums`: theta tangents through `pole_sums_jvp`."""
     theta, weight, rabi = primals
     dtheta, dweight, drabi = tangents
     if not (_is_zero(dweight) and _is_zero(drabi)):
@@ -1677,7 +1675,8 @@ def pole_susceptibility(
             (r = 0: the light couples no level), or if rates.trapping is concrete and
             not 0 (NaN if traced); use alkalichi.susceptibility instead.
         NotImplementedError: When differentiated through the intensity or the mesh weights,
-            or if rates.transfer_field is set (the excitation transfer is tier 1 only).
+            or if rates.transfer_field is set
+            (only the untrapped one-beam paths model the excitation transfer).
     """
     check_no_transfer(rates, "pole_susceptibility")
     with jax.default_device(_cpu_device()):
@@ -1920,9 +1919,10 @@ def _create_slab(
             window_shape, offset).
         check: Raises on a bad status of the library.
         defect_nodes: The I_d nodes of a slab of two intensity axes (any library), else None.
-        convolution: G * in HODLR form over the box pixels (CPU and Metal libraries), else None.
-        weight: The area weight of the dwell time on the box (CPU and Metal), else None.
-        block: Pixels of the solve's coarse block (CPU and Metal, with a convolution), else 0.
+        convolution: G * in HODLR form over the box pixels (every library), else None.
+        weight: The area weight of the dwell time on the box (every library; Metal and CUDA only
+            with a convolution), else None.
+        block: Pixels of the solve's coarse block (with a convolution), else 0.
         n_base: The base terms of a slab of AK_DEFECT_WEIGHTS (any library; generator
             [n_nodes, K, V, g, g], no defect_nodes); 0 for AK_DEFECT_INTERPOLATE.
         reduction: The Reduction of a slab of the mask's pixels alone (CPU and CUDA libraries), else None.
@@ -2081,7 +2081,7 @@ def slab_set_tables(slab_id: int, generator) -> None:
 
 
 def _registered_shape(slabs: dict[int, _SlabShape], slab_id: int) -> _SlabShape:
-    """Shapes of a live slab of a library's registry (`slab_shape` of native or cuda).
+    """Shapes of a live slab of a library's registry (`slab_shape` of native, metal or cuda).
 
     Args:
         slabs: The library's registry of live slabs, by id.
@@ -2401,7 +2401,7 @@ def slab_solve(
     overwrite: bool = False,
     lanes: int = 1,
 ) -> SlabSolution:
-    """Solve every velocity class of a plane slab and read chi out (ak_slab_solve).
+    """Solve every velocity class of a plane or radial slab and read chi out (ak_slab_solve).
 
     Args:
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
@@ -2597,7 +2597,7 @@ def slab_fine_chi(
 
 
 def _check_combine(n_coefficients: int, shapes: list[tuple[int, ...]]) -> None:
-    """Raise ValueError unless the arrays of a combine (native or cuda) fit ak_combine.
+    """Raise ValueError unless the arrays of a combine (native, metal or cuda) fit ak_combine.
 
     Args:
         n_coefficients: Coefficients given.
@@ -2715,7 +2715,7 @@ def cylinder_flux(
 
 
 def _destroy_slab(lib: ctypes.CDLL, slabs: dict[int, _SlabShape], slab_id: int) -> int:
-    """`slab_destroy` on library lib (CPU or CUDA), its shapes dropped from slabs."""
+    """`slab_destroy` on library lib (native, metal or cuda), its shapes dropped from slabs."""
     status = int(lib.ak_slab_destroy(slab_id))
     slabs.pop(slab_id, None)
     return status

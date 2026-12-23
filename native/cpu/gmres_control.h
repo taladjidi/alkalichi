@@ -46,6 +46,25 @@ constexpr double GMRES_FLOAT_FLOOR = 1e-6; // relative residual
 // it on Metal (benchmarks/profiles/2026-12-05-chi-maps.md).
 constexpr double DEVICE_MARGIN = 2e-6; // relative residual
 
+// The bound residual + DEVICE_MARGIN of a class the float32 GMRES left at `residual` (relative to
+// `reference`), when it is at most the tolerance (tested on the sum itself: what is reported is
+// what was tested); none unless `accepts`, for a drive that is 0 in float32 (a residual relative
+// to nothing), a residual of exactly 0 (an underflow rather than a solve) or a NaN: the float64
+// residual decides.
+inline std::optional<double> device_bound(double residual, double reference, bool accepts,
+                                          double tolerance) {
+    if (!accepts || reference == 0.0 || residual == 0.0) {
+        return std::nullopt;
+    } else {
+        const double bound = residual + DEVICE_MARGIN;
+        return bound <= tolerance ? std::optional<double>(bound) : std::nullopt;
+    }
+}
+// Float32 corrections of one AK_MIXED class, each after a float64 residual misses the tolerance:
+// the float32 GMRES stops within about its rounding of the tolerance, so one correction is the
+// rule and three leave room for a slow one.
+constexpr int32_t MAX_CORRECTIONS = 3;
+
 // The factor s a class's float32 device problem is divided by: the device solves A x = b / s from
 // the start delta0 / s and delta = s x, so its vectors are O(1) whatever the slab's absolute drive.
 // Unscaled, the float32 sums of squares underflow (FLT_MIN 1.2e-38) once the drive is ~1e-18 of the

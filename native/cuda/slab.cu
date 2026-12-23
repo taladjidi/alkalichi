@@ -226,8 +226,6 @@ extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* ge
                    stream);
             upload(s.narrow.blocks.generator.get(), narrowed(s.generator).data(),
                    std::ssize(s.generator), stream);
-            // the drives are formed again from the new S by the next solve
-            s.drives_thermal.clear();
         }
         return status;
     } catch (const Failure& failure) {

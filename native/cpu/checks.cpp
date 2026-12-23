@@ -1,4 +1,7 @@
 #include "checks.h"
+
+#include <cmath>
+
 #include "isa.h"
 
 namespace {
@@ -77,6 +80,15 @@ ak_status check_directions(int64_t n_velocity, int32_t n_dir, const double* dthe
 }
 
 ak_status check_rank(const Plan& p) { return p.rank_oe < MIN_RANK ? AK_E_SHAPE : AK_OK; }
+
+bool all_finite(const double* x, int64_t count) {
+    for (int64_t i = 0; i < count; ++i) {
+        if (!std::isfinite(x[i])) {
+            return false;
+        }
+    }
+    return true;
+}
 
 extern "C" AK_EXPORT int32_t ak_cpu_min_rank() { return MIN_RANK; }
 

@@ -27,8 +27,5 @@ constexpr double RADIAL_AIM_FRACTION = 0.75;
 // "not certified"; measured on five 200-slab marches only (the benchmarks/profiles record
 // 2026-12-11-radial-native.md). If a row raises, exit on a stall only at or under the tolerance.
 constexpr double RADIAL_STALL_RATIO = 0.995;
-// Correction solves of a class whose float64 residual misses the tolerance, at most (metal.h
-// AK_METAL_REFINEMENTS, equal to it; the CUDA plane solve's MAX_CORRECTIONS).
-constexpr int32_t RADIAL_REFINEMENTS = 3;
 
 #endif // ALKALICHI_CPU_RADIAL_CONTROL_H

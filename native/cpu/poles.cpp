@@ -149,7 +149,7 @@ void readout_row(const Plan& p, const Work& w, const double* xo, cd* out) {
     }
 }
 
-// B = Q_e X_o, C = Q_o X_e, H = C B, q = Q_o c_e, t = -r_o X_o (Note 5, reduce).
+// B = Q_e X_o, C = Q_o X_e, H = C B, q = Q_o c_e, t = -r_o X_o (reduce).
 void build_reduced(const Plan& p, Work& w) {
     small_gemm(w.ke, w.k, w.no, p.q_e.data(), w.xo.data(), w.b.data());
     small_gemm(w.k, w.ke, w.ne, p.q_o.data(), w.xe.data(), w.c.data());
@@ -184,16 +184,6 @@ void write_closed_forms(Work& w, int64_t v, const PoleOut& out) {
     square_matvec(w.k, w.h.data(), w.q.data(), w.hq.data());
     out.slope[v] = dot(w.t.data(), w.q.data(), w.k);
     out.cubic[v] = dot(w.t.data(), w.hq.data(), w.k);
-}
-
-// True when every entry of count values is finite (neither NaN nor inf).
-bool all_finite(const double* x, int count) {
-    for (int i = 0; i < count; ++i) {
-        if (!std::isfinite(x[i])) {
-            return false;
-        }
-    }
-    return true;
 }
 
 // H, q and t, the only inputs of the eigen step of a class, are finite. LAPACK (geev path)
@@ -711,8 +701,6 @@ ak_status geev_poles(const Plan& p, const ak_lapack& lap, const Directions& dirs
     return class_tangents(p, lap, dirs, poles, v, w, out);
 }
 
-} // namespace
-
 // Setup of one velocity class: reduce, closed forms, then the Schur residues (n_dir == 0, N3) or
 // the geev residues and the tangents (n_dir > 0, N5).
 ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta,
@@ -725,7 +713,7 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
     }
     build_reduced(p, w);
     write_closed_forms(w, v, out);
-    if (!reduced_finite(w)) { // NaN or inf in theta[v], or an overflow: the LU propagates it (N4)
+    if (!reduced_finite(w)) { // NaN or inf in theta[v], or an overflow: the LU propagates it
         write_fallback(w, v, out);
         return class_tangents(p, lap, dirs, false, v, w, out);
     }
@@ -735,8 +723,6 @@ ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* thet
     }
     return geev_poles(p, lap, dirs, cond_max, v, w, out);
 }
-
-namespace {
 
 // The scratch of the calling thread, kept across calls (a warm call allocates nothing) and rebuilt
 // when the plan sizes change; every entry a class reads is written by that class first. Freed at

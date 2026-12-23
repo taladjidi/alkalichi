@@ -21,12 +21,8 @@ from alkalichi.liouvillian import (
     spin_exchange_complex,
     trapping_complex,
 )
+from conftest import CONFIGS
 
-CONFIGS = [
-    (isotope, lines)
-    for isotope in ("Rb87", "Rb85")
-    for lines in (("D1",), ("D2",), ("D1", "D2"))
-]
 INVARIANT_CASES = [(isotope, lines, "hyperfine") for isotope, lines in CONFIGS] + [
     ("Rb87", ("D2",), "zeeman")
 ]

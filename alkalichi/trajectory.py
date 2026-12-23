@@ -158,7 +158,8 @@ def emission_readout(
         (from readout) is net of it.
 
     Raises:
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+        NotImplementedError: If rates.transfer_field is set
+            (only the untrapped one-beam paths model the excitation transfer).
     """
     check_no_transfer(rates, "emission_readout")
     optical = _optical_coordinates(sup, line)
@@ -368,7 +369,8 @@ def advance(
         States after the step, shape (count, m).
 
     Raises:
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+        NotImplementedError: If rates.transfer_field is set
+            (only the untrapped one-beam paths model the excitation transfer).
     """
     check_no_transfer(rates, "advance")
     drive = Drive(

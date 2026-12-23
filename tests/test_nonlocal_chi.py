@@ -3,6 +3,7 @@ import functools
 import inspect
 import math
 import re
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -106,6 +107,7 @@ from conftest import (
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH,
+    RADIAL_METHODS,
     START_RTOL,
     TRANSIT_N_VELOCITY as N_VELOCITY,
     TRANSIT_NODES as NODES,
@@ -113,29 +115,22 @@ from conftest import (
     gaussian,
     needs_cuda,
     needs_metal,
+    needs_native,
     tier1,
     transit_rate,
     transit_table,
 )
 from jax import tree_util
-from scipy import integrate, interpolate, special
+from scipy import integrate, interpolate, linalg, special
 
 PLANE_METHODS = [
     pytest.param(
         "native",
-        marks=pytest.mark.skipif(
-            not native.available(), reason="native extension not built"
-        ),
+        marks=needs_native,
     ),
-    pytest.param(
-        "cuda",
-        marks=pytest.mark.skipif(
-            not cuda.available(), reason="CUDA extension or CUDA device missing"
-        ),
-    ),
+    pytest.param("cuda", marks=needs_cuda),
     "jax",
 ]  # chi_map solvers of a plane grid
-RADIAL_METHODS = [PLANE_METHODS[0], "jax"]  # chi_map solvers of a radial grid
 FAR_START_METHODS = [
     *PLANE_METHODS,
     pytest.param("metal", marks=needs_metal),
@@ -347,9 +342,7 @@ EXTRAPOLATORS = [
     pytest.param(
         (np, functools.partial(_library_start, native)),
         id="native",
-        marks=pytest.mark.skipif(
-            not native.available(), reason="native extension not built"
-        ),
+        marks=needs_native,
     ),
 ]  # (array module, extrapolation) of each method's start: _solve's on the box, ak_combine's packed
 
@@ -408,7 +401,7 @@ def test_dark_cell_is_linear_chi():
     np.testing.assert_allclose(np.asarray(chi), medium.chi_zero, rtol=1e-14)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_chi_map_forwards_n_threads_to_the_library():
     """n_threads reaches slab_solve (capped at RADIAL_THREADS on a radial grid) and slab_fine_chi; "jax" takes it too and ignores it."""
     medium = nonlocal_medium(
@@ -1191,7 +1184,7 @@ def _redistributed_tier1(table, node, rate):
         np.eye(n_velocity) - np.outer(np.ones(n_velocity), weights / weights.sum()),
         np.eye(n_g),
     )
-    system = rate * mixing - _block_diagonal(generator)
+    system = rate * mixing - linalg.block_diag(*generator)
     thermal = np.asarray(table.thermal)
     drive = np.einsum("vgh,h->vg", generator - np.asarray(table.generator[0]), thermal)
     populations = thermal + np.linalg.solve(system, drive.ravel()).reshape(
@@ -1201,14 +1194,6 @@ def _redistributed_tier1(table, node, rate):
     return complex(
         np.sum(np.sum(readout * populations, 1) / np.sum(trace * populations, 1))
     )
-
-
-def _block_diagonal(blocks):
-    n_velocity, n_g = blocks.shape[:2]
-    out = np.zeros((n_velocity * n_g, n_velocity * n_g))
-    for j in range(n_velocity):
-        out[j * n_g : (j + 1) * n_g, j * n_g : (j + 1) * n_g] = blocks[j]
-    return out
 
 
 def _uniform_chi(table, axial):
@@ -1593,25 +1578,11 @@ def test_cuda_trapped_plane_matches_native(trapped):
     assert chi_error(chi, reference, medium.chi_zero) < CHI_SLACK * SOLVE_TOLERANCE
 
 
-class _FakeTrapped:
-    """The rate_max of _OutOfTableClosure's photon side."""
-
-    def __init__(self, rate_max):
-        self.rate_max = rate_max
-
-
-class _FakePhoton:
-    """The trapped table of _OutOfTableClosure's photon side."""
-
-    def __init__(self, rate_max):
-        self.trapped = _FakeTrapped(rate_max)
-
-
 class _OutOfTableClosure:
     """Residual OUT_OF_TABLE_SLOPE x unknowns, raising ValueError above rate_max."""
 
     def __init__(self, rate_max):
-        self.photon = _FakePhoton(rate_max)
+        self.photon = SimpleNamespace(trapped=SimpleNamespace(rate_max=rate_max))
         self.evaluations = 0
         self.tolerance = SOLVE_TOLERANCE
 
@@ -1698,7 +1669,7 @@ class _LinearClosure:
     def __init__(self, root, rate_max, floor):
         self.root = np.asarray(root, dtype=float)
         self.floor = floor
-        self.photon = _FakePhoton(rate_max)
+        self.photon = SimpleNamespace(trapped=SimpleNamespace(rate_max=rate_max))
         self.tolerance = SOLVE_TOLERANCE
         self.evaluations = 0
         self.tightenings = 0

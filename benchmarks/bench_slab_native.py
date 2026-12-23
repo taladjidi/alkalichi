@@ -118,15 +118,7 @@ def main() -> None:
     """Time ak_slab_prepare and ak_slab_apply and print them with the configuration."""
     args = _arguments()
     pixel = WINDOW * PIXEL / args.window
-    medium, intensity = _medium(
-        argparse.Namespace(
-            radial=0,
-            window=args.window,
-            pixel=pixel,
-            dtype="float64",
-            full_table=args.full_table,
-        )
-    )
+    medium, intensity = _medium(args.window, pixel, full_table=args.full_table)
     grid, table = medium.grid, medium.table
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
     mask = np.asarray(medium.mask)

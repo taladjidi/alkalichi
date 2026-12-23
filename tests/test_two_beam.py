@@ -35,6 +35,8 @@ from alkalichi.susceptibility import (
     velocity_class_drives,
 )
 from conftest import (
+    DEFECT_DETUNING,
+    FLUID_DETUNING,
     GAMMA_SELF_RATIO,
     OWNER_POWER as FLUID_POWER,
     OWNER_TEMPERATURE as TEMPERATURE,
@@ -42,12 +44,8 @@ from conftest import (
 
 ISOTOPE = "Rb87"
 FLUID_WAIST = 2.3e-3  # m; owner 2026-12-04
-FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
 DEFECT_POWER = 90e-3  # W; inside the owner's 60-140 mW
 DEFECT_WAIST = 80e-6  # m; middle of the owner's 60-100 um
-DEFECT_DETUNING = (
-    2e9  # Hz from D1_F2_F2p; arXiv 2512.09028 (+2 GHz blue), owner reference
-)
 VELOCITIES = (-1.5, 0.0, 0.7)  # axial velocity / most probable speed u
 CROSSED = {
     "D2": "x",

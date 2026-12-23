@@ -11,7 +11,6 @@ import functools
 
 import numpy as np
 import pytest
-from alkalichi import native
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import (
@@ -24,9 +23,13 @@ from alkalichi.slab import (
     Transport,
 )
 from conftest import (
+    DEFECT_DETUNING,
+    FLUID_DETUNING,
+    LOCAL_RATE,
     OWNER_TEMPERATURE as TEMPERATURE,
     needs_cuda,
     needs_metal,
+    needs_native,
     plane_medium,
 )
 
@@ -37,11 +40,6 @@ TIGHT_TOLERANCE = (
 )
 LINEAR_RTOL = 1e-6  # max over classes of |delta(WEAK) / WEAK - delta(STRONG) / STRONG| / max |delta(STRONG) / STRONG|; measured 7.0e-9 to 8.8e-9 on every method, one and two beams (M3 Max, RTX 3050)
 ONE_BEAM_WINDOW = 32  # pixels per side (conftest.plane_medium)
-FLUID_DETUNING = (
-    -8e9
-)  # Hz from F2_F3p; owner 2026-12-04 (as tests/test_two_beam_table.py)
-DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
-LOCAL_RATE = 1e4  # s^-1; Gamma_loc, any positive value
 FLUID_RANGE = (1e3, 1e6)  # W/m^2; first and last positive fluid nodes
 DEFECT_RANGE = (1e3, 1e5)  # W/m^2; first and last positive defect nodes
 N_VELOCITY = 3  # Doppler nodes; linearity holds at any count
@@ -50,9 +48,7 @@ TWO_BEAM_POINTS = 16  # pixels per side of that window
 METHODS = [
     pytest.param(
         "native",
-        marks=pytest.mark.skipif(
-            not native.available(), reason="native extension not built"
-        ),
+        marks=needs_native,
     ),
     "jax",
     pytest.param("metal", marks=needs_metal),

@@ -40,12 +40,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
   endif()
 endif()
 
-# FFTW 3.3.11, static, for the tier-2 slab's row transforms (fft.cpp): links it into _alkalichi_cpu.
+# FFTW 3.3.11, static, for the tier-2 slab's transforms (fft.cpp, columns.cpp): links it into _alkalichi_cpu.
 include(native/cpu/fftw.cmake)
 
 install(TARGETS _alkalichi_cpu LIBRARY DESTINATION alkalichi)
 
-# _alkalichi_cuda: the tier-2 slab solve on the GPU (native/cuda, alkalichi/cuda.py), float64.
+# _alkalichi_cuda: the tier-2 slab solve on the GPU (native/cuda, alkalichi/cuda.py).
 # Off unless ALKALICHI_CUDA is set: ALKALICHI_CUDA=1 uv sync (CUDACXX, CUDAHOSTCXX and CUDAARCHS
 # pick nvcc, its host compiler and the architectures; CUDAARCHS defaults to the build machine's).
 # Keep ALKALICHI_CUDA, CUDACXX and CUDAHOSTCXX exported for every later uv run, or use

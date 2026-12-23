@@ -49,6 +49,19 @@ void copy_factors(const Hierarchical& h, const FactorLayout& layout, int64_t siz
     }
 }
 
+// The host members of a GPU radial solve (both `Radial`).
+struct RadialHost {
+    Hierarchical h;               // float64, for tau
+    std::vector<double> weight;   // [Bx][By] tau's area weight; empty: 1
+    std::vector<int32_t> rows;    // [P] box pixel (HODLR row) of each packed pixel
+    std::vector<int32_t> windows; // [P] window pixel of each packed pixel
+    int64_t block = 0, size = 0, ncol = 0;
+};
+
+// Sets r from the medium: the pixel maps, the float64 HODLR matrix, the shape check and the
+// field's size. AK_E_SHAPE, or copy_hierarchical's status.
+ak_status read_radial(const SlabTables& s, const ak_slab_medium& m, RadialHost& r);
+
 // Whether the hierarchical matrix and the mask fit the device: leaf a multiple of GEMM_ROWS, the
 // coarse block in 0 .. pixels and g block <= RADIAL_BLOCK, and its last pixel's row inside the
 // leaf (the caller's AK_E_SHAPE).

@@ -236,7 +236,7 @@ class SlabState(NamedTuple):
             (PumpingTable, TwoBeamTable).
         residual: Residual |b - A M y| / (tau |m (S - S0) p_th|) of the linear solve (relative
             to the deviation the drive builds in one dwell time tau), the largest over the
-            velocity classes; "native" and "cuda" may form it from the last Krylov basis, the
+            velocity classes; "native", "metal" and "cuda" may form it from the last Krylov basis, the
             same to rounding.
         history: Deviations of the slabs before, newest first, at most EXTRAPOLATION_HISTORY
             (TWO_BEAM_HISTORY with two beams), each in any form; chi_map starts the next slab from their extrapolation
@@ -1302,7 +1302,7 @@ def _packed(
 
 
 def _library_start(library, deviations: tuple, coefficients: tuple[float, ...]):
-    """A library method's start from packed deviations, newest first (native or cuda arrays).
+    """A library method's start from packed deviations, newest first (native, metal or cuda arrays).
 
     Args:
         library: alkalichi.native, alkalichi.metal or alkalichi.cuda, whose combine takes the
@@ -1318,40 +1318,6 @@ def _library_start(library, deviations: tuple, coefficients: tuple[float, ...]):
         return deviations[0]
     else:
         return library.combine(coefficients, deviations)
-
-
-def _native_initial(
-    medium: "NonlocalMedium | TwoBeamMedium",
-    initial: SlabState | None,
-    intensity_sum: float,
-    library=native,
-    reduced: WindowSlab | None = None,
-) -> np.ndarray | metal.Start | None:
-    """The initial deviation packed on the host, extrapolated there from the state's deviations.
-
-    Args:
-        medium: The plane medium the state is used on.
-        initial: The previous slab's state, or None.
-        intensity_sum: The slab's _intensity_sum (_start_coefficients).
-        library: alkalichi.native, or alkalichi.metal (_library_start).
-        reduced: The reduced slab solved (_window), None for the whole cell.
-
-    Returns:
-        None without a state; the state's deviation packed (itself if it is a host packed
-        array) for a start of one deviation; else sum_k c_k deviations[k]: a new array formed in one pass
-        on the CPU library's threads, or a metal.Start (library.combine).
-    """
-    if initial is None:
-        return None
-    else:
-        deviations, coefficients = _start_terms(
-            initial, _history_held(medium), intensity_sum
-        )
-        return _library_start(
-            library,
-            tuple(_packed(medium, d, reduced) for d in deviations),
-            coefficients,
-        )
 
 
 def _on_device(
@@ -1381,24 +1347,28 @@ def _on_device(
         return cuda.DeviceArray.from_host(_packed(medium, deviation, reduced))
 
 
-def _device_initial(
+def _initial(
     medium: "NonlocalMedium | TwoBeamMedium",
     initial: SlabState | None,
     intensity_sum: float,
+    library,
     reduced: WindowSlab | None = None,
-) -> cuda.DeviceArray | None:
-    """The initial deviation on the GPU, extrapolated there from the state's deviations.
+) -> np.ndarray | metal.Start | cuda.DeviceArray | None:
+    """The initial deviation packed where library holds it, extrapolated there from the state's deviations.
 
     Args:
         medium: The plane medium the state is used on.
         initial: The previous slab's state, or None.
         intensity_sum: The slab's _intensity_sum (_start_coefficients).
+        library: alkalichi.native or alkalichi.metal (packed on the host), or alkalichi.cuda
+            (on the GPU) (_library_start).
         reduced: The reduced slab solved (_window), None for the whole cell.
 
     Returns:
-        None without a state; the state's deviation itself for a start of one deviation (uploaded if on
-        the host); else a new DeviceArray, sum_k c_k deviations[k] in one device pass
-        (cuda.combine). Host deviations are uploaded for the pass and freed after it.
+        None without a state; the state's deviation packed (itself if it already is in the
+        library's form) for a start of one deviation; else sum_k c_k deviations[k]: a new
+        array formed in one pass on the CPU library's threads or on the GPU, or a metal.Start
+        (library.combine). Host deviations are uploaded for a "cuda" pass and freed after it.
     """
     if initial is None:
         return None
@@ -1406,9 +1376,10 @@ def _device_initial(
         deviations, coefficients = _start_terms(
             initial, _history_held(medium), intensity_sum
         )
+        held = _on_device if library is cuda else _packed
         return _library_start(
-            cuda,
-            tuple(_on_device(medium, d, reduced) for d in deviations),
+            library,
+            tuple(held(medium, d, reduced) for d in deviations),
             coefficients,
         )
 
@@ -1464,15 +1435,9 @@ def _library_solve(
         The library's chi and the converged state (`_converged`).
     """
     tolerance = problem.tolerance
-    match method:
-        case "cuda":
-            start = _device_initial(medium, initial, intensity_sum, reduced)
-            if slab is None:
-                problem = _device_tables(medium, problem, reduced)
-        case _:
-            start = _native_initial(
-                medium, initial, intensity_sum, SLAB_LIBRARIES[method], reduced
-            )
+    start = _initial(medium, initial, intensity_sum, SLAB_LIBRARIES[method], reduced)
+    if method == "cuda" and slab is None:
+        problem = _device_tables(medium, problem, reduced)
     fresh = initial is not None and start is not initial.deviation
     solution = SLAB_LIBRARIES[method].slab_solve(
         _slab(medium, method, reduced) if slab is None else slab,

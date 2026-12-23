@@ -53,17 +53,21 @@ from alkalichi.susceptibility import collision_rates, core_detuning
 from alkalichi.table import doppler_tolerance
 from conftest import (
     CHI_SLACK,
+    DEFECT_DETUNING,
+    FLUID_DETUNING,
+    LOCAL_RATE,
     OFF_RESONANCE,
     OWNER_TEMPERATURE as TEMPERATURE,
+    RETRY_RTOL,
     InterfaceOnly,
     contrast_error,
     gaussian,
     needs_cuda,
     needs_metal,
+    needs_native,
+    no_memory,
 )
 
-FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
-DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
 NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
 CROSS_SECTION_FACTOR = 2  # sigma_SE scaling of the cache-key test
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
@@ -108,7 +112,6 @@ SLAVING_BOUND_FACTOR = 3  # dimensionless; multiplies (R_SE + Gamma_loc)/Gamma_D
 # ratio (about 2.1, D2-only case) plus margin
 RATE_RTOL = 1e-7  # relative to max |S - S0|, R_SE = Gamma_loc = 0; O(s) corrections, measured max 1.2e-9 (M3 Max)
 RELAXATION_RTOL = 1e-12  # relative; S at Omega = 0 is the relaxation, rounding only
-LOCAL_RATE = 1e4  # s^-1; Gamma_loc of the rate-equation and uniform-beam tests, any positive value (a uniform beam then has one steady state)
 MIXED_FLUID = (1e3, 1e6)  # W/m^2; 5 fluid nodes
 MIXED_DEFECT = (1e3, 1e5)  # W/m^2; 4 defect nodes, so a swapped axis cannot pass
 CORNER_FLUID = (1e4, 1e5)  # W/m^2; fluid nodes 2, 3 of MIXED_FLUID
@@ -584,7 +587,7 @@ def _two_beam_radial():
     return medium, fluid, defect
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 @pytest.mark.parametrize(
     ("method", "reference", "case"),
     [
@@ -617,7 +620,7 @@ def test_library_chi_maps_is_the_reference_solve(method, reference, case):
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 @pytest.mark.parametrize(
     ("library", "method", "case", "expected"),
     [
@@ -664,7 +667,7 @@ def test_only_plane_metal_takes_the_short_restart(
     assert solve.call_args.args[RESTART_ARGUMENTS] == expected
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 @pytest.mark.parametrize("method", ["native", "jax"])
 def test_two_beam_march_starts_at_most_linearly(method):
     """A two-beam state keeps TWO_BEAM_HISTORY earlier deviations: at most a linear start."""
@@ -708,7 +711,7 @@ def test_interface_only_intensities_give_the_host_chi_maps():
     assert state.residual == host_state.residual
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_chi_maps_default_picks_metal_from_its_box(monkeypatch):
     """method=None: metal from TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels above DEVICE_MARGIN, else native; "cuda" needs its library."""
     medium, fluid, defect = _two_beam_plane()
@@ -729,22 +732,12 @@ def test_chi_maps_default_picks_metal_from_its_box(monkeypatch):
         chi_maps(medium, fluid, defect, method="cuda")
 
 
-MEMORY_ERROR = "ak_slab_create failed with status 8 (AK_E_MEMORY)"  # native._status_error's message for Metal out of device memory
-RETRY_RTOL = (
-    1e-12  # relative to max |chi - chi_0|; the retry is the "native" call itself
-)
-
-
-def _no_memory(*_arguments, **_keywords):
-    raise RuntimeError(MEMORY_ERROR)
-
-
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_chi_maps_default_metal_without_device_memory_retries_on_native(monkeypatch):
     """A picked "metal" whose create fails for memory gives the "native" result; an explicit one raises."""
     medium, fluid, defect = _two_beam_plane()
     monkeypatch.setattr(metal, "available", lambda: True)
-    monkeypatch.setattr(metal, "slab_create", _no_memory)
+    monkeypatch.setattr(metal, "slab_create", no_memory)
     monkeypatch.setattr(nonlocal_chi, "TWO_BEAM_METAL_MIN_BOX_PIXELS", 0)
     assert _default_method(medium, fluid, CHI_TOLERANCE) == "metal"
     expected, _ = chi_maps(medium, fluid, defect, method="native")
@@ -765,7 +758,7 @@ ZERO_DEFECT_RTOL = 1e-12  # relative to max |chi - chi_0|: the same equations, s
 CLAMP_FACTOR = 10.0  # of the defect peak: above the last defect node (MIXED_DEFECT[1]), where the table clamps
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_native_zero_defect_is_the_one_beam_native_map():
     """With I_d = 0 the two-axis slab solves the fluid beam alone: chi_D2 is the one-beam native map."""
     x = np.linspace(-PLANE_HALF_WIDTH, PLANE_HALF_WIDTH, NATIVE_POINTS)
@@ -788,7 +781,7 @@ def test_native_zero_defect_is_the_one_beam_native_map():
     assert error <= ZERO_DEFECT_RTOL, error
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_native_defect_above_the_last_node_is_the_jax_clamp():
     """An I_d map peaking above the last defect node is clamped there, as chi_maps' JAX solve does."""
     medium, fluid, defect = _two_beam_plane()
@@ -800,8 +793,6 @@ def test_native_defect_above_the_last_node_is_the_jax_clamp():
     assert max(errors.values()) <= CHI_SLACK * CHI_TOLERANCE, errors
 
 
-GROWTH_FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-05
-GROWTH_DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-05
 DEFECT_FLUID_INTENSITY = 1e6  # W/m^2; uniform fluid, table.py INTENSITY_MAX
 DEFECT_PEAK_INTENSITY = (
     1e7  # W/m^2; defect peak, inside the table (DEFECT_INTENSITY_MAX 3e7)
@@ -814,9 +805,7 @@ DEFECT_RESIDUAL_SLACK = 3.0  # residual over SOLVE_TOLERANCE the strong defect m
 
 @pytest.fixture(scope="module")
 def growth_table():
-    return build_two_beam_table(
-        TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING
-    )
+    return build_two_beam_table(TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING)
 
 
 @pytest.mark.parametrize("native_available", [True, False])
@@ -828,7 +817,7 @@ def test_table_has_no_growing_mode(native_available, monkeypatch):
         monkeypatch.setattr(native, "available", lambda: False)
     # 547 items grew before the fallback (measured 2026-12-05)
     table = build_two_beam_table(
-        TEMPERATURE, GROWTH_FLUID_DETUNING, GROWTH_DEFECT_DETUNING, cache=False
+        TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING, cache=False
     )
     assert not pumping._growing(table.generator).any()
 
@@ -849,7 +838,7 @@ def test_strong_narrow_defect_converges(growth_table):
     assert state.residual <= DEFECT_RESIDUAL_SLACK * nonlocal_chi.SOLVE_TOLERANCE
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_default_mesh_meets_the_tolerance():
     """Off resonance the default is a Gauss-Hermite rule, near resonance the uniform mesh.
 
@@ -896,7 +885,7 @@ def _build_cold_strong_defect(**kwargs):
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_class_bytes_is_the_size_of_a_table():
     """_class_bytes per class times the classes is what generator, trace and readouts hold."""
     table = _build_cold_strong_defect(n_velocity=COLD_UNIFORM_COUNT)
@@ -921,7 +910,7 @@ def test_default_mesh_is_uniform_near_resonance():
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_default_mesh_is_refined_under_a_strong_defect():
     """Refined with a warning to within the accepted error of a finer mesh, unlike the uniform one."""
     with pytest.warns(UserWarning, match=f"refined to {COLD_REFINED_COUNT}") as record:
@@ -942,7 +931,7 @@ def test_default_mesh_is_refined_under_a_strong_defect():
     assert not np.all(np.abs(coarse_chi - reference).max(axis=(-2, -1)) <= accepted)
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 @pytest.mark.parametrize(("allowed", "expected"), [(1, 13), (30, 25)])
 def test_default_mesh_refinement_stops_at_the_table_size(
     allowed, expected, monkeypatch
@@ -962,7 +951,7 @@ def test_explicit_velocity_count_does_not_warn():
         _build_cold_strong_defect(n_velocity=COLD_UNIFORM_COUNT)
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 def test_default_mesh_of_a_range_under_a_decade():
     """The check puts a node at both ends of a range narrower than its own spacing."""
     table = build_two_beam_table(TEMPERATURE, *OFF_RESONANCE, fluid_range=NARROW_RANGE)
@@ -971,7 +960,7 @@ def test_default_mesh_of_a_range_under_a_decade():
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="needs the native extension")
+@needs_native
 @pytest.mark.parametrize("fluid_range", [(1e5, 1e5), (0.0, 1e5)])
 def test_default_mesh_rejects_an_empty_range(fluid_range):
     """The check divides by the range's decades: a bad range still raises table_points' ValueError."""

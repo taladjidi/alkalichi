@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from alkalichi import (
     closures,
-    native,
     nonlocal_chi,
     pumping,
 )
@@ -41,12 +40,15 @@ from alkalichi.susceptibility import (
 )
 from alkalichi.table import doppler_tolerance
 from conftest import (
+    NO_TRANSPORT_RATE,
     OWNER_POWER,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
+    RADIAL_METHODS,
     gaussian,
     needs_cuda,
     needs_metal,
+    needs_native,
     transit_rate,
 )
 
@@ -62,7 +64,6 @@ LOCAL_GRID = radial_grid(
     64, 25e-3
 )  # m; "metal" and "cuda" need 64 radial nodes (leaf of 64)
 SLAB_GRID = radial_grid(64, 25e-3)  # m; radial grid of the transported slabs
-NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value
 EXACT_TOLERANCE = 1e-10  # chi_map tolerance of the exact-limit check
 NODE_RTOL = 1e-8  # closed chi at node intensities against tier 1 (design_main.md 5 item 8); measured 6.8e-12 native, 6.6e-12 jax (M3 Max, 2026-12-16)
 LOCAL_SHARE = 1e-5  # local limit at SOLVE_TOLERANCE: max |chi - tier 1| over max |chi - chi(0)| (brief); measured 1.2e-8 native, 3.6e-9 jax, 7.1e-9 metal
@@ -89,15 +90,6 @@ UNIFORM_VELOCITIES = (
 MESH_SHIFTS = ((0.0, 1.0), (0.2, 1.0), (0.0, 1.5))  # as SHIFTS: the reference, x_1, Y
 FIELD_ATOL = 1e-10  # mean field per atom (up to 0.7), graded against uniform mesh; measured 2.3e-11 with the 74 classes of MESH_CONTRAST_SHARE (M3 Max, 2026-12-23)
 DARK_ATOL = 1e-12  # closed mu of a dark slab against the dark field, per atom; measured 0 native and jax
-RADIAL_METHODS = [
-    pytest.param(
-        "native",
-        marks=pytest.mark.skipif(
-            not native.available(), reason="native extension not built"
-        ),
-    ),
-    "jax",
-]  # chi_map solvers of a radial grid (test_nonlocal_chi.py)
 LOCAL_METHODS = [
     *RADIAL_METHODS,
     pytest.param("metal", marks=needs_metal),
@@ -281,7 +273,7 @@ def _local_response(table, node: int, field: np.ndarray) -> tuple[complex, np.nd
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("shift", MESH_SHIFTS)
 def test_transfer_table_default_mesh(shift):
     """The graded default mesh gives the uniform one's chi and mean fields, at the reference field and, through the derivatives, away from it."""

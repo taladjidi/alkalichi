@@ -2,15 +2,14 @@
 
 import dataclasses
 import functools
+import math
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
-import test_transfer
 from alkalichi import (
     closures,
     native,
-    pumping,
     slab,
 )
 from alkalichi.ballistic import crop, plane_grid, radial_grid
@@ -20,7 +19,6 @@ from alkalichi.closures import (
     _trapped_library_solve,
 )
 from alkalichi.constants import CELL_RADIUS
-from alkalichi.doppler import doppler_mesh
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     chi_map,
@@ -28,7 +26,6 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import (
-    build_pumping_table,
     contract_transfer,
     interpolate_grid,
     interpolation_weights,
@@ -36,48 +33,29 @@ from alkalichi.pumping import (
 from alkalichi.slab import (
     NonlocalMedium,
     SlabState,
-    Transport,
     box_deviation,
 )
-from alkalichi.susceptibility import collision_rates, dark_transfer_field
 from conftest import (
-    ATOM_RESONANCE,
     OWNER_POWER,
-    OWNER_TEMPERATURE as T_OWNER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH,
     SYNTHETIC_THERMAL,
     SYNTHETIC_TOLERANCE,
     SYNTHETIC_TRACE,
     gaussian,
-    lab_detuning,
     needs_cuda,
     needs_metal,
+    needs_native,
     synthetic_case,
-    transit_rate,
 )
 from jax import Array
 from test_transfer import (
-    EXACT_TOLERANCE,
-    LINE,
-    NO_TRANSPORT_RATE,
-    RADIAL_CLOSED_FORM_RTOL,
-    RADIAL_ITERATED_ATOL,
-    RADIAL_ITERATED_RTOL,
-    TWO_LEVEL_INTENSITY,
-    TWO_LEVEL_START_FACTOR,
-    TWO_LEVEL_TOP,
-    TWO_LEVEL_TRANSFER,
-    TWO_LEVEL_VELOCITIES,
-    test_two_level_radial_closed_form,
-    two_level_closed_form,
-    two_level_superoperators,
+    assert_two_level_closed_form,
+    two_level_medium,
 )
 from test_transfer_radial import SLAB_GRID, beam, transfer_table
 
-pytestmark = pytest.mark.skipif(
-    not native.available(), reason="native extension not built"
-)
+pytestmark = needs_native
 
 SEED = 20261217  # random packed vectors, readouts and slope weights
 WEIGHTS_ULP = 1  # one term at (1 - t, t) against node interpolation, in ulp of the larger: apply and the solve's deviation; measured 0 (M3 Max clang, Ryzen 3 4100 gcc 16.2, EPYC 7763 gcc 15.2, 2026-12-17)
@@ -370,70 +348,18 @@ def test_two_level_plane_closed_form(two_level, monkeypatch, method):
 
     The second solve starts 50 % off and must iterate back to the closed form.
     """
-    sup = two_level_superoperators(two_level)
-    monkeypatch.setattr(
-        pumping, "_superoperators", lambda basis, fine_structure=False: sup
-    )
-    local_rate = transit_rate()
-    off = collision_rates(two_level, LINE, T_OWNER, WAIST)._replace(
-        transit=local_rate, ground_relaxation=0.0
-    )
-    rates = off._replace(
-        transfer_rates=jnp.array(
-            [TWO_LEVEL_TRANSFER * two_level.decay_rate[LINE], 0.0, 0.0]
-        ),
-        transfer_field=dark_transfer_field(two_level, LINE),
-    )
-    table = build_pumping_table(
-        T_OWNER,
-        lab_detuning(two_level, ATOM_RESONANCE),
-        basis=two_level,
-        rates=rates,
-        local_rate=local_rate,
-        intensity_min=TWO_LEVEL_INTENSITY,
-        intensity_max=TWO_LEVEL_TOP * TWO_LEVEL_INTENSITY,
-        points_per_decade=1,
-        n_velocity=TWO_LEVEL_VELOCITIES,
-    )
     grid = plane_grid(TWO_LEVEL_AXIS, TWO_LEVEL_AXIS, CELL_RADIUS)
-    medium = nonlocal_medium(
-        grid, table, Transport(0.0, NO_TRANSPORT_RATE, CELL_RADIUS)
-    )
-    intensity = np.full((TWO_LEVEL_AXIS.size,) * 2, TWO_LEVEL_INTENSITY)
-    chi, state = chi_map(medium, intensity, tolerance=EXACT_TOLERANCE, method=method)
-    mesh = doppler_mesh(TWO_LEVEL_VELOCITIES)
-    fraction, _ = two_level_closed_form(two_level, sup, off, mesh)
-    assert state.transfer is not None
-    assert state.transfer.field.shape[0] == intensity.size
-    np.testing.assert_allclose(
-        state.transfer.field[:, 1], fraction, rtol=RADIAL_CLOSED_FORM_RTOL
-    )
-    shifted = np.array(state.transfer.field)
-    shifted[:, 1] *= TWO_LEVEL_START_FACTOR
-    shifted[:, 0] -= (TWO_LEVEL_START_FACTOR - 1.0) * state.transfer.field[:, 1]
-    initial = state._replace(transfer=state.transfer._replace(field=shifted))
-    chi_again, again = chi_map(
-        medium, intensity, initial=initial, tolerance=EXACT_TOLERANCE, method=method
-    )
-    assert again.transfer.iterations > 1
-    np.testing.assert_allclose(
-        again.transfer.field[:, 1], fraction, rtol=0, atol=RADIAL_ITERATED_ATOL
-    )
-    np.testing.assert_allclose(
-        again.transfer.field[:, 0],
-        np.sum(mesh[1]) - fraction,
-        rtol=0,
-        atol=RADIAL_ITERATED_ATOL,
-    )
-    ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
-    assert ratio <= RADIAL_ITERATED_RTOL, ratio
+    medium, sup, off = two_level_medium(two_level, monkeypatch, grid)
+    shape = (TWO_LEVEL_AXIS.size,) * 2
+    state = assert_two_level_closed_form(two_level, medium, sup, off, shape, method)
+    assert state.transfer.field.shape[0] == math.prod(shape)
 
 
 @pytest.mark.parametrize("method", GPU_METHODS)
 def test_two_level_radial_closed_form_gpu(two_level, monkeypatch, method):
     """test_two_level_radial_closed_form on a GPU weights slab, on SLAB_GRID: GPU radial leaves take 64 rows (TWO_LEVEL_GRID has 8)."""
-    monkeypatch.setattr(test_transfer, "TWO_LEVEL_GRID", SLAB_GRID)
-    test_two_level_radial_closed_form(two_level, monkeypatch, method)
+    medium, sup, off = two_level_medium(two_level, monkeypatch, SLAB_GRID)
+    assert_two_level_closed_form(two_level, medium, sup, off, SLAB_GRID.r.size, method)
 
 
 def _gpu_grids():

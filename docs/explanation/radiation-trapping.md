@@ -768,7 +768,9 @@ where the laser has decayed.
 
 **In tier 2.** `nonlocal_medium(..., trapping=trapped_table)` closes the same per-component
 balance slab by slab, with the ballistic transport of the atoms, on a radial grid and a
-one-beam table (`pumping.build_trapped_table`). The unknowns are $\ln R_F$ on
+one-beam table (`pumping.build_trapped_table`). The table holds the generator on 21 Chebyshev nodes of each
+ground F's trapping rate, from 0 to `rate_max` (3.6 × 10⁹ s⁻¹ by default); if the closed rates
+lie above `rate_max` the closure raises, and `build_trapped_table` takes a larger one. The unknowns are $\ln R_F$ on
 `photon_nodes` annuli (64 by default), graded toward the axis, where the beam makes the
 excitation vary and the flat annuli err most ({doc}`../reference/tier2-accuracy`, photon
 nodes); a quasi-Newton iteration solves $\ln\Phi_F(r) = \ln R_F(r)$, $\Phi$ the rates that

@@ -128,13 +128,12 @@ struct CudaSlab : SlabTables {
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
     // ak_slab_solve's drive_table [V][n_nodes][n_defect][g] in both precisions and the p_th it was
-    // formed for, kept for the next solve (solve.cu slab_drives)
+    // formed for, kept for the next solve (solve.cu upload_drives)
     Device<double> wide_drive;
     Device<float> drive;             // class v's rows over drive_scale[v], per solve
     std::vector<double> drive_scale; // per class (solve.cu narrow_classes)
-    std::vector<double> drives_thermal;
-    std::shared_ptr<Radial> radial; // a slab with a HODLR convolution (radial.h), else null
-    std::mutex busy;                // serialises the solves and fine readouts of this slab
+    std::shared_ptr<Radial> radial;  // a slab with a HODLR convolution (radial.h), else null
+    std::mutex busy;                 // serialises the solves and fine readouts of this slab
 };
 
 // The slab's arithmetic in T.

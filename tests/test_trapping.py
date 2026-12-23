@@ -19,7 +19,7 @@ import pytest
 from alkalichi import native, trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
-from alkalichi.constants import CELL_RADIUS, ISOTOPES, RB87
+from alkalichi.constants import CELL_RADIUS, RB87
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import (
     build_superoperators,
@@ -31,7 +31,7 @@ from alkalichi.susceptibility import (
     core_detuning,
     linear_susceptibility,
 )
-from conftest import OWNER_WAIST as WAIST
+from conftest import NATURAL_FRACTION, OWNER_WAIST as WAIST, needs_native
 from scipy import integrate, interpolate, special
 
 TEMPERATURE = 273.15 + 150.0  # K; the working cell
@@ -72,7 +72,6 @@ ROW_SUM_RTOL = 1e-12  # rows of rescattering_gain against 1: rounding
 ESCAPE_RTOL = 1e-5  # uniform-source escape vs the line integral; measured 2.6e-6
 RADIAL_NODES = 64
 STRENGTH_RTOL = 1e-4  # int k dnu vs the Einstein-A sum rule; measured 1.5e-5 (the grid stops at +-1 THz)
-NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 ISOTOPE_RTOL = (
     1e-12  # relative per grid point, natural k vs eta x pure k; measured 4.4e-16
 )
@@ -172,6 +171,21 @@ def vapour():
     sup = build_superoperators(basis)
     rates = collision_rates(basis, "D2", TEMPERATURE, WAIST)
     return basis, sup, rates, trapping.absorption_spectrum(basis, sup, "D2", rates)
+
+
+def _line_strength(basis, density):
+    """Line strength int k dnu = N lambda^2 (g_e / g_g) A / (8 pi) of the D2 line.
+
+    Hilborn eq. 29, sigma(omega) = (g_e / g_g) lambda^2 g(omega) A / 4, integrated over
+    nu = omega / 2 pi (https://arxiv.org/pdf/physics/0202029#page=6).
+    """
+    return (
+        density
+        * basis.wavelength["D2"] ** 2
+        * D2_DEGENERACY_RATIO
+        * basis.decay_rate["D2"]
+        / (8 * math.pi)
+    )
 
 
 def _gaussian_line(depth):
@@ -335,14 +349,7 @@ def test_line_strength_matches_einstein_a(vapour):
     nu = omega / 2 pi (https://arxiv.org/pdf/physics/0202029#page=6).
     """
     basis, _, rates, spectrum = vapour
-    wavelength = basis.wavelength["D2"]
-    want = (
-        float(rates.density)
-        * wavelength**2
-        * D2_DEGENERACY_RATIO
-        * basis.decay_rate["D2"]
-        / (8 * math.pi)
-    )
+    want = _line_strength(basis, float(rates.density))
     got = spectrum.absorption @ spectrum.weight
     assert got == pytest.approx(want, rel=STRENGTH_RTOL)
 
@@ -364,29 +371,8 @@ def test_isotope_fraction_scales_the_absorption(vapour):
         rtol=ISOTOPE_RTOL,
         atol=0,
     )
-    want = (
-        NATURAL_FRACTION
-        * float(number_density(TEMPERATURE))
-        * basis.wavelength["D2"] ** 2
-        * D2_DEGENERACY_RATIO
-        * basis.decay_rate["D2"]
-        / (8 * math.pi)
-    )
+    want = _line_strength(basis, NATURAL_FRACTION * float(number_density(TEMPERATURE)))
     assert natural.absorption @ natural.weight == pytest.approx(want, rel=STRENGTH_RTOL)
-
-
-def test_doppler_emission_lines(vapour):
-    """Doppler-core emission: Gaussians of width k u at Steck's line centres, strengths (F share) S_FF'."""
-    basis, _, rates, _ = vapour
-    detuning = np.linspace(*EMISSION_GRID)
-    weight = np.full(detuning.size, detuning[1] - detuning[0])
-    weight[[0, -1]] /= 2
-    grid = trapping.Spectrum(detuning, np.zeros(detuning.size), weight)
-    got = trapping.doppler_emission(grid, basis, "D2", rates)
-    want = _reference_emission(
-        detuning, weight, float(rates.doppler_width) / (2 * math.pi)
-    )
-    np.testing.assert_allclose(got, want, rtol=0, atol=EMISSION_ATOL)
 
 
 def test_lorentz_transmission_closed_form():
@@ -586,7 +572,7 @@ def _native_scale(name, radius):
             raise ValueError(f"unknown scale {name}")
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("name", NATIVE_CASES)
 @pytest.mark.parametrize("nodes", NATIVE_NODES)
 def test_native_cylinder_flux_is_the_numpy_one(nodes, name):
@@ -610,7 +596,7 @@ def test_native_cylinder_flux_is_the_numpy_one(nodes, name):
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("inside", [True, False])
 def test_native_rows_sum_to_one_beside_transparent_annuli(inside):
     """Absorption and escape sum to 1 whichever side the transparent annuli are on."""
@@ -624,7 +610,7 @@ def test_native_rows_sum_to_one_beside_transparent_annuli(inside):
     np.testing.assert_allclose(flux.sum(axis=1) / length, 1.0, rtol=0, atol=ROW_ATOL)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_native_cylinder_flux_rejects_bad_tables():
     """Shapes that do not fit and knots that are not uniform raise."""
     table = trapping.chord_table(2.0, *_gaussian_line(THICK_DEPTH))
@@ -857,13 +843,7 @@ def test_component_spectra_sum_to_the_line(vapour):
         spectrum.absorption,
         rtol=COMPONENT_SUM_RTOL,
     )
-    line = (
-        float(rates.density)
-        * basis.wavelength["D2"] ** 2
-        * D2_DEGENERACY_RATIO
-        * basis.decay_rate["D2"]
-        / (8 * math.pi)
-    )
+    line = _line_strength(basis, float(rates.density))
     for f, component in zip((1, 2), components, strict=True):
         assert component.absorption @ component.weight == pytest.approx(
             THERMAL_SHARES[f] * line, rel=STRENGTH_RTOL
@@ -878,9 +858,20 @@ def test_component_spectra_reject_restricted_coordinates(vapour):
         trapping.component_spectra(basis, build_superoperators(basis), "D2", rates)
 
 
-@pytest.mark.parametrize(("component", "f"), [(0, 1), (1, 2)])
-def test_doppler_emission_of_one_component(vapour, component, f):
-    """Component F: the Gaussians of the lines F' -> F only, at Steck's centres and strengths."""
+@pytest.mark.parametrize(
+    ("component", "grounds", "atol"),
+    [
+        (None, (1, 2), EMISSION_ATOL),
+        # one component normalised alone: its weights, and their error, are 1 / p_th,F larger
+        (0, (1,), EMISSION_ATOL / THERMAL_SHARES[1]),
+        (1, (2,), EMISSION_ATOL / THERMAL_SHARES[2]),
+    ],
+)
+def test_doppler_emission_lines(vapour, component, grounds, atol):
+    """Doppler-core emission: Gaussians of width k u at Steck's line centres, strengths (F share) S_FF'.
+
+    Of one component F, the lines F' -> F only.
+    """
     basis, _, rates, _ = vapour
     detuning = np.linspace(*EMISSION_GRID)
     weight = np.full(detuning.size, detuning[1] - detuning[0])
@@ -888,12 +879,9 @@ def test_doppler_emission_of_one_component(vapour, component, f):
     grid = trapping.Spectrum(detuning, np.zeros(detuning.size), weight)
     got = trapping.doppler_emission(grid, basis, "D2", rates, component)
     want = _reference_emission(
-        detuning, weight, float(rates.doppler_width) / (2 * math.pi), (f,)
+        detuning, weight, float(rates.doppler_width) / (2 * math.pi), grounds
     )
-    # one component normalised alone: its weights, and their error, are 1 / p_th,F larger
-    np.testing.assert_allclose(
-        got, want, rtol=0, atol=EMISSION_ATOL / THERMAL_SHARES[f]
-    )
+    np.testing.assert_allclose(got, want, rtol=0, atol=atol)
 
 
 def _component_operators(radius):

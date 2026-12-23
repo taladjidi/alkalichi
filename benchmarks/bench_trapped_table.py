@@ -8,15 +8,14 @@ import argparse
 import json
 import os
 import platform
-import resource
 import time
 
 import jax
 from alkalichi import native, pumping
+from bench_slab_stages import peak_rss_bytes
 from reference_common import T_OWNER
 
 DETUNING = -2.5e9  # Hz from F2_F3p
-RSS_UNIT = {"Darwin": 1, "Linux": 1024}  # bytes per ru_maxrss unit (getrusage(2))
 
 
 def _arguments() -> argparse.Namespace:
@@ -37,7 +36,6 @@ def main() -> None:
         start = time.perf_counter()
         trapped = pumping.build_trapped_table(T_OWNER, args.detuning, count=args.count)
         walls.append(time.perf_counter() - start)
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     record = {
         "machine": platform.machine(),
         "jax": jax.__version__,
@@ -47,7 +45,7 @@ def main() -> None:
         "detuning": args.detuning,
         "decay_shape": trapped.decay.shape,
         "walls": walls,
-        "peak_mib": peak * RSS_UNIT[platform.system()] / 2**20,
+        "peak_mib": peak_rss_bytes() / 2**20,
     }
     print(json.dumps(record))
 

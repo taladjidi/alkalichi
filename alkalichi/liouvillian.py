@@ -287,6 +287,14 @@ def trapping_complex(basis: Basis, line: str) -> np.ndarray:
     return np.array(groups, dtype=complex)
 
 
+def _decay_operators(basis: Basis, line: str) -> list[np.ndarray]:
+    """A_F = sum_J J^T P_F J over the line's decay jumps J, ascending F."""
+    return [
+        sum((projector @ jump).T @ (projector @ jump) for jump in basis.decay[line])
+        for projector in ground_projectors(basis)
+    ]
+
+
 def emission_rows(basis: Basis, line: str, v: csr_array) -> np.ndarray:
     """Real rows (n_F, n*n), ascending F, giving the decay into ground F per unit Gamma of the line.
 
@@ -294,13 +302,7 @@ def emission_rows(basis: Basis, line: str, v: csr_array) -> np.ndarray:
     Gamma Tr[A_F rho] is the rate of spontaneous photons of group F (trapping_complex); the
     rows sum over F to the excited population of the line.
     """
-    rows = []
-    for projector in ground_projectors(basis):
-        decay = sum(
-            (projector @ jump).T @ (projector @ jump) for jump in basis.decay[line]
-        )
-        rows.append((decay.T.reshape(-1) @ v).real)
-    return np.array(rows)
+    return np.array([(a.T.reshape(-1) @ v).real for a in _decay_operators(basis, line)])
 
 
 def component_readouts(basis: Basis, line: str, v: csr_array) -> np.ndarray:
@@ -351,21 +353,9 @@ def component_transfer(basis: Basis, line: str) -> np.ndarray:
             for projector in projectors
         ]
     )
-    branching = np.array(
-        [
-            sum(
-                (projector @ j).T @ (projector @ j) for j in basis.decay[line]
-            ).diagonal()
-            for projector in projectors
-        ]
-    )
+    branching = np.array([a.diagonal() for a in _decay_operators(basis, line)])
     transfer = excitation @ branching.T
     return transfer / transfer.sum(axis=1, keepdims=True)
-
-
-def _is_spin_exchange_pair(f_a: int, f_b: int, a: int, b: int) -> bool:
-    """True if the ground pair (a, b), with hyperfine F values f_a and f_b, is an F != F' coherence."""
-    return a != b and f_a != f_b
 
 
 def ground_relaxation_complex(basis: Basis, coherence_factor: float) -> np.ndarray:
@@ -383,8 +373,7 @@ def ground_relaxation_complex(basis: Basis, coherence_factor: float) -> np.ndarr
     sup = influx.astype(complex)
     for a in ground:
         for b in ground:
-            f_a, f_b = basis.labels[a].f, basis.labels[b].f
-            rate = coherence_factor if _is_spin_exchange_pair(f_a, f_b, a, b) else 1.0
+            rate = coherence_factor if basis.labels[a].f != basis.labels[b].f else 1.0
             sup[a * n + b, a * n + b] -= rate
     return sup
 
@@ -483,6 +472,14 @@ def _transverse_levels(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
     return marks
 
 
+def _sector(label: np.ndarray) -> np.ndarray:
+    """Indices in x of all populations, then of the pairs (i, j), i < j, of equal label, as (real, imaginary)."""
+    n = label.size
+    i, j = np.triu_indices(n, 1)
+    re = n + 2 * np.flatnonzero(label[i] == label[j])
+    return np.concatenate([np.arange(n), np.stack([re, re + 1], axis=1).ravel()])
+
+
 def half_turn_sector(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
     """Indices in x of the sector of a half-turn about z: all populations, then pairs (i, j) of equal parity.
 
@@ -490,18 +487,10 @@ def half_turn_sector(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
     polarised along the atom's x or y (a field odd under the half-turn) and 0 elsewhere. Pi
     and sigma couplings, decay, spin exchange and trapping keep it (tests/test_liouvillian.py).
     """
-    n = basis.energy.size
     parity = (
         np.array([level.m for level in basis.labels]) + _transverse_levels(basis, axes)
     ) % 2
-    indices = list(range(n))
-    k = n
-    for i in range(n):
-        for j in range(i + 1, n):
-            if parity[i] == parity[j]:
-                indices.extend((k, k + 1))
-            k += 2
-    return np.array(indices, dtype=int)
+    return _sector(parity)
 
 
 def polarisation_sector(basis: Basis, axes: Mapping[str, str]) -> np.ndarray:
@@ -892,30 +881,14 @@ def dark_line_sector(basis: Basis, line: str) -> np.ndarray:
     Invariant when line is not driven and its light is incoherent (trapping): no term then
     creates a coherence between line's excited manifold and another manifold.
     """
-    n = basis.energy.size
-    dark = np.zeros(n, dtype=bool)
+    dark = np.zeros(basis.energy.size, dtype=bool)
     dark[np.asarray(basis.excited[line])] = True
-    indices = list(range(n))
-    k = n
-    for i in range(n):
-        for j in range(i + 1, n):
-            if dark[i] == dark[j]:
-                indices.extend((k, k + 1))
-            k += 2
-    return np.array(indices, dtype=int)
+    return _sector(dark)
 
 
 def delta_m_sector(basis: Basis) -> np.ndarray:
     """Indices of the delta-m = 0 sector in x: all populations, then pairs with equal m."""
-    n = basis.energy.size
-    indices = list(range(n))
-    k = n
-    for i in range(n):
-        for j in range(i + 1, n):
-            if basis.labels[i].m == basis.labels[j].m:
-                indices.extend((k, k + 1))
-            k += 2
-    return np.array(indices, dtype=int)
+    return _sector(np.array([level.m for level in basis.labels]))
 
 
 def _kept_coordinates(

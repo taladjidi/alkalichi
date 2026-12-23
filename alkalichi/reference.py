@@ -91,7 +91,7 @@ ANNULUS_MEAN_SQUARE = (
 BEAM_MAPS_NDIM = 3  # (n_beams, n_x, n_y)
 SINGLE_MAP_NDIM = 2  # (n_x, n_y), one beam
 MIN_EDGES = 2  # one radial bin needs two edges
-PROBES = 32  # points per segment where each beam's intensity curvature is probed: spacing <= 1 us x 1000 m/s / 31 = 32 um (a fast atom, 3.7 u at 150 C, over one 1 us step), about the curvature length w / 2 of the narrowest defect, 60 um (HANDOFF two-beam goal)
+PROBES = 32  # points per segment where each beam's intensity curvature is probed: spacing <= 1 us x 1000 m/s / 31 = 32 um (a fast atom, 3.7 u at 150 C, over one 1 us step), about the curvature length w / 2 of the narrowest defect, 60 um
 NO_PIECES = math.inf  # Sampling.field_tolerance of a one-beam medium by default: segments are never cut, one exact step each
 AUTO_FIELD_TOLERANCE = 0.5  # Sampling.field_tolerance of a medium of several beams by default: an atom crossing an 80 um defect beam pumps within 9.1e-4 of its swing of the optical-pumping closed form, 8.6e-2 at 1 (tests/test_reference_beams.py, crossing case)
 SHARED_RATES = (
@@ -145,7 +145,8 @@ def reference_beam(
         The ReferenceBeam.
 
     Raises:
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+        NotImplementedError: If rates.transfer_field is set
+            (only the untrapped one-beam paths model the excitation transfer).
     """
     check_no_transfer(rates, "reference_beam")
     dipole = basis.reduced_dipole[line]

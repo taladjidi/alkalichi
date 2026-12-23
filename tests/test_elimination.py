@@ -22,10 +22,15 @@ from alkalichi.pumping import (
 from alkalichi.steady import Drive, assemble_liouvillian
 from alkalichi.susceptibility import collision_rates
 from alkalichi.table import production_basis
-from conftest import BASELINE_ENV, BASELINE_ON, OWNER_TEMPERATURE as TEMPERATURE
+from conftest import (
+    BASELINE_ENV,
+    BASELINE_ON,
+    LOCAL_RATE,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    needs_native,
+)
 from jax import Array
 
-LOCAL_RATE = 1e4  # s^-1; Gamma_loc, nonzero so the transit term enters
 CLASS_DETUNINGS = (
     -2e10,
     0.0,
@@ -224,9 +229,7 @@ def test_one_beam_split_is_the_dense_elimination():
         "jax",
         pytest.param(
             "native",
-            marks=pytest.mark.skipif(
-                not native.available(), reason="native extension not built"
-            ),
+            marks=needs_native,
         ),
     ],
 )
@@ -471,7 +474,7 @@ def test_optical_slow_coordinate_has_no_split():
     assert split is None
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_native_kernel_reports_a_zero_pivot():
     """All-zero class factors make S_O singular: the call fails, naming the first item."""
     basis, kwargs = _two_beam_setup()
@@ -499,7 +502,7 @@ def _native_setup(reduce: bool):
     return split, factors, _rabi_pairs()
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("reduce", [True, False])
 def test_native_growth_is_the_largest_real_eigenvalue(reduce):
     """The kernel's growth is the largest real part of the generator's eigenvalues; one item of the set grows."""
@@ -511,7 +514,7 @@ def test_native_growth_is_the_largest_real_eigenvalue(reduce):
     assert (growth > pumping.GROWTH_RATE_LIMIT).sum() == 1
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("reduce", [True, False])
 def test_native_plain_items_are_the_plain_schur_complement(reduce):
     """Plain mode is node_map(slaving_correction=False) on the chosen items; the others are zero, growth -inf."""
@@ -536,7 +539,7 @@ def test_native_plain_items_are_the_plain_schur_complement(reduce):
     assert np.isfinite(growth[plain]).all()
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("reduce", [True, False])
 def test_native_split_nodes_is_the_jax_path(reduce):
     """_native_split_nodes equals node_map followed by _plain_schur_where_growing."""
@@ -564,7 +567,7 @@ def test_lone_block_is_on_the_table_coordinates_with_its_lines_apart():
     assert (np.diff(line) >= 0).all()
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_native_growth_of_a_non_finite_generator_is_infinite():
     """NaN factors give a NaN generator: every growth is +inf, and the call does not raise."""
     split, factors, rabi = _native_setup(True)
@@ -576,7 +579,7 @@ def test_native_growth_of_a_non_finite_generator_is_infinite():
     assert (growth == np.inf).all()
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("line", range(len(TWO_BEAM_LINES)))
 def test_native_growth_at_a_nan_rabi_frequency_is_infinite(line):
     """A NaN on one line leaves zeros beside NaN in S_O: growth +inf on that node only, no zero pivot."""
@@ -588,7 +591,7 @@ def test_native_growth_at_a_nan_rabi_frequency_is_infinite(line):
     assert np.isfinite(growth[1:]).all()
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("reduce", [True, False])
 def test_native_baseline_kernel_matches(reduce, monkeypatch):
     """The AVX2 and baseline pumping kernels agree; skipped where AVX2 cannot run."""

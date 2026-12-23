@@ -50,10 +50,6 @@ namespace {
 
 // Basis vectors aside: y and M y; the float32 solve adds the corrections' right-hand side.
 template <class T> constexpr int64_t EXTRA_VECTORS = std::is_same_v<T, float> ? 3 : 2;
-// Float32 corrections of one AK_MIXED class, each after a float64 residual misses the tolerance:
-// the float32 GMRES stops within about its rounding of the tolerance, so one correction is the
-// rule and three leave room for a slow one.
-constexpr int MAX_CORRECTIONS = 3;
 // Least relative residual the GMRES is asked for: GMRES_FLOAT_FLOOR in float32, none in float64;
 // AK_MIXED reaches a smaller tolerance through its corrections.
 template <class T> constexpr double STOP_FLOOR = std::is_same_v<T, float> ? GMRES_FLOAT_FLOOR : 0.0;
@@ -205,21 +201,6 @@ std::optional<double> device_margin(bool device, double tolerance) {
     }
 }
 
-// The bound residual + margin of a class the float32 GMRES left at `residual` (relative to
-// `reference`), when it is at most the tolerance (tested on the sum itself: what is reported is
-// what was tested); none without a margin, for a drive that is 0 in float32 (a residual relative
-// to nothing), a residual of exactly 0 (an underflow rather than a solve) or a NaN: the float64
-// residual decides.
-std::optional<double> device_bound(double residual, double reference, std::optional<double> margin,
-                                   double tolerance) {
-    if (!margin.has_value() || reference == 0.0 || residual == 0.0) {
-        return std::nullopt;
-    } else {
-        const double bound = residual + *margin;
-        return bound <= tolerance ? std::optional<double>(bound) : std::nullopt;
-    }
-}
-
 // The float64 residual of an AK_MIXED class's delta and its float32 corrections (at most
 // MAX_CORRECTIONS), as solve_class leaves it: delta = M y.
 ClassResult certified_class(Krylov<float>& kr, const ak_slab_problem& problem, double tau,
@@ -284,7 +265,7 @@ ClassResult solve_class(Krylov<T>& kr, const ak_slab_problem& problem, const T* 
             return {result.residual, true, false};
         }
         const std::optional<double> bound =
-            device_bound(result.residual, reference, margin, problem.tolerance);
+            device_bound(result.residual, reference, margin.has_value(), problem.tolerance);
         if (bound.has_value()) {
             return {*bound, true, false};
         } else {
@@ -343,8 +324,8 @@ void store_drives(CudaSlab& s, const std::vector<double>& table, cudaStream_t st
 }
 
 // The slab's drive_table at p_th thermal (host), formed and stored again only when p_th differs
-// from the last solve's (as native/cpu/slab_solve.cpp slab_drives); a reduced slab's own drive.
-void slab_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
+// from the last solve's (as native/cpu/slab_tables.cpp slab_drives); a reduced slab's own drive.
+void upload_drives(CudaSlab& s, const double* thermal, cudaStream_t stream) {
     if (s.reduced.n_levels > 0) {
         if (s.wide_drive == nullptr) {
             store_drives(s, s.reduced.drive, stream);
@@ -513,7 +494,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     StageClock clock(stream);
     clock.mark(STAGE_SETUP);
     const ProblemTables tables(s, p, stream);
-    slab_drives(s, p.thermal, stream);
+    upload_drives(s, p.thermal, stream);
     report.tau = prepare_solve(s, ctx, tables);
     bool met = false;
     if (s.radial != nullptr) {

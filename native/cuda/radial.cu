@@ -9,7 +9,7 @@
 // or when a cycle no longer gains (RADIAL_STALL_RATIO). Then each class with drive is checked in
 // float64 on the device (the float64 tables and HODLR factors) for the state as stored, and a class
 // above the tolerance gets correction solves A e = r / |r| in T, delta += |r| M e in float64, up to
-// RADIAL_REFINEMENTS times. The coarse block E = Z^T A M Z is formed and inverted in T on the
+// MAX_CORRECTIONS times. The coarse block E = Z^T A M Z is formed and inverted in T on the
 // device (cuBLAS getrf and getri, batched over the classes): it only preconditions, the float64
 // check guards the accuracy.
 #include "radial.h"
@@ -643,12 +643,8 @@ template <class T> struct Workspace {
 
 } // namespace
 
-struct Radial {
-    Hierarchical h;               // float64, for tau
-    std::vector<double> weight;   // [Bx][By] tau's area weight; empty: 1
-    std::vector<int32_t> rows;    // [P] box pixel (HODLR row) of each packed pixel
-    std::vector<int32_t> windows; // [P] window pixel of each packed pixel
-    int64_t block = 0, size = 0, ncol = 0, sent_size = 0;
+struct Radial : RadialHost {
+    int64_t sent_size = 0;
     std::vector<int64_t> ranks;                      // [levels] padded to GEMM_ROWS
     std::vector<int64_t> left_at, right_at, sent_at; // offsets per level
     std::vector<double> padded;                      // the factors with the padded ranks
@@ -1039,7 +1035,7 @@ int64_t correct(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radia
 
 // Each class of `deviation` with drive checked in float64, out.residual the largest |r| / (tau
 // |d|) (NaN first); a class above the tolerance gets correction solves and is checked again, at
-// most RADIAL_REFINEMENTS times, then keeps its residual (a NaN one is not corrected).
+// most MAX_CORRECTIONS times, then keeps its residual (a NaN one is not corrected).
 template <class T>
 void certify(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radial& r, Workspace<T>& w,
              const RadialArgs<T>& a, const ak_slab_problem& p, const double* table,
@@ -1059,7 +1055,7 @@ void certify(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radial& 
                 failed.push_back(static_cast<int64_t>(k));
             }
         }
-        if (pass == RADIAL_REFINEMENTS || failed.empty()) {
+        if (pass == MAX_CORRECTIONS || failed.empty()) {
             break;
         }
         clock.mark(STAGE_SETUP);
@@ -1077,21 +1073,9 @@ void certify(const CudaSlab& s, cudaStream_t stream, StageClock& clock, Radial& 
 
 std::shared_ptr<Radial> make_radial(const CudaSlab& s, const ak_slab_medium& m) {
     auto r = std::make_shared<Radial>();
-    if (!pixel_maps(s, r->rows, r->windows)) {
-        throw Failure{AK_E_SHAPE};
-    }
-    const int64_t rows = r->rows.empty() ? 0 : r->rows.back() + 1;
-    const ak_status copied = copy_hierarchical(m, rows, r->h);
-    r->block = m.block;
-    if (copied != AK_OK) {
-        throw Failure{copied};
-    } else if (!radial_shape_ok(r->h, r->rows, m.block, s.pixels, s.n_ground)) {
-        throw Failure{AK_E_SHAPE};
-    }
-    r->size = r->h.leaf << r->h.levels;
-    r->ncol = round_up(s.n_velocity * s.n_ground, GEMM_COLUMNS);
-    if (m.weight != nullptr) {
-        r->weight.assign(m.weight, m.weight + s.box_x * s.box_y);
+    const ak_status status = read_radial(s, m, *r);
+    if (status != AK_OK) {
+        throw Failure{status};
     }
     pad_factors(*r);
     const cudaStream_t stream = nullptr;

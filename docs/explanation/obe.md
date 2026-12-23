@@ -43,6 +43,10 @@ $\mathcal{D}[A]\rho = A\rho A^\dagger - \tfrac12\{A^\dagger A, \rho\}$. This is 
 [Steck §4.3, eq. (53)](https://steck.us/alkalidata/rubidium87numbers.pdf#page=13) extended to all
 the hyperfine levels of the line at once, with the collision and transit terms added.
 
+Two further collision terms are opt-in and not written here: resonant excitation transfer
+({doc}`../how-to/physics-terms`, "Switch excitation transfer on") and fine-structure mixing
+({doc}`fine-structure-mixing`).
+
 The code writes the same equation as a real linear system on the vector $x$ of the
 Hermitian coordinates of $\rho$ (real and imaginary parts),
 
@@ -58,7 +62,8 @@ unit of its parameter ({func}`alkalichi.steady.assemble_liouvillian`). The stead
 solves $L x = -\Gamma_t x_\mathrm{th}$ with one row replaced by
 $\operatorname{Tr}\rho = 1$ ({func}`alkalichi.steady.steady_state`). The "direct" method
 of {func}`~alkalichi.table.build_chi_table` does this solve for every velocity class and
-every intensity; the default "pole" method gets the same steady state for all intensities
+every intensity; the "poles" method (the default when
+the native library is built and the excitation transfer is off) gets the same steady state for all intensities
 at once from one reduction per class ({doc}`poles`).
 
 ## The terms

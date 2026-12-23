@@ -35,6 +35,7 @@ from alkalichi.slab import (
     _slab_data,
 )
 from conftest import (
+    ALIGN_OFFSET,
     BASELINE_ENV,
     BASELINE_ON,
     DEFECT_NODES,
@@ -52,6 +53,7 @@ from conftest import (
     gaussian,
     needs_cuda,
     needs_metal,
+    needs_native,
     node_preconditioner,
     probe_classes,
     slab_table,
@@ -59,9 +61,7 @@ from conftest import (
     two_axis_case,
 )
 
-pytestmark = pytest.mark.skipif(
-    not native.available(), reason="native extension not built"
-)
+pytestmark = needs_native
 
 ODD_WIDTH = (
     14.5e-3  # m; window 64 in an odd box, 125^2: By // 2 + 1 = 63, last band 7 wide
@@ -75,7 +75,6 @@ OUTSIDE_NODE = (
 TAU_FACTOR = 3.0  # first, overwritten dwell time over the true one
 AK_DEVICE = 3  # ak_memory AK_DEVICE in backend.h
 AK_F32 = 1  # ak_precision AK_F32 in backend.h
-ALIGN_OFFSET = 4  # bytes; a pointer off the ABI's 8-byte alignment
 OVER_POOL_THREADS = 10_000  # threads asked above the pool's: > the 125 rows and 63 bands of the 125^2 box
 THREAD_COUNTS = (1, 3, native.N_THREADS, 0, OVER_POOL_THREADS)  # 0 is clamped to 1
 RAW_OUT_PIXELS = (
@@ -132,7 +131,7 @@ def _status(name: str) -> int:
 
 @functools.cache
 def _plane_case(window: int, width: float, outside_node: int | None = None) -> dict:
-    """Production table, plane grid and 5 W Gaussian beam, as test_nonlocal_chi.py:335.
+    """Production table, plane grid and 5 W Gaussian beam.
 
     outside_node replaces S0 (the dark node) by the table's S at that node.
     """
@@ -169,7 +168,7 @@ def _create(case) -> int:
     return native.slab_create(
         np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
         np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
-        case["window_shape"], case["offset"],
+        case["window_shape"], case["offset"], defect_nodes=case.get("defect_nodes"),
     )  # fmt: skip
 
 
@@ -671,14 +670,6 @@ def test_node_lookup_matches_interpolation_weights():
 GRID_RTOL = 1e-14  # relative; the same bilinear sum in another order, measured 1.9e-16
 
 
-def _create_two_axes(case) -> int:
-    return native.slab_create(
-        np.asarray(case["mask"]), np.asarray(case["multiplier"]), case["rate"],
-        np.asarray(case["intensities"]), np.asarray(case["nodes"]), np.asarray(case["outside"]),
-        case["window_shape"], case["offset"], defect_nodes=case["defect_nodes"],
-    )  # fmt: skip
-
-
 @pytest.mark.parametrize(
     ("n_defect", "defect_nodes", "status"),
     [
@@ -725,7 +716,7 @@ def test_two_axis_interpolation_is_pumping_interpolate_grid():
     case = two_axis_case()
     nodes, defect_nodes = np.asarray(case["intensities"]), np.array(DEFECT_NODES)
     n_defect = len(DEFECT_NODES)
-    slab_id = _create_two_axes(case)
+    slab_id = _create(case)
     try:
         native.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
         flat, weight = native.slab_interpolation(slab_id)

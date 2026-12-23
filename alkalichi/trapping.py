@@ -415,8 +415,8 @@ def cylinder_operator(
         scale: Absorption scale b_i > 0 of each annulus, (n,), or None for UNIT_SCALE
             everywhere (absorption k itself).
         table: S(s) of the same absorption and emission from chord_table, reused across
-            scales; None tabulates it up to 2 cell_radius max(b) (most of the cost: 0.30 s
-            on the 4717-frequency D2 grid, s3-chord-time.log; the rest is 0.5 ms at 64 annuli
+            scales; None tabulates it up to 2 cell_radius max(b) (most of the cost: 0.35 s
+            on the D2 grid, benchmarks/profiles/2026-12-03-package-and-nlse.md; the rest is 0.5 ms at 64 annuli
             with the library, 39 ms without, benchmarks/profiles/2026-12-22-cylinder-operator.md).
 
     Returns:

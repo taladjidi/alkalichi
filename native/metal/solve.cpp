@@ -1135,14 +1135,13 @@ template <typename T> class CheckThread {
 
 // Correction solves of a failed class on lane 0, slot 0: A M e = r / |r| to tolerance
 // reference / |r|, delta += |r| M e. A class still above the tolerance after
-// AK_METAL_REFINEMENTS keeps its residual: ak_slab_solve reports it (metal.h worst_class) and
+// MAX_CORRECTIONS keeps its residual: ak_slab_solve reports it (metal.h worst_class) and
 // alkalichi.metal.slab_solve raises. A float32 state is checked as rounded.
 template <typename T>
 void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker<T>& checker, Failed& f,
             const ak_slab_problem& p, float tau, int64_t& refinements) {
     double r_norm = f.r_norm;
-    for (int32_t pass = 0; pass < AK_METAL_REFINEMENTS && r_norm > p.tolerance * f.reference;
-         ++pass) {
+    for (int32_t pass = 0; pass < MAX_CORRECTIONS && r_norm > p.tolerance * f.reference; ++pass) {
         float* rhs = host<float>(vec.b);
         for (int64_t i = 0; i < vec.n; ++i) {
             rhs[i] = static_cast<float>(f.r[static_cast<std::size_t>(i)] / r_norm);
@@ -1207,22 +1206,6 @@ template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int32_t slot)
     lane.convert_ms += now_ms() - converting;
 }
 
-// The bound r32 + DEVICE_MARGIN (reference units) of a solved class, r32 the float32 residual it
-// ended on (gmres_control.h: formed from the last cycle's basis, or by the operator after a
-// restart or at a warm start; no further device application), when that bound is at most the
-// tolerance (tested on the sum itself: what is reported is what was tested), else NaN: the float64
-// check decides (a NaN residual too). Without `accepts` every class is checked; so is a class of
-// reference 0 (no drive, or a dwell time tau that underflows), whose r32 is relative to nothing,
-// and a class whose r32 is exactly 0, an underflow rather than a solve.
-double device_bound(const GmresResult& result, double reference, bool accepts, double tolerance) {
-    if (!accepts || reference == 0.0 || result.residual == 0.0) {
-        return NAN;
-    } else {
-        const double bound = result.residual + DEVICE_MARGIN; // NaN for a NaN residual
-        return bound <= tolerance ? bound : NAN;
-    }
-}
-
 // Class v's GMRES with the operations of `Ops` (DeviceClass or PipelinedClass), its reference
 // relative to its device_scale.
 template <class Ops, typename T>
@@ -1264,7 +1247,8 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
                                            : solve_class<DeviceClass>(lane, v, at, reference);
             last = scale;
             lane.checker.device[static_cast<std::size_t>(v)] =
-                device_bound(result, reference, lane.accepts, lane.p.tolerance);
+                device_bound(result.residual, reference, lane.accepts, lane.p.tolerance)
+                    .value_or(NAN);
             lane.solve_ms += now_ms() - solving;
             lane.formed += result.formed ? 1 : 0;
             const Solved solved{v, host<float>(lane.vec.delta[turn % SLOTS])};
@@ -1363,17 +1347,6 @@ template <typename T> Totals lane_totals(const std::vector<Lane<T>>& work) {
         t.bytes += lane.vec.bytes();
     }
     return t;
-}
-
-// drive_table at p_th thermal, formed again only when p_th differs from the last solve's (as
-// native/cpu/slab_solve.cpp slab_drives).
-const std::vector<double>& slab_drives(MetalSlab& s, const double* thermal) {
-    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
-        s.drives.empty()) {
-        s.drives = drive_table(s, thermal);
-        s.drives_thermal.assign(thermal, thermal + s.n_ground);
-    }
-    return s.drives;
 }
 
 // Shared-storage bytes of the slab's own buffers, the boxes of the `lanes` lanes included.

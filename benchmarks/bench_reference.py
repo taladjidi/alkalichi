@@ -31,11 +31,11 @@ from reference_common import (
     STEP,
     T_OWNER,
     TRANSPORT_SEED,
+    WAIST,
     make_grid,
     timing_record,
 )
 
-WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02 (~150 rad at 5 W)
 POWER = 5.0  # W; owner working point 2026-12-02
 PIXEL = 100e-6  # m; window pixel, 22 per waist (benchmarks/bench_slab_stages.py)

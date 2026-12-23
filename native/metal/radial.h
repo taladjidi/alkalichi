@@ -40,7 +40,7 @@ struct RadialResult {
 // Every class after prepare (or lookup_nodes and finish_prepare at tau) and radial_start: warm
 // from the start unless cold, delta = M y into `deviation` [V][g][P] in the state's T (float or
 // double), then each class checked in float64 as stored; a class above p.tolerance gets up to
-// RADIAL_REFINEMENTS correction solves and keeps its residual if still above. table:
+// MAX_CORRECTIONS correction solves and keeps its residual if still above. table:
 // drive_table.
 template <typename T>
 RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* table, double tau,

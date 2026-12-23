@@ -20,14 +20,12 @@ from conftest import (
     D2_DECAY_RATE as GAMMA,
     D2_REDUCED_DIPOLE as DIPOLE,
     NUMBER_DENSITY,
+    OPEN_LAMBDA_FACTOR,
+    TWO_LEVEL_DETUNING,
+    TWO_LEVEL_SATURATION,
     chi_from_readout,
 )
 
-OPEN_LAMBDA_FACTOR = (
-    5 / 8
-)  # dimensionless; thermal weight of the open-Lambda ground state
-TWO_LEVEL_SATURATION = (1e-3, 1, 1e3)  # Omega^2 / (Gamma gamma)
-TWO_LEVEL_DETUNING = (0, 0.5, -3, -600)  # D / gamma
 OPEN_LAMBDA_RATE = (1e-2, 1e-5)  # Gamma_t / Gamma
 OPEN_LAMBDA_DETUNING = (0, -5, -100)  # D / Gamma
 OPEN_LAMBDA_SATURATION = (1e-6, 1, 1e3)  # Omega^2 / Omega_s^2

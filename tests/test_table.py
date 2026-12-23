@@ -13,7 +13,6 @@ from alkalichi import (
     table as table_module,
 )
 from alkalichi.basis import build_basis
-from alkalichi.constants import ISOTOPES
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.precision import get_precision, using_precision
@@ -36,6 +35,7 @@ from alkalichi.table import (
 )
 from conftest import (
     ATOM_RESONANCE,
+    NATURAL_FRACTION,
     OWNER_DETUNING as DETUNING,
     OWNER_TEMPERATURE as T_OWNER,
     OWNER_WAIST as WAIST,
@@ -43,6 +43,7 @@ from conftest import (
     TEST_CPU_DEVICES as CPU_DEVICES,
     UNCOUPLED_RANK,
     lab_detuning,
+    needs_native,
 )
 
 LENGTH = 0.2  # m
@@ -149,7 +150,6 @@ CLOSURE_GRID = {
     "points_per_decade": 1,
 }  # W/m^2; three nodes of the owner range for the closure table
 CLOSURE_RTOL = 1e-12  # relative per node, table vs susceptibility at its fixed point
-NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 ISOTOPE_RTOL = 1e-14  # relative per node; measured 2.2e-16 poles, 1.1e-16 direct (41 classes, 3 nodes, -2 GHz)
 FALLBACK_VELOCITY = (
     5  # Doppler nodes; the fallback check compares two tables, not physics
@@ -222,7 +222,7 @@ def test_float32_error_band(direct):
     assert FLOAT32_BAND[0] < error < FLOAT32_BAND[1]
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_poles_float32_error_band(direct):
     """solver="float32" runs the native float32 pole kernels: off float64 by their measured error."""
     single = build_chi_table(
@@ -270,7 +270,7 @@ def test_defaults_to_production_basis(table):
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_default_method_is_poles(table):
     """With the native extension built, the default method is "poles"."""
     assert table.method == "poles"
@@ -334,7 +334,7 @@ def _mesh_call(detuning, rates):
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_default_mesh_refuses_hermite(monkeypatch):
     """A Gauss-Hermite rule accepted on chi(0) and wrong on chi(I) is refused by the chi(I) check."""
     monkeypatch.setattr(doppler, "HERMITE_SHARE", ACCEPT_ANY_SHARE)
@@ -366,7 +366,7 @@ def test_default_mesh_without_pole_table(monkeypatch):
     np.testing.assert_array_equal(w, expected[1])
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_default_mesh_ignores_trapping():
     """The chi(I) check runs at trapping 0: a trapped table gets the mesh of its R = 0 table."""
     trapped = _RATES._replace(trapping=jnp.asarray(TRAPPING_PAIR))
@@ -376,7 +376,7 @@ def test_default_mesh_ignores_trapping():
     np.testing.assert_array_equal(held[1], free[1])
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize("detuning", TRANSFER_DETUNINGS)
 def test_default_mesh_with_transfer(detuning):
     """With the excitation transfer on the default mesh is the graded one of the transfer off, and chi(I) meets the uniform one's."""
@@ -402,9 +402,7 @@ def test_default_mesh_with_transfer(detuning):
         pytest.param(
             build_chi_table,
             id="poles",
-            marks=pytest.mark.skipif(
-                not native.available(), reason="native extension not built"
-            ),
+            marks=needs_native,
         ),
         pytest.param(_direct_table, id="direct"),
     ],
@@ -452,7 +450,7 @@ def test_rates_override_switches_transit_off():
         assert ablated.chi[k] != pytest.approx(_exact(grid[k]), rel=1e-6)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_poles_matches_direct_table(direct):
     """The native pole table gives the JAX direct table at every node, and the same chi_zero."""
     poles = build_chi_table(T_OWNER, WAIST, DETUNING, devices=CPU, **SMALL)
@@ -462,7 +460,7 @@ def test_poles_matches_direct_table(direct):
     assert poles.chi_zero == pytest.approx(direct.chi_zero, rel=POLES_RTOL)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_poles_matches_direct_on_resonance():
     """On resonance, where classes take the LU fallback, poles still give the direct table."""
     kwargs = {
@@ -509,7 +507,7 @@ def _two_level_chi(basis, rates, delta, intensities):
     return chi, complex(scale * np.sum(w * numerator / (gamma**2 + d**2)))
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.filterwarnings("error::UserWarning")  # no fallback to "direct"
 @pytest.mark.parametrize("detuning", (DETUNING, RESONANCE, ATOM_RESONANCE))
 @pytest.mark.parametrize("name", ("two_level", "two_pairs"))
@@ -537,7 +535,7 @@ def test_low_rank_poles_match_direct(name, detuning, request):
     assert poles.chi_zero == pytest.approx(chi_zero, rel=TWO_LEVEL_RTOL)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_uncoupled_falls_back_to_direct(uncoupled):
     """Below native.min_rank() (r = 0) the pole method warns and gives the direct table: chi = 0 without a dipole."""
     match = rf"rank r = {UNCOUPLED_RANK}, below MIN_RANK = {native.min_rank()}"
@@ -560,7 +558,7 @@ def test_uncoupled_falls_back_to_direct(uncoupled):
     assert not np.any(fallback.chi) and not fallback.chi_zero
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_singular_class_raises():
     """Without transit and spin exchange the pole setup is singular and raises; direct is not finite.
 
@@ -733,7 +731,7 @@ def test_trapping_two_level_closed_form(two_level, detuning):
     assert table.chi_zero == pytest.approx(chi_zero, rel=TWO_LEVEL_RTOL)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.parametrize(
     "trapping", ({"trapping_factor": TRAPPING_FACTOR}, {"trapping": TRAPPING_RATE})
 )

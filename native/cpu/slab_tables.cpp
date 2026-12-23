@@ -123,6 +123,19 @@ void transpose_block(int64_t g, const double* src, double* dst) {
     }
 }
 
+// s.generator from S at the nodes [n_nodes][n_defect][V][g][g] row-major (ak_slab_medium
+// generator): [V][n_nodes][n_defect][g][g] column-major blocks, flat node k = i n_defect + j.
+void copy_generator(const double* generator, SlabTables& s) {
+    const int64_t gg = s.n_ground * s.n_ground, n_k = s.n_nodes * s.n_defect;
+    s.generator.resize(static_cast<std::size_t>(s.n_velocity * n_k * gg));
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t k = 0; k < n_k; ++k) {
+            transpose_block(s.n_ground, generator + (k * s.n_velocity + v) * gg,
+                            s.generator.data() + (v * n_k + k) * gg);
+        }
+    }
+}
+
 // S0 [V][g][g] row-major -> column-major, after the generator (copy_generator).
 void copy_tables(const ak_slab_medium& m, SlabTables& s) {
     const int64_t gg = s.n_ground * s.n_ground;
@@ -194,33 +207,8 @@ void set_sizes(const ak_slab_medium& m, SlabTables& s) {
     s.rate = m.rate;
 }
 
-} // namespace
-
-void copy_generator(const double* generator, SlabTables& s) {
-    const int64_t gg = s.n_ground * s.n_ground, n_k = s.n_nodes * s.n_defect;
-    s.generator.resize(static_cast<std::size_t>(s.n_velocity * n_k * gg));
-    for (int64_t v = 0; v < s.n_velocity; ++v) {
-        for (int64_t k = 0; k < n_k; ++k) {
-            transpose_block(s.n_ground, generator + (k * s.n_velocity + v) * gg,
-                            s.generator.data() + (v * n_k + k) * gg);
-        }
-    }
-}
-
-ak_status set_generator(SlabTables& s, const double* generator) {
-    if (generator == nullptr) {
-        return AK_E_ARG;
-    } else if (!aligned(generator)) {
-        return AK_E_ALIGN;
-    } else if (s.reduced.n_levels > 0) {
-        return AK_E_SHAPE;
-    } else {
-        copy_generator(generator, s);
-        s.prepared = false;
-        return AK_OK;
-    }
-}
-
+// dst = (1 - tau S)^-1 of the column-major g x g block src (LU with partial pivoting); NaN if
+// 1 - tau S is exactly singular.
 void invert_block(int64_t g, double tau, const double* src, double* dst) {
     double a[MAX_GROUND * MAX_GROUND];
     int pivots[MAX_GROUND];
@@ -237,6 +225,24 @@ void invert_block(int64_t g, double tau, const double* src, double* dst) {
         std::fill(dst, dst + g * g, std::numeric_limits<double>::quiet_NaN());
     } else {
         small_getrs(n, n, a, pivots, dst);
+    }
+}
+
+} // namespace
+
+ak_status set_generator(SlabTables& s, const double* generator) {
+    if (generator == nullptr) {
+        return AK_E_ARG;
+    } else if (!aligned(generator)) {
+        return AK_E_ALIGN;
+    } else if (s.reduced.n_levels > 0) {
+        return AK_E_SHAPE;
+    } else {
+        copy_generator(generator, s);
+        s.drives.clear(); // formed again from the new S by the next solve
+        s.drives_thermal.clear();
+        s.prepared = false;
+        return AK_OK;
     }
 }
 
@@ -390,6 +396,18 @@ std::vector<double> drive_table(const SlabTables& s, const double* thermal) {
         }
     }
     return table;
+}
+
+const std::vector<double>& slab_drives(SlabTables& s, const double* thermal) {
+    if (s.reduced.n_levels > 0) {
+        return s.reduced.drive;
+    }
+    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
+        s.drives.empty()) {
+        s.drives = drive_table(s, thermal);
+        s.drives_thermal.assign(thermal, thermal + s.n_ground);
+    }
+    return s.drives;
 }
 
 ak_status check_apply(const SlabTables& s, int32_t velocity, const double* y, const double* out,

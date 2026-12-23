@@ -46,6 +46,7 @@ from alkalichi.susceptibility import (
 )
 from alkalichi.table import doppler_tolerance
 from conftest import (
+    NATURAL_FRACTION,
     OWNER_DETUNING,
     OWNER_TEMPERATURE as T_OWNER,
     OWNER_WAIST as WAIST,
@@ -60,7 +61,6 @@ RATES = collision_rates(RB87_D2, "D2", T_OWNER, WAIST)
 SHARE = float(
     redistributed_share(RB87_D2.decay_rate["D2"], RATES.self_broadening)
 )  # p of trapping_fixed_point's default at RATES
-NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 NATURAL_RATES = collision_rates(
     RB87_D2, "D2", T_OWNER, WAIST, isotope_fraction=NATURAL_FRACTION
 )

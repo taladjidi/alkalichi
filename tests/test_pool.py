@@ -22,6 +22,7 @@ from conftest import (
     OWNER_WAIST as FORK_WAIST,
     REPO_ROOT,
     build_driver,
+    needs_native,
 )
 
 DRIVER = REPO_ROOT / "tests" / "native" / "pool_stress.cpp"
@@ -121,7 +122,7 @@ def _child_table(args, chi) -> None:
     raise SystemExit(0 if np.array_equal(native.table(*args)["chi"], chi) else 1)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 @pytest.mark.filterwarnings(
     "ignore:.*fork"
 )  # the fork is the test; the child runs no JAX

@@ -5,7 +5,6 @@ import math
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import (
@@ -26,20 +25,19 @@ from alkalichi.slab import (
 )
 from conftest import (
     CHI_SLACK,
+    DEFECT_DETUNING,
+    FLUID_DETUNING,
+    LOCAL_RATE,
     OWNER_TEMPERATURE as TEMPERATURE,
     contrast_error,
     needs_cuda,
     needs_metal,
+    needs_native,
 )
 
-FLUID_DETUNING = (
-    -8e9
-)  # Hz from F2_F3p; owner 2026-12-04, as tests/test_two_beam_table.py
-DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04
 FLUID_NODES = (1e3, 1e6)  # W/m^2; 25 fluid nodes
 DEFECT_NODES = (1e3, 1e5)  # W/m^2; 17 defect nodes, so that a swapped axis cannot pass
 POINTS_PER_DECADE = 8  # table nodes a decade: the rows' kinks at the nodes stay below the resolved test's error; at 1 a decade they alone make 1.6e-3 (D2, f = 2)
-LOCAL_RATE = 1e4  # s^-1; Gamma_loc, as test_two_beam_table.py
 N_VELOCITY = 3  # Doppler nodes; the readout's scheme holds at any count
 FACTORS = (2, 4)  # undersampling of the tests
 WINDOW = 32  # window pixels per side
@@ -83,9 +81,6 @@ RADIAL_POINTS, RADIAL_RADIUS = (
     128,
     25e-3,
 )  # nodes, m; the grid of test_two_beam_table.py RADIAL
-NEEDS_NATIVE = pytest.mark.skipif(
-    not native.available(), reason="needs the native extension"
-)
 
 TABLE = build_two_beam_table(
     TEMPERATURE,
@@ -127,7 +122,7 @@ def _wall():
     return _medium(x), *_beams(x, WALL_BEAM)
 
 
-@pytest.mark.parametrize("method", [pytest.param("native", marks=NEEDS_NATIVE), "jax"])
+@pytest.mark.parametrize("method", [pytest.param("native", marks=needs_native), "jax"])
 def test_undersampling_one_is_the_window_solve(method):
     medium, fluid, defect = _inner()
     chi, state = chi_maps(medium, fluid, defect, method=method)
@@ -139,7 +134,7 @@ def test_undersampling_one_is_the_window_solve(method):
     )
 
 
-@NEEDS_NATIVE
+@needs_native
 @pytest.mark.parametrize("factor", FACTORS)
 def test_uniform_beams_read_out_the_window_solve(factor):
     """On a periodic window uniform beams pump a uniform deviation: the readout reproduces it."""
@@ -152,7 +147,7 @@ def test_uniform_beams_read_out_the_window_solve(factor):
     assert max(errors.values()) <= UNIFORM_SLACK * SOLVE_TOLERANCE, errors
 
 
-@NEEDS_NATIVE
+@needs_native
 def test_resolved_defect_reads_out_the_window_solve():
     factor = RESOLVED_FACTOR
     x = (np.arange(RESOLVED_WINDOW) - RESOLVED_WINDOW / 2) * RESOLVED_SPACING
@@ -186,7 +181,7 @@ def test_averaged_restriction_of_a_cosine_is_its_closed_form(factor, asarray):
     np.testing.assert_array_equal(sampled, (1 + wave)[::factor, ::factor])
 
 
-@NEEDS_NATIVE
+@needs_native
 @pytest.mark.parametrize("factor", FACTORS)
 def test_averaged_native_readout_is_the_jax_reference(factor):
     """Both paths solve on the averaged intensities and keep their sum in the state."""
@@ -225,7 +220,7 @@ def test_restriction_is_checked():
         )
 
 
-@NEEDS_NATIVE
+@needs_native
 def test_unsigned_undersampling_is_the_int_one():
     """A NumPy unsigned f averages over the same pixels as the int: its shifts go negative."""
     medium, fluid, defect = _inner()
@@ -260,7 +255,7 @@ def test_averaged_host_restriction_is_the_jax_one(factor, dtype):
         )
 
 
-@NEEDS_NATIVE
+@needs_native
 @pytest.mark.parametrize("case", [_inner, _wall])
 @pytest.mark.parametrize("factor", FACTORS)
 def test_native_readout_is_the_jax_reference(case, factor):
@@ -372,7 +367,7 @@ def test_undersampling_needs_a_plane_grid():
         chi_maps(medium, dark, dark, method="jax", undersampling=2)
 
 
-@pytest.mark.parametrize("method", [pytest.param("native", marks=NEEDS_NATIVE), "jax"])
+@pytest.mark.parametrize("method", [pytest.param("native", marks=needs_native), "jax"])
 def test_initial_state_must_fit_the_coarse_medium(method):
     medium, fluid, defect = _inner()
     _, window_state = chi_maps(medium, fluid, defect, method=method)

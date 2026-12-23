@@ -37,10 +37,9 @@ extern "C" {
      AK_F32 reports the float32 GMRES's residual; as AK_F64, both interpolate a drive table (S_k - S0) p_th formed in
      float64 (drive_table in native/cpu/slab_tables.h), narrowed to float32. AK_MIXED aims its GMRES 2e-6 (DEVICE_MARGIN) below the tolerance and
      accepts a class when its last float32 residual (formed or by the operator) plus 2e-6 meets the tolerance,
-     reporting that sum: accepted on a measured margin (1.32 times the largest r64 - r32, 1.51e-6, over 2280 one- and
-     two-beam classes at 10 ground states, powers x1 to x1e-5, benchmarks/profiles/2026-12-05-chi-maps.md "Device
-     margin at g = 10"), not rigorous. The float64 drive (certificate, AK_F64) is still formed
-     from S and S0 and cancels below about 1e-5 of the first table node. Any other class
+     reporting that sum: accepted on a measured, not rigorous, margin (DEVICE_MARGIN, native/cpu/gmres_control.h;
+     benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"). The float64 drive (certificate, AK_F64)
+     is still formed from S and S0 and cancels below about 1e-5 of the first table node. Any other class
      (every class with ak_cuda_options.certify, a margin that would aim the GMRES below 1e-6, as at a tolerance under
      3e-6; the GMRES then aiming at the tolerance) is certified: one float64 true residual of delta; while it misses the
      tolerance, a cold float32 GMRES of A M y_c = r to the same absolute tolerance adds M y_c to delta, at most 3

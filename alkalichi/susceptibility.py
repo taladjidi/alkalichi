@@ -53,17 +53,12 @@ from alkalichi.steady import (
 )
 
 TAYLOR_CUBIC = 6.0  # 3!; coherence = a1 Omega + a3 Omega^3 + ..., a3 = c'''(0) / 3!
-# Steps of trapping_fixed_point (net closure). Measured over 1e3-6.4e5 W/m^2, 0 to -20 GHz and f_F
-# 0-0.99999 (150 C): at most 12 on the hyperfine basis (41 velocity nodes, 200 points); on the
-# production basis 191 of 200 points end in at most 26, and 9 never do: the iterates cycle
-# between R ~ Gamma and R of 10-200 Gamma, where g_F flattens as <a_F> -> 0 (0 and -1 GHz at
-# 6.4e5 W/m^2, -2.5 GHz at 1e5 W/m^2 with f >= 0.9999, -5 GHz at 6.4e5 W/m^2 with f = 0.999;
-# converged is False there and build_chi_table raises). A backtracking line search on the
-# relative balance left 22 of the 200 unconverged.
+# Steps of trapping_fixed_point (net closure).
 # With the Rayleigh share (p = 0.632; 4 intensities x 0, -1, -2.5, -5, -20 GHz x 10 f from 0.1 to
 # 0.99999, production basis, 2026-12-15): 198 of 200 points end in at most 24 steps and 2 never do
 # (0 GHz at 6.4e5 W/m^2 with f = 0.63, -5 GHz at 6.4e5 W/m^2 with f = 0.9999); the same grid at
-# p = 1 leaves 5 (at most 26 steps).
+# p = 1 leaves 5 (at most 26 steps). At the points that never end the iterates cycle and
+# converged is False (build_chi_table raises).
 TRAPPING_MAX_STEPS = 32
 # Dimensionless: |step| / R_trap,F, on every F, that ends trapping_fixed_point, per solver
 # precision. float64: where R is small the Newton steps stall at 1e-11 to 8e-11 of R (150 C, -20

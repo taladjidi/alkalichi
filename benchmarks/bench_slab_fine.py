@@ -58,26 +58,25 @@ from bench_slab_stages import (
     gaussian_intensity,
     peak_rss_bytes,
 )
+from reference_common import T_OWNER, WAIST
 
-TEMPERATURE = 423.15  # K; owner regime, 150 C (benchmarks/bench_slab_stages.py)
 DETUNING = -2e9  # Hz from F=2 -> F'=3, default of --detuning: the point of benchmarks/profiles/2026-12-03-coarse-readout.md
 POWER = 5.0  # W; owner working point
-WAIST = 2.23e-3  # m; owner beam
-CPU_CEILINGS = {  # f64 FMA FLOP/s of one thread and of all, triad B/s (benchmarks/README.md:42-46, low ends)
+CPU_CEILINGS = {  # f64 FMA FLOP/s of one thread and of all, triad B/s (benchmarks/README.md "Machines", low ends)
     "Darwin": (52.8e9, 628e9, 172e9),  # Mac: 1 thread, 12, triad on 16
     "Linux": (65.1e9, 243e9, 21.4e9),  # box CPU: 1 thread, 4, triad on 8
 }
-GPU_FLOPS = {  # FMA FLOP/s of the RTX 3050 per cuda.slab_fine_chi solver (benchmarks/README.md:46)
+GPU_FLOPS = {  # FMA FLOP/s of the RTX 3050 per cuda.slab_fine_chi solver (benchmarks/README.md "Machines")
     "float64": 128e9,  # f64
     "mixed": 8104e9,  # f32: the float32 readout
 }
-GPU_TRIAD = 206e9  # B/s; the RTX 3050's triad (benchmarks/README.md:47)
+GPU_TRIAD = 206e9  # B/s; the RTX 3050's triad (benchmarks/README.md "Machines")
 COLUMN_CHUNK = (
-    32  # coarse columns per pool task; mirrors native/cpu/slab_fine.cpp:21 COLUMN_CHUNK
+    32  # coarse columns per pool task; mirrors COLUMN_CHUNK in native/cpu/slab_fine.cpp
 )
-TAPS = 6  # Lagrange taps per axis; mirrors native/cpu/slab_fine.h:24 FINE_TAPS
-FLOPS_PER_ELEMENT = 16  # chi_pixel per population of one fine pixel: 1 add + 3 x (5 for a weighted row times F, accumulated) (native/cpu/slab_pixel.h:119-122)
-FLOPS_PER_VELOCITY = 4  # chi_pixel per velocity class of one fine pixel: 2 divisions, 2 adds (native/cpu/slab_pixel.h:124-125)
+TAPS = 6  # Lagrange taps per axis; mirrors FINE_TAPS in native/cpu/slab_fine.h
+FLOPS_PER_ELEMENT = 16  # chi_pixel per population of one fine pixel: 1 add + 3 x (5 for a weighted row times F, accumulated) (chi_pixel in native/cpu/slab_pixel.h)
+FLOPS_PER_VELOCITY = 4  # chi_pixel per velocity class of one fine pixel: 2 divisions, 2 adds (chi_pixel in native/cpu/slab_pixel.h)
 BYTES_PER_FINE_PIXEL = 24.0  # B; the intensity read (8) and chi written (complex, 16)
 BYTES_PER_DEVIATION = 8.0  # B; one float64 of the packed deviation, read once
 DEVIATION_FILL = (
@@ -253,7 +252,7 @@ def _call(medium, intensity, method, device=False) -> tuple[dict, np.ndarray]:
 
 def main() -> None:
     args = _arguments()
-    table = build_pumping_table(TEMPERATURE, args.detuning)
+    table = build_pumping_table(T_OWNER, args.detuning)
     fine_x = (np.arange(args.fine) - (args.fine - 1) / 2) * args.pixel
     x = fine_x[:: args.factor]
     medium = nonlocal_medium(

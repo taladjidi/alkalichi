@@ -75,7 +75,7 @@ from alkalichi.slab import (
 TRAPPING_PIXEL_CHUNK = 65536  # in-cell pixels per pass of a trapped medium's photon sources: their interpolated rows (chunk, V, n_F, g) are 109 MB in float64 at V = 13, n_F = 2, g = 8
 
 
-TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (design.md Q2: 64-128; bleached operator 0.3 s at 64 with its own chord table, 0.5 ms with the PhotonSide's, native, benchmarks/profiles/2026-12-22-cylinder-operator.md)
+TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (64-128 suffice; bleached operator 0.3 s at 64 with its own chord table, 0.5 ms with the PhotonSide's, native, benchmarks/profiles/2026-12-22-cylinder-operator.md)
 
 
 TRAPPING_NODE_STRETCH = 2.5  # dimensionless sinh stretch a of the photon nodes (_photon_radii): spacing a / sinh(a) = 0.41 R / K on the axis, below R / K out to 0.36 R, 2.5 R / K at the wall. The flat annuli of cylinder_operator err to first order in the spacing where the beam varies; record table, -2.5 GHz, 5 W, w 2.23 mm, sigma_vc 1e-18 m^2, 256 radial points: ln R_F2(0) of K 64 sits 0.078 below K 128 on radial_grid's nodes (Bessel zeros, near uniform), 0.025 here; on the photon side alone, a = 0 (uniform) / 1.5 / 2 / 2.5 / 3 shift ln Phi_F2(0) by 0.065 / 0.039 / 0.029 / 0.022 / 0.019 from K 64 to 128, and a = 3 leaves a 256^2 plane annulus without a pixel at K 64
@@ -137,13 +137,11 @@ TRAPPING_STEP_SHARE = 0.1  # least share of a step's norm that the projection of
 TRAPPING_STEP_RANK = 1e-3  # share of a kept step's norm outside the newer ones below which it is no direction of its own (_updated)
 
 
-TRANSFER_ANDERSON_DEPTH = (
-    3  # earlier iterates in the closure's Anderson mixing (design_main.md 3)
-)
+TRANSFER_ANDERSON_DEPTH = 3  # earlier iterates in the closure's Anderson mixing
 
 
 TRANSFER_CLOSURE_ITERATIONS = (
-    30  # slab solves of a transfer closure before RuntimeError (design_main.md 3)
+    30  # slab solves of a transfer closure before RuntimeError
 )
 
 
@@ -468,42 +466,6 @@ def _trapped_library_solve(
     return jnp.asarray(chi), state
 
 
-def _photon_values(
-    medium: NonlocalMedium,
-    photon: PhotonSide,
-    contracted: tuple,
-    trace: Array,
-    populations: np.ndarray,
-    intensity: np.ndarray,
-    radius: np.ndarray,
-) -> list[np.ndarray]:
-    """Per-pixel sum_v (rows_v,F . F_v) / (trace_v . F_v) of each contracted row set, each (n_F, n).
-
-    Args:
-        medium: The trapped medium.
-        photon: Its PhotonSide.
-        contracted: Row sets at the slab's rates (_contracted), each (count, n_k + 1, n_v, n_F, n_g).
-        trace: Trace rows of the slab tables (trapped_slice), (n_nodes, n_k + 1, n_v, n_g).
-        populations: F = p_th + delta on the pixels, (n_v, n_g, n).
-        intensity: I on the pixels, W/m^2, (n,).
-        radius: Radius of the pixels, m, (n,).
-
-    Returns:
-        The values of each row set, (n_F, n).
-    """
-    values = _pixel_values(
-        contracted,
-        trace,
-        medium.table.intensities,
-        photon.trapped.intensities,
-        photon.nodes,
-        populations,
-        intensity,
-        radius,
-    )
-    return list(np.asarray(values))
-
-
 @jax.jit
 def _pixel_values(
     contracted: tuple[Array, ...],
@@ -515,7 +477,7 @@ def _pixel_values(
     intensity: Array,
     radius: Array,
 ) -> Array:
-    """Compute _photon_values' arrays in one jitted pass (eager, its gathers and einsums ran 6x slower).
+    """Per-pixel sum_v (rows_v,F . F_v) / (trace_v . F_v) of each row set, in one jitted pass (eager, its gathers and einsums ran 6x slower).
 
     Args:
         contracted: Row sets (count, n_k + 1, n_v, n_F, n_g) each, on coarse_intensities.
@@ -583,7 +545,7 @@ def _node_values(
 ) -> list[np.ndarray]:
     """Values (n_F, n_k) of contracted row sets (_contracted_rows) on the photon nodes.
 
-    The in-cell pixels are taken TRAPPING_PIXEL_CHUNK at a time (_photon_values), then
+    The in-cell pixels are taken TRAPPING_PIXEL_CHUNK at a time (_pixel_values), then
     brought to the photon nodes (_on_photon_nodes).
 
     Args:
@@ -607,14 +569,19 @@ def _node_values(
     )
     intensity, radius = np.asarray(intensity)[inside], photon.pixels[inside]
     chunks = [
-        _photon_values(
-            medium,
-            photon,
-            contracted,
-            tables[2],
-            populations[..., start : start + TRAPPING_PIXEL_CHUNK],
-            intensity[start : start + TRAPPING_PIXEL_CHUNK],
-            radius[start : start + TRAPPING_PIXEL_CHUNK],
+        list(
+            np.asarray(
+                _pixel_values(
+                    contracted,
+                    tables[2],
+                    medium.table.intensities,
+                    photon.trapped.intensities,
+                    photon.nodes,
+                    populations[..., start : start + TRAPPING_PIXEL_CHUNK],
+                    intensity[start : start + TRAPPING_PIXEL_CHUNK],
+                    radius[start : start + TRAPPING_PIXEL_CHUNK],
+                )
+            )
         )
         for start in range(0, radius.size, TRAPPING_PIXEL_CHUNK)
     ]

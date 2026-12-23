@@ -71,6 +71,8 @@ struct SlabTables {
     bool prepared = false;
     std::vector<double> inverse;         // [V][n_nodes][n_defect][g][g] (1 - tau S_k)^-1, as S
     std::vector<double> inverse_outside; // [V][g][g] (1 - tau S0)^-1
+    // ak_slab_solve's drive_table and the p_th it was formed for, kept for the next solve
+    std::vector<double> drives, drives_thermal;
 };
 
 // packed_of[x][j] = packed index of box pixel (x, j), -1 off the mask segment of row x.
@@ -87,9 +89,9 @@ std::vector<double> full_multiplier(const SlabTables& s);
 // relative to D, not to S0 p_th, which cancels where S ~ S0 (a weak beam). A slope term
 // (AK_DEFECT_WEIGHTS, k >= n_base) takes S_k p_th.
 std::vector<double> drive_table(const SlabTables& s, const double* thermal);
-// dst = (1 - tau S)^-1 of the column-major g x g block src (LU with partial pivoting); NaN if
-// 1 - tau S is exactly singular.
-void invert_block(int64_t g, double tau, const double* src, double* dst);
+// drive_table at p_th thermal, formed again only when p_th differs from the last solve's; a
+// reduced slab's own drive.
+const std::vector<double>& slab_drives(SlabTables& s, const double* thermal);
 
 // One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
 struct ClassTables {
@@ -118,9 +120,6 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
             first.inverse_outside + v * gg};
 }
 
-// s.generator from S at the nodes [n_nodes][n_defect][V][g][g] row-major (ak_slab_medium
-// generator): [V][n_nodes][n_defect][g][g] column-major blocks, flat node k = i n_defect + j.
-void copy_generator(const double* generator, SlabTables& s);
 // ak_slab_set_tables's host part: AK_E_ARG null generator, AK_E_ALIGN off the ABI alignment, else
 // copy_generator and prepared false (the next prepare inverts the new nodes); AK_E_SHAPE on a
 // reduced slab, whose drive would no longer be the generator's.
@@ -128,8 +127,8 @@ ak_status set_generator(SlabTables& s, const double* generator);
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
 // column-major tables. A medium with a convolution or a weight is AK_E_ARG unless accepts_dense
-// (the library takes them: the CPU library, which copies them itself); one with a reduction is
-// AK_E_SHAPE unless accepts_reduction.
+// (always on the CPU; on Metal and CUDA for a medium with a convolution, their radial slab); one
+// with a reduction is AK_E_SHAPE unless accepts_reduction.
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense = false,
                        bool accepts_reduction = false);
 // Flat nodes i n_defect + k that the pixels of node_index interpolate (their corners; the base
@@ -140,8 +139,8 @@ std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t
 // keep an earlier tau's inverse, or 0); the caller keeps prepared false until its prepare is
 // complete.
 void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window, int32_t threads);
-// ak_slab_solve's argument checks: AK_E_ARG null pointer, restart < 1, max_restarts < 0 or
-// n_readouts < 1; AK_E_ALIGN pointer off the ABI alignment.
+// ak_slab_solve's argument checks: AK_E_ARG null pointer, restart outside [1, AK_SLAB_MAX_RESTART],
+// max_restarts < 0 or n_readouts < 1; AK_E_ALIGN pointer off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,
                         const double* chi, const ak_slab_report* report);
 // ak_slab_apply's checks: AK_E_ARG null y or out, AK_E_ALIGN a pointer (or stage_ms) off the ABI

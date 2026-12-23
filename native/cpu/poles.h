@@ -57,14 +57,6 @@ struct PoleOut {
     cd* dcubic = nullptr; // [n_dir][V]
 };
 
-// Setup of one velocity class: reduce, closed forms, then the Schur residues (n_dir == 0, N3) or
-// the geev residues and the tangents (n_dir > 0, N5). A class whose reduced system (H, q, t) is not
-// finite gets AK_CLASS_FALLBACK on both paths before any LAPACK call (backend.h); AK_E_LAPACK only
-// when a LAPACK routine reports an argument error (a programming error).
-ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta,
-                         const Directions& dirs, double cond_max, int64_t v, Work& w,
-                         const PoleOut& out);
-
 // Threaded over velocities, chunk 1. AK_E_LAPACK when a LAPACK routine reports an argument error.
 ak_status run_poles(const Plan& p, const ak_lapack& lap, const ak_context& ctx, int64_t n_velocity,
                     const double* theta, const Directions& dirs, const PoleOut& out);

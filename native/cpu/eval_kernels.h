@@ -33,11 +33,10 @@ EVAL_TARGET ak_status eval_f32(const EvalInput& in, int32_t n_threads, std::comp
 
 namespace {
 
-constexpr int LANES_F64 = 8;      // Omega lanes per block, float64 (N4)
-constexpr int LANES_F32 = 16;     // Omega lanes per block, float32 (N4)
+constexpr int LANES_F64 = 8;      // Omega lanes per block, float64
+constexpr int LANES_F32 = 16;     // Omega lanes per block, float32
 constexpr size_t SIMD_ALIGN = 64; // bytes; scratch alignment (aligned_alloc, as run_blocks in lu.h)
 constexpr int64_t BLOCKS_PER_CHUNK = 1;
-// status 2 (singular sector block) is every other value: NaN
 
 template <class T> std::vector<std::complex<T>> converted(const std::complex<double>* x, size_t n) {
     std::vector<std::complex<T>> out(n);

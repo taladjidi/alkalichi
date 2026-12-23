@@ -20,7 +20,6 @@ from alkalichi import reference
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import (
     HBAR,
-    ISOTOPES,
     SPEED_OF_LIGHT,
     SPIN_EXCHANGE_CROSS_SECTION,
     VACUUM_PERMITTIVITY,
@@ -68,6 +67,7 @@ from conftest import (
     D2_DECAY_RATE,
     D2_REDUCED_DIPOLE,
     D2_WAVELENGTH,
+    NATURAL_FRACTION,
     OWNER_DETUNING as PRODUCTION_DETUNING,
     OWNER_TEMPERATURE as TEMPERATURE,
 )
@@ -149,7 +149,6 @@ ORDER_LORENTZIAN = 1 + ORDER_DETUNING**2  # 1 + delta^2: I_s and alpha_0 scale w
 # dE/dz = -(alpha / 2)(1 + i delta) E: ln(E_out / E_in) per ln(u / u_0)
 ORDER_FIELD_PER_LN_INTENSITY = 0.5 * complex(1.0, ORDER_DETUNING)
 UNIT_DENSITY = 1.0  # m^-3; _coupling at it is the coupling per atom density
-NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 PREFACTOR_RTOL = (
     1e-14  # relative; chi_prefactor vs 2 eta N_Rb d^2 / (eps0 hbar); measured 0
 )

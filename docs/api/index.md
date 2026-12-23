@@ -31,6 +31,11 @@ symbols and conventions are listed in {doc}`../reference/notation`.
 
    Inner radius of the cell, m: a 1-inch (25.4 mm) cell.
 
+.. autodata:: alkalichi.constants.FINE_STRUCTURE_CROSS_SECTION
+
+   5P3/2 → 5P1/2 fine-structure mixing cross section, m²: 72 Å² at 107 °C (Rae and Krause
+   1965, Table IV).
+
 .. autodata:: alkalichi.pumping.TWO_BEAM_POINTS_PER_DECADE
 
    Nodes per decade of both intensity axes of a two-beam table; its interpolation error is in

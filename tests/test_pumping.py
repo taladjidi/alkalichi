@@ -11,7 +11,6 @@ import pytest
 from alkalichi import native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
-from alkalichi.constants import ISOTOPES
 from alkalichi.doppler import doppler_mesh, velocity_mesh, velocity_points
 from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
@@ -51,16 +50,17 @@ from alkalichi.table import (
 )
 from conftest import (
     CHI_SLACK,
+    NATURAL_FRACTION,
     OWNER_DETUNING as DETUNING,
     OWNER_POWER as POWER,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
     gaussian,
+    needs_native,
 )
 from scipy.special import wofz
 
-NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
 ISOTOPE_RTOL = (
     1e-14  # relative; readout ratio measured 3.3e-16 (5 classes, 3 nodes, -2 GHz)
 )
@@ -79,9 +79,7 @@ NATIVE_DEVIATION_FLOOR = 2e-6  # max |d delta| / max |delta| at any tolerance: t
 REDUCTION_CASES = [
     pytest.param(
         "native",
-        marks=pytest.mark.skipif(
-            not native.available(), reason="native extension not built"
-        ),
+        marks=needs_native,
     ),
     "jax",
     "radial",
@@ -360,7 +358,7 @@ def _hermite_table(**mesh):
     )
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_default_mesh_keeps_the_hermite_rule_within_the_share(monkeypatch):
     """A Gauss-Hermite rule that misses the tolerance on chi(I) is kept while within MESH_CONTRAST_SHARE."""
     table, reference = _hermite_table(), _hermite_table(n_velocity=HERMITE_REFERENCE)
@@ -433,6 +431,13 @@ def test_build_rejects_bad_nodes():
         build_pumping_table(
             TEMPERATURE, DETUNING, intensity_min=10.0, intensity_max=1.0, n_velocity=3
         )
+
+
+@pytest.mark.parametrize("trapping", [-TRAPPING_RATE, math.nan])
+def test_pumping_table_rejects_bad_trapping_rate(trapping):
+    rates = RATES._replace(trapping=trapping)
+    with pytest.raises(ValueError, match="negative radiation-trapping rate"):
+        build_pumping_table(TEMPERATURE, DETUNING, rates=rates)
 
 
 def test_slow_fast_rejects_fast_thermal_source():
@@ -829,7 +834,7 @@ def _count_compiles(event, duration, **_):
         compiles.append(duration)
 
 
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_table_at_a_new_shape_compiles_only_the_ffi_calls():
     """A production table after another of the same class bucket: no new jit compile but the ffi's."""
     compiles.clear()

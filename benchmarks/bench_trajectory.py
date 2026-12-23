@@ -27,9 +27,8 @@ from alkalichi.steady import Drive
 from alkalichi.susceptibility import collision_rates, core_detuning, rabi_frequency
 from alkalichi.table import production_basis
 from bench_slab_stages import best_seconds
-from reference_common import T_OWNER
+from reference_common import T_OWNER, WAIST
 
-WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
 POWER = 5.0  # W; upper owner power
 PEAK_INTENSITY = 2 * POWER / (math.pi * WAIST**2)  # W/m^2; on-axis Gaussian, 64 W/cm^2

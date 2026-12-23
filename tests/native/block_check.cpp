@@ -13,44 +13,15 @@
 #include <vector>
 
 #include "hessenberg.h"
+#include "random_operator.h"
 
 namespace {
 
-constexpr int64_t N = 64;       // operator size
-constexpr int32_t RESTART = 30; // steps a cycle, as KRYLOV_DIMENSION (alkalichi/slab.py)
-constexpr int64_t SINGLES = 4;  // steps before the first block, as BLOCK_FROM (slab_solve.cpp)
-constexpr double SPREAD = 0.3;  // E entries N(0, SPREAD^2 / N): A = I + E, as u + m G * (lambda u)
+constexpr int32_t RESTART = 30;      // steps a cycle, as KRYLOV_DIMENSION (alkalichi/slab.py)
+constexpr int64_t SINGLES = 4;       // steps before the first block, as BLOCK_FROM (slab_solve.cpp)
 constexpr double ROUNDING = 0x1p-24; // unit roundoff of float32
 constexpr uint64_t SEED = 20261223;  // random operators and starts
 constexpr int TRIALS = 50;           // random cycles
-
-using Vec = std::vector<double>;
-
-double dot(const Vec& x, const Vec& y) {
-    double sum = 0.0;
-    for (std::size_t e = 0; e < x.size(); ++e) {
-        sum += x[e] * y[e];
-    }
-    return sum;
-}
-
-// a (row-major N x N) times x.
-Vec multiply(const Vec& a, const Vec& x) {
-    Vec out(static_cast<std::size_t>(N), 0.0);
-    for (std::size_t e = 0; e < a.size(); ++e) {
-        out[e / static_cast<std::size_t>(N)] += a[e] * x[e % static_cast<std::size_t>(N)];
-    }
-    return out;
-}
-
-Vec random_vector(std::mt19937_64& rng, std::size_t size, double sigma) {
-    std::normal_distribution<double> normal(0.0, sigma);
-    Vec v(size);
-    for (double& x : v) {
-        x = normal(rng);
-    }
-    return v;
-}
 
 // w -= factor v.
 void subtract(Vec& w, double factor, const Vec& v) {

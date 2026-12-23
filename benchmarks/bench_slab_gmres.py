@@ -5,7 +5,7 @@ Usage: uv run python benchmarks/bench_slab_gmres.py --window 64 --pixel 187.5e-6
 The working point of bench_slab_stages.py (150 C, -2.5 GHz, default table; --full-table keeps the
 8 ground populations) under a Gaussian beam of --power and --waist. Each velocity class is solved
 alone from delta = 0 by chi_map's JAX GMRES (slab._solve, restart KRYLOV_DIMENSION, at
-most MAX_RESTARTS cycles) with the right preconditioner M = (1 - tau S)^-1 per pixel at three
+most MAX_RESTARTS cycles) with the right preconditioner M = (1 - tau S)^-1 per pixel at two
 values of tau: "dwell" (chi_map's own, the dwell time of the beam) and "collision" (1 / gamma_c,
 i.e. M = (1 - S / gamma_c)^-1). tau = 0 (M = 1) is not measured: solve_classes stops at
 tolerance * tau * |drive| = 0, so it runs every restart (1242 calls per class, residual 0.0) and
@@ -21,8 +21,6 @@ import platform
 
 import jax
 import jax.numpy as jnp
-import numpy as np
-from alkalichi.ballistic import RadialGrid
 from alkalichi.slab import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
@@ -35,11 +33,11 @@ from bench_slab_stages import (
     POWER,
     T_OWNER,
     WAIST,
+    _beam,
     _counted,
     _medium,
     _slab,
     add_medium_arguments,
-    gaussian_intensity,
 )
 from jax import tree_util
 
@@ -58,15 +56,6 @@ def _arguments() -> argparse.Namespace:
         "--waist", type=float, default=WAIST, help="1/e^2 intensity radius, m"
     )
     return parser.parse_args()
-
-
-def _beam(grid, power: float, waist: float) -> np.ndarray:
-    """Gaussian beam 2 P / (pi w^2) exp(-2 r^2 / w^2) on the grid's window, W/m^2."""
-    if isinstance(grid, RadialGrid):
-        radius_squared = np.asarray(grid.r) ** 2
-    else:
-        radius_squared = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
-    return gaussian_intensity(radius_squared, power, waist)
 
 
 def _class_calls(
@@ -109,13 +98,7 @@ def main() -> None:
     """Solve each class with each preconditioner and print the calls and the configuration."""
     args = _arguments()
     medium, _ = _medium(
-        argparse.Namespace(
-            radial=args.radial,
-            window=args.window,
-            pixel=args.pixel,
-            dtype="float64",
-            full_table=args.full_table,
-        )
+        args.window, args.pixel, radial=args.radial, full_table=args.full_table
     )
     grid = medium.grid
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))

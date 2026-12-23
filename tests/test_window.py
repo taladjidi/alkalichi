@@ -8,7 +8,6 @@ import warnings
 import numpy as np
 import pytest
 from alkalichi import (
-    native,
     nonlocal_chi,
     slab as slab_module,
     window,
@@ -55,6 +54,7 @@ from conftest import (
     gaussian,
     needs_cuda,
     needs_metal,
+    needs_native,
     never_reduced,
     plane_medium,
     slab_table,
@@ -62,9 +62,7 @@ from conftest import (
 )
 from test_nonlocal_chi import HYPERFINE, SOURCE_WAIST, WEAK_PEAK, _ballistic_gaussian
 
-pytestmark = pytest.mark.skipif(
-    not native.available(), reason="native extension not built"
-)
+pytestmark = needs_native
 
 METHODS = ("native", pytest.param("cuda", marks=needs_cuda))
 REFERENCE_TOLERANCE = 1e-8  # of the "jax" references, solved on the whole cell

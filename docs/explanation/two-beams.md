@@ -261,16 +261,6 @@ What remains is smaller and has three sources.
   the excited share. The error is of order $\gamma_c n / \Gamma$, where $n$ is the excited
   fraction: negligible, but not zero.
 
-## Effect on the one-beam tables
-
-The correction is in the elimination shared by both tables. At the working point of
-{doc}`nonlocal` (5 W, $w$ = 2.23 mm, −2.5 GHz from F = 2 → F′ = 3, 150 °C,
-$\sigma_\mathrm{vc}$ = 2.5e-17 m², the default then, radial grid of 2048 nodes to 25 mm, tolerance 1e-10) the axis
-$\Delta n$ goes from −4.702086e-4 to −4.707466e-4, and the largest change of $\chi$ is
-1.14e-3 of max$\lvert\chi - \chi_0\rvert$, on axis (box GPU, 2026-12-04). The two-beam
-table costs more to build, 103 s against 72 s on the GPU (one more linear solve of the 18
-slow coordinates per node).
-
 ```{code-cell} python
 :tags: [remove-cell]
 import math
@@ -394,9 +384,7 @@ for label, value in (*d2.items(), *d1.items()):
 
 On axis the defect's effect on the fluid's index is 5.5–5.8 times larger than the fluid's own, because the
 defect pumps the atoms into F = 1, out of the fluid's resonance. The fluid changes the
-defect's index by 6–7 %. Against the plain slaving of the first version of this model the
-corrected transport changed these numbers by 0.2–6 % (measured at 2.5e-17 m² and $\sigma_\mathrm{SE}$; the largest is the fluid's effect on the defect, which
-the strong defect's over-pumping had understated).
+defect's index by 6–7 %.
 
 The pumped region outside the defect is the halo. Radii of the defect-induced change of
 the F = 1 population (both beams minus the fluid alone), with the defect intensity

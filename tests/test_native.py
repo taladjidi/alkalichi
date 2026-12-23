@@ -28,7 +28,7 @@ from alkalichi.susceptibility import (
     rabi_frequency,
     susceptibility,
 )
-from alkalichi.table import table_intensities
+from alkalichi.table import INTENSITY_MAX, INTENSITY_MIN, table_intensities
 from conftest import (
     ATOM_RESONANCE,
     BASELINE_ENV,
@@ -43,6 +43,7 @@ from conftest import (
     build_driver,
     destroy,
     lab_detuning,
+    needs_native,
 )
 
 # Rb87 D2 Zeeman live order of the 6-term reduced pattern (53 live states), frozen from the reduction.
@@ -63,12 +64,6 @@ TABLE_INDICES = (
     3072,
 )  # intensity nodes of table_intensities(1, 1e6, 3073)
 DOPPLER_POINTS = 21  # velocity nodes of doppler_mesh(21): 4 x 21 = 84 systems
-INTENSITY_MIN = (
-    1.0  # W/m^2; table_intensities lower edge, as alkalichi/table.py INTENSITY_MIN
-)
-INTENSITY_MAX = (
-    1.0e6  # W/m^2; table_intensities upper edge, as alkalichi/table.py INTENSITY_MAX
-)
 INTENSITY_NODES = 3073  # nodes of the table intensity grid (N2 spec, test 1)
 POLE_POINTS = 23  # velocity nodes of doppler_mesh(23), pole tests (N3 spec)
 POLE_INDICES = (
@@ -134,10 +129,6 @@ CPUINFO = pathlib.Path(
 AVX2_FLAGS = {"avx2", "fma"}  # what avx2_selected needs (native/cpu/isa.h)
 X86_MACHINES = ("x86_64", "AMD64")  # CMakeLists.txt defines AK_HAVE_AVX2 on these
 
-skip_without_library = pytest.mark.skipif(
-    not native.available(), reason="native extension not built"
-)
-
 
 def _basis(name, request):
     if name in ("two_level", "two_pairs", "open_lambda"):
@@ -173,7 +164,7 @@ def test_zeeman_order():
     assert np.array_equal(arrays["order"], np.array(ZEEMAN_ORDER))
 
 
-@skip_without_library
+@needs_native
 def test_plan_create_destroy(two_level):
     plan_id = native.plan(build_superoperators(two_level), "D2", two_level)
     assert isinstance(plan_id, int) and plan_id >= 0
@@ -181,7 +172,7 @@ def test_plan_create_destroy(two_level):
     assert destroy(plan_id) == AK_PLAN_ERROR
 
 
-@skip_without_library
+@needs_native
 def test_plan_open_lambda(open_lambda):
     arrays = native.system_arrays(build_superoperators(open_lambda), "D2", open_lambda)
     status, plan_id = native._create_plan(arrays)
@@ -196,7 +187,7 @@ def test_plan_open_lambda(open_lambda):
     assert destroy(plan_id) == 0
 
 
-@skip_without_library
+@needs_native
 def test_plan_zeeman():
     basis = build_basis("Rb87", ("D2",), "zeeman")
     plan_id = native.plan(build_superoperators(basis), "D2", basis)
@@ -229,7 +220,7 @@ def test_reduced_matches_coherence():
         assert abs(reduced - reference) <= 1e-11 * abs(reference)
 
 
-@skip_without_library
+@needs_native
 def test_plan_rejects_broken_parity(two_level):
     arrays = native.system_arrays(build_superoperators(two_level), "D2", two_level)
     k = int(np.flatnonzero(arrays["values"][2])[0])
@@ -339,7 +330,7 @@ def _unreduced_readouts(sup, thetas):
     return np.array(out)
 
 
-@skip_without_library
+@needs_native
 def test_table_rejects_rabi_tangent():
     """A tangent along the Rabi column is rejected; the same call along Delta succeeds."""
     _, _, plan_id, thetas = _zeeman_case()
@@ -381,7 +372,7 @@ def _class_thetas(rates, delta, nodes, omega):
     return np.array(rows, dtype=float)
 
 
-@skip_without_library
+@needs_native
 def test_poles_match_dense():
     basis, sup, plan_id, rates, delta, nodes, weights = _pole_case()
     intensities = table_intensities(INTENSITY_MIN, INTENSITY_MAX, INTENSITY_NODES)[
@@ -403,7 +394,7 @@ def test_poles_match_dense():
     assert error <= POLE_RTOL
 
 
-@skip_without_library
+@needs_native
 def test_closed_forms():
     _, sup, plan_id, rates, delta, nodes, _ = _pole_case()
     poles = native.poles(plan_id, _class_thetas(rates, delta, nodes, 0.0))
@@ -423,7 +414,7 @@ def test_closed_forms():
     assert np.all(np.abs(poles["cubic"] - cubic) <= CLOSED_FORM_RTOL * np.abs(cubic))
 
 
-@skip_without_library
+@needs_native
 def test_poles_fallback_flag():
     _, _, plan_id, rates, delta, nodes, _ = _pole_case()
     thetas = _class_thetas(rates, delta, nodes, 0.0)
@@ -461,7 +452,7 @@ def _direct_chi(sup, rates, delta, nodes, weights, rabi):
     return np.sum(weights * readout.reshape(len(rabi), len(nodes)), axis=1) / rabi
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("name", ["zeeman", "hyperfine"])
 def test_table_matches_direct(name):
     basis, plan_id, rates, delta = _table_case(name)
@@ -479,7 +470,7 @@ def test_table_matches_direct(name):
     assert error <= TABLE_RTOL[name], f"relative error {error:.3e}"
 
 
-@skip_without_library
+@needs_native
 def test_table_weak_field_limit():
     _, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -491,7 +482,7 @@ def test_table_weak_field_limit():
     assert abs(table["chi"][0] - limit) / abs(limit) <= TABLE_RTOL["zeeman"]
 
 
-@skip_without_library
+@needs_native
 def test_pole_sums_matches_table():
     basis, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -508,7 +499,7 @@ def test_pole_sums_matches_table():
     assert complex(*np.asarray(cubic)) == reference["cubic"]
 
 
-@skip_without_library
+@needs_native
 def test_pole_sums_vmap_over_rabi():
     basis, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -521,7 +512,7 @@ def test_pole_sums_vmap_over_rabi():
     np.testing.assert_array_equal(np.asarray(batched)[:, 0], np.asarray(whole))
 
 
-@skip_without_library
+@needs_native
 def test_ffi_rejects_short_slope():
     _, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -542,7 +533,7 @@ def test_ffi_rejects_short_slope():
         out[0].block_until_ready()
 
 
-@skip_without_library
+@needs_native
 def test_table_concurrent_calls():
     """Concurrent calls share the persistent pool or fall back to their own threads."""
     basis, plan_id, rates, delta = _table_case("zeeman")
@@ -561,7 +552,7 @@ def test_table_concurrent_calls():
         np.testing.assert_array_equal(chi, serial)
 
 
-@skip_without_library
+@needs_native
 def test_pole_sums_destroyed_plan_raises(open_lambda):
     """A plan destroyed after compilation makes the FFI call fail with AK_E_PLAN."""
     plan_id = native.plan(build_superoperators(open_lambda), "D2", open_lambda)
@@ -581,7 +572,7 @@ def test_pole_sums_destroyed_plan_raises(open_lambda):
         compiled(*args)[0].block_until_ready()
 
 
-@skip_without_library
+@needs_native
 def test_table_fallback_matches():
     basis, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -597,7 +588,7 @@ def test_table_fallback_matches():
     assert error <= FALLBACK_RTOL
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize(("cond_max", "status"), [(0.0, 0), (1.0, 1)])
 def test_table_float32_band(cond_max, status):
     """float32 chi, by poles (status 0) or LU at every class (status 1), within the band."""
@@ -615,7 +606,7 @@ def test_table_float32_band(cond_max, status):
     assert FLOAT32_PREF_BAND[0] <= error <= FLOAT32_PREF_BAND[1]
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("name", ["zeeman", "hyperfine"])
 def test_table_matches_jax(name):
     basis, plan_id, rates, delta = _table_case(name)
@@ -649,7 +640,7 @@ def test_table_matches_jax(name):
     assert error <= JAX_RTOL
 
 
-@skip_without_library
+@needs_native
 def test_table_slope_cubic():
     basis, plan_id, rates, delta = _table_case("zeeman")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -668,7 +659,7 @@ def test_table_slope_cubic():
     assert abs(fallback["cubic"] - table["cubic"]) <= SUM_RTOL * abs(table["cubic"])
 
 
-@skip_without_library
+@needs_native
 def test_table_mixed_status():
     basis, plan_id, rates, delta = _table_case("hyperfine")
     nodes, weights = doppler_mesh(TABLE_CLASSES)
@@ -690,7 +681,7 @@ def test_table_mixed_status():
     assert error_alone <= FALLBACK_RTOL
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("precision", ["float64", "float32"])
 def test_table_baseline_kernels_match(precision, monkeypatch):
     """The AVX2 and baseline Omega evaluations agree; skipped where AVX2 cannot run."""
@@ -714,7 +705,7 @@ def test_table_baseline_kernels_match(precision, monkeypatch):
         assert np.max(np.abs(default[key] - baseline[key])) <= rtol * scale
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("value", BASELINE_OFF_VALUES)
 def test_baseline_needs_its_value(value, monkeypatch):
     """Only BASELINE_ON forces the baseline: 0 or an empty value leaves the dispatch alone."""
@@ -734,7 +725,7 @@ def _cpu_flags() -> set[str]:
     return set()
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.skipif(
     platform.machine() not in X86_MACHINES, reason="AVX2 is x86_64 only"
 )
@@ -771,7 +762,7 @@ def _temperature_tangent_case():
     return case, np.asarray(thetas), np.asarray(dthetas)[None]
 
 
-@skip_without_library
+@needs_native
 def test_table_tangent():
     case, thetas, dthetas = _temperature_tangent_case()
     basis, sup, plan_id, delta, nodes, weights, intensities = case
@@ -812,7 +803,7 @@ def test_table_tangent():
     assert error <= TABLE_TANGENT_RTOL
 
 
-@skip_without_library
+@needs_native
 def test_table_tangent_fallback():
     case, thetas, dthetas = _temperature_tangent_case()
     basis, _, plan_id, _, _, weights, intensities = case
@@ -889,13 +880,13 @@ def _triple_jvp_errors(basis, sup, delta, nodes, weights) -> list[float]:
     ]
 
 
-@skip_without_library
+@needs_native
 def test_pole_susceptibility_jvp_temperature():
     basis, sup, _, _, delta, nodes, weights = _pole_case()
     assert max(_triple_jvp_errors(basis, sup, delta, nodes, weights)) <= POLE_JVP_RTOL
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("detuning", LOW_RANK_DETUNINGS)
 @pytest.mark.parametrize("name", ("two_level", "two_pairs"))
 def test_low_rank_pole_susceptibility_jvp(name, detuning, request):
@@ -912,7 +903,7 @@ def test_low_rank_pole_susceptibility_jvp(name, detuning, request):
     assert max(errors) <= LOW_RANK_JVP_RTOL
 
 
-@skip_without_library
+@needs_native
 def test_pole_susceptibility_jacfwd_matches_jvp():
     """The jacfwd over temperature equals the jvp tangent (the primal stays unbatched)."""
     basis, sup, _, _, delta, nodes, weights = _pole_case()
@@ -930,7 +921,7 @@ def test_pole_susceptibility_jacfwd_matches_jvp():
         assert np.array_equal(np.asarray(column), np.asarray(reference))
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.skipif(
     not ACCELERATOR_DEVICES,
     reason="needs a non-CPU JAX device (e.g. uv sync --extra cuda on the box)",
@@ -965,7 +956,7 @@ def test_pole_susceptibility_on_accelerator_default_device():
     assert np.all(np.asarray(sums[3]) == 0)
 
 
-@skip_without_library
+@needs_native
 def test_pole_susceptibility_rejects_intensity_tangent():
     basis, sup, _, rates, delta, nodes, weights = _pole_case()
     chi = functools.partial(
@@ -998,7 +989,7 @@ def test_velocity_theta_rejects_trapping():
     np.testing.assert_allclose(off, eager, rtol=THETA_JIT_RTOL)
 
 
-@skip_without_library
+@needs_native
 def test_pole_susceptibility_rejects_trapping():
     basis, sup, _, rates, delta, nodes, weights = _pole_case()
     with pytest.raises(ValueError, match="use the direct solver"):
@@ -1013,7 +1004,7 @@ def test_pole_susceptibility_rejects_trapping():
         )
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("value", [np.nan, np.inf])
 def test_poles_nonfinite_class(value):
     _, _, plan_id, rates, delta, nodes, _ = _pole_case()
@@ -1030,7 +1021,7 @@ def test_poles_nonfinite_class(value):
         )
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize("value", [np.nan, np.inf])
 @pytest.mark.parametrize("tangents", [False, True])
 @pytest.mark.parametrize("precision", ["float64", "float32"])
@@ -1111,7 +1102,7 @@ def test_validators_raise(call, match):
         call()
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize(
     ("call", "error", "match"),
     [
@@ -1183,7 +1174,7 @@ def test_without_library_raises(call, monkeypatch):
         call()
 
 
-@skip_without_library
+@needs_native
 def test_min_rank_between_fixtures(uncoupled, two_level):
     """MIN_RANK rejects the uncoupled basis (r = 0) and accepts the two-level atom (r = 1)."""
     below = native.plan(build_superoperators(uncoupled), "D2", uncoupled)
@@ -1200,7 +1191,7 @@ def test_min_rank_between_fixtures(uncoupled, two_level):
     assert np.all(poles["status"] == STATUS_POLES)
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize(
     "call",
     [
@@ -1243,7 +1234,7 @@ def test_low_rank_pole_calls_raise(uncoupled, call):
         call(plan_id, uncoupled)
 
 
-@skip_without_library
+@needs_native
 @pytest.mark.parametrize(
     ("function", "call"),
     [
@@ -1269,13 +1260,8 @@ def test_plan_failure_names_status(two_level, monkeypatch):
         native.plan(build_superoperators(two_level), "D2", two_level)
 
 
-@skip_without_library
-def test_abi_mismatch_disables_library(monkeypatch):
-    """A library of another ABI_VERSION, or one without ak_cpu_abi_version, is not used, with one warning."""
-    libc = ctypes.CDLL(ctypes.util.find_library("c"))
-    assert native._abi_version(libc) is None
-    expected = native.ABI_VERSION + 1
-    monkeypatch.setattr(native, "ABI_VERSION", expected)
+def _disabled_warning(monkeypatch) -> str:
+    """Reload the patched library, undo the patches and return the one warning of an unused library."""
     native._load.cache_clear()
     try:
         with pytest.warns(UserWarning) as record:
@@ -1285,7 +1271,17 @@ def test_abi_mismatch_disables_library(monkeypatch):
         monkeypatch.undo()
         native._load.cache_clear()
     assert len(record) == 1
-    message = str(record[0].message)
+    return str(record[0].message)
+
+
+@needs_native
+def test_abi_mismatch_disables_library(monkeypatch):
+    """A library of another ABI_VERSION, or one without ak_cpu_abi_version, is not used, with one warning."""
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    assert native._abi_version(libc) is None
+    expected = native.ABI_VERSION + 1
+    monkeypatch.setattr(native, "ABI_VERSION", expected)
+    message = _disabled_warning(monkeypatch)
     assert (
         f"reports ABI version {expected - 1}, alkalichi expects {expected}" in message
     )
@@ -1307,16 +1303,7 @@ def stale_library(tmp_path):
 def test_stale_abi_disables_library(stale_library, monkeypatch):
     """An ABI-2 build, without ak_cpu_min_rank, is not used: available() warns once and is False."""
     monkeypatch.setattr(native, "_library_path", lambda name: stale_library)
-    native._load.cache_clear()
-    try:
-        with pytest.warns(UserWarning) as record:
-            assert not native.available()
-            assert not native.available()
-    finally:
-        monkeypatch.undo()
-        native._load.cache_clear()
-    assert len(record) == 1
-    message = str(record[0].message)
+    message = _disabled_warning(monkeypatch)
     assert str(stale_library) in message
     assert (
         f"reports ABI version {STALE_ABI_VERSION}, alkalichi expects {native.ABI_VERSION}"
@@ -1329,13 +1316,4 @@ def test_unloadable_library_warns_once(tmp_path, monkeypatch):
     path = tmp_path / f"{native.LIBRARY}.so"
     path.write_bytes(b"not a library")
     monkeypatch.setattr(native, "_library_path", lambda name: path)
-    native._load.cache_clear()
-    try:
-        with pytest.warns(UserWarning) as record:
-            assert not native.available()
-            assert not native.available()
-    finally:
-        monkeypatch.undo()
-        native._load.cache_clear()
-    assert len(record) == 1
-    assert str(path) in str(record[0].message)
+    assert str(path) in _disabled_warning(monkeypatch)

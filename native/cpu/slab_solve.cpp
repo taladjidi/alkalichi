@@ -720,20 +720,6 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
     return r_norm / reference;
 }
 
-// drive_table at p_th thermal, formed again only when p_th differs from the last solve's; a
-// reduced slab's own drive.
-const std::vector<double>& slab_drives(Slab& s, const double* thermal) {
-    if (s.reduced.n_levels > 0) {
-        return s.reduced.drive;
-    }
-    if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
-        s.drives.empty()) {
-        s.drives = drive_table(s, thermal);
-        s.drives_thermal.assign(thermal, thermal + s.n_ground);
-    }
-    return s.drives;
-}
-
 // The slab's coarse block with room for E and its solves, not yet factored.
 Block coarse_block(const Slab& s) {
     Block b;

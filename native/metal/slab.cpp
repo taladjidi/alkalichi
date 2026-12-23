@@ -402,10 +402,15 @@ Owned<MTL::CommandBuffer> Batch::run(MTL::SharedEvent* event, uint64_t value) {
 
 std::shared_ptr<MetalSlab> find_slab(ak_slab id) { return g_slabs.find(id); }
 
+namespace {
+
 // Caller-owned shared MTLBuffers (ak_metal_buffer_*): retained by newBuffer until release.
 std::mutex g_buffers_lock;
 std::map<void*, std::pair<MTL::Buffer*, std::size_t>> g_buffers;
 
+// The buffer, retained, with its created size, or nullptr if the handle is unknown; the caller
+// releases the retained reference when done with it, so a concurrent release of the handle cannot
+// free it underneath the caller.
 MTL::Buffer* find_metal_buffer(void* handle, std::size_t* nbytes) {
     std::lock_guard<std::mutex> lock(g_buffers_lock);
     const auto found = g_buffers.find(handle);
@@ -423,6 +428,7 @@ void register_metal_buffer(MTL::Buffer* buffer, std::size_t nbytes) {
     g_buffers.emplace(static_cast<void*>(buffer), std::make_pair(buffer, nbytes));
 }
 
+// False if the handle is unknown.
 bool release_metal_buffer(void* handle) {
     std::lock_guard<std::mutex> lock(g_buffers_lock);
     const auto found = g_buffers.find(handle);
@@ -435,13 +441,9 @@ bool release_metal_buffer(void* handle) {
     return true;
 }
 
-ak_status check_metal_buffer(void* handle, MTL::Device* device, std::size_t need, void** contents,
-                             MTL::Buffer** held) {
-    std::size_t nbytes = 0;
-    MTL::Buffer* buffer = find_metal_buffer(handle, &nbytes);
-    if (buffer == nullptr) {
-        return AK_E_ARG;
-    }
+// Device and storage mode, size and alignment of a retained buffer, released on failure.
+ak_status check_held(MTL::Buffer* buffer, std::size_t nbytes, MTL::Device* device,
+                     std::size_t need) {
     ak_status status = AK_OK;
     if (buffer->device() != device || buffer->storageMode() != MTL::StorageModeShared) {
         status = AK_E_DEVICE;
@@ -452,6 +454,21 @@ ak_status check_metal_buffer(void* handle, MTL::Device* device, std::size_t need
     }
     if (status != AK_OK) {
         buffer->release();
+    }
+    return status;
+}
+
+} // namespace
+
+ak_status check_metal_buffer(void* handle, MTL::Device* device, std::size_t need, void** contents,
+                             MTL::Buffer** held) {
+    std::size_t nbytes = 0;
+    MTL::Buffer* buffer = find_metal_buffer(handle, &nbytes);
+    if (buffer == nullptr) {
+        return AK_E_ARG;
+    }
+    const ak_status status = check_held(buffer, nbytes, device, need);
+    if (status != AK_OK) {
         return status;
     }
     *contents = buffer->contents();
@@ -477,16 +494,8 @@ ak_status check_metal_contents(const void* p, MTL::Device* device, std::size_t n
     if (buffer == nullptr) {
         return AK_E_ARG;
     }
-    ak_status status = AK_OK;
-    if (buffer->device() != device || buffer->storageMode() != MTL::StorageModeShared) {
-        status = AK_E_DEVICE;
-    } else if (nbytes < need) {
-        status = AK_E_ARG;
-    } else if (reinterpret_cast<std::uintptr_t>(p) % BUFFER_ALIGNMENT != 0) {
-        status = AK_E_ALIGN;
-    }
+    const ak_status status = check_held(buffer, nbytes, device, need);
     if (status != AK_OK) {
-        buffer->release();
         return status;
     }
     *held = buffer;
@@ -539,6 +548,8 @@ extern "C" AK_EXPORT ak_status ak_metal_buffer_release(ak_metal_buffer* buffer) 
     return AK_OK;
 }
 
+namespace {
+
 ak_status copy_metal_buffer(const ak_metal_buffer* buffer, const void* host, int64_t nbytes,
                             bool to_host) {
     if (buffer == nullptr || buffer->buffer == nullptr || host == nullptr || nbytes < 0) {
@@ -561,6 +572,8 @@ ak_status copy_metal_buffer(const ak_metal_buffer* buffer, const void* host, int
     held->release();
     return AK_OK;
 }
+
+} // namespace
 
 extern "C" AK_EXPORT ak_status ak_metal_buffer_copy_from_host(const ak_metal_buffer* buffer,
                                                               const void* src, int64_t nbytes) {
@@ -925,8 +938,6 @@ extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* ge
         if (status == AK_OK) {
             std::copy(found->generator.begin(), found->generator.end(),
                       host<float>(found->generator32));
-            found->drives.clear(); // formed again from the new S by the next solve
-            found->drives_thermal.clear();
         }
         return status;
     } catch (...) { // std::bad_alloc, or std::system_error from the lock

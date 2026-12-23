@@ -22,6 +22,8 @@ ak_status check_shapes(int64_t n_velocity, int32_t n_dir, const double* theta);
 ak_status check_outputs(const void* const* outputs, int count);
 // AK_E_SHAPE if rank_oe < ak_cpu_min_rank() (MIN_RANK, checks.cpp). ak_poles, ak_table.
 ak_status check_rank(const Plan& p);
+// True when every entry of count values is finite (neither NaN nor inf).
+bool all_finite(const double* x, int64_t count);
 // Smallest rank_oe that ak_poles and ak_table accept (MIN_RANK; alkalichi/native.py reads it).
 extern "C" AK_EXPORT int32_t ak_cpu_min_rank();
 // n_dir == 0: OK whatever the tangent pointers. n_dir > 0: dtheta and every output non-NULL and

@@ -139,8 +139,6 @@ struct MetalSlab : SlabTables {
     std::shared_ptr<void> fine;                    // fine.cpp's FineBuffers, kept
     // a slab with a convolution (radial.h): solved by radial.cpp, without box, lanes or transport
     std::shared_ptr<Radial> radial;
-    // the solve's drive_table and the p_th it was formed for, kept for the next solve
-    std::vector<double> drives, drives_thermal;
     std::mutex busy; // serialises the solves, fine readouts and stats reads of this slab
     MetalSlab() = default;
     MetalSlab(const MetalSlab&) = delete;
@@ -185,13 +183,6 @@ double gpu_ms(MTL::CommandBuffer* buffer);
 Owned<MTL::Library> compile_library(MTL::Device* device, const std::string& source);
 MTL::ComputePipelineState* pipeline(MTL::Device* device, MTL::Library* library, const char* name);
 std::shared_ptr<MetalSlab> find_slab(ak_slab id);
-// Caller-owned shared MTLBuffers (ak_metal_buffer_* of alkalichi/metal.h), retained until release.
-// find_metal_buffer retains the buffer and returns it with its created size, or nullptr if the
-// handle is unknown; the caller releases the retained reference when done with it, so a
-// concurrent release of the handle cannot free it underneath the caller.
-MTL::Buffer* find_metal_buffer(void* handle, std::size_t* nbytes);
-void register_metal_buffer(MTL::Buffer* buffer, std::size_t nbytes);
-bool release_metal_buffer(void* handle); // false if the handle is unknown
 // The contents of a created buffer of the device and storageMode Shared, of at least `need` bytes
 // and BUFFER_ALIGNMENT-aligned: AK_E_ARG for an unknown handle or one too small, AK_E_DEVICE for
 // another device or storage mode, AK_E_ALIGN off the alignment. On AK_OK *held is a retained

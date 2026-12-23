@@ -10,7 +10,6 @@ import os
 import platform
 import time
 
-WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
 
 
@@ -38,7 +37,7 @@ def main() -> None:
 
     jax.config.update("jax_num_cpu_devices", args.devices)
     from alkalichi.table import build_chi_table
-    from reference_common import T_OWNER
+    from reference_common import T_OWNER, WAIST
 
     walls = []
     for _ in range(args.repeats):

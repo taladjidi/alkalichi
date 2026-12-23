@@ -29,7 +29,6 @@ from alkalichi.nonlocal_chi import (
     chi_map,
     chi_maps,
     default_transport,
-    nonlocal_medium,
     two_beam_medium,
 )
 from alkalichi.pumping import build_two_beam_table
@@ -48,18 +47,23 @@ from alkalichi.slab import (
     box_deviation,
 )
 from conftest import (
+    ALIGN_OFFSET,
     CHI_SLACK,
+    COMBINE_COEFFICIENTS,
     DARK_CHI_RTOL,
     OWNER_POWER as POWER,
     OWNER_TEMPERATURE,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
+    POWER_DRIFT,
     RESIDUAL_ATOL,
     SHORT_RESTART,
     SKUPIN_CROSS_SECTION,
     SLAB_MAX_RESTART,
     SMALL_WINDOW,
     START_RTOL,
+    TAU_RTOL,
+    WAIST_DRIFT,
     WARM_FACTOR,
     assert_drive_scale_free,
     chi_error,
@@ -67,23 +71,16 @@ from conftest import (
     library_solve,
     needs_cuda,
     needs_metal,
+    needs_native,
     operator_residuals,
     plane_medium,
+    radial_medium,
     slab_residuals,
-    slab_table,
 )
 
-pytestmark = pytest.mark.skipif(
-    not native.available(), reason="native extension not built"
-)
+pytestmark = needs_native
 
 THREAD_COUNTS = (1, 2, 3, 4)  # pool sizes whose chi and state must agree bit for bit
-POWER_DRIFT = (
-    0.99  # power ratio of consecutive slabs of the march test, as after 1 % absorption
-)
-WAIST_DRIFT = (
-    1.01  # waist ratio of consecutive slabs of the march test, as after 1 % diffraction
-)
 MARCH_SLABS = 5  # intensities of the march test: the first 4 solved in turn, the guesses of the 5th compared
 MARCHES = {
     "native": ("native",) * MARCH_SLABS,
@@ -122,7 +119,6 @@ FINE_FACTOR = (
     2  # fine pixels per window pixel along each axis of the weak march's fine cases
 )
 RADIAL_POINTS = 64  # nodes of the weak march's radial grid (as the radial test below)
-RADIAL_EXTENT = 25e-3  # m; its radius
 RADIAL_ROWS_POINTS = 600  # nodes of the radial native-against-JAX tests: 3 rows of slab.RADIAL_ROW (256), the last padded
 LANE_THREADS = 8  # pool threads of the lanes test
 LANE_CASES = (
@@ -143,22 +139,12 @@ WEAK_CASES = {
     "jax-fine": ("jax", "plane", FINE_FACTOR),
 }  # method, grid and fine factor of the weak march's last slab
 WEAK_START_ERROR = 1e-3  # max |scaled start - deviation| / max |deviation|: 7.7e-5 measured at WEAK_SCALE, 7.7e-6 at 1e-9 (M3 Max)
-TAU_RTOL = 1e-12  # dwell time, native against slab._dwell_time (rounding of the sums)
 SEED = 20261203  # random arrays of the combine tests
 COMBINE_SHAPE = (
     5,
     4,
     32768,
 )  # 655 360 doubles: 2.5 tasks of 262144 (COMBINE_CHUNK, native/cpu/slab_solve.cpp)
-COMBINE_COEFFICIENTS = (
-    3.0,
-    -3.0,
-    1.0,
-    0.5,
-)  # native.COMBINE_MAX_TERMS terms; the quadratic's coefficients (exact in float32)
-ALIGN_OFFSET = (
-    4  # bytes; a pointer off the ABI's 8-byte alignment (tests/test_slab_native.py)
-)
 TOO_MANY_TERMS = native.COMBINE_MAX_TERMS + 1  # arrays of a combine ak_combine refuses
 START_CHI_RTOL = 1e-12  # max |chi - chi from the NumPy start| / max |chi - chi_zero|: the starts differ by rounding (FMA on arm64); measured 9.7e-16 on an M3 Max, 0 on x86-64
 FLOOR_TOLERANCE = 1e-8  # relative residual under the float32-basis floor of the 32^2 problem at gamma_c = R_SE (3.6e-8 reached with 3633 calls, M3 Max): every class's Givens estimate meets it, every formed residual misses it (3.75e-8 reported)
@@ -250,10 +236,8 @@ def _solve(
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("window", [64, 128])
-def test_native_matches_jax_cold_and_warm(window):
-    medium, radius = plane_medium(window)
-    intensity = gaussian(radius, POWER, WAIST)
+def _assert_native_matches_jax(medium, intensity):
+    """Native solves the JAX system, cold and warm; returns both chi, stacked, and the cold state."""
     jax_cold, jax_state = chi_map(medium, intensity, method="jax")
     jax_warm, _ = chi_map(medium, WARM_FACTOR * intensity, jax_state, method="jax")
     cold, state = chi_map(medium, intensity, method="native")
@@ -264,33 +248,25 @@ def test_native_matches_jax_cold_and_warm(window):
     ):
         assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
         assert solved.residual <= SOLVE_TOLERANCE
-        assert np.asarray(chi).shape == (window, window)
+    return np.stack((np.asarray(cold), np.asarray(warm))), state
 
 
-def _radial_medium(points):
-    """A one-beam medium on a radial grid of points nodes over RADIAL_EXTENT, and its radius."""
-    table = slab_table()
-    radial = radial_grid(points, RADIAL_EXTENT)
-    return nonlocal_medium(radial, table, default_transport(table)), radial.r
+@pytest.mark.parametrize("window", [64, 128])
+def test_native_matches_jax_cold_and_warm(window):
+    medium, radius = plane_medium(window)
+    intensity = gaussian(radius, POWER, WAIST)
+    chi, _ = _assert_native_matches_jax(medium, intensity)
+    assert chi.shape == (2, window, window)
 
 
 @pytest.mark.parametrize("row", RADIAL_ROW_CASES)
 def test_native_matches_jax_on_a_radial_grid_cold_and_warm(monkeypatch, row):
     """The radial slab (nodes on rows, HODLR convolution, r-weighted dwell) solves the JAX system."""
     monkeypatch.setattr(slab, "RADIAL_ROW", row)
-    medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+    medium, radius = radial_medium(RADIAL_ROWS_POINTS)
     intensity = gaussian(radius, POWER, WAIST)
-    jax_cold, jax_state = chi_map(medium, intensity, method="jax")
-    jax_warm, _ = chi_map(medium, WARM_FACTOR * intensity, jax_state, method="jax")
-    cold, state = chi_map(medium, intensity, method="native")
-    warm, warm_state = chi_map(medium, WARM_FACTOR * intensity, state, method="native")
-    for chi, reference, solved in (
-        (cold, jax_cold, state),
-        (warm, jax_warm, warm_state),
-    ):
-        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-        assert solved.residual <= SOLVE_TOLERANCE
-        assert np.asarray(chi).shape == (RADIAL_ROWS_POINTS,)
+    chi, state = _assert_native_matches_jax(medium, intensity)
+    assert chi.shape == (2, RADIAL_ROWS_POINTS)
     # packed on the cell's nodes, as a plane state on its mask pixels
     assert state.deviation.shape[2:] == (int(np.count_nonzero(medium.mask)),)
 
@@ -303,7 +279,7 @@ def test_lanes_solve_bit_for_bit(grid, lanes):
             medium, radius = plane_medium(SMALL_WINDOW)
             intensity = gaussian(radius, POWER, WAIST)
         case _:
-            medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+            medium, radius = radial_medium(RADIAL_ROWS_POINTS)
             intensity = _on_rows(medium, gaussian(radius, POWER, WAIST))
     cold = [
         _solve(medium, intensity, n_threads=LANE_THREADS, lanes=count)
@@ -330,7 +306,7 @@ def test_lanes_solve_bit_for_bit(grid, lanes):
 def test_full_coarse_block_is_the_direct_solve(monkeypatch):
     """With every cell node in the coarse block, Q = (A M)^-1: one Arnoldi step per class solves it."""
     monkeypatch.setattr(slab, "RADIAL_BLOCK_RADIUS", np.inf)
-    medium, radius = _radial_medium(RADIAL_POINTS)
+    medium, radius = radial_medium(RADIAL_POINTS)
     assert slab._block_pixels(medium) == np.count_nonzero(medium.mask)
     intensity = gaussian(radius, POWER, WAIST)
     solved = _solve(medium, _on_rows(medium, intensity))
@@ -378,7 +354,7 @@ def test_coarse_block_bounds_the_warm_march_calls():
 
 
 def test_fine_readout_refuses_a_radial_slab():
-    medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+    medium, radius = radial_medium(RADIAL_ROWS_POINTS)
     intensity = gaussian(radius, POWER, WAIST)
     _, state = chi_map(medium, intensity, method="native")
     table, box = medium.table, _on_rows(medium, intensity)
@@ -402,7 +378,7 @@ def test_dwell_time_matches_jax(grid):
         case "plane":
             medium, radius = plane_medium(SMALL_WINDOW)
         case _:
-            medium, radius = _radial_medium(RADIAL_ROWS_POINTS)
+            medium, radius = radial_medium(RADIAL_ROWS_POINTS)
     intensity = gaussian(radius, POWER, WAIST)
     grid, table = medium.grid, medium.table
     *_, tau, _ = _slab_data(
@@ -699,9 +675,7 @@ def _weak_medium(grid, pixels):
         case "plane":
             return plane_medium(pixels)
         case _:
-            table = slab_table()
-            radial = radial_grid(RADIAL_POINTS, RADIAL_EXTENT)
-            return nonlocal_medium(radial, table, default_transport(table)), radial.r
+            return radial_medium(RADIAL_POINTS)
 
 
 def _fine_radius(factor, pixels):
@@ -754,7 +728,7 @@ def test_default_method_and_fallback(monkeypatch):
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, POWER, WAIST)
     assert _default_method(medium, intensity, SOLVE_TOLERANCE) == "native"
-    radial, radial_radius = _radial_medium(RADIAL_POINTS)
+    radial, radial_radius = radial_medium(RADIAL_POINTS)
     radial_intensity = gaussian(radial_radius, POWER, WAIST)
     assert _default_method(radial, radial_intensity, SOLVE_TOLERANCE) == "native"
     traced = []
@@ -1190,6 +1164,6 @@ def test_native_march_keeps_the_callers_states_and_the_numpy_start_result(slab_p
 def test_absolute_drive_scale_changes_nothing(grid):
     """A slab driven 1e-15 to 1e-21 as hard costs the same calls and meets the tolerance in float64."""
     medium, radius = (
-        plane_medium(SMALL_WINDOW) if grid == "plane" else _radial_medium(RADIAL_POINTS)
+        plane_medium(SMALL_WINDOW) if grid == "plane" else radial_medium(RADIAL_POINTS)
     )
     assert_drive_scale_free(medium, gaussian(radius, POWER, WAIST), "native")

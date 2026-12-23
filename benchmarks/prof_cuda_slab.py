@@ -153,14 +153,7 @@ def _solve(
 def main() -> None:
     """Solve one cold and one warm slab and print one JSON line per solve."""
     args = _arguments()
-    medium_args = argparse.Namespace(
-        full_table=False,
-        dtype="float64",
-        radial=0,
-        window=args.window,
-        pixel=args.pixel,
-    )
-    medium, intensity = _medium(medium_args)
+    medium, intensity = _medium(args.window, args.pixel)
     intensity = np.asarray(slab._on_rows(medium, np.asarray(intensity)))
     cold, cold_solution = _solve(medium, intensity, None, args)
     cold["label"] = "cold"

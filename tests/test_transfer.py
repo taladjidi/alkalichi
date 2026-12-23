@@ -67,8 +67,10 @@ from alkalichi.table import build_chi_table
 from alkalichi.trajectory import advance, emission_readout
 from conftest import (
     ATOM_RESONANCE,
+    NO_TRANSPORT_RATE,
     OWNER_TEMPERATURE as T_OWNER,
     OWNER_WAIST as WAIST,
+    RADIAL_METHODS,
     lab_detuning,
     transit_rate,
 )
@@ -155,7 +157,6 @@ TWO_LEVEL_GRID = radial_grid(
 PREDICTOR_OFFSET = (
     1e-3  # per atom; a known distance of the prior field from its local fixed point
 )
-NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value (test_nonlocal_chi.py)
 EXACT_TOLERANCE = (
     1e-10  # chi_map tolerance of the exact-limit checks: closure to 1e-11 per atom
 )
@@ -170,15 +171,6 @@ RADIAL_ITERATED_ATOL = (
 RADIAL_ITERATED_RTOL = (
     RADIAL_CHI_PER_FIELD * RADIAL_ITERATED_ATOL
 )  # chi of that closure against the cold one
-RADIAL_METHODS = [
-    pytest.param(
-        "native",
-        marks=pytest.mark.skipif(
-            not native.available(), reason="native extension not built"
-        ),
-    ),
-    "jax",
-]  # chi_map solvers of a radial grid (test_nonlocal_chi.py RADIAL_METHODS)
 SEED = 20261216
 
 BASIS = build_basis("Rb87", (LINE,), "zeeman")
@@ -595,8 +587,8 @@ def test_two_level_closed_form(two_level):
     np.testing.assert_allclose(state, excited, rtol=CLOSED_FORM_RTOL)
 
 
-def two_level_radial_medium(two_level, monkeypatch):
-    """The no-transport medium of the two-level radial checks, with its superoperators and rates (medium, sup, off)."""
+def two_level_medium(two_level, monkeypatch, grid=TWO_LEVEL_GRID):
+    """The no-transport medium on `grid` of the two-level checks, with its superoperators and rates (medium, sup, off)."""
     sup = two_level_superoperators(two_level)
     monkeypatch.setattr(
         pumping, "_superoperators", lambda basis, fine_structure=False: sup
@@ -623,7 +615,7 @@ def two_level_radial_medium(two_level, monkeypatch):
         n_velocity=TWO_LEVEL_VELOCITIES,
     )
     medium = nonlocal_medium(
-        TWO_LEVEL_GRID, table, Transport(0.0, NO_TRANSPORT_RATE, CELL_RADIUS)
+        grid, table, Transport(0.0, NO_TRANSPORT_RATE, CELL_RADIUS)
     )
     return medium, sup, off
 
@@ -635,8 +627,15 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
     The table's Doppler weights are doppler_mesh's raw ones (W != 1), as the closed form allows.
     A second solve starts 50 % off the fixed point and must iterate back to the closed form.
     """
-    medium, sup, off = two_level_radial_medium(two_level, monkeypatch)
-    intensity = np.full(TWO_LEVEL_GRID.r.size, TWO_LEVEL_INTENSITY)
+    medium, sup, off = two_level_medium(two_level, monkeypatch)
+    assert_two_level_closed_form(
+        two_level, medium, sup, off, TWO_LEVEL_GRID.r.size, method
+    )
+
+
+def assert_two_level_closed_form(two_level, medium, sup, off, shape, method):
+    """A uniform beam of `shape` pixels closes mu on the closed form, cold and from 50 % off; returns the cold state."""
+    intensity = np.full(shape, TWO_LEVEL_INTENSITY)
     chi, state = chi_map(medium, intensity, tolerance=EXACT_TOLERANCE, method=method)
     mesh = doppler_mesh(TWO_LEVEL_VELOCITIES)
     fraction, _ = two_level_closed_form(two_level, sup, off, mesh)
@@ -663,6 +662,7 @@ def test_two_level_radial_closed_form(two_level, monkeypatch, method):
     )
     ratio = np.max(np.abs(chi_again - chi)) / np.max(np.abs(chi))
     assert ratio <= RADIAL_ITERATED_RTOL, ratio
+    return state
 
 
 @pytest.mark.parametrize("method", RADIAL_METHODS)
@@ -677,7 +677,7 @@ def test_transfer_start_predictor(two_level, monkeypatch, method):
     the fixed point: one solve, and the new drift is the known one; without the drift it iterates and records the same drift (the converged field's distance from the start without drift);
     restart() zeroes the drift and keeps the field.
     """
-    medium, _, _ = two_level_radial_medium(two_level, monkeypatch)
+    medium, _, _ = two_level_medium(two_level, monkeypatch)
     size = TWO_LEVEL_GRID.r.size
     top = np.full(size, TWO_LEVEL_TOP * TWO_LEVEL_INTENSITY)
     _, first = chi_map(

@@ -15,9 +15,8 @@
 // lie on the cell mask: quintic through 6, down to constant through 1, so that a pixel next to the
 // wall extrapolates the cell's deviation instead of reading 0 off it.
 // The two axes are separable: along x for each box column (the taps on the mask in that column),
-// then along y over the columns that had a tap. A CUDA kernel takes one fine pixel per thread:
-// fine_stencil on both axes, the x pass for its FINE_TAPS columns (fine_tap, lagrange_weights on
-// the valid taps), the y pass, then chi_pixel (slab_pixel.h) at stride 1.
+// then along y over the columns that had a tap. The CUDA kernels run the two passes in bands of
+// fine rows (native/cuda/fine.cu).
 
 // Points of the Lagrange stencil along one axis, and the first one's offset from floor(u / factor):
 // quintic, 2.3 times smaller than cubic in max error on the 12 cm vortex plane at f = 2 and level

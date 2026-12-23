@@ -44,7 +44,8 @@ When the native CPU extension is built (`uv sync` builds it), `build_chi_table` 
 the pole method: one pole setup per velocity class, then a sum of poles at every
 intensity, threaded over the CPU cores in one call ({doc}`../explanation/poles`). Without the extension it uses
 the direct method, which solves every (intensity, velocity) steady state with the JAX
-solvers. It also falls back to the direct method, with a `UserWarning`, when radiation
+solvers. It also uses the direct method, without a warning, with the excitation transfer or the
+fine-structure mixing on (`rates.transfer_field` set). It also falls back to the direct method, with a `UserWarning`, when radiation
 trapping is on and on a hand-built basis whose light couples no level (coupling rank 0,
 {doc}`../explanation/poles`). There is no switch between the two; `table.method` records
 the one a table used.
@@ -72,7 +73,7 @@ reaches the edges.
 
 ## More CPU devices
 
-With the direct method (without the native extension, or with radiation trapping on), the
+With the direct method (without the native extension, or with radiation trapping or excitation transfer on), the
 intensities are split over JAX devices, and JAX exposes one CPU device by default. Ask for
 more **before the first JAX computation** of the process; without the extension, this call
 takes the direct method:
@@ -233,13 +234,8 @@ at NLSE b23c3c8, run over 20 cm, 128² and 256², native, M3 Max): the calls per
 ### Loosen or tighten the tolerance
 
 `tolerance` is the relative residual at which each class stops; the default
-`SOLVE_TOLERANCE` is 10⁻⁵. The GPU methods accept a class on its float32 residual plus a margin
-of 2·10⁻⁶. With `"cuda"` that acceptance is off below 3·10⁻⁶ (the margin plus the float32
-floor 10⁻⁶), with `"metal"` at or below 2·10⁻⁶; every class is then checked in float64. At
-10⁻⁶ a warm 256² CUDA march slab costs 0.22–0.26 s against 0.08–0.095 s at 10⁻⁵ (RTX 3050,
-$\sigma_\mathrm{vc}$ = 2.5e-17 m²;
-[profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-04-sigma-vc.md), sections b and c).
-The error each tolerance leaves on $\delta\chi$ is in {ref}`tier2-solver-tolerance`. Below,
+`SOLVE_TOLERANCE` is 10⁻⁵. The error each tolerance leaves on $\delta\chi$, along a warm march too, and where the GPU
+methods check a class in float64 are in {ref}`tier2-solver-tolerance`. Below,
 the calls and seconds are of a quadratic-start (until 2026-12-12) march slab of a drifting
 Gaussian beam at 256² (1 % less power and 1 % more waist per slab, $\sigma_\mathrm{vc}$ = 2.5e-17 m²,
 M3 Max); the last column is a
@@ -253,15 +249,7 @@ its input field is not in the repository), with $\sigma_\mathrm{vc} = \sigma_\ma
 | 1e-5 (default) | 67–84 | 0.12–0.16 | 228 s |
 | 1e-6 | 92–121 | 0.18–0.23 | 293 s |
 
-These errors are of one cold solve. Along a warm march each slab stops just under the
-tolerance from a start already close to it: on NLSE's 200-slab march at
-$\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ the largest error on
-$\delta\chi$ is 1.3e-5 to 1.5e-5 of the contrast at 1 W and 1.4e-5 to 2.1e-5 at 5 W
-(`benchmarks/profiles/2026-12-03-march-growth.md`). Before the start was scaled by the
-intensity sums it was 2.4e-6 at 128² and 4.4e-6 at 256² at 1 W, against 1.5e-5 and 1.3e-5
-after: a closer start stops GMRES nearer the tolerance, in fewer calls.
-
-Between 10⁻⁶ and 10⁻⁵ the exit vortices of that march (plain starts, before that scaling)
+Between 10⁻⁶ and 10⁻⁵ the exit vortices of that march (plain starts)
 moved by 2.5 nm (25 µm pixels) and the transmission by 8 × 10⁻⁷ relative, for 22 % less
 time. Pass `tolerance=1e-6` to reproduce results computed at 10⁻⁶. 10⁻⁴ saved
 another 12 % of that march for about ten times the error; on the Gaussian beam above the

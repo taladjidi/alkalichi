@@ -15,7 +15,6 @@ PumpingTable.orbit maps them back to every sublevel.
 """
 
 import functools
-import inspect
 import math
 import os
 import warnings
@@ -67,6 +66,7 @@ from alkalichi.table import (
     INTENSITY_MIN,
     _check_cell,
     _check_converged,
+    _check_trapping,
     _velocity_mesh,
     doppler_tolerance,
     production_basis,
@@ -128,7 +128,7 @@ PACKAGE_DIRECTORY = os.path.dirname(
 TWO_BEAM_CACHE_PREFIX = (
     "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
 )
-TRAPPING_RATE_MAX = 3.6e9  # s^-1; largest trapping rate R_trap,F of a TrappedTable: 5 times the 7.2e8 of design.md Q1, which closed rates near resonance exceed (2.6e9 at 150 C, -0.5 GHz, 5 W, 2026-12-22)
+TRAPPING_RATE_MAX = 3.6e9  # s^-1; largest trapping rate R_trap,F of a TrappedTable: 5 times 7.2e8, which closed rates near resonance exceed (2.6e9 at 150 C, -0.5 GHz, 5 W, 2026-12-22)
 TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; probe chi error at 21 against direct builds, rates 3e2 to 3.4e9 s^-1, of max |chi - chi(0, 0)|: 7e-8 (150 C, -2.5 GHz), 2e-5 (150 C, -0.25 GHz), 8e-5 (100 C, -0.25 GHz), 4e-9 at zero intensity (2026-12-22)
 TRAPPED_GROUND_COUNT = 2  # ground hyperfine levels F of the production basis (Rb87 F = 1, 2); a TrappedTable serves no other count
 LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
@@ -968,9 +968,10 @@ def build_pumping_table(
 
     Raises:
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
-            arguments or a thermal source off the ground populations, or if a transfer rate
-            is set with transfer_field None (check_transfer_switch), or if rates.transfer_field
-            is set and the basis has no transfer terms on the line.
+            arguments or a thermal source off the ground populations, or on a negative or NaN
+            rates.trapping, if a transfer rate is set with transfer_field None
+            (check_transfer_switch), or if rates.transfer_field is set and the basis has no
+            transfer terms on the line.
         RuntimeError: If a tier-1 excitation-transfer fixed point did not converge.
     """
     _check_cell(temperature, detuning)
@@ -1019,12 +1020,12 @@ def _pumping_table(
         n_velocity,
         use_reflection,
     ) = settings
-    n_points = table_points(intensity_min, intensity_max, points_per_decade)
     line = DETUNING_REFERENCES[detuning_reference].line
     delta = core_detuning(basis, detuning, detuning_reference)
     if rates is None:
         rates = collision_rates(basis, line, temperature, WAIST_FOR_RATES)
     check_transfer_switch(rates)
+    _check_trapping(rates, 0.0)
     rates = rates._replace(transit=jnp.asarray(local_rate))
     sup = _superoperators(basis, rates.fine_structure is not None)
     velocities, weights = _velocity_mesh(
@@ -1038,7 +1039,8 @@ def _pumping_table(
         contrast_share=MESH_CONTRAST_SHARE,
     )
     slow, fast = slow_fast_indices(basis, sup)
-    positive = table_intensities(intensity_min, intensity_max, n_points)
+    intensities = _node_axis(intensity_min, intensity_max, points_per_decade)
+    positive = intensities[1:]
     kwargs = {
         "sup": sup,
         "line": line,
@@ -1085,7 +1087,7 @@ def _pumping_table(
     else:
         reps, orbit = split.reps, split.orbit  # the split's nodes are already reduced
     return PumpingTable(
-        intensities=np.concatenate([[0.0], positive]),
+        intensities=intensities,
         generator=generator,
         readout=readout,
         trace=trace,
@@ -2182,19 +2184,6 @@ def _trapped_nodes(
     return generator, readout, trace, counted
 
 
-def _coarse_settings(
-    kwargs: Mapping[str, Any], points_per_decade: int
-) -> _PumpingSettings:
-    """The settings build_pumping_table(**kwargs) builds, at points_per_decade: those of the coarse grid."""
-    bound = inspect.signature(build_pumping_table).bind_partial(**kwargs)
-    bound.apply_defaults()
-    arguments: dict[str, Any] = dict(bound.arguments)
-    arguments["points_per_decade"] = points_per_decade
-    return _PumpingSettings(
-        **{name: arguments[name] for name in _PumpingSettings._fields}
-    )
-
-
 def build_trapped_table(
     temperature: float,
     detuning: float,
@@ -2208,7 +2197,7 @@ def build_trapped_table(
 
     A count below TRAPPING_NODES silently gives a table whose interpolated generator
     can make a trapped slab singular: at 9 nodes the slab fails at -0.25 GHz
-    (../NLSE_tangui_fix_specs/trapped_m025_2026-12-19/FINDINGS.md). Do not use one
+    (2026-12-19). Do not use one
     below TRAPPING_NODES without re-checking the slab on the table.
 
     Each rate pair is the pumping table at rates.trapping = [R_a, R_b] on the Doppler mesh of
@@ -2232,7 +2221,8 @@ def build_trapped_table(
         ValueError: If the basis has other than two ground F, if the split at the trapping rates
             fails or reduces differently from the R = 0 table (_trapped_split), or if a transfer
             rate is set with transfer_field None (check_transfer_switch).
-        NotImplementedError: If rates.transfer_field is set (the excitation transfer is tier 1 only).
+        NotImplementedError: If rates.transfer_field is set
+            (only the untrapped one-beam paths model the excitation transfer).
     """
     basis = kwargs.get("basis") or production_basis()
     reference = kwargs.get("detuning_reference", DEFAULT_DETUNING_REFERENCE)
@@ -2251,14 +2241,13 @@ def build_trapped_table(
     )
     at_zero: dict[str, Any] = kwargs | {"rates": rates}
     table = build_pumping_table(temperature, detuning, **at_zero)
-    settings = _coarse_settings(kwargs, trapping_points_per_decade)
     decay_rate = float(basis.decay_rate[line])
     nodes = trapping_rate_nodes(decay_rate, rate_max, count)
-    edges = (settings.intensity_min, settings.intensity_max)
-    positive = table_intensities(
-        *edges, table_points(*edges, settings.points_per_decade)
+    intensities = _node_axis(
+        kwargs.get("intensity_min", INTENSITY_MIN),
+        kwargs.get("intensity_max", INTENSITY_MAX),
+        trapping_points_per_decade,
     )
-    intensities = np.concatenate([[0.0], positive])
     delta = core_detuning(basis, detuning, reference)
     weights = table.weights[:, None]
     scale = float(chi_prefactor(rates.density, basis.reduced_dipole[line])) * weights
@@ -2266,7 +2255,9 @@ def build_trapped_table(
         np.asarray(rabi_frequency(intensities, basis.reduced_dipole[line])),
         _class_detunings(delta, rates, table.velocities),
         np.array([(a, b) for a in nodes for b in nodes]),
-        _trapped_split(basis, line, rates, table.orbit, reduce=settings.use_reflection),
+        _trapped_split(
+            basis, line, rates, table.orbit, reduce=kwargs.get("use_reflection", True)
+        ),
         table.thermal.size,
     )
     readout *= scale

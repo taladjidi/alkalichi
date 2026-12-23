@@ -2,7 +2,7 @@
 
 Hand-built two-level, uncoupled, open-Lambda and two-pair bases; operator_residuals, the residual
 the slab tests check the libraries' reported residual against; synthetic_case, the synthetic slab
-medium of the CPU and CUDA slab tests, with class_reference, their A M y of one class; destroy,
+medium of the CPU, CUDA and Metal slab tests, with class_reference, their A M y of one class; destroy,
 the library's ak_plan_destroy, which only the tests call.
 """
 
@@ -31,6 +31,7 @@ from alkalichi.ballistic import _rfft_convolve, plane_grid, radial_grid
 from alkalichi.basis import Basis, Level, build_basis
 from alkalichi.constants import (
     HBAR,
+    ISOTOPES,
     VACUUM_PERMITTIVITY,
     VELOCITY_CHANGING_CROSS_SECTION,
 )
@@ -202,9 +203,60 @@ LOOKUP_CASES = (*LOOKUP_NODE_COUNTS, None)
 LOOKUP_CASE_IDS = (*(f"nodes-{n}" for n in LOOKUP_NODE_COUNTS), "two-axes")
 LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
 START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 3 for the linear start's (2, -1), times eps 2.2e-16 = 6.7e-16; measured with the quadratic's (3, -3, 1), sum 7: 0 with the plain c_k, 7e-16 with the scaled ones (M3 Max)
+CONFIGS = [
+    (isotope, lines)
+    for isotope in ("Rb87", "Rb85")
+    for lines in (("D1",), ("D2",), ("D1", "D2"))
+]
+TWO_LEVEL_SATURATION = (1e-3, 1, 1e3)  # Omega^2 / (Gamma gamma)
+TWO_LEVEL_DETUNING = (0, 0.5, -3, -600)  # D / gamma
+OPEN_LAMBDA_FACTOR = 5 / 8  # dimensionless; thermal weight of the driven ground level
+NATURAL_FRACTION = ISOTOPES["Rb87"].abundance  # dimensionless; natural-abundance cell
+NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value
 GAMMA_SELF_RATIO = 0.5  # Gamma_self / Gamma of each line in the v_basis V system
 
+FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04 (the growth test: 2026-12-05)
+DEFECT_DETUNING = 2e9  # Hz from D1_F2_F2p; owner 2026-12-04 (the growth test: 2026-12-05); arXiv 2512.09028 (+2 GHz blue), owner reference
+LOCAL_RATE = 1e4  # s^-1; Gamma_loc, any positive value (the transit term then enters, and a uniform beam has one steady state)
+POWER_DRIFT = (
+    0.99  # power ratio of consecutive slabs of the march tests, as after 1 % absorption
+)
+WAIST_DRIFT = 1.01  # waist ratio of consecutive slabs of the march tests, as after 1 % diffraction
+COMBINE_COEFFICIENTS = (
+    3.0,
+    -3.0,
+    1.0,
+    0.5,
+)  # native.COMBINE_MAX_TERMS terms; the quadratic's coefficients (exact in float32)
+TAU_RTOL = 1e-12  # relative; dwell time, CUDA against native and native against slab._dwell_time (rounding of the sums)
+ALIGN_OFFSET = 4  # bytes; a pointer off the ABI's 8-byte alignment
+MEMORY_ERROR = "ak_slab_create failed with status 8 (AK_E_MEMORY)"  # native._status_error's message for Metal out of device memory
+RETRY_RTOL = (
+    1e-12  # relative to max |chi - chi_0|; the retry is the "native" call itself
+)
+RADIAL_INTENSITY_ARGUMENT = 1  # a GPU slab_solve's positional index of the intensity
+RADIAL_TOLERANCE_ARGUMENT = (
+    5  # and of the tolerance (slab_id, intensity, thermal, readout, trace, tolerance)
+)
+RADIAL_MAX_RESTARTS_ARGUMENT = (
+    7  # and of max_restarts (..., tolerance, restart, max_restarts)
+)
+FULL_BLOCK_POINTS = (
+    64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
+)
+FULL_BLOCK_CALLS = 4  # operator calls per class when Q = (A M)^-1: the first residual, one Arnoldi step and the next residual; float32 E^-1 leaves 7e-6 after that step, so some classes take a second cycle: 81 calls over 23 classes measured (M3 Max), 456 without the block
 
+
+needs_native = pytest.mark.skipif(
+    not native.available(), reason="native extension not built"
+)
+RADIAL_METHODS = [
+    pytest.param(
+        "native",
+        marks=needs_native,
+    ),
+    "jax",
+]  # chi_map solvers of a radial grid
 needs_cuda = pytest.mark.skipif(
     not (cuda.available() and native.available()),
     reason="CUDA extension, CUDA device or native extension missing; build with "
@@ -836,3 +888,35 @@ def v_basis() -> Basis:
         wavelength=real.wavelength,
         mass=real.mass,
     )
+
+
+def record_lit_radial_solve(
+    monkeypatch,
+    library,
+    points=RADIAL_POINTS_CASES[0],
+    cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+    n_velocity=None,
+):
+    """Run a lit radial chi_map of `points` nodes at sigma_vc = `cross_section` (`n_velocity` classes, the default's if None) on `library` (cuda or metal) and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
+    medium, radius = radial_medium(points, cross_section, n_velocity)
+    calls = []
+    solve = library.slab_solve
+    monkeypatch.setattr(
+        library, "slab_solve", lambda *a, **k: calls.append((a, k)) or solve(*a, **k)
+    )
+    method = {cuda: "cuda", metal: "metal"}[library]
+    intensity = gaussian(radius, OWNER_POWER, OWNER_WAIST)
+    _, state = chi_map(medium, intensity, method=method)
+    monkeypatch.setattr(library, "slab_solve", solve)
+    args, kwargs = calls[0]
+    return medium, solve, args, kwargs, state
+
+
+def replaced(args, index, value):
+    """The tuple args with args[index] replaced by value."""
+    return (*args[:index], value, *args[index + 1 :])
+
+
+def no_memory(*_arguments, **_keywords):
+    """Stand for a library's slab_create when the device is out of memory."""
+    raise RuntimeError(MEMORY_ERROR)

@@ -137,46 +137,39 @@ void gather(const Slab& s, const Y* y, int64_t stride, int64_t p, double* values
     }
 }
 
+// out = A in at window pixel w, A the node blocks `table` (interpolated over `terms` terms) or the
+// block `outside` off the window (w < 0).
+template <int G>
+AK_INLINE void apply_pixel(const Slab& s, const double* table, int64_t terms, const double* outside,
+                           int64_t w, const double* in, double* out) {
+    const int64_t gg = s.n_ground * s.n_ground;
+    if (w >= 0 && s.weights) {
+        product_terms<G>(s.n_ground, pixel_terms(s, table, gg, w, terms), in, out);
+    } else if (w >= 0 && s.n_defect > 1) {
+        matvec_bilinear<G>(s.n_ground, corners(s, table, gg, w), in, out);
+    } else if constexpr (G == G5) {
+        if (w >= 0) {
+            matvec_between5(table + s.node_index[w] * gg, s.node_weight[w], in, out);
+        } else {
+            matvec5(outside, in, out);
+        }
+    } else if (w >= 0) {
+        matvec_between<G>(s.n_ground, table + s.node_index[w] * gg, s.node_weight[w], in, out);
+    } else {
+        matvec<G>(s.n_ground, outside, in, out);
+    }
+}
+
 // x = M y at window pixel w (interpolated M) or off the window (w < 0, M0).
 template <int G>
 void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* y, double* x) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    if (w >= 0 && s.weights) {
-        product_terms<G>(s.n_ground, pixel_terms(s, k.inverse, gg, w, s.n_base), y, x);
-    } else if (w >= 0 && s.n_defect > 1) {
-        matvec_bilinear<G>(s.n_ground, corners(s, k.inverse, gg, w), y, x);
-    } else if constexpr (G == G5) {
-        if (w >= 0) {
-            matvec_between5(k.inverse + s.node_index[w] * gg, s.node_weight[w], y, x);
-        } else {
-            matvec5(k.inverse_outside, y, x);
-        }
-    } else if (w >= 0) {
-        matvec_between<G>(s.n_ground, k.inverse + s.node_index[w] * gg, s.node_weight[w], y, x);
-    } else {
-        matvec<G>(s.n_ground, k.inverse_outside, y, x);
-    }
+    apply_pixel<G>(s, k.inverse, s.n_base, k.inverse_outside, w, y, x);
 }
 
 // p = (gamma_c + S) x at window pixel w (interpolated S) or off the window (w < 0, S0).
 template <int G>
 void pump(const Slab& s, const ClassTables& k, int64_t w, const double* x, double* p) {
-    const int64_t gg = s.n_ground * s.n_ground;
-    if (w >= 0 && s.weights) {
-        product_terms<G>(s.n_ground, pixel_terms(s, k.generator, gg, w, s.n_defect), x, p);
-    } else if (w >= 0 && s.n_defect > 1) {
-        matvec_bilinear<G>(s.n_ground, corners(s, k.generator, gg, w), x, p);
-    } else if constexpr (G == G5) {
-        if (w >= 0) {
-            matvec_between5(k.generator + s.node_index[w] * gg, s.node_weight[w], x, p);
-        } else {
-            matvec5(k.outside, x, p);
-        }
-    } else if (w >= 0) {
-        matvec_between<G>(s.n_ground, k.generator + s.node_index[w] * gg, s.node_weight[w], x, p);
-    } else {
-        matvec<G>(s.n_ground, k.outside, x, p);
-    }
+    apply_pixel<G>(s, k.generator, s.n_defect, k.outside, w, x, p);
     for (int64_t i = 0; i < width<G>(s.n_ground); ++i) {
         p[i] += s.rate * x[i];
     }

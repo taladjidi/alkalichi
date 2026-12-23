@@ -83,8 +83,6 @@ struct Slab : SlabTables {
     // Box index of each pixel of ak_slab_solve's coarse block (ak_slab_medium block), in packed
     // order: all < convolution.leaf; empty: no block.
     std::vector<int64_t> block;
-    // ak_slab_solve's drive_table and the p_th it was formed for, kept for the next solve
-    std::vector<double> drives, drives_thermal;
     // ak_slab_solve's Krylov vectors, one set per lane, kept for the next solve: its pages are
     // faulted in already
     std::unique_ptr<Mapping> vectors;

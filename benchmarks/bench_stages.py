@@ -36,9 +36,8 @@ from alkalichi.table import (
     table_points,
 )
 from bench_slab_stages import best_seconds
-from reference_common import T_OWNER
+from reference_common import T_OWNER, WAIST
 
-WAIST = 2.23e-3  # m; owner 2026-12-01
 DETUNING = -2e9  # Hz from F2_F3p; owner production detuning
 GIGA = 1e9  # flop per GFLOP
 MS = 1e3  # ms per s

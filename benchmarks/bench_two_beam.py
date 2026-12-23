@@ -25,9 +25,9 @@ from alkalichi.susceptibility import (
     rabi_frequency,
     velocity_class_drives,
 )
+from reference_common import T_OWNER
 
 ISOTOPE = "Rb87"
-TEMPERATURE = 423.15  # K; 150 C, owner (swimmer experiment, arXiv 2512.09028)
 FLUID_INTENSITY = 6.0e5  # W/m^2; 5 W at w = 2.3 mm, 2 P / (pi w^2) (owner 2026-12-04)
 FLUID_WAIST = 2.3e-3  # m; owner 2026-12-04
 FLUID_DETUNING = -8e9  # Hz from F2_F3p; owner 2026-12-04
@@ -54,7 +54,7 @@ def _arguments() -> argparse.Namespace:
 
 def _drives(basis):
     """Rest-frame drives of the reference case on the lines of the basis, and their widths."""
-    fluid = collision_rates(basis, "D2", TEMPERATURE, FLUID_WAIST)
+    fluid = collision_rates(basis, "D2", T_OWNER, FLUID_WAIST)
     drives = [
         Drive(
             "D2",
@@ -65,7 +65,7 @@ def _drives(basis):
     ]
     widths = {"D2": fluid.doppler_width}
     if "D1" in basis.lines:
-        defect = collision_rates(basis, "D1", TEMPERATURE, DEFECT_WAIST)
+        defect = collision_rates(basis, "D1", T_OWNER, DEFECT_WAIST)
         drives.append(
             Drive(
                 "D1",

@@ -318,8 +318,8 @@ where $m$ is the cell mask (1 inside the cell, 0 outside), $S_0 = S(0, v_z)$ the
 generator, and $\delta = 0$ in a dark cell. It is solved with GMRES, right-preconditioned
 pixel by pixel by $(1 - \tau S)^{-1}$, where
 $\tau = \langle I, G\circledast I\rangle/\langle I, I\rangle$ is $\tilde G$ averaged over
-the beam spectrum: $1/\gamma_c$ for a wide beam and about $w/u$ for a narrow one. The
-previous slab's $\delta$ is a good starting guess for the next. Within a slab each velocity class also
+the beam spectrum: $1/\gamma_c$ for a wide beam and about $w/u$ for a narrow one. In a march each slab starts from the last one to three solutions extrapolated one slab ahead
+({doc}`../how-to/nonlocal-slab`). Within a slab each velocity class also
 starts from the classes solved before it (the library methods, on plane grids; `"metal"` only when
 the slab itself starts from zero or from the previous $\delta$ alone). GMRES restarts every
 `KRYLOV_DIMENSION` = 30 steps (also 30 in the two-beam solve, `TWO_BEAM_KRYLOV_DIMENSION`, but

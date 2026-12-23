@@ -24,6 +24,26 @@ bool pixel_maps(const SlabTables& s, std::vector<int32_t>& rows, std::vector<int
     return true;
 }
 
+ak_status read_radial(const SlabTables& s, const ak_slab_medium& m, RadialHost& r) {
+    if (!pixel_maps(s, r.rows, r.windows)) {
+        return AK_E_SHAPE;
+    }
+    const int64_t rows = r.rows.empty() ? 0 : r.rows.back() + 1;
+    const ak_status copied = copy_hierarchical(m, rows, r.h);
+    r.block = m.block;
+    if (copied != AK_OK) {
+        return copied;
+    } else if (!radial_shape_ok(r.h, r.rows, m.block, s.pixels, s.n_ground)) {
+        return AK_E_SHAPE;
+    }
+    r.size = r.h.leaf << r.h.levels;
+    r.ncol = round_up(s.n_velocity * s.n_ground, GEMM_COLUMNS);
+    if (m.weight != nullptr) {
+        r.weight.assign(m.weight, m.weight + s.box_x * s.box_y);
+    }
+    return AK_OK;
+}
+
 FactorLayout layout_factors(const Hierarchical& h, int64_t size, int64_t ncol) {
     FactorLayout layout;
     layout.entries = size * h.leaf;

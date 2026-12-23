@@ -8,12 +8,13 @@
 #include <vector>
 
 #include "alkalichi/backend.h"
+#include "checks.h"
 #include "export.h"
 #include "plan.h"
 
 namespace {
 
-constexpr double ID_RTOL = 1e-12; // relative; ID residual measured 8.3e-15 (cpu.md Note 5)
+constexpr double ID_RTOL = 1e-12; // relative; ID residual measured 8.3e-15
 constexpr int8_t EVEN = 0;        // parity sector of an even state
 constexpr int8_t ODD = 1;         // parity sector of an odd state
 
@@ -48,15 +49,6 @@ bool is_permutation(const int32_t* v, int64_t n) {
             return false;
         }
         seen[static_cast<std::size_t>(v[i])] = true;
-    }
-    return true;
-}
-
-bool all_finite(const double* v, int64_t count) {
-    for (int64_t i = 0; i < count; ++i) {
-        if (!std::isfinite(v[i])) {
-            return false;
-        }
     }
     return true;
 }

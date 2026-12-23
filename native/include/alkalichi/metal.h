@@ -29,10 +29,10 @@ extern "C" {
      tolerance exceeds 2e-6): a class whose float32 residual r32 (reference units: the one its GMRES ended on,
      formed from its last Krylov basis or by the operator, with no further device application) has r32 + 2e-6 at
      most the tolerance is accepted with residual r32 + 2e-6. The device's drive interpolates (S_k - S0) p_th
-     formed in float64 per node, so a weak beam (S ~ S0) does not cancel it in float32. The margin is measured, not
-     rigorous: 1.22 times the largest r64 - r32 (r64 the float64 residual), 1.64e-6, over 2280 one- and two-beam
-     classes at 10 ground states (benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"); nothing bounds r64
-     by r32 + 2e-6 outside the measured cases (another medium). A class that is not accepted (one without drive,
+     formed in float64 per node, so a weak beam (S ~ S0) does not cancel it in float32. A class is
+     accepted on a measured, not rigorous, margin (DEVICE_MARGIN, native/cpu/gmres_control.h;
+     benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"); nothing bounds r64 by r32 + 2e-6 outside
+     the measured cases (another medium). A class that is not accepted (one without drive,
      reference 0; all of them with ak_metal_options.host_check or a tolerance at or below 2e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
      CPU transport slab, delta the float32 solution, widened with AK_F64, that the call returns) while the device solves the next
      class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the

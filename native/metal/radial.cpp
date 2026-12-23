@@ -10,7 +10,7 @@
 // solve.cpp's plane classes are: r = b - A delta formed in float64 on the host (the host tables and
 // the float64 HODLR factors, by the CPU library's product) for the state as stored, and a class
 // above the tolerance gets correction solves A e = r on the device, delta += e summed in float64,
-// up to RADIAL_REFINEMENTS times.
+// up to MAX_CORRECTIONS times.
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
 
@@ -31,7 +31,7 @@ namespace {
 constexpr uint32_t GEMM_THREADS = 128; // radial_gemm: 4 SIMD groups
 constexpr uint32_t PIXEL_THREADS = 64; // threads of a radial_pixels group
 constexpr uint32_t SIMD_WIDTH = 32;    // threads of a SIMD group on Apple GPUs
-static_assert(RADIAL_REFINEMENTS == AK_METAL_REFINEMENTS, "metal.h's count of the corrections");
+static_assert(MAX_CORRECTIONS == AK_METAL_REFINEMENTS, "metal.h's count of the corrections");
 constexpr int64_t CHECK_PIXELS = 128; // pixels of a check task: 15 tasks per class at 1858 pixels
 
 // radial.metal RadialGeo.
@@ -59,16 +59,10 @@ struct Gemm {
 
 } // namespace
 
-struct Radial {
-    Hierarchical h;               // float64, for tau
-    std::vector<double> weight;   // [Bx][By] tau's area weight; empty: 1
-    std::vector<int32_t> rows;    // [P] box pixel (HODLR row) of each packed pixel
-    std::vector<int32_t> windows; // [P] window pixel of each packed pixel
-    int64_t block = 0, size = 0, ncol = 0;
+struct Radial : RadialHost {
     std::vector<int64_t> ranks;                          // [levels] padded to GEMM_ROWS
     std::vector<std::size_t> left_at, right_at, sent_at; // float offsets per level
     Buffer factors, sent, row_buffer, window_buffer;
-    int32_t restart = 0; // the per-solve buffers' cycle length; 0: none yet
     Buffer state, field, conv, x, y, basis, drive, qv, einv;
 };
 
@@ -520,7 +514,7 @@ void correct(const MetalSlab& s, const Radial& r, RadialGeo geo,
 
 // The classes of `deviation` certified in float64: each class with drive checked, out.residual[v]
 // = |r| / (tau |d|); a class above the tolerance gets correction solves and is checked again, at
-// most RADIAL_REFINEMENTS times, then keeps its residual (a NaN one is not refined).
+// most MAX_CORRECTIONS times, then keeps its residual (a NaN one is not refined).
 template <typename T>
 void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, const RadialGeo& geo,
              const double* table, const std::vector<double>& reference, double aim, T* deviation,
@@ -540,7 +534,7 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
                 failed.push_back(static_cast<int64_t>(k));
             }
         }
-        if (pass == RADIAL_REFINEMENTS || failed.empty()) {
+        if (pass == MAX_CORRECTIONS || failed.empty()) {
             return;
         }
         correct(s, r, geo, classes, failed, c, reference, aim, p.max_restarts, deviation, threads,
@@ -554,21 +548,9 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
 
 std::shared_ptr<Radial> make_radial(const MetalSlab& s, const ak_slab_medium& m) {
     auto r = std::make_shared<Radial>();
-    if (!pixel_maps(s, r->rows, r->windows)) {
-        throw Failure{AK_E_SHAPE};
-    }
-    const int64_t rows = r->rows.empty() ? 0 : r->rows.back() + 1;
-    const ak_status copied = copy_hierarchical(m, rows, r->h);
-    r->block = m.block;
-    if (copied != AK_OK) {
-        throw Failure{copied};
-    } else if (!radial_shape_ok(r->h, r->rows, m.block, s.pixels, s.n_ground)) {
-        throw Failure{AK_E_SHAPE};
-    }
-    r->size = r->h.leaf << r->h.levels;
-    r->ncol = round_up(s.n_velocity * s.n_ground, GEMM_COLUMNS);
-    if (m.weight != nullptr) {
-        r->weight.assign(m.weight, m.weight + s.box_x * s.box_y);
+    const ak_status status = read_radial(s, m, *r);
+    if (status != AK_OK) {
+        throw Failure{status};
     }
     float_factors(s, *r);
     r->row_buffer = shared_buffer(s.device, r->rows.size() * sizeof(int32_t));
@@ -598,7 +580,6 @@ float* radial_start(MetalSlab& s, int32_t restart) {
     ensure<float>(s, r.basis, v * (restart + 1) * n);
     ensure<float>(s, r.qv, v * z);
     ensure<float>(s, r.einv, v * z * z);
-    r.restart = restart;
     return host<float>(r.y);
 }
 

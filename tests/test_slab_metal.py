@@ -6,7 +6,6 @@ in float64 on the CPU: residuals are checked against the float64 operator
 """
 
 import dataclasses
-import functools
 import locale
 import math
 
@@ -17,13 +16,12 @@ from alkalichi import (
     metal,
     native,
     nonlocal_chi,
-    slab,
 )
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
-    VELOCITY_CHANGING_CROSS_SECTION,
 )
+from alkalichi.metal import DEVICE_MARGIN
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     _default_method,
@@ -40,32 +38,36 @@ from alkalichi.slab import (
 )
 from conftest import (
     BROKEN_ENTRY,
-    CHI_SLACK,
-    LOOKUP_CASE_IDS,
-    LOOKUP_CASES,
     MAX_RESTARTS,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH as WINDOW_WIDTH,
+    POWER_DRIFT,
+    RADIAL_MAX_RESTARTS_ARGUMENT,
     RADIAL_POINTS_CASES,
+    RADIAL_TOLERANCE_ARGUMENT,
     RESIDUAL_ATOL,
+    RETRY_RTOL,
     SKUPIN_CROSS_SECTION,
     SMALL_WINDOW,
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_MULTIPLIER,
     SYNTHETIC_SEED,
     SYNTHETIC_TOLERANCE,
+    WAIST_DRIFT,
     WARM_FACTOR,
     chi_error,
     even_case,
     gaussian,
-    keep_solve,
     library_solve,
-    lookup_case,
     needs_metal,
+    needs_native,
+    no_memory,
     operator_residuals,
     plane_medium,
     radial_medium,
+    record_lit_radial_solve,
+    replaced,
     synthetic_case,
     synthetic_solve,
     tier1,
@@ -85,8 +87,6 @@ LINEAR = (
 )  # linear start coefficients: with 2 terms or more no class starts from another (native/metal/solve.cpp EXTRAPOLATED_TERMS)
 MEMORY_WINDOW = 128  # pixels per side: a 288^2 box (nonlocal_chi.METAL_MIN_BOX_PIXELS)
 FLOOR_WINDOW = 128  # pixels per side of the float32 floor test (mixed-precision study)
-POWER_DRIFT = 0.99  # power ratio of consecutive march slabs (tests/test_slab_cuda.py)
-WAIST_DRIFT = 1.01  # waist ratio of consecutive march slabs (tests/test_slab_cuda.py)
 MARCH_SLABS = 4  # slabs of the march test; the last starts from a full history
 CHI_RTOL = 2e-6  # max |chi_metal - chi_native| / max |chi_native - chi_zero| at the same tolerance with host_check (the same GMRES steps): 7.3e-7 at most on 7-slab marches (benchmarks/profiles/2026-12-03-mixed-precision.md)
 FLOOR_TOLERANCE = 1e-6  # tolerance of the floor test: float32 reaches it, TF32 or one long float32 dot sum does not (mixed-precision study)
@@ -108,7 +108,6 @@ FORCING_SCALE = (
 )
 HANDOVER_SLACK = 10.0  # max |chi - chi_native cold| / max |chi_native - chi_zero| over tolerance from another start or another stopping step, as device acceptance's (tests/test_slab_cuda.py CHI_SLACK; 1.8 measured, 128^2 to 512^2 vortex march)
 WORST_CLASS = 7  # velocity class whose start is zeroed in the worst-class test: not 0, the first of a tie
-DEVICE_MARGIN = 2e-6  # native/cpu/gmres_control.h DEVICE_MARGIN: a device-accepted class reports r32 + this
 PIPELINED_RESTART = 15  # native/metal/solve.cpp PIPELINED_RESTART: the largest restart the default solves with pipelined steps
 WEAK_POWER = 0.01  # W; at SMALL_WINDOW a float32-formed drive (S ~ S0 cancels) has 4 of 23 classes accepted above the tolerance (benchmarks/profiles/2026-12-03-metal-solve.md "Drive")
 MISS_SCALE = 2.0  # inner_scale of the host_check solve of the matched test: float32 GMRES stops at 2 x tolerance, so some classes miss it (at gamma_c = R_SE; at sigma_vc = 2.5e-17 m^2 all 23 do)
@@ -124,16 +123,6 @@ QUADRATIC = (
     -3.0,
     1.0,
 )  # quadratic start coefficients: a float32 value times each is exact in float64, so the sum's rounding does not depend on fused multiply-adds
-RADIAL_INTENSITY_ARGUMENT = 1  # metal.slab_solve's positional index of the intensity
-RADIAL_TOLERANCE_ARGUMENT = (
-    5  # and of the tolerance (slab_id, intensity, thermal, readout, trace, tolerance)
-)
-RADIAL_MAX_RESTARTS_ARGUMENT = (
-    7  # and of max_restarts (..., tolerance, restart, max_restarts)
-)
-FULL_BLOCK_POINTS = (
-    64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
-)
 CONVOLUTION_BOXES = (
     (10, 12),
     (30, 72),
@@ -142,7 +131,6 @@ CONVOLUTION_BOXES = (
     (14, 12),
     (12, 13),
 )  # box sides: unequal, transformed in 2 and 3 stages (native/cpu/lit_plan.h plan_axis) with odd radices; 14 and 13 by VkFFT
-FULL_BLOCK_CALLS = 4  # operator calls per class when Q = (A M)^-1: the first residual, one Arnoldi step and the next residual; float32 E^-1 leaves 7e-6 after that step, so some classes take a second cycle: 81 calls over 23 classes measured (M3 Max), 456 without the block
 
 
 def _beam(name, window, power, waist):
@@ -766,84 +754,6 @@ def test_metal_without_library_raises(monkeypatch):
 
 
 @needs_metal
-@pytest.mark.parametrize("points", RADIAL_POINTS_CASES)
-def test_radial_matches_native_cold_and_warm(points):
-    """The batched radial GMRES meets the tolerance in float64 and gives native's chi."""
-    medium, radius = radial_medium(points)
-    intensity = gaussian(radius, POWER, WAIST)
-    native_cold, native_state = chi_map(medium, intensity, method="native")
-    native_warm, _ = chi_map(
-        medium, WARM_FACTOR * intensity, native_state, method="native"
-    )
-    cold, state = chi_map(medium, intensity, method="metal")
-    warm, warm_state = chi_map(medium, WARM_FACTOR * intensity, state, method="metal")
-    for chi, reference, solved, beam in (
-        (cold, native_cold, state, intensity),
-        (warm, native_warm, warm_state, WARM_FACTOR * intensity),
-    ):
-        assert chi_error(chi, reference, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
-        assert solved.residual <= SOLVE_TOLERANCE
-        true = operator_residuals(medium, beam, solved.deviation)
-        assert true.max() <= SOLVE_TOLERANCE
-
-
-@needs_metal
-def test_radial_full_block_is_the_direct_solve(monkeypatch):
-    """With every cell node in the coarse block, Q = (A M)^-1 up to float32: a class ends in a cycle."""
-    monkeypatch.setattr(slab, "RADIAL_BLOCK_RADIUS", np.inf)
-    medium, radius = radial_medium(FULL_BLOCK_POINTS)
-    assert slab._block_pixels(medium) == np.count_nonzero(medium.mask)
-    intensity = gaussian(radius, POWER, WAIST)
-    solutions = []
-    monkeypatch.setattr(
-        metal, "slab_solve", functools.partial(keep_solve, solutions, metal.slab_solve)
-    )
-    _, state = chi_map(medium, intensity, method="metal")
-    assert solutions[0].operator_calls <= FULL_BLOCK_CALLS * medium.table.n_velocity
-    assert (
-        operator_residuals(medium, intensity, state.deviation).max() <= SOLVE_TOLERANCE
-    )
-
-
-def _record_lit_radial_solve(
-    monkeypatch,
-    points=RADIAL_POINTS_CASES[0],
-    cross_section=VELOCITY_CHANGING_CROSS_SECTION,
-    n_velocity=None,
-):
-    """Run a lit radial chi_map of `points` nodes at sigma_vc = `cross_section` (`n_velocity` classes, the default's if None) on metal and return the medium (it owns the slab), solve, its slab_solve call (args, kwargs) and the state."""
-    medium, radius = radial_medium(points, cross_section, n_velocity)
-    calls = []
-    solve = metal.slab_solve
-    monkeypatch.setattr(
-        metal, "slab_solve", lambda *a, **k: calls.append((a, k)) or solve(*a, **k)
-    )
-    _, state = chi_map(medium, gaussian(radius, POWER, WAIST), method="metal")
-    monkeypatch.setattr(metal, "slab_solve", solve)
-    args, kwargs = calls[0]
-    return medium, solve, args, kwargs, state
-
-
-@needs_metal
-def test_radial_warm_dark_class_is_zero(monkeypatch):
-    """A radial class with a zero reference ends at delta 0 and residual 0 from a nonzero start, as the CPU's."""
-    _medium, solve, args, kwargs, state = _record_lit_radial_solve(
-        monkeypatch
-    )  # the medium owns the slab
-    dark = np.zeros_like(args[RADIAL_INTENSITY_ARGUMENT])
-    args = (
-        *args[:RADIAL_INTENSITY_ARGUMENT],
-        dark,
-        *args[RADIAL_INTENSITY_ARGUMENT + 1 :],
-    )
-    solution = solve(
-        *args, **{**kwargs, "initial": np.array(state.deviation), "overwrite": False}
-    )
-    assert solution.residual == 0.0
-    np.testing.assert_array_equal(np.asarray(solution.deviation), 0.0)
-
-
-@needs_metal
 def test_radial_refuses_host_check():
     """Every radial class is checked in float64 already: host_check raises AK_E_SHAPE."""
     medium, radius = radial_medium(RADIAL_POINTS_CASES[0])
@@ -858,12 +768,8 @@ def test_radial_refuses_host_check():
 @needs_metal
 def test_radial_tight_tolerance_is_met_by_corrections(monkeypatch):
     """Below the float32 floor, the float64 check sends each class to correction solves that meet the tolerance."""
-    medium, solve, args, kwargs, _ = _record_lit_radial_solve(monkeypatch)
-    args = (
-        *args[:RADIAL_TOLERANCE_ARGUMENT],
-        TIGHT_TOLERANCE,
-        *args[RADIAL_TOLERANCE_ARGUMENT + 1 :],
-    )
+    medium, solve, args, kwargs, _ = record_lit_radial_solve(monkeypatch, metal)
+    args = replaced(args, RADIAL_TOLERANCE_ARGUMENT, TIGHT_TOLERANCE)
     solution = solve(*args, **kwargs)
     stats = metal.slab_stats(_slab(medium, "metal"))
     n_velocity = medium.table.n_velocity
@@ -884,14 +790,14 @@ def test_radial_float32_state_is_corrected(monkeypatch):
 
     At sigma_vc = 2.5e-17 m^2: at the default every class meets CORRECTED_TOLERANCE on the device and none is refined (Mac push hook, 2026-12-16); on CORRECTED_CLASSES uniform classes.
     """
-    medium, solve, args, kwargs, _ = _record_lit_radial_solve(
-        monkeypatch, RADIAL_POINTS_CASES[1], SKUPIN_CROSS_SECTION, CORRECTED_CLASSES
+    medium, solve, args, kwargs, _ = record_lit_radial_solve(
+        monkeypatch,
+        metal,
+        RADIAL_POINTS_CASES[1],
+        SKUPIN_CROSS_SECTION,
+        CORRECTED_CLASSES,
     )
-    args = (
-        *args[:RADIAL_TOLERANCE_ARGUMENT],
-        CORRECTED_TOLERANCE,
-        *args[RADIAL_TOLERANCE_ARGUMENT + 1 :],
-    )
+    args = replaced(args, RADIAL_TOLERANCE_ARGUMENT, CORRECTED_TOLERANCE)
     solution = solve(*args, **kwargs)
     stats = metal.slab_stats(_slab(medium, "metal"))
     assert np.asarray(solution.deviation).dtype == np.float32
@@ -909,12 +815,8 @@ def test_radial_float32_state_is_corrected(monkeypatch):
 @needs_metal
 def test_radial_exhausted_refinements_raise(monkeypatch):
     """With no restarts left, a class the corrections cannot bring under the tolerance raises."""
-    medium, solve, args, kwargs, _ = _record_lit_radial_solve(monkeypatch)
-    args = (
-        *args[:RADIAL_MAX_RESTARTS_ARGUMENT],
-        0,
-        *args[RADIAL_MAX_RESTARTS_ARGUMENT + 1 :],
-    )
+    medium, solve, args, kwargs, _ = record_lit_radial_solve(monkeypatch, metal)
+    args = replaced(args, RADIAL_MAX_RESTARTS_ARGUMENT, 0)
     with pytest.raises(
         RuntimeError, match=r"class \d+ keeps a residual .* after 3 refinements"
     ):
@@ -937,17 +839,7 @@ def test_check_even_rejects_one_odd_entry():
         )  # fmt: skip
 
 
-MEMORY_ERROR = "ak_slab_create failed with status 8 (AK_E_MEMORY)"  # native._status_error's message for Metal out of device memory
-RETRY_RTOL = (
-    1e-12  # relative to max |chi - chi_0|; the retry is the "native" call itself
-)
-
-
-def _no_memory(*_arguments, **_keywords):
-    raise RuntimeError(MEMORY_ERROR)
-
-
-@pytest.mark.skipif(not native.available(), reason="native extension not built")
+@needs_native
 def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     """method=None picks "metal" on a >= 288^2 box; its create failing for memory gives the "native" result."""
     medium, radius = plane_medium(MEMORY_WINDOW)
@@ -956,7 +848,7 @@ def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     assert SOLVE_TOLERANCE > DEVICE_MARGIN
     monkeypatch.setattr(metal, "available", lambda: True)
 
-    monkeypatch.setattr(metal, "slab_create", _no_memory)
+    monkeypatch.setattr(metal, "slab_create", no_memory)
     assert nonlocal_chi._default_method(medium, intensity, SOLVE_TOLERANCE) == "metal"
     expected, _ = chi_map(medium, intensity, method="native")
     chi, _ = chi_map(medium, intensity)
@@ -968,27 +860,6 @@ def test_default_metal_without_device_memory_retries_on_native(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="AK_E_MEMORY"):
         chi_map(medium, intensity, method="metal")
-
-
-@needs_metal
-@pytest.mark.parametrize("count", LOOKUP_CASES, ids=LOOKUP_CASE_IDS)
-def test_synthetic_solve_matches_native(count):
-    """The metal solve of a synthetic case gives native's chi, through the node lookup and g = 3.
-
-    Metal's prepare looks the nodes up on the host with native's own function, so this checks
-    what Metal adds to it: the float32 weights, the flat node i n_d + k of two axes, and the
-    generic ground-count kernels (the library compiled at G = 3).
-    """
-    case = lookup_case(count)
-    reference = synthetic_solve(native, case)
-    solved = synthetic_solve(metal, case)
-    assert max(solved.residual, reference.residual) <= SYNTHETIC_TOLERANCE
-    np.testing.assert_allclose(
-        solved.chi,
-        reference.chi,
-        rtol=0,
-        atol=SYNTHETIC_CHI_RTOL * np.abs(reference.chi).max(),
-    )
 
 
 def _boxed(case, box):

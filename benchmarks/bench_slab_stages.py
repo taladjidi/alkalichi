@@ -69,13 +69,10 @@ from alkalichi.slab import (
     _solve as solve_classes,
 )
 from jax import tree_util
-from reference_common import T_OWNER
+from reference_common import T_OWNER, WAIST
 
-WAIST = 2.23e-3  # m; 1/e^2 intensity radius, owner 2026-12-01
 DETUNING = -2.5e9  # Hz from F2_F3p; owner working point 2026-12-02
 POWER = 5.0  # W; owner working point 2026-12-02
-PEAK = 2 * POWER / (math.pi * WAIST**2)  # W/m^2; on-axis intensity of the Gaussian beam
-DECAY_AREA = WAIST**2 / 2  # m^2; I = PEAK exp(-r^2 / DECAY_AREA)
 WINDOW = 128  # pixels per side of the default plane window
 PIXEL = 100e-6  # m; default plane pixel, 22 per waist
 REPEATS = 3  # timed calls per stage
@@ -109,8 +106,11 @@ FFT_FLOPS = 2.5  # real flops per point and per log2(points) of a real FFT: half
 INVERSE_FLOPS = (
     8 / 3
 )  # flops per g^3 of jnp.linalg.inv, solve(a, eye): LU 2/3 + two triangular solves of g columns, 1 each
-CEILING = 187.0  # GB/s; Mac f64 triad, best of two runs (benchmarks/README.md, peak.c)
+CEILING = (
+    172.0  # GB/s; Mac f64 triad on 16 threads (benchmarks/README.md "Machines", peak.c)
+)
 REAL, COMPLEX, INDEX = 8, 16, 4  # bytes of a double, an fftw_complex, an int32
+SINGLE = 4  # bytes of a float
 NATIVE_STAGES = (
     "rows",
     "columns",
@@ -141,9 +141,12 @@ STAGE_NAMES = {
     "metal": METAL_STAGES,
 }  # stage_ms labels per library
 CUDA_EXTRA_VECTORS = 3  # g P vectors of a CUDA solve beside the restart + 1 basis ones: EXTRA_VECTORS, native/cuda/solve.cu
-CLASS_START_BYTES = (
+NATIVE_START_BYTES = (
     8 + 4 * 2
-)  # per g P, plane slab, native and cuda: a float64 start and START_ORDER = 2 float32 differences (native/cpu/class_starts.h); this benchmark's media have one beam (two: order 1)
+)  # per g P, plane slab, native: a float64 start and START_ORDER = 2 float32 differences (native/cpu/class_starts.h); this benchmark's media have one beam (two: order 1)
+CUDA_START_BYTES = (
+    4 + 4 * 2
+)  # per g P, plane slab, cuda (mixed): a float32 start and START_ORDER = 2 float32 differences
 MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART, native/include/alkalichi/backend.h
 RADIAL_RESTART = 32  # longest Krylov cycle, native/cpu/radial_control.h
 CUDART = (
@@ -257,21 +260,24 @@ def _project(basis, vector):
     return vector - basis @ jnp.einsum("...n,...->n", basis, vector)
 
 
-def _medium(args: argparse.Namespace):
+def _medium(
+    window: int,
+    pixel: float,
+    *,
+    radial: int = 0,
+    full_table: bool = False,
+    dtype: str = "float64",
+):
     """The medium and the Gaussian intensity on its window; the table is always built in float64."""
-    table = build_pumping_table(T_OWNER, DETUNING, use_reflection=not args.full_table)
+    table = build_pumping_table(T_OWNER, DETUNING, use_reflection=not full_table)
     transport = default_transport(table)
-    jax.config.update("jax_enable_x64", args.dtype == "float64")
-    if args.radial:
-        grid = radial_grid(args.radial, RADIUS_MAX)
-        radius_squared = np.asarray(grid.r) ** 2
+    jax.config.update("jax_enable_x64", dtype == "float64")
+    if radial:
+        grid = radial_grid(radial, RADIUS_MAX)
     else:
-        x = (np.arange(args.window) - args.window / 2) * args.pixel
+        x = (np.arange(window) - window / 2) * pixel
         grid = plane_grid(x, x, transport.cell_radius)
-        radius_squared = x[:, None] ** 2 + x[None, :] ** 2
-    return nonlocal_medium(grid, table, transport), PEAK * np.exp(
-        -radius_squared / DECAY_AREA
-    )
+    return nonlocal_medium(grid, table, transport), _beam(grid, POWER, WAIST)
 
 
 def _slab(medium, intensity, shapes):
@@ -397,6 +403,15 @@ def chi_error(chi, reference, chi_zero) -> float:
 def gaussian_intensity(r_squared, power: float, waist: float):
     """Gaussian beam intensity 2 P / (pi w^2) exp(-2 r^2 / w^2), W/m^2, at r^2 (m^2)."""
     return 2 * power / (math.pi * waist**2) * np.exp(-2 * r_squared / waist**2)
+
+
+def _beam(grid, power: float, waist: float) -> np.ndarray:
+    """Gaussian beam 2 P / (pi w^2) exp(-2 r^2 / w^2) on the grid's window, W/m^2."""
+    if isinstance(grid, RadialGrid):
+        radius_squared = np.asarray(grid.r) ** 2
+    else:
+        radius_squared = grid.x[:, None] ** 2 + grid.y[None, :] ** 2
+    return gaussian_intensity(radius_squared, power, waist)
 
 
 def _peak_bytes() -> dict[str, float | None]:
@@ -586,14 +601,14 @@ def _native_memory_gib(
     """Closed form of the native solve's memory beside the medium, GiB.
 
     The Krylov mapping (restart + 1 float32 and 3 float64 vectors of g P), the output
-    deviation (V g P), the class starts (CLASS_START_BYTES per g P), the spectrum (g Bx H complex) and the per-thread scratch (g rows of
+    deviation (V g P), the class starts (NATIVE_START_BYTES per g P), the spectrum (g Bx H complex) and the per-thread scratch (g rows of
     By, a band of 8 x Bx complex), on the solved slab's box. An upper bound: the mapping's pages past the deepest
     Arnoldi cycle stay untouched.
     """
     n_velocity, n_ground, pixels = packed_shape
     box_x, box_y = box
     basis = (restart + 1) * REAL_BYTES["float32"]
-    vectors = (basis + (3 + n_velocity) * REAL + CLASS_START_BYTES) * n_ground * pixels
+    vectors = (basis + (3 + n_velocity) * REAL + NATIVE_START_BYTES) * n_ground * pixels
     spectrum = n_ground * box_x * (box_y // 2 + 1) * COMPLEX
     scratch = threads * (n_ground * box_y * REAL + 8 * box_x * COMPLEX)
     return _significant((vectors + spectrum + scratch) / GIB)
@@ -656,9 +671,9 @@ def _gpu_memory(
 
     Returns:
         "slab" (after creation - before), "cold_peak" and "warm_peak_with_input" (above the
-        slab), and their closed forms: the deviation V g P and the restart + 1 +
-        CUDA_EXTRA_VECTORS vectors of g P float64 and, on a plane slab, the class starts
-        (CLASS_START_BYTES per g P), plus one more deviation held warm.
+        slab), and their closed forms: the float64 deviation V g P, the restart + 1 +
+        CUDA_EXTRA_VECTORS float32 vectors of g P and, on a plane slab, the class starts
+        (CUDA_START_BYTES per g P), plus one more deviation held warm.
     """
     after_slab = _gpu_used()
     with GpuPeak() as cold_peak:
@@ -677,9 +692,10 @@ def _gpu_memory(
         )
     n_velocity, n_ground, pixels = cold.deviation.shape
     vector = n_ground * pixels * REAL
-    cold_form = (n_velocity + restart + 1 + CUDA_EXTRA_VECTORS) * vector
+    basis = (restart + 1 + CUDA_EXTRA_VECTORS) * SINGLE
+    cold_form = n_ground * pixels * (n_velocity * REAL + basis)
     if not isinstance(medium.grid, RadialGrid):
-        cold_form += CLASS_START_BYTES * n_ground * pixels
+        cold_form += CUDA_START_BYTES * n_ground * pixels
     return {
         "slab": _significant((after_slab - before) / MIB),
         "cold_peak": _significant((cold_peak.peak - after_slab) / MIB),
@@ -691,7 +707,13 @@ def _gpu_memory(
 
 def _native_main(args: argparse.Namespace) -> None:
     """Time chi_map's native solve cold and warm and print one JSON line."""
-    medium, intensity = _medium(args)
+    medium, intensity = _medium(
+        args.window,
+        args.pixel,
+        radial=args.radial,
+        full_table=args.full_table,
+        dtype=args.dtype,
+    )
     intensity = slab_module._on_rows(
         medium, np.asarray(intensity)
     )  # a radial slab's layout
@@ -754,7 +776,13 @@ def main() -> None:
     if args.method != "jax":
         _native_main(args)
         return
-    medium, intensity = _medium(args)
+    medium, intensity = _medium(
+        args.window,
+        args.pixel,
+        radial=args.radial,
+        full_table=args.full_table,
+        dtype=args.dtype,
+    )
     grid = medium.grid
     shapes = (grid.window_shape(), tuple(grid.box_shape), tuple(grid.offset))
     slab = _slab(medium, intensity, shapes)

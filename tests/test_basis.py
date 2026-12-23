@@ -6,13 +6,9 @@ import numpy as np
 import pytest
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import axis_dipole
+from conftest import CONFIGS
 
 ATOM_AXES = ("x", "y", "z")  # Cartesian axes of the atom's dipoles
-CONFIGS = [
-    (isotope, lines)
-    for isotope in ("Rb87", "Rb85")
-    for lines in (("D1",), ("D2",), ("D1", "D2"))
-]
 RESOLUTIONS = ("hyperfine", "zeeman")
 REL_TOL = 1e-12  # dimensionless relative tolerance
 ABS_TOL = 1e-15  # dimensionless absolute tolerance

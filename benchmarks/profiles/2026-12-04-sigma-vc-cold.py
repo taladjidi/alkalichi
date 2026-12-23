@@ -40,15 +40,7 @@ def main():
     args = parser.parse_args()
     print(jax.devices(), file=sys.stderr, flush=True)
     cuda.configure(certify=False)
-    medium, intensity = _medium(
-        argparse.Namespace(
-            radial=0,
-            window=args.window,
-            pixel=args.pixel,
-            dtype="float64",
-            full_table=False,
-        )
-    )
+    medium, intensity = _medium(args.window, args.pixel)
     ref = None
     if args.reference:
         ref, ref_state = chi_map(medium, intensity, tolerance=TIGHT, method="native")

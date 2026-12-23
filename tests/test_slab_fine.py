@@ -42,13 +42,12 @@ from conftest import (
     gaussian,
     library_solve,
     needs_cuda,
+    needs_metal,
+    needs_native,
     slab_table,
 )
 from test_slab_metal import BEAMS, FORCING_SCALE, WEAK_POWER, WORST_CLASS, _profile
 
-NEEDS_NATIVE = pytest.mark.skipif(
-    not native.available(), reason="native extension not built"
-)
 WINDOW = 16  # window pixels per side of the cheap tests
 EDGE_START = 6e-3  # m; first x of the window that crosses the wall (to 6 + 16 x 0.5 mm = 13.5 mm)
 EDGE_SPACING = 0.5e-3  # m
@@ -60,15 +59,11 @@ COMPONENTS = (
     -0.75,
     0.5,
 )  # deviation of each kept population, a fraction of p_th: chi is blind to delta proportional to p_th
-NEEDS_METAL = pytest.mark.skipif(
-    not metal.available(),
-    reason="Metal extension, Metal device or native extension missing",
-)
-METAL = pytest.param("metal", marks=NEEDS_METAL)
+METAL = pytest.param("metal", marks=needs_metal)
 CUDA = pytest.param("cuda", marks=needs_cuda)
-FINE_METHODS = [pytest.param("native", marks=NEEDS_NATIVE), "jax"]
+FINE_METHODS = [pytest.param("native", marks=needs_native), "jax"]
 FINE_LIBRARIES = [  # methods with a library fine readout (slab_module.SLAB_LIBRARIES)
-    pytest.param("native", marks=NEEDS_NATIVE),
+    pytest.param("native", marks=needs_native),
     METAL,
     CUDA,
 ]
@@ -170,7 +165,7 @@ def _fine_chi(
 @pytest.mark.parametrize(
     ("method", "options"),
     [
-        pytest.param("native", {}, marks=NEEDS_NATIVE),
+        pytest.param("native", {}, marks=needs_native),
         pytest.param("cuda", {"solver": "float64"}, marks=needs_cuda),
     ],
 )  # the float64 readouts ("metal" and the default "cuda" read out in float32)
@@ -407,7 +402,7 @@ def test_library_matches_the_jax_reference(method, window):
     assert slab_module._state_layout(medium, state.deviation) in ("packed", "window")
 
 
-@NEEDS_METAL
+@needs_metal
 @pytest.mark.parametrize("state", [np.float64, np.float32])
 @pytest.mark.parametrize("factors", METAL_FACTORS)
 @pytest.mark.parametrize(("beam", "power", "window"), METAL_CASES)
@@ -427,7 +422,7 @@ def test_metal_readout_matches_native(beam, power, window, factors, state):
     assert chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
 
 
-@NEEDS_METAL
+@needs_metal
 def test_metal_readout_spans_several_bands():
     """More fine rows than one tile holds: every band of the GPU's readout against the CPU's."""
     x = _centred(WINDOW)
@@ -442,7 +437,7 @@ def test_metal_readout_spans_several_bands():
     assert chi_error(chi, reference, medium.chi_zero) <= METAL_READOUT_ERROR
 
 
-@NEEDS_METAL
+@needs_metal
 def test_metal_chi_map_reads_chi_out_on_the_device():
     x = _centred(WINDOW)
     medium = _medium(x, x)
@@ -452,7 +447,7 @@ def test_metal_chi_map_reads_chi_out_on_the_device():
     np.testing.assert_array_equal(np.asarray(chi), expected)
 
 
-@NEEDS_METAL
+@needs_metal
 def test_metal_chi_reads_a_corrected_class_after_its_correction():
     """The Metal solve's chi is the float64 readout of the deviation it returns, corrected classes included.
 
@@ -477,7 +472,7 @@ def test_metal_chi_reads_a_corrected_class_after_its_correction():
     assert chi_error(solved.chi, reference, medium.chi_zero) <= CORRECTED_READOUT_RTOL
 
 
-@NEEDS_NATIVE
+@needs_native
 def test_fine_readout_approaches_the_fine_solve():
     x = (np.arange(FINE_SOLVE_WINDOW) - (FINE_SOLVE_WINDOW - 1) / 2) * FINE_SOLVE_PIXEL
     medium = _medium(x[::2], x[::2])
@@ -516,7 +511,7 @@ def test_uniform_deviation_is_read_out_up_to_the_wall(factors):
         assert chi_error(chi, reference, medium.chi_zero) <= POLYNOMIAL_RTOL
 
 
-@NEEDS_NATIVE
+@needs_native
 def test_fine_chi_is_bitwise_at_any_thread_count():
     x = _centred(WINDOW)
     medium = _medium(x, x)

@@ -21,46 +21,29 @@ HAND_BOUND = 44.0  # defect_bound of the relation filled in by hand in block_che
 CHECK_TIMEOUT = 60.0  # s; the check runs in well under 1 s
 
 
+def _output(tmp_path, source) -> str:
+    """Stdout of the driver built from `source` against the header."""
+    binary = build_driver(
+        tmp_path / source.stem, *COMPILE_FLAGS, f"-I{INCLUDE}", str(source)
+    )
+    return subprocess.run(
+        [str(binary)], capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=True
+    ).stdout
+
+
 def test_residual_coefficients_match_the_hessenberg(tmp_path):
     """hessenberg.h residual_coefficients is beta_0 e_0 - Hbar z on random cycles of the small problem."""
-    binary = build_driver(
-        tmp_path / "hessenberg_check",
-        *COMPILE_FLAGS,
-        f"-I{INCLUDE}",
-        str(HESSENBERG_CHECK),
-    )
-    result = subprocess.run(
-        [str(binary)], capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=True
-    )
-    assert float(result.stdout) <= HESSENBERG_RTOL
+    assert float(_output(tmp_path, HESSENBERG_CHECK)) <= HESSENBERG_RTOL
 
 
 def test_pipelined_step_forms_the_next_operator_product(tmp_path):
     """hessenberg.h pipelined_step: A V_(k+1) formed by linearity, and the Hessenberg columns, match A applied to V_(k+1) and classical Gram-Schmidt within the bound of the pipelined error recursion."""
-    binary = build_driver(
-        tmp_path / "pipelined_check",
-        *COMPILE_FLAGS,
-        f"-I{INCLUDE}",
-        str(PIPELINED_CHECK),
-    )
-    result = subprocess.run(
-        [str(binary)], capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=True
-    )
-    assert float(result.stdout) <= PIPELINED_RATIO
+    assert float(_output(tmp_path, PIPELINED_CHECK)) <= PIPELINED_RATIO
 
 
 def test_block_column_is_the_operator_on_its_vector(tmp_path):
     """hessenberg.h block_column: the column a two-step block recovers for V_(k+1) is A applied to the stored float32 V_(k+1) up to the roundings Relation keeps, and defect_bound bounds their sum, and equals a hand-computed value on a small relation."""
-    binary = build_driver(
-        tmp_path / "block_check",
-        *COMPILE_FLAGS,
-        f"-I{INCLUDE}",
-        str(BLOCK_CHECK),
-    )
-    result = subprocess.run(
-        [str(binary)], capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=True
-    )
-    identity, ratio, hand = map(float, result.stdout.split())
+    identity, ratio, hand = map(float, _output(tmp_path, BLOCK_CHECK).split())
     assert identity <= BLOCK_IDENTITY
     assert ratio <= BLOCK_RATIO
     assert hand == HAND_BOUND

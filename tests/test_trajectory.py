@@ -40,9 +40,12 @@ from conftest import (
     D2_DECAY_RATE as GAMMA,
     D2_REDUCED_DIPOLE as DIPOLE,
     NUMBER_DENSITY,
+    OPEN_LAMBDA_FACTOR,
     OWNER_DETUNING as LAB_DETUNING,
     OWNER_TEMPERATURE as TEMPERATURE,
     OWNER_WAIST as WAIST,
+    TWO_LEVEL_DETUNING,
+    TWO_LEVEL_SATURATION,
     chi_from_readout,
 )
 
@@ -54,12 +57,9 @@ TORREY_TIMES = (0.3, 1.0, 3.0, 10.0)  # Gamma t
 TORREY_DAMPING = 3 / 4  # dimensionless; the transient decays as exp(-3 Gamma t / 4)
 TORREY_RTOL = 1e-13  # relative; measured 4.3e-16
 # Long-time two-level limit, as tests/test_steady.py::test_two_level.
-TWO_LEVEL_SATURATION = (1e-3, 1, 1e3)  # Omega^2 / (Gamma gamma)
-TWO_LEVEL_DETUNING = (0, 0.5, -3, -600)  # D / gamma
 LONG_TIME_GAMMA = 200.0  # Gamma t of the long step; slowest decay >= Gamma / 4
 LONG_TIME_RTOL = 1e-10  # relative; measured 2.4e-12
 # Identity C4 on the open Lambda (notes/design/solvers.md C4).
-OPEN_LAMBDA_FACTOR = 5 / 8  # dimensionless; thermal weight of the driven ground level
 EXIT_TRANSIT = (
     1.2e5  # s^-1; Gamma_t at 150 C, w = 2.23 mm (reference_model.md section 2)
 )

@@ -11,7 +11,6 @@ import math
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.constants import BOLTZMANN, CELL_RADIUS, HBAR, ISOTOPES
 from alkalichi.doppler import doppler_mesh
@@ -46,20 +45,24 @@ from alkalichi.susceptibility import (
     transfer_mean_field,
 )
 from alkalichi.table import build_chi_table
-from conftest import OWNER_POWER, OWNER_TEMPERATURE as TEMPERATURE, OWNER_WAIST as WAIST
+from conftest import (
+    NO_TRANSPORT_RATE,
+    OWNER_POWER,
+    OWNER_TEMPERATURE as TEMPERATURE,
+    OWNER_WAIST as WAIST,
+)
+from test_transfer_radial import (
+    DETUNING,
+    EXACT_TOLERANCE,
+    LINE,
+    LOCAL_GRID,
+    NODE_RTOL,
+    TABLE_GRID,
+    VELOCITIES,
+)
 
-LINE = "D2"
 ISOTOPE = "Rb87"
-DETUNING = -2.5e9  # Hz from F2_F3p; the working point of tests/test_transfer.py
-VELOCITIES = 13  # Doppler nodes, as tests/test_transfer_radial.py
 SECTOR_SIZE = 120  # real coordinates of the D1 + D2 dark-line Delta m = 0 sector: 24 populations + 48 pairs
-TABLE_GRID = {
-    "intensity_min": 1e3,
-    "intensity_max": 1e6,
-    "points_per_decade": 1,
-}  # W/m^2; nodes 0, 1e3, 1e4, 1e5, 1e6, as tests/test_transfer_radial.py
-LOCAL_GRID = radial_grid(64, 25e-3)  # m; as tests/test_transfer_radial.py
-NO_TRANSPORT_RATE = 1e5  # s^-1; gamma_c of a Transport at speed 0, any positive value
 CLASS_DETUNINGS = (
     0.0,
     -2 * math.pi * 2.5e9,
@@ -71,10 +74,6 @@ WEAK_RTOL = (
     1e-10  # Q = 0 chi against the D2-only basis (rounding of two different solves)
 )
 MAP_ATOL = 1e-13  # trace, isotropy and nuclear-state checks of fine_structure_complex
-EXACT_TOLERANCE = (
-    1e-10  # chi_map tolerance of the node check, as tests/test_transfer_radial.py
-)
-NODE_RTOL = 1e-8  # closed chi at node intensities against tier 1, as tests/test_transfer_radial.py
 DEPHASING_RTOL = 1e-14  # cross-line dephasing against its closed form (one product)
 # 5P1/2 / 5P3/2 at 150 C, p_5S = 1, Gamma_t = 0: k_d / (Gamma_D1 + k_u), k from
 # rates.fine_structure_rates (Q = 7.2e-19 m^2, Rae and Krause 1965: 32986.22 and 29410.89 s^-1) and

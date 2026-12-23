@@ -231,7 +231,7 @@ light bleaches and pumps where the beam itself does nothing.
   to both ground levels F = 1 and F = 2. The two components trap as separate lines
   ([Huennekens and Colbert, JQSRT 41, 439 (1989)](https://www.lehigh.edu/~jph7/website/Publications/OnRadiativeTransport.pdf#page=5)),
   and balancing each on its own moves $\chi_\mathrm{D2}$ by 14 to 48 %
-  ({doc}`radiation-trapping`, "What is left out"), three to ten times the effect of mixing.
+  (`docs/research/checks/trapping_hyperfine.py`), three to ten times the effect of mixing.
 - **Energy pooling.** At the on-axis excited fraction of these runs, 5P + 5P → 5D, 7S
   collisions run at about 7 × 10⁴ s⁻¹ per excited atom, above $k_\downarrow$. They are not
   modelled here; tier 2 has them, with $k_\downarrow$, as an opt-in loss of the trapped
