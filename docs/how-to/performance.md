@@ -7,31 +7,34 @@ A production table, 512 points per decade over $1$ to $10^6$ W/m², is 3073 inte
 each a Doppler average over `n_velocity` steady states. These options of
 {func}`~alkalichi.table.build_chi_table` trade time for accuracy or use more hardware.
 
+(build-times)=
 ## Measured build times
 
-Times of `build_chi_table(423.15, 2.23e-3, detuning, ...)` after a first build that
-compiles, best of three, from two runs:
+Builds at the defaults for 87Rb D2 at 150 °C; `build_chi_table` with a 2.23 mm waist and 3073 intensities, the two-beam tables with
+`cache=False`. Ranges are two runs on the M3 Max and four on the Ryzen; in parentheses, the velocity classes of the default mesh:
 
-| `table.method`, solver | Detuning | Points per decade (intensities) | `n_velocity` | Time |
+| Table | First build, M3 Max | Repeat, M3 Max | First build, Ryzen 3 4100 | Repeat, Ryzen 3 4100 |
 |---|---|---|---|---|
-| `"poles"`, float64 | −2 GHz | 512 (3073) | 23 | 1.4–1.6 ms |
-| `"poles"`, float64 | 0 GHz, `n_velocity=1701` (the default uniform mesh until 2026-12-22; it now has 1419 nodes, and the default is graded, 119 classes, not timed here) | 512 (3073) | 1701 | 18–21 ms |
-| `"poles"`, `solver="float32"` | −2 GHz | 512 (3073) | 23 | 1.1–1.5 ms |
-| `"direct"`, float64 | −2 GHz | 32 (193) | 23 | 0.37–0.41 s |
-| `"direct"`, float64 | −2 GHz | 512 (3073) | 23 | 2.7–4.0 s |
+| `build_chi_table`, −2 GHz (10 classes) | 338–341 ms | 2.8–2.9 ms | 550–666 ms | 7.7–7.9 ms |
+| `build_chi_table`, 0 GHz (119) | 100–104 ms | 17.7–18.3 ms | 195–203 ms | 48.2–49.9 ms |
+| `build_trapped_table`, −2.5 GHz | 373–384 ms | 137–144 ms | 1.14–1.31 s | 555–630 ms |
+| `build_trapped_table`, −0.25 GHz | 2.63–2.79 s | 2.54–2.69 s | 11.5–13.6 s | 11.9–13.7 s |
+| `build_two_beam_table`, −3.64/+2.50 GHz (5) | 791–805 ms | 313–314 ms | 2.59–3.02 s | 1.51–1.89 s |
+| `build_two_beam_table`, −2.5/−2 GHz (691) | 7.19–7.25 s | 7.01–7.06 s | – | – |
 
-The −2 GHz rows were measured on the uniform mesh of 23 classes, the default until 2026-12-22; it
-is now a Gauss–Hermite rule of 10.
+The rows ran in this order in one process, so a first build is shorter when an earlier row, or the pumping table
+built after the χ(I) rows, has compiled part of it. A repeat
+is the best of three builds, of one for the trapped tables and the last row, which was not timed on the Ryzen.
 
-The `"direct"` rows were measured with `method="direct"` (removed 2026-12-09) with the
-extension built; the same JAX solve now runs without the native extension, with trapping
-on, or for a rank below `min_rank`.
-
-Machine: Apple M3 Max (16 cores), CPU only, JAX 0.12.1, Python 3.13, one JAX CPU device.
-The machine was running other work at the same time (load average 8 to 14), so these are
-upper bounds; compare ratios rather than absolute times. The benchmark scripts of the
-repository, and how to run them, are described in
+Machines: Apple M3 Max (16 cores) and AMD Ryzen 3 4100 (8 threads), JAX 0.12.2, Python 3.13, one JAX CPU device, commit
+fad97c1. The configuration, the script and the times before the changes of 21 and 22 December 2026 are in the
+[profile](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-23-defaults.md); the other benchmark
+scripts are described in
 [benchmarks/README.md](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md).
+
+At −2 GHz on a uniform mesh of 23 classes, the default until 2026-12-22, the pole method took 1.4–1.6 ms in float64 and
+1.1–1.5 ms with `solver="float32"`. The direct method took 2.7–4.0 s, and 0.37–0.41 s at 32 points per decade (M3 Max
+under other work, load average 8 to 14, JAX 0.12.1).
 
 ## Native pole method (the default)
 
@@ -124,7 +127,7 @@ otherwise `"float64"` on CPU and `"mixed"` on GPU. An explicit `solver=` overrid
 With the pole method only the precision of the solver matters: `"float32"` runs the
 native float32 kernels, `"float64"` and `"mixed"` run in float64. At −2 GHz the float32
 pole table differs from the float64 one by 2.5 × 10⁻⁷ of the largest $|\chi|$, and on the
-CPU above it is not faster (table above). `table.chi` is complex128 in both cases.
+CPU above it is not faster ({ref}`above <build-times>`). `table.chi` is complex128 in both cases.
 Changing the precision clears the JAX caches, so the next build compiles again. Tier 2
 ({func}`~alkalichi.nonlocal_chi.chi_map`) always computes in float64.
 
@@ -133,12 +136,13 @@ Changing the precision clears the JAX caches, so the next build compiles again. 
 {func}`~alkalichi.nonlocal_chi.chi_map` solves one linear system per velocity class with
 restarted GMRES ({doc}`../explanation/nonlocal`). Its time is the number of operator
 applications ("calls") times the time of one. Five choices set it, largest gain first; the numbers
-are at −2.5 GHz, 5 W, 150 °C (19 velocity classes, the default until 2026-12-22; it is now 6), each with the record in
+are at −2.5 GHz, 5 W, 150 °C, each with the record in
 [benchmarks/](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) that gives its commit, its load and its command.
-Unless stated they were measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; with
+The {ref}`slab times <slab-times>` are at the current defaults. The other numbers are older: 19 velocity classes (the default until
+2026-12-22; it is now 6) and, unless stated, $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$; with
 $\sigma_\mathrm{vc}$ = 2.5e-17 m² (the default from 2026-12-04 to 2026-12-16) each class needs more calls, and a cold slab at 128² takes 4.1
 times longer with `"native"` and 2.5 times with `"jax"`.
-No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m², nor at the two-beam restart length of 30 (`TWO_BEAM_KRYLOV_DIMENSION`, 15 when these were measured: on Metal a smooth 256² march then costs +69 % cold and +18 to +24 % warm and holds 1.75 × the Krylov basis, M3 Max, 2026-12-16).
+None of them was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18 m², nor at the two-beam restart length of 30 (`TWO_BEAM_KRYLOV_DIMENSION`, 15 when these were measured: on Metal a smooth 256² march then costs +69 % cold and +18 to +24 % warm and holds 1.75 × the Krylov basis, M3 Max, 2026-12-16).
 
 ### Choose the solver
 
@@ -152,24 +156,33 @@ No time on this page was repeated at the current default, $\sigma_\mathrm{vc}$ =
 (slab-times)=
 #### Slab times
 
-Each row against `"native"` on the same machine (M3 Max, 16 threads; RTX 3050 beside a
-Ryzen 3 4100, 8 threads). A march slab starts from the quadratic extrapolation of the last three slabs with one beam, the linear one of the last two with two beams (all linear from 2026-12-12 to 2026-12-22), a cold one
-from zero. The quadratic took 71–83 calls a slab at 256² on Metal on a smooth 1 % drift (1 % less power and 1 % more waist per slab) against 104–110 for the linear start, and about twice the linear start's calls on the two-beam NLSE marches of a fit ([profile](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md) "Warm start"). The rows below were measured with the quadratic start. One beam: the reduced table of that time (19 classes × 5 populations); the `"jax"` row was measured with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$, the default until 2026-12-04, and the `"metal"` and `"cuda"` rows with $\sigma_\mathrm{vc}$ = 2.5e-17 m², at which a cold slab takes about three times the operator calls (430–452 against about 150). Two beams: $\sigma_\mathrm{vc}$ = 2.5e-17 m², 19 classes × 10
-populations, a wall-less box the size of the window. Tolerance 10⁻⁵ unless stated.
+A whole {func}`~alkalichi.nonlocal_chi.chi_map` call (`chi_maps` with two beams) at the defaults, $\chi$ on the host included, in a 12.8 mm window: the
+ranges are two runs, four on the RTX 3050, each the best of three marches of 10 slabs at fad97c1
+([profile](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-23-defaults.md)).
 
-| `method=` | Beams, machine | Window | March slab | Cold slab | `"native"`, march; cold | Source |
-|---|---|---|---|---|---|---|
-| `"jax"` | one, M3 Max | 128², 512² | – | 3.4 s, 47 s | –; 0.35 s, 5.0 s | [README](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) "Tier-2 slab stages" (76843cf; 8 populations, tolerance 10⁻⁶) |
-| `"cuda"` | one, RTX 3050 | 128², 256², 512² | 28–32, 77–88, 284–353 ms (44–48, 147–168, 542–612 ms with every class checked in float64) | 236–238 ms, 621–626 ms, 2.47–2.49 s | 0.16–0.22, 0.79–0.90, 3.04–3.63 s; 1.03–1.23, 4.82–4.90, 20.5–20.8 s | [box-slab](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-08-box-slab.md) (79a8698) |
-| `"metal"` | one, M3 Max | 128², 256², 512² | 11.4–12.6, 28–33, 126–157 ms (18–21, 52–60, 206–235 ms with every class checked in float64) | 90–92 ms, 256 ms, 1.10–1.12 s | 36–54, 131–165, 546–665 ms; 0.30–0.33, 1.27–1.30, 4.97–5.03 s | [mac-slab](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-09-mac-slab.md) (de081e4) |
-| `"metal"` | two, M3 Max | 80², 256², 512² | 16.2, 46, 191 ms | 57, 171, 742 ms | 27.1, 170, 871 ms; 103, 855, 3893 ms | [chi-maps](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-05-chi-maps.md) "Metal" (cb69544) |
-| `"cuda"` | two, RTX 3050 | 256², 512² | 0.19, 0.72 s | 0.54, 2.0 s | 0.93, 5.6 s; 4.6, 21 s | [chi-maps](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-05-chi-maps.md) "CUDA" (7895d6d) |
+- One beam: 5 W at −2.5 GHz, waist 2.23 mm, 6 velocity classes. Two beams: that beam at −3.64 GHz with a defect of 0.14 W,
+  waist 1 mm, at +2.50 GHz, 5 classes, no wall.
+- A march slab is 1 % weaker than the one before it; its time is the median of slabs 5 to 10. It starts from the
+  [quadratic extrapolation](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md)
+  of the last three slabs with one beam, the linear one of the last two with two beams.
+- The first slab starts from zero, on a new medium in a process that has already compiled. With one beam at 256² and 512², `"native"` and `"cuda"` solve the window alone, and the
+  first slab of a medium also forms the flights that meet the wall: 0.14 and 0.25 s on the M3 Max, 0.5 to 0.84 s with `"cuda"`
+  ([window-only](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-22-window-only.md) "Setup").
 
-The `"metal"` march times include the start; the one-beam `"native"` ones leave out its start
-pass (4 and 16 ms at 256² and 512²). The GPU rows ran with a device margin of 10⁻⁶; the
-current 2·10⁻⁶ adds at most 2–3 % to the two-beam rows ([chi-maps](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-05-chi-maps.md),
-"Device margin at g = 10"). The four methods agree to the tolerance and a state of one starts
-another.
+| Machine | `method=` | Beams | March slab, 128², 256², 512² | First slab, 128², 256², 512² |
+|---|---|---|---|---|
+| M3 Max | `"native"` | one | 11.0–11.2 ms; 17.8–17.9 ms; 59.2–59.4 ms | 39.5–41.5 ms; 208–209 ms; 474–477 ms |
+| M3 Max | `"native"` | two | 27.1–28.3 ms; 142–145 ms; 692–700 ms | 63.8–64.7 ms; 246–248 ms; 941–949 ms |
+| M3 Max | `"metal"` | one | 3.3–3.5 ms; 8.0–8.3 ms; 38.4–39.8 ms | 23.5–25.0 ms; 69.2–69.8 ms; 200–203 ms |
+| M3 Max | `"metal"` | two | 9.9–10.2 ms; 28.8–29.4 ms; 131–132 ms | 43.3–43.4 ms; 82.0–82.2 ms; 203–206 ms |
+| Ryzen 3 4100 | `"native"` | one | 42.6–48.2 ms; 61.0–66.6 ms; 226–232 ms | 150–169 ms; 774–886 ms; 1.89–2.00 s |
+| Ryzen 3 4100 | `"native"` | two | 84.5–106.9 ms; 606–646 ms; 2.87–2.93 s | 202–245 ms; 901–1074 ms; 3.71–3.77 s |
+| RTX 3050 | `"cuda"` | one | 9.9–10.3 ms; 13.4–14.0 ms; 34.0–34.1 ms | 30.6–31.3 ms; 566–741 ms; 1.16–1.58 s |
+| RTX 3050 | `"cuda"` | two | 28.4–28.7 ms; 95.5–95.6 ms; 372 ms | 74.5–75.7 ms; 148 ms; 447–449 ms |
+
+`"jax"` takes 3.4 s and 47 s for a cold one-beam slab at 128² and 512² where `"native"` took 0.35 s and 5.0 s (M3 Max, 76843cf: 19 classes,
+8 populations, tolerance 10⁻⁶; [README](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) "Tier-2 slab stages").
+The four methods agree to the tolerance and a state of one starts another.
 
 With `"metal"`, a $\chi$ readout on a finer intensity also runs on the GPU, in float32 (3.8 × 10⁻⁷
 of max |χ − χ(0)| from the CPU's at worst): 5.6 ms against 23 ms on the 16 CPU threads at

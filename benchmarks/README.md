@@ -3,7 +3,9 @@
 Timing and precision scripts for the χ(I) table. Every result below names its
 configuration; rerun a script before quoting a number, and time under the machine's
 timing lock so two runs never share the cores. The tier-2 times were measured at
-σ_vc = σ_SE or 2.5e-17 m², as each section says; none was repeated at the default
+σ_vc = σ_SE or 2.5e-17 m², as each section says; only
+[defaults](profiles/2026-12-23-defaults.md), the profiles of 2026-12-22 and the 2026-12-16 section of
+[krylov-f32](profiles/2026-12-05-krylov-f32.md) are at the default
 from 2026-12-16, 1.0e-18 m².
 
 | Script | Measures |
@@ -43,9 +45,9 @@ c++ -std=c++20 -O3 -fno-math-errno -ffp-contract=fast -mavx2 -mfma -Inative/cpu 
 
 | Name | Hardware | Software |
 |---|---|---|
-| Mac | Apple M3 Max, 12 P + 4 E cores, 48 GB | macOS 27.2.1, jax 0.12.1, LAPACK from scipy (Accelerate) |
-| box CPU | AMD Ryzen 3 4100 (Zen 2, AVX2), 4 cores / 8 threads, L3 4 MiB | jax 0.12.1, scipy-openblas 0.3.31.dev (DYNAMIC_ARCH) |
-| box GPU | NVIDIA RTX 3050 (sm_86, 20 SMs, 8 GB) | driver 620.70.10, CUDA 13.3, jax 0.12.1 |
+| Mac | Apple M3 Max, 12 P + 4 E cores, 48 GB | macOS 27.2.1, jax 0.12.1, 0.12.2 from 2026-12-21, LAPACK from scipy (Accelerate) |
+| box CPU | AMD Ryzen 3 4100 (Zen 2, AVX2), 4 cores / 8 threads, L3 4 MiB | jax 0.12.1, 0.12.2 from 2026-12-21, scipy-openblas 0.3.31.dev (DYNAMIC_ARCH) |
+| box GPU | NVIDIA RTX 3050 (sm_86, 20 SMs, 8 GB) | driver 620.70.10, CUDA 13.3, jax 0.12.1, 0.12.2 from 2026-12-21 |
 
 Peaks (`peak.c`, `gpupeak.cu`), 2026-12-03, `peak.c` as fixed that day, three runs per row
 through each machine's job queue: Mac (Apple clang 21.0.0, load average 3.7–4.0 at the start)
@@ -842,3 +844,4 @@ each states at its top the later commit that landed or superseded it.
 | [cpu-convolution](profiles/2026-12-22-cpu-convolution.md) | CPU plane solve: one pruned kernel per column band against FFTW |
 | [velocity-cutoff](profiles/2026-12-22-velocity-cutoff.md) | velocity cutoff 5 instead of 6: class counts, errors and timings |
 | [cylinder-operator](profiles/2026-12-22-cylinder-operator.md) | photon collision probabilities of the trapped closure: native kernel against NumPy |
+| [defaults](profiles/2026-12-23-defaults.md) | every default timed before and after the changes of 21 and 22 December 2026: table builds, first and march slabs, on both machines |
