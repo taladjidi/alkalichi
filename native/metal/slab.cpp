@@ -96,15 +96,15 @@ const Gpu& gpu() {
 // class_starts.h's, slab_fine.h's or radial_control.h's.
 std::string kernel_prelude(int64_t g) {
     return "#define G " + std::to_string(g) + "\n#define SWEEP_THREADS " +
-           std::to_string(SWEEP_THREADS) + "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) +
-           "u\n#define START_SUMS " + std::to_string(START_SUMS) + "\n#define FINE_TAPS " +
-           std::to_string(FINE_TAPS) + "\n#define FINE_FIRST " + std::to_string(FINE_FIRST) +
-           "\n#define FINE_READOUTS " + std::to_string(FINE_READOUTS) +
-           "\n#define RADIAL_RESTART " + std::to_string(RADIAL_RESTART) +
-           "\n#define RADIAL_BLOCK " + std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " +
-           std::to_string(RADIAL_SIMDS) + "\n#define PHASE_RESIDUAL " +
-           std::to_string(PHASE_RESIDUAL) + "\n#define PHASE_ARNOLDI " +
-           std::to_string(PHASE_ARNOLDI) + "\n#define PHASE_UPDATE " +
+           std::to_string(SWEEP_THREADS) + "u\n#define SIMD " + std::to_string(SIMD_WIDTH) +
+           "u\n#define SWEEP_CHUNK " + std::to_string(SWEEP_CHUNK) + "u\n#define START_SUMS " +
+           std::to_string(START_SUMS) + "\n#define FINE_TAPS " + std::to_string(FINE_TAPS) +
+           "\n#define FINE_FIRST " + std::to_string(FINE_FIRST) + "\n#define FINE_READOUTS " +
+           std::to_string(FINE_READOUTS) + "\n#define RADIAL_RESTART " +
+           std::to_string(RADIAL_RESTART) + "\n#define RADIAL_BLOCK " +
+           std::to_string(RADIAL_BLOCK) + "\n#define RADIAL_SIMDS " + std::to_string(RADIAL_SIMDS) +
+           "\n#define PHASE_RESIDUAL " + std::to_string(PHASE_RESIDUAL) +
+           "\n#define PHASE_ARNOLDI " + std::to_string(PHASE_ARNOLDI) + "\n#define PHASE_UPDATE " +
            std::to_string(PHASE_UPDATE) + "\n#define PHASE_DONE " + std::to_string(PHASE_DONE) +
            "\n#define GEMM_ROWS " + std::to_string(GEMM_ROWS) + "u\n#define GEMM_COLUMNS " +
            std::to_string(GEMM_COLUMNS) + "u\n";

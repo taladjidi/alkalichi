@@ -30,7 +30,6 @@ namespace {
 
 constexpr uint32_t GEMM_THREADS = 128; // radial_gemm: 4 SIMD groups
 constexpr uint32_t PIXEL_THREADS = 64; // threads of a radial_pixels group
-constexpr uint32_t SIMD_WIDTH = 32;    // threads of a SIMD group on Apple GPUs
 static_assert(MAX_CORRECTIONS == AK_METAL_REFINEMENTS, "metal.h's count of the corrections");
 constexpr int64_t CHECK_PIXELS = 128; // pixels of a check task: 15 tasks per class at 1858 pixels
 

@@ -251,15 +251,15 @@ void encode_dots(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t c
 // coeffs = the dots' update coefficients, with scales (slab.metal coefficients).
 void encode_coefficients(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t count) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
-    const uint32_t layout[3] = {static_cast<uint32_t>(vec.groups),
-                                static_cast<uint32_t>(vec.stride), static_cast<uint32_t>(count)};
+    const uint32_t layout[2] = {static_cast<uint32_t>(vec.groups),
+                                static_cast<uint32_t>(vec.stride)};
     e->setComputePipelineState(s.kernels->coefficients.get());
     e->setBuffer(vec.partial.get(), 0, 0);
     e->setBytes(layout, sizeof(layout), 1);
     e->setBuffer(vec.scales.get(), 0, 2);
     e->setBuffer(vec.coeffs.get(), 0, 3);
-    e->dispatchThreads(MTL::Size(static_cast<NS::UInteger>(count), 1, 1),
-                       MTL::Size(SWEEP_THREADS, 1, 1));
+    e->dispatchThreadgroups(MTL::Size(static_cast<NS::UInteger>(count), 1, 1),
+                            MTL::Size(SIMD_WIDTH, 1, 1));
 }
 
 // One pipelined Arnoldi step over `count` basis vectors (slab.metal arnoldi): its coefficients in
@@ -291,7 +291,7 @@ void encode_start_scale(Batch& batch, const MetalSlab& s, const Vectors& vec, fl
     e->setBytes(&groups, sizeof(groups), 1);
     e->setBytes(&sign, sizeof(sign), 2);
     e->setBuffer(vec.scales.get(), 0, 3);
-    e->dispatchThreads(MTL::Size(1, 1, 1), MTL::Size(1, 1, 1));
+    e->dispatchThreadgroups(MTL::Size(1, 1, 1), MTL::Size(SIMD_WIDTH, 1, 1));
 }
 
 void encode_fill(Batch& batch, const MetalSlab& s, MTL::Buffer* out, int64_t n) {
@@ -373,7 +373,7 @@ void encode_advance(Batch& batch, const MetalSlab& s, const Vectors& vec, const 
     e->setBytes(&cold, sizeof(cold), 2);
     e->setBytes(&gain, sizeof(gain), 3);
     e->setBuffer(vec.order.get(), 0, 4);
-    e->dispatchThreads(MTL::Size(1, 1, 1), MTL::Size(1, 1, 1));
+    e->dispatchThreadgroups(MTL::Size(1, 1, 1), MTL::Size(SIMD_WIDTH, 1, 1));
 }
 
 // y = M^-1 start of class v (start[slot] extrapolated) up to the interpolation (slab.metal warm).

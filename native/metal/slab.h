@@ -26,6 +26,8 @@
 
 constexpr uint32_t PIXEL_GROUP = 256;   // threads of a pixel kernel group
 constexpr uint32_t SWEEP_THREADS = 256; // threads of a sweep group (defined for slab.metal too)
+constexpr uint32_t SIMD_WIDTH =
+    32; // threads of a SIMD group on Apple GPUs (defined for slab.metal too)
 constexpr uint32_t SWEEP_CHUNK =
     8192;                        // entries of one float32 partial sum (defined for slab.metal)
 constexpr int32_t DOT_BLOCK = 8; // vectors per dots dispatch: slab.metal's dots_1 .. dots_8

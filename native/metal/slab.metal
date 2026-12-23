@@ -4,19 +4,18 @@
 // bilinearly on node index i n_defect + k (slab_pixel.h Corners); one of AK_DEFECT_WEIGHTS
 // (n_base > 0) sums its n_defect terms at the caller's weights on node index i n_defect
 // (slab_pixel.h Weighted). The host prepends the defines G (ground states), SWEEP_THREADS (threads
-// of a sweep group) and SWEEP_CHUNK (entries of one float32 partial sum), from slab.h, START_SUMS
-// from native/cpu/class_starts.h, and FINE_TAPS and FINE_FIRST from native/cpu/slab_fine.h
-// (slab.cpp kernel_prelude), and compiles this source at run time with fast math off. Tables are
-// column-major g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed vectors are [g][P];
-// the box is [FIELDS][Bx][By] complex numbers, component c the real (c even) or imaginary part of
-// field c / 2: the multiplier is real and even, so one complex transform convolves two real fields.
+// of a sweep group), SIMD (lanes of a SIMD group) and SWEEP_CHUNK (entries of one float32 partial
+// sum), from slab.h, START_SUMS from native/cpu/class_starts.h, and FINE_TAPS and FINE_FIRST from
+// native/cpu/slab_fine.h (slab.cpp kernel_prelude), and compiles this source at run time with fast
+// math off. Tables are column-major g x g blocks, class-major [V][n_nodes][n_defect][g][g]. Packed
+// vectors are [g][P]; the box is [FIELDS][Bx][By] complex numbers, component c the real (c even) or
+// imaginary part of field c / 2: the multiplier is real and even, so one complex transform
+// convolves two real fields.
 #include <metal_stdlib>
 using namespace metal;
 
 #define GG (G * G)
 #define FIELDS ((G + 1) / 2)
-
-constant uint SIMD = 32; // lanes of a SIMD group on Apple GPUs
 
 struct Geo {
     uint box_x, box_y;
@@ -459,39 +458,55 @@ DOTS_INSTANCE(6)
 DOTS_INSTANCE(7)
 DOTS_INSTANCE(8)
 
-// sum_(g < count) values[g stride], compensated (Neumaier) so that it is the float64 sum to float32
-// rounding.
-float compensated_sum(device const float* values, uint count, uint stride) {
+// Adds `term` to sum + compensation (Neumaier).
+inline void add_compensated(thread float& sum, thread float& compensation, float term) {
+    const float t = sum + term;
+    compensation += fabs(sum) >= fabs(term) ? (sum - t) + term : (term - t) + sum;
+    sum = t;
+}
+
+// sum_(g < count) values[g stride] on every lane of a full SIMD group, compensated so that it is
+// the float64 sum to float32 rounding. Each lane reads every SIMD-th value: one thread alone waits
+// for one cache line after another. Partner lanes then add their sums, the same bits on both.
+inline float compensated_sum(device const float* values, uint count, uint stride, uint lane) {
     float sum = 0.0f, compensation = 0.0f;
-    for (uint g = 0; g < count; ++g) {
-        const float term = values[g * stride];
-        const float t = sum + term;
-        compensation += fabs(sum) >= fabs(term) ? (sum - t) + term : (term - t) + sum;
-        sum = t;
+    for (uint g = lane; g < count; g += SIMD) {
+        add_compensated(sum, compensation, values[g * stride]);
+    }
+    for (uint bit = SIMD / 2; bit > 0; bit /= 2) {
+        const ushort partner = ushort(lane ^ bit);
+        const float other = simd_shuffle(sum, partner);
+        compensation += simd_shuffle(compensation, partner);
+        add_compensated(sum, compensation, other);
     }
     return sum + compensation;
 }
 
 // c_i = scale_i^2 sum_groups partial[group stride + i] for i < count: the Gram-Schmidt coefficients
 // of an unnormalised basis (V_i = scale_i U_i, h_i = V_i . w, w -= h_i V_i), each sum compensated.
-// One thread per coefficient.
+// One SIMD group per coefficient i.
 kernel void coefficients(device const float* partial [[buffer(0)]],
-                         constant uint3& layout [[buffer(1)]], // groups, stride, count
+                         constant uint2& layout [[buffer(1)]], // groups, stride
                          device const float* scale [[buffer(2)]], device float* c [[buffer(3)]],
-                         uint i [[thread_position_in_grid]]) {
-    if (i >= layout.z) {
-        return;
+                         uint i [[threadgroup_position_in_grid]],
+                         uint lane [[thread_index_in_simdgroup]]) {
+    const float sum = compensated_sum(partial + i, layout.x, layout.y, lane);
+    if (lane == 0) {
+        c[i] = (sum * scale[i]) * scale[i];
     }
-    c[i] = (compensated_sum(partial + i, layout.x, layout.y) * scale[i]) * scale[i];
 }
 
 // scale[0] = sign / sqrt(sum_groups partial[group]), the sum compensated: the first Arnoldi step's
-// scale_0 = sign / |U_0| (native/cpu/gmres_control.h) from the start's |U_0|^2 per chunk. One
-// thread.
+// scale_0 = sign / |U_0| (native/cpu/gmres_control.h) from the start's |U_0|^2 per chunk. One SIMD
+// group.
 kernel void start_scale(device const float* partial [[buffer(0)]],
                         constant uint& groups [[buffer(1)]], constant float& sign [[buffer(2)]],
-                        device float* scale [[buffer(3)]]) {
-    scale[0] = sign / sqrt(compensated_sum(partial, groups, 1));
+                        device float* scale [[buffer(3)]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+    const float sum = compensated_sum(partial, groups, 1, lane);
+    if (lane == 0) {
+        scale[0] = sign / sqrt(sum);
+    }
 }
 
 // native/cpu/class_starts.h advance_entry per chunk of SWEEP_CHUNK entries, `initial` without its
@@ -526,22 +541,24 @@ advance_start(device const float* solution [[buffer(0)]], device const float* in
     }
 }
 
-// native/cpu/class_starts.h next_order from advance_start's partial sums. One thread.
+// native/cpu/class_starts.h next_order from advance_start's partial sums. One SIMD group.
 kernel void next_order(device const float* partial [[buffer(0)]],
                        constant uint4& layout [[buffer(1)]], // groups, stride, solved, top
                        constant uint& cold [[buffer(2)]], constant float& gain [[buffer(3)]],
-                       device uint& order [[buffer(4)]]) {
+                       device uint& order [[buffer(4)]], uint lane [[thread_index_in_simdgroup]]) {
     const uint solved = layout.z;
-    float least = compensated_sum(partial, layout.x, layout.y);
+    float least = compensated_sum(partial, layout.x, layout.y, lane);
     uint best = solved == 1 && cold != 0 && least > 0.0f ? 1 : 0;
     for (uint k = 1; k <= min(solved - 1, layout.w); ++k) {
-        const float sum = compensated_sum(partial + k, layout.x, layout.y);
+        const float sum = compensated_sum(partial + k, layout.x, layout.y, lane);
         if (sum < gain * least) {
             best = k;
             least = sum;
         }
     }
-    order = best;
+    if (lane == 0) {
+        order = best;
+    }
 }
 
 // w -= sum_i c_i U_i (i < count), or w = -sum_i c_i U_i if `assign`; partial[group] = the chunk's
