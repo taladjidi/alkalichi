@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 36 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 37 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -153,10 +153,6 @@ ak_status ak_slab_set_tables(ak_slab slab, const double *generator);
    (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1.
    AK_DEFECT_WEIGHTS: the intensity is [1 + 2K][Wx][Wy], I then the term weights (ak_slab_medium defect_mode). */
 ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[axes][Wx][Wy] W/m^2*/);
-/* The interpolation of the last prepare or solve, as the pixel kernels read it: node index i n_defect_nodes + k and weights t (then u
-   with two axes; then the 2K term weights with AK_DEFECT_WEIGHTS, whose k is 0) per window pixel. AK_E_PLAN unknown slab or none prepared, AK_E_ARG null pointer, AK_E_ALIGN pointer
-   off the ABI alignment. */
-ak_status ak_slab_interpolation(ak_slab slab, int32_t *node_index /*[Wx][Wy]*/, double *node_weight /*[axes][Wx][Wy]*/);
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
 /* Tier-2 plane slab solve (nonlocal_chi.chi_map, method "native"): per class, right-preconditioned restarted GMRES on

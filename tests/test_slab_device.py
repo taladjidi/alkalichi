@@ -184,7 +184,7 @@ def test_synthetic_solve_matches_native(count, library, options):
 
     CUDA: the device lookup of the solve's prepare (one axis; the flat node i n_d + k of two)
     against native's, which tests/test_slab_native.py checks against
-    pumping.interpolation_weights; and the generic ground-count kernels (G = 0 of with_ground,
+    the JAX operator; and the generic ground-count kernels (G = 0 of with_ground,
     native/cpu/slab_pixel.h). Metal's prepare looks the nodes up on the host with native's own
     function, so this checks what Metal adds to it: the float32 weights, the flat node of two
     axes, and the generic ground-count kernels (the library compiled at G = 3).

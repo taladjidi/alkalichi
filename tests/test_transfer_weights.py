@@ -39,6 +39,7 @@ from conftest import (
     OWNER_POWER,
     OWNER_WAIST as WAIST,
     OWNER_WINDOW_WIDTH,
+    SYNTHETIC_INTENSITIES,
     SYNTHETIC_THERMAL,
     SYNTHETIC_TOLERANCE,
     SYNTHETIC_TRACE,
@@ -105,14 +106,13 @@ def test_one_term_weights_are_node_interpolation():
     weighted = _synthetic_slab(case, nodes[:, None], n_base=1)
     rng = np.random.default_rng(SEED)
     try:
-        intensity = case["intensity"]
+        # first interval and nodes only: t is then exact in libm and XLA alike, as WEIGHTS_ULP needs
+        intensity = rng.uniform(0.0, SYNTHETIC_INTENSITIES[1], case["window_shape"])
+        intensity.ravel()[:3] = SYNTHETIC_INTENSITIES[1:]
         native.slab_prepare(plain, case["tau"], intensity)
-        index, t = native.slab_interpolation(plain)
+        t = np.asarray(interpolation_weights(case["intensities"], intensity)[1])
         weights = np.stack([intensity, 1 - t, t])
         native.slab_prepare(weighted, case["tau"], weights)
-        flat, held = native.slab_interpolation(weighted)
-        np.testing.assert_array_equal(flat, index)
-        np.testing.assert_array_equal(held, np.stack([t, 1 - t, t]))
         shape = native.slab_shape(plain)
         for velocity in range(shape.n_velocity):
             y = rng.standard_normal((shape.n_ground, shape.pixels))
@@ -163,7 +163,7 @@ def test_off_window_pixels_are_dark():
     )
     try:
         native.slab_prepare(plain, case["tau"], case["intensity"])
-        _, t = native.slab_interpolation(plain)
+        t = np.asarray(interpolation_weights(case["intensities"], case["intensity"])[1])
         slope_weights = rng.standard_normal((2 * SLOPE_TERMS, *t.shape))
         weights = np.concatenate([case["intensity"][None], [1 - t, t], slope_weights])
         native.slab_prepare(weighted, case["tau"], weights)

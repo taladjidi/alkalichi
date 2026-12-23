@@ -83,7 +83,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 36  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 37  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -499,12 +499,6 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_slab_prepare.restype = ctypes.c_int
-    lib.ak_slab_interpolation.argtypes = (
-        ctypes.c_int64,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    )
-    lib.ak_slab_interpolation.restype = ctypes.c_int
     lib.ak_slab_apply.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -2139,31 +2133,6 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
             )
         )
     _check_status("ak_slab_prepare", status)
-
-
-def slab_interpolation(slab_id: int) -> tuple[np.ndarray, np.ndarray]:
-    """The window's interpolation of a slab's last prepare or solve (ak_slab_interpolation).
-
-    Args:
-        slab_id: From `slab_create`, after `slab_prepare` or `slab_solve`.
-
-    Returns:
-        The lower table node of each window pixel [Wx, Wy] (int32) and the weight t of the
-        upper one [Wx, Wy], as pumping.interpolation_weights. With two axes the node is
-        i n_defect + k and the weights [2, Wx, Wy] are t (of I_f) and u (of I_d).
-
-    Raises:
-        ValueError: If the slab is unknown.
-        RuntimeError: If ak_slab_interpolation fails (status named): AK_E_PLAN before a prepare.
-    """
-    shape = slab_shape(slab_id)
-    index = np.empty(shape.window_shape, dtype=np.int32)
-    weight = np.empty(shape.intensity_shape)
-    status = int(
-        _library().ak_slab_interpolation(slab_id, index.ctypes.data, weight.ctypes.data)
-    )
-    _check_status("ak_slab_interpolation", status)
-    return index, weight
 
 
 def _check_packed(expected: tuple[int, int], packed_shape: tuple[int, ...]) -> None:

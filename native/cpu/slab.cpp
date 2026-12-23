@@ -527,33 +527,6 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
     }
 }
 
-extern "C" AK_EXPORT ak_status ak_slab_interpolation(ak_slab slab, int32_t* node_index,
-                                                     double* node_weight) {
-    try {
-        const std::shared_ptr<Slab> found = find_slab(slab);
-        if (found == nullptr) {
-            return AK_E_PLAN;
-        }
-        if (node_index == nullptr || node_weight == nullptr) {
-            return AK_E_ARG;
-        }
-        if (!aligned(node_index) || !aligned(node_weight)) {
-            return AK_E_ALIGN;
-        }
-        std::lock_guard<std::mutex> hold(found->busy);
-        if (!found->prepared) {
-            return AK_E_PLAN;
-        }
-        std::copy(found->node_index.begin(), found->node_index.end(), node_index);
-        std::copy(found->node_weight.begin(), found->node_weight.end(), node_weight);
-        std::copy(found->defect_weight.begin(), found->defect_weight.end(),
-                  node_weight + found->node_weight.size());
-        return AK_OK;
-    } catch (...) { // std::system_error from the lock
-        return AK_E_MEMORY;
-    }
-}
-
 extern "C" AK_EXPORT ak_status ak_slab_apply(ak_slab slab, const ak_context* ctx, int32_t velocity,
                                              const double* y, double* out, double* stage_ms) {
     try {

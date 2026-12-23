@@ -10,6 +10,7 @@ import itertools
 import math
 from concurrent.futures import ThreadPoolExecutor
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -28,10 +29,13 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import (
     interpolate_grid,
+    interpolate_rows,
     interpolation_weights,
 )
 from alkalichi.slab import (
+    _move_grid_last,
     _operator,
+    _pixel_inverse,
     _slab_data,
 )
 from conftest import (
@@ -39,7 +43,6 @@ from conftest import (
     BASELINE_ENV,
     BASELINE_ON,
     DEFECT_NODES,
-    LOOKUP_ATOL,
     LOOKUP_INTENSITIES,
     LOOKUP_NODE_COUNTS,
     OWNER_POWER as POWER,
@@ -189,6 +192,28 @@ def _relative_error(slab_id, case, velocity, y, n_threads=native.N_THREADS) -> f
     return float(
         np.linalg.norm(native.unpack(mask, out) - reference) / np.linalg.norm(reference)
     )
+
+
+def _with_lookup(case) -> dict:
+    """The case with S and (1 - tau S)^-1 on its window interpolated by pumping's lookup of its intensity."""
+    nodes, values = np.asarray(case["intensities"]), jnp.asarray(case["nodes"])
+    intensity, tau = case["intensity"], case["tau"]
+    if "defect_nodes" in case:
+        fluid = interpolation_weights(nodes, intensity[0])
+        defect = interpolation_weights(case["defect_nodes"], intensity[1])
+        invert = jax.vmap(
+            jax.vmap(_pixel_inverse, in_axes=(0, None)), in_axes=(0, None)
+        )
+        generator, preconditioner = (
+            _move_grid_last(interpolate_grid(table, fluid, defect), 2)
+            for table in (values, invert(values, tau))
+        )
+    else:
+        preconditioner, index, weight = node_preconditioner(
+            nodes, values, intensity, tau
+        )
+        generator = _move_grid_last(interpolate_rows(values, index, weight), 2)
+    return {**case, "generator": generator, "preconditioner": preconditioner}
 
 
 PLANE_CASES = [
@@ -637,37 +662,38 @@ def test_create_rejects_bad_nodes(intensities):
 
 
 def test_node_lookup_matches_interpolation_weights():
-    """ak_slab_prepare's lookup is pumping.interpolation_weights: the same index, weight to rounding.
+    """The operator of a prepared slab is the one of pumping.interpolation_weights, not the weights.
 
     Covers I = 0, -0.0, the first (linear) interval, every node, a log interval, the last node,
-    above it, negative I and -inf (as 0), +inf (the last node) and NaN (index n - 2, weight NaN),
-    on tables of 2, 3 and 4 nodes; the small case's random window covers every interval.
+    above it, negative I and -inf (as 0), +inf (the last node) and NaN (A M y all NaN), on
+    tables of 2, 3 and 4 nodes; the small case's random window covers every interval.
     """
     case = synthetic_case()
     window = np.array(LOOKUP_INTENSITIES).reshape(case["window_shape"])
+    rng = np.random.default_rng(SEED)
+    mask = np.asarray(case["mask"])
     for count in LOOKUP_NODE_COUNTS:
-        nodes = np.asarray(case["intensities"])[:count]
-        slab_id = _create(
-            {**case, "intensities": nodes, "nodes": np.asarray(case["nodes"])[:count]}
-        )
+        short = {
+            **case,
+            "intensities": np.asarray(case["intensities"])[:count],
+            "nodes": np.asarray(case["nodes"])[:count],
+        }
+        slab_id = _create(short)
         try:
-            with pytest.raises(RuntimeError, match="AK_E_PLAN"):
-                native.slab_interpolation(slab_id)
-            for intensity in (window, case["intensity"]):
+            for intensity in (
+                np.where(np.isnan(window), 0.0, window),
+                case["intensity"],
+            ):
                 native.slab_prepare(slab_id, float(case["tau"]), intensity)
-                index, weight = native.slab_interpolation(slab_id)
-                expected_index, expected_weight = interpolation_weights(
-                    nodes, intensity
-                )
-                np.testing.assert_array_equal(index, expected_index)
-                np.testing.assert_allclose(
-                    weight, expected_weight, rtol=0, atol=LOOKUP_ATOL
-                )
+                reference = _with_lookup({**short, "intensity": intensity})
+                for velocity in range(len(case["outside"])):
+                    y = rng.standard_normal(case["rhs"].shape[1:]) * mask
+                    assert _relative_error(slab_id, reference, velocity, y) <= RTOL
+            native.slab_prepare(slab_id, float(case["tau"]), window)
+            out, _ = native.slab_apply(slab_id, 0, native.pack(mask, y))
+            assert np.isnan(out).all()
         finally:
             native.slab_destroy(slab_id)
-
-
-GRID_RTOL = 1e-14  # relative; the same bilinear sum in another order, measured 1.9e-16
 
 
 @pytest.mark.parametrize(
@@ -711,32 +737,18 @@ def test_solve_rejects_no_readout():
         native.slab_destroy(slab_id)
 
 
-def test_two_axis_interpolation_is_pumping_interpolate_grid():
-    """Flat node i n_d + k and weights [t, u] are interpolation_weights per axis; they rebuild interpolate_grid."""
+def test_two_axis_operator_is_pumping_interpolate_grid():
+    """The two-axis slab's operator is that of interpolate_grid of the node generators and inverses."""
     case = two_axis_case()
-    nodes, defect_nodes = np.asarray(case["intensities"]), np.array(DEFECT_NODES)
-    n_defect = len(DEFECT_NODES)
+    assert (case["intensity"][1] > DEFECT_NODES[-1]).any()  # a clamped pixel is covered
+    reference = _with_lookup(case)
+    rng = np.random.default_rng(SEED)
+    mask = np.asarray(case["mask"])
     slab_id = _create(case)
     try:
         native.slab_prepare(slab_id, float(case["tau"]), case["intensity"])
-        flat, weight = native.slab_interpolation(slab_id)
+        for velocity in range(len(case["outside"])):
+            y = rng.standard_normal(case["rhs"].shape[1:]) * mask
+            assert _relative_error(slab_id, reference, velocity, y) <= RTOL
     finally:
         native.slab_destroy(slab_id)
-    window = case["window_shape"]
-    assert flat.shape == tuple(window)
-    assert weight.shape == (2, *window)
-    fluid = interpolation_weights(nodes, case["intensity"][0])
-    defect = interpolation_weights(defect_nodes, case["intensity"][1])
-    assert (case["intensity"][1] > defect_nodes[-1]).any()  # a clamped pixel is covered
-    np.testing.assert_array_equal(flat, fluid[0] * n_defect + defect[0])
-    np.testing.assert_allclose(weight[0], fluid[1], rtol=0, atol=LOOKUP_ATOL)
-    np.testing.assert_allclose(weight[1], defect[1], rtol=0, atol=LOOKUP_ATOL)
-    values = np.arange(len(nodes) * n_defect, dtype=np.float64).reshape(-1, n_defect)
-    i, k = flat // n_defect, flat % n_defect
-    t, u = weight
-    rebuilt = (1 - u) * ((1 - t) * values[i, k] + t * values[i + 1, k]) + u * (
-        (1 - t) * values[i, k + 1] + t * values[i + 1, k + 1]
-    )
-    np.testing.assert_allclose(
-        rebuilt, interpolate_grid(values, fluid, defect), rtol=GRID_RTOL, atol=0
-    )

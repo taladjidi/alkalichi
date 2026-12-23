@@ -188,34 +188,6 @@ class ReferenceMedium:
                     f"the beams have {name} {values}: it is the cell's, one value"
                 )
 
-    @property
-    def beam(self) -> ReferenceBeam:
-        """The beam of a one-beam medium; ValueError for several beams."""
-        if len(self.beams) != 1:
-            raise ValueError(f"{len(self.beams)} beams: pick one from medium.beams")
-        else:
-            return self.beams[0]
-
-    @property
-    def line(self) -> str:
-        """Driven line of a one-beam medium."""
-        return self.beam.line
-
-    @property
-    def detuning(self) -> float:
-        """Core detuning of a one-beam medium, rad/s."""
-        return self.beam.detuning
-
-    @property
-    def rates(self) -> Rates:
-        """Collision rates of a one-beam medium, transit = 0."""
-        return self.beam.rates
-
-    @property
-    def chi_prefactor(self) -> float:
-        """Chi prefactor of a one-beam medium, rad/s."""
-        return self.beam.chi_prefactor
-
 
 def _drives(medium: ReferenceMedium, rabi, axial) -> tuple[Drive, ...]:
     """Drives of the beams at Rabi frequencies rabi[l] and Doppler shifts -k_l v_z, v_z = axial."""

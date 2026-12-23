@@ -119,7 +119,7 @@ held, plain.
 Whatever the start, the solve stops
 with its residual under `tolerance`; the chi error that leaves depends on the start, 1.3–2.1 ×
 10⁻⁵ of the contrast along NLSE's 200-slab marches with $\sigma_\mathrm{vc} = \sigma_\mathrm{SE}$ at the default tolerance, measured on 2026-12-03
-({doc}`performance`).
+({ref}`tier2-solver-tolerance`).
 Uneven spacing, a change of step or a jump to an unrelated beam cost iterations, as the
 extrapolated start may be further off than the last slab's solution. A state from a much
 dimmer beam is scaled up to the new one only if its sums lie within `START_SCALE_RANGE` of

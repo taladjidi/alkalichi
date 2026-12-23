@@ -254,7 +254,7 @@ def _class_chi(detuning, intensity):
 def _voigt(medium, density=DENSITY):
     """Maxwell average of _class_chi: the Faddeeva Voigt profile."""
     doppler_width = WAVENUMBER * medium.kinetics.speed
-    z = (medium.detuning + 1j * GAMMA) / doppler_width
+    z = (medium.beams[0].detuning + 1j * GAMMA) / doppler_width
     return 1j * math.sqrt(math.pi) * _coupling(density) * wofz(z) / doppler_width
 
 
@@ -320,9 +320,11 @@ def test_steady_atoms_follow_their_doppler_class(two_level):
     )
     last_event = np.max(np.where(np.isfinite(events.time), events.time, 0.0), axis=1)
     settled = BEAM_STEP - last_event >= TRANSIENT_DECAYS / SLOWEST_DECAY
-    chi = medium.chi_prefactor * readout(replayed.states, medium.sup, "D2")
+    chi = medium.beams[0].chi_prefactor * readout(replayed.states, medium.sup, "D2")
     chi = np.asarray(chi / replayed.rabi)[settled]
-    detuning = medium.detuning - WAVENUMBER * np.asarray(end.velocity[:, 2])[settled]
+    detuning = (
+        medium.beams[0].detuning - WAVENUMBER * np.asarray(end.velocity[:, 2])[settled]
+    )
     expected = _class_chi(detuning, WEAK_INTENSITY)
     assert np.count_nonzero(settled) > WEAK_ATOMS // 2
     assert np.max(np.abs(chi - expected) / np.abs(expected)) <= PER_ATOM_RTOL
@@ -357,8 +359,8 @@ def _tier1_chi(two_level, medium, intensity):
             basis=two_level,
             sup=medium.sup,
             line="D2",
-            delta=medium.detuning,
-            rates=medium.rates,
+            delta=medium.beams[0].detuning,
+            rates=medium.beams[0].rates,
             mesh=doppler_mesh(MESH_POINTS),
         )
     )(jnp.asarray(intensity))
@@ -428,9 +430,9 @@ def _by_hand(medium, start, events, atom):
         functools.partial(
             advance,
             sup=medium.sup,
-            line=medium.line,
-            detuning=medium.detuning,
-            rates=medium.rates,
+            line=medium.beams[0].line,
+            detuning=medium.beams[0].detuning,
+            rates=medium.beams[0].rates,
         )
     )
     x = thermal_states(medium.sup, 1)
@@ -755,7 +757,7 @@ def test_isotope_fraction_sets_the_reference_prefactor():
     total = float(number_density(TEMPERATURE))
     dipole = basis.reduced_dipole["D2"]
     want = 2 * NATURAL_FRACTION * total * dipole**2 / (VACUUM_PERMITTIVITY * HBAR)
-    assert medium.chi_prefactor == pytest.approx(want, rel=PREFACTOR_RTOL)
+    assert medium.beams[0].chi_prefactor == pytest.approx(want, rel=PREFACTOR_RTOL)
 
 
 def test_production_spin_stays_zero():

@@ -201,7 +201,6 @@ SYNTHETIC_CHI_RTOL = 1e-6
 # lookup_case arguments: one axis on LOOKUP_NODE_COUNTS nodes; two axes
 LOOKUP_CASES = (*LOOKUP_NODE_COUNTS, None)
 LOOKUP_CASE_IDS = (*(f"nodes-{n}" for n in LOOKUP_NODE_COUNTS), "two-axes")
-LOOKUP_ATOL = 1e-15  # weight vs interpolation_weights (libm vs XLA log); measured 2.2e-16, 2 ulp, on 512^2 uniform I (M3 Max)
 START_RTOL = 1e-14  # max |start - sum c_k s_k| / max |sum c_k s_k|: rounding, sum |c_k| = 3 for the linear start's (2, -1), times eps 2.2e-16 = 6.7e-16; measured with the quadratic's (3, -3, 1), sum 7: 0 with the plain c_k, 7e-16 with the scaled ones (M3 Max)
 CONFIGS = [
     (isotope, lines)
