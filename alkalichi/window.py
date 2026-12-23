@@ -50,8 +50,11 @@ SMALLEST_EXTENT = 1 / 3  # cell radii; a smaller domain gets the pixels of this 
 NORM_PIXELS = 32  # pixels per axis, the edges' included, that _largest_sum takes
 # highest polynomials per axis: their share of the core is the error of leaving out the next ones
 TAIL_MODES = 2
-CORE_RTOL = 1e-6  # residual of the wall core's solves over |G_m f|
+# residual of the wall core's solves over |G_m f|: chi within 2e-7, against 2e-6 at 1e-6 (folded sources)
+CORE_RTOL = 2.5e-7
 CORE_ITERATIONS = 200  # Lanczos vectors at most
+# shares of a pixel in the cell closer than this are equal: rounding of the coarse masks leaves 1e-16
+MIRROR_ATOL = 1e-12
 LEVEL_RTOL = 1e-9  # eigenvalues of S0 closer than this times the largest are one level
 # |S0 V - V Lambda| and |trace (S - S0)| over |S|: 1e-15 measured
 CONSERVATION_RTOL = 1e-10
@@ -146,10 +149,11 @@ class WindowSlab:
         )
         multipliers /= scale[:, None, None]
         response = _uniform_response(multipliers, self.mask, n_threads)
+        inside = (grid.radius() < transport.cell_radius).astype(float)
         core, error = None, math.inf
         for pixels in COARSE_PIXELS:
             rough = core
-            core = _wall_core(grid, transport, self.shifts, pixels, n_threads)
+            core = _wall_core(grid, inside, transport, self.shifts, pixels, n_threads)
             if core is None:
                 warnings.warn(
                     f"wall core not converged after {CORE_ITERATIONS} iterations: the whole cell is solved",
@@ -271,25 +275,42 @@ def _conserves(generator: np.ndarray, outside: np.ndarray, trace: np.ndarray) ->
     return max(np.max(np.abs(f)) for f in flow) <= bound * np.max(np.abs(trace))
 
 
-def _differences(size: int, box: int) -> tuple[np.ndarray, np.ndarray]:
-    """Indices of the pixel differences |d| < size on a periodic axis of box pixels, and d itself."""
-    d = np.arange(1 - size, size)
-    return d % box, d
+def _even_transform(
+    quadrant: np.ndarray, box: tuple[int, ...], keep, n_threads: int
+) -> np.ndarray:
+    """The DFT of a real field on a periodic box, even in both axes, from its quadrant to its quadrant.
+
+    Args:
+        quadrant: The field on pixels 0 .. box // 2 of each axis: fewer where the others are 0, and
+            more, as an rfft2 has, are not read.
+        box: Shape of the box.
+        keep: Frequencies wanted of each axis, from 0, at most box // 2 + 1.
+        n_threads: Threads.
+
+    Returns:
+        The spectrum, real and even too, (*keep). The inverse is the same over the box's pixels.
+    """
+    # hfft reads half of an even line, padded with zeros; what is not kept is not transformed
+    kept = fft.hfft(quadrant, n=box[0], axis=0, workers=n_threads)[: keep[0]]
+    return fft.hfft(kept, n=box[1], axis=1, workers=n_threads)[:, : keep[1]]
+
+
+def _half(box: tuple[int, ...]) -> tuple[int, ...]:
+    """Pixels of each axis of a box's quadrant."""
+    return tuple(n // 2 + 1 for n in box)
 
 
 def _cropped(
     multiplier: np.ndarray, cell_box, shape, box, n_threads: int
 ) -> np.ndarray:
-    """Multiplier on box of the kernel of multiplier (on cell_box) between pixels of a shape domain."""
-    kernel = fft.irfft2(multiplier, s=cell_box, workers=n_threads)
-    small = np.zeros(box)
-    (from_x, dx), (from_y, dy) = (
-        _differences(n, b) for n, b in zip(shape, cell_box, strict=True)
-    )
-    small[np.ix_(dx % box[0], dy % box[1])] = kernel[np.ix_(from_x, from_y)]
+    """Multiplier on box (rfft2) of the kernel between pixels of a shape domain.
+
+    multiplier is that kernel's on cell_box: its rfft2, or the quadrant of it.
+    """
+    kernel = _even_transform(multiplier, cell_box, shape, n_threads)
+    kernel = kernel / math.prod(cell_box)
     # even to the bit in kx, as the CUDA slab needs (native._check_even)
-    half = fft.rfft2(small, workers=n_threads).real[: box[0] // 2 + 1]
-    return _mirrored(half, box[0])
+    return _mirrored(_even_transform(kernel, box, _half(box), n_threads), box[0])
 
 
 def _free_multipliers(
@@ -311,18 +332,16 @@ def _free_multipliers(
     tiled = tuple(
         n * math.ceil(2 * reach / (n * h)) for n, h in zip(shape, steps, strict=True)
     )
-    offsets = [np.arange(-int(reach / h), int(reach / h) + 1) for h in steps]
-    distance = np.hypot(offsets[0][:, None] * steps[0], offsets[1] * steps[1])
+    held = tuple(int(reach / h) + 1 for h in steps)
+    distance = np.hypot(
+        np.arange(held[0])[:, None] * steps[0], np.arange(held[1]) * steps[1]
+    )
     cut = _kernel_window(
         distance, FREE_REACH[0] * radius, reach - FREE_REACH[0] * radius
     )
-    kernel = fft.irfft2(multiplier, s=grid.box_shape, workers=n_threads)
-    free = np.zeros(tiled)
-    free[np.ix_(*(d % n for d, n in zip(offsets, tiled, strict=True)))] = (
-        cut
-        * kernel[np.ix_(*(d % n for d, n in zip(offsets, grid.box_shape, strict=True)))]
-    )
-    free = fft.rfft2(free, workers=n_threads).real
+    kernel = _even_transform(multiplier, grid.box_shape, held, n_threads)
+    kernel = cut * kernel / math.prod(grid.box_shape)
+    free = _even_transform(kernel, tiled, _half(tiled), n_threads)
     return np.array(
         [_cropped(free / (1 - c * free), tiled, shape, box, n_threads) for c in shifts]
     )
@@ -406,11 +425,11 @@ def _resolvents(
     modes: list[np.ndarray],
     corner: tuple[int, ...],
     shifts: np.ndarray,
-    sources: np.ndarray,
+    sources: tuple[np.ndarray, np.ndarray],
 ) -> np.ndarray | None:
-    """<f_i, (1 - c G_m)^-1 G_m f_j> of the fields f_(aM + b) = modes_a modes_b, (n_levels, M^2, n_sources).
+    """<f_i, (1 - c G_m)^-1 G_m s_j> of the fields f_(aM + b) = modes_a modes_b, (n_levels, M^2, n_sources).
 
-    G_m = mask G * mask is symmetric, so one Lanczos basis per field f_j serves every level's c.
+    G_m = mask G * mask is symmetric, so one Lanczos basis per source s_j serves every level's c.
 
     Args:
         multiplier: G on the box (rfft2).
@@ -419,7 +438,7 @@ def _resolvents(
         modes: Orthonormal vectors of each axis, (Wx, M) and (Wy, M).
         corner: The fields' first pixel in mask.
         shifts: c of each level, (n_levels,).
-        sources: The j's.
+        sources: The s_j, products of an x and a y profile, (Wx, n_sources) and (Wy, n_sources).
 
     Returns:
         None where CORE_ITERATIONS vectors do not reach CORE_RTOL.
@@ -429,14 +448,17 @@ def _resolvents(
         slice(None),
         *(slice(o, o + len(m)) for o, m in zip(corner, modes, strict=True)),
     )
-    vector = np.zeros((len(sources), *mask.shape))
-    along_x, along_y = np.divmod(sources, rows.shape[1])
-    vector[window] = rows.T[along_x, :, None] * columns.T[along_y, None, :]
+    along_x, along_y = (
+        profile / np.linalg.norm(profile, axis=0) for profile in sources
+    )
+    norms = np.prod([np.linalg.norm(profile, axis=0) for profile in sources], axis=0)
+    vector = np.zeros((len(norms), *mask.shape))
+    vector[window] = along_x.T[:, :, None] * along_y.T[:, None, :]
     last = np.zeros_like(vector)
     overlaps, alphas, betas = [], [], []
     for _ in range(CORE_ITERATIONS):
         # by axis: products this small stay on their caller's thread
-        overlaps.append((rows.T @ (vector[window] @ columns)).reshape(len(sources), -1))
+        overlaps.append((rows.T @ (vector[window] @ columns)).reshape(len(norms), -1))
         image = _spread(multiplier, box, mask, vector)
         if betas:
             image -= betas[-1][:, None, None] * last
@@ -445,19 +467,79 @@ def _resolvents(
         betas.append(np.sqrt(np.einsum("kxy,kxy->k", image, image)))
         images, residual = _shifted_images(np.array(alphas), np.array(betas), shifts)
         if residual <= CORE_RTOL:
-            return np.einsum("ljn,nji->lij", images, np.array(overlaps))
+            return norms * np.einsum("ljn,nji->lij", images, np.array(overlaps))
         last, vector = vector, image / betas[-1][:, None, None]
     return None
 
 
+def _folds(share: np.ndarray, corner, shape) -> tuple[int, ...]:
+    """Parities that one Lanczos run serves, per axis: 2 where the cell and the domain in it are their own mirror images, else 1."""
+    return tuple(
+        2
+        if 2 * corner[axis] + shape[axis] == share.shape[axis]
+        and np.max(np.abs(share - np.flip(share, axis))) <= MIRROR_ATOL
+        else 1
+        for axis in range(2)
+    )
+
+
+def _folded(
+    modes: list[np.ndarray], folds: tuple[int, ...]
+) -> tuple[tuple[np.ndarray, np.ndarray], np.ndarray, np.ndarray]:
+    """Sources of _resolvents that hold every product f_j of two modes, folds of them per axis in each.
+
+    Args:
+        modes: Legendre polynomials of each axis (_legendre): even and odd in turn.
+        folds: Parities served per axis (_folds).
+
+    Returns:
+        The sources' x and y profiles; the source that holds each f_j, (MODES^2,); and 1 where f_i
+        has the parities of f_j that the source tells apart, else 0, (MODES^2, MODES^2): there the
+        source's answer at f_i is f_j's.
+    """
+    along_x, along_y = (
+        m.reshape(len(m), -1, f).sum(axis=2) for m, f in zip(modes, folds, strict=True)
+    )
+    counts = along_x.shape[1], along_y.shape[1]
+    of_x, of_y = np.divmod(np.arange(math.prod(counts)), counts[1])
+    mode = np.arange(MODES)
+    held = (mode // folds[0])[:, None] * counts[1] + mode // folds[1]
+    same = ((mode % f)[:, None] == mode % f for f in folds)
+    return (along_x[:, of_x], along_y[:, of_y]), held.ravel(), np.kron(*same)
+
+
+def _on_threads(
+    resolvents, sources: tuple[np.ndarray, np.ndarray], n_threads: int
+) -> np.ndarray | None:
+    """What resolvents (_resolvents but its last argument) makes of the sources, a group of them on each thread.
+
+    NumPy's arithmetic alone would run on one.
+    """
+    n_sources = sources[0].shape[1]
+    groups = np.array_split(np.arange(n_sources), min(n_threads, n_sources))
+    with ThreadPoolExecutor(len(groups)) as pool:
+        found = list(
+            pool.map(resolvents, [tuple(p[:, g] for p in sources) for g in groups])
+        )
+    images = [image for image in found if image is not None]
+    return np.concatenate(images, axis=2) if len(images) == len(groups) else None
+
+
 def _wall_core(
-    cell: PlaneGrid, transport, shifts: np.ndarray, pixels: int, n_threads: int
+    cell: PlaneGrid,
+    inside: np.ndarray,
+    transport,
+    shifts: np.ndarray,
+    pixels: int,
+    n_threads: int,
 ) -> np.ndarray | None:
     """C_l between the products of Legendre polynomials of the domain, (n_levels, MODES^2, MODES^2).
 
     C_l = R_l minus the convolution of _free_multipliers, both formed on a grid of that many pixels
     per cell radius (_coarse_axis), whose mask is sqrt(the share of each pixel in the cell's fine
-    mask): the wall between two coarse pixels then lies where the fine one does on average.
+    mask, inside): the wall between two coarse pixels then lies where the fine one does on average.
+    G_m keeps the parities of a field about the cell's centre: where the domain is centred on it
+    (_folds), one solve serves the sum of an even and an odd polynomial per axis (_folded).
     None where its solves do not converge (_resolvents).
     """
     radius = transport.cell_radius
@@ -470,24 +552,23 @@ def _wall_core(
             "multiplier"
         ]
     )
-    inside = (cell.radius() < radius).astype(float)
     over_x, over_y = (
         _overlaps(c, f) for c, f in zip(grid.box_axes(), cell.box_axes(), strict=True)
     )
-    mask = np.sqrt(over_x @ inside @ over_y.T)
-    lit = tuple(_extent(np.any(mask, axis=1 - axis)) for axis in range(2))
+    share = over_x @ inside @ over_y.T
+    lit = tuple(
+        _extent(np.any(share > MIRROR_ATOL, axis=1 - axis)) for axis in range(2)
+    )
+    share = share[lit]
     corner = tuple(o - held.start for o, held in zip(grid.offset, lit, strict=True))
     shape = grid.window_shape()
     modes = [_legendre(n) for n in shape]
-    whole = functools.partial(
-        _resolvents, multiplier, grid.box_shape, mask[lit], modes, corner, shifts
+    sources, source, same = _folded(modes, _folds(share, corner, shape))
+    resolvents = functools.partial(
+        _resolvents, multiplier, grid.box_shape, np.sqrt(share), modes, corner, shifts
     )
-    # NumPy's arithmetic runs on one thread: a group of fields on each instead
-    threads = min(n_threads, MODES**2)
-    with ThreadPoolExecutor(threads) as pool:
-        found = list(pool.map(whole, np.array_split(np.arange(MODES**2), threads)))
-    images = [image for image in found if image is not None]
-    if len(images) < threads:
+    answers = _on_threads(resolvents, sources, n_threads)
+    if answers is None:
         return None
     products = np.einsum("ia,jb->abij", *modes).reshape(MODES**2, *shape)
     box = tuple(2 * n for n in shape)
@@ -495,7 +576,7 @@ def _wall_core(
     fields = fft.rfft2(products, s=box, workers=n_threads)
     spread = fft.irfft2(free[:, None] * fields, s=box, workers=n_threads)
     spread = spread[..., : shape[0], : shape[1]].reshape(len(shifts), MODES**2, -1)
-    return np.concatenate(images, axis=2) - spread @ products.reshape(MODES**2, -1).T
+    return answers[:, :, source] * same - spread @ products.reshape(MODES**2, -1).T
 
 
 def _largest_sum(core: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:

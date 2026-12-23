@@ -844,4 +844,5 @@ each states at its top the later commit that landed or superseded it.
 | [cpu-convolution](profiles/2026-12-22-cpu-convolution.md) | CPU plane solve: one pruned kernel per column band against FFTW |
 | [velocity-cutoff](profiles/2026-12-22-velocity-cutoff.md) | velocity cutoff 5 instead of 6: class counts, errors and timings |
 | [cylinder-operator](profiles/2026-12-22-cylinder-operator.md) | photon collision probabilities of the trapped closure: native kernel against NumPy |
+| [wall-setup](profiles/2026-12-23-wall-setup.md) | plane solve on the window alone: the once-per-medium wall setup folded by mirror symmetry |
 | [defaults](profiles/2026-12-23-defaults.md) | every default timed before and after the changes of 21 and 22 December 2026: table builds, first and march slabs, on both machines |

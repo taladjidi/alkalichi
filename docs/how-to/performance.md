@@ -168,6 +168,8 @@ ranges are two runs, four on the RTX 3050, each the best of three marches of 10 
 - The first slab starts from zero, on a new medium in a process that has already compiled. With one beam at 256² and 512², `"native"` and `"cuda"` solve the window alone, and the
   first slab of a medium also forms the flights that meet the wall: 0.14 and 0.25 s on the M3 Max, 0.5 to 0.84 s with `"cuda"`
   ([window-only](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-22-window-only.md) "Setup").
+  The table was timed before that setup was cut by 34 to 47 %: medians of the first slab went from 183 to 142 ms at 256² and 433 to 328 ms at 512² on the
+  M3 Max, and from 730 to 380 ms and 1.15 to 0.76 s with `"cuda"` (`benchmarks/profiles/2026-12-23-wall-setup.md`).
 
 | Machine | `method=` | Beams | March slab, 128², 256², 512² | First slab, 128², 256², 512² |
 |---|---|---|---|---|

@@ -84,17 +84,24 @@ LONG, SHORT = (
     VELOCITY_CHANGING_CROSS_SECTION * 10,
 )  # m^2; cross sections of a long and a short mean free path
 CENTRE = (0.0, 0.0)
+ON_PIXEL = (
+    -WIDTH / 128,
+    -WIDTH / 128,
+)  # m; puts a pixel of 64 on the cell's centre: the window and its margin are their own mirror images, and the core is folded
 ERROR_CASES = {
-    "centred": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (WIDTH, WIDTH), CENTRE, (64, 64)),
-    "off centre": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (6e-3, 6e-3), (5e-3, 3e-3), (64, 64)),
-    "not square": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (14e-3, 6e-3), CENTRE, (96, 64)),
-    "wide": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (15e-3, 15e-3), CENTRE, (64, 64)),
-    "near the wall": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (16.5e-3, 16.5e-3), CENTRE, (96, 96)),
-    "long flights": (373.15, LONG, (WIDTH, WIDTH), CENTRE, (64, 64)),
-    "short flights": (443.15, SHORT, (WIDTH, WIDTH), CENTRE, (64, 64)),
+    "centred": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (WIDTH, WIDTH), CENTRE, (64, 64), 6e-7),
+    "folded": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (WIDTH, WIDTH), ON_PIXEL, (64, 64), 6e-7),
+    "off centre": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (6e-3, 6e-3), (5e-3, 3e-3), (64, 64), 3e-6),
+    "not square": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (14e-3, 6e-3), CENTRE, (96, 64), 5e-7),
+    "wide": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (15e-3, 15e-3), CENTRE, (64, 64), 4.5e-6),
+    "near the wall": (423.15, VELOCITY_CHANGING_CROSS_SECTION, (16.5e-3, 16.5e-3), CENTRE, (96, 96), 4.5e-5),
+    "long flights": (373.15, LONG, (WIDTH, WIDTH), CENTRE, (64, 64), 2.5e-6),
+    "short flights": (443.15, SHORT, (WIDTH, WIDTH), CENTRE, (64, 64), 2e-8),
 }  # fmt: skip
-# K, m^2, widths and centre of the window (m), pixels
+# K, m^2, widths and centre of the window (m), pixels, and the most chi may be off: 1.5 times the error measured 2026-12-23 (twice for short flights)
 BEAM_RANGES = {"fluid_range": (1e3, 1e6), "defect_range": (1e3, 1e5)}  # W/m^2
+FOLDED_RTOL = 1e-10  # of the solves of the cores compared folded and not
+FOLDED_ERROR = 1e-7  # of their largest entry; 2e-9 measured at 1e-11
 # the shipped rule, read at import: any_size replaces it
 NATIVE_TWO_BEAMS = slab_module.TWO_BEAM_WINDOW_SIZES["native"]
 
@@ -417,7 +424,7 @@ def test_native_two_beams_take_the_window_up_to_the_default_tolerance():
 
 def _axes(case):
     """The window's axes of an ERROR_CASES entry."""
-    widths, centre, pixels = case[2:]
+    widths, centre, pixels = case[2:5]
     return tuple(_axis(n, w, c) for n, w, c in zip(pixels, widths, centre, strict=True))
 
 
@@ -448,6 +455,73 @@ def test_estimate_covers_the_measured_error(case, monkeypatch):
             whole, _ = chi_map(medium, beam, **solve)
         errors.append(chi_error(chi, whole, medium.chi_zero))
     assert max(errors) <= max(_reduced(medium).error, WINDOW_TOLERANCE / 4)
+    assert max(errors) <= case[-1]  # a wrong core raises the estimate too
+
+
+@pytest.mark.parametrize("box", [(16, 15), (9, 12)])
+def test_even_transform_is_the_fft(box):
+    """A quadrant, all of it or zero past its first pixels, to its spectrum's and back, against rfft2."""
+    distance = [np.minimum(np.arange(n), n - np.arange(n)) for n in box]
+    quadrant = np.random.default_rng(0).normal(size=window._half(box))
+    held, keep = (4, 3), (3, 5)
+    corner = tuple(map(slice, keep))
+    for part in (quadrant, quadrant[: held[0], : held[1]]):
+        padded = np.zeros_like(quadrant)
+        padded[: part.shape[0], : part.shape[1]] = part
+        field = padded[np.ix_(*distance)]
+        spectrum = np.fft.rfft2(field)
+        found = window._even_transform(part, box, keep, 1)
+        np.testing.assert_allclose(found, spectrum[corner], atol=1e-12)
+        back = window._even_transform(spectrum.real, box, keep, 1) / math.prod(box)
+        np.testing.assert_allclose(back, field[corner], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "half_lit, corner, folds",
+    [
+        ([], (2, 2), (2, 2)),
+        ((0, 0), (2, 2), (1, 1)),  # a pixel at one corner of the cell
+        (0, (2, 2), (1, 2)),  # a row on one side of it
+        ([], (1, 2), (1, 2)),  # the window off its centre along x
+    ],
+)
+def test_folds_need_mirror_symmetry(half_lit, corner, folds):
+    """An axis is folded where the cell's share and the window's place in it are both symmetric along it."""
+    share = np.ones((7, 7))
+    share[half_lit] = 0.5
+    assert window._folds(share, corner, (3, 3)) == folds
+
+
+def _recorded_folds(seen, folds, *args):
+    """window._folds, its result appended to seen."""
+    seen.append(folds(*args))
+    return seen[-1]
+
+
+def _no_folds(share, corner, shape):
+    """window._folds of a window that is not centred."""
+    return (1, 1)
+
+
+@pytest.mark.parametrize("pixels_off, folds", [((0, 0), (2, 2)), ((0, 5), (2, 1))])
+def test_a_folded_core_is_the_unfolded_one(pixels_off, folds, monkeypatch):
+    """Along each axis where a pixel is the cell's centre, one solve for both parities changes nothing."""
+    table = slab_table()
+    x, y = (
+        _axis(SMALL_WINDOW, centre=(off - 0.5) * WIDTH / SMALL_WINDOW)
+        for off in pixels_off
+    )
+    medium = nonlocal_medium(
+        plane_grid(x, y, CELL_RADIUS), table, default_transport(table)
+    )
+    monkeypatch.setattr(window, "CORE_RTOL", FOLDED_RTOL)
+    cores, seen = [], []
+    for rule in (functools.partial(_recorded_folds, seen, window._folds), _no_folds):
+        monkeypatch.setattr(window, "_folds", rule)
+        cores.append(_reduced(medium).with_wall(math.inf, 1).wall.core)
+    assert set(seen) == {folds}
+    folded, whole = cores
+    assert np.max(np.abs(folded - whole)) <= FOLDED_ERROR * np.max(np.abs(whole))
 
 
 def test_an_unconverged_wall_core_falls_back_to_the_cell(monkeypatch):
@@ -464,10 +538,10 @@ def test_an_unconverged_wall_core_falls_back_to_the_cell(monkeypatch):
     assert _state_layout(medium, again.deviation) == "packed"
 
 
-def _counted_core(formed, core, cell, transport, shifts, pixels, n_threads):
+def _counted_core(formed, core, *args):
     """window._wall_core, its grid and thread count appended to formed."""
-    formed.append((pixels, n_threads))
-    return core(cell, transport, shifts, pixels, n_threads)
+    formed.append(args[-2:])
+    return core(*args)
 
 
 def test_a_refused_window_forms_the_rough_core_once(monkeypatch):
