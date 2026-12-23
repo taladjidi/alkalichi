@@ -121,7 +121,6 @@ RADIAL_POINTS_CASES = (
     64,
     1024,
 )  # nodes of the one-beam radial tests: one 64-row leaf, and two 512-row leaves (hierarchical.LEAF_SIZE)
-RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cpu/radial_control.h GEMM_ROWS)
 TWO_BEAM_POINTS = (
     2048  # nodes of the radial two-beam march: the fit's grid (profile_radial.py)
 )
@@ -240,10 +239,6 @@ RADIAL_TOLERANCE_ARGUMENT = (
 RADIAL_MAX_RESTARTS_ARGUMENT = (
     7  # and of max_restarts (..., tolerance, restart, max_restarts)
 )
-FULL_BLOCK_POINTS = (
-    64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
-)
-FULL_BLOCK_CALLS = 4  # operator calls per class when Q = (A M)^-1: the first residual, one Arnoldi step and the next residual; float32 E^-1 leaves 7e-6 after that step, so some classes take a second cycle: 81 calls over 23 classes measured (M3 Max), 456 without the block
 
 
 needs_native = pytest.mark.skipif(

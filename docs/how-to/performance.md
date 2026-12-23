@@ -73,7 +73,7 @@ reaches the edges.
 
 ## More CPU devices
 
-With the direct method (without the native extension, or with radiation trapping or excitation transfer on), the
+With the direct method (without the native extension, or with radiation trapping, excitation transfer or fine-structure mixing on), the
 intensities are split over JAX devices, and JAX exposes one CPU device by default. Ask for
 more **before the first JAX computation** of the process; without the extension, this call
 takes the direct method:

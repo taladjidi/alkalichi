@@ -13,14 +13,11 @@ from alkalichi.slab import SLAB_LIBRARIES
 from conftest import (
     CHI_SLACK,
     DARK_CHI_RTOL,
-    FULL_BLOCK_CALLS,
-    FULL_BLOCK_POINTS,
     LOOKUP_CASE_IDS,
     LOOKUP_CASES,
     OWNER_POWER as POWER,
     OWNER_WAIST as WAIST,
     RADIAL_INTENSITY_ARGUMENT,
-    RADIAL_OFF_LEAF_POINTS,
     RADIAL_POINTS_CASES,
     RESIDUAL_ATOL,
     SMALL_WINDOW,
@@ -43,6 +40,11 @@ from conftest import (
     two_beam_march,
 )
 
+RADIAL_OFF_LEAF_POINTS = 600  # nodes whose HODLR leaf, 300 rows, is no multiple of 64 (native/cpu/radial_control.h GEMM_ROWS)
+FULL_BLOCK_POINTS = (
+    64  # nodes of the full-block limit: g P = 8 x 64 within RADIAL_BLOCK (2048)
+)
+FULL_BLOCK_CALLS = 4  # operator calls per class when Q = (A M)^-1: the first residual, one Arnoldi step and the next residual; float32 E^-1 leaves 7e-6 after that step, so some classes take a second cycle: 81 calls over 23 classes measured (M3 Max), 456 without the block
 DEVICES = (
     pytest.param("cuda", marks=needs_cuda),
     pytest.param("metal", marks=needs_metal),

@@ -62,7 +62,8 @@ inline std::optional<double> device_bound(double residual, double reference, boo
 }
 // Float32 corrections of one AK_MIXED class, each after a float64 residual misses the tolerance:
 // the float32 GMRES stops within about its rounding of the tolerance, so one correction is the
-// rule and three leave room for a slow one.
+// rule and three leave room for a slow one. Also bounds the correction passes of the radial solves
+// (metal/radial.cpp, cuda/radial.cu).
 constexpr int32_t MAX_CORRECTIONS = 3;
 
 // The factor s a class's float32 device problem is divided by: the device solves A x = b / s from

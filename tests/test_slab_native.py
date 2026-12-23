@@ -196,6 +196,7 @@ def _relative_error(slab_id, case, velocity, y, n_threads=native.N_THREADS) -> f
 
 def _with_lookup(case) -> dict:
     """The case with S and (1 - tau S)^-1 on its window interpolated by pumping's lookup of its intensity."""
+    n_grid = len(case["window_shape"])
     nodes, values = np.asarray(case["intensities"]), jnp.asarray(case["nodes"])
     intensity, tau = case["intensity"], case["tau"]
     if "defect_nodes" in case:
@@ -205,14 +206,14 @@ def _with_lookup(case) -> dict:
             jax.vmap(_pixel_inverse, in_axes=(0, None)), in_axes=(0, None)
         )
         generator, preconditioner = (
-            _move_grid_last(interpolate_grid(table, fluid, defect), 2)
+            _move_grid_last(interpolate_grid(table, fluid, defect), n_grid)
             for table in (values, invert(values, tau))
         )
     else:
         preconditioner, index, weight = node_preconditioner(
             nodes, values, intensity, tau
         )
-        generator = _move_grid_last(interpolate_rows(values, index, weight), 2)
+        generator = _move_grid_last(interpolate_rows(values, index, weight), n_grid)
     return {**case, "generator": generator, "preconditioner": preconditioner}
 
 
@@ -740,10 +741,14 @@ def test_solve_rejects_no_readout():
 def test_two_axis_operator_is_pumping_interpolate_grid():
     """The two-axis slab's operator is that of interpolate_grid of the node generators and inverses."""
     case = two_axis_case()
-    assert (case["intensity"][1] > DEFECT_NODES[-1]).any()  # a clamped pixel is covered
+    mask = np.asarray(case["mask"])
+    (wx, wy), (ox, oy) = case["window_shape"], case["offset"]
+    lit = mask[ox : ox + wx, oy : oy + wy] > 0
+    assert (
+        case["intensity"][1][lit] > DEFECT_NODES[-1]
+    ).any()  # a clamped pixel in the cell is covered
     reference = _with_lookup(case)
     rng = np.random.default_rng(SEED)
-    mask = np.asarray(case["mask"])
     slab_id = _create(case)
     try:
         native.slab_prepare(slab_id, float(case["tau"]), case["intensity"])

@@ -121,8 +121,9 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
 }
 
 // ak_slab_set_tables's host part: AK_E_ARG null generator, AK_E_ALIGN off the ABI alignment, else
-// copy_generator and prepared false (the next prepare inverts the new nodes); AK_E_SHAPE on a
-// reduced slab, whose drive would no longer be the generator's.
+// copy_generator, drives and drives_thermal cleared (the next solve forms them again) and prepared
+// false (the next prepare inverts the new nodes); AK_E_SHAPE on a reduced slab, whose drive would
+// no longer be the generator's.
 ak_status set_generator(SlabTables& s, const double* generator);
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the

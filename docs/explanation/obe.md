@@ -63,7 +63,7 @@ solves $L x = -\Gamma_t x_\mathrm{th}$ with one row replaced by
 $\operatorname{Tr}\rho = 1$ ({func}`alkalichi.steady.steady_state`). The "direct" method
 of {func}`~alkalichi.table.build_chi_table` does this solve for every velocity class and
 every intensity; the "poles" method (the default when
-the native library is built and the excitation transfer is off) gets the same steady state for all intensities
+the native library is built, and excitation transfer and fine-structure mixing are off) gets the same steady state for all intensities
 at once from one reduction per class ({doc}`poles`).
 
 ## The terms

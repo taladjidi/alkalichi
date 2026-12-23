@@ -101,12 +101,6 @@ SOLVERS = {
     "cuda": (cuda, "slab_solve"),
     "metal": (metal, "slab_solve"),
 }  # per method, the function chi_map hands its start to, as its argument `initial`
-NEEDS_DEVICE = pytest.mark.skipif(
-    not cuda.available(), reason="CUDA extension or CUDA device missing"
-)  # marks a march that runs method "cuda"
-NEEDS_METAL = pytest.mark.skipif(
-    not metal.available(), reason="Metal extension or Metal device missing"
-)  # marks a march that runs method "metal"
 START_CLASSES = 23  # uniform velocity classes of the class-start tests, where the three bounds below were measured
 COMMON_ERROR_CALLS = 56  # max operator calls with one error on every start: 49 measured, 210 when each class solves it anew (M3 Max)
 COLD_CALLS = 198  # max operator calls of a cold solve: 180 measured, 249 from zero starts (M3 Max)
@@ -578,8 +572,8 @@ def _chi_map_start(medium, intensity, state, method):
     [
         pytest.param(
             methods,
-            marks=[NEEDS_DEVICE] * ("cuda" in methods)
-            + [NEEDS_METAL] * ("metal" in methods),
+            marks=[needs_cuda] * ("cuda" in methods)
+            + [needs_metal] * ("metal" in methods),
         )
         for methods in MARCHES.values()
     ],
@@ -631,8 +625,8 @@ def test_march_extrapolates_the_initial_guess(methods, slab_pixels):
     [
         "native",
         "jax",
-        pytest.param("cuda", marks=NEEDS_DEVICE),
-        pytest.param("metal", marks=NEEDS_METAL),
+        pytest.param("cuda", marks=needs_cuda),
+        pytest.param("metal", marks=needs_metal),
     ],
 )
 def test_state_with_a_longer_history_is_cut(method, slab_pixels):

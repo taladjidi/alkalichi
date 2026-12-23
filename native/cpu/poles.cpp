@@ -702,7 +702,8 @@ ak_status geev_poles(const Plan& p, const ak_lapack& lap, const Directions& dirs
 }
 
 // Setup of one velocity class: reduce, closed forms, then the Schur residues (n_dir == 0, N3) or
-// the geev residues and the tangents (n_dir > 0, N5).
+// the geev residues and the tangents (n_dir > 0, N5). A reduced system that is not finite gives
+// AK_CLASS_FALLBACK before any LAPACK call.
 ak_status setup_velocity(const Plan& p, const ak_lapack& lap, const double* theta,
                          const Directions& dirs, double cond_max, int64_t v, Work& w,
                          const PoleOut& out) {
