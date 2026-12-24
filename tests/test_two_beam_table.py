@@ -838,6 +838,62 @@ def test_strong_narrow_defect_converges(growth_table):
     assert state.residual <= DEFECT_RESIDUAL_SLACK * nonlocal_chi.SOLVE_TOLERANCE
 
 
+STALL_POINT = (353.15, -2.5e9, 0.5e9)  # K, Hz, Hz from TWO_BEAM_REFERENCES
+STALL_MESH = {
+    "fluid_range": (1e3, 8e6),
+    "defect_range": (1e1, 2e7),
+    "points_per_decade": 4,
+    "n_velocity": 129,
+}  # W/m^2; a mesh too coarse for M interpolated from the node inverses
+STALL_CLASS = 85  # the only one of the 129 classes that raised with it
+STALL_GRID = (128, 60e-6, 3.5e-3)  # pixels per side, m pitch, m wall radius
+STALL_FLUID = (5.0, 2.23e-3)  # W, m
+STALL_RING = (5.6e5, 1.25e-3, 0.15e-3)  # W/m^2, m, m; peak, radius, half width
+STALL_CHI_ERROR = 2e-3  # of the largest contrast, against JAX at the same tolerance; measured 6.1e-4 (D1), 9.9e-5 (D2), "native" (Ryzen, 2026-12-24)
+
+
+@pytest.fixture(scope="module")
+def stalled_slab():
+    """Medium, beams and JAX chi of the class that stagnated when M came from the node inverses alone."""
+    table = build_two_beam_table(*STALL_POINT, **STALL_MESH)
+    kept = slice(STALL_CLASS, STALL_CLASS + 1)
+    table = dataclasses.replace(
+        table,
+        generator=np.ascontiguousarray(table.generator[:, :, kept]),
+        readout={
+            line: np.ascontiguousarray(rows[:, :, kept])
+            for line, rows in table.readout.items()
+        },
+        trace=np.ascontiguousarray(table.trace[:, :, kept]),
+        n_velocity=1,
+        velocities=table.velocities[kept],
+        weights=table.weights[kept],
+    )
+    points, pitch, wall = STALL_GRID
+    x = (np.arange(points) - points // 2) * pitch
+    radius = np.hypot(x[:, None], x[None, :])
+    peak, ring, half_width = STALL_RING
+    fluid = gaussian(radius, *STALL_FLUID)
+    defect = peak * np.exp(-2 * ((radius - ring) / half_width) ** 4)
+    medium = two_beam_medium(
+        plane_grid(x, x, wall), table, default_transport(table, wall)
+    )
+    expected, _ = chi_maps(medium, fluid, defect, method="jax")
+    return medium, fluid, defect, expected
+
+
+@pytest.mark.parametrize("method", [pytest.param("native", marks=needs_native)])
+def test_class_with_poor_node_inverses_converges(stalled_slab, method):
+    """The slab converges to JAX's chi from zero and from its own state (raised at residual 2.3e-4 at f5388a8)."""
+    medium, fluid, defect, expected = stalled_slab
+    chi, state = chi_maps(medium, fluid, defect, method=method)
+    again, _ = chi_maps(medium, fluid, defect, initial=state, method=method)
+    for solved in (chi, again):
+        errors = contrast_error(solved, expected, medium.chi_zero)
+        print(f"poor node inverses, {method} vs JAX contrast error: {errors}")
+        assert max(errors.values()) <= STALL_CHI_ERROR, errors
+
+
 @needs_native
 def test_default_mesh_meets_the_tolerance():
     """Off resonance the default is a Gauss-Hermite rule, near resonance the uniform mesh.

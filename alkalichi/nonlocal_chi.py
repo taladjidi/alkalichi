@@ -1275,13 +1275,15 @@ def chi_maps(
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
     and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 10 on the Zeeman basis): 0.89 GB
     each on a 256 x 256 window with 17 classes, 28 MB each on a 2048-node radial grid.
-    "native" holds the preconditioner per table node, n_velocity n_f n_d n_s^2 x 8 B, the
-    state as chi_map's (n_velocity x n_s x P float64 per deviation) and the Krylov basis of
-    one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P float32 and 3 n_s P float64. "metal"
-    holds the node tables in float32 on the GPU and, per class being solved, chi_map's
-    "metal" Krylov basis (with TWO_BEAM_METAL_KRYLOV_DIMENSION in place of KRYLOV_DIMENSION
-    on a plane grid) and transform box; "cuda" the node tables in float64 on the GPU, its
-    state there and, per class, chi_map's "cuda" Krylov basis and transform box.
+    "native" holds the preconditioner per table node, n_velocity n_f n_d n_s^2 x 8 B, that
+    of the pixels where interpolating it fails (at most n_s^2 x 8 B per window pixel, for
+    the class being solved), the state as chi_map's (n_velocity x n_s x P float64 per
+    deviation) and the Krylov basis of one class, (TWO_BEAM_KRYLOV_DIMENSION + 1) n_s P
+    float32 and 3 n_s P float64. "metal" holds the node tables in float32 on the GPU and,
+    per class being solved, chi_map's "metal" Krylov basis (with
+    TWO_BEAM_METAL_KRYLOV_DIMENSION in place of KRYLOV_DIMENSION on a plane grid) and
+    transform box; "cuda" the node tables in float64 on the GPU, its state there and, per
+    class, chi_map's "cuda" Krylov basis and transform box.
 
     Args:
         medium: Precomputed two-beam medium.

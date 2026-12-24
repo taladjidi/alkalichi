@@ -55,7 +55,7 @@ ak_status ak_table(ak_plan, const ak_context *, int64_t n_velocity, const double
                    double *dslope, double *dcubic /*[n_dir][2] or NULL*/, int32_t *status /*[V]*/);
 /* Tier-2 plane slab operator (alkalichi/slab.py _preconditioned): out = A M y for one velocity class v,
    A d = d - m G * [(gamma_c + S) d], M = (1 - tau S)^-1 per pixel; S and M interpolated per window pixel between
-   table nodes (M from the node inverses), S0 and M0 = (1 - tau S0)^-1 off the window. Box arrays are row-major
+   table nodes (M from the node inverses, here at every pixel: ak_slab_solve's own differ on two axes), S0 and M0 = (1 - tau S0)^-1 off the window. Box arrays are row-major
    [Bx][By], x the slow axis. A vector is PACKED on the mask: [g][P], P = number of mask pixels, each component the
    mask pixels in row-major box order (one contiguous segment per row). out may alias y.
    Ownership: ak_slab_create and ak_slab_prepare copy what they keep; the caller's arrays may be freed on return.
@@ -168,9 +168,12 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
    on the window and the mask, both sums weighted by the medium's weight; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
    ground states (slab._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
-   first operator call (A M 0 = 0) of the classes started from zero; warm start y0 = M^-1 delta0 per pixel. Without a matrix
-   convolution each class starts from its initial plus the extrapolated deviation of the classes solved before it (native/cpu/class_starts.h). A slab with a coarse block (ak_slab_medium
-   block p > 0) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v), Z the g p unit vectors of the block's
+   first operator call (A M 0 = 0) of the classes started from zero; warm start y0 = M^-1 delta0 per pixel. On two
+   intensity axes (AK_DEFECT_INTERPOLATE) M is the pixel's own (1 - tau S)^-1, S interpolated, in the table cells at whose
+   midpoint the interpolated node inverses are poor (native/cpu/slab_tables.h invert_pixels), and the interpolated node
+   inverses elsewhere; formed per class, in the setup stage. Without a matrix convolution each class starts from its
+   initial plus the extrapolated deviation of the classes solved before it (native/cpu/class_starts.h). A slab with a
+   coarse block (ak_slab_medium block p > 0) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v), Z the g p unit vectors of the block's
    pixels and E = Z^T A M Z, formed per class from the tables and the convolution's first diagonal block (no operator
    call), factored by LAPACK dgetrf (ak_cpu_set_lapack; AK_E_LAPACK if none is bound) and solved on its factors in the
    library's own code (Accelerate's dgetrs tripled the pool's next pass); an exactly singular E leaves
