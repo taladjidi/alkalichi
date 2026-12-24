@@ -68,11 +68,12 @@ ak_status read_radial(const SlabTables& s, const ak_slab_medium& m, RadialHost& 
 bool radial_shape_ok(const Hierarchical& h, const std::vector<int32_t>& rows, int64_t block,
                      int64_t pixels, int64_t n_ground);
 
-// The classes with a drive (reference > 0), in order; I is the device's class index type.
+// The classes with a drive (reference not 0), in order; a NaN reference counts, so that its class's
+// residual is NaN and the solve is refused; I is the device's class index type.
 template <class I> std::vector<I> driven_classes(const std::vector<double>& reference) {
     std::vector<I> classes;
     for (std::size_t v = 0; v < reference.size(); ++v) {
-        if (reference[v] > 0.0) {
+        if (reference[v] != 0.0) {
             classes.push_back(static_cast<I>(v));
         }
     }

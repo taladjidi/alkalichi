@@ -1045,7 +1045,8 @@ template <typename T> struct Checker {
     // Class v's residual in float64; a class above the tolerance joins `failed`.
     void check_on_host(int64_t v) {
         const double b = reference[static_cast<std::size_t>(v)], r_norm = true_residual(v);
-        const double relative = b > 0.0 ? r_norm / b : (r_norm > 0.0 ? INFINITY : 0.0);
+        const double relative =
+            b > 0.0 ? r_norm / b : (r_norm == 0.0 ? 0.0 : INFINITY); // NaN fails
         residual[static_cast<std::size_t>(v)] = relative;
         if (relative > tolerance && b > 0.0) {
             failed.push_back({v, out, b, r_norm});
