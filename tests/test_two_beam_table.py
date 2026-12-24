@@ -1,6 +1,7 @@
 """Two-beam pumping table and transport: one-beam limits, rate equations, bilinear nodes."""
 
 import dataclasses
+import functools
 import math
 import types
 import warnings
@@ -45,6 +46,7 @@ from alkalichi.pumping import (
     two_beam_pumping,
 )
 from alkalichi.slab import (
+    SLAB_LIBRARIES,
     TWO_BEAM_HISTORY,
     Transport,
     _intensity_sum,
@@ -62,6 +64,7 @@ from conftest import (
     InterfaceOnly,
     contrast_error,
     gaussian,
+    keep_solve,
     needs_cuda,
     needs_metal,
     needs_native,
@@ -846,10 +849,19 @@ STALL_MESH = {
     "n_velocity": 129,
 }  # W/m^2; a mesh too coarse for M interpolated from the node inverses
 STALL_CLASS = 85  # the only one of the 129 classes that raised with it
-STALL_GRID = (128, 60e-6, 3.5e-3)  # pixels per side, m pitch, m wall radius
-STALL_FLUID = (5.0, 2.23e-3)  # W, m
-STALL_RING = (5.6e5, 1.25e-3, 0.15e-3)  # W/m^2, m, m; peak, radius, half width
+STALL_GRID = (
+    128,
+    60e-6,
+    3.5e-3,
+)  # pixels per side, m pitch, m wall radius; a window just past the wall, 2.5 pixels across the ring's half width
+STALL_FLUID = (5.0, 2.23e-3)  # W, m; owner fluid beam
+STALL_RING = (
+    5.6e5,
+    1.25e-3,
+    0.15e-3,
+)  # W/m^2, m, m; peak, radius, half width; a ring like the owner's defect beam, at a peak where the class raised
 STALL_CHI_ERROR = 2e-3  # of the largest contrast, against JAX at the same tolerance; measured 6.1e-4 (D1), 9.9e-5 (D2), "native" (Ryzen, 2026-12-24)
+STALL_WARM_CALLS = 1  # operator calls of a solve started from its own solution; measured, "native" (Ryzen, 2026-12-24)
 
 
 @pytest.fixture(scope="module")
@@ -883,15 +895,22 @@ def stalled_slab():
 
 
 @pytest.mark.parametrize("method", [pytest.param("native", marks=needs_native)])
-def test_class_with_poor_node_inverses_converges(stalled_slab, method):
-    """The slab converges to JAX's chi from zero and from its own state (raised at residual 2.3e-4 at f5388a8)."""
+def test_class_with_poor_node_inverses_converges(stalled_slab, method, monkeypatch):
+    """The slab converges to JAX's chi from zero, and at once from its own state (raised at residual 2.3e-4 at f5388a8)."""
     medium, fluid, defect, expected = stalled_slab
+    library, solutions = SLAB_LIBRARIES[method], []
+    monkeypatch.setattr(
+        library,
+        "slab_solve",
+        functools.partial(keep_solve, solutions, library.slab_solve),
+    )
     chi, state = chi_maps(medium, fluid, defect, method=method)
     again, _ = chi_maps(medium, fluid, defect, initial=state, method=method)
     for solved in (chi, again):
         errors = contrast_error(solved, expected, medium.chi_zero)
         print(f"poor node inverses, {method} vs JAX contrast error: {errors}")
         assert max(errors.values()) <= STALL_CHI_ERROR, errors
+    assert solutions[1].operator_calls <= STALL_WARM_CALLS
 
 
 @needs_native

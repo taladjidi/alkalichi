@@ -1250,13 +1250,16 @@ def chi_maps(
     beams; chi of each line is read out with its own row. Method "native" runs the whole
     solve and both readouts in one call of the CPU
     library (alkalichi.native.slab_solve on a slab of two intensity axes, float64), which
-    interpolates S, its preconditioner and the readout rows bilinearly in (I_f, I_d) per pixel
-    as it goes; "metal" runs the same solve on the Mac GPU in float32 (alkalichi.metal.slab_solve,
-    chi_map's "metal" scheme: each class accepted on the GPU or checked and corrected in
-    float64 on the host); "cuda" on an NVIDIA GPU (alkalichi.cuda.slab_solve, chi_map's "cuda"
-    scheme: each class accepted on the GPU or checked and corrected in float64 there); "jax" is the jitted JAX GMRES (chi_map's "jax"). All solve the same
-    system to the same tolerance; "native" and "cuda" on the window alone under chi_map's rule, with
-    TWO_BEAM_WINDOW_SIZES and to TWO_BEAM_WINDOW_SHARE of the tolerance.
+    interpolates S, its preconditioner (but in the table cells where that is a poor inverse of
+    1 - tau S: there it inverts the pixel's own) and the readout rows bilinearly in (I_f, I_d)
+    per pixel as it goes; "metal" runs the same solve on the Mac GPU in float32
+    (alkalichi.metal.slab_solve, chi_map's "metal" scheme: each class accepted on the GPU or
+    checked and corrected in float64 on the host); "cuda" on an NVIDIA GPU
+    (alkalichi.cuda.slab_solve, chi_map's "cuda" scheme: each class accepted on the GPU or
+    checked and corrected in float64 there); "jax" is the jitted JAX GMRES (chi_map's "jax").
+    All solve the same system to the same tolerance; "native" and "cuda" on the window alone
+    under chi_map's rule, with TWO_BEAM_WINDOW_SIZES and to TWO_BEAM_WINDOW_SHARE of the
+    tolerance.
 
     With undersampling f > 1 the slab is solved on a grid f times coarser and chi read out on
     the window: the same medium on every f-th point of the window's axes (built on the first

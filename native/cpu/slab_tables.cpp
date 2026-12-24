@@ -257,6 +257,19 @@ double midpoint_error(const SlabTables& s, const double* generator, const double
     return std::sqrt(squares);
 }
 
+// dst = (1 - tau S)^-1 of window pixel w, S interpolated from the class table `generator`.
+void invert_pixel(const SlabTables& s, const double* generator, double tau,
+                  const WindowLookup& window, int64_t w, double* dst) {
+    const int64_t gg = s.n_ground * s.n_ground;
+    const Corners<double> rate{generator + window.index[w] * gg, s.n_defect * gg, gg,
+                               window.weight[w], window.defect[w]};
+    double interpolated[MAX_GROUND * MAX_GROUND];
+    for (int64_t e = 0; e < gg; ++e) {
+        interpolated[e] = interpolate(rate, e);
+    }
+    invert_block(s.n_ground, tau, interpolated, dst);
+}
+
 } // namespace
 
 ak_status set_generator(SlabTables& s, const double* generator) {
@@ -340,14 +353,8 @@ void invert_pixels(const SlabTables& s, int64_t v, double tau, const WindowLooku
     }
     double* blocks = out.blocks.data();
     parallel_for(out.count, threads, BLOCK_CHUNK, [&](int64_t b, int32_t) {
-        const int64_t w = exact[static_cast<std::size_t>(b)];
-        const Corners<double> rate{generator + window.index[w] * gg, s.n_defect * gg, gg,
-                                   window.weight[w], window.defect[w]};
-        double interpolated[MAX_GROUND * MAX_GROUND];
-        for (int64_t e = 0; e < gg; ++e) {
-            interpolated[e] = interpolate(rate, e);
-        }
-        invert_block(s.n_ground, tau, interpolated, blocks + b * gg);
+        invert_pixel(s, generator, tau, window, exact[static_cast<std::size_t>(b)],
+                     blocks + b * gg);
     });
 }
 
