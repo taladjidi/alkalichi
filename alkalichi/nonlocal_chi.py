@@ -756,8 +756,11 @@ def chi_map(
             pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
         n_threads: Host threads of the library solves (slab_solve and slab_fine_chi of the
-            method's library); on a radial grid capped at RADIAL_THREADS. "jax" ignores it.
-            The default is native.N_THREADS, one per CPU this process may run on.
+            method's library); on a radial grid capped at RADIAL_THREADS. On a
+            plane grid a "native" solve of fewer than 512^2 pixels (of the cell, or of
+            the window where it is solved alone) leaves the efficiency cores of Apple
+            silicon out. "jax" ignores it. The default is native.N_THREADS, one per CPU
+            this process may run on.
 
     Returns:
         chi on the window (on the fine window for a finer intensity), complex, the intensity's

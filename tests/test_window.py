@@ -72,6 +72,7 @@ WINDOW_ERROR = 1e-5  # of chi and delta: the default solve tolerance
 STATE_TOLERANCE = 1e-7  # of the solve whose delta is compared: at 1e-5 the whole cell's own delta is 4e-5 from "jax"'s
 GREEN_WINDOW, GREEN_WIDTH = 64, 8e-3  # pixels per side and m; 4 pixels per SOURCE_WAIST
 GREEN_ERROR = 1e-5  # the default solve tolerance; 6e-7 measured
+THREADS = 4  # pool threads of the thread-count test
 TWO_BEAMS = (-8e9, 2e9)  # Hz; detunings, as tests/test_two_beam_undersampling.py
 WEAK_POWER = 0.05  # W; of the narrow beam of the error test: far under saturation, where chi follows the flights alone
 ERROR_TOLERANCE = (
@@ -570,6 +571,19 @@ def test_residual_is_the_windows(method):
     assert _state_layout(medium, state.deviation) == "window"
     true = window_residuals(medium, intensity, np.asarray(state.deviation)).max()
     assert 0 < true <= WINDOW_SHARE * SOLVE_TOLERANCE
+
+
+def test_a_window_slab_is_bitwise_at_any_thread_count():
+    """The wall part's tasks and the column bands write the same bits on one thread as on several."""
+    medium, radius = plane_medium(WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    reference, state = chi_map(medium, intensity, method="native", n_threads=1)
+    assert _state_layout(medium, state.deviation) == "window"
+    chi, other = chi_map(medium, intensity, method="native", n_threads=THREADS)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(reference))
+    np.testing.assert_array_equal(
+        np.asarray(other.deviation), np.asarray(state.deviation)
+    )
 
 
 def _recorded_share(shares, solve_tolerance, reduced, tolerance, share):

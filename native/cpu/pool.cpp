@@ -22,6 +22,8 @@
 #include <utility>
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
+
+#include <string_view>
 #endif
 
 namespace {
@@ -73,20 +75,42 @@ int32_t usable_cores() {
         return static_cast<int32_t>(cores.size());
     }
 }
+
+// Every usable CPU: the kinds of cores are not told apart on Linux.
+int32_t fast_cores() { return usable_cpus(); }
 #else
+constexpr std::size_t KIND_NAME = 32; // bytes; "Performance" and "Efficiency" on the M3 Max
+
 // Every hardware thread: macOS has no CPU affinity mask.
 int32_t usable_cpus() { return static_cast<int32_t>(std::thread::hardware_concurrency()); }
 
-// sysctl hw.physicalcpu (Apple silicon has no SMT: every hardware thread); usable_cpus() if unread.
-int32_t usable_cores() {
+// The count `name` of sysctl; `unread` if it has none.
+int32_t sysctl_count(const char* name, int32_t unread) {
     int count = 0;
     std::size_t size = sizeof(count);
-    if (sysctlbyname("hw.physicalcpu", &count, &size, nullptr, 0) == 0 && count > 0) {
+    if (sysctlbyname(name, &count, &size, nullptr, 0) == 0 && count > 0) {
         return count;
     } else {
-        return usable_cpus();
+        return unread;
     }
 }
+
+// Apple silicon has no SMT: every hardware thread.
+int32_t usable_cores() { return sysctl_count("hw.physicalcpu", usable_cpus()); }
+
+// Apple silicon's second kind of cores where macOS names it "Efficiency"; 0 elsewhere.
+int32_t efficiency_cores() {
+    char name[KIND_NAME] = {};
+    std::size_t size = sizeof(name) - 1;
+    if (sysctlbyname("hw.perflevel1.name", name, &size, nullptr, 0) == 0 &&
+        std::string_view(name) == "Efficiency") {
+        return sysctl_count("hw.perflevel1.physicalcpu", 0);
+    } else {
+        return 0;
+    }
+}
+
+int32_t fast_cores() { return usable_cpus() - efficiency_cores(); }
 #endif
 
 // Pool workers at most, one per usable CPU; larger requests spawn and join their own threads (no
@@ -95,6 +119,9 @@ const int32_t MAX_THREADS = std::max(1, usable_cpus());
 
 // Pool::physical_cores, read once with MAX_THREADS.
 const int32_t PHYSICAL_CORES = std::clamp(usable_cores(), 1, MAX_THREADS);
+
+// Pool::performance_cores, read once with MAX_THREADS.
+const int32_t PERFORMANCE_CORES = std::clamp(fast_cores(), 1, MAX_THREADS);
 
 // How long a thread polls a word before it sleeps on it: jobs called back to back skip the wake.
 // NLSE native/cpu/pool.cpp:30 (9981ca3), timed: 2000 pauses took 32 us on Zen 2, 0.6 us on M3 Max.
@@ -328,3 +355,5 @@ bool Pool::try_run(int32_t n_threads, Body body, void* job) {
 int32_t Pool::max_threads() { return MAX_THREADS; }
 
 int32_t Pool::physical_cores() { return PHYSICAL_CORES; }
+
+int32_t Pool::performance_cores() { return PERFORMANCE_CORES; }

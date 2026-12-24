@@ -55,6 +55,12 @@ constexpr int64_t SWEEP_CHUNK = 2048;
 // threads, benchmarks/profiles/2026-12-23-cpu-sweeps.md).
 constexpr int64_t LONG_SWEEP_CHUNK = 16384;
 constexpr int64_t LONG_SWEEP = 8 * LONG_SWEEP_CHUNK; // at least 8 tasks
+// Pixels from which a solve runs on the efficiency cores too: below, its passes are too short to
+// repay waking them. Warm slabs on the M3 Max's 12 performance cores against all 16 (2026-12-24):
+// one beam 256^2 (68 121 pixels) 13.6 ms against 17.2, two beams 256^2 (65 536) 156 against 163,
+// two beams near resonance (202 621) and one beam 512^2 (267 289) alike, two beams 512^2 (262 144)
+// 1189 against 1134.
+constexpr int64_t EFFICIENCY_CORE_PIXELS = 512 * 512;
 // Doubles per cache line: 128 B on Apple M (sysctl hw.cachelinesize = 128 on the M3 Max), two lines
 // of x86-64's 64 B.
 constexpr int64_t CACHE_LINE = 16;
@@ -975,10 +981,19 @@ void add_results(const std::vector<ClassResult>& results, const std::vector<Lane
     }
 }
 
+// The threads of a solve: the call's, less the efficiency cores below EFFICIENCY_CORE_PIXELS. A
+// matrix convolution keeps them all: its lanes are whole classes, not short passes.
+int32_t solve_threads(const Slab& s, const ak_context& ctx) {
+    const int32_t threads = apply_threads(s, ctx);
+    return s.dense || s.pixels >= EFFICIENCY_CORE_PIXELS
+               ? threads
+               : std::min(threads, Pool::performance_cores());
+}
+
 // Every class, then chi; the slab's lock is held.
 ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
                 double* deviation, double* chi, ak_slab_report& report) {
-    const int32_t threads = apply_threads(s, ctx);
+    const int32_t threads = solve_threads(s, ctx);
     const std::vector<double>& drives = prepare_solve(s, ctx, p, threads, report);
     const int64_t stride = padded_stride(s.pixels);
     const int64_t n = s.n_ground * stride;

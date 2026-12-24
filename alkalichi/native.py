@@ -2386,7 +2386,8 @@ def slab_solve(
         restart: Krylov dimension.
         max_restarts: Restarts at most.
         initial: Previous deviation packed [V, g, P], or None to start from 0.
-        n_threads: Threads; clamped to [1, the pool's].
+        n_threads: Threads; clamped to [1, the pool's], less the efficiency cores of
+            Apple silicon on a plane slab of fewer than 512^2 pixels.
         overwrite: Write the deviation over initial's memory (one deviation less at the peak):
             initial itself if it is C-contiguous aligned float64, else the converted copy. Ignored
             without initial.

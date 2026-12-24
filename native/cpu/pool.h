@@ -33,6 +33,9 @@ class Pool {
     // distinct (package, core) ids of the affinity mask on Linux; max_threads() if the topology is
     // unread).
     static int32_t physical_cores();
+    // Those CPUs less the efficiency cores of Apple silicon (sysctl hw.perflevel1); max_threads()
+    // elsewhere.
+    static int32_t performance_cores();
 };
 
 // Runs f(item, thread_index) for item in [0, n_items). Threads take chunks of `chunk` items from an
