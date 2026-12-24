@@ -144,6 +144,12 @@ TWO_BEAM_DEFECT = (
 )  # W, m; radial.py DEFECT_WAIST at profile_radial.py's 0.1 W: it pumps the coarse block's nodes
 TWO_BEAM_ABSORPTION = 0.97  # power ratio of consecutive slabs
 TWO_BEAM_SLABS = 3  # slabs of the march: the cold one, then 2 warm
+STALL_MESH = {
+    "fluid_range": (1e3, 8e6),
+    "defect_range": (1e1, 2e7),
+    "points_per_decade": 4,
+    "n_velocity": 129,
+}  # W/m^2; a two-beam mesh too coarse for M interpolated from the node inverses
 # Even-to-odd coupling rank r of a fixture (test_native test_min_rank_between_fixtures)
 UNCOUPLED_RANK = 0  # no dipole: below MIN_RANK = 1 (native/cpu/checks.cpp)
 TWO_LEVEL_RANK = 1  # MIN_RANK

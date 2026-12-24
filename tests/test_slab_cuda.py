@@ -48,6 +48,7 @@ from conftest import (
     SKUPIN_CROSS_SECTION,
     SLAB_MAX_RESTART,
     SMALL_WINDOW,
+    STALL_MESH,
     SYNTHETIC_CHI_RTOL,
     SYNTHETIC_MULTIPLIER,
     SYNTHETIC_RATE_SCALE,
@@ -127,16 +128,20 @@ OWN_STATE_VELOCITIES = 5  # its Doppler nodes
 OWN_STATE_PIXELS = 128  # pixels per side of its window
 OWN_STATE_PITCH = 25e-6  # m
 OWN_STATE_DEFECT = (0.14, 60e-6)  # W, m; its defect beam
-POOR_POINT = (419.15, -1e9, 2e9)  # K, Hz, Hz from TWO_BEAM_REFERENCES
-POOR_MESH = {
-    "fluid_range": (1e3, 8e6),
-    "defect_range": (1e1, 2e7),
-    "points_per_decade": 4,
-    "n_velocity": 129,
-}  # W/m^2; a mesh too coarse for M interpolated from the node inverses
-POOR_GRID = (512, 16e-3)  # nodes, m radius
-POOR_FLUID = (5.0, 2.23e-3)  # W, m
-POOR_RING = (1.0, 1.25e-3, 0.15e-3)  # W, m, m; power, radius, half width
+POOR_POINT = (
+    419.15,
+    -1e9,
+    2e9,
+)  # K, Hz, Hz from TWO_BEAM_REFERENCES; with POOR_RING, a slab that raised with M from the node inverses alone (residual 4.4e-4, "native", Ryzen, 2026-12-24, at 1babbce's parent)
+POOR_GRID = (
+    512,
+    16e-3,
+)  # nodes, m outer radius: 7 waists of the fluid beam (16 / 2.23 = 7.2)
+POOR_RING = (
+    1.0,
+    1.25e-3,
+    0.15e-3,
+)  # W, m, m; power, radius, half width; the ring of STALL_RING (tests/test_two_beam_table.py) at 1 W
 FLOAT32_CALLS = 1.5  # operator calls of "float32" or "mixed" / those of "float64": the float32 rounding barely slows the GMRES
 
 
@@ -889,8 +894,8 @@ def test_radial_exhausted_refinements_raise(monkeypatch):
     ("solver", "calls"), [("mixed", FLOAT32_CALLS), ("float64", 1)]
 )
 def test_radial_classes_with_poor_node_inverses_converge(solver, calls, monkeypatch):
-    """Radial classes, solved together, converge where M from the node inverses alone raised (1babbce), and close on one call each (float32 rounding: a few more) from their own state: the coarse block, the start and delta = M y take the same M."""
-    table = build_two_beam_table(*POOR_POINT, **POOR_MESH)
+    """Radial classes, solved together, converge where M from the node inverses alone raised (1babbce), and close on one call each (float32 rounding: a few more) from their own state: the start and delta = M y take the same M."""
+    table = build_two_beam_table(*POOR_POINT, **STALL_MESH)
     medium = two_beam_medium(radial_grid(*POOR_GRID), table, default_transport(table))
     radius = medium.grid.r
     power, ring, half_width = POOR_RING
@@ -903,7 +908,7 @@ def test_radial_classes_with_poor_node_inverses_converge(solver, calls, monkeypa
         functools.partial(keep_solve, solutions, cuda.slab_solve, solver=solver),
     )
     solve = functools.partial(
-        chi_maps, medium, gaussian(radius, *POOR_FLUID), defect, method="cuda"
+        chi_maps, medium, gaussian(radius, POWER, WAIST), defect, method="cuda"
     )
     _, state = solve()
     solve(initial=state._replace(history=()))

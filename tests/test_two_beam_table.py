@@ -61,6 +61,7 @@ from conftest import (
     OFF_RESONANCE,
     OWNER_TEMPERATURE as TEMPERATURE,
     RETRY_RTOL,
+    STALL_MESH,
     WARM_CALL_SHARE,
     InterfaceOnly,
     contrast_error,
@@ -843,12 +844,6 @@ def test_strong_narrow_defect_converges(growth_table):
 
 
 STALL_POINT = (353.15, -2.5e9, 0.5e9)  # K, Hz, Hz from TWO_BEAM_REFERENCES
-STALL_MESH = {
-    "fluid_range": (1e3, 8e6),
-    "defect_range": (1e1, 2e7),
-    "points_per_decade": 4,
-    "n_velocity": 129,
-}  # W/m^2; a mesh too coarse for M interpolated from the node inverses
 STALL_CLASS = 85  # the only one of the 129 classes that raised with it
 STALL_GRID = (
     128,
