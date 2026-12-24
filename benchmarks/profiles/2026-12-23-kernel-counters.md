@@ -248,7 +248,56 @@ Measured gains first, then ceilings: the share of the time a lever could remove 
 | 2 | Near resonance: start from the slab before (`last`) | −25 % calls, −23 % solve time against quadratic; linear −15 % and −17 %; same error | measured | a rule that picks the start: quadratic stays best at −2.5 GHz, linear for two beams |
 | 3 | Two beams on the CPU: one basis read a step | Krylov sweeps 40 % of the busy samples | ceiling | done otherwise: two steps a read and longer pool tasks, warm slab −15 to −24 % ([cpu-sweeps](2026-12-23-cpu-sweeps.md)) |
 | 4 | One beam on the CPU: vectorised sums in `project_row` | warm slab −5 % (256²) and −10 % (512²) | measured | done |
-| 5 | Metal: a parallel sum in `coefficients` | 6 to 9 % of the GPU time | ceiling | a compensated sum over SIMD groups; lever 1 removes the kernel with two beams |
-| 6 | CPU, small grids: threads that wait | 8.8 of 16 threads work at one256, 7.3 at trapped256; 15 to 22 % of the busy samples poll | ceiling | longer or fewer parallel passes; no design tried |
+| 5 | Metal: a parallel sum in `coefficients` | GPU time of a warm slab −5 to −8 % with one lane; the slab time on default lanes moves less than its noise | measured | done ([below](#levers-5-and-6-2026-12-24)) |
+| 6 | CPU, small grids: threads that wait | warm slab at 256², one beam: −19 % (wall part in parallel), then −15 to −25 % (no efficiency cores) | measured | done ([below](#levers-5-and-6-2026-12-24)) |
 
 Large but without a lever yet: `columns` on Metal (36 to 39 % with one beam, bound by instructions) and the dense LU kernels of the tables (58 and 71 % of the busy samples).
+
+## Levers 5 and 6 (2026-12-24)
+
+Same march and machine as above, medians of the warm slabs, two alternated rounds, the operator calls equal within the march's own spread. Rounds are given apart where they differ: the machine drifts by up to 10 % between them.
+
+**Metal, `coefficients`, `start_scale`, `next_order`** (5074c02 → 6dbc3ac). One thread read the partial sums, one cache line after another. The 32 lanes of a SIMD group now sum every 32nd term each, compensated, and add their sums pairwise.
+
+| Case | GPU ms, one lane | Slab ms, default lanes |
+|---|---|---|
+| one256 | 7.39, 7.40 → 6.85, 6.81 | 12.8, 11.4 → 12.9, 10.9 |
+| near256 | 95.7, 97.6 → 91.3, 91.0 | 123.6, 114.5 → 113.5, 116.8 |
+| one512 | 35.7, 36.1 → 34.3, 34.0 | 48.3, 46.3 → 45.9, 44.9 |
+
+Accuracy: against float64 sums of 1 to 640 terms the kernels are within 1e-7. A 128² solve sums 36 chunks, so `test_float32_floor_at_tolerance_1e6` covers more than one term a lane (a sum cut to one term a lane fails it).
+
+**CPU, the wall part** (5074c02 → ed1e7c4). A trace of the pool showed `wall_component` alone on the calling thread between two passes: 4.8 of the 21.7 ms of a one256 slab. It now runs beside the column bands.
+
+**CPU, the efficiency cores** (ed1e7c4 → 7e189e9). Waking all 16 threads took 17 to 34 µs a pass, 12 threads mostly 1 to 2 µs. Plane slabs of fewer than 512² solved pixels now leave the 4 efficiency cores out. "Solved pixels" counts the window or the whole cell, whichever is solved.
+
+| Case | Solved pixels | Wall part, 16 threads, ms (mean) | Efficiency cores left out, ms (rounds) |
+|---|---|---|---|
+| one128 | 50 613 | not reduced | 18.4, 14.4 → 12.9, 12.0 |
+| one256 | 68 121 | 21.2 → 17.2 | 20.0, 15.7 → 15.0, 13.4 |
+| trapped256 | 51 101 | not timed | 290, 292 → 254, 261 |
+| two256 | 65 536 | not timed | 184, 161 → 170, 156 |
+| near256 | 202 621 | 584 → 570 | 671, 566 → 625, 579 |
+| one512 | 267 289 | 59.2 → 52.5 | not capped |
+| two512 | 262 144 | not timed | not capped: 1134 ms on 16 threads, 1189 on 12 |
+
+Table builds take as long on 12 threads as on 16 (trapped 128 to 136 ms, two beams 7.3 to 7.9 s), so `native.N_THREADS` stays one per CPU.
+
+**The defaults, timed again** (`2026-12-23-defaults.py`, M3 Max, two alternated rounds, 5074c02 → 7e189e9): whole `chi_map` and `chi_maps` calls, a march slab the median of slabs 5 to 10.
+
+| Slab | Method | March slab, ms | First slab, ms |
+|---|---|---|---|
+| one beam, 128² | native | 10.2, 11.7 → 9.3, 8.7 | 39.8, 44.8 → 39.6, 33.6 |
+| one beam, 256² | native | 16.1, 17.1 → 11.7, 11.5 | 156, 144 → 126, 140 |
+| one beam, 512² | native | 47.7, 45.2 → 39.9, 39.7 | 310, 316 → 283, 281 |
+| two beams, 128² | native | 23.5, 24.4 → 23.5, 20.9 | 48.7, 54.5 → 44.6, 44.7 |
+| two beams, 256² | native | 111, 113 → 113, 114 | 176, 181 → 177, 176 |
+| two beams, 512² | native | 516, 529 → 519, 515 | 705, 663 → 686, 663 |
+| one beam, 128² | metal | 3.15, 3.42 → 3.17, 3.03 | 24.0, 24.3 → 23.3, 23.2 |
+| one beam, 256² | metal | 7.83, 7.71 → 7.85, 7.83 | 67.4, 65.8 → 71.0, 66.0 |
+| one beam, 512² | metal | 36.7, 39.2 → 35.0, 34.4 | 213, 212 → 193, 196 |
+| two beams, 128² | metal | 8.19, 8.29 → 8.44, 8.10 | 26.1, 26.2 → 27.4, 26.5 |
+| two beams, 256² | metal | 23.9, 23.8 → 24.2, 23.6 | 53.0, 53.9 → 55.1, 53.1 |
+| two beams, 512² | metal | 107, 107 → 106, 106 | 148, 145 → 140, 142 |
+
+The CPU gains with one beam (−30 % at 256², −14 % at 512²), not with two at 256² and 512². Metal gains at 512² only: −9 % with one beam, 1 % with two.
