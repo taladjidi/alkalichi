@@ -488,6 +488,30 @@ bool solve_radial(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, 
     return r.residual <= p.tolerance;
 }
 
+// Frees the slab's pixel inverses on scope exit, a throw included.
+struct PixelInversesScope {
+    CudaSlab& s;
+    explicit PixelInversesScope(CudaSlab& slab) : s(slab) {}
+    PixelInversesScope(const PixelInversesScope&) = delete;
+    PixelInversesScope& operator=(const PixelInversesScope&) = delete;
+    ~PixelInversesScope() { s.pixel_inverses = {}; }
+};
+
+// Every class of the prepared slab; returns whether every class meets the tolerance. The pixel
+// inverses end here: the readout has no M.
+bool solve_deviation(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
+                     StageClock& clock, const double* initial, double* deviation,
+                     ak_slab_report& report) {
+    const PixelInversesScope scope(s);
+    if (s.radial != nullptr) {
+        return solve_radial(s, ctx, p, clock, initial, deviation, report);
+    } else if (ctx.precision == AK_F64) {
+        return solve_classes<double>(s, ctx, p, clock, initial, deviation, report);
+    } else {
+        return solve_classes<float>(s, ctx, p, clock, initial, deviation, report);
+    }
+}
+
 // Every class, then chi; the slab's lock is held.
 ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
                 double* deviation, double* chi, ak_slab_report& report) {
@@ -497,15 +521,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     const ProblemTables tables(s, p, stream);
     upload_drives(s, p.thermal, stream);
     report.tau = prepare_solve(s, ctx, tables);
-    bool met = false;
-    if (s.radial != nullptr) {
-        met = solve_radial(s, ctx, p, clock, initial, deviation, report);
-    } else if (ctx.precision == AK_F64) {
-        met = solve_classes<double>(s, ctx, p, clock, initial, deviation, report);
-    } else {
-        met = solve_classes<float>(s, ctx, p, clock, initial, deviation, report);
-    }
-    s.pixel_inverses = {}; // the readout has no M
+    const bool met = solve_deviation(s, ctx, p, clock, initial, deviation, report);
     clock.mark(STAGE_READOUT);
     read_chi(s, stream, tables, p.n_readouts, deviation, chi);
     clock.mark(STAGE_END);
