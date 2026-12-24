@@ -301,3 +301,16 @@ Table builds take as long on 12 threads as on 16 (trapped 128 to 136 ms, two bea
 | two beams, 512² | metal | 107, 107 → 106, 106 | 148, 145 → 140, 142 |
 
 The CPU gains with one beam (−30 % at 256², −14 % at 512²), not with two at 256² and 512². Metal gains at 512² only: −9 % with one beam, 1 % with two.
+
+**The Ryzen 3 4100** (same script with `"native"`, 8 threads, Linux 7.3.10, 5074c02 → 1ffc374, whose code is 7e189e9's). There are no efficiency cores to leave out, so only the wall part can gain. Four alternated rounds; one run of each build was disturbed (42.7 and 43.0 ms at 128² with one beam, a slab the change does not reach, against 37.3 to 38.9 ms in the others) and is left out.
+
+| Slab | March slab, ms | First slab, ms |
+|---|---|---|
+| one beam, 128² | 37.3, 37.6, 37.4 → 37.7, 38.9, 37.4 | 141, 142, 142 → 143, 146, 141 |
+| one beam, 256² | 54.4, 54.5, 54.4 → 45.0, 45.3, 45.9 | 520, 513, 518 → 486, 481, 483 |
+| one beam, 512² | 198, 197, 199 → 181, 177, 179 | 1183, 1179, 1168 → 1099, 1092, 1095 |
+| two beams, 128² | 81.3, 90.2, 90.1 → 89.0, 90.8, 90.5 | 176, 185, 184 → 182, 185, 186 |
+| two beams, 256² | 551, 575, 574 → 571, 559, 559 | 793, 830, 840 → 827, 831, 794 |
+| two beams, 512² | 2685, 2683, 2699 → 2695, 2701, 2686 | 3390, 3364, 3388 → 3383, 3397, 3401 |
+
+With one beam a march slab gains 17 % at 256² and 10 % at 512², a first slab 7 % at both. Two beams, with no wall, do not change.
