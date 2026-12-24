@@ -314,3 +314,16 @@ The CPU gains with one beam (−30 % at 256², −14 % at 512²), not with two a
 | two beams, 512² | 2685, 2683, 2699 → 2695, 2701, 2686 | 3390, 3364, 3388 → 3383, 3397, 3401 |
 
 With one beam a march slab gains 17 % at 256² and 10 % at 512², a first slab 7 % at both. Two beams, with no wall, do not change.
+
+**The RTX 3050** (same script with `"cuda"`, its host the Ryzen, driver 620.70.10, fad97c1 → e8502ac, whose code is 7e189e9's). Three alternated rounds.
+
+| Slab | March slab, ms | First slab, ms |
+|---|---|---|
+| one beam, 128² | 9.91, 9.85, 9.85 → 9.95, 9.94, 9.96 | 30.8, 30.5, 30.6 → 30.7, 30.7, 30.5 |
+| one beam, 256² | 13.5, 13.4, 13.4 → 13.4, 13.5, 13.4 | 577, 574, 572 → 328, 323, 332 |
+| one beam, 512² | 34.2, 34.2, 34.3 → 33.9, 34.0, 34.4 | 1040, 1047, 1045 → 601, 586, 607 |
+| two beams, 128² | 28.6, 28.4, 28.4 → 28.6, 28.6, 28.5 | 75.2, 74.8, 74.7 → 75.4, 75.0, 75.1 |
+| two beams, 256² | 95.6, 95.6, 95.6 → 95.8, 96.0, 95.7 | 148, 148, 148 → 148, 148, 148 |
+| two beams, 512² | 369, 369, 369 → 365, 365, 366 | 447, 446, 448 → 446, 445, 447 |
+
+The first slab with one beam gains 43 % at 256² and 512²: the wall setup folded by mirror symmetry (`2026-12-23-wall-setup.md`). March slabs move by 1 % at most. The box had a new kernel and driver since the older `"cuda"` timings, so only the two sides of this table compare.

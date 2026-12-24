@@ -160,7 +160,7 @@ None of them was repeated at the current default, $\sigma_\mathrm{vc}$ = 1.0e-18
 #### Slab times
 
 A whole {func}`~alkalichi.nonlocal_chi.chi_map` call (`chi_maps` with two beams) at the defaults, $\chi$ on the host included, in a 12.8 mm window: the
-ranges are two runs, three on the Ryzen, four on the RTX 3050, each the best of three marches of 10 slabs at fad97c1
+ranges are two runs, three on the Ryzen and the RTX 3050, each the best of three marches of 10 slabs
 ([profile](https://github.com/taladjidi/alkalichi/blob/90e97e8e1e4d09bdaa09607f750e06ba7b2b606c/benchmarks/profiles/2026-12-23-defaults.md)).
 
 - One beam: 5 W at −2.5 GHz, waist 2.23 mm, 6 velocity classes. Two beams: that beam at −3.64 GHz with a defect of 0.14 W,
@@ -169,9 +169,8 @@ ranges are two runs, three on the Ryzen, four on the RTX 3050, each the best of 
   [quadratic extrapolation](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/profiles/2026-12-12-plane-metal-profile.md)
   of the last three slabs with one beam, the linear one of the last two with two beams.
 - The first slab starts from zero, on a new medium in a process that has already compiled. With one beam at 256² and 512², `"native"` and `"cuda"` solve the window alone, and the
-  first slab of a medium also forms the flights that meet the wall: 0.08 and 0.12 s on the M3 Max, 0.31 and 0.61 s with `"cuda"` (`benchmarks/profiles/2026-12-23-wall-setup.md`).
-  The `"cuda"` rows were timed when it took 0.60 and 1.0 s: since then the first slab went from 730 to 380 ms at 256² and from 1.15 to 0.76 s at 512².
-- The M3 Max and the Ryzen `"native"` rows were timed later, at 7e189e9 and at 1ffc374, which has the same code (`benchmarks/profiles/2026-12-23-kernel-counters.md`, "Levers 5 and 6").
+  first slab of a medium also forms the flights that meet the wall: 0.08 and 0.12 s on the M3 Max, about four fifths of that slab with `"cuda"` (`benchmarks/profiles/2026-12-23-wall-setup.md`).
+- The M3 Max rows were timed at 7e189e9, the Ryzen's and the RTX 3050's at 1ffc374 and e8502ac, which have the same code (`benchmarks/profiles/2026-12-23-kernel-counters.md`, "Levers 5 and 6").
 
 | Machine | `method=` | Beams | March slab, 128², 256², 512² | First slab, 128², 256², 512² |
 |---|---|---|---|---|
@@ -181,8 +180,8 @@ ranges are two runs, three on the Ryzen, four on the RTX 3050, each the best of 
 | M3 Max | `"metal"` | two | 8.1–8.4 ms; 23.6–24.2 ms; 106 ms | 26.5–27.4 ms; 53.1–55.1 ms; 140–142 ms |
 | Ryzen 3 4100 | `"native"` | one | 37.4–38.9 ms; 45.0–45.9 ms; 177–181 ms | 141–146 ms; 481–486 ms; 1.09–1.10 s |
 | Ryzen 3 4100 | `"native"` | two | 89.0–90.8 ms; 559–571 ms; 2.69–2.70 s | 182–186 ms; 794–831 ms; 3.38–3.40 s |
-| RTX 3050 | `"cuda"` | one | 9.9–10.3 ms; 13.4–14.0 ms; 34.0–34.1 ms | 30.6–31.3 ms; 566–741 ms; 1.16–1.58 s |
-| RTX 3050 | `"cuda"` | two | 28.4–28.7 ms; 95.5–95.6 ms; 372 ms | 74.5–75.7 ms; 148 ms; 447–449 ms |
+| RTX 3050 | `"cuda"` | one | 9.9–10.0 ms; 13.4–13.5 ms; 33.9–34.4 ms | 30.5–30.7 ms; 323–332 ms; 586–607 ms |
+| RTX 3050 | `"cuda"` | two | 28.5–28.6 ms; 95.7–96.0 ms; 365–366 ms | 75.0–75.4 ms; 148 ms; 445–447 ms |
 
 `"jax"` takes 3.4 s and 47 s for a cold one-beam slab at 128² and 512² where `"native"` took 0.35 s and 5.0 s (M3 Max, 76843cf: 19 classes,
 8 populations, tolerance 10⁻⁶; [README](https://github.com/taladjidi/alkalichi/blob/c292381b6b0501ed5c5b0b261a1598d98f2c083f/benchmarks/README.md) "Tier-2 slab stages").
