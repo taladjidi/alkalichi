@@ -210,6 +210,15 @@ for every later `uv run`, or run `uv run --no-sync`: `uv run` rebuilds the packa
 `ALKALICHI_CUDA` changes, and without it the rebuild drops the CUDA library, so
 `method="cuda"` raises `ValueError`.
 
+That holds for a checkout. When another project installs alkalichi from git, uv keeps the
+first build of a commit and reuses it whatever these variables say, even with
+`--reinstall-package` (uv 0.11.31 and 0.14.0). If that build had no CUDA library, export the
+variables and, after `uv sync`, run this in each environment (the cached build stays as it was):
+
+```bash
+uv sync --no-cache --reinstall-package alkalichi
+```
+
 The state of `method="cuda"` stays on the GPU: its `deviation` and `history` are
 `alkalichi.cuda.DeviceArray`s, which `np.asarray` copies to the host (they cannot be
 copied or pickled as they are). The extrapolated start is formed on the GPU and the
