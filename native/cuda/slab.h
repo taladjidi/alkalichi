@@ -87,12 +87,57 @@ template <class T> struct Blocks {
     Device<T> generator, outside, inverse, inverse_outside;
 };
 
+// The window pixels of a slab of two intensity axes whose M is the inverse of their own S
+// (native/cpu/slab_tables.h PixelInverses): the cells of every class, set by finish_prepare, and
+// the blocks of the classes invert_pixels last served. Empty on any other slab.
+struct DevicePixelInverses {
+    std::vector<int32_t> cell; // [Wx][Wy] the pixel's cell among those the window uses
+    int64_t cells = 0;         // table cells the window uses
+    std::vector<uint8_t> poor; // [V][cells] 1: the cell's pixels take their own M
+    int64_t first = 0;         // the first class served
+    int64_t count = 0;         // blocks in use; 0: M is interpolated everywhere
+    int64_t capacity = 0;      // blocks allocated
+    Device<int32_t> slot;      // [classes][Wx][Wy] the pixel's block, -1: M is interpolated
+    Device<double> wide;       // [g][g][capacity] column-major
+    Device<float> narrow;      // wide rounded to float32
+};
+
+// The pixels of a class (or, radial, of every class) with their own M, as a kernel reads them:
+// entry e of block b at entries[e stride + b], so that neighbouring pixels read neighbouring
+// values.
+template <class T> struct PixelBlocks {
+    const int32_t* slot = nullptr; // [Wx][Wy] a class, null: every pixel interpolates M
+    const T* entries = nullptr;    // [g][g][stride]
+    int64_t stride = 0;
+};
+
+// The block of window pixel w's own M, -1 when M is interpolated (or w < 0).
+template <class T> __device__ int64_t own_slot(const PixelBlocks<T>& own, int64_t w) {
+    return w >= 0 && own.slot != nullptr ? own.slot[w] : -1;
+}
+
+// out = M in, M the block `slot`; row by row, each sum in a register.
+template <int G, class T>
+__device__ void matvec_own(int64_t g_, const PixelBlocks<T>& own, int64_t slot, const T* in,
+                           T* out) {
+    const int64_t g = width<G>(g_);
+    for (int64_t i = 0; i < g; ++i) {
+        const T* entry = own.entries + i * own.stride + slot;
+        T sum = T(0);
+        for (int64_t j = 0; j < g; ++j) {
+            sum += entry[j * g * own.stride] * in[j];
+        }
+        out[i] = sum;
+    }
+}
+
 // Class v's blocks on the device in T (as native/cpu/slab_tables.h class_at).
 template <class T> struct ClassArrays {
     const T* generator; // [n_nodes][n_defect][g][g]
     const T* inverse;   // [n_nodes][n_defect][g][g]
     const T* outside;
     const T* inverse_outside;
+    PixelBlocks<T> own;
 };
 
 // A cuFFT plan, destroyed with its owner.
@@ -127,6 +172,7 @@ struct CudaSlab : SlabTables {
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
+    DevicePixelInverses pixel_inverses;
     // ak_slab_solve's drive_table [V][n_nodes][n_defect][g] in both precisions and the p_th it was
     // formed for, kept for the next solve (solve.cu upload_drives)
     Device<double> wide_drive;
@@ -155,7 +201,8 @@ ak_status check_device_context(const ak_context* ctx, bool solve);
 void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* intensity);
 // After the stream's work (the lookup): the inverses of the nodes the window reads (window_nodes,
 // invert_window, as the CPU and Metal libraries) on min(ctx.n_threads, the pool's) host threads,
-// then their device copies in both precisions; the other nodes keep an earlier tau's, or 0.
+// then their device copies in both precisions; the other nodes keep an earlier tau's, or 0. With
+// two intensity axes, then the cells whose interpolated M is poor (find_poor_cells).
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
@@ -172,7 +219,13 @@ void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
 // what tau weighs instead of the intensity; table (drive_table) and strength on the device; after
 // lookup_nodes.
 void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* table, double* strength);
-// Class v's blocks in T on the device.
+// s.pixel_inverses.cell from the window's node_index, and .poor from the device's S and M at the
+// nodes (slab_pixel.h poor_cell), no class served yet; waits for the stream.
+void find_poor_cells(CudaSlab& s, cudaStream_t stream, double tau, std::vector<int32_t> node_index);
+// The own M of the pixels in the poor cells of `classes` classes from class `first` on, in float64
+// on the device (native/cpu/slab_tables.h invert_pixels); nothing where no cell is poor.
+void invert_pixels(CudaSlab& s, cudaStream_t stream, double tau, int64_t first, int64_t classes);
+// Class v's blocks in T on the device; its own-pixel blocks if invert_pixels served it last.
 template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v);
 // out = A M (scale y); stores x = M (scale y) in `stored` (not null). Marks the three passes on
 // `clock` as stages 0, 1, 2 (AK_SLAB_STAGES).

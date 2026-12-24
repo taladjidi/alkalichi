@@ -14,11 +14,6 @@
 namespace {
 
 constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_window
-// Largest |(1 - tau S) M - 1|_F of an interpolated M at its cell's midpoint (invert_pixels). GMRES
-// steps with M exact above 0.3 equal those with M exact everywhere within 4 % on seven two-beam
-// slabs, 0 to 7 % of the pixels exact; above 0.1, up to 21 % for no fewer steps.
-constexpr double POOR_INVERSE = 0.3;
-constexpr double MIDPOINT = 0.5;
 
 // 0 = I_0 < I_1 < ... < I_(n-1) finite, as pumping.py interpolation_weights assumes; NaN fails.
 bool nodes_valid(const double* nodes, int64_t n_nodes) {
@@ -235,28 +230,6 @@ void invert_block(int64_t g, double tau, const double* src, double* dst) {
     }
 }
 
-// |(1 - tau S) M - 1|_F with S and M interpolated at the midpoint of the cell of flat node `node`,
-// from class tables of S and of M at the nodes.
-double midpoint_error(const SlabTables& s, const double* generator, const double* inverse,
-                      double tau, int64_t node) {
-    const int64_t g = s.n_ground, gg = g * g, along = s.n_defect * gg;
-    const Corners<double> rate{generator + node * gg, along, gg, MIDPOINT, MIDPOINT};
-    const Corners<double> m{inverse + node * gg, along, gg, MIDPOINT, MIDPOINT};
-    double column[MAX_GROUND], pumped[MAX_GROUND];
-    double squares = 0.0;
-    for (int64_t j = 0; j < g; ++j) {
-        for (int64_t i = 0; i < g; ++i) {
-            column[i] = interpolate(m, j * g + i);
-        }
-        matvec_bilinear<0>(g, rate, column, pumped);
-        for (int64_t i = 0; i < g; ++i) {
-            const double error = column[i] - tau * pumped[i] - (i == j ? 1.0 : 0.0);
-            squares += error * error;
-        }
-    }
-    return std::sqrt(squares);
-}
-
 // dst = (1 - tau S)^-1 of window pixel w, S interpolated from the class table `generator`.
 void invert_pixel(const SlabTables& s, const double* generator, double tau,
                   const WindowLookup& window, int64_t w, double* dst) {
@@ -339,8 +312,9 @@ void invert_pixels(const SlabTables& s, int64_t v, double tau, const WindowLooku
     out.slot.assign(static_cast<std::size_t>(pixels), -1);
     for (int64_t w = 0; w < pixels; ++w) {
         std::optional<bool>& cell = poor[static_cast<std::size_t>(window.index[w])];
-        if (!cell.has_value()) { // a NaN error is poor
-            cell = !(midpoint_error(s, generator, inverse, tau, window.index[w]) <= POOR_INVERSE);
+        if (!cell.has_value()) {
+            const int64_t at = window.index[w] * gg;
+            cell = poor_cell<0>(s.n_ground, generator + at, inverse + at, s.n_defect * gg, tau);
         }
         if (*cell) {
             out.slot[static_cast<std::size_t>(w)] = static_cast<int32_t>(exact.size());

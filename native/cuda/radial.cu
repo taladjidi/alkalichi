@@ -66,6 +66,8 @@ template <class T> struct RadialArgs {
     const int32_t* rows;    // [P] box pixel (HODLR row)
     const int32_t* windows; // [P] window pixel
     const T* inverse;       // [V][...][g][g] M at the nodes
+    PixelBlocks<T> own;     // slot [V][window]
+    int64_t window;         // Wx Wy
     const T* generator;     // S at the nodes
     const T* einv;          // [V][z][z] column-major E^-1, z = g p
     T* basis;               // [V][restart + 1][g][P]
@@ -110,6 +112,18 @@ __device__ void node_matvec(const Nodes& nd, const T* table, int64_t n, int64_t 
         matvec_bilinear<G>(nd.g, c, in, out);
     } else {
         matvec_between<G>(nd.g, a0, static_cast<T>(nd.weight[w]), in, out);
+    }
+}
+
+// xv = M in of class v at window pixel w: the pixel's own or the interpolated M.
+template <int G, class T>
+__device__ void precondition_node(const RadialArgs<T>& a, int64_t v, int64_t w, const T* in,
+                                  T* xv) {
+    const int64_t slot = own_slot(a.own, v * a.window + w);
+    if (slot >= 0) {
+        matvec_own<G>(a.nodes.g, a.own, slot, in, xv);
+    } else {
+        node_matvec<G>(a.nodes, a.inverse, a.nodes.terms.n_base, v, w, in, xv);
     }
 }
 
@@ -169,7 +183,7 @@ template <int G, class T> __global__ void pixels_kernel(RadialArgs<T> a, int32_t
         }
     }
     const int64_t w = a.windows[p];
-    node_matvec<G>(a.nodes, a.inverse, a.nodes.terms.n_base, v, w, in, xv);
+    precondition_node<G>(a, v, w, in, xv);
     node_matvec<G>(a.nodes, a.generator, a.nodes.n_defect, v, w, xv, pv);
     T* out = a.field + a.rows[p] * a.ncol + v * g;
     const bool driven = mode == PHASE_RESIDUAL && a.correction == 0;
@@ -496,7 +510,7 @@ __global__ void form_block_kernel(RadialArgs<T> a, const T* diagonal, int64_t le
     if (threadIdx.x == 0) {
         T unit[G > 0 ? G : MAX_GROUND] = {}, xv[G > 0 ? G : MAX_GROUND], pv[G > 0 ? G : MAX_GROUND];
         unit[column / p] = T(1);
-        node_matvec<G>(a.nodes, a.inverse, a.nodes.terms.n_base, v, a.windows[q], unit, xv);
+        precondition_node<G>(a, v, a.windows[q], unit, xv);
         node_matvec<G>(a.nodes, a.generator, a.nodes.n_defect, v, a.windows[q], xv, pv);
         for (int64_t c = 0; c < g; ++c) {
             xs[c] = xv[c];
@@ -736,7 +750,7 @@ Nodes nodes_of(const CudaSlab& s) {
 template <class T>
 RadialArgs<T> radial_args(const CudaSlab& s, const Radial& r, Workspace<T>& w,
                           const ak_slab_problem& p) {
-    const Blocks<T>& b = arithmetic<T>(s).blocks;
+    const ClassArrays<T> k = device_class<T>(s, 0);
     RadialArgs<T> a{};
     a.pixels = s.pixels;
     a.classes = s.n_velocity;
@@ -752,8 +766,10 @@ RadialArgs<T> radial_args(const CudaSlab& s, const Radial& r, Workspace<T>& w,
     a.state = w.state.get();
     a.rows = s.box_of.get();
     a.windows = r.device_windows.get();
-    a.inverse = b.inverse.get();
-    a.generator = b.generator.get();
+    a.inverse = k.inverse;
+    a.own = k.own;
+    a.window = s.window_x * s.window_y;
+    a.generator = k.generator;
     a.einv = w.einv.get();
     a.basis = w.basis.get();
     a.qv = w.qv.get();
@@ -1116,6 +1132,7 @@ RadialResult radial_solve(CudaSlab& s, cudaStream_t stream, StageClock& clock,
     Workspace<T>& w = ready_workspace<T>(s, r, p.restart, stream);
     const int64_t n = s.n_ground * s.pixels;
     const std::vector<double> reference = fill_drives<T>(s, stream, r, w, wide_drive, tau);
+    invert_pixels(s, stream, tau, 0, s.n_velocity);
     if (initial != nullptr) {
         warm_starts<T>(s, stream, tau, initial, r.scales.get(), w.y.get());
     }

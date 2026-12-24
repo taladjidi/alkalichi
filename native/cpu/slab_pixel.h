@@ -22,6 +22,12 @@
 // its products stay bit for bit what they were (floating-point contraction follows the expression's
 // form).
 
+// Largest |(1 - tau S) M - 1|_F of an interpolated M at its cell's midpoint (poor_cell). GMRES
+// steps with M exact above 0.3 equal those with M exact everywhere within 4 % on seven two-beam
+// slabs, 0 to 7 % of the pixels exact; above 0.1, up to 21 % for no fewer steps.
+constexpr double POOR_INVERSE = 0.3;
+constexpr double MIDPOINT = 0.5;
+
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {
     switch (g) {
@@ -205,6 +211,29 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, T* v
     } else {
         small_getrs(static_cast<int>(g), 1, a, pivots, values);
     }
+}
+
+// Whether |(1 - tau S) M - 1|_F exceeds POOR_INVERSE (or is NaN) with S and M interpolated at the
+// midpoint of the cell whose first node has the blocks generator and inverse, `along` as Corners.
+template <int G>
+AK_HOST_DEVICE inline bool poor_cell(int64_t g_, const double* generator, const double* inverse,
+                                     int64_t along, double tau) {
+    const int64_t g = width<G>(g_), gg = g * g;
+    const Corners<double> rate{generator, along, gg, MIDPOINT, MIDPOINT};
+    const Corners<double> m{inverse, along, gg, MIDPOINT, MIDPOINT};
+    double column[G > 0 ? G : MAX_GROUND], pumped[G > 0 ? G : MAX_GROUND];
+    double squares = 0.0;
+    for (int64_t j = 0; j < g; ++j) {
+        for (int64_t i = 0; i < g; ++i) {
+            column[i] = interpolate(m, j * g + i);
+        }
+        matvec_bilinear<G>(g, rate, column, pumped);
+        for (int64_t i = 0; i < g; ++i) {
+            const double error = column[i] - tau * pumped[i] - (i == j ? 1.0 : 0.0);
+            squares += error * error;
+        }
+    }
+    return !(std::sqrt(squares) <= POOR_INVERSE);
 }
 
 // values = (1 - tau S) values, S the pixel's interpolated generator: M^-1 where M is the pixel's

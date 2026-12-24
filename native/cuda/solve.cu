@@ -409,6 +409,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         double* delta = deviation + v * n;
         clock.mark(STAGE_SETUP);
+        invert_pixels(s, stream, report.tau, v, 1);
         form_start(stream, starts, initial != nullptr ? initial + v * n : nullptr, order);
         const bool zero = initial == nullptr && order == 0; // a cold class: no start to check
         T* x = nullptr;
@@ -504,6 +505,7 @@ ak_status solve(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p, co
     } else {
         met = solve_classes<float>(s, ctx, p, clock, initial, deviation, report);
     }
+    s.pixel_inverses = {}; // the readout has no M
     clock.mark(STAGE_READOUT);
     read_chi(s, stream, tables, p.n_readouts, deviation, chi);
     clock.mark(STAGE_END);

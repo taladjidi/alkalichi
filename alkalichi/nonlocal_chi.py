@@ -1289,7 +1289,8 @@ def chi_maps(
     window pixel and n_s^2 x 4 B per pixel where interpolating fails, plus the float64
     copy of one class on the host), on a radial grid one set over all classes. "cuda"
     holds the node tables in float64 on the GPU, its state there and, per class, chi_map's
-    "cuda" Krylov basis and transform box.
+    "cuda" Krylov basis and transform box, and until the readout the pixel inverses of one
+    class (all classes on a radial grid): n_s^2 x 12 B per pixel where interpolating fails.
 
     Args:
         medium: Precomputed two-beam medium.

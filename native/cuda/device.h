@@ -13,7 +13,8 @@
 // CUDA plumbing of _alkalichi_cuda: failures as exceptions caught at the C ABI (slab.cu,
 // solve.cu), device and pinned buffers, launch sizes.
 
-constexpr int THREADS = 256; // threads per block of every kernel: 8 warps
+constexpr int THREADS = 256; // threads per block of every kernel but own_inverses_kernel: 8 warps
+constexpr int64_t SHARED_BYTES = 48 * 1024; // shared memory of a block at most (CUDA C++ guide)
 
 // A CUDA or cuFFT failure, thrown by check() and turned into its ak_status at the C ABI.
 struct Failure {

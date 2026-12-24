@@ -4,6 +4,7 @@
 #include "slab.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include "alkalichi/cuda.h"
@@ -171,6 +172,7 @@ void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* inten
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
+    s.pixel_inverses = {};
     std::vector<int32_t> index(static_cast<std::size_t>(s.window_x * s.window_y));
     upload(index.data(), s.device.node_index.get(), std::ssize(index), stream); // after the lookup
     const std::vector<int64_t> window = window_nodes(s, index);
@@ -180,6 +182,9 @@ void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
            std::ssize(s.inverse_outside), stream);
     upload(s.narrow.blocks.inverse_outside.get(), narrowed(s.inverse_outside).data(),
            std::ssize(s.inverse_outside), stream);
+    if (s.n_defect > 1 && !s.weights) {
+        find_poor_cells(s, stream, tau, std::move(index));
+    }
 }
 
 extern "C" AK_EXPORT ak_status ak_slab_create(const ak_slab_medium* medium, ak_slab* out) {

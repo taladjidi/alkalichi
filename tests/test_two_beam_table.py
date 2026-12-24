@@ -899,6 +899,7 @@ def stalled_slab():
     [
         pytest.param("native", marks=needs_native),
         pytest.param("metal", marks=needs_metal),
+        pytest.param("cuda", marks=needs_cuda),
     ],
 )
 def test_class_with_poor_node_inverses_converges(stalled_slab, method, monkeypatch):

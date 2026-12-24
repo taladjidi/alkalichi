@@ -3,7 +3,11 @@
 // the per-pixel arithmetic shared with the CPU library (native/cpu/slab_pixel.h). The operator's
 // kernels are templated on the real type T of their arithmetic: double, or float for the float32
 // solve (tables, multiplier and box in float32, no reduced-precision matrix unit: plain FMA).
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "slab.h"
@@ -15,6 +19,10 @@ namespace {
 
 // Packed-vector stack of one thread: G components, or MAX_GROUND for a run-time g.
 template <int G> constexpr int stack_size() { return G > 0 ? G : MAX_GROUND; }
+
+// Doubles of shared memory a thread of own_inverses_kernel takes for its g x g factors: odd, to
+// spread the threads' equal entries over the banks.
+AK_HOST_DEVICE constexpr int64_t factor_stride(int64_t g) { return g * g | 1; }
 
 __device__ int64_t thread_index() { return int64_t{blockIdx.x} * blockDim.x + threadIdx.x; }
 
@@ -77,11 +85,17 @@ __device__ void block_pixel(const Geometry& geo, const T* table, const T* outsid
     }
 }
 
-// xv = M yv at window index w: interpolated M (its bases with term weights), or M0.
+// xv = M yv at window index w: the pixel's own or the interpolated M (its bases with term weights),
+// or M0.
 template <int G, class T>
 __device__ void precondition_pixel(const Geometry& geo, const ClassArrays<T>& k, int64_t g,
                                    int64_t w, const T* yv, T* xv) {
-    block_pixel<G>(geo, k.inverse, k.inverse_outside, geo.terms.n_base, g, w, yv, xv);
+    const int64_t slot = own_slot(k.own, w);
+    if (slot >= 0) {
+        matvec_own<G>(g, k.own, slot, yv, xv);
+    } else {
+        block_pixel<G>(geo, k.inverse, k.inverse_outside, geo.terms.n_base, g, w, yv, xv);
+    }
 }
 
 // pv = (gamma_c + S) xv at window index w: interpolated S, or S0.
@@ -345,11 +359,15 @@ __global__ void dwell_kernel(Geometry geo, const double* intensity, const double
     }
 }
 
-// values = M^-1 values at window index w, as the CPU (slab_pixel.h): the LU of the interpolated M.
+// values = M^-1 values at window index w, as the CPU (slab_pixel.h): the LU of the interpolated M,
+// or 1 - tau S where M is the pixel's own.
 template <int G, class T>
 __device__ void invert_pixel(const Geometry& geo, const ClassArrays<T>& k, int64_t g, int64_t w,
                              double tau, T* values) {
-    if (w >= 0 && geo.terms.n_base > 0) {
+    if (own_slot(k.own, w) >= 0) {
+        unprecondition_exact<G>(g, corners(geo, k.generator, g * g, w), static_cast<T>(tau),
+                                values);
+    } else if (w >= 0 && geo.terms.n_base > 0) {
         unprecondition<G>(g, pixel_terms(geo, k.inverse, g * g, geo.terms.n_base, w), values);
     } else if (w >= 0 && geo.n_defect > 1) {
         unprecondition<G>(g, corners(geo, k.inverse, g * g, w), values);
@@ -388,13 +406,16 @@ __global__ void warm_kernel(Geometry geo, ClassArrays<T> k, double tau, const T*
 }
 
 // warm_kernel for every class (grid (pixel blocks, V)): class v's arrays class_block after the one
-// before, its delta and y [g][P] after the one before, its scale scales[v].
+// before, its slots [Wx][Wy] and its delta and y [g][P] too, its scale scales[v].
 template <int G, class T>
 __global__ void warm_classes_kernel(Geometry geo, ClassArrays<T> first, int64_t class_block,
                                     double tau, const double* delta, const double* scales, T* y) {
     const int64_t v = blockIdx.y, gg = geo.n_ground * geo.n_ground;
-    const ClassArrays<T> k{first.generator + v * class_block, first.inverse + v * class_block,
-                           first.outside + v * gg, first.inverse_outside + v * gg};
+    ClassArrays<T> k{first.generator + v * class_block, first.inverse + v * class_block,
+                     first.outside + v * gg, first.inverse_outside + v * gg, first.own};
+    if (k.own.slot != nullptr) {
+        k.own.slot += v * geo.window_x * geo.window_y;
+    }
     const int64_t offset = v * geo.n_ground * geo.pixels;
     warm_pixel<G>(geo, k, tau, delta + offset, scales[v], y + offset);
 }
@@ -479,6 +500,61 @@ __global__ void strength_kernel(Geometry geo, const double* table, int64_t block
     strength[w] = sqrt(squares);
 }
 
+// poor[t] = 1 where slab_pixel.h poor_cell holds for class t / count in the cell that starts at the
+// flat node cells[t mod count], else 0; block = entries of one class's table.
+template <int G>
+__global__ void poor_cells_kernel(Geometry geo, const double* generator, const double* inverse,
+                                  int64_t block, const int32_t* cells, int64_t count, double tau,
+                                  uint8_t* poor) {
+    const int64_t t = thread_index();
+    if (t >= geo.n_velocity * count) {
+        return;
+    }
+    const int64_t g = width<G>(geo.n_ground), gg = g * g;
+    const int64_t at = t / count * block + cells[t % count] * gg;
+    poor[t] = poor_cell<G>(g, generator + at, inverse + at, geo.n_defect * gg, tau) ? 1 : 0;
+}
+
+// The own M of `count` window pixels in both precisions, as native/cpu/slab_tables.cpp invert_block
+// a column at a time: thread t takes pixel pixels[t] mod Wx Wy of the class pixels[t] / (Wx Wy)
+// after the one of `generator`, block = entries of one class's table. The factors are in shared
+// memory: thread-local arrays of this size miss the cache (46 ms against 15 ms for 190 000 pixels
+// at g = 10, RTX 3050).
+template <int G>
+__global__ void own_inverses_kernel(Geometry geo, const double* generator, int64_t block,
+                                    double tau, const int32_t* pixels, int64_t count,
+                                    int64_t stride, double* wide, float* narrow) {
+    extern __shared__ double factors[];
+    const int64_t t = thread_index();
+    if (t >= count) {
+        return;
+    }
+    const int64_t g = width<G>(geo.n_ground), gg = g * g, window = geo.window_x * geo.window_y;
+    const Corners<double> rate =
+        corners(geo, generator + pixels[t] / window * block, gg, pixels[t] % window);
+    double* a = factors + threadIdx.x * factor_stride(g);
+    double column[stack_size<G>()];
+    int pivots[stack_size<G>()];
+    const int n = static_cast<int>(g);
+    for (int64_t e = 0; e < gg; ++e) {
+        a[e] = (e % (g + 1) == 0 ? 1.0 : 0.0) - tau * interpolate(rate, e);
+    }
+    const bool regular = small_getrf(n, a, pivots) == 0;
+    for (int64_t j = 0; j < g; ++j) {
+        for (int64_t i = 0; i < g; ++i) {
+            column[i] = i == j ? 1.0 : 0.0;
+        }
+        if (regular) {
+            small_getrs(n, 1, a, pivots, column);
+        }
+        for (int64_t i = 0; i < g; ++i) {
+            const double entry = regular ? column[i] : std::numeric_limits<double>::quiet_NaN();
+            wide[(j * g + i) * stride + t] = entry;
+            narrow[(j * g + i) * stride + t] = static_cast<float>(entry);
+        }
+    }
+}
+
 // node_index and node_weight of window pixel w from the intensity (node_lookup); with two axes
 // (n_defect > 1) defect_weight from the second intensity map and the flat node i n_defect + k.
 __global__ void lookup_kernel(int64_t count, const double* nodes, int64_t n_nodes,
@@ -521,6 +597,37 @@ cufftResult transform(cufftHandle plan, double2* box, int direction) {
 
 cufftResult transform(cufftHandle plan, float2* box, int direction) {
     return cufftExecC2C(plan, box, box, direction);
+}
+
+// The pixels of [classes][Wx][Wy], `classes` classes from `first` on, that are in a poor cell; none
+// on a slab without them.
+std::vector<int32_t> poor_pixels(const DevicePixelInverses& own, int64_t first, int64_t classes) {
+    std::vector<int32_t> pixels;
+    int32_t at = 0;
+    for (int64_t v = first; v < first + classes; ++v) {
+        const uint8_t* poor = own.poor.data() + v * own.cells;
+        for (const int32_t cell : own.cell) {
+            if (poor[cell] != 0) {
+                pixels.push_back(at);
+            }
+            ++at;
+        }
+    }
+    return pixels;
+}
+
+// The distinct flat nodes of node_index [Wx][Wy], which becomes each pixel's position among them.
+std::vector<int32_t> number_cells(std::vector<int32_t>& node_index, int64_t nodes) {
+    std::vector<int32_t> cells, position(static_cast<std::size_t>(nodes), -1);
+    for (int32_t& node : node_index) {
+        int32_t& at = position[static_cast<std::size_t>(node)];
+        if (at < 0) {
+            at = static_cast<int32_t>(cells.size());
+            cells.push_back(node);
+        }
+        node = at;
+    }
+    return cells;
 }
 
 // Before a pass fills the box's mask pixels: cuFFT reads the others too, which its last inverse
@@ -627,11 +734,81 @@ void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* table,
     check_launch();
 }
 
+void find_poor_cells(CudaSlab& s, cudaStream_t stream, double tau,
+                     std::vector<int32_t> node_index) {
+    const std::vector<int32_t> cells = number_cells(node_index, s.n_nodes * s.n_defect);
+    const int64_t count = std::ssize(cells), total = s.n_velocity * count;
+    const Device<int32_t> device_cells = device<int32_t>(count);
+    const Device<uint8_t> poor = device<uint8_t>(total);
+    upload(device_cells.get(), cells.data(), count, stream);
+    const Geometry geo = geometry(s);
+    const Blocks<double>& b = s.wide.blocks;
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        poor_cells_kernel<G><<<blocks(total), THREADS, 0, stream>>>(
+            geo, b.generator.get(), b.inverse.get(), class_block(s), device_cells.get(), count, tau,
+            poor.get());
+    });
+    check_launch();
+    s.pixel_inverses.cell = std::move(node_index);
+    s.pixel_inverses.cells = count;
+    s.pixel_inverses.poor.resize(static_cast<std::size_t>(total));
+    upload(s.pixel_inverses.poor.data(), poor.get(), total, stream);
+}
+
+void invert_pixels(CudaSlab& s, cudaStream_t stream, double tau, int64_t first, int64_t classes) {
+    DevicePixelInverses& own = s.pixel_inverses;
+    const std::vector<int32_t> pixels = poor_pixels(own, first, classes);
+    own.first = first;
+    own.count = std::ssize(pixels);
+    if (own.count == 0) {
+        return;
+    }
+    std::vector<int32_t> slot(static_cast<std::size_t>(classes) * own.cell.size(), -1);
+    for (int32_t b = 0; const int32_t at : pixels) {
+        slot[static_cast<std::size_t>(at)] = b++;
+    }
+    if (own.slot == nullptr) {
+        own.slot = device<int32_t>(std::ssize(slot));
+    }
+    upload(own.slot.get(), slot.data(), std::ssize(slot), stream);
+    const Device<int32_t> device_pixels = device<int32_t>(own.count);
+    upload(device_pixels.get(), pixels.data(), own.count, stream);
+    const int64_t gg = s.n_ground * s.n_ground, block = class_block(s);
+    if (own.count > own.capacity) {
+        own.wide.reset(); // before the new blocks, to hold one set at a time
+        own.narrow.reset();
+        own.wide = device<double>(own.count * gg);
+        own.narrow = device<float>(own.count * gg);
+        own.capacity = own.count;
+    }
+    const int64_t bytes = factor_stride(s.n_ground) * static_cast<int64_t>(sizeof(double));
+    const int64_t threads = std::min<int64_t>(WARP, SHARED_BYTES / bytes);
+    const Geometry geo = geometry(s);
+    with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
+        own_inverses_kernel<G>
+            <<<(own.count + threads - 1) / threads, threads, threads * bytes, stream>>>(
+                geo, s.wide.blocks.generator.get() + first * block, block, tau, device_pixels.get(),
+                own.count, own.capacity, own.wide.get(), own.narrow.get());
+    });
+    check_launch();
+}
+
 template <class T> ClassArrays<T> device_class(const CudaSlab& s, int64_t v) {
     const Blocks<T>& b = arithmetic<T>(s).blocks;
     const int64_t gg = s.n_ground * s.n_ground, block = class_block(s);
-    return {b.generator.get() + v * block, b.inverse.get() + v * block, b.outside.get() + v * gg,
-            b.inverse_outside.get() + v * gg};
+    ClassArrays<T> k{b.generator.get() + v * block, b.inverse.get() + v * block,
+                     b.outside.get() + v * gg, b.inverse_outside.get() + v * gg};
+    const DevicePixelInverses& own = s.pixel_inverses;
+    if (own.count > 0) {
+        k.own.slot = own.slot.get() + (v - own.first) * s.window_x * s.window_y;
+        k.own.stride = own.capacity;
+        if constexpr (std::is_same_v<T, float>) {
+            k.own.entries = own.narrow.get();
+        } else {
+            k.own.entries = own.wide.get();
+        }
+    }
+    return k;
 }
 
 template <class T>

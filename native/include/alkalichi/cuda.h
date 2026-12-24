@@ -25,6 +25,10 @@ extern "C" {
      library's, metal.h), within 1e-6 of max |chi - chi_zero| of the CPU library's (tests/test_slab_fine.py).
    - ctx->stream is a cudaStream_t, NULL for the legacy default stream; every call returns once its
      work on that stream is complete. ctx->n_threads: host threads of the node inverses (prepare).
+   - With two intensity axes (not AK_DEFECT_WEIGHTS) M is, as the CPU library's ak_slab_solve, the pixel's own inverse
+     of its interpolated S in the table cells whose interpolated node inverses are poor (poor_cell, native/cpu/slab_pixel.h).
+     The device tests the cells and forms these inverses, in float64, rounded once for the float32 solve: 12 g^2 bytes per
+     such pixel, of one class at a time on a plane slab and of every class on a radial one, freed before the readout.
    - The multiplier must be even, m(-k) = m(k), as the rfft2 of a real even kernel: the
      transforms are complex, two real components per field.
    - stage_ms are GPU ms between CUDA events; ak_slab_solve's sweeps stage includes the host's

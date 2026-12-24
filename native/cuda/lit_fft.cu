@@ -13,7 +13,6 @@
 
 namespace {
 
-constexpr int64_t SHARED_BYTES = 48 * 1024; // shared memory of a block at most (CUDA C++ guide)
 // Neighbouring lines of a block at most, as a power of two: 2 lines are within 1 % of the fastest
 // of 1, 2, 4 and 8 on boxes of 540^2 to 2160^2 (three float2 fields, RTX 3050).
 constexpr int ROW_SHIFT = 1, COLUMN_SHIFT = 1;
