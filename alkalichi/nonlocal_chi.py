@@ -747,6 +747,9 @@ def chi_map(
             2.1e-5 of the contrast along a warm NLSE march at tolerance 1e-5, measured at sigma_vc = sigma_SE
             (benchmarks/profiles/2026-12-03-march-growth.md). A state of any method is accepted,
             its history may mix methods.
+            Without a wall the residual does not fix a class's total population, so chi_map
+            divides the populations by it when it has drifted by more than TOTAL_DRIFT (the state's
+            history too, chi does not change), and raises when it is below TOTAL_FLOOR.
         tolerance: Relative residual of the linear solve. On a trapped medium the closure's
             tolerance, max |ln Phi_F - ln R_F|; its slab solves run at TRAPPING_SLAB_SHARE x
             tolerance, less where the closure needs it (_Closure.tighten).

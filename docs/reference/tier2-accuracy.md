@@ -139,6 +139,9 @@ time (Metal, M3 Max, 12.8 mm window: 0.03 → 0.05 s at 128², 0.08 → 0.17 s a
 
 Without a wall (`cell_radius = math.inf`) the window itself is the periodic box: an atom that
 leaves on one side enters on the other, an error once $\ell$ is not small against the window.
+The equation there does not fix the total population of a velocity class (any multiple solves
+it), so every solve measures it, brings it back to 1 when it is off by more than 0.1, and raises
+when it is below 0.1; $\chi$, a ratio to that total, does not change by it.
 
 ## Photon nodes of the trapped closure
 

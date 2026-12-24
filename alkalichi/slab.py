@@ -119,6 +119,10 @@ START_SAMPLE_LENGTH = 16  # entries of a run, 4112 in all: the starts picked cos
 
 
 START_RULE_HISTORY = 2  # earlier deviations _best_start needs to judge a rule: with one, only the last deviation itself could be judged
+TOTAL_PIXELS = 16  # pixels of a class its total population is measured on; the total is smooth over a wall-less cell (within 10 % of its mean on the 256^2 slab of 2026-12-24 whose totals had drifted to -2.8..6.0)
+TOTAL_DRIFT = 0.1  # a class total further than this from 1 is brought back to 1; the quadratic start's |c_k| sum to 7, so an unscaled start from kept totals stays above 0.3
+TOTAL_FLOOR = 0.1  # a class total smaller than this raises; chi's error grows as 1 / total, here 10 times
+DARK_NODE = 0  # first table node, no light: its trace row is the total the transport conserves; with two beams the rows of the other nodes differ (by up to 17.6 on NLSE's vortex_shedding table, 2026-12-24)
 
 
 @dataclass(frozen=True)
@@ -659,14 +663,112 @@ def _chi(deviation_window, thermal, readout, trace) -> Array:
     )
 
 
-def _converged(state: SlabState, tolerance: float) -> SlabState:
-    """state, or RuntimeError if its residual exceeds RESIDUAL_SLACK x tolerance."""
+def _converged(medium, state: SlabState, tolerance: float) -> SlabState:
+    """The state with its class totals checked (_normalised).
+
+    Raises:
+        RuntimeError: If its residual exceeds RESIDUAL_SLACK x tolerance, or a class total is
+            lost (_normalised).
+    """
     if not state.residual <= RESIDUAL_SLACK * tolerance:
         raise RuntimeError(
             f"tier-2 slab solve did not converge: relative residual {state.residual:.3e}"
         )
     else:
+        return _normalised(medium, state)
+
+
+def _class_totals(table, deviation) -> np.ndarray:
+    """Total population trace . (p_th + delta) of each velocity class, exactly 1 in the solution.
+
+    Args:
+        table: The medium's pumping table.
+        deviation: delta, (n_velocity, n_g, *grid), of any method.
+
+    Returns:
+        The mean over the first TOTAL_PIXELS pixels, (n_velocity,).
+    """
+    classes, states = deviation.shape[:2]
+    pixels = math.prod(deviation.shape[2:])
+    count = min(TOTAL_PIXELS, pixels)
+    if isinstance(deviation, cuda.DeviceArray):
+        sample = cuda.copy_runs(deviation, classes * states, pixels, count)
+    else:
+        flat = np.asarray(deviation).reshape(classes * states, pixels)
+        sample = flat[:, :count].astype(np.float64)
+    trace = np.asarray(table.trace).reshape(-1, classes, states)[DARK_NODE]
+    deviations = sample.reshape(classes, states, count)
+    return 1.0 + np.einsum("vg,vgp->v", trace, deviations) / count
+
+
+def _divided(deviation, thermal: np.ndarray, totals: np.ndarray):
+    """(p_th + delta) / total - p_th of each velocity class, in the deviation's own form.
+
+    Computed as delta / total + p_th (1 / total - 1).
+
+    Args:
+        deviation: delta, (n_velocity, n_g, *grid), of any method.
+        thermal: p_th, (n_g,).
+        totals: Total population of each class, (n_velocity,).
+
+    Returns:
+        A new array of the deviation's kind, shape and dtype.
+    """
+    _, _, *grid = deviation.shape
+    ones = (1,) * len(grid)
+    if isinstance(deviation, cuda.DeviceArray):
+        return cuda.DeviceArray.from_host(
+            _divided(cuda.host_copy(deviation), thermal, totals)
+        )
+    else:
+        inverse = 1.0 / totals
+        scale = inverse.reshape(-1, 1, *ones).astype(deviation.dtype)
+        offset = np.outer(inverse - 1.0, thermal).reshape(len(totals), -1, *ones)
+        return deviation * scale + offset.astype(deviation.dtype)
+
+
+def _normalised(medium, state: SlabState) -> SlabState:
+    """The state with the total population of every velocity class back at 1.
+
+    Without a wall multiples of a class's populations solve the transport equation too, so the
+    linear residual does not fix the total and a warm-started march lets it drift; chi divides
+    by it.
+
+    Args:
+        medium: One-beam or two-beam medium.
+        state: A converged slab's state.
+
+    Returns:
+        state as it is on a walled cell or with every total within TOTAL_DRIFT of 1; else the
+        deviation and each history entry divided by their own class totals, so that the next
+        start extrapolates totals of 1; the residual divided by the smallest total (that of the
+        rescaled solution, at most).
+
+    Raises:
+        RuntimeError: If a class total is below TOTAL_FLOOR in size, or not finite.
+    """
+    if math.isfinite(medium.transport.cell_radius):
         return state
+    totals = _class_totals(medium.table, state.deviation)
+    sizes = np.abs(totals)
+    if np.all(np.abs(totals - 1.0) <= TOTAL_DRIFT):
+        return state
+    elif np.all(np.isfinite(totals) & (sizes >= TOTAL_FLOOR)):
+        table, thermal = medium.table, np.asarray(medium.table.thermal)
+        # the history stays: dropping it costs 4 % of the march's solve time and moves the exit field by 6e-4 against 3e-5 (41 slabs, sigma_vc 1e-19, Metal, M3 Max, 2026-12-24)
+        return state._replace(
+            deviation=_divided(state.deviation, thermal, totals),
+            residual=state.residual / float(sizes.min()),
+            history=tuple(
+                _divided(earlier, thermal, _class_totals(table, earlier))
+                for earlier in state.history
+            ),
+        )
+    else:
+        v = int(np.argmin(np.abs(totals)))
+        raise RuntimeError(
+            f"slab solve lost the total population of velocity class {v}: {totals[v]:.3g} of 1 (a cell without a wall does not fix it): lower the tolerance or start cold (initial=None)"
+        )
 
 
 def _reduced(medium: "NonlocalMedium | TwoBeamMedium") -> WindowSlab | None:
@@ -1433,6 +1535,10 @@ def _library_solve(
 
     Returns:
         The library's chi and the converged state (`_converged`).
+
+    Raises:
+        RuntimeError: If the solve does not reach RESIDUAL_SLACK x tolerance, or a class total
+            of a wall-less medium is lost (_normalised).
     """
     tolerance = problem.tolerance
     start = _initial(medium, initial, intensity_sum, SLAB_LIBRARIES[method], reduced)
@@ -1454,7 +1560,7 @@ def _library_solve(
         intensity_sum,
         _history_held(medium),
     )
-    return _off_rows(medium, solution.chi), _converged(state, tolerance)
+    return _off_rows(medium, solution.chi), _converged(medium, state, tolerance)
 
 
 def _device_tables(
@@ -1553,7 +1659,8 @@ def _jax_state(
         The converged SlabState.
 
     Raises:
-        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance.
+        RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance, or a class total
+            of a wall-less medium is lost (_normalised).
     """
     guess = _jax_initial(medium, initial, rhs.shape, intensity_sum)
     grid = medium.grid
@@ -1595,7 +1702,7 @@ def _jax_state(
         state = _next_state(
             initial, solution, float(residual), intensity_sum, _history_held(medium)
         )
-    return _converged(state, tolerance)
+    return _converged(medium, state, tolerance)
 
 
 @dataclass(frozen=True)

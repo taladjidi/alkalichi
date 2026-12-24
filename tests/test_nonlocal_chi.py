@@ -49,6 +49,7 @@ from alkalichi.liouvillian import build_superoperators
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     SOLVE_TOLERANCE,
+    _chi_zero,
     chi_map,
     default_transport,
     nonlocal_medium,
@@ -142,6 +143,16 @@ CONSERVATION_RTOL = {
     "jax": 1e-11,
     "native": 2e-6,
 }  # max |1^T orbit delta| / max |delta| at tolerance 1e-10; native: its float32 Krylov basis (unit roundoff 6.0e-8), measured 6.8e-7 (M3 Max)
+WALL_LESS_TOLERANCE = 1e-6  # relative residual of the wall-less total tests
+WALL_LESS_TOTAL_ATOL = 7e-6  # max |class total - 1| after a start with totals 3, 3, 2, about 5 times the largest of native 2.3e-7, jax 3.3e-15, metal 1.3e-6 (M3 Max, 2026-12-24)
+WALL_LESS_CHI_RTOL = 1.6e-6  # max |chi - cold chi| / max |chi - chi(0)| after that start, about 5 times the largest of native 1.1e-14, jax 1.7e-14, metal 3.2e-7 (M3 Max, 2026-12-24)
+WALL_LESS_WINDOW = 2e-3  # m; side of the wall-less plane
+WALL_LESS_PIXELS = 16  # pixels per side of the wall-less plane
+WALL_LESS_WAIST = 0.5e-3  # m; 1/e^2 radius of its beam
+WALL_LESS_START_TOTAL = (
+    3.0  # class total of the drifted start and of its newest history entry
+)
+WALL_LESS_OLDEST_TOTAL = 2.0  # class total of the start's oldest history entry
 AXIAL_VELOCITY = 7  # Doppler nodes of the axial test: with 3 the outer weights are 4e-16 and redrawing v_z changes nothing
 AXIAL_NODE = 2  # table node (1e4 W/m^2) of the axial test
 REACH_CROSS_SECTION = (
@@ -271,6 +282,9 @@ TRAPPED_GRID: dict[str, Any] = {
     "points_per_decade": 1,
     "trapping_points_per_decade": 1,
 }  # W/m^2; coarse and full grid share the nodes, so a node intensity reads no interpolation
+WALLED_RADIAL = radial_grid(
+    64, 25e-3
+)  # m; walled grid of the NaN test, reaches beyond the wall
 TRAPPED_PIXELS = radial_grid(64, 25e-3)  # m; radial grid of the trapped tests
 LOCAL_NODES = (1, 2, 3)  # table nodes (1e3, 1e4, 1e5 W/m^2) of the local-limit test
 LOCAL_RTOL = 2e-4  # closed R vs trapping_fixed_point; measured 1.8e-5, 8.6e-6, 2.8e-5 at the LOCAL_NODES with p = 0.632, native, jax and metal alike (closure tolerance 1e-5 on ln Phi - ln R; p2-tests.log, 2026-12-15)
@@ -385,6 +399,119 @@ def test_uniform_beam_with_transport_is_tier1(method):
     intensity = float(transit_table().intensities[2])
     chi, _ = chi_map(medium, np.full((8, 8), intensity), tolerance=1e-12, method=method)
     np.testing.assert_allclose(np.asarray(chi), tier1(intensity), rtol=1e-10)
+
+
+def _wall_less_table():
+    """transit_table with local_rate=0, as a transit rate in S would fix the total."""
+    return build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        intensity_min=NODES[0],
+        intensity_max=NODES[1],
+        points_per_decade=1,
+        n_velocity=N_VELOCITY,
+    )
+
+
+def _wall_less_plane():
+    """A medium on a plane without a wall and a Gaussian beam's intensity (W/m^2) on it."""
+    x = np.linspace(-WALL_LESS_WINDOW / 2, WALL_LESS_WINDOW / 2, WALL_LESS_PIXELS)
+    grid = plane_grid(x, x, math.inf)
+    table = _wall_less_table()
+    transport = Transport(table.speed, table.spin_exchange_rate, math.inf)
+    medium = nonlocal_medium(grid, table, transport)
+    return medium, _wall_less_beam(x[:, None] ** 2 + x[None, :] ** 2)
+
+
+def _wall_less_beam(squared_radius: np.ndarray) -> np.ndarray:
+    """The Gaussian intensity (W/m^2) of the wall-less tests at squared radius (m^2)."""
+    peak = float(_wall_less_table().intensities[2])
+    return peak * np.exp(-2 * squared_radius / WALL_LESS_WAIST**2)
+
+
+def _nan_problem(grid_kind: str):
+    """A medium on a "plane" without a wall or a "radial" walled cell, and an intensity with one NaN."""
+    match grid_kind:
+        case "plane":
+            medium, intensity = _wall_less_plane()
+            intensity[WALL_LESS_PIXELS // 2, WALL_LESS_PIXELS // 2] = math.nan
+        case _:
+            table = _wall_less_table()
+            medium = nonlocal_medium(WALLED_RADIAL, table, default_transport(table))
+            intensity = _wall_less_beam(WALLED_RADIAL.r**2)
+            intensity[0] = math.nan
+    return medium, intensity
+
+
+def _with_total(deviation: np.ndarray, total: float) -> np.ndarray:
+    """The host deviation whose class totals are total: total (p_th + delta) - p_th."""
+    thermal = np.asarray(_wall_less_table().thermal).reshape(
+        1, -1, *([1] * (deviation.ndim - 2))
+    )
+    return (total * (thermal + deviation) - thermal).astype(deviation.dtype)
+
+
+def _totals(deviation) -> np.ndarray:
+    """The trace . (p_th + delta) of each class at every pixel, (n_velocity, n_pixels)."""
+    host = np.asarray(deviation)
+    host = host.reshape(*host.shape[:2], -1)
+    populations = host + np.asarray(_wall_less_table().thermal)[None, :, None]
+    return np.einsum("vg,vgp->vp", np.asarray(_wall_less_table().trace)[0], populations)
+
+
+@pytest.mark.parametrize("method", FAR_START_METHODS)
+def test_wall_less_total_population_is_restored(method):
+    """The start's deviation and history have class totals 3, 3 and 2.
+
+    Its quadratic extrapolation (3, -3, 1) then has totals 3 x 3 - 3 x 3 + 2 = 2.
+    """
+    medium, intensity = _wall_less_plane()
+    cold, state = chi_map(
+        medium, intensity, tolerance=WALL_LESS_TOLERANCE, method=method
+    )
+    deviation = np.asarray(state.deviation)
+    drifted, oldest = (
+        _method_array(_with_total(deviation, total), method)
+        for total in (WALL_LESS_START_TOTAL, WALL_LESS_OLDEST_TOTAL)
+    )
+    chi, state = chi_map(
+        medium,
+        intensity,
+        initial=SlabState(drifted, 0.0, history=(drifted, oldest)),
+        tolerance=WALL_LESS_TOLERANCE,
+        method=method,
+    )
+    total_error = max(
+        np.max(np.abs(_totals(d) - 1.0)) for d in (state.deviation, *state.history)
+    )
+    chi_scale = np.max(np.abs(np.asarray(cold) - _chi_zero(medium.table)))
+    error = np.max(np.abs(np.asarray(chi) - np.asarray(cold))) / chi_scale
+    assert len(state.history) == EXTRAPOLATION_HISTORY
+    assert total_error <= WALL_LESS_TOTAL_ATOL
+    assert error <= WALL_LESS_CHI_RTOL
+
+
+@pytest.mark.parametrize("method", FAR_START_METHODS)
+def test_wall_less_lost_total_population_raises(method):
+    medium, intensity = _wall_less_plane()
+    _, state = chi_map(medium, intensity, tolerance=WALL_LESS_TOLERANCE, method=method)
+    lost = _with_total(np.asarray(state.deviation), 0.0)
+    with pytest.raises(RuntimeError, match="total population"):
+        chi_map(
+            medium,
+            intensity,
+            initial=SlabState(_method_array(lost, method), 0.0),
+            tolerance=WALL_LESS_TOLERANCE,
+            method=method,
+        )
+
+
+@pytest.mark.parametrize("grid_kind", ["plane", "radial"])
+@pytest.mark.parametrize("method", FAR_START_METHODS)
+def test_nan_intensity_raises(method, grid_kind):
+    medium, intensity = _nan_problem(grid_kind)
+    with pytest.raises(RuntimeError, match="residual"):
+        chi_map(medium, intensity, tolerance=WALL_LESS_TOLERANCE, method=method)
 
 
 def test_dark_cell_is_linear_chi():
