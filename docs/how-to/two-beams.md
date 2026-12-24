@@ -42,10 +42,11 @@ Each axis is 0 then a log grid, to $10^6$ W/m² for the fluid and $3\times10^7$ 
 the defect by default (`fluid_range`, `defect_range`). Above the last node the slab solve
 clamps the intensity without a warning, so build the table past the peaks of your beams.
 
-Where a strong defect beam needs more velocity classes than the weak-field estimate gives, the
-build adds them and warns, up to a table of 4 GB (with the native extension; without it the
-count is not checked). `n_velocity` sets the count yourself, without a check. A table read from
-the cache does not warn again: `table.n_velocity` gives its count.
+Where a strong defect beam needs more velocity classes than the weak-field estimate gives,
+the build adds them and warns, up to a table of 4 GB (with the native extension; without it
+the count is not checked). Near a line the weak-field estimate alone can pass 4 GB: the
+build keeps it and warns with the size. `n_velocity` sets the count yourself, without a
+check. A table read from the cache does not warn again: `table.n_velocity` gives its count.
 
 The table is cached: an equal call returns the stored table, from memory within a process
 and from `~/.cache/alkalichi/tables` across processes (set `ALKALICHI_CACHE_DIR` to move

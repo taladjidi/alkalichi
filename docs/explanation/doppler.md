@@ -351,19 +351,21 @@ $6 \times 10^{-7}$ of the light-induced change at 5 W. The check leaves radiatio
 trapping rates of 0 to $2.6 \times 10^9$ s⁻¹ (100 to 170 °C, same detunings, 135 cases against a uniform mesh of 3001
 classes), the local $\chi$ is still within the tolerance, or within $1.3 \times 10^{-5}$ of the change at every intensity.
 
-{func}`~alkalichi.pumping.build_two_beam_table` never takes a graded mesh, and takes a
-Gauss–Hermite rule only where a check over the table's intensities passes: a strong defect beam
-can shift a line into the thermal distribution, which the weak-field estimate does not see.
-$\chi(I_f, I_d)$ of both lines, on a table of one node per decade and at transit rates $10^3$,
-$10^5$ s⁻¹ and infinity, must stay within the tolerance of the one on a mesh four times finer.
-The first rule that passes is kept. When none does, the uniform mesh is halved in step until
-$\chi$ at $10^3$ and $10^5$ s⁻¹ moves by less than $10^{-5}$ of its light-induced change (or
-twice the weak-field tolerance), with a warning that gives the class count. The check and the
-refinement need the native extension; without it the uniform mesh is taken as it is. Near
-resonance the uniform mesh already passes, but for −2.5 / −2 GHz at 80 °C (333 classes, refined
-to 665); under a defect beam of 3 × 10⁷ W/m² it grows from 15 classes to 225 at +3 / +2 GHz
-(fluid / defect, 146 °C). At an infinite rate the mesh does not set the error: a class whose
-populations grow switches how it is solved (`pumping.GROWTH_RATE_LIMIT`), which leaves up to
-6 % of the change (170 °C, −1 / +2 GHz; under 1 % in the 45 other cases that converged, 80 to
-170 °C). Between the nodes of that coarse table the error can exceed the tolerance slightly
-(1.6 times it in the worst case found).
+{func}`~alkalichi.pumping.build_two_beam_table` never takes a graded mesh, and takes a Gauss–Hermite
+rule only where a check over the table's intensities passes: a strong defect beam can shift a line
+into the thermal distribution, which the weak-field estimate does not see. $\chi(I_f, I_d)$ of both
+lines, on a table of one node per decade and at transit rates $10^3$, $10^5$ s⁻¹ and infinity, must
+stay within the tolerance of the one on a mesh four times finer. The first rule that passes is kept.
+When none does, the uniform mesh is halved in step until $\chi$ at $10^3$ and $10^5$ s⁻¹ moves by
+less than $10^{-5}$ of its light-induced change (or twice the weak-field tolerance), with a warning
+that gives the class count. The refinement stops before a table of 4 GB
+(`pumping.MESH_TABLE_BYTES`). A uniform mesh that already makes a larger one is kept, with a warning
+that gives its size: near a line, fewer classes would miss the tolerance. The check and the
+refinement need the native extension; without it the uniform mesh is taken as it is, with only the
+warning on its size. Near resonance the uniform mesh already passes, but for −2.5 / −2 GHz at 80 °C
+(333 classes, refined to 665); under a defect beam of 3 × 10⁷ W/m² it grows from 15 classes to 225
+at +3 / +2 GHz (fluid / defect, 146 °C). At an infinite rate the mesh does not set the error: a
+class whose populations grow switches how it is solved (`pumping.GROWTH_RATE_LIMIT`), which leaves
+up to 6 % of the change (170 °C, −1 / +2 GHz; under 1 % in the 45 other cases that converged, 80 to
+170 °C). Between the nodes of that coarse table the error can exceed the tolerance slightly (1.6
+times it in the worst case found).

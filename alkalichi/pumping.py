@@ -118,7 +118,7 @@ MESH_REFINE_RATES = (
 )  # s^-1; relaxation rates that judge the refined mesh. Classes enough there leave at most 1.1e-4 of contrast at 1e6 s^-1; at infinite rate the per-class switch of GROWTH_RATE_LIMIT, not the mesh, sets the error (47 cases, 80 to 170 C, 2026-12-22)
 MESH_CONTRAST_SHARE = 1e-5  # of the contrast chi(I) - chi(0), an error of chi that the mesh of one beam and the refined one of two may keep; nonlocal_chi.SOLVE_TOLERANCE
 MESH_TOLERANCE_SLACK = 2.0  # of doppler_tolerance, the same in weak field: uniform_mesh takes the smallest count within the tolerance, so its own error already sits near 1
-MESH_TABLE_BYTES = 4e9  # largest table a refinement may make: 1815 classes at 8 nodes per decade and the default ranges
+MESH_TABLE_BYTES = 4e9  # largest table a refinement may make, and the size above which the default mesh warns: 1815 classes at 8 nodes per decade and the default ranges
 REAL_BYTES = 8  # of a float64 item
 COMPLEX_BYTES = 16  # of a complex128 item
 GIGABYTE = 1e9  # bytes
@@ -1535,8 +1535,9 @@ def build_two_beam_table(
             doppler_mesh(n_velocity); None (default) gives the smallest Gauss-Hermite rule within
             the tier-1 doppler_tolerance on a coarse table of the same intensities, else the uniform mesh of
             the two lines (doppler.uniform_mesh) at that tolerance, refined with a UserWarning
-            where a strong defect beam needs more classes (_two_beam_mesh), with Gamma_t replaced
-            by local_rate. The warning comes when the table is built, not when it is read from the
+            where a strong defect beam needs more classes (_two_beam_mesh), and kept with a
+            UserWarning where it makes a table above MESH_TABLE_BYTES, with Gamma_t replaced by
+            local_rate. The warning comes when the table is built, not when it is read from the
             cache.
         cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
 
@@ -1684,11 +1685,12 @@ def _two_beam_mesh(
     within the tier-1 doppler_tolerance of the one on a mesh MESH_CHECK_REFINEMENT times finer
     than the uniform one, at every node of a table of MESH_CHECK_NODES_PER_DECADE. When no rule
     passes it is the uniform mesh, refined (_refined_mesh) until chi converges at
-    MESH_REFINE_RATES, with a UserWarning when classes were added or MESH_TABLE_BYTES stopped
-    it; it is the plain uniform mesh without the native kernel. No rule passes near resonance,
-    where the uniform mesh is kept, nor under a defect beam strong enough to shift a line into
-    the thermal distribution, where it is refined (Rb87, +3 / +2 GHz, defect to 3e7 W/m^2: 15
-    to 225 classes at 146 C).
+    MESH_REFINE_RATES, with a UserWarning when classes were added, when MESH_TABLE_BYTES
+    stopped it, or when the uniform mesh alone makes a larger table; without the native kernel it
+    is the plain uniform mesh, with the last of these warnings only. No rule passes near
+    resonance, where the uniform mesh is kept, nor under a defect beam strong enough to shift a
+    line into the thermal distribution, where it is refined (Rb87, +3 / +2 GHz, defect to
+    3e7 W/m^2: 15 to 225 classes at 146 C).
     """
     if settings.n_velocity is not None:
         return doppler_mesh(settings.n_velocity)
@@ -1706,16 +1708,20 @@ def _two_beam_mesh(
         for line in TWO_BEAM_LINES
     ]
     uniform = uniform_mesh(targets)
+    n_g = ground_block_indices(basis, sup)[0].size if split is None else len(split.reps)
+    class_bytes = _class_bytes(settings, n_g)
     if split is None or not native.available():
+        _warn_refined(uniform[0].size, uniform[0].size, 0.0, class_bytes)
         return uniform
     tolerance = np.array([target.tolerance for target in targets])[:, None, None]
     problem = (basis, _mesh_check_settings(settings), rates, sup, split)
     rule = _hermite_rule(targets, uniform, tolerance, problem)
     if rule is not None:
         return rule
-    largest = MESH_TABLE_BYTES / _class_bytes(settings, len(split.reps))
-    mesh, error = _refined_mesh(uniform, tolerance, largest, problem)
-    _warn_refined(uniform[0].size, mesh[0].size, error)
+    mesh, error = _refined_mesh(
+        uniform, tolerance, MESH_TABLE_BYTES / class_bytes, problem
+    )
+    _warn_refined(uniform[0].size, mesh[0].size, error, class_bytes)
     return mesh
 
 
@@ -1785,12 +1791,15 @@ def _class_bytes(settings: _TwoBeamSettings, n_g: int) -> int:
     )
 
 
-def _warn_refined(start: int, count: int, error: float) -> None:
-    """Warn that the default two-beam mesh went from start to count classes, or that MESH_TABLE_BYTES stopped it with that error."""
+def _warn_refined(start: int, count: int, error: float, class_bytes: int) -> None:
+    """Warn that the default two-beam mesh went from start to count classes, that MESH_TABLE_BYTES stopped it with that error, or that start alone makes a larger table; error is 0 for a mesh that was not checked."""
+    size = f"{count * class_bytes / GIGABYTE:.2g} GB"
     if error > 1:
-        message = f"{count} velocity classes leave {error:.2g} times the accepted error of chi, and {2 * count - 1} would make a table above {MESH_TABLE_BYTES / GIGABYTE:.2g} GB"
+        message = f"{count} velocity classes, a table of {size}, leave {error:.2g} times the accepted error of chi, and {2 * count - 1} would make a table above {MESH_TABLE_BYTES / GIGABYTE:.2g} GB"
     elif count > start:
         message = f"{start} velocity classes are too few under these beams, refined to {count}"
+    elif count * class_bytes > MESH_TABLE_BYTES:
+        message = f"{count} velocity classes make a table of {size}, above {MESH_TABLE_BYTES / GIGABYTE:.2g} GB"
     else:
         return
     warnings.warn(

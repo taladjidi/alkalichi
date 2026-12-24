@@ -894,20 +894,44 @@ def test_class_bytes_is_the_size_of_a_table():
     assert size * table.n_velocity == sum(array.nbytes for array in arrays)
 
 
+def _build_near_resonance():
+    """The uncached default-mesh table at NEAR_RESONANCE, 1 node per decade."""
+    return build_two_beam_table(
+        TEMPERATURE,
+        *NEAR_RESONANCE,
+        defect_range=MESH_DEFECT,
+        points_per_decade=1,
+        cache=False,
+    )
+
+
 def test_default_mesh_is_uniform_near_resonance():
     """No rule passes, and the uniform mesh is already converged: kept, without a warning."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        table = build_two_beam_table(
-            TEMPERATURE,
-            *NEAR_RESONANCE,
-            defect_range=MESH_DEFECT,
-            points_per_decade=1,
-            cache=False,
-        )
+        table = _build_near_resonance()
     np.testing.assert_array_equal(
         table.velocities, doppler.doppler_mesh(NEAR_UNIFORM_COUNT)[0]
     )
+
+
+@pytest.mark.parametrize("native_available", [True, False])
+def test_default_mesh_above_the_table_size_is_kept_with_a_warning(
+    native_available, monkeypatch
+):
+    """A uniform mesh that alone passes MESH_TABLE_BYTES is still used, and its size given."""
+    if native_available and not native.available():
+        pytest.skip("needs the native extension")
+    if not native_available:
+        monkeypatch.setattr(native, "available", lambda: False)
+    size = pumping._class_bytes(CLASS_BYTES_SETTINGS, KEPT_COORDINATES)
+    monkeypatch.setattr(pumping, "MESH_TABLE_BYTES", (NEAR_UNIFORM_COUNT - 1) * size)
+    with pytest.warns(
+        UserWarning, match=f"{NEAR_UNIFORM_COUNT} velocity classes make a table of"
+    ) as record:
+        table = _build_near_resonance()
+    assert record[0].filename == __file__
+    assert table.n_velocity == NEAR_UNIFORM_COUNT
 
 
 @needs_native
@@ -939,7 +963,10 @@ def test_default_mesh_refinement_stops_at_the_table_size(
     """A refinement stops before a mesh MESH_TABLE_BYTES does not allow, and says so."""
     size = pumping._class_bytes(CLASS_BYTES_SETTINGS, KEPT_COORDINATES)
     monkeypatch.setattr(pumping, "MESH_TABLE_BYTES", allowed * size)
-    with pytest.warns(UserWarning, match="would make a table above"):
+    with pytest.warns(
+        UserWarning,
+        match=f"{expected} velocity classes, a table of .* would make a table above",
+    ):
         table = _build_cold_strong_defect()
     assert table.n_velocity == expected
 
