@@ -516,7 +516,7 @@ kernel void start_scale(device const float* partial [[buffer(0)]],
 kernel void
 advance_start(device const float* solution [[buffer(0)]], device const float* initial [[buffer(1)]],
               device float* differences [[buffer(2)]], device float* partial [[buffer(3)]],
-              constant uint3& layout [[buffer(4)]], // n, stride, top
+              constant packed_uint3& layout [[buffer(4)]], // n, stride, top
               constant float& ratio [[buffer(5)]], uint group [[threadgroup_position_in_grid]],
               uint local [[thread_position_in_threadgroup]],
               uint lane [[thread_index_in_simdgroup]],
