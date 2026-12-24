@@ -1285,8 +1285,11 @@ def chi_maps(
     float32 and 3 n_s P float64. "metal" holds the node tables in float32 on the GPU and,
     per class being solved, chi_map's "metal" Krylov basis (with
     TWO_BEAM_METAL_KRYLOV_DIMENSION in place of KRYLOV_DIMENSION on a plane grid) and
-    transform box; "cuda" the node tables in float64 on the GPU, its state there and, per
-    class, chi_map's "cuda" Krylov basis and transform box.
+    transform box; on a plane grid also two sets per lane of the pixel inverses (4 B per
+    window pixel and n_s^2 x 4 B per pixel where interpolating fails, plus the float64
+    copy of one class on the host), on a radial grid one set over all classes. "cuda"
+    holds the node tables in float64 on the GPU, its state there and, per class, chi_map's
+    "cuda" Krylov basis and transform box.
 
     Args:
         medium: Precomputed two-beam medium.

@@ -1,6 +1,7 @@
 // The radial slab solve on the Apple GPU (radial.h): restarted right-preconditioned GMRES of
-// native/cpu/slab_solve.cpp (the node-inverse preconditioner M and the coarse block Q, CGS1,
-// Givens rotations), over every velocity class at once. A command buffer holds one whole cycle:
+// native/cpu/slab_solve.cpp (the preconditioner M of the node inverses and of the pixels' own
+// (slab_tables.h PixelInverses), the coarse block Q, CGS1, Givens rotations), over every velocity
+// class at once. A command buffer holds one whole cycle:
 // `restart` Arnoldi steps, the update and the true residual; each class's state lives on the
 // device (radial.metal RadialClass), so a class that stops mid-cycle is skipped by the later
 // steps, and the host only reads the states between cycles. The HODLR product runs on every class
@@ -40,6 +41,7 @@ struct RadialGeo {
     uint32_t max_cycles, correction;
     float rate, stall;
     uint32_t n_base, stride;
+    uint32_t exact;
 };
 
 // radial.metal RadialClass.
@@ -63,6 +65,9 @@ struct Radial : RadialHost {
     std::vector<std::size_t> left_at, right_at, sent_at; // float offsets per level
     Buffer factors, sent, row_buffer, window_buffer;
     Buffer state, field, conv, x, y, basis, drive, qv, einv;
+    std::vector<PixelInverses> inverses; // [V] of the last solve, float64
+    DeviceInverses exact;                // `inverses` in float32
+    explicit Radial(MTL::Device* device) : exact(device) {}
 };
 
 namespace {
@@ -107,6 +112,32 @@ void host_matvec(const MetalSlab& s, const double* table, int64_t terms, int64_t
     }
 }
 
+// The block of window pixel w's own M of a class, null where M interpolates the node inverses.
+const double* exact_block(const MetalSlab& s, const PixelInverses& own, int32_t w) {
+    const int32_t k = own.count > 0 ? own.slot[static_cast<std::size_t>(w)] : -1;
+    return k >= 0 ? own.blocks.data() + k * s.n_ground * s.n_ground : nullptr;
+}
+
+// x = M y of class v at window pixel w: its own inverse or the interpolated ones.
+void host_precondition(const MetalSlab& s, const Radial& r, int64_t v, int32_t w, const double* y,
+                       double* x) {
+    const double* block = exact_block(s, r.inverses[static_cast<std::size_t>(v)], w);
+    if (block != nullptr) {
+        matvec<0>(s.n_ground, block, y, x);
+    } else {
+        host_matvec(s, s.inverse.data(), s.n_base, v, w, y, x);
+    }
+}
+
+// The pixel inverses of every class at tau, on the host and the device.
+void prepare_inverses(const MetalSlab& s, Radial& r, double tau, int32_t threads) {
+    r.inverses.resize(static_cast<std::size_t>(s.n_velocity));
+    parallel_for(s.n_velocity, threads, 1, [&](int64_t v, int32_t) {
+        pixel_inverses(s, v, tau, 1, r.inverses[static_cast<std::size_t>(v)]);
+    });
+    store_inverses(s, r.inverses, threads, r.exact);
+}
+
 // Class v's E = Z^T A M Z (column-major z x z, z = g p, entry (a p + i, c p + q)): pixel q's
 // M e_c on the diagonal, minus G[row_i][row_q] (gamma_c + S) M e_c in every row (slab_operator.cpp
 // block_column).
@@ -118,7 +149,7 @@ void block_matrix(const MetalSlab& s, const Radial& r, int64_t v, double* e) {
         const int64_t box = r.rows[static_cast<std::size_t>(q)];
         for (int64_t c = 0; c < g; ++c) {
             unit[c] = 1.0;
-            host_matvec(s, s.inverse.data(), s.n_base, v, w, unit, xv);
+            host_precondition(s, r, v, w, unit, xv);
             host_matvec(s, s.generator.data(), s.n_defect, v, w, xv, pv);
             unit[c] = 0.0;
             double* column = e + (c * p + q) * z;
@@ -190,14 +221,16 @@ std::vector<double> fill_drives(const MetalSlab& s, const Radial& r, const doubl
     return reference;
 }
 
-// y = M^-1 delta0 / s per pixel, in place on the start (float64 LU of the interpolated M), s the
-// class's device_scale of its reference.
+// y = M^-1 delta0 / s per pixel, in place on the start (float64: 1 - tau S where M is the pixel's
+// own inverse, else the LU of the interpolated M), s the class's device_scale of its reference.
 void warm_start(const MetalSlab& s, const Radial& r, const std::vector<double>& reference,
-                int32_t threads) {
+                double tau, int32_t threads) {
     const int64_t g = s.n_ground, n = g * s.pixels, gg = g * g;
     float* y = host<float>(r.y);
     parallel_for(s.n_velocity, threads, 1, [&](int64_t v, int32_t) {
-        const double* inverse = s.inverse.data() + v * s.n_nodes * s.n_defect * gg;
+        const double* inverse = s.inverse.data() + v * class_block(s);
+        const double* generator = s.generator.data() + v * class_block(s);
+        const PixelInverses& own = r.inverses[static_cast<std::size_t>(v)];
         const double scale = device_scale(reference[static_cast<std::size_t>(v)]);
         double values[MAX_GROUND];
         for (int64_t p = 0; p < s.pixels; ++p) {
@@ -205,7 +238,9 @@ void warm_start(const MetalSlab& s, const Radial& r, const std::vector<double>& 
             for (int64_t a = 0; a < g; ++a) {
                 values[a] = y[v * n + a * s.pixels + p];
             }
-            if (s.weights) {
+            if (exact_block(s, own, r.windows[p]) != nullptr) {
+                unprecondition_exact<0>(g, corners(s, generator, gg, w), tau, values);
+            } else if (s.weights) {
                 unprecondition<0>(g, weighted(s, inverse, gg, w, s.n_base), values);
             } else if (s.n_defect > 1) {
                 unprecondition<0>(g, corners(s, inverse, gg, w), values);
@@ -233,7 +268,8 @@ RadialGeo radial_geo(const MetalSlab& s, const Radial& r, const ak_slab_problem&
             static_cast<float>(s.rate),
             static_cast<float>(RADIAL_STALL_RATIO),
             static_cast<uint32_t>(s.weights ? s.n_base : 0),
-            static_cast<uint32_t>(s.window_x * s.window_y)};
+            static_cast<uint32_t>(s.window_x * s.window_y),
+            r.exact.count > 0 ? 1U : 0U};
 }
 
 // Threads of a per-class group of `pipe`: RADIAL_THREADS, or fewer whole SIMD groups.
@@ -300,11 +336,12 @@ void encode_radial_operator(MTL::ComputeCommandEncoder* e, const MetalSlab& s, c
     e->setComputePipelineState(s.kernels->radial_pixels.get());
     e->setBytes(&geo, sizeof(geo), 0);
     e->setBytes(&mode, sizeof(mode), 1);
-    MTL::Buffer* buffers[] = {r.state.get(),      r.row_buffer.get(),  r.window_buffer.get(),
-                              s.node_index.get(), s.node_weight.get(), s.defect_weight.get(),
-                              s.inverse32.get(),  s.generator32.get(), r.basis.get(),
-                              r.qv.get(),         r.y.get(),           r.drive.get(),
-                              r.x.get(),          r.field.get()};
+    MTL::Buffer* buffers[] = {r.state.get(),       r.row_buffer.get(),  r.window_buffer.get(),
+                              s.node_index.get(),  s.node_weight.get(), s.defect_weight.get(),
+                              s.inverse32.get(),   s.generator32.get(), r.basis.get(),
+                              r.qv.get(),          r.y.get(),           r.drive.get(),
+                              r.x.get(),           r.field.get(),       r.exact.slot.get(),
+                              r.exact.blocks.get()};
     for (std::size_t i = 0; i < std::size(buffers); ++i) {
         e->setBuffer(buffers[i], 0, static_cast<NS::UInteger>(i + 2));
     }
@@ -546,7 +583,7 @@ void certify(const MetalSlab& s, const Radial& r, const ak_slab_problem& p, cons
 } // namespace
 
 std::shared_ptr<Radial> make_radial(const MetalSlab& s, const ak_slab_medium& m) {
-    auto r = std::make_shared<Radial>();
+    auto r = std::make_shared<Radial>(s.device);
     const ak_status status = read_radial(s, m, *r);
     if (status != AK_OK) {
         throw Failure{status};
@@ -589,8 +626,9 @@ RadialResult radial_solve(MetalSlab& s, const ak_slab_problem& p, const double* 
     RadialResult out;
     double start = now_ms();
     const std::vector<double> reference = fill_drives(s, r, table, tau, threads);
+    prepare_inverses(s, r, tau, threads);
     if (warm) {
-        warm_start(s, r, reference, threads);
+        warm_start(s, r, reference, tau, threads);
     }
     const double aim = RADIAL_AIM_FRACTION * p.tolerance;
     start_states(s, r, reference, aim, warm);

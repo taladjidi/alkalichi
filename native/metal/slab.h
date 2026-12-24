@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -102,7 +103,8 @@ struct Geo {
     uint32_t pixels, n_nodes, velocity;
     float rate;
     uint32_t n_defect;
-    uint32_t n_base; // 0 unless AK_DEFECT_WEIGHTS
+    uint32_t n_base;    // 0 unless AK_DEFECT_WEIGHTS
+    uint32_t exact = 0; // 1: some pixels take their own M (DeviceInverses)
 };
 
 struct LitConvolution; // the pruned convolution of the box (lit_fft.h)
@@ -146,6 +148,16 @@ struct MetalSlab : SlabTables {
     MetalSlab(const MetalSlab&) = delete;
     MetalSlab& operator=(const MetalSlab&) = delete;
     ~MetalSlab();
+};
+
+// The pixel inverses (slab_tables.h PixelInverses) of one or more classes in float32, where the
+// kernels read them. Buffers grow and are never shrunk; the slots are set only if count > 0.
+struct DeviceInverses {
+    Buffer slot;   // [classes][Wx][Wy] int, the pixel's block, -1: M interpolates the node inverses
+    Buffer blocks; // [count][g][g] float column-major, every class's
+    int64_t count = 0; // 0: every pixel of every class interpolates
+    explicit DeviceInverses(MTL::Device* device);
+    double bytes() const;
 };
 
 // One command buffer with one serial compute encoder, in its own autorelease pool.
@@ -208,11 +220,20 @@ inline int64_t box_fields(const SlabTables& s) {
     return (s.n_ground + AK_COMPLEX_PARTS - 1) / AK_COMPLEX_PARTS;
 }
 Geo geometry(const MetalSlab& s, int64_t v);
+// With the class's pixel inverses, which the kernel then reads if there are any.
+Geo geometry(const MetalSlab& s, int64_t v, const DeviceInverses& inverses);
 // The window's interpolation (float64 on the host, float on the device) from the intensity
 // [axes][Wx][Wy] (node_lookup on each axis, node index i n_defect + k).
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads);
 // The node inverses at tau after lookup_nodes (invert_window) and their float copies.
 void finish_prepare(MetalSlab& s, double tau, int32_t threads);
+// Class v's pixel inverses in float64 (invert_pixels) after finish_prepare at the same tau; count 0
+// on a slab of one intensity axis or of AK_DEFECT_WEIGHTS.
+void pixel_inverses(const MetalSlab& s, int64_t v, double tau, int32_t threads, PixelInverses& out);
+// The pixel inverses of `classes` rounded to float32, one after the other; no command buffer in
+// flight may read `out`.
+void store_inverses(const MetalSlab& s, std::span<const PixelInverses> classes, int32_t threads,
+                    DeviceInverses& out);
 // lookup_nodes and finish_prepare on ctx.n_threads.
 void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* intensity);
 // The lane's box and its transform, unless made already. Throws Failure (AK_E_MEMORY, AK_E_PLAN).
@@ -222,19 +243,20 @@ void make_lane(MetalSlab& s, int32_t lane);
 void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane);
 // Dispatches the pixel kernel `pipe`, one thread per mask pixel.
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe);
-// out = A M (scale y) of class v on the lane's box; x = M (scale y) into `stored`. Offsets are in
-// bytes.
-void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
-                     float scale, MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
-                     std::size_t out_at, int32_t lane);
+// out = A M (scale y) of class v on the lane's box; x = M (scale y) into `stored`; `exact`: the
+// class's pixel inverses. Offsets are in bytes.
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, const DeviceInverses& exact,
+                     MTL::Buffer* y, std::size_t y_at, float scale, MTL::Buffer* stored,
+                     std::size_t stored_at, MTL::Buffer* out, std::size_t out_at, int32_t lane);
 // As above, with the float scale read at `scale_at` of `scale` when the operator runs (an earlier
 // dispatch of the batch may write it).
-void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
-                     MTL::Buffer* scale, std::size_t scale_at, MTL::Buffer* stored,
-                     std::size_t stored_at, MTL::Buffer* out, std::size_t out_at, int32_t lane);
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, const DeviceInverses& exact,
+                     MTL::Buffer* y, std::size_t y_at, MTL::Buffer* scale, std::size_t scale_at,
+                     MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
+                     std::size_t out_at, int32_t lane);
 // delta = M y of class v.
-void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
-                         MTL::Buffer* delta, std::size_t delta_at);
+void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, const DeviceInverses& exact,
+                         MTL::Buffer* y, MTL::Buffer* delta, std::size_t delta_at);
 // out = in rounded to float32, on `threads` pool threads (defined in solve.cpp).
 void narrow(const double* in, float* out, int64_t n, int32_t threads);
 // out = scale * in, or out += scale in (summed in float64, rounded to T) if `add`, on `threads`

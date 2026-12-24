@@ -112,6 +112,7 @@ SLAB_MAX_RESTART = 4096  # AK_SLAB_MAX_RESTART in backend.h: largest Krylov dime
 SMALL_WINDOW = 32  # pixels per side of the window of the cheap slab tests
 REDUCED_WINDOW = 64  # pixels per side of the slab tests that solve the window alone (alkalichi.window): at 32 its error is above the default tolerance's share
 WARM_FACTOR = 0.99  # power of the next slab, as after 1 % absorption
+WARM_CALL_SHARE = 0.5  # operator calls of a solve started from its own solution, over the cold solve's; measured cold and warm counts: 61 and 1 "native", 83 and 7 "metal" (regression test of tests/test_two_beam_table.py), 697 and 193 "metal" plane, 998 and 17 "metal" radial (match test of tests/test_slab_metal.py) (M3 Max, 2026-12-24); "metal" starts from an approximate M^-1, so it needs more calls than "native"; a wrong start costs a cold solve's calls (1199 of 998 with tau negated, radial)
 BROKEN_ENTRY = (
     1,
     0,

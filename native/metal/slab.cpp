@@ -633,6 +633,12 @@ Geo geometry(const MetalSlab& s, int64_t v) {
             static_cast<uint32_t>(s.n_defect), static_cast<uint32_t>(s.weights ? s.n_base : 0)};
 }
 
+Geo geometry(const MetalSlab& s, int64_t v, const DeviceInverses& inverses) {
+    Geo geo = geometry(s, v);
+    geo.exact = inverses.count > 0 ? 1 : 0;
+    return geo;
+}
+
 // The node lookup of window row x: index and weights on the host (float64) and the device; two
 // axes read I_d at intensity[Wx Wy + w], AK_DEFECT_WEIGHTS its 2K term weights at intensity[(1 +
 // l) Wx Wy + w] on node index i K (native/cpu/slab.cpp lookup_nodes).
@@ -715,6 +721,59 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
     std::copy(s.inverse_outside.begin(), s.inverse_outside.end(), host<float>(s.inverse_outside32));
 }
 
+namespace {
+
+// `b` replaced by a buffer of `bytes` if it is smaller; its contents are then lost.
+void grow(MTL::Device* device, Buffer& b, std::size_t bytes) {
+    if (b.get()->length() < bytes) {
+        b = shared_buffer(device, bytes);
+    }
+}
+
+} // namespace
+
+DeviceInverses::DeviceInverses(MTL::Device* device)
+    : slot(shared_buffer(device, 0)), blocks(shared_buffer(device, 0)) {}
+
+double DeviceInverses::bytes() const {
+    return static_cast<double>(slot.get()->length() + blocks.get()->length());
+}
+
+void pixel_inverses(const MetalSlab& s, int64_t v, double tau, int32_t threads,
+                    PixelInverses& out) {
+    if (s.n_defect > 1 && !s.weights) {
+        const WindowLookup window{s.host_index.data(), s.host_weight.data(),
+                                  s.host_defect_weight.data()};
+        invert_pixels(s, v, tau, window, threads, out);
+    } else {
+        out.count = 0;
+    }
+}
+
+void store_inverses(const MetalSlab& s, std::span<const PixelInverses> classes, int32_t threads,
+                    DeviceInverses& out) {
+    const int64_t gg = s.n_ground * s.n_ground;
+    out.count = 0;
+    for (const PixelInverses& own : classes) {
+        out.count += own.count;
+    }
+    if (out.count == 0) {
+        return;
+    }
+    const auto pixels = static_cast<std::size_t>(s.window_x * s.window_y);
+    grow(s.device, out.slot, classes.size() * pixels * sizeof(int32_t));
+    grow(s.device, out.blocks, static_cast<std::size_t>(out.count * gg) * sizeof(float));
+    int32_t* slot = host<int32_t>(out.slot);
+    int64_t first = 0; // the class's first block
+    for (const PixelInverses& own : classes) {
+        slot = std::transform(own.slot.begin(), own.slot.end(), slot, [first](int32_t k) {
+            return k < 0 ? k : static_cast<int32_t>(first + k);
+        });
+        narrow(own.blocks.data(), host<float>(out.blocks) + first * gg, own.count * gg, threads);
+        first += own.count;
+    }
+}
+
 void dispatch_pixels(Batch& batch, const MetalSlab& s, MTL::ComputePipelineState* pipe) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     e->setComputePipelineState(pipe);
@@ -764,11 +823,12 @@ void encode_transform(Batch& batch, const MetalSlab& s, int32_t lane) {
 namespace {
 
 // encode_operator with the pump's scale (index 9) bound by the caller.
-void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
-                            std::size_t y_at, MTL::Buffer* stored, std::size_t stored_at,
-                            MTL::Buffer* out, std::size_t out_at, int32_t lane) {
+void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v,
+                            const DeviceInverses& exact, MTL::Buffer* y, std::size_t y_at,
+                            MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
+                            std::size_t out_at, int32_t lane) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
-    const Geo geo = geometry(s, v);
+    const Geo geo = geometry(s, v, exact);
     const uint32_t subtract = 1;
     e->setBytes(&geo, sizeof(geo), 0);
     e->setBuffer(s.packed_of.get(), 0, 1);
@@ -783,6 +843,8 @@ void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Bu
     e->setBuffer(s.box[lane].get(), 0, 11);
     e->setBuffer(s.defect_weight.get(), 0, 12);
     e->setBuffer(s.pixel_order.get(), 0, 13);
+    e->setBuffer(exact.slot.get(), 0, 14);
+    e->setBuffer(exact.blocks.get(), 0, 15);
     dispatch_pixels(batch, s, s.kernels->pump.get());
     encode_transform(batch, s, lane);
     e->setBytes(&geo, sizeof(geo), 0);
@@ -797,24 +859,25 @@ void encode_scaled_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Bu
 
 } // namespace
 
-void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
-                     float scale, MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
-                     std::size_t out_at, int32_t lane) {
-    batch.encoder()->setBytes(&scale, sizeof(scale), 9);
-    encode_scaled_operator(batch, s, v, y, y_at, stored, stored_at, out, out_at, lane);
-}
-
-void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y, std::size_t y_at,
-                     MTL::Buffer* scale, std::size_t scale_at, MTL::Buffer* stored,
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, const DeviceInverses& exact,
+                     MTL::Buffer* y, std::size_t y_at, float scale, MTL::Buffer* stored,
                      std::size_t stored_at, MTL::Buffer* out, std::size_t out_at, int32_t lane) {
-    batch.encoder()->setBuffer(scale, scale_at, 9);
-    encode_scaled_operator(batch, s, v, y, y_at, stored, stored_at, out, out_at, lane);
+    batch.encoder()->setBytes(&scale, sizeof(scale), 9);
+    encode_scaled_operator(batch, s, v, exact, y, y_at, stored, stored_at, out, out_at, lane);
 }
 
-void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffer* y,
-                         MTL::Buffer* delta, std::size_t delta_at) {
+void encode_operator(Batch& batch, const MetalSlab& s, int64_t v, const DeviceInverses& exact,
+                     MTL::Buffer* y, std::size_t y_at, MTL::Buffer* scale, std::size_t scale_at,
+                     MTL::Buffer* stored, std::size_t stored_at, MTL::Buffer* out,
+                     std::size_t out_at, int32_t lane) {
+    batch.encoder()->setBuffer(scale, scale_at, 9);
+    encode_scaled_operator(batch, s, v, exact, y, y_at, stored, stored_at, out, out_at, lane);
+}
+
+void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, const DeviceInverses& exact,
+                         MTL::Buffer* y, MTL::Buffer* delta, std::size_t delta_at) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
-    const Geo geo = geometry(s, v);
+    const Geo geo = geometry(s, v, exact);
     e->setBytes(&geo, sizeof(geo), 0);
     e->setBuffer(s.packed_of.get(), 0, 1);
     e->setBuffer(s.node_index.get(), 0, 2);
@@ -825,6 +888,8 @@ void encode_precondition(Batch& batch, const MetalSlab& s, int64_t v, MTL::Buffe
     e->setBuffer(delta, delta_at, 7);
     e->setBuffer(s.defect_weight.get(), 0, 8);
     e->setBuffer(s.pixel_order.get(), 0, 9);
+    e->setBuffer(exact.slot.get(), 0, 10);
+    e->setBuffer(exact.blocks.get(), 0, 11);
     dispatch_pixels(batch, s, s.kernels->precondition.get());
 }
 

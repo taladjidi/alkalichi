@@ -21,7 +21,8 @@ struct RadialGeo {
     float rate;      // gamma_c, s^-1
     float stall;     // a cycle that leaves more than this times its first residual ends the class
     uint n_base;     // AK_DEFECT_WEIGHTS: the base terms M reads; 0: no term weights
-    uint stride;     // window pixels Wx Wy: between the term weights a_0, b_0, a_1, ...
+    uint stride;     // window pixels Wx Wy: between the term weights a_0, b_0, a_1, ... and slots
+    uint exact;      // 1: `slot` gives some pixels their own M; 0: unread
 };
 
 // A class's GMRES state (radial.cpp RadialClass).
@@ -42,8 +43,8 @@ struct Gemm {
     int mode;                       // the phase whose classes the product serves
 };
 
-// M_p y or S_p y of class v at window pixel w (node tables, as slab.metal matvec_pixel; `terms`
-// weighted terms with AK_DEFECT_WEIGHTS).
+// (Interpolated M)_p y or S_p y of class v at window pixel w (node tables, as slab.metal
+// matvec_pixel; `terms` weighted terms with AK_DEFECT_WEIGHTS).
 inline void class_matvec(constant RadialGeo& geo, uint v, device const int* node_index,
                          device const float* node_weight, device const float* defect_weight,
                          device const float* table, uint terms, int w, thread const float* y,
@@ -58,7 +59,8 @@ inline void class_matvec(constant RadialGeo& geo, uint v, device const int* node
     }
 }
 
-// One pass of the operator over every class in phase `mode` (grid (P, V)): x = M in, field =
+// One pass of the operator over every class in phase `mode` (grid (P, V)): x = M in, M the pixel's
+// own inverse (slot, exact: slab.h DeviceInverses) or the interpolated node inverses, field =
 // (gamma_c + S) x, plus the drive in a residual of a slab solve. In: the basis vector V_k with the
 // coarse block's entries E^-1 V_k (block_apply's qv) in an Arnoldi step, y in a residual.
 kernel void
@@ -71,7 +73,8 @@ radial_pixels(constant RadialGeo& geo [[buffer(0)]], constant int& mode [[buffer
               device const float* generator [[buffer(9)]], device const float* basis [[buffer(10)]],
               device const float* qv [[buffer(11)]], device const float* y [[buffer(12)]],
               device const float* drive [[buffer(13)]], device float* x [[buffer(14)]],
-              device float* field [[buffer(15)]], uint2 gid [[thread_position_in_grid]]) {
+              device float* field [[buffer(15)]], device const int* slot [[buffer(16)]],
+              device const float* exact [[buffer(17)]], uint2 gid [[thread_position_in_grid]]) {
     const uint p = gid.x, v = gid.y;
     if (p >= geo.pixels || v >= geo.classes || state[v].phase != mode) {
         return;
@@ -89,7 +92,13 @@ radial_pixels(constant RadialGeo& geo [[buffer(0)]], constant int& mode [[buffer
         }
     }
     const int w = windows[p];
-    class_matvec(geo, v, node_index, node_weight, defect_weight, inverse, geo.n_base, w, in, xv);
+    const int own = geo.exact != 0 ? slot[v * geo.stride + uint(w)] : -1;
+    if (own >= 0) {
+        matvec(exact + own * GG, in, xv);
+    } else {
+        class_matvec(geo, v, node_index, node_weight, defect_weight, inverse, geo.n_base, w, in,
+                     xv);
+    }
     class_matvec(geo, v, node_index, node_weight, defect_weight, generator, geo.n_defect, w, xv,
                  pv);
     device float* out = field + uint(rows[p]) * geo.ncol + v * G;

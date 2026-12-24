@@ -17,7 +17,7 @@ extern "C" {
    - ctx->memory must be AK_HOST (else AK_E_DEVICE), ctx->precision AK_F64: every array is host float64 memory; the
      device works on float32 copies in shared-storage buffers. ak_slab_solve and ak_slab_fine_chi also take AK_F32:
      the state (initial and deviation) is then host float32 memory behind the double pointers, every other array as
-     with AK_F64, chi complex128 (else AK_E_SHAPE). ctx->n_threads: host threads of the node inverses, the
+     with AK_F64, chi complex128 (else AK_E_SHAPE). ctx->n_threads: host threads of the node and pixel inverses, the
      conversions, chi and (unless ak_metal_options.check_threads) the float64 check. ctx->stream is ignored.
    - ak_metal_set_cpu must have been called (else AK_E_PLAN from ak_slab_create): each slab keeps one float64 CPU slab
      (the transport slab of the check), made by ak_slab_create from those entry points and destroyed with it.
@@ -25,7 +25,10 @@ extern "C" {
      Givens and the combination of the dots' float32 chunk sums in float64) to the float32 residual tolerance
      reference x max(accept x inner_scale, 1e-6) (the float32 floor), with the CPU's reference
      tau |m (S - S0) p_th| (backend.h ak_slab_solve) formed in float64 on the host and accept = tolerance - 2e-6
-     (the device margin), or the tolerance when the margin is off. Device acceptance (the default, while the
+     (the device margin), or the tolerance when the margin is off. The preconditioner M interpolates the node inverses
+     (1 - tau S_k)^-1; on two intensity axes, in the table cells at whose midpoint |(1 - tau S) M - 1|_F exceeds 0.3,
+     it is each pixel's own (1 - tau S)^-1 (native/cpu/slab_tables.h invert_pixels), formed in float64 on the host per
+     class, behind the lane's class before it, and read by the device in float32. Device acceptance (the default, while the
      tolerance exceeds 2e-6): a class whose float32 residual r32 (reference units: the one its GMRES ended on,
      formed from its last Krylov basis or by the operator, with no further device application) has r32 + 2e-6 at
      most the tolerance is accepted with residual r32 + 2e-6. The device's drive interpolates (S_k - S0) p_th
@@ -46,8 +49,9 @@ extern "C" {
      AK_METAL_REFINEMENTS is returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller
      raises (alkalichi.metal.slab_solve does, at any residual above the tolerance, with no slack).
    - A radial slab (ak_slab_medium convolution; native/metal/radial.h) solves every class at once on the device:
-     the CPU library's preconditioner and coarse block (E^-1 formed in float64 by Accelerate's LAPACK, applied in
-     float32), one command buffer per restart cycle, the HODLR product as float32 GEMMs over all classes' columns;
+     the preconditioner M of a plane slab (the pixel inverses of every class formed on the host before the solve) and
+     the CPU library's coarse block (E^-1 formed in float64 by Accelerate's LAPACK, applied in float32), one command
+     buffer per restart cycle, the HODLR product as float32 GEMMs over all classes' columns;
      tau, the drive, the reference and the warm start y0 = M^-1 delta0 in float64 on the host. A class stops on the
      device at a float32 residual of 0.75 tolerance reference or when a cycle no longer gains; then every class is
      checked in float64 on the host (the CPU library's HODLR product, the state as stored), and a class above the
@@ -60,8 +64,8 @@ extern "C" {
      report->stage_ms: [0] GPU time of the class solves, [1] host time of the class solves beyond the GPU (round trips,
      Givens), [2] the float64 checks (CPU, on their thread), [3] the checks' time not hidden behind the device (the
      main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the lanes' drive tables, each class's
-     reference and its start into the device's float32 buffers; summed over the lanes, and from a lane's second class
-     on done while the device solves the class before, so it is work, not wall time),
+     reference, its pixel inverses and its start into the device's float32 buffers; summed over the lanes, and
+     from a lane's second class on done while the device solves the class before, so it is work, not wall time),
      [5] chi readout (float64, CPU) after the class solves: a plane slab sums each class's share of chi in class order
      on the check's thread once it and every class before it are final (accepted, or checked within the tolerance),
      behind the device, so [5] holds only the classes from the first corrected one on (none without corrections).

@@ -24,6 +24,7 @@ struct Geo {
     float rate;                     // gamma_c, s^-1
     uint n_defect;                  // I_d nodes or terms K; 1: one intensity axis
     uint n_base;                    // AK_DEFECT_WEIGHTS: the base terms M reads; 0: no term weights
+    uint exact;                     // 1: `slot` gives some window pixels their own M; 0: unread
 };
 
 // Window index of box pixel (x, j), -1 off the window.
@@ -146,12 +147,23 @@ inline void matvec(device const float* a, thread const float* y, thread float* o
     }
 }
 
-// x = M y at window pixel w (interpolated node inverses) or off the window (w < 0, M0).
+// The block of window pixel w's own M (slab.h DeviceInverses), -1 where M interpolates the node
+// inverses.
+inline int exact_block(constant Geo& geo, device const int* slot, int w) {
+    return geo.exact != 0 && w >= 0 ? slot[w] : -1;
+}
+
+// x = M y at window pixel w (its own inverse in `exact` or the interpolated node inverses) or off
+// the window (w < 0, M0).
 inline void precondition_pixel(constant Geo& geo, device const int* node_index,
                                device const float* node_weight, device const float* defect_weight,
                                device const float* inverse, device const float* inverse_outside,
-                               int w, thread const float* y, thread float* x) {
-    if (w >= 0) {
+                               device const int* slot, device const float* exact, int w,
+                               thread const float* y, thread float* x) {
+    const int own = exact_block(geo, slot, w);
+    if (own >= 0) {
+        matvec(exact + own * GG, y, x);
+    } else if (w >= 0) {
         matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, geo.n_base, w, y, x);
     } else {
         matvec(inverse_outside + geo.velocity * GG, y, x);
@@ -195,15 +207,16 @@ kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
                  device const float* outside [[buffer(7)]], device const float* y [[buffer(8)]],
                  constant float& scale [[buffer(9)]], device float* stored [[buffer(10)]],
                  device float* box [[buffer(11)]], device const float* defect_weight [[buffer(12)]],
-                 device const int* order [[buffer(13)]], uint i [[thread_position_in_grid]]) {
+                 device const int* order [[buffer(13)]], device const int* slot [[buffer(14)]],
+                 device const float* exact [[buffer(15)]], uint i [[thread_position_in_grid]]) {
     const Pixel at = ordered_pixel(geo, order, packed_of, i);
     const int w = at.window;
     float yv[G], xv[G], pv[G];
     for (int c = 0; c < G; ++c) {
         yv[c] = scale * y[at.packed + c * geo.pixels];
     }
-    precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside, w, yv,
-                       xv);
+    precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside, slot,
+                       exact, w, yv, xv);
     if (w >= 0) {
         matvec_pixel(geo, node_index, node_weight, defect_weight, generator, geo.n_defect, w, xv,
                      pv);
@@ -218,22 +231,22 @@ kernel void pump(constant Geo& geo [[buffer(0)]], device const int* packed_of [[
 }
 
 // delta = M y on the mask (apply_preconditioner).
-kernel void precondition(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
-                         device const int* node_index [[buffer(2)]],
-                         device const float* node_weight [[buffer(3)]],
-                         device const float* inverse [[buffer(4)]],
-                         device const float* inverse_outside [[buffer(5)]],
-                         device const float* y [[buffer(6)]], device float* delta [[buffer(7)]],
-                         device const float* defect_weight [[buffer(8)]],
-                         device const int* order [[buffer(9)]],
-                         uint i [[thread_position_in_grid]]) {
+kernel void
+precondition(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
+             device const int* node_index [[buffer(2)]],
+             device const float* node_weight [[buffer(3)]],
+             device const float* inverse [[buffer(4)]],
+             device const float* inverse_outside [[buffer(5)]], device const float* y [[buffer(6)]],
+             device float* delta [[buffer(7)]], device const float* defect_weight [[buffer(8)]],
+             device const int* order [[buffer(9)]], device const int* slot [[buffer(10)]],
+             device const float* exact [[buffer(11)]], uint i [[thread_position_in_grid]]) {
     const Pixel at = ordered_pixel(geo, order, packed_of, i);
     float yv[G], xv[G];
     for (int c = 0; c < G; ++c) {
         yv[c] = y[at.packed + c * geo.pixels];
     }
-    precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside,
-                       at.window, yv, xv);
+    precondition_pixel(geo, node_index, node_weight, defect_weight, inverse, inverse_outside, slot,
+                       exact, at.window, yv, xv);
     for (int c = 0; c < G; ++c) {
         delta[at.packed + c * geo.pixels] = xv[c];
     }
@@ -305,11 +318,12 @@ kernel void drive(constant Geo& geo [[buffer(0)]], device const int* packed_of [
 }
 
 // y = M^-1 delta (warm start: delta the class's initial plus the first start_order differences,
-// native/cpu/class_starts.h start_entry) up to the interpolation, without a per-pixel solve: M and
-// S are the bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k, so y0
-// = (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the correction
-// y = y0 + (1 - tau S)(delta - M y0) leaves M y = (1 - E^2) delta. Off the window y = (1 - tau S0)
-// delta, exact. AK_DEFECT_WEIGHTS: S of the base terms, as M's.
+// native/cpu/class_starts.h start_entry) up to the interpolation, without a per-pixel solve: where
+// M and S are the bilinear interpolations of the node inverses (1 - tau S_k)^-1 and generators S_k,
+// y0 = (1 - tau S) delta is exact at the nodes and M y0 = (1 + E) delta between them; the
+// correction y = y0 + (1 - tau S)(delta - M y0) leaves M y = (1 - E^2) delta. Off the window y = (1
+// - tau S0) delta and at a pixel with its own M (slot) y = y0, both exact. AK_DEFECT_WEIGHTS: S of
+// the base terms, as M's.
 kernel void
 warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
      device const int* node_index [[buffer(2)]], device const float* node_weight [[buffer(3)]],
@@ -318,7 +332,7 @@ warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
      device float* y [[buffer(8)]], device const float* defect_weight [[buffer(9)]],
      device const int* order [[buffer(10)]], device const float* generator [[buffer(11)]],
      device const float* differences [[buffer(12)]], device const uint& start_order [[buffer(13)]],
-     uint i [[thread_position_in_grid]]) {
+     device const int* slot [[buffer(14)]], uint i [[thread_position_in_grid]]) {
     const Pixel at = ordered_pixel(geo, order, packed_of, i);
     const int w = at.window;
     float b[G], pumped[G];
@@ -341,6 +355,12 @@ warm(constant Geo& geo [[buffer(0)]], device const int* packed_of [[buffer(1)]],
     matvec_pixel(geo, node_index, node_weight, defect_weight, generator, bases, w, b, pumped);
     for (int c = 0; c < G; ++c) {
         y0[c] = b[c] - tau * pumped[c];
+    }
+    if (exact_block(geo, slot, w) >= 0) {
+        for (int c = 0; c < G; ++c) {
+            y[at.packed + c * geo.pixels] = y0[c];
+        }
+        return;
     }
     matvec_pixel(geo, node_index, node_weight, defect_weight, inverse, bases, w, y0, r);
     for (int c = 0; c < G; ++c) {

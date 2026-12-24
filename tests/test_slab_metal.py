@@ -6,6 +6,7 @@ in float64 on the CPU: residuals are checked against the float64 operator
 """
 
 import dataclasses
+import functools
 import locale
 import math
 
@@ -17,7 +18,7 @@ from alkalichi import (
     native,
     nonlocal_chi,
 )
-from alkalichi.ballistic import plane_grid
+from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
 )
@@ -27,8 +28,12 @@ from alkalichi.nonlocal_chi import (
     _default_method,
     _fine_runs,
     chi_map,
+    chi_maps,
+    default_transport,
     nonlocal_medium,
+    two_beam_medium,
 )
+from alkalichi.pumping import build_two_beam_table
 from alkalichi.slab import (
     EXTRAPOLATION_HISTORY,
     KRYLOV_DIMENSION,
@@ -55,10 +60,13 @@ from conftest import (
     SYNTHETIC_SEED,
     SYNTHETIC_TOLERANCE,
     WAIST_DRIFT,
+    WARM_CALL_SHARE,
     WARM_FACTOR,
     chi_error,
+    contrast_error,
     even_case,
     gaussian,
+    keep_solve,
     library_solve,
     needs_metal,
     needs_native,
@@ -131,6 +139,35 @@ CONVOLUTION_BOXES = (
     (14, 12),
     (12, 13),
 )  # box sides: unequal, transformed in 2 and 3 stages (native/cpu/lit_plan.h plan_axis) with odd radices; 14 and 13 by VkFFT
+POOR_POINT = (
+    419.15,
+    -1e9,
+    2e9,
+)  # K, Hz, Hz; temperature, fluid and defect detunings; with POOR_RING chosen so that both grids raised with node inverses alone (Mac, 2026-12-24, at 1babbce)
+POOR_MESH = {
+    "fluid_range": (1e3, 8e6),
+    "defect_range": (1e1, 2e7),
+    "points_per_decade": 3,
+    "n_velocity": 17,
+}  # W/m^2; a mesh too coarse for M interpolated from the node inverses alone: both grids raised with it (class 5 at 1.6e-3 on the plane, 1.6e-4 on the radial grid; Mac, 2026-12-24)
+POOR_WINDOW = (
+    128,
+    60e-6,
+    3.5e-3,
+)  # pixels per side, m pitch, m wall radius; STALL_GRID of tests/test_two_beam_table.py
+POOR_RADIAL = (
+    512,
+    16e-3,
+)  # nodes, m outer radius: 7 waists of the fluid beam (16 / 2.23 = 7.2)
+POOR_FLUID = (
+    5.0,
+    2.23e-3,
+)  # W, m waist; owner fluid beam, STALL_FLUID of tests/test_two_beam_table.py
+POOR_RING = (
+    5.6e5,
+    1.25e-3,
+    0.15e-3,
+)  # W/m^2 peak, m radius, m half width; the ring, STALL_RING of tests/test_two_beam_table.py; chosen with POOR_POINT
 
 
 def _beam(name, window, power, waist):
@@ -526,6 +563,58 @@ def test_refinement_certifies_a_failing_check():
     residuals = operator_residuals(medium, intensity, solved.deviation)
     assert residuals.max() <= SOLVE_TOLERANCE
     _assert_bound(solved.residual, residuals.max())
+
+
+@functools.cache
+def _poor_inverse_slab(shape):
+    """Medium, fluid and defect beams of a "plane" or "radial" slab whose classes need the pixels' own inverses."""
+    table = build_two_beam_table(*POOR_POINT, **POOR_MESH)
+    if shape == "plane":
+        points, pitch, wall = POOR_WINDOW
+        x = (np.arange(points) - points // 2) * pitch
+        grid, radius = plane_grid(x, x, wall), np.hypot(x[:, None], x[None, :])
+        transport = default_transport(table, wall)
+    else:
+        grid = radial_grid(*POOR_RADIAL)
+        radius, transport = grid.r, default_transport(table)
+    peak, ring, half_width = POOR_RING
+    defect = peak * np.exp(-2 * ((radius - ring) / half_width) ** 4)
+    medium = two_beam_medium(grid, table, transport)
+    return medium, gaussian(radius, *POOR_FLUID), defect
+
+
+@needs_metal
+@pytest.mark.parametrize("shape", ["plane", "radial"])
+def test_classes_with_poor_node_inverses_match_native(shape, monkeypatch):
+    """Every class converges uncorrected to native's chi, and at once from its own state."""
+    medium, fluid, defect = _poor_inverse_slab(shape)
+    expected, _ = chi_maps(medium, fluid, defect, method="native")
+    solutions = []
+    monkeypatch.setattr(
+        metal,
+        "slab_solve",
+        functools.partial(keep_solve, solutions, metal.slab_solve),
+    )
+    chi, state = chi_maps(medium, fluid, defect, method="metal")
+    assert state.residual <= SOLVE_TOLERANCE
+    assert metal.slab_stats(_slab(medium, "metal")).refinements == 0
+    errors = contrast_error(chi, expected, medium.chi_zero)
+    assert max(errors.values()) <= HANDOVER_SLACK * SOLVE_TOLERANCE, errors
+    _, again = chi_maps(medium, fluid, defect, initial=state, method="metal")
+    assert again.residual <= SOLVE_TOLERANCE
+    cold, warm = (solution.operator_calls for solution in solutions)
+    assert warm <= WARM_CALL_SHARE * cold
+
+
+@needs_metal
+@pytest.mark.usefixtures("forced_refinements")
+def test_refinement_takes_the_pixel_inverses():
+    """The corrections of a class with poor node inverses precondition as its solve does: one meets the tolerance."""
+    medium, fluid, defect = _poor_inverse_slab("plane")
+    _, state = chi_maps(medium, fluid, defect, method="metal")
+    assert state.residual <= SOLVE_TOLERANCE
+    refinements = metal.slab_stats(_slab(medium, "metal")).refinements
+    assert refinements == medium.table.n_velocity
 
 
 @needs_metal

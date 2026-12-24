@@ -97,6 +97,10 @@ constexpr int32_t EXTRAPOLATED_TERMS = 2;
 // The lanes past GRID_LANES of such a chained solve: each lane solves its first class from no
 // other. 122 ms on one lane against 153 on two (cold, 512^2, 6 classes).
 constexpr int32_t LARGE_GRID_CHAINED_LANES = 1;
+// Host threads of a lane's pixel inverses behind the class before: more delay that class's round
+// trips. 512^2 pixels, 189779 inverses: 389, 376 and 379 ms on 1, 4 and 8 threads, 386 on 16 (M3
+// Max).
+constexpr int32_t AHEAD_THREADS = 4;
 
 std::mutex g_options_lock;
 ak_metal_options g_options{1, 0, 1.0, 0, 0};
@@ -130,6 +134,9 @@ struct Vectors {
     std::vector<double> relation;
     Buffer drive;               // [V][n_nodes][n_defect][g] D_k = (S_k - S0) p_th (drive_table)
     std::vector<double> u, out; // [n] the check's transport input and output (Checker)
+    PixelInverses inverses;     // the last prepared class's, float64
+    // per slot, a class's pixel inverses: filled while the device solves the class of the other
+    std::array<DeviceInverses, SLOTS> exact;
 
     Owned<MTL::SharedEvent> event; // signalled after each of the lane's command buffers
     uint64_t signalled = 0;        // the event's last value
@@ -137,7 +144,8 @@ struct Vectors {
         : lane(lane_), n(s.n_ground * s.pixels), groups((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK),
           stride(restart + 2), top(start_cap(s.n_defect > 1 && !s.weights)),
           u(static_cast<std::size_t>(n)), out(u.size()),
-          relation(static_cast<std::size_t>(restart) * static_cast<std::size_t>(restart + 1)) {
+          relation(static_cast<std::size_t>(restart) * static_cast<std::size_t>(restart + 1)),
+          exact{DeviceInverses(s.device), DeviceInverses(s.device)} {
         const auto f = sizeof(float), un = static_cast<std::size_t>(n);
         const auto ug = static_cast<std::size_t>(groups), us = static_cast<std::size_t>(stride);
         basis = shared_buffer(s.device, (us - 1) * un * f);
@@ -175,9 +183,17 @@ struct Vectors {
                                      &start_norms, &scales, &coeffs, &ahead, &host_c, &drive}) {
             total += static_cast<double>(buffer->get()->length());
         }
-        return total;
+        return total + exact[0].bytes() + exact[1].bytes();
     }
 };
+
+// Class v's pixel inverses into vec.exact[slot], after finish_prepare at tau.
+void prepare_inverses(const MetalSlab& s, Vectors& vec, int64_t v, int64_t slot, double tau,
+                      int32_t threads) {
+    pixel_inverses(s, v, tau, threads, vec.inverses);
+    store_inverses(s, std::span(&vec.inverses, 1), threads,
+                   vec.exact[static_cast<std::size_t>(slot)]);
+}
 
 // Counters of one solve's device work; its command buffers' GPU ms are read after the lanes
 // (harvest), off the round trips.
@@ -376,11 +392,12 @@ void encode_advance(Batch& batch, const MetalSlab& s, const Vectors& vec, const 
     e->dispatchThreadgroups(MTL::Size(1, 1, 1), MTL::Size(SIMD_WIDTH, 1, 1));
 }
 
-// y = M^-1 start of class v (start[slot] extrapolated) up to the interpolation (slab.metal warm).
-void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v, int32_t slot,
-                 float tau) {
+// y = M^-1 start of class v (start[slot] extrapolated; `exact` its pixel inverses) up to the
+// interpolation (slab.metal warm).
+void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v,
+                 const DeviceInverses& exact, int32_t slot, float tau) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
-    const Geo geo = geometry(s, v);
+    const Geo geo = geometry(s, v, exact);
     e->setBytes(&geo, sizeof(geo), 0);
     e->setBuffer(s.packed_of.get(), 0, 1);
     e->setBuffer(s.node_index.get(), 0, 2);
@@ -395,6 +412,7 @@ void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v
     e->setBuffer(s.generator32.get(), 0, 11);
     e->setBuffer(vec.differences.get(), 0, 12);
     e->setBuffer(vec.order.get(), 0, 13);
+    e->setBuffer(exact.slot.get(), 0, 14);
     dispatch_pixels(batch, s, s.kernels->warm.get());
 }
 
@@ -460,7 +478,7 @@ class DeviceClass {
             encode_update(batch, s_, vec_, vec_.basis.get(), vec_.host_c.get(),
                           C_FORMED * vec_.stride * f, vec_.stored.get(), 0, count + 1, true,
                           vec_.norms.get());
-            encode_precondition(batch, s_, v_, vec_.y.get(), delta(), 0);
+            encode_precondition(batch, s_, v_, exact(), vec_.y.get(), delta(), 0);
         }
         run(batch, vec_, tally_);
         tally_.moved +=
@@ -483,6 +501,9 @@ class DeviceClass {
   protected:
     std::size_t at(int64_t i) const { return static_cast<std::size_t>(i * vec_.n) * sizeof(float); }
     MTL::Buffer* delta() const { return vec_.delta[turn_.solved % SLOTS].get(); }
+    const DeviceInverses& exact() const {
+        return vec_.exact[static_cast<std::size_t>(turn_.solved % SLOTS)];
+    }
 
     // encode_advance after the first class of a chained lane: once per class, by start(true) or
     // zero_delta.
@@ -502,8 +523,8 @@ class DeviceClass {
         MTL::Buffer* b = vec_.b.get();
         if (warm) {
             advance(batch);
-            encode_warm(batch, s_, vec_, v_, static_cast<int32_t>(turn_.solved % START_SLOTS),
-                        tau_);
+            encode_warm(batch, s_, vec_, v_, exact(),
+                        static_cast<int32_t>(turn_.solved % START_SLOTS), tau_);
             encode_residual(batch, vec_.start_norms.get());
         } else {
             encode_update(batch, s_, vec_, b, vec_.coeffs.get(), 0, b, 0, 0, false,
@@ -517,8 +538,8 @@ class DeviceClass {
 
     // U_0 = A M y - b, delta = M y; |U_0|^2 per chunk into `norms`.
     void encode_residual(Batch& batch, MTL::Buffer* norms) {
-        encode_operator(batch, s_, v_, vec_.y.get(), 0, 1.0f, delta(), 0, vec_.basis.get(), 0,
-                        vec_.lane);
+        encode_operator(batch, s_, v_, exact(), vec_.y.get(), 0, 1.0f, delta(), 0, vec_.basis.get(),
+                        0, vec_.lane);
         encode_update(batch, s_, vec_, vec_.b.get(), vec_.host_c.get(),
                       C_ONE * vec_.stride * sizeof(float), vec_.basis.get(), 0, 1, false, norms);
         ++tally_.calls;
@@ -527,7 +548,7 @@ class DeviceClass {
     // Arnoldi step k (gmres_control.h step) with scales[k] as the device reads it.
     void encode_step(Batch& batch, int64_t k) {
         const std::size_t w_at = at(k + 1);
-        encode_operator(batch, s_, v_, vec_.basis.get(), at(k), vec_.scales.get(),
+        encode_operator(batch, s_, v_, exact(), vec_.basis.get(), at(k), vec_.scales.get(),
                         static_cast<std::size_t>(k) * sizeof(float), vec_.stored.get(), 0,
                         vec_.basis.get(), w_at, vec_.lane);
         encode_dots(batch, s_, vec_, k + 1, vec_.basis.get(), w_at);
@@ -592,7 +613,7 @@ class PipelinedClass : public DeviceClass {
         const std::array<float, 2> sweep = project(k, scale, h);
         Batch batch(s_);
         if (!last) {
-            encode_operator(batch, s_, v_, vec_.ahead.get(), 0, 1.0f, vec_.stored.get(), 0,
+            encode_operator(batch, s_, v_, exact(), vec_.ahead.get(), 0, 1.0f, vec_.stored.get(), 0,
                             vec_.basis.get(), at(k + 1), vec_.lane);
             ++tally_.calls;
         }
@@ -618,7 +639,7 @@ class PipelinedClass : public DeviceClass {
   private:
     // ahead = A M U_0 (unscaled) and its dots: U_0 . ahead, ahead . ahead.
     void encode_prime(Batch& batch) {
-        encode_operator(batch, s_, v_, vec_.basis.get(), 0, 1.0f, vec_.stored.get(), 0,
+        encode_operator(batch, s_, v_, exact(), vec_.basis.get(), 0, 1.0f, vec_.stored.get(), 0,
                         vec_.ahead.get(), 0, vec_.lane);
         encode_dots(batch, s_, vec_, 1, vec_.ahead.get(), 0);
         ++tally_.calls;
@@ -1141,6 +1162,7 @@ template <typename T>
 void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker<T>& checker, Failed& f,
             const ak_slab_problem& p, float tau, int64_t& refinements) {
     double r_norm = f.r_norm;
+    prepare_inverses(s, vec, f.v, 0, checker.tau, checker.threads);
     for (int32_t pass = 0; pass < MAX_CORRECTIONS && r_norm > p.tolerance * f.reference; ++pass) {
         float* rhs = host<float>(vec.b);
         for (int64_t i = 0; i < vec.n; ++i) {
@@ -1191,18 +1213,22 @@ template <typename T> void narrow_drive(Lane<T>& lane, int64_t v, double scale) 
     }
 }
 
-// Class v's reference (Checker::reference_of) and, divided by its device_scale, its drive table and
-// its start into the lane's start[slot]; the reference and table count in table_ms, the forming in
-// convert_ms. Runs on the lane's thread for its first class, then on its own thread while the
-// lane's previous class is on the device (whose drive rows it does not touch).
-template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int32_t slot) {
+// Class v's reference (Checker::reference_of), its pixel inverses and, divided by its device_scale,
+// its drive table and its start, into the lane's slots of its turn; the start's forming counts in
+// convert_ms, the rest in table_ms. Runs on the lane's thread for its first class, then on its own
+// thread while the lane's previous class is on the device (whose drive rows and slots it does not
+// touch).
+template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int64_t turn) {
     const double tabling = now_ms();
     lane.checker.reference_of(v, lane.threads);
     const double scale = device_scale(lane.checker.reference[static_cast<std::size_t>(v)]);
     narrow_drive(lane, v, scale);
+    prepare_inverses(lane.s, lane.vec, v, turn % SLOTS, lane.checker.tau,
+                     turn > 0 ? std::min(lane.threads, AHEAD_THREADS) : lane.threads);
     const double converting = now_ms();
     lane.table_ms += converting - tabling;
-    form_start(lane.start, v, scale, host<float>(lane.vec.start[slot]), lane.vec.n, lane.threads);
+    form_start(lane.start, v, scale, host<float>(lane.vec.start[turn % START_SLOTS]), lane.vec.n,
+               lane.threads);
     lane.convert_ms += now_ms() - converting;
 }
 
@@ -1234,7 +1260,7 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
             }
             if (v + lane.step < lane.end) {
                 next = std::async(std::launch::async, prepare_class<T>, std::ref(lane),
-                                  v + lane.step, static_cast<int32_t>((turn + 1) % START_SLOTS));
+                                  v + lane.step, turn + 1);
             }
             const double solving = now_ms();
             const double unscaled = lane.checker.reference[static_cast<std::size_t>(v)];
