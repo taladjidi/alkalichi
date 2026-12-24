@@ -160,10 +160,20 @@ AK_INLINE void apply_pixel(const Slab& s, const double* table, int64_t terms, co
     }
 }
 
-// x = M y at window pixel w (interpolated M) or off the window (w < 0, M0).
+// The block of window pixel w's own M in k.exact, -1 when M is interpolated (or w < 0).
+int64_t exact_slot(const ClassTables& k, int64_t w) {
+    return w >= 0 && k.slot != nullptr ? k.slot[w] : -1;
+}
+
+// x = M y at window pixel w (its own or the interpolated M) or off the window (w < 0, M0).
 template <int G>
 void precondition(const Slab& s, const ClassTables& k, int64_t w, const double* y, double* x) {
-    apply_pixel<G>(s, k.inverse, s.n_base, k.inverse_outside, w, y, x);
+    const int64_t slot = exact_slot(k, w);
+    if (slot >= 0) {
+        matvec<G>(s.n_ground, k.exact + slot * s.n_ground * s.n_ground, y, x);
+    } else {
+        apply_pixel<G>(s, k.inverse, s.n_base, k.inverse_outside, w, y, x);
+    }
 }
 
 // p = (gamma_c + S) x at window pixel w (interpolated S) or off the window (w < 0, S0).
@@ -349,7 +359,9 @@ void warm_row(const Slab& s, const ClassTables& k, double tau, const double* del
         gather<G>(s, delta, s.pixels, packed, values);
         if (j >= run.start && j < run.end) {
             const int64_t w = window_index(s, x, j);
-            if (s.weights) {
+            if (exact_slot(k, w) >= 0) {
+                unprecondition_exact<G>(g, corners(s, k.generator, g * g, w), tau, values);
+            } else if (s.weights) {
                 unprecondition<G>(g, pixel_terms(s, k.inverse, g * g, w, s.n_base), values);
             } else if (s.n_defect > 1) {
                 unprecondition<G>(g, corners(s, k.inverse, g * g, w), values);

@@ -750,6 +750,7 @@ struct Lane {
     Block block;
     const Workspace* buffers; // a scratch slot per thread the lane runs on
     double stage_ms[AK_SLAB_SOLVE_STAGES] = {};
+    PixelInverses exact; // of the class being solved, two intensity axes
 };
 
 // What the solve of every class reads: the problem, the call's arrays, the drives at p_th, tau and
@@ -829,12 +830,30 @@ std::vector<Lane> make_lanes(Slab& s, int64_t count, int64_t n, int64_t restart)
     return lanes;
 }
 
+// Class v's tables with, on two intensity axes, the lane's pixel inverses, timed in the setup
+// stage.
+ClassTables solve_tables(const Slab& s, Lane& lane, int32_t threads, double tau, int64_t v) {
+    ClassTables k = class_tables(s, v);
+    if (s.n_defect > 1 && !s.weights) {
+        const Clock::time_point start = Clock::now();
+        const WindowLookup window{s.node_index.data(), s.node_weight.data(),
+                                  s.defect_weight.data()};
+        invert_pixels(s, v, tau, window, threads, lane.exact);
+        if (lane.exact.count > 0) {
+            k.slot = lane.exact.slot.data();
+            k.exact = lane.exact.blocks.data();
+        }
+        lane.stage_ms[STAGE_SETUP] += elapsed_ms(start);
+    }
+    return k;
+}
+
 // GMRES of class v on lane `lane` from `initial` (null: zero), its steps on `threads` threads.
 ClassResult solve_one(const Slab& s, const Classes& c, Lane& lane, int32_t threads, int64_t v,
                       const double* initial) {
     const int64_t packed = s.n_ground * s.pixels; // doubles of one class of initial and deviation
     Krylov kr{s,
-              class_tables(s, v),
+              solve_tables(s, lane, threads, c.tau, v),
               c.drives + v * s.n_nodes * s.n_defect * s.n_ground,
               threads,
               {c.n, c.stride, s.pixels, c.p.restart, lane.basis, lane.y, lane.y + c.n,

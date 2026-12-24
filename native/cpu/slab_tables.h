@@ -93,12 +93,15 @@ std::vector<double> drive_table(const SlabTables& s, const double* thermal);
 // reduced slab's own drive.
 const std::vector<double>& slab_drives(SlabTables& s, const double* thermal);
 
-// One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0.
+// One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0; with `slot`, also
+// the M of single pixels (PixelInverses).
 struct ClassTables {
     const double* generator; // [n_nodes][n_defect][g][g]
     const double* inverse;   // [n_nodes][n_defect][g][g]
     const double* outside;
     const double* inverse_outside;
+    const int32_t* slot = nullptr; // [Wx][Wy], null: every pixel interpolates M
+    const double* exact = nullptr; // [count][g][g]
 };
 
 // The readout of chi on the window: per node and class, sum_c readout_c F_c / sum_c trace_c F_c.
@@ -140,6 +143,24 @@ std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t
 // keep an earlier tau's inverse, or 0); the caller keeps prepared false until its prepare is
 // complete.
 void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window, int32_t threads);
+// Where the window pixels lie on the nodes of a slab of two intensity axes (slab_pixel.h Corners).
+struct WindowLookup {
+    const int32_t* index; // [Wx][Wy] flat node i n_defect + k
+    const double* weight; // [Wx][Wy] t
+    const double* defect; // [Wx][Wy] u
+};
+// One class's window pixels whose M is the inverse (1 - tau S)^-1 of their own interpolated S.
+struct PixelInverses {
+    std::vector<int32_t> slot;  // [Wx][Wy] the pixel's block, -1: M interpolates the node inverses
+    std::vector<double> blocks; // [count][g][g] column-major, or more
+    int64_t count = 0;
+};
+// The pixel inverses of class v, on `threads` pool threads: those of the table cells at whose
+// midpoint the interpolated node inverses M have |(1 - tau S) M - 1|_F above POOR_INVERSE, where S
+// varies too much between nodes for M to precondition (GMRES stagnated on such classes). After
+// invert_window on a slab of two intensity axes (not AK_DEFECT_WEIGHTS).
+void invert_pixels(const SlabTables& s, int64_t v, double tau, const WindowLookup& window,
+                   int32_t threads, PixelInverses& out);
 // ak_slab_solve's argument checks: AK_E_ARG null pointer, restart outside [1, AK_SLAB_MAX_RESTART],
 // max_restarts < 0 or n_readouts < 1; AK_E_ALIGN pointer off the ABI alignment.
 ak_status check_problem(const ak_slab_problem* p, const double* initial, const double* deviation,

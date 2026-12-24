@@ -207,6 +207,19 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, T* v
     }
 }
 
+// values = (1 - tau S) values, S the pixel's interpolated generator: M^-1 where M is the pixel's
+// own inverse (slab_tables.h PixelInverses).
+template <int G, class T>
+AK_HOST_DEVICE inline void unprecondition_exact(int64_t g_, const Corners<T>& generator, T tau,
+                                                T* values) {
+    const int64_t g = width<G>(g_);
+    T pumped[G > 0 ? G : MAX_GROUND];
+    matvec_bilinear<G>(g, generator, values, pumped);
+    for (int64_t c = 0; c < g; ++c) {
+        values[c] -= tau * pumped[c];
+    }
+}
+
 // values = (1 - tau S0) values: M0^-1 off the window.
 template <class T>
 AK_HOST_DEVICE inline void unprecondition_outside(int64_t g, const T* outside, T tau, T* values) {

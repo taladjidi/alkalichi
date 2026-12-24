@@ -4,14 +4,21 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 #include "checks.h"
 #include "pool.h"
+#include "slab_pixel.h"
 #include "small.h"
 
 namespace {
 
 constexpr int64_t BLOCK_CHUNK = 8; // g x g inverses per pool task in invert_window
+// Largest |(1 - tau S) M - 1|_F of an interpolated M at its cell's midpoint (invert_pixels). GMRES
+// steps with M exact above 0.3 equal those with M exact everywhere within 4 % on seven two-beam
+// slabs, 0 to 7 % of the pixels exact; above 0.1, up to 21 % for no fewer steps.
+constexpr double POOR_INVERSE = 0.3;
+constexpr double MIDPOINT = 0.5;
 
 // 0 = I_0 < I_1 < ... < I_(n-1) finite, as pumping.py interpolation_weights assumes; NaN fails.
 bool nodes_valid(const double* nodes, int64_t n_nodes) {
@@ -228,6 +235,28 @@ void invert_block(int64_t g, double tau, const double* src, double* dst) {
     }
 }
 
+// |(1 - tau S) M - 1|_F with S and M interpolated at the midpoint of the cell of flat node `node`,
+// from class tables of S and of M at the nodes.
+double midpoint_error(const SlabTables& s, const double* generator, const double* inverse,
+                      double tau, int64_t node) {
+    const int64_t g = s.n_ground, gg = g * g, along = s.n_defect * gg;
+    const Corners<double> rate{generator + node * gg, along, gg, MIDPOINT, MIDPOINT};
+    const Corners<double> m{inverse + node * gg, along, gg, MIDPOINT, MIDPOINT};
+    double column[MAX_GROUND], pumped[MAX_GROUND];
+    double squares = 0.0;
+    for (int64_t j = 0; j < g; ++j) {
+        for (int64_t i = 0; i < g; ++i) {
+            column[i] = interpolate(m, j * g + i);
+        }
+        matvec_bilinear<0>(g, rate, column, pumped);
+        for (int64_t i = 0; i < g; ++i) {
+            const double error = column[i] - tau * pumped[i] - (i == j ? 1.0 : 0.0);
+            squares += error * error;
+        }
+    }
+    return std::sqrt(squares);
+}
+
 } // namespace
 
 ak_status set_generator(SlabTables& s, const double* generator) {
@@ -285,6 +314,41 @@ void invert_window(SlabTables& s, double tau, const std::vector<int64_t>& window
     for (int64_t v = 0; v < s.n_velocity; ++v) {
         invert_block(g, tau, s.outside.data() + v * gg, s.inverse_outside.data() + v * gg);
     }
+}
+
+void invert_pixels(const SlabTables& s, int64_t v, double tau, const WindowLookup& window,
+                   int32_t threads, PixelInverses& out) {
+    const int64_t gg = s.n_ground * s.n_ground, pixels = s.window_x * s.window_y;
+    const double* generator = s.generator.data() + v * class_block(s);
+    const double* inverse = s.inverse.data() + v * class_block(s);
+    std::vector<std::optional<bool>> poor(static_cast<std::size_t>(s.n_nodes * s.n_defect));
+    std::vector<int64_t> exact; // the window pixel of each block
+    out.slot.assign(static_cast<std::size_t>(pixels), -1);
+    for (int64_t w = 0; w < pixels; ++w) {
+        std::optional<bool>& cell = poor[static_cast<std::size_t>(window.index[w])];
+        if (!cell.has_value()) { // a NaN error is poor
+            cell = !(midpoint_error(s, generator, inverse, tau, window.index[w]) <= POOR_INVERSE);
+        }
+        if (*cell) {
+            out.slot[static_cast<std::size_t>(w)] = static_cast<int32_t>(exact.size());
+            exact.push_back(w);
+        }
+    }
+    out.count = std::ssize(exact);
+    if (std::ssize(out.blocks) < out.count * gg) {
+        out.blocks.resize(static_cast<std::size_t>(out.count * gg));
+    }
+    double* blocks = out.blocks.data();
+    parallel_for(out.count, threads, BLOCK_CHUNK, [&](int64_t b, int32_t) {
+        const int64_t w = exact[static_cast<std::size_t>(b)];
+        const Corners<double> rate{generator + window.index[w] * gg, s.n_defect * gg, gg,
+                                   window.weight[w], window.defect[w]};
+        double interpolated[MAX_GROUND * MAX_GROUND];
+        for (int64_t e = 0; e < gg; ++e) {
+            interpolated[e] = interpolate(rate, e);
+        }
+        invert_block(s.n_ground, tau, interpolated, blocks + b * gg);
+    });
 }
 
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense,
