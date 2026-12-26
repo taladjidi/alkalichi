@@ -27,6 +27,25 @@ which `method=None` picks `"metal"` (`METAL_MIN_BOX_PIXELS`, 288²) was timed on
 Mean of the three warm slabs, both rounds: the CPU is 1.37 times faster at 360²; Metal is 1.05 times faster at 576², 1.28 at 800² and 1.39 at 1080². The gap widens along the march: on slab 3 the CPU is 1.6 times faster at 360², and Metal 1.5 to 1.7 times from 800².
 `method=None` therefore picks `"metal"` for a trapped medium from 576² (`TRAPPED_METAL_MIN_BOX_PIXELS`).
 
+### Again on 2026-12-26, native ABI 39
+
+The library contracts the table and factors with its own LU, the closure runs to 3e-5 in ln R and the slab solves to 3e-7
+(1e-5 and 1e-7 above). Same configuration, arguments `160 208 272 384`.
+
+| Box | Method | Slab 0 (cold) | Slab 1 | Slab 2 | Slab 3 |
+|---|---|---|---|---|---|
+| 360² | native | 0.680 / 0.473 | 0.169 / 0.166 | 0.057 / 0.057 | **0.065 / 0.066** |
+| 360² | metal | 0.788 / 0.546 | 0.225 / 0.226 | 0.101 / 0.103 | 0.077 / 0.091 |
+| 432² | native | 0.733 / 0.674 | 0.249 / 0.249 | 0.083 / 0.083 | **0.082 / 0.081** |
+| 432² | metal | 0.685 / 0.651 | 0.290 / 0.290 | 0.089 / 0.090 | 0.091 / 0.092 |
+| 576² | native | 1.125 / 1.053 | 0.440 / 0.445 | 0.162 / 0.161 | 0.127 / 0.127 |
+| 576² | metal | 0.818 / 0.787 | 0.358 / 0.359 | 0.111 / 0.114 | **0.110 / 0.111** |
+| 800² | native | 2.043 / 2.034 | 0.856 / 0.887 | 0.255 / 0.264 | 0.267 / 0.271 |
+| 800² | metal | 1.334 / 1.157 | 0.554 / 0.560 | 0.180 / 0.179 | **0.177 / 0.176** |
+
+Mean of the three warm slabs, both rounds: the CPU is 1.41 times faster at 360² and 1.14 at 432²; Metal is 1.26 times
+faster at 576² and 1.54 at 800². The threshold stays at 576².
+
 ## Excitation transfer (`collision_rates(..., transfer=True)`)
 
 | Box | Method | Slab 0 (cold) | Slab 1 | Slab 2 | Slab 3 |

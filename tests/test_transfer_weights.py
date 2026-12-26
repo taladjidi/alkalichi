@@ -17,7 +17,6 @@ from alkalichi.closures import (
     TRANSFER_CLOSURE_SHARE,
     _trapped_jax_solve,
     _trapped_library_solve,
-    _TrappedTables,
 )
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import (
@@ -27,6 +26,7 @@ from alkalichi.nonlocal_chi import (
     nonlocal_medium,
 )
 from alkalichi.pumping import (
+    TrappedSlice,
     contract_transfer,
     interpolate_grid,
     interpolation_weights,
@@ -253,7 +253,7 @@ def _transfer_node_step(
         medium.table, np.concatenate([field[:1], field])
     )
     every = np.asarray(generator).reshape(-1, *generator.shape[2:])
-    tables = _TrappedTables(
+    tables = TrappedSlice(
         np.arange(len(every)),
         every,
         np.asarray(readout)[None],

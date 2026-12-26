@@ -63,22 +63,33 @@ FlightTable flight_table(int64_t n_knots, const double* knots, const double* coe
                        static_cast<double>(intervals) / (knots[intervals] - knots[0])};
 }
 
-// S(s): proportional to s below the table, constant above, 0 at s <= 0. A knot index off by one
-// from rounding continues the neighbouring cubic, equal there to third order.
-double flight(const FlightTable& table, double s) {
-    if (!(s > 0.0)) {
-        return 0.0;
-    }
+// ln S at x = ln s; -inf at x = -inf (s = 0). A knot index off by one from rounding continues the
+// neighbouring cubic, equal there to third order.
+double log_flight(const FlightTable& table, double x) {
     const double low = table.knots[0];
-    const double x = std::log(s);
     const double inside = std::clamp(x, low, table.knots[table.intervals]);
     const int64_t i =
         std::min(static_cast<int64_t>((inside - low) * table.per_step), table.intervals - 1);
     const double u = inside - table.knots[i];
     const double* c = table.coefficients + i;
     const int64_t m = table.intervals;
-    const double log_flight = ((c[0] * u + c[m]) * u + c[2 * m]) * u + c[3 * m];
-    return std::exp(log_flight + std::min(x - low, 0.0));
+    const double cubic = ((c[0] * u + c[m]) * u + c[2 * m]) * u + c[3 * m];
+    return cubic + std::min(x - low, 0.0);
+}
+
+// S(s) in place of each of the count s: proportional to s below the table, constant above, 0 at
+// s <= 0. Three loops, since the two calls to libm keep the cubic from being scheduled across
+// pairs.
+void flights(const FlightTable& table, int64_t count, double* s) {
+    for (int64_t k = 0; k < count; ++k) {
+        s[k] = std::log(s[k] > 0.0 ? s[k] : 0.0);
+    }
+    for (int64_t k = 0; k < count; ++k) {
+        s[k] = log_flight(table, s[k]);
+    }
+    for (int64_t k = 0; k < count; ++k) {
+        s[k] = std::exp(s[k]);
+    }
 }
 
 // b-weighted half chords (depth, by bound) of the line y in annulus m, by the summation by parts of
@@ -117,9 +128,11 @@ Lines trace_lines(int64_t n, const double* bounds, const double* scale, int32_t 
 void flights_from(const FlightTable& table, const double* depth, int64_t m, int64_t i,
                   Flights& row) {
     for (int64_t j = m; j <= i; ++j) {
-        row.sum[j] = flight(table, depth[i] + depth[j]);
-        row.gap[j] = flight(table, depth[i] - depth[j]);
+        row.sum[j] = depth[i] + depth[j];
+        row.gap[j] = depth[i] - depth[j];
     }
+    flights(table, i - m + 1, row.sum.data() + m);
+    flights(table, i - m + 1, row.gap.data() + m);
 }
 
 // Second difference of f over the bounds of two annuli, from its rows at the outer and the inner
@@ -220,7 +233,7 @@ extern "C" AK_EXPORT ak_status ak_cylinder_flux(int64_t n, const double* bounds,
                                                 const double* node, const double* weight,
                                                 int64_t n_knots, const double* knots,
                                                 const double* coefficients, double* flux,
-                                                double* length) {
+                                                double* length, int32_t n_threads) {
     const ak_status checked = check_cylinder(
         n, n_lines, n_knots, {bounds, scale, node, weight, knots, coefficients, flux, length});
     if (checked != AK_OK) {
@@ -230,8 +243,8 @@ extern "C" AK_EXPORT ak_status ak_cylinder_flux(int64_t n, const double* bounds,
         const FlightTable table = flight_table(n_knots, knots, coefficients);
         const Lines lines = trace_lines(n, bounds, scale, n_lines, node, weight, length);
         std::vector<std::vector<double>> blocks(std::min(n, BLOCKS));
-        parallel_for(static_cast<int64_t>(blocks.size()), Pool::physical_cores(), 1,
-                     [&](int64_t block, int32_t) {
+        parallel_for(static_cast<int64_t>(blocks.size()),
+                     std::min(n_threads, Pool::physical_cores()), 1, [&](int64_t block, int32_t) {
                          blocks[block] = block_flux(table, lines, scale, n, block);
                      });
         // in block order, whichever thread ran them

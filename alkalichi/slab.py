@@ -1816,10 +1816,14 @@ class PhotonSide(NamedTuple):
             excitation's emission that self-broadening collisions redistribute onto the
             line; the rest is Rayleigh light at the laser frequency, not trapped
             (docs/explanation/radiation-trapping.md, The source).
-        annuli: Photon annulus (cylinder_operator's, bounds 0, the midpoints of radius and R)
-            of each in-cell pixel, pixels[pixels < R] in order, on a plane grid: the photon
-            nodes take their annulus' mean. None on a radial grid, whose nodes interpolate
-            linearly in r at the photon nodes.
+        intervals: Lower index in nodes of the radius interval of each window pixel
+            (interpolation_weights on nodes), of pixels' shape.
+        inside: Flat index in the window of each in-cell pixel (pixels < R): in order on a
+            radial grid, sorted by photon annulus (cylinder_operator's, bounds 0, the
+            midpoints of radius and R) on a plane grid.
+        starts: First entry of each photon annulus in inside, (n_k,), on a plane grid: the
+            photon nodes take their annulus' mean. None on a radial grid, whose nodes
+            interpolate linearly in r at the photon nodes.
         loss: Collisional loss of the trapped excitation (_survival); None: no loss.
     """
 
@@ -1834,7 +1838,9 @@ class PhotonSide(NamedTuple):
     transfer: np.ndarray
     thermal: np.ndarray
     redistributed: float
-    annuli: np.ndarray | None = None
+    intervals: np.ndarray
+    inside: np.ndarray
+    starts: np.ndarray | None = None
     loss: ExcitationLoss | None = None
 
 

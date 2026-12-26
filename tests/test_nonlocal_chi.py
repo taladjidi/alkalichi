@@ -1,6 +1,7 @@
 import dataclasses
 import functools
 import inspect
+import itertools
 import math
 import re
 from types import SimpleNamespace
@@ -21,8 +22,10 @@ from alkalichi import (
 from alkalichi.ballistic import kernel, plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.closures import (
+    TRAPPING_CLOSURE_SHARE,
     TRAPPING_NODE_STRETCH,
     TRAPPING_PHOTON_NODES,
+    TRAPPING_PLANE_SLAB_SHARE,
     TRAPPING_SLAB_SHARE,
     TRAPPING_SLAB_SHARE_MIN,
     TRAPPING_STEP_MAX,
@@ -30,12 +33,12 @@ from alkalichi.closures import (
     _closed_unknowns,
     _descended,
     _local_jacobian,
+    _on_photon_nodes,
     _photon_radii,
     _photon_side,
     _survival,
     _trapped_library_solve,
     _trapped_slab,
-    _trapped_tables,
     _used_nodes,
 )
 from alkalichi.constants import (
@@ -61,7 +64,9 @@ from alkalichi.pumping import (
     build_pumping_table,
     build_trapped_table,
     build_two_beam_table,
+    interpolation_weights,
     production_basis,
+    trapped_slice,
 )
 from alkalichi.rates import (
     ExcitationLoss,
@@ -1429,6 +1434,22 @@ def _trapped_radial(trapped):
     return medium, gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
 
 
+@needs_native
+def test_trapping_closure_forwards_n_threads(trapped):
+    """n_threads reaches every native call of the trapping closure."""
+    with (
+        mock.patch.object(
+            native, "contract_rates", wraps=native.contract_rates
+        ) as contract,
+        mock.patch.object(native, "cylinder_flux", wraps=native.cylinder_flux) as flux,
+        mock.patch.object(native, "slab_solve", wraps=native.slab_solve) as solve,
+    ):
+        chi_map(*_trapped_radial(trapped), method="native", n_threads=2)
+    for spy in (contract, flux, solve):
+        assert spy.call_args_list
+        assert all(call.kwargs["n_threads"] == 2 for call in spy.call_args_list)
+
+
 def test_trapped_medium_rejects_grids_without_its_cell(trapped):
     transport = default_transport(trapped.table)
     with pytest.raises(ValueError, match=r"table = trapping\.table"):
@@ -1508,6 +1529,30 @@ def test_tighten_stops_at_the_smallest_share(trapped):
         closure.tighten(1.0)
 
 
+class _Started(Exception):
+    """Ends chi_map where its closure starts."""
+
+
+@pytest.mark.parametrize("plane", [False, True], ids=["radial", "plane"])
+def test_closure_tolerances_follow_the_grid(trapped, plane):
+    """The closure runs to its share of chi_map's tolerance, its slab solves to that of the grid's kind."""
+    medium, intensity = (
+        _trapped_plane(trapped, PLANE_PIXELS) if plane else _trapped_radial(trapped)
+    )
+    with (
+        mock.patch.object(
+            closures_module, "_closure_start", side_effect=_Started
+        ) as start,
+        pytest.raises(_Started),
+    ):
+        chi_map(medium, intensity, method=CLOSURE_METHOD)
+    closure = start.call_args.args[0]
+    assert closure.goal == TRAPPING_CLOSURE_SHARE * SOLVE_TOLERANCE
+    assert closure.slab_share == (
+        TRAPPING_PLANE_SLAB_SHARE if plane else TRAPPING_SLAB_SHARE
+    )
+
+
 def _local_jacobians(trapped, method):
     """_local_jacobian on one photon annulus and the central differences of the residual there, (2, 2) each."""
     intensity = np.full(
@@ -1552,6 +1597,7 @@ class _LocalSlabClosure:
 
     def __init__(self, photon):
         self.photon = photon
+        self.n_threads = native.N_THREADS
         self.last = None
         self.photon_seconds = 0.0
 
@@ -1706,7 +1752,7 @@ def test_trapping_closes_near_resonance():
         NEAR_RESONANCE_VELOCITIES, NEAR_RESONANCE_PHOTON_NODES, CLOSURE_METHOD
     )
     assert state.trapping is not None
-    assert state.trapping.residual <= SOLVE_TOLERANCE
+    assert state.trapping.residual <= TRAPPING_CLOSURE_SHARE * SOLVE_TOLERANCE
     assert state.trapping.evaluations <= NEAR_RESONANCE_EVALUATIONS
 
 
@@ -1725,7 +1771,7 @@ class _OutOfTableClosure:
     def __init__(self, rate_max):
         self.photon = SimpleNamespace(trapped=SimpleNamespace(rate_max=rate_max))
         self.evaluations = 0
-        self.tolerance = SOLVE_TOLERANCE
+        self.goal = SOLVE_TOLERANCE
 
     def residual(self, unknowns):
         self.evaluations += 1
@@ -1811,7 +1857,7 @@ class _LinearClosure:
         self.root = np.asarray(root, dtype=float)
         self.floor = floor
         self.photon = SimpleNamespace(trapped=SimpleNamespace(rate_max=rate_max))
-        self.tolerance = SOLVE_TOLERANCE
+        self.goal = SOLVE_TOLERANCE
         self.evaluations = 0
         self.tightenings = 0
 
@@ -1939,8 +1985,8 @@ class _NanFirst:
         self.photon_rates = photon_rates
         self.calls = 0
 
-    def __call__(self, *arguments):
-        rates, bleach = self.photon_rates(*arguments)
+    def __call__(self, *arguments, **keywords):
+        rates, bleach = self.photon_rates(*arguments, **keywords)
         self.calls += 1
         return np.full_like(rates, np.nan) if self.calls == 1 else rates, bleach
 
@@ -1997,7 +2043,7 @@ def test_set_tables_solves_as_a_fresh_slab(trapped, method, radial):
     assert photon is not None
     intensities = (intensity, intensity * SET_TABLES_POWER_RATIO)
     first, second = (
-        _trapped_tables(
+        trapped_slice(
             trapped,
             np.full((photon.thermal.size, photon.nodes.size), rate),
             _used_nodes(medium.table.intensities, photon, power),
@@ -2049,7 +2095,7 @@ def test_set_tables_refuses_nodes_outside_the_table(trapped, method):
     medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
     photon = medium.trapping
     assert photon is not None
-    tables = _trapped_tables(
+    tables = trapped_slice(
         trapped,
         np.full((photon.thermal.size, photon.nodes.size), SET_TABLES_RATES[0]),
         _used_nodes(medium.table.intensities, photon, intensity),
@@ -2083,7 +2129,7 @@ def test_set_tables_before_the_first_solve(trapped, method):
     assert photon is not None
     nodes = _used_nodes(medium.table.intensities, photon, intensity)
     first, second = (
-        _trapped_tables(
+        trapped_slice(
             trapped, np.full((photon.thermal.size, photon.nodes.size), rate), nodes
         )
         for rate in SET_TABLES_RATES
@@ -2102,6 +2148,58 @@ def test_set_tables_before_the_first_solve(trapped, method):
     )
     np.testing.assert_array_equal(readings, fresh_readings)
     np.testing.assert_array_equal(state.deviation, fresh_state.deviation)
+
+
+@pytest.mark.parametrize("radial", [False, True], ids=["plane", "radial"])
+def test_used_nodes_are_the_corners_of_each_pixel(trapped, radial):
+    """_used_nodes: the four nodes interpolation_weights reads at each pixel, and the [:2, :2] corner."""
+    medium, _ = (
+        _trapped_radial(trapped) if radial else _trapped_plane(trapped, PLANE_PIXELS)
+    )
+    photon = medium.trapping
+    assert photon is not None
+    intensities = medium.table.intensities
+    intensity = np.random.default_rng(0).uniform(
+        0.0, intensities[-1], photon.pixels.shape
+    )
+    intensity.flat[:3] = 0.0, intensities[2], 2 * intensities[-1]
+    i = np.asarray(interpolation_weights(intensities, intensity)[0])
+    k = np.asarray(interpolation_weights(photon.nodes, photon.pixels)[0])
+    expected = np.zeros((intensities.size, photon.nodes.size), dtype=bool)
+    for di in (0, 1):
+        for dk in (0, 1):
+            expected[i + di, k + dk] = True
+    expected[:2, :2] = True
+    nodes = _used_nodes(intensities, photon, intensity)
+    np.testing.assert_array_equal(
+        np.stack([nodes.intensity, nodes.radius]), np.stack(np.nonzero(expected))
+    )
+
+
+def test_photon_nodes_of_a_plane_take_their_annulus_mean(trapped):
+    """_on_photon_nodes on a plane grid: the plain mean of each annulus' in-cell pixels."""
+    medium, _ = _trapped_plane(trapped, PLANE_PIXELS)
+    photon = medium.trapping
+    assert photon is not None
+    random = np.random.default_rng(0)
+    reading = random.random(photon.pixels.shape) + 1j * random.random(
+        photon.pixels.shape
+    )
+    bounds = np.concatenate(
+        [[0.0], (photon.radius[1:] + photon.radius[:-1]) / 2, [photon.cell_radius]]
+    )
+    means = np.array(
+        [
+            reading[(photon.pixels >= low) & (photon.pixels < high)].mean()
+            for low, high in itertools.pairwise(bounds)
+        ]
+    )
+    np.testing.assert_allclose(
+        _on_photon_nodes(photon, reading),
+        np.array([means.real, means.imag]),
+        rtol=1e-12,
+        atol=0,
+    )
 
 
 @pytest.mark.parametrize("method", FAR_START_METHODS)
@@ -2429,14 +2527,21 @@ def test_warm_trapped_march_closes_in_fewer_evaluations(trapped, method, scale):
         excitation_loss=_scaled_loss(trapped, scale),
     )
     state, closures = None, []
+    tolerance = SOLVE_TOLERANCE / TRAPPING_CLOSURE_SHARE  # closes at SOLVE_TOLERANCE
     for slab in range(WARM_MARCH_SLABS):
         intensity = gaussian(
             TRAPPED_PIXELS.r, TRAPPED_POWER * MARCH_POWER_RATIO**slab, WAIST
         )
-        _, state = chi_map(medium, intensity, state, method=method)
+        _, state = chi_map(medium, intensity, state, method=method, tolerance=tolerance)
         closures.append(state.trapping)
-    _, cold = chi_map(medium, intensity, method=method)
-    _, dark = chi_map(medium, np.zeros(TRAPPED_PIXELS.r.size), state, method=method)
+    _, cold = chi_map(medium, intensity, method=method, tolerance=tolerance)
+    _, dark = chi_map(
+        medium,
+        np.zeros(TRAPPED_PIXELS.r.size),
+        state,
+        method=method,
+        tolerance=tolerance,
+    )
     assert cold.trapping is not None and dark.trapping is not None
     assert all(c is not None and c.residual <= SOLVE_TOLERANCE for c in closures)
     first, *warm = [c.evaluations for c in closures if c is not None]

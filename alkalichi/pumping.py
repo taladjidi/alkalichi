@@ -131,6 +131,7 @@ TWO_BEAM_CACHE_PREFIX = (
 TRAPPING_RATE_MAX = 3.6e9  # s^-1; largest trapping rate R_trap,F of a TrappedTable: 5 times 7.2e8, which closed rates near resonance exceed (2.6e9 at 150 C, -0.5 GHz, 5 W, 2026-12-22)
 TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; probe chi error at 21 against direct builds, rates 3e2 to 3.4e9 s^-1, of max |chi - chi(0, 0)|: 7e-8 (150 C, -2.5 GHz), 2e-5 (150 C, -0.25 GHz), 8e-5 (100 C, -0.25 GHz), 4e-9 at zero intensity (2026-12-22)
 TRAPPED_GROUND_COUNT = 2  # ground hyperfine levels F of the production basis (Rb87 F = 1, 2); a TrappedTable serves no other count
+TRAPPED_READOUTS = 4  # readout tables of a TrappedSlice: chi's, the decay, the uptake and the trapping excitation
 LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
 TRAPPING_BATCH_CLASSES = 512  # (rate pair, Doppler class) items eliminated per batch of build_trapped_table: a power of two, the class count all_class_factors compiles for
 TRAPPING_POINTS_PER_DECADE = 8  # log-I nodes per decade of the coarse grid on which the R corrections are built; interpolation error 8.6e-4 worst (m1c)
@@ -2003,11 +2004,11 @@ def trapping_rate_nodes(decay_rate: float, rate_max: float, count: int) -> np.nd
     return nodes
 
 
-def trapping_weights(nodes, rate, decay_rate: float) -> Array:
+def trapping_weights(nodes, rate, decay_rate: float) -> np.ndarray:
     """Barycentric Chebyshev-Lobatto weights of the nodes of trapping_rate_nodes at the rates.
 
     The polynomial is in s = ln(1 + R / Gamma). Where s equals a node the weights are
-    exactly one-hot (no division by zero, finite gradients); traceable by jax.
+    exactly one-hot (no division by zero).
 
     Args:
         nodes: Node rates from trapping_rate_nodes, s^-1, (count,).
@@ -2017,15 +2018,16 @@ def trapping_weights(nodes, rate, decay_rate: float) -> Array:
     Returns:
         The weights, shape rate.shape + (count,), summing to 1 over the last axis.
     """
-    nodes = jnp.asarray(nodes)
-    s_nodes = jnp.log1p(nodes / decay_rate)
-    rate = jnp.asarray(rate)
-    difference = jnp.log1p(rate / decay_rate)[..., None] - s_nodes
+    nodes = np.asarray(nodes)
+    s_nodes = np.log1p(nodes / decay_rate)
+    rate = np.asarray(rate)
+    difference = np.log1p(rate / decay_rate)[..., None] - s_nodes
     hit = difference == 0
-    sign = (-1.0) ** jnp.arange(nodes.size)
-    end = jnp.ones(nodes.size).at[jnp.array([0, -1])].set(0.5)
-    terms = sign * end / jnp.where(hit, 1.0, difference)
-    return jnp.where(
+    sign = (-1.0) ** np.arange(nodes.size)
+    end = np.ones(nodes.size)
+    end[[0, -1]] = 0.5
+    terms = sign * end / np.where(hit, 1.0, difference)
+    return np.where(
         hit.any(axis=-1, keepdims=True),
         hit.astype(terms.dtype),
         terms / terms.sum(axis=-1, keepdims=True),
@@ -2051,13 +2053,14 @@ class TrappedTable:
         readout: The readout likewise, (n_c, count, count, n_v, n_g), complex.
         trace: The trace row likewise, (n_c, count, count, n_v, n_g).
         decay: Decay into each ground F per unit Gamma (liouvillian.emission_rows), full values, eliminated
-            like readout and times the Doppler weight; (n_c, count, count, n_v, n_F, n_g).
+            like readout and times the Doppler weight; (n_c, count, count, n_v, n_g, n_F), the ground F last,
+            so that a pair of rows reads as one complex row (trapped_slice).
         laser: Rate of laser excitation through component F per unit Gamma, full values, eliminated
-            like readout, times Omega and the Doppler weight; (n_c, count, count, n_v, n_F, n_g).
+            like readout, times Omega and the Doppler weight; (n_c, count, count, n_v, n_g, n_F).
             At steady state sum_F decay_F . sigma = sum_F laser_F . sigma.
         uptake: Net uptake a_F of the trapped light of each ground F per unit R_trap,F
             (susceptibility.state_balance), full values, eliminated like readout and times the
-            Doppler weight; (n_c, count, count, n_v, n_F, n_g).
+            Doppler weight; (n_c, count, count, n_v, n_g, n_F).
         collision: The Rates of the R = 0 table: build_trapped_table's rates argument (or its
             default) with trapping zero and transit replaced by local_rate; the photon side of
             closures takes its spectra from them.
@@ -2075,6 +2078,12 @@ class TrappedTable:
     laser: np.ndarray
     uptake: np.ndarray
     collision: Rates
+
+    @functools.cached_property
+    def below(self) -> tuple[np.ndarray, np.ndarray]:
+        """Lower coarse node and weight (interpolation_weights) of each of table.intensities."""
+        index, weight = interpolation_weights(self.intensities, self.table.intensities)
+        return np.asarray(index), np.asarray(weight)
 
 
 def _photon_counters(basis: Basis, sup: SuperOperators, line: str) -> Counters:
@@ -2165,14 +2174,14 @@ def _trapped_nodes(
     Returns:
         Generator (n_c, n_pairs, n_velocity, n_g, n_g), complex readout per unit Omega and trace
         (n_c, n_pairs, n_velocity, n_g), and the decay, laser and uptake counters, each
-        C-contiguous (n_c, n_pairs, n_velocity, n_F, n_g).
+        C-contiguous (n_c, n_pairs, n_velocity, n_g, n_F).
     """
     n_v = len(detunings)
     shape = (len(rabi), len(pairs), n_v)
     generator = np.empty((*shape, n_g, n_g))
     readout = np.empty((*shape, n_g), dtype=complex)
     trace = np.empty((*shape, n_g))
-    counted = [np.empty((*shape, TRAPPED_GROUND_COUNT, n_g)) for _ in range(3)]
+    counted = [np.empty((*shape, n_g, TRAPPED_GROUND_COUNT)) for _ in range(3)]
     step = max(1, TRAPPING_BATCH_CLASSES // n_v)
     for start in range(0, len(pairs), step):
         batch = pairs[start : start + step]
@@ -2188,7 +2197,7 @@ def _trapped_nodes(
         out = slice(start, start + len(batch))
         generator[:, out] = slow[..., :n_g, :]
         for kind, part in zip(counted, np.split(slow[..., n_g:, :], 3, axis=-2)):
-            kind[:, out] = part
+            kind[:, out] = np.moveaxis(part, -2, -1)
         readout[:, out], trace[:, out] = rows[..., 0, :], rows[..., 1, :].real
     return generator, readout, trace, counted
 
@@ -2335,10 +2344,7 @@ class TableNodes(NamedTuple):
 
 def table_nodes(trapped: TrappedTable, used: np.ndarray) -> TableNodes:
     """The TableNodes where the mask used (n_nodes, n_r) is set, in row-major order."""
-    index, weight = (
-        np.asarray(a)
-        for a in interpolation_weights(trapped.intensities, trapped.table.intensities)
-    )
+    index, weight = trapped.below
     intensity, radius = np.nonzero(used)
     below = index[intensity]
     needed = np.zeros((trapped.intensities.size, used.shape[1]), dtype=bool)
@@ -2359,9 +2365,16 @@ def table_nodes(trapped: TrappedTable, used: np.ndarray) -> TableNodes:
     )
 
 
-def _contracted(values, pairs, nodes: TableNodes) -> np.ndarray:
-    """Sum_ab pairs[k, ab] values[c, a, b, ...] at the nodes, interpolated between the coarse intensities c: (count, ...)."""
-    flat = values.reshape(values.shape[0], pairs.shape[1], -1)
+def _contracted(
+    table: np.ndarray,
+    pairs: np.ndarray,
+    nodes: TableNodes,
+    out: np.ndarray,
+    out_row: np.ndarray,
+    base: np.ndarray | None = None,
+) -> None:
+    """native.contract_rates in NumPy: without the library, and its tests' reference."""
+    flat = table.reshape(table.shape[0], pairs.shape[1], -1)
     parts = flat.view(np.float64)  # complex rows as (re, im): the pairs are real
     rows = np.empty((nodes.columns.size, parts.shape[-1]))
     for c in np.flatnonzero(np.diff(nodes.starts)):
@@ -2369,42 +2382,75 @@ def _contracted(values, pairs, nodes: TableNodes) -> np.ndarray:
         np.matmul(pairs[nodes.columns[these]], parts[c], out=rows[these])
     weight = nodes.weight[:, None]
     found = (1 - weight) * rows[nodes.low] + weight * rows[nodes.high]
-    return found.view(flat.dtype).reshape(-1, *values.shape[3:])
+    found = found.view(flat.dtype).reshape(-1, *table.shape[3:])
+    out[out_row] = found if base is None else base[nodes.intensity] + found
 
 
 class TrappedSlice(NamedTuple):
-    """The trapped pumping table at the nodes of a TableNodes (trapped_slice).
+    """The tables of a slab on a radius axis at the nodes its pixels read (trapped_slice).
 
     Attributes:
-        generator: S, (count, n_v, n_g, n_g).
-        readout: The readout, (count, n_v, n_g), complex.
-        trace: The trace row, (count, n_v, n_g).
-        decay: TrappedTable's decay rows, (count, n_v, n_F, n_g).
-        uptake: TrappedTable's uptake rows, (count, n_v, n_F, n_g).
+        nodes: Flat nodes i n_r + k that generator holds, ascending, (count,).
+        generator: S at them, (count, n_v, n_g, n_g).
+        readouts: Readout tables, chi's first, (R, n_nodes, n_r, n_v, n_g), complex; 0 at the
+            other nodes, which no pixel reads.
+        trace: (n_nodes, n_r, n_v, n_g), likewise.
     """
 
+    nodes: np.ndarray
     generator: np.ndarray
-    readout: np.ndarray
+    readouts: np.ndarray
     trace: np.ndarray
-    decay: np.ndarray
-    uptake: np.ndarray
 
 
-def trapped_slice(trapped: TrappedTable, rates, nodes: TableNodes) -> TrappedSlice:
+def _empty_slice(table: PumpingTable, nodes: TableNodes) -> TrappedSlice:
+    """A TrappedSlice at the nodes with its generator unset and the rest 0 (pages never written are never mapped)."""
+    rows = table.trace.shape[1:]
+    return TrappedSlice(
+        nodes.intensity * nodes.shape[1] + nodes.radius,
+        np.empty((nodes.intensity.size, *table.generator.shape[1:])),
+        np.zeros((TRAPPED_READOUTS, *nodes.shape, *rows), dtype=complex),
+        np.zeros((*nodes.shape, *rows)),
+    )
+
+
+def _paired(rows: np.ndarray) -> np.ndarray:
+    """Real rows (..., n_g, 2) of the two ground F as row_F1 + i row_F2, (..., n_g): a view."""
+    return rows.view(np.complex128)[..., 0]
+
+
+def trapped_slice(
+    trapped: TrappedTable,
+    rates,
+    nodes: TableNodes,
+    into: TrappedSlice | None = None,
+    n_threads: int = native.N_THREADS,
+) -> TrappedSlice:
     """The pumping table at the trapping rates of each radial node, at the nodes of the tables.
 
     The R = 0 table plus the Chebyshev contraction of the corrections on the coarse grid,
-    interpolated to the full grid's intensities; decay and uptake are full values, the
-    contraction alone. At rates 0 the corrections are exactly 0.
+    interpolated to the full grid's intensities. At rates 0 the corrections are exactly 0.
+
+    Readouts 1 to 3 are the decay, the uptake and the trapping excitation R_F uptake_F of the two
+    ground F (full values, the contraction alone), each paired as row_F1 + i row_F2: the solve reads
+    them as chi, over the trace.
+
+    These rows are interpolated as S is: from the coarse intensities to the table's nodes, then to the
+    pixels. Where the coarse nodes are nodes of the table (build_trapped_table's default range, or any whole
+    number of decades at the default densities) that is one linear interpolation; elsewhere chi differs by
+    8.8e-6 of its largest value from the direct one at 64 nodes a decade (1.3e-4 at 12), within the coarse
+    grid's own error (TRAPPING_POINTS_PER_DECADE).
 
     Args:
         trapped: The TrappedTable.
         rates: Trapping rates R_F of each ground F (ascending F) at each radius node, s^-1,
             (n_F, nodes.shape[1]).
         nodes: The TableNodes to build (table_nodes).
+        into: The TrappedSlice of an earlier call at the same nodes, overwritten; None allocates one.
+        n_threads: Threads of the contraction, at most one per physical core is used.
 
     Returns:
-        The TrappedSlice.
+        The TrappedSlice: into, if given.
 
     Raises:
         ValueError: If a rate is negative, non-finite or above trapped.rate_max.
@@ -2412,22 +2458,40 @@ def trapped_slice(trapped: TrappedTable, rates, nodes: TableNodes) -> TrappedSli
     rates = np.asarray(rates, dtype=float)
     _check_trapping_rates(rates, trapped.rate_max)
     first, second = (
-        np.asarray(trapping_weights(trapped.rates, r, trapped.decay_rate))
-        for r in rates
+        trapping_weights(trapped.rates, r, trapped.decay_rate) for r in rates
     )
     pairs = (first[:, :, None] * second[:, None, :]).reshape(len(first), -1)
     table = trapped.table
-    generator, readout, trace = (
-        np.asarray(base)[nodes.intensity]
-        + _contracted(np.asarray(correction), pairs, nodes)
-        for base, correction in (
-            (table.generator, trapped.generator),
-            (table.readout, trapped.readout),
-            (table.trace, trapped.trace),
+    found = _empty_slice(table, nodes) if into is None else into
+    contract = (
+        functools.partial(native.contract_rates, n_threads=n_threads)
+        if native.available()
+        else _contracted
+    )
+    rows = table.trace.shape[1:]
+    chi, decay, uptake, pumped = found.readouts.reshape(TRAPPED_READOUTS, -1, *rows)
+    for values, out, out_row, base in (
+        (
+            trapped.generator,
+            found.generator,
+            np.arange(found.nodes.size),
+            table.generator,
+        ),
+        (trapped.readout, chi, found.nodes, table.readout),
+        (_paired(trapped.decay), decay, found.nodes, None),
+        (_paired(trapped.uptake), uptake, found.nodes, None),
+        (trapped.trace, found.trace.reshape(-1, *rows), found.nodes, table.trace),
+    ):
+        contract(
+            np.asarray(values),
+            pairs,
+            nodes,
+            out,
+            out_row,
+            None if base is None else np.asarray(base),
         )
+    parts = (
+        uptake[found.nodes].view(np.float64).reshape(-1, *rows, TRAPPED_GROUND_COUNT)
     )
-    decay, uptake = (
-        _contracted(np.asarray(rows), pairs, nodes)
-        for rows in (trapped.decay, trapped.uptake)
-    )
-    return TrappedSlice(generator, readout, trace, decay, uptake)
+    pumped[found.nodes] = _paired(parts * rates.T[nodes.radius][:, None, None, :])
+    return found

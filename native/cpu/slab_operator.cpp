@@ -84,6 +84,32 @@ void matvec_terms5(const Weighted<double>& c, const double* y, double* out) {
     store5(o, out);
 }
 
+// matvec_bilinear by pairs pays on arm64 alone: 9.8 against 16.4 ns a pixel on an M3 Max, 28.8
+// against 26.2 at the x86-64 baseline (Ryzen 3 4100, gcc), one thread, 2026-12-26.
+#if defined(__aarch64__)
+constexpr bool BILINEAR_PAIRS = true;
+#else
+constexpr bool BILINEAR_PAIRS = false;
+#endif
+
+// out = A y, A the pixel's interpolated 5 x 5 block (matvec_bilinear<5>).
+[[maybe_unused]] void matvec_bilinear5(const Corners<double>& c, const double* y, double* out) {
+    const double *a00 = c.low, *a10 = c.low + c.along, *a01 = c.low + c.across,
+                 *a11 = a10 + c.across;
+    const double w00 = (1.0 - c.u) * (1.0 - c.t), w10 = (1.0 - c.u) * c.t;
+    const double w01 = c.u * (1.0 - c.t), w11 = c.u * c.t;
+    Column5 o = {Pair{0.0, 0.0}, Pair{0.0, 0.0}, 0.0};
+    for (int64_t j = 0; j < G5; ++j) {
+        const double y00 = w00 * y[j], y10 = w10 * y[j], y01 = w01 * y[j], y11 = w11 * y[j];
+        const Column5 p = column5(a00, j), q = column5(a10, j), r = column5(a01, j),
+                      s = column5(a11, j);
+        o = {o.lo + p.lo * y00 + q.lo * y10 + r.lo * y01 + s.lo * y11,
+             o.mid + p.mid * y00 + q.mid * y10 + r.mid * y01 + s.mid * y11,
+             o.hi + p.hi * y00 + q.hi * y10 + r.hi * y01 + s.hi * y11};
+    }
+    store5(o, out);
+}
+
 // matvec_terms, by matvec_terms5 at g = 5.
 template <int G>
 void product_terms(int64_t g, const Weighted<double>& c, const double* y, double* out) {
@@ -146,7 +172,11 @@ AK_INLINE void apply_pixel(const Slab& s, const double* table, int64_t terms, co
     if (w >= 0 && s.weights) {
         product_terms<G>(s.n_ground, pixel_terms(s, table, gg, w, terms), in, out);
     } else if (w >= 0 && s.n_defect > 1) {
-        matvec_bilinear<G>(s.n_ground, corners(s, table, gg, w), in, out);
+        if constexpr (G == G5 && BILINEAR_PAIRS) {
+            matvec_bilinear5(corners(s, table, gg, w), in, out);
+        } else {
+            matvec_bilinear<G>(s.n_ground, corners(s, table, gg, w), in, out);
+        }
     } else if constexpr (G == G5) {
         if (w >= 0) {
             matvec_between5(table + s.node_index[w] * gg, s.node_weight[w], in, out);

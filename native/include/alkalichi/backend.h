@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 38 /* layout of ak_system, ak_context, ak_slab_medium and ak_slab_fine, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 39 /* layout of ak_system, ak_context, ak_slab_medium, ak_slab_fine and ak_rate_contraction, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -177,7 +177,8 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    initial plus the extrapolated deviation of the classes solved before it (native/cpu/class_starts.h). A slab with a
    coarse block (ak_slab_medium block p > 0) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v), Z the g p unit vectors of the block's
    pixels and E = Z^T A M Z, formed per class from the tables and the convolution's first diagonal block (no operator
-   call), factored by LAPACK dgetrf (ak_cpu_set_lapack; AK_E_LAPACK if none is bound) and solved on its factors in the
+   call), factored by the library's LU (native/cpu/panel_lu.h:
+   Accelerate's dgetrf on macOS where ak_cpu_set_lapack bound it), and solved on its factors in the
    library's own code (Accelerate's dgetrs tripled the pool's next pass); an exactly singular E leaves
    that class without the block. y stays M^-1 delta: each cycle moves it by Q V z. A class without drive gets delta = 0 and
    residual 0. The Krylov basis, y and the two new vectors live in an anonymous private mmap kept with the slab for its next solve (remapped when restart
@@ -247,14 +248,39 @@ ak_status ak_combine(double *out, const double *const *arrays /*[count]*/, const
 /* Photon fluxes between the n annuli of an infinite cylinder (alkalichi/trapping.py cylinder_operator), summed over
    n_lines lines per annulus at the Gauss-Legendre node and weight on [0, 1]. ln S(s) is a cubic spline of ln s on
    uniform knots, S proportional to s below them and constant above. flux: length-weighted probabilities, emitter
-   annulus by absorber annulus, the wall last; length: summed chord length per annulus, m^2. Runs one pool thread per
-   physical core; the result does not depend on their number. AK_E_SHAPE for n or n_lines < 1 or n_knots < 2; AK_E_ARG
+   annulus by absorber annulus, the wall last; length: summed chord length per annulus, m^2. Runs min(n_threads, physical cores)
+   pool threads; the result does not depend on their number. AK_E_SHAPE for n or n_lines < 1 or n_knots < 2; AK_E_ARG
    for a null pointer; AK_E_ALIGN for an array off 8 bytes; AK_E_MEMORY if an allocation or a pool thread fails. */
 ak_status ak_cylinder_flux(int64_t n, const double *bounds /*[n + 1], m, increasing*/, const double *scale /*[n] > 0*/,
                            int32_t n_lines, const double *node, const double *weight /*[n_lines]*/,
                            int64_t n_knots, const double *knots /*[n_knots], ln m*/,
                            const double *coefficients /*[AK_SPLINE_TERMS][n_knots - 1]*/,
-                           double *flux /*[n][n + 1], m^2*/, double *length /*[n]*/);
+                           double *flux /*[n][n + 1], m^2*/, double *length /*[n]*/, int32_t n_threads);
+/* Rows of a trapped slab's table contracted with rate pairs and interpolated between its coarse nodes (the fields of
+   alkalichi/pumping.py TableNodes): row[l] = sum_m pairs[columns[l]][m] table[c(l)][m];
+   out[out_row[p]] = base[base_row[p]] + (1 - weight[p]) row[low[p]] + weight[p] row[high[p]]; other rows of out are not
+   written. Runs min(n_threads, physical cores) pool threads; the result does not depend on their number. AK_E_ARG for a
+   null pointer (base may be NULL; base_row is needed only with base); AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE
+   for n_coarse, n_pairs, n_columns, width or n_out < 1, count < 0 (n_base < 0 with base), starts not running from 0
+   upward without decreasing, a column outside [0, n_columns), low or high outside [0, starts[n_coarse]), base_row
+   outside [0, n_base) or out_row outside [0, n_out); AK_E_MEMORY if an allocation or a pool thread fails. */
+typedef struct {
+  int64_t n_coarse, n_pairs, n_columns, width, count, n_base, n_out;
+  const double *table;                /* [n_coarse][n_pairs][width] */
+  const double *pairs;                /* [n_columns][n_pairs] weights of the rate pairs at each column */
+  const int64_t *starts, *columns;    /* [n_coarse + 1], [starts[n_coarse]]: coarse node c has the rows starts[c] .. starts[c + 1], row l at column columns[l] */
+  const int64_t *low, *high;          /* [count] rows */
+  const double *weight;               /* [count] of high */
+  const double *base;                 /* [n_base][width]; NULL: 0 */
+  const int64_t *base_row, *out_row;  /* [count]; base_row not read without base; out_row distinct */
+  int32_t n_threads;
+} ak_rate_contraction;
+ak_status ak_contract_rates(const ak_rate_contraction *contraction, double *out /*[n_out][width]*/);
+/* X of A X = B in place of b, by LU with partial pivoting on the calling thread; a [n][n] and b [n_rhs][n]
+   column-major, a is overwritten by its factors. A non-finite entry of a gives NaN in all of b, not an error. AK_E_ARG
+   for a null pointer; AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE for n or n_rhs < 1 or n max(n, n_rhs) >
+   INT32_MAX; AK_E_LAPACK for an exactly singular a; AK_E_MEMORY if an allocation fails. */
+ak_status ak_solve(int32_t n, int32_t n_rhs, double *a, double *b);
 // clang-format on
 
 #ifdef __cplusplus

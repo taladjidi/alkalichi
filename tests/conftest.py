@@ -93,7 +93,7 @@ D2_WAVELENGTH = 780.241209686e-9  # m; Steck Rb87 Table 3
 OWNER_TEMPERATURE = 423.15  # K; owner regime, 150 C
 OWNER_WAIST = 2.23e-3  # m; owner beam waist
 OWNER_DETUNING = -2e9  # Hz from F=2 -> F'=3
-BASELINE_ENV = "ALKALICHI_CPU_BASELINE"  # BASELINE_ON: baseline kernels on an AVX2 CPU (native/cpu/isa.h)
+BASELINE_ENV = "ALKALICHI_CPU_BASELINE"  # BASELINE_ON: baseline kernels on an AVX2 CPU, the library's own LU on macOS (native/cpu/isa.h)
 BASELINE_ON = "1"  # BASELINE_ON in native/cpu/isa.h; any other value keeps AVX2
 OWNER_POWER = 5.0  # W; owner working point
 SKUPIN_CROSS_SECTION = 2.5e-17  # m^2; total Rb-Rb cross section of Skupin et al., PRL 98, 263902 (2007), p. 2 (https://arxiv.org/pdf/physics/0612200v1#page=2), the default sigma_vc from 2026-12-04 to 2026-12-16: tests calibrated there pin it

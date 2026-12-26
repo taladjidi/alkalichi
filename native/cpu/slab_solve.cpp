@@ -20,11 +20,11 @@
 // entries apart, the initial state and delta keep the ABI's P: warm_start, ResidualRows and
 // apply_preconditioner convert as they go. A slab with a coarse block (Slab block: the near-axis
 // pixels of a radial grid) preconditions on the right by M Q, Q v = v + Z (E^-1 Z^T v - Z^T v) with
-// E = Z^T A M Z formed per class from its tables (block_matrix) and factored by LAPACK: A M Q V = V
-// Hbar holds as before, so the cycle, its formed residual and its rounding bound are unchanged; y
-// keeps M^-1 delta and moves by Q V z. A plane slab starts each class from those solved before it
-// (class_starts.h). Also ak_combine, the linear combination that forms a march start, in chunks of
-// one huge page's size.
+// E = Z^T A M Z formed per class from its tables (block_matrix) and factored by panel_getrf: A M Q
+// V = V Hbar holds as before, so the cycle, its formed residual and its rounding bound are
+// unchanged; y keeps M^-1 delta and moves by Q V z. A plane slab starts each class from those
+// solved before it (class_starts.h). Also ak_combine, the linear combination that forms a march
+// start, in chunks of one huge page's size.
 
 #include <algorithm>
 #include <cmath>
@@ -37,10 +37,11 @@
 #include "class_starts.h"
 #include "export.h"
 #include "hessenberg.h"
-#include "lapack.h"
+#include "panel_lu.h"
 #include "pool.h"
 #include "slab.h"
 #include "slab_operator.h"
+#include "small.h"
 
 namespace {
 
@@ -111,12 +112,11 @@ struct Vectors {
 // The coarse block of one class: E = Z^T A M Z over the slab's block pixels, its LU factors and
 // the scratch of its solves; entry (c, q) of the block at c p + q, at c stride + q of a vector.
 struct Block {
-    const ak_lapack* lapack = nullptr;
     int64_t pixels = 0;       // p
     int64_t size = 0;         // z = g p
     bool factored = false;    // this class's E is factored: Q applies
-    std::vector<double> lu;   // [z][z] column-major: E, then its LU factors (dgetrf)
-    std::vector<int> pivots;  // [z]
+    std::vector<double> lu;   // [z][z] column-major: E, then its LU factors (panel_getrf)
+    std::vector<int> pivots;  // [z] row k is swapped with row pivots[k], 0-based
     std::vector<double> rhs;  // [z]
     std::vector<double> sums; // [z]
 };
@@ -436,7 +436,7 @@ void normalize_sweep(Krylov& kr, double factor, const double* w, float* v) {
 }
 
 // E of the class (block_matrix) and its LU factors; factored is false without a block or for an
-// exactly singular E (dgetrf info > 0), and Q is then the identity.
+// exactly singular E (panel_getrf > 0), and Q is then the identity.
 void form_block(Krylov& kr) {
     Block& b = kr.block;
     b.factored = false;
@@ -445,36 +445,8 @@ void form_block(Krylov& kr) {
     }
     const Clock::time_point start = Clock::now();
     block_matrix(kr.s, kr.k, kr.threads, b.lu.data());
-    const int z = static_cast<int>(b.size);
-    int info = 0;
-    b.lapack->dgetrf(&z, &z, b.lu.data(), &z, b.pivots.data(), &info);
-    b.factored = info == 0;
+    b.factored = panel_getrf(static_cast<int>(b.size), b.lu.data(), b.pivots.data()) == 0;
     kr.stage_ms[STAGE_SETUP] += elapsed_ms(start);
-}
-
-// b.rhs = E^-1 b.rhs from dgetrf's factors P E = L U: the row swaps, then L (unit lower) and U by
-// columns.
-void solve_block(Block& b) {
-    const int64_t z = b.size;
-    double* x = b.rhs.data();
-    for (int64_t i = 0; i < z; ++i) {
-        std::swap(x[i], x[b.pivots[static_cast<std::size_t>(i)] - 1]);
-    }
-    for (int64_t j = 0; j < z; ++j) {
-        const double* l = b.lu.data() + j * z;
-        const double xj = x[j];
-        for (int64_t i = j + 1; i < z; ++i) {
-            x[i] -= l[i] * xj;
-        }
-    }
-    for (int64_t j = z - 1; j >= 0; --j) {
-        const double* u = b.lu.data() + j * z;
-        x[j] /= u[j];
-        const double xj = x[j];
-        for (int64_t i = 0; i < j; ++i) {
-            x[i] -= u[i] * xj;
-        }
-    }
 }
 
 // x = Q x: x's block entries replaced by E^-1 of them.
@@ -483,7 +455,7 @@ void apply_block(Krylov& kr, double* x) {
     for (int64_t e = 0; e < b.size; ++e) {
         b.rhs[static_cast<std::size_t>(e)] = x[e / b.pixels * kr.vec.stride + e % b.pixels];
     }
-    solve_block(b);
+    small_getrs(static_cast<int>(b.size), 1, b.lu.data(), b.pivots.data(), b.rhs.data());
     for (int64_t e = 0; e < b.size; ++e) {
         x[e / b.pixels * kr.vec.stride + e % b.pixels] = b.rhs[static_cast<std::size_t>(e)];
     }
@@ -524,7 +496,7 @@ void correct_block(Krylov& kr, int64_t count, const double* z) {
         b.sums[static_cast<std::size_t>(e)] = sum;
     }
     b.rhs = b.sums;
-    solve_block(b);
+    small_getrs(static_cast<int>(b.size), 1, b.lu.data(), b.pivots.data(), b.rhs.data());
     for (int64_t e = 0; e < b.size; ++e) {
         const auto i = static_cast<std::size_t>(e);
         kr.vec.y[e / b.pixels * kr.vec.stride + e % b.pixels] += b.rhs[i] - b.sums[i];
@@ -729,7 +701,6 @@ double solve_class(Krylov& kr, const ak_slab_problem& problem, const double* ini
 // The slab's coarse block with room for E and its solves, not yet factored.
 Block coarse_block(const Slab& s) {
     Block b;
-    b.lapack = lapack_routines();
     b.pixels = std::ssize(s.block);
     b.size = s.n_ground * b.pixels;
     const auto z = static_cast<std::size_t>(b.size);
@@ -1019,9 +990,6 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     std::vector<Lane> lanes = make_lanes(s, lane_count(s, p, threads), n, p.restart);
     if (lanes.empty() || (!s.dense && !map_starts(s))) {
         return AK_E_MEMORY;
-    }
-    if (lanes[0].block.size > 0 && lanes[0].block.lapack == nullptr) {
-        return AK_E_LAPACK;
     }
     const Classes c{p, initial, deviation, drives.data(), report.tau, n, stride};
     add_results(solve_classes(s, c, lanes, threads), lanes, report);

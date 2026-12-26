@@ -615,7 +615,7 @@ def test_trapped_table_sizes_the_mesh_once():
 
 
 def test_trapped_table_fields_are_contiguous():
-    """_contracted reshapes decay and uptake at every closure evaluation: no copy when contiguous."""
+    """The contraction reads the tables at every closure evaluation: no copy when contiguous."""
     trapped = build_trapped_table(
         TEMPERATURE, DETUNING, count=MESH_COUNT_NODES, **TRAPPED_GRID
     )
@@ -673,7 +673,11 @@ def _whole_slice(trapped, rates):
     found = trapped_slice(
         trapped, rates, table_nodes(trapped, np.ones(shape, dtype=bool))
     )
-    return tuple(a.reshape(*shape, *a.shape[1:]) for a in found[:3])
+    return (
+        found.generator.reshape(*shape, *found.generator.shape[1:]),
+        found.readouts[0],
+        found.trace,
+    )
 
 
 def test_trapped_slice_at_zero_rate_is_the_table(trapped):
@@ -689,20 +693,71 @@ def test_trapped_slice_at_zero_rate_is_the_table(trapped):
 
 
 def test_trapped_slice_at_some_nodes_is_the_whole_slice(trapped):
-    """A random tenth of the nodes: the five arrays of the whole slice there."""
+    """A random tenth of the nodes: the whole slice's values there, 0 at the others."""
     rates = trapped.rates[np.array([TRAPPED_NODE_PAIR, TRAPPED_NODE_PAIR[::-1]])]
     shape = (trapped.table.intensities.size, rates.shape[1])
     used = np.random.default_rng(0).random(shape) < SOME_NODES_SHARE
     every = table_nodes(trapped, np.ones(shape, dtype=bool))
     whole = trapped_slice(trapped, rates, every)
     some = trapped_slice(trapped, rates, table_nodes(trapped, used))
-    for got, want in zip(some, whole, strict=True):
+    np.testing.assert_allclose(
+        some.generator,
+        whole.generator[used.ravel()],
+        rtol=0,
+        atol=SOME_NODES_RTOL * np.max(np.abs(whole.generator)),
+    )
+    for got, want in zip(
+        (*some.readouts, some.trace), (*whole.readouts, whole.trace), strict=True
+    ):
         np.testing.assert_allclose(
-            got,
-            want[used.ravel()],
+            got[used],
+            want[used],
             rtol=0,
             atol=SOME_NODES_RTOL * np.max(np.abs(want)),
         )
+    assert np.all(some.readouts[:, ~used] == 0)
+    assert np.all(some.trace[~used] == 0)
+
+
+def _slice_case(trapped):
+    """Two sets of rates of the node test and the TableNodes of a random tenth of the slab table."""
+    rates = trapped.rates[np.array([TRAPPED_NODE_PAIR, TRAPPED_NODE_PAIR[::-1]])]
+    shape = (trapped.table.intensities.size, rates.shape[1])
+    used = np.random.default_rng(0).random(shape) < SOME_NODES_SHARE
+    return rates, rates[::-1], table_nodes(trapped, used)
+
+
+@needs_native
+def test_trapped_slice_without_the_library_is_the_native_one(trapped, monkeypatch):
+    rates, _, nodes = _slice_case(trapped)
+    with_library = trapped_slice(trapped, rates, nodes)
+    monkeypatch.setattr(native, "available", lambda: False)
+    without = trapped_slice(trapped, rates, nodes)
+    for got, want in zip(without, with_library, strict=True):
+        np.testing.assert_allclose(
+            got, want, rtol=0, atol=SOME_NODES_RTOL * np.max(np.abs(want))
+        )
+
+
+def test_trapped_slice_overwrites_its_tables(trapped):
+    first, second, nodes = _slice_case(trapped)
+    into = trapped_slice(trapped, first, nodes)
+    found = trapped_slice(trapped, second, nodes, into)
+    assert found is into
+    for got, want in zip(found, trapped_slice(trapped, second, nodes), strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_trapped_slice_pumps_the_uptake(trapped):
+    rates, _, nodes = _slice_case(trapped)
+    _, _, uptake, pumped = trapped_slice(trapped, rates, nodes).readouts
+    at = (nodes.intensity, nodes.radius)
+    first, second = rates[:, nodes.radius][:, :, None, None]
+    np.testing.assert_allclose(
+        pumped[at],
+        first * uptake[at].real + 1j * second * uptake[at].imag,
+        rtol=SOME_NODES_RTOL,
+    )
 
 
 def _on_coarse(count):
@@ -794,7 +849,7 @@ def _balance(trapped, local_rate, pair=(0, 0)):
     sigma = _steady(np.asarray(generator)[full, 0], trace, source)
     rows = (trapped.decay, trapped.laser, trapped.uptake)
     decay, laser, uptake = (
-        np.einsum("vfg,vg->vf", row[(coarse, *pair)], sigma) for row in rows
+        np.einsum("vgf,vg->vf", row[(coarse, *pair)], sigma) for row in rows
     )
     return laser.sum(-1) + uptake @ rates / trapped.decay_rate, decay.sum(-1)
 

@@ -108,7 +108,7 @@ METAL_MIN_BOX_PIXELS = (
 
 TRAPPED_METAL_MIN_BOX_PIXELS = (
     576 * 576
-)  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, every class checked on the CPU): mean of three warm march slabs 0.39 s against 0.29 s "native" at 360^2, 0.57 against 0.60 s at 576^2, 0.83 against 1.06 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5; benchmarks/profiles/2026-12-23-closure-method.md)
+)  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, every class checked on the CPU): mean of three warm march slabs 0.137 s against 0.097 s "native" at 360^2, 0.157 against 0.138 s at 432^2, 0.194 against 0.244 s at 576^2, 0.304 against 0.467 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5, 2026-12-26; benchmarks/profiles/2026-12-23-closure-method.md)
 
 
 TWO_BEAM_METAL_MIN_BOX_PIXELS = (
@@ -692,7 +692,7 @@ def chi_map(
     On a trapped medium (nonlocal_medium(..., trapping=...)) each call closes the slab's
     trapping rates: a quasi-Newton iteration of slab solves and photon solves
     (_trapped_chi_map). A cold call (no initial state with closed rates) starts from Phi(0) and
-    a Jacobian of n_F evaluations (_local_jacobian): 17 evaluations in all at 150 C, -2.5 GHz,
+    a Jacobian of n_F evaluations (_local_jacobian): 14 evaluations in all at 150 C, -2.5 GHz,
     5 W (radial 128, 32 photon nodes). Pass the previous slab's state as initial: its rates and
     Jacobian start the closure in a few evaluations, unless they leave the residual above
     TRAPPING_CURVED_RESIDUAL (a jump of the power by about a quarter), where the slab starts
@@ -751,8 +751,10 @@ def chi_map(
             divides the populations by it when it has drifted by more than TOTAL_DRIFT (the state's
             history too, chi does not change), and raises when it is below TOTAL_FLOOR.
         tolerance: Relative residual of the linear solve. On a trapped medium the closure's
-            tolerance, max |ln Phi_F - ln R_F|; its slab solves run at TRAPPING_SLAB_SHARE x
-            tolerance, less where the closure needs it (_Closure.tighten).
+            tolerance on max |ln Phi_F - ln R_F| is TRAPPING_CLOSURE_SHARE x tolerance; its slab
+            solves run at TRAPPING_SLAB_SHARE x tolerance on a radial grid,
+            TRAPPING_PLANE_SLAB_SHARE x tolerance on a plane grid, less where the closure
+            needs it (_Closure.tighten).
         method: "native", "cuda", "metal" or "jax";
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
             box has METAL_MIN_BOX_PIXELS (TRAPPED_METAL_MIN_BOX_PIXELS on a trapped medium)

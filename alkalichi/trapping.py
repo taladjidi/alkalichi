@@ -78,6 +78,9 @@ CHORD_POINTS = (
 )
 CHORD_CHUNK = 200  # s points per flight_integral call while tabulating S (memory: CHORD_CHUNK x spectrum size)
 CHORD_NODES = 4  # Gauss-Legendre lines per annulus, in u with y = b_out - (b_out - b_in) u^2, which removes the sqrt(b_out - y) of the chord length
+CHORD_RULE = np.polynomial.legendre.leggauss(
+    CHORD_NODES
+)  # (abscissae, weights), dimensionless, of the CHORD_NODES rule on [-1, 1]
 CHORD_REACH_RTOL = 1e-12  # relative; a chord table built to 2 R max(b) serves that scale despite the rounding of exp(log(longest))
 UNIT_SCALE = 1.0  # dimensionless; absorption scale b of the unbleached vapour (k itself), the default of cylinder_operator
 READOUT_ATOL = 1e-12  # units of <J||er||J'>; component readout rows vs the line's readout (rounding of the same products, entries <= 1)
@@ -389,6 +392,7 @@ def cylinder_operator(
     emission,
     scale=None,
     table: "CubicSpline | None" = None,
+    n_threads: int = native.N_THREADS,
 ) -> CylinderOperator:
     """Collision probabilities between the annuli centred on the radial nodes, absorbing wall.
 
@@ -418,6 +422,7 @@ def cylinder_operator(
             scales; None tabulates it up to 2 cell_radius max(b) (most of the cost: 0.35 s
             on the D2 grid, benchmarks/profiles/2026-12-03-package-and-nlse.md; the rest is 0.5 ms at 64 annuli
             with the library, 39 ms without, benchmarks/profiles/2026-12-22-cylinder-operator.md).
+        n_threads: Threads of the library's line quadrature, at most one per physical core is used.
 
     Returns:
         The CylinderOperator.
@@ -443,8 +448,12 @@ def cylinder_operator(
             f"the chord table reaches {np.exp(table.x[-1]):.6g} m, the operator needs {longest:.6g} m"
         )
     n = radius.size
-    nodes, weights = np.polynomial.legendre.leggauss(CHORD_NODES)
-    fluxes = native.cylinder_flux if native.available() else _cylinder_flux
+    nodes, weights = CHORD_RULE
+    fluxes = (
+        functools.partial(native.cylinder_flux, n_threads=n_threads)
+        if native.available()
+        else _cylinder_flux
+    )
     flux, length = fluxes(table, bounds, scale, (nodes + 1) / 2, weights / 2)
     return CylinderOperator(flux[:, :n] / length[:, None], flux[:, n] / length, length)
 
@@ -667,6 +676,15 @@ def mixed_holstein_solve(
     return excited[:size], excited[size:]
 
 
+def dense_solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+    """np.linalg.solve on the calling thread: native.solve where the library is built, as NumPy's OpenBLAS starts a thread per core."""
+    return (
+        native.solve(matrix, rhs)
+        if native.available()
+        else np.linalg.solve(matrix, rhs)
+    )
+
+
 def component_holstein_solve(
     operators: Sequence[CylinderOperator],
     sources: np.ndarray,
@@ -736,7 +754,7 @@ def component_holstein_solve(
     if survival is not None:
         weights = np.tile(survival, count)
         coupling, created = weights[:, None] * coupling, weights * created
-    excited = np.linalg.solve(np.eye(count * size) - coupling, created)
+    excited = dense_solve(np.eye(count * size) - coupling, created)
     return excited.reshape(count, size)
 
 

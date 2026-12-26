@@ -16,6 +16,7 @@ from alkalichi import native
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
+from alkalichi.pumping import TableNodes, _contracted
 from alkalichi.susceptibility import (
     _velocity_cubic,
     chi_prefactor,
@@ -1317,3 +1318,145 @@ def test_unloadable_library_warns_once(tmp_path, monkeypatch):
     path.write_bytes(b"not a library")
     monkeypatch.setattr(native, "_library_path", lambda name: path)
     assert str(path) in _disabled_warning(monkeypatch)
+
+
+# contract_rates on random arrays: 5 coarse intensities, 3 x 3 rate pairs, 4 radius columns
+CONTRACT_STARTS = (0, 2, 2, 5, 6, 8)  # coarse intensity 1 has no row
+CONTRACT_COLUMNS = (0, 2, 1, 2, 3, 0, 1, 3)
+CONTRACT_RTOL = 1e-13  # relative; rounding of nine products summed in another order
+
+
+def _random_rows(rng, shape, dtype):
+    """Uniform [0, 1) array of the dtype, float64 or complex128: no cancellation, so rtol holds."""
+    real = rng.random(shape)
+    if dtype is np.complex128:
+        return real + 1j * rng.random(shape)
+    else:
+        return real
+
+
+def _contraction_case(trailing, dtype):
+    """(table, pairs, nodes, base, out_row, n_out) with unsorted low and high rows."""
+    rng = np.random.default_rng(20261226)
+    count, n_base = 7, 6
+    nodes = TableNodes(
+        (n_base, 4),
+        rng.integers(n_base, size=count),
+        rng.integers(4, size=count),
+        np.array(CONTRACT_STARTS),
+        np.array(CONTRACT_COLUMNS),
+        rng.integers(len(CONTRACT_COLUMNS), size=count),
+        rng.integers(len(CONTRACT_COLUMNS), size=count),
+        rng.random(count),
+    )
+    table = _random_rows(rng, (5, 3, 3, *trailing), dtype)
+    base = _random_rows(rng, (n_base, *trailing), dtype)
+    n_out = count + 3
+    return table, rng.random((4, 9)), nodes, base, rng.permutation(n_out)[:count], n_out
+
+
+@needs_native
+@pytest.mark.parametrize("trailing", [(3, 5), (700, 4)])
+@pytest.mark.parametrize(
+    ("dtype", "with_base"), [(np.float64, True), (np.complex128, False)]
+)
+def test_contract_rates_matches_numpy(trailing, dtype, with_base):
+    table, pairs, nodes, base, out_row, n_out = _contraction_case(trailing, dtype)
+    if not with_base:
+        base = None
+    expected = np.full((n_out, *trailing), 7.0, dtype=dtype)
+    _contracted(table, pairs, nodes, expected, out_row, base)
+    results = []
+    for n_threads in (1, 4):
+        out = np.full((n_out, *trailing), 7.0, dtype=dtype)
+        native.contract_rates(table, pairs, nodes, out, out_row, base, n_threads)
+        results.append(out)
+    for result in results:
+        np.testing.assert_allclose(result, expected, rtol=CONTRACT_RTOL)
+    np.testing.assert_array_equal(results[0], results[1])
+
+
+@needs_native
+def test_contract_rates_refuses_what_does_not_fit():
+    table, pairs, nodes, base, out_row, n_out = _contraction_case((3, 5), np.float64)
+    out = np.empty((n_out, 3, 5))
+    with pytest.raises(ValueError, match="rows of shape"):
+        native.contract_rates(table, pairs, nodes, np.empty((n_out, 5, 3)), out_row)
+    with pytest.raises(ValueError, match="one dtype"):
+        native.contract_rates(table, pairs, nodes, out, out_row, base.astype(complex))
+    with pytest.raises(ValueError, match="C-contiguous"):
+        native.contract_rates(table, pairs, nodes, np.asfortranarray(out), out_row)
+    low = np.full_like(nodes.low, len(CONTRACT_COLUMNS))
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        native.contract_rates(table, pairs, nodes._replace(low=low), out, out_row)
+    with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+        native.contract_rates(table, pairs, nodes, out, np.full_like(out_row, n_out))
+
+
+# native.solve. SOLVE_RTOL: max |x - np.linalg.solve's x| / max |x|, about 10 times the largest
+# measured over the cases, 1.8e-15 at n = 150 (M3 Max, 2026-12-26).
+SOLVE_RTOL = 2e-14
+
+
+def _solve_case(n):
+    """A well-conditioned (n, n) matrix that needs its row swaps, and rhs of (n,) and (n, 3)."""
+    rng = np.random.default_rng(20261226)
+    matrix = np.eye(n) + rng.uniform(-0.5, 0.5, (n, n)) / n
+    return matrix[rng.permutation(n)], (rng.random(n), rng.random((n, 3)))
+
+
+@needs_native
+@pytest.mark.parametrize("baseline", [False, True], ids=["dispatched", "baseline"])
+@pytest.mark.parametrize("n", [1, 3, 4, 5, 64, 150])
+def test_solve_matches_numpy(n, baseline, monkeypatch):
+    """The LU solve agrees with NumPy's; baseline runs the library's own panels on macOS and on x86 without AVX2."""
+    if baseline:
+        monkeypatch.setenv(BASELINE_ENV, BASELINE_ON)
+    else:
+        monkeypatch.delenv(BASELINE_ENV, raising=False)
+    matrix, sides = _solve_case(n)
+    for rhs in sides:
+        kept_matrix, kept_rhs = matrix.copy(), rhs.copy()
+        x = native.solve(matrix, rhs)
+        expected = np.linalg.solve(matrix, rhs)
+        assert x.shape == rhs.shape
+        assert np.max(np.abs(x - expected)) <= SOLVE_RTOL * np.max(np.abs(expected))
+        np.testing.assert_array_equal(matrix, kept_matrix)
+        np.testing.assert_array_equal(rhs, kept_rhs)
+
+
+@needs_native
+def test_solve_swaps_rows():
+    x = native.solve(np.array([[0.0, 2.0], [4.0, 0.0]]), np.array([6.0, 8.0]))
+    np.testing.assert_array_equal(x, [2.0, 3.0])
+
+
+def _singular_second_panel():
+    """The 6 x 6 identity with its last 2 x 2 block all ones: a zero pivot past the first panel."""
+    matrix = np.eye(6)
+    matrix[4:, 4:] = 1.0
+    return matrix
+
+
+@needs_native
+@pytest.mark.parametrize("matrix", [np.ones((3, 3)), _singular_second_panel()])
+def test_solve_refuses_a_singular_matrix(matrix):
+    with pytest.raises(np.linalg.LinAlgError):
+        native.solve(matrix, np.ones(len(matrix)))
+
+
+@needs_native
+def test_solve_gives_nan_for_a_matrix_that_is_not_finite():
+    x = native.solve(np.array([[0.0, 1.0], [np.nan, 1.0]]), np.ones(2))
+    assert np.all(np.isnan(x))
+
+
+@needs_native
+def test_solve_refuses_shapes_that_do_not_fit():
+    for matrix, rhs in (
+        (np.ones((3, 2)), np.ones(3)),
+        (np.eye(3), np.ones(2)),
+        (np.eye(3), np.float64(1.0)),
+    ):
+        with pytest.raises(ValueError, match="need"):
+            native.solve(matrix, rhs)

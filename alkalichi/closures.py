@@ -34,6 +34,7 @@ from alkalichi.pumping import (
     PumpingTable,
     TableNodes,
     TransferTerms,
+    TrappedSlice,
     TrappedTable,
     interpolate_rows,
     interpolation_weights,
@@ -82,7 +83,13 @@ TRAPPING_NODE_MIDPOINT = 0.5  # dimensionless; photon node k = 0..K-1 sits at u_
 TRAPPING_CLOSURE_ITERATIONS = 80  # quasi-Newton steps of a slab's closure before RuntimeError; the slowest case found takes 48 evaluations (150 C, -0.5 GHz, 0.5 W, radial 128, 32 photon nodes, 2026-12-22)
 
 
-TRAPPING_SLAB_SHARE = 1e-2  # slab tolerance over chi_map's tolerance, the closure's, at the start of a trapped closure (_Closure.tighten lowers it): at 1e-7 the slab noise in ln Phi on the record march is 1.9e-7 native (its float32 basis, NATIVE_DEVIATION_FLOOR in tests/test_pumping.py), 2.7e-7 jax, under 1/30 of the closure's 1e-5 (s3-record-native.log, s3-record-jax.log)
+TRAPPING_CLOSURE_SHARE = 3.0  # closure tolerance, on max |ln Phi - ln R|, over chi_map's tolerance: at 3 the largest error of chi, over max|chi|, against a march at 1e-7 is 1.0e-5 (radial, 5 W), 1.2e-5 (working point), 1.3e-5 (near resonance) and 5.0e-6 (plane 512^2, metal, slab share 1e-2), that of a slab without trapping at the same tolerance 1e-5 being 2.0e-5, 3.1e-5, 4.1e-4 and 3.7e-6; 67, 51, 251 and 554 ms a warm slab against 112, 96, 821 and 599 ms at 1 (M3 Max, 2026-12-26)
+
+
+TRAPPING_SLAB_SHARE = 1e-2  # slab tolerance over chi_map's tolerance at the start of a trapped closure on a radial grid (_Closure.tighten lowers it): at 1e-7 the slab noise in ln Phi on the record march is 1.9e-7 native (its float32 basis, NATIVE_DEVIATION_FLOOR in tests/test_pumping.py), 2.7e-7 jax, under 1/100 of the closure's 3e-5 (s3-record-native.log, s3-record-jax.log)
+
+
+TRAPPING_PLANE_SLAB_SHARE = 3e-2  # TRAPPING_SLAB_SHARE of a plane grid: mean of two 100-slab marches at 512^2, 429 ms a slab metal, 513 native, 679 cuda, against 525, 575 and 791 at 1e-2; at 1e-1 464, 594 and 790, 74 of 600 slabs taking more than 6 evaluations (6 at 3e-2, 8 at 1e-2). Near resonance 4.2 s metal and 6.6 s native at both 3e-2 and 1e-2. Error of chi 5.8e-6 against 5.1e-6 of max|chi|, near resonance 8.0e-6 against 5.9e-6. A radial grid near resonance takes 416 ms at 3e-2 against 264 at 1e-2 (M3 Max, RTX 3050 for cuda, 2026-12-26)
 
 
 TRAPPING_SHARE_STEP = 0.1  # factor of the slab share each time no step lowers the residual (_Closure.tighten)
@@ -120,7 +127,7 @@ TRAPPING_SLOW_STEP = (
 TRAPPING_CURVED_RESIDUAL = 0.3  # max |residual| above which a slow step rebuilds the Jacobian. Below it Broyden's updates learn the atoms' transport, which a rebuild would lose: rebuilding there too takes 68 evaluations against 20 (150 C, -2.5 GHz, 5 W, radial 128, 32 photon nodes, native, 2026-12-22); also the residual above which the previous slab's rates are no start (_closure_start): there a cold start takes 5-19 evaluations, the warm one 11-125 or fails (150 C, -2.5 GHz, 5 W state reused at 3.75 W to 0.1 mW or 0.4-1.5 x the waist, 8 to 64 photon nodes); at 100 C, -0.25 GHz and 130 C, -0.5 GHz 7-36 against 10-78 or a failure (native, M3 Max, 2026-12-22)
 
 
-TRAPPING_NOISE_RESIDUAL = 100.0  # residual over the closure's tolerance below which a failed step is put down to the slab solve's error
+TRAPPING_NOISE_RESIDUAL = 100.0  # residual over the closure's tolerance (_Closure.goal) below which a failed step is put down to the slab solve's error
 
 
 TRAPPING_STEPS_KEPT = 40  # closure steps, the earlier slabs' included, whose residual changes the Jacobian goes on reproducing (_updated): a warm slab of a 16-slab march takes 5.0 evaluations with them, 6.3 with the steps of its own slab alone, 7.4 with plain Broyden updates, 4.9 with 100 (150 C, -2.5 GHz, 5 W, radial 256, 64 photon nodes, native, M3 Max, 2026-12-22)
@@ -169,7 +176,7 @@ class _Evaluation(NamedTuple):
 
 @dataclass
 class _Closure:
-    """Mutable record of a slab's closure: its inputs, its latest evaluation and its counters."""
+    """Mutable record of a slab's closure: its inputs, its latest evaluation, its counters and its tables, overwritten by each evaluation."""
 
     medium: NonlocalMedium
     photon: PhotonSide
@@ -180,9 +187,15 @@ class _Closure:
     n_threads: int = native.N_THREADS
     slab_share: float = TRAPPING_SLAB_SHARE
     last: _Evaluation | None = None
+    tables: TrappedSlice | None = None
     evaluations: int = 0
     slab_seconds: float = 0.0
     photon_seconds: float = 0.0
+
+    @property
+    def goal(self) -> float:
+        """The closure's tolerance on max |ln Phi - ln R|."""
+        return TRAPPING_CLOSURE_SHARE * self.tolerance
 
     @functools.cached_property
     def nodes(self) -> TableNodes:
@@ -250,7 +263,7 @@ def _photon_side(
     )
     emission = tuple(trapping.voigt_emission(spectrum) for spectrum in spectra)
     radius = _photon_radii(photon_nodes, cell_radius)
-    pixels, annuli = _photon_pixels(grid, radius, cell_radius)
+    pixels, intervals, inside, starts = _photon_pixels(grid, radius, cell_radius)
     decay_rate = trapped.decay_rate
     reach = 2 * cell_radius * float(np.sum(table.weights))
     return PhotonSide(
@@ -272,23 +285,35 @@ def _photon_side(
         redistributed=float(
             redistributed_share(decay_rate, float(rates.self_broadening))
         ),
-        annuli=annuli,
+        intervals=intervals,
+        inside=inside,
+        starts=starts,
     )
 
 
 def _photon_pixels(
     grid: PlaneGrid | RadialGrid, radius: np.ndarray, cell_radius: float
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """PhotonSide.pixels and .annuli of a grid: its window pixels' radii and, on a plane grid, their photon annuli.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """PhotonSide.pixels, .intervals, .inside and .starts of a grid on the photon nodes radius.
 
     Raises:
         ValueError: If a photon annulus of a plane grid holds no pixel (_annuli).
     """
     pixels = _window_radius(grid)
+    intervals = _intervals(np.concatenate([[0.0], radius]), pixels)
+    inside = np.flatnonzero(pixels < cell_radius)
     if isinstance(grid, RadialGrid):
-        return pixels, None
+        return pixels, intervals, inside, None
     else:
-        return pixels, _annuli(pixels[pixels < cell_radius], radius, cell_radius)
+        annuli = _annuli(pixels.ravel()[inside], radius, cell_radius)
+        counts = np.bincount(annuli, minlength=radius.size)
+        starts = np.cumsum(counts) - counts
+        return pixels, intervals, inside[np.argsort(annuli, kind="stable")], starts
+
+
+def _intervals(nodes: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Lower node index of each value's interval on nodes, as interpolation_weights finds it."""
+    return np.searchsorted(nodes[1:-1], np.clip(values, 0.0, nodes[-1]), side="right")
 
 
 def _photon_radii(count: int, cell_radius: float) -> np.ndarray:
@@ -366,76 +391,21 @@ def _used_nodes(
         photon: The PhotonSide: its pixels' radius and the radius nodes.
         intensity: I on the window, W/m^2, of photon.pixels' shape.
     """
-    i = np.asarray(interpolation_weights(intensities, intensity)[0])
-    k = np.asarray(interpolation_weights(photon.nodes, photon.pixels)[0])
-    used = np.zeros((intensities.size, photon.nodes.size), dtype=bool)
-    for di in (0, 1):
-        for dk in (0, 1):
-            used[i + di, k + dk] = True
+    lower = np.zeros((intensities.size, photon.nodes.size), dtype=bool)
+    lower[_intervals(intensities, intensity), photon.intervals] = True
+    used = lower.copy()
+    used[1:] |= lower[:-1]
+    used[:, 1:] |= lower[:, :-1]
+    used[1:, 1:] |= lower[:-1, :-1]
     used[:2, :2] = True  # a radial box's padding pixels, I = r = 0 (_on_rows)
     return table_nodes(photon.trapped, used)
-
-
-class _TrappedTables(NamedTuple):
-    """The tables of a slab on a radius axis, for _trapped_jax_solve and _trapped_library_solve.
-
-    Attributes:
-        nodes: Flat nodes i n_r + k that generator holds, ascending, (count,).
-        generator: S at them, (count, n_velocity, n_g, n_g).
-        readouts: Readout tables, chi's first, (R, n_nodes, n_r, n_velocity, n_g), complex;
-            0 where no pixel reads.
-        trace: (n_nodes, n_r, n_velocity, n_g), likewise.
-    """
-
-    nodes: np.ndarray
-    generator: np.ndarray
-    readouts: np.ndarray
-    trace: np.ndarray
-
-
-def _spread(nodes: TableNodes, values: np.ndarray) -> np.ndarray:
-    """Values (..., count, n_v, n_g) at the nodes in the whole table's layout (..., n_nodes, n_r, n_v, n_g), 0 elsewhere (pages never written are never mapped)."""
-    full = np.zeros(
-        (*values.shape[:-3], *nodes.shape, *values.shape[-2:]), values.dtype
-    )
-    full[..., nodes.intensity, nodes.radius, :, :] = values
-    return full
-
-
-def _trapped_tables(
-    trapped: TrappedTable, rates: np.ndarray, nodes: TableNodes
-) -> _TrappedTables:
-    """The slab's tables at the photon-node rates (n_F, n_k), with the photon side's rows as readouts.
-
-    Readouts 1 to 3 are the decay, the uptake and the trapping excitation R_F uptake_F of the two
-    ground F, each paired as row_F1 + i row_F2: the solve reads them as chi, over the trace.
-
-    These rows are interpolated as S is: from the coarse intensities to the table's nodes, then to the
-    pixels. Where the coarse nodes are nodes of the table (build_trapped_table's default range, or any whole
-    number of decades at the default densities) that is one linear interpolation; elsewhere chi differs by
-    8.8e-6 of its largest value from the direct one at 64 nodes a decade (1.3e-4 at 12), within the coarse
-    grid's own error (pumping.TRAPPING_POINTS_PER_DECADE).
-    """
-    axis = _axis_rates(rates)
-    found = trapped_slice(trapped, axis, nodes)
-    pumped = found.uptake * axis.T[nodes.radius][:, None, :, None]
-    paired = [
-        rows[..., 0, :] + 1j * rows[..., 1, :]
-        for rows in (found.decay, found.uptake, pumped)
-    ]
-    return _TrappedTables(
-        nodes.intensity * nodes.shape[1] + nodes.radius,
-        found.generator,
-        _spread(nodes, np.stack([found.readout, *paired])),
-        _spread(nodes, found.trace),
-    )
 
 
 def _trapped_jax_solve(
     medium: NonlocalMedium,
     defect: tuple[np.ndarray, np.ndarray],
     intensity: np.ndarray,
-    tables: _TrappedTables,
+    tables: TrappedSlice,
     initial: SlabState | None,
     tolerance: float,
 ) -> tuple[Array, SlabState]:
@@ -489,7 +459,7 @@ def _trapped_jax_solve(
 
 
 def _trapped_slab(
-    medium: NonlocalMedium, nodes: np.ndarray, tables: _TrappedTables, method: str
+    medium: NonlocalMedium, nodes: np.ndarray, tables: TrappedSlice, method: str
 ) -> int:
     """The radius-axis slab of library method, its S that of tables at their nodes.
 
@@ -520,7 +490,7 @@ def _trapped_library_solve(
     medium: NonlocalMedium,
     defect: tuple[np.ndarray, np.ndarray],
     intensity: np.ndarray,
-    tables: _TrappedTables,
+    tables: TrappedSlice,
     initial: SlabState | None,
     tolerance: float,
     method: str,
@@ -559,16 +529,15 @@ def _on_photon_nodes(photon: PhotonSide, reading: np.ndarray) -> np.ndarray:
         photon: The PhotonSide.
         reading: row_F1 + i row_F2 on the window, complex, of photon.pixels' shape.
     """
-    inside = photon.pixels < photon.cell_radius
-    values = reading[inside]
+    values = reading.ravel()[photon.inside]
     rows = (values.real, values.imag)
-    if photon.annuli is None:
-        radius = photon.pixels[inside]
+    if photon.starts is None:
+        radius = photon.pixels[photon.inside]
         return np.array([np.interp(photon.radius, radius, v) for v in rows])
     else:
-        count = photon.radius.size
-        pixels = np.bincount(photon.annuli, minlength=count)
-        return np.array([np.bincount(photon.annuli, v, count) / pixels for v in rows])
+        counts = np.diff(photon.starts, append=photon.inside.size)
+        sums = np.add.reduceat(np.array(rows), photon.starts, axis=1, dtype=float)
+        return sums / counts
 
 
 def _survival(photon: PhotonSide, decay: np.ndarray) -> np.ndarray | None:
@@ -600,6 +569,7 @@ def _photon_rates(
     decay: np.ndarray,
     uptake: np.ndarray,
     pumped: np.ndarray,
+    n_threads: int = native.N_THREADS,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Phi(R): the rates at which the slab's emission would be absorbed again, and the bleach b_F.
 
@@ -632,6 +602,8 @@ def _photon_rates(
         decay: Emission d_F per atom in units of Gamma on the photon nodes, (n_F, n_k).
         uptake: Net uptake a_F per atom on the photon nodes, (n_F, n_k).
         pumped: P_F, the trapping uptake per atom on the photon nodes, s^-1, (n_F, n_k).
+        n_threads: Threads of the cylinder operators' line quadrature, at most one per physical core
+            is used.
 
     Returns:
         Phi(R) and b_F, each (n_F, n_k). Phi is nan everywhere if a bleach is not positive: the
@@ -639,18 +611,18 @@ def _photon_rates(
     """
     bleach = uptake / photon.thermal[:, None]
     if np.all(rates == 0) and np.all(bleach > 0):
-        return _laser_rates(photon, decay, bleach), bleach
-    gap, gain = _photon_gap(photon, rates, decay, uptake, pumped)
-    growth = np.linalg.solve(np.eye(rates.size) - gain, gap)
+        return _laser_rates(photon, decay, bleach, n_threads), bleach
+    gap, gain = _photon_gap(photon, rates, decay, uptake, pumped, n_threads)
+    growth = trapping.dense_solve(np.eye(rates.size) - gain, gap)
     return rates * np.exp(growth.reshape(rates.shape)), bleach
 
 
 def _laser_rates(
-    photon: PhotonSide, decay: np.ndarray, bleach: np.ndarray
+    photon: PhotonSide, decay: np.ndarray, bleach: np.ndarray, n_threads: int
 ) -> np.ndarray:
     """Phi(0) of _photon_rates from the emission d_F and the bleach b_F at R = 0, (n_F, n_k) each."""
-    operators = _photon_operators(photon, bleach)
-    sources = photon.redistributed * np.linalg.solve(photon.transfer.T, decay)
+    operators = _photon_operators(photon, bleach, n_threads)
+    sources = photon.redistributed * trapping.dense_solve(photon.transfer.T, decay)
     excitation = trapping.component_holstein_solve(
         operators, sources, photon.transfer, _survival(photon, decay)
     )
@@ -660,12 +632,18 @@ def _laser_rates(
 
 
 def _photon_operators(
-    photon: PhotonSide, bleach: np.ndarray
+    photon: PhotonSide, bleach: np.ndarray, n_threads: int
 ) -> list[trapping.CylinderOperator]:
     """The collision probabilities of each component at the bleach b_F > 0, (n_F, n_k)."""
     return [
         trapping.cylinder_operator(
-            photon.radius, photon.cell_radius, k, e, b, table=chords
+            photon.radius,
+            photon.cell_radius,
+            k,
+            e,
+            b,
+            table=chords,
+            n_threads=n_threads,
         )
         for k, e, b, chords in zip(
             photon.absorption, photon.emission, bleach, photon.chords, strict=True
@@ -679,6 +657,7 @@ def _photon_gap(
     decay: np.ndarray,
     uptake: np.ndarray,
     pumped: np.ndarray,
+    n_threads: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """ln(g / R), (n_F n_k,), and the gain G of _photon_rates, (n_F n_k, n_F n_k), at its arguments, R > 0.
 
@@ -688,7 +667,7 @@ def _photon_gap(
     bleach = uptake / thermal[:, None]
     if np.any(bleach <= 0):
         return np.full(rates.size, np.nan), np.full((rates.size, rates.size), np.nan)
-    operators = _photon_operators(photon, bleach)
+    operators = _photon_operators(photon, bleach, n_threads)
     survival = _survival(photon, decay)
     emitting = np.ones(photon.radius.size) if survival is None else survival
     laser = decay - photon.transfer.T @ pumped / decay_rate
@@ -716,7 +695,14 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
         else SlabState(closure.last.state.deviation, closure.last.state.residual)
     )
     clock = time.perf_counter()
-    tables = _trapped_tables(photon.trapped, rates, closure.nodes)
+    # overwritten in place: np.asarray(readings) below ends every read of the last evaluation's
+    closure.tables = tables = trapped_slice(
+        photon.trapped,
+        _axis_rates(rates),
+        closure.nodes,
+        closure.tables,
+        closure.n_threads,
+    )
     arguments = (
         medium,
         (photon.pixels, photon.nodes),
@@ -737,7 +723,7 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
         rates,
         *(_on_photon_nodes(photon, r) for r in np.asarray(readings)[1:]),
     )
-    gross, bleach = _photon_rates(photon, *sources)
+    gross, bleach = _photon_rates(photon, *sources, n_threads=closure.n_threads)
     closure.evaluations += 1
     closure.slab_seconds += middle - clock
     closure.photon_seconds += time.perf_counter() - middle
@@ -843,17 +829,19 @@ def _local_jacobian(closure: _Closure) -> np.ndarray:
         )
     closure.last = at
     clock = time.perf_counter()
-    gap, gain = _photon_gap(closure.photon, *at.sources)
+    gap, gain = _photon_gap(closure.photon, *at.sources, n_threads=closure.n_threads)
     system = np.eye(count * size) - gain
-    growth = np.linalg.solve(system, gap)
+    growth = trapping.dense_solve(system, gap)
     logs, changes = [], []
     for slope in slopes:
         for node in range(size):
             moved = _moved_sources(at.sources, slope, node)
-            new_gap, new_gain = _photon_gap(closure.photon, *moved)
+            new_gap, new_gain = _photon_gap(
+                closure.photon, *moved, n_threads=closure.n_threads
+            )
             logs.append(np.log(moved[0] / at.sources[0]).ravel())
             changes.append(new_gap - gap + ((new_gain - gain) * growth).sum(axis=1))
-    columns = np.stack(logs, axis=1) + np.linalg.solve(
+    columns = np.stack(logs, axis=1) + trapping.dense_solve(
         system, np.stack(changes, axis=1)
     )
     closure.photon_seconds += time.perf_counter() - clock
@@ -882,7 +870,8 @@ def _closed_unknowns(
     updates it (_updated). It is built again after a slow step far from the solution
     (TRAPPING_SLOW_STEP, TRAPPING_CURVED_RESIDUAL), and where no step lowers the residual. There,
     if the Jacobian is new or the residual is of the size of the slab solve's error
-    (TRAPPING_NOISE_RESIDUAL), the slab solves are also tightened (_Closure.tighten).
+    (TRAPPING_NOISE_RESIDUAL), the slab solves are also tightened (_Closure.tighten). The closure's
+    tolerance is _Closure.goal.
 
     Returns:
         The closed ln R, and the Jacobian with its kept steps.
@@ -897,18 +886,21 @@ def _closed_unknowns(
         secant = _fresh_secant(closure)
     for _ in range(TRAPPING_CLOSURE_ITERATIONS):
         worst = float(np.max(np.abs(residual)))
-        if worst <= closure.tolerance:
+        if worst <= closure.goal:
             return unknowns, secant
         step, new = _descended(
-            closure, unknowns, residual, -np.linalg.solve(secant.jacobian, residual)
+            closure,
+            unknowns,
+            residual,
+            -trapping.dense_solve(secant.jacobian, residual),
         )
         if new is None:
             if fresh:
                 _check_ceiling(closure.photon.trapped.rate_max, unknowns + step, worst)
-            if fresh or worst < TRAPPING_NOISE_RESIDUAL * closure.tolerance:
+            if fresh or worst < TRAPPING_NOISE_RESIDUAL * closure.goal:
                 closure.tighten(worst)
             residual = closure.residual(unknowns)
-            stale = not fresh and np.max(np.abs(residual)) > closure.tolerance
+            stale = not fresh and np.max(np.abs(residual)) > closure.goal
         else:
             slow = np.linalg.norm(new) > TRAPPING_SLOW_STEP * np.linalg.norm(residual)
             stale = slow and np.max(np.abs(new)) > TRAPPING_CURVED_RESIDUAL
@@ -917,7 +909,7 @@ def _closed_unknowns(
         if stale:
             secant, fresh = _fresh_secant(closure), True
     worst = float(np.max(np.abs(residual)))
-    if worst <= closure.tolerance:
+    if worst <= closure.goal:
         return unknowns, secant
     raise RuntimeError(
         f"trapping closure did not converge in {TRAPPING_CLOSURE_ITERATIONS} steps "
@@ -1012,8 +1004,10 @@ def _trapped_chi_map(
     from the latest evaluation) and the photon side (_photon_rates), the residual being
     ln Phi(R) - ln R. A quasi-Newton iteration (_closed_unknowns) runs from the initial state's
     rates, Jacobian and kept steps, else from Phi(0) and _local_jacobian. The slab solves run at
-    TRAPPING_SLAB_SHARE x tolerance, less where the closure needs it (_Closure.tighten); the
-    closure runs to tolerance in ln R, and chi and the deviation are those of the returned rates.
+    TRAPPING_SLAB_SHARE x tolerance on a radial grid, TRAPPING_PLANE_SLAB_SHARE x tolerance on a
+    plane grid, less where the closure needs it (_Closure.tighten); the closure runs to
+    TRAPPING_CLOSURE_SHARE x tolerance in ln R, and chi and the deviation are those of the
+    returned rates.
 
     Raises:
         RuntimeError: If the closure does not converge in TRAPPING_CLOSURE_ITERATIONS
@@ -1022,7 +1016,10 @@ def _trapped_chi_map(
             solve does not converge.
     """
     intensity = np.asarray(_on_host(intensity), dtype=float)
-    closure = _Closure(medium, photon, intensity, initial, tolerance, method, n_threads)
+    share = TRAPPING_SLAB_SHARE if photon.starts is None else TRAPPING_PLANE_SLAB_SHARE
+    closure = _Closure(
+        medium, photon, intensity, initial, tolerance, method, n_threads, share
+    )
     start, secant = _closure_start(closure)
     closed = (
         None if secant is None else _closed_start(initial, start.rates.shape)

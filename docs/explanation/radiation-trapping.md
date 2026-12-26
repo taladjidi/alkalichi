@@ -790,18 +790,20 @@ sums the further re-emissions of the light absorbed, branched by $C$. The emissi
 is the Voigt one. The closed rates, the Jacobian and those steps go to `SlabState.trapping`
 and start the next slab; where they leave $|\ln\Phi - \ln R|$ above 0.3, as after a jump of
 the power by about a quarter, the slab starts cold. On eight slabs at the entrance of the
-working point (5 W, −2.5 GHz, 256 radial nodes, 64 photon nodes, $p$ = 0.632,
-$\sigma_\mathrm{vc}$ = 1.0e-18 m², the power falling by 3 % a slab) the first slab takes 15
-evaluations (1.2 s on an M3 Max, native), the second 9 (0.28 s) and the next ones 5 (0.16
-s). On the axis $R_F$ = 2.23 × 10⁷ / 2.09 × 10⁸ s⁻¹ and $b_F$ = 0.752 / 0.079; without the
+working point (5 W, −2.5 GHz, 256 radial nodes out to 1.6 cell radii, 64 photon nodes,
+$p$ = 0.632, $\sigma_\mathrm{vc}$ = 1.0e-18 m², the power falling by 3 % a slab) the first
+slab takes 14 evaluations (0.34 s on an M3 Max, native), the second 7 (26 ms) and the next
+ones 3 or 4 (10 to 15 ms). On the axis
+$R_F$ = 2.23 × 10⁷ / 2.09 × 10⁸ s⁻¹ and $b_F$ = 0.752 / 0.079; without the
 Rayleigh share ($p$ = 1) they would be 3.97 × 10⁷ / 3.58 × 10⁸ s⁻¹ and 0.496 / 0.054. With a
 uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed point
 (`susceptibility.trapping_fixed_point`, the fixed-$f$ closure, which applies the same share
 $p$) to 3 × 10⁻⁵. On a plane grid the window must hold the whole cell; the slab's emission
-and uptake are averaged over the photon annuli. On a plane the first slab takes 16
-evaluations at 256² (2.2 s, native), 17 at 512² (4.5 s, Metal) and 16 at 768² (8.4 s,
-Metal), the third and later ones 4 or 5 (0.4 s, 0.9 to 1.1 s and 1.9 to 2.4 s); at 768² it
-closes to the radial $\ln R_F(0)$ within 0.013 / 0.001. The closed rates converge to first
+and uptake are averaged over the photon annuli. On a plane the first slab takes 15
+evaluations at 256² (1.0 s, native), 15 at 512² (2.0 s, Metal) and 14 at 768² (3.5 s,
+Metal), the third and later ones 3 to 5 (0.15 to 0.18 s, 0.3 to 0.4 s and 0.6 to 0.8 s); at
+768² it closes to the radial $\ln R_F(0)$ within 0.014 / 0.001. The closed rates
+converge to first
 order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.026 below its value at 128 for $F$
 = 2 ({doc}`../reference/tier2-accuracy`). Two beams are not trapped yet.
 

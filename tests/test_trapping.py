@@ -590,6 +590,9 @@ def test_native_cylinder_flux_is_the_numpy_one(nodes, name):
     )
     flux, length = native.cylinder_flux(*arguments)
     want_flux, want_length = trapping._cylinder_flux(*arguments)
+    one = native.cylinder_flux(*arguments, n_threads=1)
+    np.testing.assert_array_equal(one[0], flux)
+    np.testing.assert_array_equal(one[1], length)
     np.testing.assert_allclose(length, want_length, rtol=NATIVE_AREA_RTOL, atol=0)
     np.testing.assert_allclose(
         flux / length[:, None], want_flux / want_length[:, None], rtol=0, atol=atol

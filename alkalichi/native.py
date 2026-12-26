@@ -13,6 +13,7 @@ radial slab operator (ak_slab_* in backend.h), on vectors packed on the cell mas
 `combine` forms a linear combination of host arrays on the library's threads (ak_combine), as a
 march start.
 `cylinder_flux` is the line quadrature of trapping.cylinder_operator (ak_cylinder_flux).
+`solve` is a dense linear solve on the calling thread (ak_solve).
 """
 
 import ctypes
@@ -20,6 +21,7 @@ import enum
 import functools
 import importlib
 import importlib.metadata
+import math
 import os
 import pathlib
 import warnings
@@ -52,6 +54,7 @@ if TYPE_CHECKING:
     from scipy.interpolate import CubicSpline
 
     from alkalichi.cuda import DeviceArray
+    from alkalichi.pumping import TableNodes
 
 # threads; one per CPU this process may run on (affinity; os.cpu_count before Python 3.13)
 N_THREADS = getattr(os, "process_cpu_count", os.cpu_count)() or 1
@@ -68,7 +71,7 @@ LAPACK_ROUTINES = (
     "zgetrs",
     "zgecon",
     "dgetrf",
-)  # cython_lapack; the geev path of the pole setup (native/cpu/poles.cpp), the coarse block of a radial slab solve (slab_solve.cpp)
+)  # cython_lapack; the geev path of the pole setup (native/cpu/poles.cpp), the coarse block of a radial slab solve on macOS only (slab_solve.cpp)
 N_TERMS = (
     6  # theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order
 )
@@ -83,7 +86,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 38  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 39  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -96,6 +99,9 @@ AK_STATUS_NAMES = (
     "AK_E_CONVERGE",
 )  # ak_status in backend.h, indexed by value
 AK_OK = 0  # ak_status AK_OK in backend.h
+AK_E_LAPACK = (
+    6  # ak_status AK_E_LAPACK in backend.h: an exactly singular matrix, from ak_solve
+)
 AK_HOST = 0  # ak_memory AK_HOST in backend.h
 STATUS_SINGULAR = (
     2  # ak_class_status AK_CLASS_SINGULAR in backend.h: singular sector block, NaN
@@ -297,6 +303,31 @@ class _SlabFine(ctypes.Structure):
     ]
 
 
+class _RateContraction(ctypes.Structure):
+    """Mirror of ak_rate_contraction in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("n_coarse", ctypes.c_int64),
+        ("n_pairs", ctypes.c_int64),
+        ("n_columns", ctypes.c_int64),
+        ("width", ctypes.c_int64),
+        ("count", ctypes.c_int64),
+        ("n_base", ctypes.c_int64),
+        ("n_out", ctypes.c_int64),
+        ("table", ctypes.c_void_p),
+        ("pairs", ctypes.c_void_p),
+        ("starts", ctypes.c_void_p),
+        ("columns", ctypes.c_void_p),
+        ("low", ctypes.c_void_p),
+        ("high", ctypes.c_void_p),
+        ("weight", ctypes.c_void_p),
+        ("base", ctypes.c_void_p),
+        ("base_row", ctypes.c_void_p),
+        ("out_row", ctypes.c_void_p),
+        ("n_threads", ctypes.c_int32),
+    ]
+
+
 class SlabSolution(NamedTuple):
     """Result of `slab_solve`.
 
@@ -490,8 +521,21 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
         ctypes.c_void_p,
         ctypes.c_void_p,
+        ctypes.c_int32,
     )
     lib.ak_cylinder_flux.restype = ctypes.c_int
+    lib.ak_contract_rates.argtypes = (
+        ctypes.POINTER(_RateContraction),
+        ctypes.c_void_p,
+    )
+    lib.ak_contract_rates.restype = ctypes.c_int
+    lib.ak_solve.argtypes = (
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    lib.ak_solve.restype = ctypes.c_int
     lib.ak_slab_prepare.argtypes = (
         ctypes.c_int64,
         ctypes.POINTER(_Context),
@@ -2640,14 +2684,142 @@ def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
     return out
 
 
+def _check_contraction(
+    table: np.ndarray,
+    pairs: np.ndarray,
+    nodes: "TableNodes",
+    out: np.ndarray,
+    out_row: np.ndarray,
+    base: np.ndarray | None,
+) -> None:
+    """Raise ValueError unless the arrays of contract_rates fit ak_contract_rates.
+
+    Args:
+        table: Table given.
+        pairs: Rate pair weights given.
+        nodes: TableNodes given.
+        out: Output given.
+        out_row: Output rows given.
+        base: Base rows given, or None.
+
+    Raises:
+        ValueError: If dtypes or shapes do not fit, or out cannot be written in place.
+    """
+    others = [out] if base is None else [out, base]
+    trailing = table.shape[3:]
+    count = (nodes.low.size,)
+    per_node = [nodes.low, nodes.high, nodes.weight, out_row]
+    if base is not None:
+        per_node.append(nodes.intensity)
+    if table.dtype not in (np.float64, np.complex128) or any(
+        a.dtype != table.dtype for a in others
+    ):
+        raise ValueError(
+            f"table, base and out need one dtype, float64 or complex128; got {table.dtype}, "
+            f"{[a.dtype for a in others]}"
+        )
+    elif (
+        table.ndim < 3
+        or pairs.ndim != 2
+        or pairs.shape[1] != table.shape[1] * table.shape[2]
+    ):
+        raise ValueError(
+            f"table (n_coarse, n_1, n_2, ...) and pairs (n_columns, n_1 n_2) needed, got "
+            f"{table.shape}, {pairs.shape}"
+        )
+    elif any(a.ndim == 0 or a.shape[1:] != trailing for a in others):
+        raise ValueError(
+            f"out and base need rows of shape {trailing}, got {[a.shape for a in others]}"
+        )
+    elif (
+        nodes.starts.shape != (table.shape[0] + 1,)
+        or nodes.columns.shape != (nodes.starts[-1],)
+        or any(a.shape != count for a in per_node)
+    ):
+        raise ValueError(
+            "nodes and out_row do not fit: starts (n_coarse + 1,), columns (starts[-1],), "
+            "the others (count,)"
+        )
+    elif not (out.flags.c_contiguous and out.flags.aligned and out.flags.writeable):
+        raise ValueError("out must be C-contiguous, aligned and writeable")
+
+
+def contract_rates(
+    table: np.ndarray,
+    pairs: np.ndarray,
+    nodes: "TableNodes",
+    out: np.ndarray,
+    out_row: np.ndarray,
+    base: np.ndarray | None = None,
+    n_threads: int = N_THREADS,
+) -> None:
+    """The table contracted with the rate pairs at the nodes, on the library's threads (ak_contract_rates).
+
+    out[out_row[p]] = base[nodes.intensity[p]] + sum_ab pairs[k, ab] table[c, a, b] at node p,
+    interpolated between its two coarse intensities c, k the column of its rows.
+
+    Args:
+        table: (n_coarse, n_1, n_2, ...), float64 or complex128.
+        pairs: Weights of the rate pairs at each column, (n_columns, n_1 n_2).
+        nodes: The nodes and the coarse rows they interpolate (pumping.table_nodes).
+        out: (n_out, ...) of the dtype and trailing shape of table, written in place at out_row;
+            its other rows are kept.
+        out_row: Row of out of each node, (count,), distinct.
+        base: (n_base, ...) of the dtype and trailing shape of table, added at nodes.intensity;
+            None for nothing.
+        n_threads: Threads, at most one per physical core is used.
+
+    Raises:
+        ValueError: If dtypes or shapes do not fit, or out is not C-contiguous, aligned and
+            writeable.
+        RuntimeError: If the library is not built, or ak_contract_rates fails (status named),
+            e.g. a row out of range.
+    """
+    table = np.require(table, requirements=HOST_LAYOUT)
+    base = None if base is None else np.require(base, requirements=HOST_LAYOUT)
+    pairs = np.require(pairs, dtype=np.float64, requirements=HOST_LAYOUT)
+    out_row = np.require(out_row, dtype=np.int64, requirements=HOST_LAYOUT)
+    _check_contraction(table, pairs, nodes, out, out_row, base)
+    starts, columns, low, high, base_row = (
+        np.require(a, dtype=np.int64, requirements=HOST_LAYOUT)
+        for a in (nodes.starts, nodes.columns, nodes.low, nodes.high, nodes.intensity)
+    )
+    weight = np.require(nodes.weight, dtype=np.float64, requirements=HOST_LAYOUT)
+    contraction = _RateContraction(
+        table.shape[0],
+        pairs.shape[1],
+        pairs.shape[0],
+        math.prod(table.shape[3:]) * (table.itemsize // np.float64().itemsize),
+        low.size,
+        0 if base is None else base.shape[0],
+        out.shape[0],
+        table.ctypes.data,
+        pairs.ctypes.data,
+        starts.ctypes.data,
+        columns.ctypes.data,
+        low.ctypes.data,
+        high.ctypes.data,
+        weight.ctypes.data,
+        None if base is None else base.ctypes.data,
+        None if base is None else base_row.ctypes.data,
+        out_row.ctypes.data,
+        n_threads,
+    )
+    status = int(
+        _library().ak_contract_rates(ctypes.pointer(contraction), out.ctypes.data)
+    )
+    _check_status("ak_contract_rates", status)
+
+
 def cylinder_flux(
     table: "CubicSpline",
     bounds: np.ndarray,
     scale: np.ndarray,
     nodes: np.ndarray,
     weights: np.ndarray,
+    n_threads: int = N_THREADS,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """trapping._cylinder_flux on the library's threads (ak_cylinder_flux), one per physical core.
+    """trapping._cylinder_flux on the library's threads (ak_cylinder_flux).
 
     Args:
         table: ln S against ln s, s in m, on uniform knots (trapping.chord_table).
@@ -2655,6 +2827,7 @@ def cylinder_flux(
         scale: Absorption scale of each annulus, positive, (n,).
         nodes: Gauss-Legendre nodes of the lines of an annulus on [0, 1], (l,).
         weights: Their weights, (l,).
+        n_threads: Threads, at most one per physical core is used.
 
     Returns:
         Length-weighted probabilities, m^2, (n, n + 1), last column the escape; and the summed
@@ -2692,10 +2865,48 @@ def cylinder_flux(
             coefficient,
             flux.ctypes.data,
             length.ctypes.data,
+            n_threads,
         )
     )
     _check_status("ak_cylinder_flux", status)
     return flux, length
+
+
+def solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+    """Solve matrix x = rhs by LU with partial pivoting, on the calling thread alone (ak_solve).
+
+    np.linalg.solve of 128 rows wakes OpenBLAS's threads (Linux), one per core whatever n_threads is.
+
+    Args:
+        matrix: (n, n), n >= 1.
+        rhs: (n,) or (n, k), k >= 1.
+
+    Returns:
+        x, float64, of the shape of rhs; nan everywhere if the matrix has an entry that is not finite.
+
+    Raises:
+        ValueError: If the shapes do not fit.
+        np.linalg.LinAlgError: If the matrix is exactly singular.
+        RuntimeError: If the library is not built, or ak_solve fails (status named).
+    """
+    # copies: ak_solve overwrites both
+    a = np.array(matrix, dtype=np.float64, order="F")
+    x = np.array(rhs, dtype=np.float64, order="F")
+    if (
+        a.ndim != MATRIX_NDIM
+        or a.shape != 2 * x.shape[:1]
+        or x.ndim > MATRIX_NDIM
+        or x.size == 0
+    ):
+        raise ValueError(
+            f"need (n, n) and (n,) or (n, k) arrays, n, k >= 1: {a.shape} and {x.shape}"
+        )
+    n = x.shape[0]
+    status = int(_library().ak_solve(n, x.size // n, a.ctypes.data, x.ctypes.data))
+    if status == AK_E_LAPACK:
+        raise np.linalg.LinAlgError("Singular matrix")
+    _check_status("ak_solve", status)
+    return x
 
 
 def _destroy_slab(lib: ctypes.CDLL, slabs: dict[int, _SlabShape], slab_id: int) -> int:
