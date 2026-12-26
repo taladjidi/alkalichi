@@ -493,14 +493,15 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
     }
 }
 
-extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator) {
+extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator,
+                                                  const int64_t* nodes, int64_t count) {
     try {
         const std::shared_ptr<Slab> found = find_slab(slab);
         if (found == nullptr) {
             return AK_E_PLAN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        return set_generator(*found, generator);
+        return set_generator(*found, generator, nodes, count);
     } catch (...) { // std::bad_alloc, or std::system_error from the lock
         return AK_E_MEMORY;
     }

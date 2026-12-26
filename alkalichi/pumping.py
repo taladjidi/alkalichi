@@ -2309,29 +2309,102 @@ def _check_trapping_rates(rates: np.ndarray, rate_max: float) -> None:
         )
 
 
-def _contracted(correction, first, second) -> Array:
-    """Sum_ab w1[r, a] w2[r, b] correction[c, a, b, ...] -> (n_c, n_r, ...)."""
-    flat = jnp.asarray(correction).reshape(*correction.shape[:3], -1)
-    contracted = jnp.einsum("cabx,ra,rb->crx", flat, first, second)
-    return contracted.reshape(
-        correction.shape[0], first.shape[0], *correction.shape[3:]
+class TableNodes(NamedTuple):
+    """Nodes (i, k) of a trapped slab's tables, i on trapped.table.intensities, k a radius node, and the coarse rows they interpolate (table_nodes).
+
+    Attributes:
+        shape: (n_nodes, n_r) of the whole tables.
+        intensity: i of each node, (count,).
+        radius: k of each node, (count,).
+        starts: The rows of coarse intensity c are starts[c]:starts[c + 1], (n_c + 1,).
+        columns: Radius node of each row, (n_rows,).
+        low: Row of the coarse intensity below each node, (count,).
+        high: Row of the one above, (count,).
+        weight: Weight of high, that of low being 1 - weight, (count,).
+    """
+
+    shape: tuple[int, int]
+    intensity: np.ndarray
+    radius: np.ndarray
+    starts: np.ndarray
+    columns: np.ndarray
+    low: np.ndarray
+    high: np.ndarray
+    weight: np.ndarray
+
+
+def table_nodes(trapped: TrappedTable, used: np.ndarray) -> TableNodes:
+    """The TableNodes where the mask used (n_nodes, n_r) is set, in row-major order."""
+    index, weight = (
+        np.asarray(a)
+        for a in interpolation_weights(trapped.intensities, trapped.table.intensities)
+    )
+    intensity, radius = np.nonzero(used)
+    below = index[intensity]
+    needed = np.zeros((trapped.intensities.size, used.shape[1]), dtype=bool)
+    needed[below, radius] = True
+    needed[below + 1, radius] = True
+    row = np.cumsum(needed).reshape(needed.shape) - 1
+    coarse, columns = np.nonzero(needed)
+    starts = np.searchsorted(coarse, np.arange(trapped.intensities.size + 1))
+    return TableNodes(
+        (used.shape[0], used.shape[1]),
+        intensity,
+        radius,
+        starts,
+        columns,
+        row[below, radius],
+        row[below + 1, radius],
+        weight[intensity],
     )
 
 
-def trapped_slice(trapped: TrappedTable, rates) -> tuple[Array, Array, Array, Array]:
-    """The pumping table at the trapping rates of each radial node, on the full grid of trapped.table.
+def _contracted(values, pairs, nodes: TableNodes) -> np.ndarray:
+    """Sum_ab pairs[k, ab] values[c, a, b, ...] at the nodes, interpolated between the coarse intensities c: (count, ...)."""
+    flat = values.reshape(values.shape[0], pairs.shape[1], -1)
+    parts = flat.view(np.float64)  # complex rows as (re, im): the pairs are real
+    rows = np.empty((nodes.columns.size, parts.shape[-1]))
+    for c in np.flatnonzero(np.diff(nodes.starts)):
+        these = slice(nodes.starts[c], nodes.starts[c + 1])
+        np.matmul(pairs[nodes.columns[these]], parts[c], out=rows[these])
+    weight = nodes.weight[:, None]
+    found = (1 - weight) * rows[nodes.low] + weight * rows[nodes.high]
+    return found.view(flat.dtype).reshape(-1, *values.shape[3:])
 
-    The R = 0 table plus the Chebyshev contraction of the corrections on the coarse grid, which
-    interpolate_rows carries to the full grid. At rates 0 the corrections are exactly 0.
+
+class TrappedSlice(NamedTuple):
+    """The trapped pumping table at the nodes of a TableNodes (trapped_slice).
+
+    Attributes:
+        generator: S, (count, n_v, n_g, n_g).
+        readout: The readout, (count, n_v, n_g), complex.
+        trace: The trace row, (count, n_v, n_g).
+        decay: TrappedTable's decay rows, (count, n_v, n_F, n_g).
+        uptake: TrappedTable's uptake rows, (count, n_v, n_F, n_g).
+    """
+
+    generator: np.ndarray
+    readout: np.ndarray
+    trace: np.ndarray
+    decay: np.ndarray
+    uptake: np.ndarray
+
+
+def trapped_slice(trapped: TrappedTable, rates, nodes: TableNodes) -> TrappedSlice:
+    """The pumping table at the trapping rates of each radial node, at the nodes of the tables.
+
+    The R = 0 table plus the Chebyshev contraction of the corrections on the coarse grid,
+    interpolated to the full grid's intensities; decay and uptake are full values, the
+    contraction alone. At rates 0 the corrections are exactly 0.
 
     Args:
         trapped: The TrappedTable.
-        rates: Trapping rates R_F of each ground F (ascending F) at each radial node, s^-1, (n_F, n_r).
+        rates: Trapping rates R_F of each ground F (ascending F) at each radius node, s^-1,
+            (n_F, nodes.shape[1]).
+        nodes: The TableNodes to build (table_nodes).
 
     Returns:
-        generator (n_nodes, n_r, n_v, n_g, n_g), readout (n_nodes, n_r, n_v, n_g), trace likewise
-        and the trapping part of the drive, (S(I, R) - S(I, 0)) p_th, (n_nodes, n_r, n_v, n_g);
-        the slab's drive (S(I, R) - S(0, 0)) p_th adds the R = 0 table's own.
+        The TrappedSlice.
 
     Raises:
         ValueError: If a rate is negative, non-finite or above trapped.rate_max.
@@ -2339,17 +2412,22 @@ def trapped_slice(trapped: TrappedTable, rates) -> tuple[Array, Array, Array, Ar
     rates = np.asarray(rates, dtype=float)
     _check_trapping_rates(rates, trapped.rate_max)
     first, second = (
-        trapping_weights(trapped.rates, r, trapped.decay_rate) for r in rates
+        np.asarray(trapping_weights(trapped.rates, r, trapped.decay_rate))
+        for r in rates
     )
+    pairs = (first[:, :, None] * second[:, None, :]).reshape(len(first), -1)
     table = trapped.table
-    index, weight = interpolation_weights(trapped.intensities, table.intensities)
-    generator_c, readout_c, trace_c = (
-        interpolate_rows(_contracted(corr, first, second), index, weight)
-        for corr in (trapped.generator, trapped.readout, trapped.trace)
+    generator, readout, trace = (
+        np.asarray(base)[nodes.intensity]
+        + _contracted(np.asarray(correction), pairs, nodes)
+        for base, correction in (
+            (table.generator, trapped.generator),
+            (table.readout, trapped.readout),
+            (table.trace, trapped.trace),
+        )
     )
-    return (
-        jnp.asarray(table.generator)[:, None] + generator_c,
-        jnp.asarray(table.readout)[:, None] + readout_c,
-        jnp.asarray(table.trace)[:, None] + trace_c,
-        generator_c @ jnp.asarray(table.thermal),
+    decay, uptake = (
+        _contracted(np.asarray(rows), pairs, nodes)
+        for rows in (trapped.decay, trapped.uptake)
     )
+    return TrappedSlice(generator, readout, trace, decay, uptake)

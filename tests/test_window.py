@@ -632,4 +632,6 @@ def test_library_rejects_a_bad_reduction(method):
     slab = _slab(medium, method, reduced)
     generator = reduced.slab(table.generator)["generator"]
     with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-        SLAB_LIBRARIES[method].slab_set_tables(slab, generator)
+        SLAB_LIBRARIES[method].slab_set_tables(
+            slab, generator, np.arange(len(generator))
+        )

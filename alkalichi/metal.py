@@ -470,9 +470,9 @@ def slab_create(
     )
 
 
-def slab_set_tables(slab_id: int, generator) -> None:
-    """Replace S at the nodes of a live Metal slab and its float32 copy (native.slab_set_tables)."""
-    native._set_tables(_library(), _SLABS, slab_id, generator)
+def slab_set_tables(slab_id: int, generator, nodes) -> None:
+    """Replace S at given nodes of a live Metal slab and its float32 copy (native.slab_set_tables)."""
+    native._set_tables(_library(), _SLABS, slab_id, generator, nodes)
 
 
 def slab_shape(slab_id: int) -> native._SlabShape:

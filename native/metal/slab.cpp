@@ -284,6 +284,18 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     }
 }
 
+// generator32 from generator at the replaced nodes (ak_slab_set_tables).
+void narrow_nodes(MetalSlab& s, const int64_t* nodes, int64_t count) {
+    const int64_t gg = s.n_ground * s.n_ground, n_k = s.n_nodes * s.n_defect;
+    float* device = host<float>(s.generator32);
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t j = 0; j < count; ++j) {
+            const int64_t first = (v * n_k + nodes[j]) * gg;
+            std::copy_n(s.generator.begin() + first, gg, device + first);
+        }
+    }
+}
+
 } // namespace
 
 // A VkFFT application on the box: its complex fields transformed in place.
@@ -992,17 +1004,17 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
     }
 }
 
-extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator) {
+extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator,
+                                                  const int64_t* nodes, int64_t count) {
     try {
         const std::shared_ptr<MetalSlab> found = find_slab(slab);
         if (found == nullptr) {
             return AK_E_PLAN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        const ak_status status = set_generator(*found, generator);
+        const ak_status status = set_generator(*found, generator, nodes, count);
         if (status == AK_OK) {
-            std::copy(found->generator.begin(), found->generator.end(),
-                      host<float>(found->generator32));
+            narrow_nodes(*found, nodes, count);
         }
         return status;
     } catch (...) { // std::bad_alloc, or std::system_error from the lock

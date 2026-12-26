@@ -93,6 +93,9 @@ std::vector<double> drive_table(const SlabTables& s, const double* thermal);
 // reduced slab's own drive.
 const std::vector<double>& slab_drives(SlabTables& s, const double* thermal);
 
+// D = (S_k - S0) p_th, a slope term S_k p_th (drive_table), of class v and flat node k into d [g].
+void node_drive(const SlabTables& s, const double* thermal, int64_t v, int64_t k, double* d);
+
 // One class's tables, column-major g x g blocks: S and M at the nodes, S0 and M0; with `slot`, also
 // the M of single pixels (PixelInverses).
 struct ClassTables {
@@ -123,11 +126,13 @@ inline ClassTables class_at(const SlabTables& s, int64_t v, ClassTables first) {
             first.inverse_outside + v * gg};
 }
 
-// ak_slab_set_tables's host part: AK_E_ARG null generator, AK_E_ALIGN off the ABI alignment, else
-// copy_generator, drives and drives_thermal cleared (the next solve forms them again) and prepared
-// false (the next prepare inverts the new nodes); AK_E_SHAPE on a reduced slab, whose drive would
-// no longer be the generator's.
-ak_status set_generator(SlabTables& s, const double* generator);
+// ak_slab_set_tables's host part: AK_E_ARG null generator or nodes, AK_E_ALIGN either off the ABI
+// alignment, AK_E_SHAPE a reduced slab (whose drive would no longer be the generator's), a negative
+// count or a node outside the table, all before any write; else the blocks of the given nodes
+// replaced, the kept drives updated there (drives_thermal cleared if the host keeps none) and
+// prepared false (the next prepare inverts the new nodes).
+ak_status set_generator(SlabTables& s, const double* generator, const int64_t* nodes,
+                        int64_t count);
 // ak_slab_create's checks and copies: AK_E_ARG, AK_E_ALIGN or AK_E_SHAPE as backend.h, else the
 // sizes, the mask's row segments, the scaled multiplier (none with a convolution) and the
 // column-major tables. A medium with a convolution or a weight is AK_E_ARG unless accepts_dense

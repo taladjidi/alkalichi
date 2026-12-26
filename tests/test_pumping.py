@@ -32,6 +32,7 @@ from alkalichi.pumping import (
     interpolate_rows,
     interpolation_weights,
     slow_fast_indices,
+    table_nodes,
     trapped_slice,
 )
 from alkalichi.rates import transit_rate
@@ -115,6 +116,10 @@ TRAPPED_GRID: dict[str, Any] = {
 FULL_PER_COARSE = (
     2  # full-grid nodes per coarse node in TRAPPED_GRID (16 against 8 per decade)
 )
+SOME_NODES_SHARE = (
+    0.1  # share of the slab-table nodes of the partial-slice test, dimensionless
+)
+SOME_NODES_RTOL = 1e-13  # partial against whole slice, over each array's largest value: float64 round-off
 TRAPPED_NODE_PAIR = (3, 17)  # indices of the rates of the node test
 RECORD_SCALE_RATES = [
     (2.5e7, 2.1e8),
@@ -610,7 +615,7 @@ def test_trapped_table_sizes_the_mesh_once():
 
 
 def test_trapped_table_fields_are_contiguous():
-    """_contracted_rows reshapes decay and uptake at every closure evaluation: no copy when contiguous."""
+    """_contracted reshapes decay and uptake at every closure evaluation: no copy when contiguous."""
     trapped = build_trapped_table(
         TEMPERATURE, DETUNING, count=MESH_COUNT_NODES, **TRAPPED_GRID
     )
@@ -662,8 +667,17 @@ def _probe_chi(generator, readout, trace, thermal, transit):
     return np.sum(np.sum(readout * sigma, -1) / np.sum(trace * sigma, -1), -1)
 
 
+def _whole_slice(trapped, rates):
+    """(generator, readout, trace) of trapped_slice at every node, each (n_nodes, n_r, ...)."""
+    shape = (trapped.table.intensities.size, np.shape(rates)[1])
+    found = trapped_slice(
+        trapped, rates, table_nodes(trapped, np.ones(shape, dtype=bool))
+    )
+    return tuple(a.reshape(*shape, *a.shape[1:]) for a in found[:3])
+
+
 def test_trapped_slice_at_zero_rate_is_the_table(trapped):
-    generator, readout, trace, drive = trapped_slice(trapped, np.zeros((2, 3)))
+    generator, readout, trace = _whole_slice(trapped, np.zeros((2, 3)))
     table = trapped.table
     assert np.array_equal(
         generator, np.broadcast_to(table.generator[:, None], generator.shape)
@@ -672,7 +686,23 @@ def test_trapped_slice_at_zero_rate_is_the_table(trapped):
         readout, np.broadcast_to(table.readout[:, None], readout.shape)
     )
     assert np.array_equal(trace, np.broadcast_to(table.trace[:, None], trace.shape))
-    assert not np.any(drive)
+
+
+def test_trapped_slice_at_some_nodes_is_the_whole_slice(trapped):
+    """A random tenth of the nodes: the five arrays of the whole slice there."""
+    rates = trapped.rates[np.array([TRAPPED_NODE_PAIR, TRAPPED_NODE_PAIR[::-1]])]
+    shape = (trapped.table.intensities.size, rates.shape[1])
+    used = np.random.default_rng(0).random(shape) < SOME_NODES_SHARE
+    every = table_nodes(trapped, np.ones(shape, dtype=bool))
+    whole = trapped_slice(trapped, rates, every)
+    some = trapped_slice(trapped, rates, table_nodes(trapped, used))
+    for got, want in zip(some, whole, strict=True):
+        np.testing.assert_allclose(
+            got,
+            want[used.ravel()],
+            rtol=0,
+            atol=SOME_NODES_RTOL * np.max(np.abs(want)),
+        )
 
 
 def _on_coarse(count):
@@ -683,7 +713,7 @@ def _on_coarse(count):
 def test_trapped_slice_at_nodes_is_the_direct_build(trapped):
     pair = [trapped.rates[i] for i in TRAPPED_NODE_PAIR]
     direct = _direct_build(trapped, pair, TRAPPING_POINTS_PER_DECADE)
-    generator, readout, trace, _ = trapped_slice(trapped, np.array(pair)[:, None])
+    generator, readout, trace = _whole_slice(trapped, np.array(pair)[:, None])
     on_coarse = _on_coarse(trapped.table.intensities.size)
     generator, readout, trace = (a[on_coarse] for a in (generator, readout, trace))
     for got, want in (
@@ -713,8 +743,8 @@ def test_trapped_slice_between_nodes(trapped):
     }
     scale = max(np.max(np.abs(chi - chi0)) for chi in exact.values())
     for pair, chi in exact.items():
-        got = trapped_slice(trapped, np.array(pair)[:, None])
-        approx = _probe_chi(*(np.asarray(a)[:, 0] for a in got[:3]), thermal, transit)
+        got = _whole_slice(trapped, np.array(pair)[:, None])
+        approx = _probe_chi(*(np.asarray(a)[:, 0] for a in got), thermal, transit)
         assert np.max(np.abs(approx - chi)) <= TRAPPED_CHI_TOLERANCE * scale
 
 
@@ -731,9 +761,9 @@ def test_trapped_slice_interpolates_the_rates(trapped):
         chi = _probe_chi(
             direct.generator, direct.readout, direct.trace, thermal, transit
         )
-        got = trapped_slice(trapped, np.array(pair)[:, None])
+        got = _whole_slice(trapped, np.array(pair)[:, None])
         approx = _probe_chi(
-            *(np.asarray(a)[on_coarse, 0] for a in got[:3]), thermal, transit
+            *(np.asarray(a)[on_coarse, 0] for a in got), thermal, transit
         )
         errors.append(np.max(np.abs(approx - chi)))
         changes.append(np.max(np.abs(chi - chi0)))
@@ -758,7 +788,7 @@ def _balance(trapped, local_rate, pair=(0, 0)):
     assert np.isclose(trapped.intensities[coarse], BALANCE_INTENSITY, rtol=1e-9)
     assert np.isclose(trapped.table.intensities[full], BALANCE_INTENSITY, rtol=1e-9)
     rates = trapped.rates[list(pair)]
-    generator, _, trace, _ = trapped_slice(trapped, rates[:, None])
+    generator, _, trace = _whole_slice(trapped, rates[:, None])
     trace = np.asarray(trace)[full, 0]
     source = np.broadcast_to(local_rate * trapped.table.thermal, trace.shape)
     sigma = _steady(np.asarray(generator)[full, 0], trace, source)
@@ -820,7 +850,7 @@ def test_trapped_table_keeps_the_rates_of_its_solve():
 
 def test_trapped_slice_rejects_rates_above_the_cap(trapped):
     with pytest.raises(ValueError, match="largest"):
-        trapped_slice(trapped, np.full((2, 1), trapped.rate_max * 1.01))
+        _whole_slice(trapped, np.full((2, 1), trapped.rate_max * 1.01))
 
 
 compiles: list[

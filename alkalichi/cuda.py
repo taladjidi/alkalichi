@@ -632,16 +632,17 @@ def slab_solve(
     address, stream = (
         _device_window(intensity, shape.intensity_shape) if device else (None, None)
     )
-    readout, readout_address = _device_table(readout, np.complex128)
-    trace, trace_address = _device_table(trace, np.float64)
+    # new names: readout and trace keep a temporary device table alive until the solve returns
+    readout_host, readout_address = _device_table(readout, np.complex128)
+    trace_host, trace_address = _device_table(trace, np.float64)
     problem = native._slab_problem(
         shape,
         None if initial is None else tuple(np.shape(initial)),
         (
             np.empty(shape.intensity_shape) if device else intensity,
             thermal,
-            readout,
-            trace,
+            readout_host,
+            trace_host,
         ),
         (tolerance, restart, max_restarts),
     )  # a device array: an unread host stand-in checks the shape, its address is replaced
@@ -699,9 +700,9 @@ def configure(certify: bool = False) -> None:
     )
 
 
-def slab_set_tables(slab_id: int, generator) -> None:
-    """Replace S at the nodes of a live CUDA slab and its device copies (native.slab_set_tables)."""
-    native._set_tables(_library(), _SLABS, slab_id, generator, _check)
+def slab_set_tables(slab_id: int, generator, nodes) -> None:
+    """Replace S at given nodes of a live CUDA slab and its device copies (native.slab_set_tables)."""
+    native._set_tables(_library(), _SLABS, slab_id, generator, nodes, _check)
 
 
 def slab_destroy(slab_id: int) -> int:

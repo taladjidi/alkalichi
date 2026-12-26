@@ -17,6 +17,7 @@ from alkalichi.closures import (
     TRANSFER_CLOSURE_SHARE,
     _trapped_jax_solve,
     _trapped_library_solve,
+    _TrappedTables,
 )
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import (
@@ -251,19 +252,26 @@ def _transfer_node_step(
     generator, readout, trace, rows = contract_transfer(
         medium.table, np.concatenate([field[:1], field])
     )
+    every = np.asarray(generator).reshape(-1, *generator.shape[2:])
+    tables = _TrappedTables(
+        np.arange(len(every)),
+        every,
+        np.asarray(readout)[None],
+        np.asarray(trace),
+    )
     arguments = (
         medium,
         (radius, nodes),
         intensity,
-        (generator, readout, trace),
+        tables,
         initial,
         tolerance,
     )
     match method:
         case "jax":
-            chi, state = _trapped_jax_solve(*arguments)
+            readings, state = _trapped_jax_solve(*arguments)
         case library:
-            chi, state = _trapped_library_solve(
+            readings, state = _trapped_library_solve(
                 *arguments, library, n_threads=n_threads
             )
     image = _transfer_fields(
@@ -274,7 +282,7 @@ def _transfer_node_step(
         (radius[pixels], nodes),
         pixels,
     ).reshape(field.shape)
-    return chi, state, image
+    return readings[0], state, image
 
 
 @pytest.mark.parametrize("method", METHODS)

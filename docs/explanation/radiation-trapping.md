@@ -774,8 +774,9 @@ lie above `rate_max` the closure raises, and `build_trapped_table` takes a large
 `photon_nodes` annuli (64 by default), graded toward the axis, where the beam makes the
 excitation vary and the flat annuli err most ({doc}`../reference/tier2-accuracy`, photon
 nodes); a quasi-Newton iteration solves $\ln\Phi_F(r) = \ln R_F(r)$, $\Phi$ the rates that
-the light trapped at $R$ gives back. Each evaluation is one slab solve at those rates
-(`pumping.trapped_slice`) and one photon solve. The first Jacobian takes one more slab solve
+the light trapped at $R$ gives back. Each evaluation rebuilds the table at the nodes the
+pixels read (`pumping.trapped_slice`), then takes one slab solve, which reads the photon side's
+rows with χ, and one photon solve. The first Jacobian takes one more slab solve
 per ground F: it lets the atoms of a node answer the rates of that node alone, and leaves
 their transport between nodes to the updates, which go on reproducing the last 40 steps
 ([Gay and Schnabel's projected Broyden

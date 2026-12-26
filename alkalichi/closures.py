@@ -32,14 +32,13 @@ from alkalichi.liouvillian import (
 )
 from alkalichi.pumping import (
     PumpingTable,
+    TableNodes,
     TransferTerms,
     TrappedTable,
-    _contracted,
-    interpolate_grid,
     interpolate_rows,
     interpolation_weights,
+    table_nodes,
     trapped_slice,
-    trapping_weights,
 )
 from alkalichi.rates import (
     excitation_loss_rate,
@@ -69,11 +68,7 @@ from alkalichi.slab import (
     _on_host,
     _two_beam_slab_data,
     _window_radius,
-    box_deviation,
 )
-
-TRAPPING_PIXEL_CHUNK = 65536  # in-cell pixels per pass of a trapped medium's photon sources: their interpolated rows (chunk, V, n_F, g) are 109 MB in float64 at V = 13, n_F = 2, g = 8
-
 
 TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (64-128 suffice; bleached operator 0.3 s at 64 with its own chord table, 0.5 ms with the PhotonSide's, native, benchmarks/profiles/2026-12-22-cylinder-operator.md)
 
@@ -188,6 +183,11 @@ class _Closure:
     evaluations: int = 0
     slab_seconds: float = 0.0
     photon_seconds: float = 0.0
+
+    @functools.cached_property
+    def nodes(self) -> TableNodes:
+        """The slab-table nodes its pixels read (_used_nodes): they and the intensity are fixed."""
+        return _used_nodes(self.medium.table.intensities, self.photon, self.intensity)
 
     def evaluate(self, unknowns: np.ndarray) -> _Evaluation:
         """The _closure_evaluation at the unknowns, kept as the latest."""
@@ -356,15 +356,90 @@ def _axis_rates(rates: np.ndarray) -> np.ndarray:
     return np.concatenate([rates[:, :1], rates], axis=1)
 
 
+def _used_nodes(
+    intensities: np.ndarray, photon: PhotonSide, intensity: np.ndarray
+) -> TableNodes:
+    """The nodes of a slab's (I, r) tables that the window pixels read, those outside the cell too (chi is read there).
+
+    Args:
+        intensities: Slab-table intensities, W/m^2.
+        photon: The PhotonSide: its pixels' radius and the radius nodes.
+        intensity: I on the window, W/m^2, of photon.pixels' shape.
+    """
+    i = np.asarray(interpolation_weights(intensities, intensity)[0])
+    k = np.asarray(interpolation_weights(photon.nodes, photon.pixels)[0])
+    used = np.zeros((intensities.size, photon.nodes.size), dtype=bool)
+    for di in (0, 1):
+        for dk in (0, 1):
+            used[i + di, k + dk] = True
+    used[:2, :2] = True  # a radial box's padding pixels, I = r = 0 (_on_rows)
+    return table_nodes(photon.trapped, used)
+
+
+class _TrappedTables(NamedTuple):
+    """The tables of a slab on a radius axis, for _trapped_jax_solve and _trapped_library_solve.
+
+    Attributes:
+        nodes: Flat nodes i n_r + k that generator holds, ascending, (count,).
+        generator: S at them, (count, n_velocity, n_g, n_g).
+        readouts: Readout tables, chi's first, (R, n_nodes, n_r, n_velocity, n_g), complex;
+            0 where no pixel reads.
+        trace: (n_nodes, n_r, n_velocity, n_g), likewise.
+    """
+
+    nodes: np.ndarray
+    generator: np.ndarray
+    readouts: np.ndarray
+    trace: np.ndarray
+
+
+def _spread(nodes: TableNodes, values: np.ndarray) -> np.ndarray:
+    """Values (..., count, n_v, n_g) at the nodes in the whole table's layout (..., n_nodes, n_r, n_v, n_g), 0 elsewhere (pages never written are never mapped)."""
+    full = np.zeros(
+        (*values.shape[:-3], *nodes.shape, *values.shape[-2:]), values.dtype
+    )
+    full[..., nodes.intensity, nodes.radius, :, :] = values
+    return full
+
+
+def _trapped_tables(
+    trapped: TrappedTable, rates: np.ndarray, nodes: TableNodes
+) -> _TrappedTables:
+    """The slab's tables at the photon-node rates (n_F, n_k), with the photon side's rows as readouts.
+
+    Readouts 1 to 3 are the decay, the uptake and the trapping excitation R_F uptake_F of the two
+    ground F, each paired as row_F1 + i row_F2: the solve reads them as chi, over the trace.
+
+    These rows are interpolated as S is: from the coarse intensities to the table's nodes, then to the
+    pixels. Where the coarse nodes are nodes of the table (build_trapped_table's default range, or any whole
+    number of decades at the default densities) that is one linear interpolation; elsewhere chi differs by
+    8.8e-6 of its largest value from the direct one at 64 nodes a decade (1.3e-4 at 12), within the coarse
+    grid's own error (pumping.TRAPPING_POINTS_PER_DECADE).
+    """
+    axis = _axis_rates(rates)
+    found = trapped_slice(trapped, axis, nodes)
+    pumped = found.uptake * axis.T[nodes.radius][:, None, :, None]
+    paired = [
+        rows[..., 0, :] + 1j * rows[..., 1, :]
+        for rows in (found.decay, found.uptake, pumped)
+    ]
+    return _TrappedTables(
+        nodes.intensity * nodes.shape[1] + nodes.radius,
+        found.generator,
+        _spread(nodes, np.stack([found.readout, *paired])),
+        _spread(nodes, found.trace),
+    )
+
+
 def _trapped_jax_solve(
     medium: NonlocalMedium,
     defect: tuple[np.ndarray, np.ndarray],
     intensity: np.ndarray,
-    tables: tuple,
+    tables: _TrappedTables,
     initial: SlabState | None,
     tolerance: float,
 ) -> tuple[Array, SlabState]:
-    """The chi and state of the slab of tables on a radius axis (trapped_slice, contract_transfer) by the JAX GMRES (_jax_state).
+    """The readouts (R, *window), chi first, and state of the slab of tables on a radius axis by the JAX GMRES (_jax_state).
 
     The pixel radius is the second node axis (_two_beam_slab_data): defect is the radius of
     each window pixel and the tables' radius nodes (PhotonSide.pixels and .nodes). The drive
@@ -375,23 +450,25 @@ def _trapped_jax_solve(
     window_shape = grid.window_shape()
     offset = tuple(grid.offset)
     thermal = jnp.asarray(table.thermal)
-    generator, readout, trace = tables
-    pixel_generator, (pixel_readout,), pixel_trace, rhs, tau, drive = (
-        _two_beam_slab_data(
-            (jnp.asarray(intensity), jnp.asarray(pixels)),
-            (jnp.asarray(table.intensities), jnp.asarray(nodes)),
-            generator,
-            (readout,),
-            trace,
-            thermal,
-            medium.convolve,
-            medium.mask,
-            medium.weight,
-            window_shape,
-            tuple(grid.box_shape),
-            offset,
-            medium.outside,
-        )
+    n_velocity, n_ground = tables.generator.shape[1:3]
+    generator = np.zeros((*tables.readouts.shape[1:3], n_velocity, n_ground, n_ground))
+    generator.reshape(-1, n_velocity, n_ground, n_ground)[tables.nodes] = (
+        tables.generator
+    )
+    pixel_generator, pixel_readouts, pixel_trace, rhs, tau, drive = _two_beam_slab_data(
+        (jnp.asarray(intensity), jnp.asarray(pixels)),
+        (jnp.asarray(table.intensities), jnp.asarray(nodes)),
+        generator,
+        tuple(tables.readouts),
+        tables.trace,
+        thermal,
+        medium.convolve,
+        medium.mask,
+        medium.weight,
+        window_shape,
+        tuple(grid.box_shape),
+        offset,
+        medium.outside,
     )
     intensity_sum = _intensity_sum(grid, intensity)
     state = _jax_state(
@@ -405,27 +482,37 @@ def _trapped_jax_solve(
         tolerance,
     )
     window = crop(state.deviation, window_shape, offset)
-    return _chi(window, thermal, pixel_readout, pixel_trace), state
+    readings = jnp.stack(
+        [_chi(window, thermal, r, pixel_trace) for r in pixel_readouts]
+    )
+    return readings, state
 
 
 def _trapped_slab(
-    medium: NonlocalMedium, nodes: np.ndarray, generator: np.ndarray, method: str
+    medium: NonlocalMedium, nodes: np.ndarray, tables: _TrappedTables, method: str
 ) -> int:
-    """The radius-axis slab of library method, its S the generator's (trapped_slice, contract_transfer).
+    """The radius-axis slab of library method, its S that of tables at their nodes.
 
     Created on the medium's first closure evaluation (the pixel radius as its defect axis,
-    nodes as its nodes) and kept in medium.slabs by ("trapped", method), a medium closing
-    either the trapping or the excitation transfer; each later evaluation replaces its S
-    (slab_set_tables), as a slab created with it.
+    nodes as its radius nodes, the table's own S at every radius) and kept in medium.slabs by
+    ("trapped", method); each evaluation replaces S at tables.nodes (slab_set_tables), the
+    nodes the pixels read.
     """
     library = SLAB_LIBRARIES[method]
     key = ("trapped", method)
-    if key in medium.slabs:
-        library.slab_set_tables(medium.slabs[key], generator)
-    else:
+    if key not in medium.slabs:
+        generator = np.asarray(medium.table.generator)[:, None]
         _keep_slab(
-            medium, key, method, generator, medium.table.intensities, defect_nodes=nodes
+            medium,
+            key,
+            method,
+            np.broadcast_to(
+                generator, (generator.shape[0], nodes.size, *generator.shape[2:])
+            ),
+            medium.table.intensities,
+            defect_nodes=nodes,
         )
+    library.slab_set_tables(medium.slabs[key], tables.generator, tables.nodes)
     return medium.slabs[key]
 
 
@@ -433,162 +520,55 @@ def _trapped_library_solve(
     medium: NonlocalMedium,
     defect: tuple[np.ndarray, np.ndarray],
     intensity: np.ndarray,
-    tables: tuple,
+    tables: _TrappedTables,
     initial: SlabState | None,
     tolerance: float,
     method: str,
     n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState]:
-    """The chi and state of the slab of the tables by ak_slab_solve of library method (_trapped_slab); defect as _trapped_jax_solve's.
+    """The readouts (R, *window), chi first, and state of the slab of the tables by ak_slab_solve of library method (_trapped_slab); defect as _trapped_jax_solve's.
 
     n_threads: host threads of the slab solve.
     """
     pixels, nodes = defect
-    generator, readout, trace = (np.asarray(t) for t in tables)
     problem = _LibraryProblem(
         intensity=np.stack((intensity, pixels)),
         thermal=medium.table.thermal,
-        readout=readout,
-        trace=trace,
+        readout=tables.readouts,
+        trace=tables.trace,
         tolerance=tolerance,
         krylov_dimension=KRYLOV_DIMENSION,
         max_restarts=MAX_RESTARTS,
     )
-    chi, state = _library_solve(
+    readings, state = _library_solve(
         medium,
         problem,
         initial,
         _intensity_sum(medium.grid, intensity),
         method,
-        _trapped_slab(medium, nodes, generator, method),
+        _trapped_slab(medium, nodes, tables, method),
         n_threads=n_threads,
     )
-    return jnp.asarray(chi), state
+    return jnp.asarray(readings), state
 
 
-@jax.jit
-def _pixel_values(
-    contracted: tuple[Array, ...],
-    trace: Array,
-    intensities: Array,
-    coarse_intensities: Array,
-    nodes: Array,
-    populations: Array,
-    intensity: Array,
-    radius: Array,
-) -> Array:
-    """Per-pixel sum_v (rows_v,F . F_v) / (trace_v . F_v) of each row set, in one jitted pass (eager, its gathers and einsums ran 6x slower).
+def _on_photon_nodes(photon: PhotonSide, reading: np.ndarray) -> np.ndarray:
+    """A paired readout on the window at the photon nodes, (2, n_k): the in-cell pixels' annulus mean (plane grid), else linear in r.
 
     Args:
-        contracted: Row sets (count, n_k + 1, n_v, n_F, n_g) each, on coarse_intensities.
-        trace: Trace rows on intensities, (n_nodes, n_k + 1, n_v, n_g).
-        intensities: Slab-table intensities, W/m^2 (medium.table.intensities).
-        coarse_intensities: TrappedTable intensities, W/m^2.
-        nodes: Radius nodes of the tables, m (PhotonSide.nodes).
-        populations: F on the pixels, (n_v, n_g, n).
-        intensity: I on the pixels, W/m^2, (n,).
-        radius: Radius of the pixels, m, (n,).
-
-    Returns:
-        The values of each row set, (count, n_F, n).
+        photon: The PhotonSide.
+        reading: row_F1 + i row_F2 on the window, complex, of photon.pixels' shape.
     """
-    radius_weights = interpolation_weights(nodes, radius)
-    pixel_trace = interpolate_grid(
-        trace, interpolation_weights(intensities, intensity), radius_weights
-    )
-    coarse = (interpolation_weights(coarse_intensities, intensity), radius_weights)
-    denominator = jnp.einsum("pvg,vgp->pv", pixel_trace, populations)
-    return jnp.stack(
-        [
-            jnp.sum(
-                jnp.einsum(
-                    "pvfg,vgp->pvf", interpolate_grid(rows, *coarse), populations
-                )
-                / denominator[..., None],
-                axis=1,
-            ).T
-            for rows in contracted
-        ]
-    )
-
-
-def _on_photon_nodes(
-    photon: PhotonSide, radius: np.ndarray, values: np.ndarray
-) -> np.ndarray:
-    """In-cell pixel values (n_F, n) at the photon nodes: their annulus' mean (plane grid), else linear in r."""
+    inside = photon.pixels < photon.cell_radius
+    values = reading[inside]
+    rows = (values.real, values.imag)
     if photon.annuli is None:
-        return np.array([np.interp(photon.radius, radius, v) for v in values])
+        radius = photon.pixels[inside]
+        return np.array([np.interp(photon.radius, radius, v) for v in rows])
     else:
         count = photon.radius.size
         pixels = np.bincount(photon.annuli, minlength=count)
-        return np.array([np.bincount(photon.annuli, v, count) / pixels for v in values])
-
-
-def _contracted_rows(
-    photon: PhotonSide, rates: np.ndarray, rows: tuple[np.ndarray, ...]
-) -> tuple[Array, ...]:
-    """TrappedTable row sets at the photon-node rates (_contracted on the slab tables' radius axis), each (n_c, n_k + 1, n_v, n_F, n_g)."""
-    trapped = photon.trapped
-    first, second = (
-        trapping_weights(trapped.rates, r, trapped.decay_rate)
-        for r in _axis_rates(rates)
-    )
-    return tuple(_contracted(row, first, second) for row in rows)
-
-
-def _node_values(
-    medium: NonlocalMedium,
-    photon: PhotonSide,
-    intensity: np.ndarray,
-    evaluation: tuple,
-    contracted: tuple[Array, ...],
-) -> list[np.ndarray]:
-    """Values (n_F, n_k) of contracted row sets (_contracted_rows) on the photon nodes.
-
-    The in-cell pixels are taken TRAPPING_PIXEL_CHUNK at a time (_pixel_values), then
-    brought to the photon nodes (_on_photon_nodes).
-
-    Args:
-        medium: The trapped medium.
-        photon: Its PhotonSide.
-        intensity: I on the window, W/m^2, of photon.pixels' shape.
-        evaluation: The slab's deviation and its tables (trapped_slice).
-        contracted: The row sets, each (n_c, n_k + 1, n_v, n_F, n_g).
-    """
-    grid = medium.grid
-    deviation, tables = evaluation
-    window = crop(
-        box_deviation(medium, deviation),
-        grid.window_shape(),
-        tuple(grid.offset),
-    )
-    inside = photon.pixels < photon.cell_radius
-    populations = (
-        np.asarray(window)[..., inside]
-        + np.asarray(medium.table.thermal)[None, :, None]
-    )
-    intensity, radius = np.asarray(intensity)[inside], photon.pixels[inside]
-    chunks = [
-        list(
-            np.asarray(
-                _pixel_values(
-                    contracted,
-                    tables[2],
-                    medium.table.intensities,
-                    photon.trapped.intensities,
-                    photon.nodes,
-                    populations[..., start : start + TRAPPING_PIXEL_CHUNK],
-                    intensity[start : start + TRAPPING_PIXEL_CHUNK],
-                    radius[start : start + TRAPPING_PIXEL_CHUNK],
-                )
-            )
-        )
-        for start in range(0, radius.size, TRAPPING_PIXEL_CHUNK)
-    ]
-    return [
-        _on_photon_nodes(photon, radius, np.concatenate(values, axis=1))
-        for values in zip(*chunks, strict=True)
-    ]
+        return np.array([np.bincount(photon.annuli, v, count) / pixels for v in rows])
 
 
 def _survival(photon: PhotonSide, decay: np.ndarray) -> np.ndarray | None:
@@ -736,8 +716,7 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
         else SlabState(closure.last.state.deviation, closure.last.state.residual)
     )
     clock = time.perf_counter()
-    generator, readout, trace, _ = trapped_slice(photon.trapped, _axis_rates(rates))
-    tables = (generator, readout, trace)
+    tables = _trapped_tables(photon.trapped, rates, closure.nodes)
     arguments = (
         medium,
         (photon.pixels, photon.nodes),
@@ -748,31 +727,21 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
     )
     match closure.method:
         case "jax":
-            chi, state = _trapped_jax_solve(*arguments)
+            readings, state = _trapped_jax_solve(*arguments)
         case method:
-            chi, state = _trapped_library_solve(
+            readings, state = _trapped_library_solve(
                 *arguments, method, n_threads=closure.n_threads
             )
     middle = time.perf_counter()
-    decay, uptake = _contracted_rows(
-        photon, rates, (photon.trapped.decay, photon.trapped.uptake)
-    )
-    pumped = uptake * _axis_rates(rates).T[None, :, None, :, None]
     sources = (
         rates,
-        *_node_values(
-            medium,
-            photon,
-            closure.intensity,
-            (state.deviation, tables),
-            (decay, uptake, pumped),
-        ),
+        *(_on_photon_nodes(photon, r) for r in np.asarray(readings)[1:]),
     )
     gross, bleach = _photon_rates(photon, *sources)
     closure.evaluations += 1
     closure.slab_seconds += middle - clock
     closure.photon_seconds += time.perf_counter() - middle
-    return _Evaluation(unknowns, chi, state, sources, gross, bleach)
+    return _Evaluation(unknowns, readings[0], state, sources, gross, bleach)
 
 
 def _closed_start(

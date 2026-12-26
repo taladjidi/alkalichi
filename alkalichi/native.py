@@ -83,7 +83,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 37  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 38  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -533,7 +533,12 @@ def _declare_slab(lib: ctypes.CDLL) -> None:
     lib.ak_slab_create.restype = ctypes.c_int
     lib.ak_slab_destroy.argtypes = (ctypes.c_int64,)
     lib.ak_slab_destroy.restype = ctypes.c_int
-    lib.ak_slab_set_tables.argtypes = (ctypes.c_int64, ctypes.c_void_p)
+    lib.ak_slab_set_tables.argtypes = (
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+    )
     lib.ak_slab_set_tables.restype = ctypes.c_int
     lib.ak_slab_solve.argtypes = (
         ctypes.c_int64,
@@ -2044,34 +2049,43 @@ def _set_tables(
     slabs: dict[int, _SlabShape],
     slab_id: int,
     generator,
+    nodes,
     check: Callable[[str, int], None] = _check_status,
 ) -> None:
     """`slab_set_tables` on library lib (CPU, CUDA or Metal), against the shapes in slabs."""
     shape = _registered_shape(slabs, slab_id)
     table = np.require(generator, dtype=np.float64, requirements=HOST_LAYOUT)
-    expected = (*shape.node_shape, shape.n_velocity, shape.n_ground, shape.n_ground)
-    if table.shape != expected:
-        raise ValueError(f"generator must be {expected}, got {table.shape}")
+    flat = np.require(nodes, dtype=np.int64, requirements=HOST_LAYOUT)
+    expected = (flat.size, shape.n_velocity, shape.n_ground, shape.n_ground)
+    if flat.ndim != 1 or table.shape != expected:
+        raise ValueError(
+            f"need 1-D nodes and generator {expected}, got {flat.shape}, {table.shape}"
+        )
     else:
         check(
             "ak_slab_set_tables",
-            int(lib.ak_slab_set_tables(slab_id, table.ctypes.data)),
+            int(
+                lib.ak_slab_set_tables(
+                    slab_id, table.ctypes.data, flat.ctypes.data, flat.size
+                )
+            ),
         )
 
 
-def slab_set_tables(slab_id: int, generator) -> None:
-    """Replace S at the nodes of a live slab (ak_slab_set_tables): it then solves as one created with it.
+def slab_set_tables(slab_id: int, generator, nodes) -> None:
+    """Replace S at given nodes of a live slab (ak_slab_set_tables): it then solves as one created with the result.
 
     Args:
         slab_id: From `slab_create`.
-        generator: S at the slab's nodes, of slab_create's shape [n_nodes, V, g, g] or
-            [n_nodes, n_defect, V, g, g]; outside, nodes and geometry stay.
+        generator: S at the replaced nodes, [count, V, g, g]; the other nodes, outside and
+            geometry stay.
+        nodes: Flat nodes i n_defect + k that generator holds, (count,).
 
     Raises:
-        ValueError: If the slab is unknown or generator is not of its shape.
+        ValueError: If the slab is unknown, nodes is not 1-D or generator not of the shape.
         RuntimeError: If ak_slab_set_tables fails (status named).
     """
-    _set_tables(_library(), _SLABS, slab_id, generator)
+    _set_tables(_library(), _SLABS, slab_id, generator, nodes)
 
 
 def _registered_shape(slabs: dict[int, _SlabShape], slab_id: int) -> _SlabShape:

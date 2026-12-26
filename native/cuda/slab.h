@@ -179,6 +179,7 @@ struct CudaSlab : SlabTables {
     Device<float> drive;             // class v's rows over drive_scale[v], per solve
     std::vector<double> drive_scale; // per class (solve.cu narrow_classes)
     std::shared_ptr<Radial> radial;  // a slab with a HODLR convolution (radial.h), else null
+    std::vector<int64_t> window;     // the nodes the window reads (window_nodes), by finish_prepare
     std::mutex busy;                 // serialises the solves and fine readouts of this slab
 };
 
@@ -204,6 +205,15 @@ void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* inten
 // then their device copies in both precisions; the other nodes keep an earlier tau's, or 0. With
 // two intensity axes, then the cells whose interpolated M is poor (find_poor_cells).
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
+// The rows of `block` values at `nodes` of the `tables` tables [n_nodes n_defect][block] that
+// follow one another from `first`, as [tables][count][block], packed on `threads` host threads.
+std::vector<double> packed_rows(const CudaSlab& s, const double* first, int64_t tables,
+                                int64_t block, const std::vector<int64_t>& nodes, int32_t threads);
+// Those packed rows into the device tables `wide` and, unless null, `narrow` (float32); the other
+// rows keep their values. Waits for the stream.
+void scatter_rows(const CudaSlab& s, const std::vector<double>& packed, int64_t block,
+                  const std::vector<int64_t>& nodes, double* wide, float* narrow,
+                  cudaStream_t stream);
 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
 // arithmetic (double or float); every deviation delta is float64.

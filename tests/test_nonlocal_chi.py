@@ -28,14 +28,15 @@ from alkalichi.closures import (
     TRAPPING_STEP_MAX,
     _closed_start,
     _closed_unknowns,
-    _contracted_rows,
     _descended,
     _local_jacobian,
-    _node_values,
     _photon_radii,
     _photon_side,
     _survival,
     _trapped_library_solve,
+    _trapped_slab,
+    _trapped_tables,
+    _used_nodes,
 )
 from alkalichi.constants import (
     BOLTZMANN,
@@ -61,7 +62,6 @@ from alkalichi.pumping import (
     build_trapped_table,
     build_two_beam_table,
     production_basis,
-    trapped_slice,
 )
 from alkalichi.rates import (
     ExcitationLoss,
@@ -75,6 +75,7 @@ from alkalichi.slab import (
     MAX_RESTARTS,
     RADIAL_THREADS,
     RESIDUAL_SLACK,
+    SLAB_LIBRARIES,
     START_SAMPLE_LENGTH,
     START_SAMPLE_RUNS,
     START_SCALE_RANGE,
@@ -351,6 +352,7 @@ SET_TABLES_RATES = (
     1e4,
     1e5,
 )  # s^-1; uniform trapping rates of the two tables of the set_tables test
+SET_TABLES_POWER_RATIO = 0.03  # second solve's power over the first's in the poisoned-node test: other intensity nodes are read
 EXTRAPOLATORS = [
     pytest.param((jnp, _extrapolate), id="jax"),
     pytest.param(
@@ -1415,6 +1417,18 @@ def _trapped_plane(trapped, pixels, photon_nodes=MARCH_PHOTON_NODES, loss=None):
     return medium, gaussian(np.hypot(x[:, None], x[None, :]), TRAPPED_POWER, WAIST)
 
 
+def _trapped_radial(trapped):
+    """A trapped medium on TRAPPED_PIXELS, and the trapped tests' beam on it."""
+    medium = nonlocal_medium(
+        TRAPPED_PIXELS,
+        trapped.table,
+        default_transport(trapped.table),
+        trapping=trapped,
+        photon_nodes=MARCH_PHOTON_NODES,
+    )
+    return medium, gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
+
+
 def test_trapped_medium_rejects_grids_without_its_cell(trapped):
     transport = default_transport(trapped.table)
     with pytest.raises(ValueError, match=r"table = trapping\.table"):
@@ -1896,14 +1910,7 @@ def test_closure_reports_rates_above_rate_max_without_tightening(monkeypatch):
 
 def _cold_closed(trapped):
     """The test beam's cold slab on the radial grid: medium, intensity and state."""
-    medium = nonlocal_medium(
-        TRAPPED_PIXELS,
-        trapped.table,
-        default_transport(trapped.table),
-        trapping=trapped,
-        photon_nodes=MARCH_PHOTON_NODES,
-    )
-    intensity = gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
+    medium, intensity = _trapped_radial(trapped)
     _, state = chi_map(medium, intensity, method=CLOSURE_METHOD)
     return medium, intensity, state
 
@@ -1973,30 +1980,127 @@ def test_warm_start_far_from_the_solution_starts_cold(trapped):
     assert not np.any(warm.trapping.drift)
 
 
+@pytest.mark.parametrize("radial", [False, True], ids=["plane", "radial"])
 @pytest.mark.parametrize("method", [m for m in FAR_START_METHODS if m != "jax"])
-def test_set_tables_solves_as_a_fresh_slab(trapped, method):
-    """A slab whose S slab_set_tables replaced solves bit for bit as one created with that S."""
+def test_set_tables_solves_as_a_fresh_slab(trapped, method, radial):
+    """The solve reads no node but those slab_set_tables replaced, and solves as a fresh slab.
+
+    Every node of the live slab's S is NaN before the second solve, and its readouts and
+    trace are NaN at the nodes outside _used_nodes; the fresh medium solves the same tables
+    unpoisoned. The second solve is at another power, so its nodes are others than the
+    first's.
+    """
+    medium, intensity = (
+        _trapped_radial(trapped) if radial else _trapped_plane(trapped, PLANE_PIXELS)
+    )
+    photon = medium.trapping
+    assert photon is not None
+    intensities = (intensity, intensity * SET_TABLES_POWER_RATIO)
+    first, second = (
+        _trapped_tables(
+            trapped,
+            np.full((photon.thermal.size, photon.nodes.size), rate),
+            _used_nodes(medium.table.intensities, photon, power),
+        )
+        for rate, power in zip(SET_TABLES_RATES, intensities, strict=True)
+    )
+    assert np.setdiff1d(second.nodes, first.nodes).size > 0
+    pixels = (photon.pixels, photon.nodes)
+    _trapped_library_solve(
+        medium, pixels, intensities[0], first, None, SOLVE_TOLERANCE, method
+    )
+    created = medium.slabs[("trapped", method)]
+    n_nodes = medium.table.intensities.size * photon.nodes.size
+    generator = medium.table.generator
+    SLAB_LIBRARIES[method].slab_set_tables(
+        created,
+        np.full((n_nodes, *generator.shape[1:]), np.nan),
+        np.arange(n_nodes),
+    )
+    unread = np.ones(n_nodes, dtype=bool)
+    unread[second.nodes] = False
+    readouts, trace = second.readouts.copy(), second.trace.copy()
+    readouts.reshape(len(readouts), n_nodes, -1)[:, unread] = np.nan
+    trace.reshape(n_nodes, -1)[unread] = np.nan
+    readings, state = _trapped_library_solve(
+        medium,
+        pixels,
+        intensities[1],
+        second._replace(readouts=readouts, trace=trace),
+        None,
+        SOLVE_TOLERANCE,
+        method,
+    )
+    assert medium.slabs[("trapped", method)] == created
+    fresh, _ = (
+        _trapped_radial(trapped) if radial else _trapped_plane(trapped, PLANE_PIXELS)
+    )
+    fresh_readings, fresh_state = _trapped_library_solve(
+        fresh, pixels, intensities[1], second, None, SOLVE_TOLERANCE, method
+    )
+    assert np.all(np.isfinite(readings))
+    np.testing.assert_array_equal(readings, fresh_readings)
+    np.testing.assert_array_equal(state.deviation, fresh_state.deviation)
+
+
+@pytest.mark.parametrize("method", [m for m in FAR_START_METHODS if m != "jax"])
+def test_set_tables_refuses_nodes_outside_the_table(trapped, method):
+    """Nodes off the table or a wrong block count are refused; the slab solves as before."""
     medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
     photon = medium.trapping
     assert photon is not None
+    tables = _trapped_tables(
+        trapped,
+        np.full((photon.thermal.size, photon.nodes.size), SET_TABLES_RATES[0]),
+        _used_nodes(medium.table.intensities, photon, intensity),
+    )
+    arguments = ((photon.pixels, photon.nodes), intensity, tables, None)
+    readings, state = _trapped_library_solve(
+        medium, *arguments, SOLVE_TOLERANCE, method
+    )
+    created = medium.slabs[("trapped", method)]
+    n_nodes = medium.table.intensities.size * photon.nodes.size
+    block = np.zeros((1, *medium.table.generator.shape[1:]))
+    library = SLAB_LIBRARIES[method]
+    for node in (n_nodes, -1):
+        with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+            library.slab_set_tables(created, block, np.array([node]))
+    with pytest.raises(ValueError):
+        library.slab_set_tables(created, np.repeat(block, 2, axis=0), np.array([0]))
+    library.slab_set_tables(created, block[:0], np.array([], dtype=np.int64))
+    again, again_state = _trapped_library_solve(
+        medium, *arguments, SOLVE_TOLERANCE, method
+    )
+    np.testing.assert_array_equal(again, readings)
+    np.testing.assert_array_equal(again_state.deviation, state.deviation)
+
+
+@pytest.mark.parametrize("method", [m for m in FAR_START_METHODS if m != "jax"])
+def test_set_tables_before_the_first_solve(trapped, method):
+    """Nodes replaced before a slab's first solve, which forms its drives from them."""
+    medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    photon = medium.trapping
+    assert photon is not None
+    nodes = _used_nodes(medium.table.intensities, photon, intensity)
     first, second = (
-        trapped_slice(trapped, np.full((photon.thermal.size, photon.nodes.size), rate))[
-            :3
-        ]
+        _trapped_tables(
+            trapped, np.full((photon.thermal.size, photon.nodes.size), rate), nodes
+        )
         for rate in SET_TABLES_RATES
     )
+    created = _trapped_slab(medium, photon.nodes, first, method)
+    SLAB_LIBRARIES[method].slab_set_tables(created, second.generator, second.nodes)
     arguments = ((photon.pixels, photon.nodes), intensity)
-    _trapped_library_solve(medium, *arguments, first, None, SOLVE_TOLERANCE, method)
-    created = medium.slabs[("trapped", method)]
-    chi, state = _trapped_library_solve(
-        medium, *arguments, second, None, SOLVE_TOLERANCE, method
+    # no node left to replace: the solve reads those replaced above
+    kept = second._replace(generator=second.generator[:0], nodes=second.nodes[:0])
+    readings, state = _trapped_library_solve(
+        medium, *arguments, kept, None, SOLVE_TOLERANCE, method
     )
-    assert medium.slabs[("trapped", method)] == created
     fresh, _ = _trapped_plane(trapped, PLANE_PIXELS)
-    fresh_chi, fresh_state = _trapped_library_solve(
+    fresh_readings, fresh_state = _trapped_library_solve(
         fresh, *arguments, second, None, SOLVE_TOLERANCE, method
     )
-    np.testing.assert_array_equal(chi, fresh_chi)
+    np.testing.assert_array_equal(readings, fresh_readings)
     np.testing.assert_array_equal(state.deviation, fresh_state.deviation)
 
 
@@ -2084,14 +2188,10 @@ def test_local_trapping_scales_only_the_laser_emission(trapped, scale):
     photon, closure = medium.trapping, state.trapping
     assert photon is not None and closure is not None
     rates = closure.rates
-    tables = trapped_slice(trapped, np.concatenate([rates[:, :1], rates], axis=1))[:3]
-    decay, uptake = _node_values(
-        medium,
-        photon,
-        uniform,
-        (state.deviation, tables),
-        _contracted_rows(photon, rates, (trapped.decay, trapped.uptake)),
-    )
+    evaluation = closures_module._Closure(
+        medium, photon, uniform, None, SOLVE_TOLERANCE, "jax"
+    ).evaluate(np.log(rates).ravel())
+    _, decay, uptake, _ = evaluation.sources
     share = photon.redistributed
     emission = (
         share * decay
@@ -2163,14 +2263,10 @@ def test_thin_vapour_trapping_is_first_flight(trapped):
     photon, closure = medium.trapping, state.trapping
     assert photon is not None and closure is not None
     rates = closure.rates
-    tables = trapped_slice(trapped, np.concatenate([rates[:, :1], rates], axis=1))[:3]
-    (emission,) = _node_values(
-        medium,
-        photon,
-        intensity,
-        (state.deviation, tables),
-        _contracted_rows(photon, rates, (trapped.decay,)),
-    )
+    evaluation = closures_module._Closure(
+        medium, photon, intensity, None, SOLVE_TOLERANCE, "jax"
+    ).evaluate(np.log(rates).ravel())
+    emission = evaluation.sources[1]
     first = np.array(
         [
             trapping.reabsorbed(

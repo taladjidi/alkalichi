@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <utility>
 
 #include "checks.h"
 #include "pool.h"
@@ -245,20 +246,54 @@ void invert_pixel(const SlabTables& s, const double* generator, double tau,
 
 } // namespace
 
-ak_status set_generator(SlabTables& s, const double* generator) {
-    if (generator == nullptr) {
-        return AK_E_ARG;
-    } else if (!aligned(generator)) {
-        return AK_E_ALIGN;
-    } else if (s.reduced.n_levels > 0) {
-        return AK_E_SHAPE;
-    } else {
-        copy_generator(generator, s);
-        s.drives.clear(); // formed again from the new S by the next solve
-        s.drives_thermal.clear();
-        s.prepared = false;
-        return AK_OK;
+void node_drive(const SlabTables& s, const double* thermal, int64_t v, int64_t k, double* d) {
+    const int64_t g = s.n_ground, gg = g * g;
+    const double* outside = s.outside.data() + v * gg;
+    const double* a = s.generator.data() + (v * s.n_nodes * s.n_defect + k) * gg;
+    std::fill(d, d + g, 0.0);
+    if (k % s.n_defect < s.n_base) {
+        for (int64_t h = 0; h < g; ++h) {
+            for (int64_t c = 0; c < g; ++c) {
+                d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
+            }
+        }
+    } else { // a slope term (AK_DEFECT_WEIGHTS)
+        for (int64_t h = 0; h < g; ++h) {
+            for (int64_t c = 0; c < g; ++c) {
+                d[c] += a[h * g + c] * thermal[h];
+            }
+        }
     }
+}
+
+ak_status set_generator(SlabTables& s, const double* generator, const int64_t* nodes,
+                        int64_t count) {
+    if (generator == nullptr || nodes == nullptr) {
+        return AK_E_ARG;
+    } else if (!aligned(generator) || !aligned(nodes)) {
+        return AK_E_ALIGN;
+    } else if (s.reduced.n_levels > 0 || count < 0) {
+        return AK_E_SHAPE;
+    }
+    const int64_t g = s.n_ground, gg = g * g, n_k = s.n_nodes * s.n_defect;
+    if (!std::all_of(nodes, nodes + count, [n_k](int64_t k) { return k >= 0 && k < n_k; })) {
+        return AK_E_SHAPE;
+    }
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t j = 0; j < count; ++j) {
+            const int64_t at = v * n_k + nodes[j];
+            transpose_block(g, generator + (j * s.n_velocity + v) * gg,
+                            s.generator.data() + at * gg);
+            if (!s.drives.empty()) {
+                node_drive(s, s.drives_thermal.data(), v, nodes[j], s.drives.data() + at * g);
+            }
+        }
+    }
+    if (s.drives.empty()) {
+        s.drives_thermal.clear(); // a device's own drives are formed again on this sign
+    }
+    s.prepared = false;
+    return AK_OK;
 }
 
 std::vector<int64_t> window_nodes(const SlabTables& s, const std::vector<int32_t>& node_index) {
@@ -418,26 +453,11 @@ std::vector<double> full_multiplier(const SlabTables& s) {
 }
 
 std::vector<double> drive_table(const SlabTables& s, const double* thermal) {
-    const int64_t g = s.n_ground, gg = g * g, nodes = s.n_nodes * s.n_defect;
+    const int64_t g = s.n_ground, nodes = s.n_nodes * s.n_defect;
     std::vector<double> table(static_cast<std::size_t>(s.n_velocity * nodes * g), 0.0);
     for (int64_t v = 0; v < s.n_velocity; ++v) {
-        const double* outside = s.outside.data() + v * gg;
         for (int64_t k = 0; k < nodes; ++k) { // node index i n_defect + k
-            const double* a = s.generator.data() + (v * nodes + k) * gg;
-            double* d = table.data() + (v * nodes + k) * g;
-            if (k % s.n_defect < s.n_base) {
-                for (int64_t h = 0; h < g; ++h) {
-                    for (int64_t c = 0; c < g; ++c) {
-                        d[c] += (a[h * g + c] - outside[h * g + c]) * thermal[h];
-                    }
-                }
-            } else { // a slope term (AK_DEFECT_WEIGHTS)
-                for (int64_t h = 0; h < g; ++h) {
-                    for (int64_t c = 0; c < g; ++c) {
-                        d[c] += a[h * g + c] * thermal[h];
-                    }
-                }
-            }
+            node_drive(s, thermal, v, k, table.data() + (v * nodes + k) * g);
         }
     }
     return table;
@@ -449,8 +469,10 @@ const std::vector<double>& slab_drives(SlabTables& s, const double* thermal) {
     }
     if (!std::equal(s.drives_thermal.begin(), s.drives_thermal.end(), thermal) ||
         s.drives.empty()) {
-        s.drives = drive_table(s, thermal);
+        std::vector<double> table = drive_table(s, thermal);
+        s.drives.clear(); // no drives under a changed drives_thermal if the assignment throws
         s.drives_thermal.assign(thermal, thermal + s.n_ground);
+        s.drives = std::move(table);
     }
     return s.drives;
 }

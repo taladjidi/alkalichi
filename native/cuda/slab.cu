@@ -15,8 +15,8 @@
 
 namespace {
 
-constexpr int FFT_RANK = 2;        // the box transforms are 2D
-constexpr int64_t PACK_NODES = 64; // g x g inverses per pool chunk of their packing for the upload
+constexpr int FFT_RANK = 2;       // the box transforms are 2D
+constexpr int64_t PACK_ROWS = 64; // table rows per pool chunk of their packing for the upload
 
 SlabRegistry<CudaSlab> g_slabs;
 
@@ -60,41 +60,20 @@ Device<int2> packed_levels(const CudaSlab& s) {
     return device_copy(packed.data(), std::ssize(packed), nullptr);
 }
 
-// inverse[(v nodes + window[i]) gg + e] = packed[(v count + i) gg + e] of the `total` packed
-// values, in both precisions.
-__global__ void scatter_kernel(int64_t total, int64_t count, int64_t gg, int64_t nodes,
+// wide[(q nodes + window[i]) block + e] = packed[(q count + i) block + e] of the `total` packed
+// values, and narrow (unless null) the same in float32.
+__global__ void scatter_kernel(int64_t total, int64_t count, int64_t block, int64_t nodes,
                                const int64_t* window, const double* packed, double* wide,
                                float* narrow) {
     const int64_t t = blockIdx.x * int64_t{blockDim.x} + threadIdx.x;
     if (t < total) {
-        const int64_t block = t / gg;
-        const int64_t at = (block / count * nodes + window[block % count]) * gg + t % gg;
+        const int64_t row = t / block;
+        const int64_t at = (row / count * nodes + window[row % count]) * block + t % block;
         wide[at] = packed[t];
-        narrow[at] = static_cast<float>(packed[t]);
+        if (narrow != nullptr) {
+            narrow[at] = static_cast<float>(packed[t]);
+        }
     }
-}
-
-// The window's node inverses of every class (invert_window's), packed on `threads` host threads,
-// into the device tables of both precisions.
-void scatter_window(CudaSlab& s, const std::vector<int64_t>& window, int32_t threads,
-                    cudaStream_t stream) {
-    const int64_t gg = s.n_ground * s.n_ground, nodes = s.n_nodes * s.n_defect;
-    const int64_t count = std::ssize(window), total = s.n_velocity * count * gg;
-    std::vector<double> packed(static_cast<std::size_t>(total));
-    const double* inverse = s.inverse.data();
-    const int64_t* node = window.data();
-    double* out = packed.data();
-    parallel_for(s.n_velocity * count, threads, PACK_NODES, [=](int64_t t, int32_t) {
-        const double* from = inverse + (t / count * nodes + node[t % count]) * gg;
-        std::copy(from, from + gg, out + t * gg);
-    });
-    const Device<int64_t> on_device = device_copy(node, count, stream);
-    const Device<double> values = device_copy(out, total, stream);
-    scatter_kernel<<<blocks(total), THREADS, 0, stream>>>(total, count, gg, nodes, on_device.get(),
-                                                          values.get(), s.wide.blocks.inverse.get(),
-                                                          s.narrow.blocks.inverse.get());
-    check_launch();
-    check(cudaStreamSynchronize(stream)); // before `values` is freed
 }
 
 // Zeroed device memory of `count` T: the node inverses outside every window so far (invert_window).
@@ -143,7 +122,49 @@ void build_device(CudaSlab& s, const ak_slab_medium& m) {
     }
 }
 
+// The drive rows (node_drive at p_th thermal) of every class at `nodes`, into s.wide_drive.
+void scatter_drives(const CudaSlab& s, const std::vector<double>& thermal,
+                    const std::vector<int64_t>& nodes, cudaStream_t stream) {
+    const int64_t g = s.n_ground, count = std::ssize(nodes);
+    std::vector<double> packed(static_cast<std::size_t>(s.n_velocity * count * g));
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        for (int64_t j = 0; j < count; ++j) {
+            node_drive(s, thermal.data(), v, nodes[static_cast<std::size_t>(j)],
+                       packed.data() + (v * count + j) * g);
+        }
+    }
+    scatter_rows(s, packed, g, nodes, s.wide_drive.get(), nullptr, stream);
+}
+
 } // namespace
+
+std::vector<double> packed_rows(const CudaSlab& s, const double* first, int64_t tables,
+                                int64_t block, const std::vector<int64_t>& nodes, int32_t threads) {
+    const int64_t n_k = s.n_nodes * s.n_defect, count = std::ssize(nodes);
+    std::vector<double> packed(static_cast<std::size_t>(tables * count * block));
+    const int64_t* node = nodes.data();
+    double* out = packed.data();
+    parallel_for(tables * count, threads, PACK_ROWS, [=](int64_t t, int32_t) {
+        const double* from = first + (t / count * n_k + node[t % count]) * block;
+        std::copy(from, from + block, out + t * block);
+    });
+    return packed;
+}
+
+void scatter_rows(const CudaSlab& s, const std::vector<double>& packed, int64_t block,
+                  const std::vector<int64_t>& nodes, double* wide, float* narrow,
+                  cudaStream_t stream) {
+    if (nodes.empty()) {
+        return;
+    }
+    const int64_t count = std::ssize(nodes), total = std::ssize(packed);
+    const Device<int64_t> at = device_copy(nodes.data(), count, stream);
+    const Device<double> values = device_copy(packed.data(), total, stream);
+    scatter_kernel<<<blocks(total), THREADS, 0, stream>>>(
+        total, count, block, s.n_nodes * s.n_defect, at.get(), values.get(), wide, narrow);
+    check_launch();
+    check(cudaStreamSynchronize(stream)); // before `values` is freed
+}
 
 FftPlan::~FftPlan() {
     if (made) {
@@ -175,9 +196,11 @@ void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
     s.pixel_inverses = {};
     std::vector<int32_t> index(static_cast<std::size_t>(s.window_x * s.window_y));
     upload(index.data(), s.device.node_index.get(), std::ssize(index), stream); // after the lookup
-    const std::vector<int64_t> window = window_nodes(s, index);
-    invert_window(s, tau, window, threads);
-    scatter_window(s, window, threads, stream);
+    s.window = window_nodes(s, index);
+    invert_window(s, tau, s.window, threads);
+    const int64_t gg = s.n_ground * s.n_ground;
+    scatter_rows(s, packed_rows(s, s.inverse.data(), s.n_velocity, gg, s.window, threads), gg,
+                 s.window, s.wide.blocks.inverse.get(), s.narrow.blocks.inverse.get(), stream);
     upload(s.wide.blocks.inverse_outside.get(), s.inverse_outside.data(),
            std::ssize(s.inverse_outside), stream);
     upload(s.narrow.blocks.inverse_outside.get(), narrowed(s.inverse_outside).data(),
@@ -215,7 +238,8 @@ extern "C" AK_EXPORT ak_status ak_slab_destroy(ak_slab slab) {
     }
 }
 
-extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator) {
+extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* generator,
+                                                  const int64_t* nodes, int64_t count) {
     try {
         const std::shared_ptr<CudaSlab> found = find_slab(slab);
         if (found == nullptr) {
@@ -223,14 +247,23 @@ extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* ge
         }
         std::lock_guard<std::mutex> hold(found->busy);
         CudaSlab& s = *found;
-        const ak_status status = set_generator(s, generator);
+        // set_generator clears it (the host keeps no drives); until it is restored, a throw
+        // leaves the next solve to form the drives whole
+        std::vector<double> thermal = s.drives_thermal;
+        const ak_status status = set_generator(s, generator, nodes, count);
         if (status == AK_OK) {
             // into the device tables of create: the radial state keeps their addresses
             const cudaStream_t stream = nullptr;
-            upload(s.wide.blocks.generator.get(), s.generator.data(), std::ssize(s.generator),
-                   stream);
-            upload(s.narrow.blocks.generator.get(), narrowed(s.generator).data(),
-                   std::ssize(s.generator), stream);
+            const std::vector<int64_t> changed(nodes, nodes + count);
+            const int32_t threads = Pool::max_threads();
+            const int64_t gg = s.n_ground * s.n_ground;
+            scatter_rows(s, packed_rows(s, s.generator.data(), s.n_velocity, gg, changed, threads),
+                         gg, changed, s.wide.blocks.generator.get(),
+                         s.narrow.blocks.generator.get(), stream);
+            if (!thermal.empty()) {
+                scatter_drives(s, thermal, changed, stream);
+                s.drives_thermal = std::move(thermal);
+            }
         }
         return status;
     } catch (const Failure& failure) {
