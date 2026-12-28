@@ -849,3 +849,4 @@ each states at its top the later commit that landed or superseded it.
 | [start-pick](profiles/2026-12-23-start-pick.md) | march start: order and scaling picked slab by slab from the measured miss, timings on both machines, error of χ, sample size |
 | [cpu-sweeps](profiles/2026-12-23-cpu-sweeps.md) | CPU Krylov sweeps: pool tasks of 16384 doubles and two Arnoldi steps per basis read, timings on both machines, trapped light, rounding bound |
 | [trapping-baseline](profiles/2026-12-26-trapping-baseline.md) | radiation-trapping closure before any speedup: stages with hardware counters on both CPUs, kernels on both GPUs |
+| [trapping-final](profiles/2026-12-28-trapping-final.md) | the same closure after the speedups, plus a 512² plane near resonance: counters on both CPUs and both GPUs, what is left |
