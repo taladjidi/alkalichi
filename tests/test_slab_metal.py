@@ -109,7 +109,7 @@ TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TA
 TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
 TIER1_RTOL = 1e-6  # chi of the uniform beam against tier 1 at TIER1_TOLERANCE
 TRAPPED_TOLERANCE = 3e-7  # the slab tolerance of a trapped plane slab at the default 1e-5 (closures.TRAPPING_PLANE_SLAB_SHARE)
-CORRECTED_SHARE = 0.15  # over the tolerance: CORRECTION_AIM of native/metal/solve.cpp, 0.1, and slack for the float32 rounding
+CORRECTED_SHARE = 0.15  # over the tolerance: CORRECTION_AIM of native/cpu/gmres_control.h, 0.1, and slack for the float32 rounding
 STARTS_BELOW_MARGIN = {
     "cold": None,
     "single": (1.0,),
@@ -616,7 +616,7 @@ def test_below_the_margin_the_float64_residual_meets_the_tolerance(name):
 
 @needs_metal
 def test_corrections_land_well_below_the_tolerance():
-    """Every class of a cold solve is corrected to CORRECTION_AIM (native/metal/solve.cpp), a tenth of the tolerance: less noise in a trapped closure. The corrections add nothing to formed_classes, the first solve of each class."""
+    """Every class of a cold solve is corrected to CORRECTION_AIM (native/cpu/gmres_control.h), a tenth of the tolerance: less noise in a trapped closure. The corrections add nothing to formed_classes, the first solve of each class."""
     solved, stats, medium, intensity = _below_margin_solve("cold")
     assert stats.refinements == solved.deviation.shape[0]
     assert solved.formed_classes == solved.deviation.shape[0]

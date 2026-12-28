@@ -115,6 +115,10 @@ MARCH_SLABS = (
     5  # slabs of the march test, solved in turn (tests/test_slab_solve_native.py)
 )
 TIGHT_TOLERANCE = 1e-8  # relative residual below the float32 stopping floor 1e-6 (native/cuda/solve.cu STOP_FLOOR)
+UNDER_MARGIN_TOLERANCE = 3e-7  # relative residual below DEVICE_MARGIN: no float32 drive solve (native/cuda/solve.cu)
+FAR_START = (
+    1e30  # factor on a solved deviation: a start far worse than none, finite in float64
+)
 FAINT = 1e-3  # intensity / first table node: formed from S and S0, a drive was off by up to 10.9 times itself in float32 (class 22) and by 3.4e-8 in float64; every method now interpolates the float64 table (native/cpu/slab_tables.h drive_table)
 VERY_FAINT = 1e-9  # intensity / first table node: the float64 drive from S and S0 was off by 3e-2 here at e13af42 (native/cpu/gmres_control.h DEVICE_MARGIN)
 LINEAR_FAINT = 1e-6  # intensity / first table node of the linearity test's reference: nonlinear by O(1e-6), below SOLVE_TOLERANCE
@@ -375,6 +379,83 @@ def test_mixed_corrections_reach_a_tolerance_below_float32():
     assert (
         chi_error(mixed.chi, exact.chi, medium.chi_zero) <= CHI_SLACK * TIGHT_TOLERANCE
     )
+
+
+@needs_cuda
+def test_mixed_under_the_margin_meets_the_tolerance_in_float64():
+    """Under DEVICE_MARGIN "mixed" corrects its start, cold and warm: the residual bounds float64's."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    options = {"tolerance": UNDER_MARGIN_TOLERANCE}
+    cpu = library_solve(native, medium, intensity, **options)
+    cpu_warm = library_solve(
+        native, medium, WARM_FACTOR * intensity, cpu.deviation, **options
+    )
+    gpu = library_solve(cuda, medium, intensity, solver="mixed", **options)
+    gpu_warm = library_solve(
+        cuda,
+        medium,
+        WARM_FACTOR * intensity,
+        gpu.deviation,
+        solver="mixed",
+        **options,
+    )
+    for solved, reference, drive in (
+        (gpu, cpu, intensity),
+        (gpu_warm, cpu_warm, WARM_FACTOR * intensity),
+    ):
+        true_residual = operator_residuals(medium, drive, solved.deviation).max()
+        assert true_residual <= solved.residual + RESIDUAL_ATOL
+        assert solved.residual <= UNDER_MARGIN_TOLERANCE
+        assert (
+            chi_error(solved.chi, reference.chi, medium.chi_zero)
+            <= CHI_SLACK * UNDER_MARGIN_TOLERANCE
+        )
+    warm_residual = operator_residuals(
+        medium, WARM_FACTOR * intensity, gpu_warm.deviation
+    ).max()
+    assert abs(gpu_warm.residual - warm_residual) > RESIDUAL_ATOL  # the margin's bound
+
+
+@needs_cuda
+def test_mixed_under_the_margin_drops_a_start_worse_than_none():
+    """Started from 1e30 times the deviation: the start is dropped and the slab solved."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    cpu = library_solve(native, medium, intensity, tolerance=UNDER_MARGIN_TOLERANCE)
+    gpu = library_solve(
+        cuda,
+        medium,
+        intensity,
+        FAR_START * cpu.deviation,
+        solver="mixed",
+        tolerance=UNDER_MARGIN_TOLERANCE,
+    )
+    assert gpu.residual <= UNDER_MARGIN_TOLERANCE
+    assert (
+        chi_error(gpu.chi, cpu.chi, medium.chi_zero)
+        <= CHI_SLACK * UNDER_MARGIN_TOLERANCE
+    )
+
+
+@needs_cuda
+def test_mixed_under_the_margin_drops_the_start_of_a_zero_drive():
+    """A dark slab started from a lit one's deviation: the drive is 0, so the deviation is."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    intensity = gaussian(radius, POWER, WAIST)
+    lit = library_solve(
+        cuda, medium, intensity, solver="mixed", tolerance=UNDER_MARGIN_TOLERANCE
+    )
+    dark = library_solve(
+        cuda,
+        medium,
+        np.zeros_like(intensity),
+        lit.deviation,
+        solver="mixed",
+        tolerance=UNDER_MARGIN_TOLERANCE,
+    )
+    assert dark.residual == 0.0
+    assert not np.asarray(dark.deviation).any()
 
 
 @needs_cuda

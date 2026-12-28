@@ -107,11 +107,6 @@ constexpr int32_t LARGE_GRID_CHAINED_LANES = 1;
 // trips. 512^2 pixels, 189779 inverses: 389, 376 and 379 ms on 1, 4 and 8 threads, 386 on 16 (M3
 // Max).
 constexpr int32_t AHEAD_THREADS = 4;
-// Residual a correction is solved to, over the tolerance. A correction that stops just under the
-// tolerance leaves noise that costs a trapped closure evaluations: 4.20 a slab near resonance at 1,
-// 2.57 at 0.1, 3.34 with a second float64 residual a class (means of five 100-slab marches at
-// 128^2, tolerance 3e-7, M3 Max, 2026-12-28).
-constexpr double CORRECTION_AIM = 0.1;
 // Interleaved sums of norm_of: one 512-bit row of doubles, four NEON registers.
 constexpr int64_t NORM_SUMS = 8;
 
@@ -1093,7 +1088,7 @@ template <typename T> struct Checker {
         std::lock_guard<std::mutex> hold(scratch);
         const double started = now_ms();
         double r_norm = true_residual(v);
-        if (r_norm > reference[static_cast<std::size_t>(v)]) {
+        if (start.count > 0 && r_norm > reference[static_cast<std::size_t>(v)]) {
             form_start(Start<T>{}, v, 1.0, x, vec.n, threads);
             r_norm = true_residual(v);
         }

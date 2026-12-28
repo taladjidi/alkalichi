@@ -129,23 +129,31 @@ __global__ void pump_kernel(Geometry geo, ClassArrays<T> k, const T* y, T scale,
     store_pairs(geo, pv, i, box);
 }
 
-// delta = M y (or delta += M y with accumulate) at each mask pixel, in float64 from y in Y.
+// delta = M y (or delta += M y with accumulate) at each mask pixel, in float64 from y in Y;
+// partial[block][0] = the block's |scale M y|^2. Every thread reaches block_sums.
 template <int G, class Y>
 __global__ void precondition_kernel(Geometry geo, ClassArrays<double> k, const Y* y, double scale,
-                                    double* delta, bool accumulate) {
+                                    double* delta, bool accumulate, double* partial,
+                                    int64_t slots) {
     const int64_t p = thread_index();
-    if (p >= geo.pixels) {
-        return;
+    double sums[1] = {0.0};
+    if (p < geo.pixels) {
+        const int64_t g = width<G>(geo.n_ground);
+        double yv[stack_size<G>()], xv[stack_size<G>()];
+        for (int64_t c = 0; c < g; ++c) {
+            yv[c] = y[c * geo.pixels + p];
+        }
+        precondition_pixel<G>(geo, k, g, window_of(geo, geo.box_of[p]), yv, xv);
+        for (int64_t c = 0; c < g; ++c) {
+            const int64_t e = c * geo.pixels + p;
+            const double value = scale * xv[c];
+            delta[e] = accumulate ? delta[e] + value : value;
+            sums[0] += value * value;
+        }
     }
-    const int64_t g = width<G>(geo.n_ground);
-    double yv[stack_size<G>()], xv[stack_size<G>()];
-    for (int64_t c = 0; c < g; ++c) {
-        yv[c] = y[c * geo.pixels + p];
-    }
-    precondition_pixel<G>(geo, k, g, window_of(geo, geo.box_of[p]), yv, xv);
-    for (int64_t c = 0; c < g; ++c) {
-        const int64_t e = c * geo.pixels + p;
-        delta[e] = accumulate ? delta[e] + scale * xv[c] : scale * xv[c];
+    block_sums(sums);
+    if (threadIdx.x == 0) {
+        partial[int64_t{blockIdx.x} * slots] = sums[0];
     }
 }
 
@@ -833,15 +841,17 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
 }
 
 template <class Y>
-void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const Y* y,
-                          double scale, double* delta, bool accumulate) {
+double apply_preconditioner(const CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v,
+                            const Y* y, double scale, double* delta, bool accumulate) {
     const Geometry geo = geometry(s);
     const ClassArrays<double> k = device_class<double>(s, v);
     with_ground(s.n_ground, [&]<int G>(std::integral_constant<int, G>) {
-        precondition_kernel<G, Y>
-            <<<blocks(geo.pixels), THREADS, 0, stream>>>(geo, k, y, scale, delta, accumulate);
+        precondition_kernel<G, Y><<<blocks(geo.pixels), THREADS, 0, stream>>>(
+            geo, k, y, scale, delta, accumulate, sw.partial.get(), sw.slots);
     });
     check_launch();
+    reduce(sw, stream, blocks(geo.pixels), 1);
+    return std::sqrt(sw.host[0]);
 }
 
 template <class T, class O>
@@ -961,10 +971,10 @@ template void apply_operator<double>(const CudaSlab&, cudaStream_t, StageClock&,
                                      const double*, double, double*, double*);
 template void apply_operator<float>(const CudaSlab&, cudaStream_t, StageClock&, int64_t,
                                     const float*, double, float*, float*);
-template void apply_preconditioner<double>(const CudaSlab&, cudaStream_t, int64_t, const double*,
-                                           double, double*, bool);
-template void apply_preconditioner<float>(const CudaSlab&, cudaStream_t, int64_t, const float*,
-                                          double, double*, bool);
+template double apply_preconditioner<double>(const CudaSlab&, cudaStream_t, Sweeps&, int64_t,
+                                             const double*, double, double*, bool);
+template double apply_preconditioner<float>(const CudaSlab&, cudaStream_t, Sweeps&, int64_t,
+                                            const float*, double, double*, bool);
 template Residual true_residual<double, double>(const CudaSlab&, cudaStream_t, StageClock&, Sweeps&,
                                                 int64_t, const ResidualTerms<double, double>&,
                                                 const double*, double*, double*);

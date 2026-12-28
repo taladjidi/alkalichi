@@ -340,14 +340,16 @@ class SlabSolution(NamedTuple):
             last cycle's float32 basis plus a bound of its rounding (at least the true one) when
             that met the tolerance; for a CUDA
             "mixed" or Metal plane class accepted on the device, its float32 residual plus the
-            measured margin (alkalichi.cuda.configure, alkalichi.metal.configure).
+            measured margin, or for a corrected start the bound of correction_bound
+            (native/cpu/gmres_control.h; alkalichi.cuda.configure, alkalichi.metal.configure).
         tau: Dwell time, s.
         operator_calls: A M y calls over all classes.
         formed_classes: Classes that ended on their formed residual, without a closing
             operator call. Always 0 on Metal's pipelined steps, which close every class on
             the operator's true residual.
-        checked_classes: Classes whose residual was formed in float64 (CUDA "mixed": those
-            not accepted on the device); 0 from the CPU and Metal libraries.
+        checked_classes: Classes whose residual was formed in float64 (CUDA "mixed": corrected
+            starts included, their correction accepted on the device or not); 0 from the CPU
+            and Metal libraries.
         sweep_bytes: Bytes the vector sweeps read and write, each vector once a sweep, padding
             of the component stride included (4 per float32 basis entry, 8 per float64 one).
         stage_ms: Wall ms of the SLAB_SOLVE_STAGES stages (backend.h); solved on lanes > 1,

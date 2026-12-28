@@ -244,10 +244,11 @@ void apply_operator(const CudaSlab& s, cudaStream_t stream, StageClock& clock, i
                     const T* y, double scale, T* stored, T* out);
 // delta = scale M y of class v in float64 (y in Y, promoted), or delta += scale M y with
 // accumulate: the x = M y the pump pass stores, without the pump and the convolution (as
-// native/cpu/slab_operator.h apply_preconditioner), scale that of the device problem.
+// native/cpu/slab_operator.h apply_preconditioner), scale that of the device problem. Returns
+// |scale M y| (waits for the stream).
 template <class Y>
-void apply_preconditioner(const CudaSlab& s, cudaStream_t stream, int64_t v, const Y* y,
-                          double scale, double* delta, bool accumulate);
+double apply_preconditioner(const CudaSlab& s, cudaStream_t stream, Sweeps& sw, int64_t v,
+                            const Y* y, double scale, double* delta, bool accumulate);
 // |r| and the drive's |m (S - S0) p_th| of one true residual.
 struct Residual {
     double norm;

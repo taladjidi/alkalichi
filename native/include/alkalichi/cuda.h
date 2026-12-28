@@ -43,12 +43,16 @@ extern "C" {
      accepts a class when its last float32 residual (formed or by the operator) plus 2e-6 meets the tolerance,
      reporting that sum: accepted on a measured, not rigorous, margin (DEVICE_MARGIN, native/cpu/gmres_control.h;
      benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"). The float64 drive (certificate, AK_F64)
-     is still formed from S and S0 and cancels below about 1e-5 of the first table node. Any other class
-     (every class with ak_cuda_options.certify, a margin that would aim the GMRES below 1e-6, as at a tolerance under
-     3e-6; the GMRES then aiming at the tolerance) is certified: one float64 true residual of delta; while it misses the
-     tolerance, a cold float32 GMRES of A M y_c = r to the same absolute tolerance adds M y_c to delta, at most 3
-     times; a class still above it returns AK_E_CONVERGE (deviation, chi and report filled). The float64 residuals
-     are timed as setup and are not operator calls; report->checked_classes counts the certified classes.
+     is still formed from S and S0 and cancels below about 1e-5 of the first table node. Any other class gets
+     one float64 true residual r of delta and, while it misses the tolerance (at most 3 times), a cold float32 GMRES
+     of A M e = r / |r|, delta += |r| M e, accepted when (its residual + 2e-6 max(1, |M e|)) |r| over the reference
+     meets the tolerance (correction_bound, native/cpu/gmres_control.h), else judged by the float64 residual of the
+     corrected delta. Where the device accepts
+     (no ak_cuda_options.certify) and the margin would aim the GMRES below 1e-6, as at a tolerance under
+     3e-6, there is no float32 drive solve: the class's start, formed in
+     float64 (0 for a cold class), gets the float64 residual and at most 4 corrections. A class still above the
+     tolerance returns AK_E_CONVERGE (deviation, chi and report filled). The float64 residuals are timed as setup and
+     are not operator calls; report->checked_classes counts the classes that had one.
    - A slab with a convolution (a radial grid) solves every class at once (native/cuda/radial.h, as the Metal
      library's radial solve): restarted GMRES preconditioned by the coarse block's direct inverse (ak_slab_medium
      block, g p <= 2048, else AK_E_SHAPE; leaf a multiple of 64, else AK_E_SHAPE; restart <= 32, else AK_E_SHAPE),

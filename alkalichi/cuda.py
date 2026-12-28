@@ -12,8 +12,9 @@ deviation stays on the device as a `DeviceArray`: `np.asarray` copies it to the 
 `DeviceArray.from_host` uploads a host array. `slab_fine_chi` reads chi out on the device for
 an intensity finer than the window, and `restrict` samples a device intensity to the window.
 The solve runs in float32 with each class accepted
-on a measured margin or certified in float64 ("mixed", the default of the global precision
-float64, as the dense GPU solver's; `configure(certify=True)` certifies every class), in float32
+on a measured margin, or corrected in float32 from one float64 residual ("mixed", the default
+of the global precision float64, as the dense GPU solver's; `configure(certify=True)` accepts
+nothing on the device and judges every class in float64), in float32
 alone ("float32", the default of the global precision float32), or in float64. The fine readout
 follows the same solver name: float32 under "mixed" and "float32", float64 under "float64";
 every other call is float64.
@@ -57,8 +58,8 @@ class Options(ctypes.Structure):
     """Mirror of ak_cuda_options (cuda.h): process-wide settings of the CUDA solve.
 
     Attributes:
-        certify: 1 forms every "mixed" class's residual in float64; 0 accepts a class on the
-            device when its float32 residual is below the tolerance by the measured margin.
+        certify: 1 accepts nothing on the device: every "mixed" class is judged by its float64
+            residual; 0 accepts a class or its correction on a measured margin.
     """
 
     _fields_ = [("certify", ctypes.c_int32)]
@@ -607,8 +608,9 @@ def slab_solve(
         solver: "mixed" (float32 GMRES aiming a measured margin, 2e-6, below the tolerance; a
             class whose float32 residual plus that margin meets the tolerance is accepted on the
             device and reports that sum: measured, not rigorous (`configure`); any other class,
-            as every class at a tolerance under 3e-6, is certified by a float64 residual and
-            corrected in float32 until it meets the tolerance), "float32" (float32 GMRES alone,
+            as every class at a tolerance under 3e-6 (which has no float32 drive solve), gets a
+            float64 residual and float32 corrections until it meets the tolerance, accepted on
+            the same margin or judged in float64), "float32" (float32 GMRES alone,
             its own residual reported) or "float64"; None follows the global precision:
             "float32" under set_precision("float32"), else "mixed". On a radial slab every
             class is solved in float32 ("float64": in float64), checked in float64 and corrected
@@ -685,8 +687,9 @@ def configure(certify: bool = False) -> None:
     """Set the process-wide options of the CUDA solve (ak_cuda_configure), read by each solve.
 
     Args:
-        certify: Form every "mixed" class's residual in float64 and correct it in float32 until
-            it meets the tolerance (the residual is then certified); False accepts a class on the
+        certify: Accept nothing on the device: every "mixed" class gets a float64 residual and
+            float32 corrections until a float64 residual meets the tolerance (the residual is
+            then certified); False accepts a class on the
             device when its float32 residual plus the measured margin (2e-6:
             native/cpu/gmres_control.h DEVICE_MARGIN; measured, not rigorous) is within the
             tolerance, and reports that sum as its residual.

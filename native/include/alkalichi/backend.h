@@ -26,7 +26,7 @@ typedef struct {
   const double *p_o, *q_o;         /* [n_odd][rank_oe], [rank_oe][n_even]: R[odd][even] = p_o q_o */
 } ak_system;
 typedef enum { AK_HOST = 0, AK_DEVICE = 3 /* 1 and 2 are retired */ } ak_memory;
-typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, each class accepted on a measured margin or certified in float64: the CUDA slab solve; its fine readout runs in float32 under it */ } ak_precision;
+typedef enum { AK_F64 = 0, AK_F32 = 1, AK_MIXED = 2 /* float32 arithmetic, each class accepted on a measured margin (from a float64 residual of its start where the tolerance is under that margin) or certified in float64: the CUDA slab solve; its fine readout runs in float32 under it */ } ak_precision;
 typedef enum { AK_OK = 0, AK_E_SHAPE = 1, AK_E_ALIGN = 2, AK_E_MEMORY = 3, AK_E_DEVICE = 4, AK_E_PLAN = 5, AK_E_LAPACK = 6, AK_E_ARG = 7, AK_E_CONVERGE = 8 /* AK_MIXED: above tolerance after its corrections */ } ak_status;
 typedef struct { void *stream; ak_memory memory; int32_t n_threads; ak_precision precision; double cond_max; } ak_context;
 /* status[v] of ak_poles and ak_table, per velocity class (N3):

@@ -83,6 +83,11 @@ inline std::optional<double> correction_bound(double residual, double size, doub
 // rule and three leave room for a slow one. Also bounds the correction passes of the radial solves
 // (metal/radial.cpp, cuda/radial.cu).
 constexpr int32_t MAX_CORRECTIONS = 3;
+// Residual a correction is solved to, over the tolerance. A correction that stops just under the
+// tolerance leaves noise that costs a trapped closure evaluations: 4.20 a slab near resonance at 1,
+// 2.57 at 0.1, 3.34 with a second float64 residual a class (means of five 100-slab marches at
+// 128^2, tolerance 3e-7, M3 Max, 2026-12-28).
+constexpr double CORRECTION_AIM = 0.1;
 
 // The factor s a class's float32 device problem is divided by: the device solves A x = b / s from
 // the start delta0 / s and delta = s x, so its vectors are O(1) whatever the slab's absolute drive.

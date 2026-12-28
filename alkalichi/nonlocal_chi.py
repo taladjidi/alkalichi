@@ -674,8 +674,9 @@ def chi_map(
     where a march repays the setup (WINDOW_SIZES); "cuda" the same in one call of the CUDA library
     (alkalichi.cuda.slab_solve, never picked by default): float32 GMRES, a class accepted on the
     GPU when its float32 residual plus a measured margin (not a rigorous bound) meets the
-    tolerance, else certified in float64 and corrected until it meets it
-    (alkalichi.cuda.configure(certify=True) certifies every class), or float32 alone under
+    tolerance, else given one float64 residual and float32 corrections until it meets it, a
+    correction being accepted by the same margin relative to the residual it corrects and to
+    its own size (alkalichi.cuda.configure(certify=True) accepts nothing on the GPU), or float32 alone under
     set_precision("float32"); "metal" in one call of the
     Metal library (alkalichi.metal.slab_solve, the default on the Mac from METAL_MIN_BOX_PIXELS
     box pixels (TRAPPED_METAL_MIN_BOX_PIXELS on a trapped medium) at a tolerance above

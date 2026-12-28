@@ -179,9 +179,11 @@ interpolates the drive between differences $(S_k - S_0) p_{th}$ formed in float6
 beam does not cancel it in float32: 2·10⁻⁶ covers the float32 error of that residual 1.32 times
 (largest r64 − r32 over 2280 one- and two-beam classes at 10 ground states, beam powers ×1 to ×10⁻⁵, 64² and 256²;
 `benchmarks/profiles/2026-12-05-chi-maps.md` "Device margin at g = 10"):
-measured, not a rigorous bound. Any other class (every class at a tolerance under
-3 × 10⁻⁶) has its residual formed again in float64 on the GPU and is corrected in float32
-until it meets `tolerance` (`RuntimeError` after three corrections). That float64 residual,
+measured, not a rigorous bound. Any other class has one residual $r$ formed in float64 on
+the GPU and is corrected in float32, a correction being accepted by the same margin relative
+to $|r|$ and to the correction's size, else judged by another float64 residual
+(`RuntimeError` if it still misses `tolerance`). At a tolerance under 3 × 10⁻⁶ every class
+goes that way, from its start and with no float32 drive solve. That float64 residual,
 like `"native"`'s, `"jax"`'s and `solver="float64"`, still forms the drive from $S$ and $S_0$,
 which cancels below about 10⁻⁵ of the table's first intensity node (relative error 2.7 × 10⁻⁵
 at 10⁻⁶ of it, 3 × 10⁻² at 10⁻⁹): there the float32 table solve is the more accurate one, and
@@ -189,7 +191,7 @@ the margin above was measured down to 10⁻⁴ W only. A weak beam marches as
 fast as a strong one: at 512² a slab takes 181 ms from 0.01 W to 10⁻⁴ W (185 ms at 5 W),
 where a drive formed in float32 sent 14 to 18 of the 19 classes to the float64 check (485 to
 1254 ms); at 256² 48 ms at every power (125 to 319 ms) (`bench_slab_march.py --power`).
-`alkalichi.cuda.configure(certify=True)` checks every class that way, so that
+`alkalichi.cuda.configure(certify=True)` accepts nothing on the GPU, so that
 `state.residual` is a float64 residual; under `set_precision("float32")` the float32 residual
 alone decides. Its slab times against `"native"` are in {ref}`slab-times`. Its $\chi$ is as close to
 a float64 solve at 10⁻⁸ as with every class checked: at most 1.5 × 10⁻⁵ of the light-induced
