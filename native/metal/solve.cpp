@@ -8,7 +8,11 @@
 // A class whose float32 residual (the one GMRES ended on: formed from its Krylov basis, or its
 // true one) passes device_bound is accepted on the device; any other has r = b - A delta formed in
 // float64 with one application of the CPU transport slab (slab.h), overlapped with the device's
-// next class, and gets correction solves if that check fails.
+// next class; the classes that fail that check get correction solves A M e = r / |r|, delta += |r|
+// M e in further passes over the lanes. A float64 state started at a tolerance the device margin
+// rules out (at most DEVICE_MARGIN) takes r of its start before the solve, so its first solve is
+// already that correction. A corrected float64 state is accepted by correction_bound, with no
+// second float64 residual.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,9 +20,11 @@
 #include <exception>
 #include <functional>
 #include <future>
+#include <numeric>
 #include <optional>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "checks.h"
@@ -101,6 +107,13 @@ constexpr int32_t LARGE_GRID_CHAINED_LANES = 1;
 // trips. 512^2 pixels, 189779 inverses: 389, 376 and 379 ms on 1, 4 and 8 threads, 386 on 16 (M3
 // Max).
 constexpr int32_t AHEAD_THREADS = 4;
+// Residual a correction is solved to, over the tolerance. A correction that stops just under the
+// tolerance leaves noise that costs a trapped closure evaluations: 4.20 a slab near resonance at 1,
+// 2.57 at 0.1, 3.34 with a second float64 residual a class (means of five 100-slab marches at
+// 128^2, tolerance 3e-7, M3 Max, 2026-12-28).
+constexpr double CORRECTION_AIM = 0.1;
+// Interleaved sums of norm_of: one 512-bit row of doubles, four NEON registers.
+constexpr int64_t NORM_SUMS = 8;
 
 std::mutex g_options_lock;
 ak_metal_options g_options{1, 0, 1.0, 0, 0};
@@ -117,7 +130,9 @@ struct Vectors {
     int32_t lane;              // its box (MetalSlab::box)
     int64_t n, groups, stride; // stride: dots per group, the basis's and w . w
     Buffer basis;              // [restart + 1][n] U_i
-    Buffer b, y, stored;
+    Buffer b[SLOTS]; // per slot: a class's right-hand side, a correction's written behind the class
+                     // before
+    Buffer y, stored;
     Buffer start[START_SLOTS]; // per slot: a class's initial over its device_scale, 0 when cold
     int32_t top;               // class_starts.h start_cap
     Buffer differences;        // [top][n] class_starts.h, over the next class's device_scale
@@ -149,7 +164,9 @@ struct Vectors {
         const auto f = sizeof(float), un = static_cast<std::size_t>(n);
         const auto ug = static_cast<std::size_t>(groups), us = static_cast<std::size_t>(stride);
         basis = shared_buffer(s.device, (us - 1) * un * f);
-        b = shared_buffer(s.device, un * f);
+        for (Buffer& d : b) {
+            d = shared_buffer(s.device, un * f);
+        }
         y = shared_buffer(s.device, un * f);
         stored = shared_buffer(s.device, un * f);
         for (Buffer& d : start) {
@@ -178,9 +195,10 @@ struct Vectors {
     }
     double bytes() const {
         double total = 0.0;
-        for (const Buffer* buffer : {&basis, &b, &y, &stored, &start[0], &start[1], &start[2],
-                                     &differences, &order, &delta[0], &delta[1], &partial, &norms,
-                                     &start_norms, &scales, &coeffs, &ahead, &host_c, &drive}) {
+        for (const Buffer* buffer :
+             {&basis,       &b[0],        &b[1],   &y,        &stored,   &start[0], &start[1],
+              &start[2],    &differences, &order,  &delta[0], &delta[1], &partial,  &norms,
+              &start_norms, &scales,      &coeffs, &ahead,    &host_c,   &drive}) {
             total += static_cast<double>(buffer->get()->length());
         }
         return total + exact[0].bytes() + exact[1].bytes();
@@ -332,7 +350,7 @@ void encode_copy(Batch& batch, const MetalSlab& s, MTL::Buffer* in, MTL::Buffer*
 }
 
 // b = m G * [m (S - S0) p_th] of class v.
-void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v) {
+void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v, MTL::Buffer* b) {
     MTL::ComputeCommandEncoder* e = batch.encoder();
     const Geo geo = geometry(s, v);
     const uint32_t keep = 0;
@@ -350,7 +368,7 @@ void encode_rhs(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v)
     e->setBuffer(s.packed_of.get(), 0, 1);
     e->setBuffer(vec.stored.get(), 0, 2); // unread
     e->setBuffer(s.box[vec.lane].get(), 0, 3);
-    e->setBuffer(vec.b.get(), 0, 4);
+    e->setBuffer(b, 0, 4);
     e->setBytes(&keep, sizeof(keep), 5);
     e->setBuffer(s.pixel_order.get(), 0, 6);
     dispatch_pixels(batch, s, s.kernels->drain.get());
@@ -417,7 +435,7 @@ void encode_warm(Batch& batch, const MetalSlab& s, const Vectors& vec, int64_t v
 }
 
 // The device side of gmres_control.h for class v on vec's lane, at its `turn`: delta = M y.
-// `drive`: b is class v's right-hand side; else the host wrote b (a correction solve).
+// `drive`: the device forms b, class v's right-hand side; else the host wrote it (a correction).
 class DeviceClass {
   public:
     DeviceClass(const MetalSlab& s, Vectors& vec, Tally& tally, int64_t v, const Turn& turn,
@@ -501,6 +519,7 @@ class DeviceClass {
   protected:
     std::size_t at(int64_t i) const { return static_cast<std::size_t>(i * vec_.n) * sizeof(float); }
     MTL::Buffer* delta() const { return vec_.delta[turn_.solved % SLOTS].get(); }
+    MTL::Buffer* rhs() const { return vec_.b[turn_.solved % SLOTS].get(); }
     const DeviceInverses& exact() const {
         return vec_.exact[static_cast<std::size_t>(turn_.solved % SLOTS)];
     }
@@ -518,9 +537,9 @@ class DeviceClass {
     // in start_norms and scales[0] = sign / |U_0|.
     void encode_start(Batch& batch, bool warm) {
         if (drive_) {
-            encode_rhs(batch, s_, vec_, v_);
+            encode_rhs(batch, s_, vec_, v_, rhs());
         }
-        MTL::Buffer* b = vec_.b.get();
+        MTL::Buffer* b = rhs();
         if (warm) {
             advance(batch);
             encode_warm(batch, s_, vec_, v_, exact(),
@@ -540,7 +559,7 @@ class DeviceClass {
     void encode_residual(Batch& batch, MTL::Buffer* norms) {
         encode_operator(batch, s_, v_, exact(), vec_.y.get(), 0, 1.0f, delta(), 0, vec_.basis.get(),
                         0, vec_.lane);
-        encode_update(batch, s_, vec_, vec_.b.get(), vec_.host_c.get(),
+        encode_update(batch, s_, vec_, rhs(), vec_.host_c.get(),
                       C_ONE * vec_.stride * sizeof(float), vec_.basis.get(), 0, 1, false, norms);
         ++tally_.calls;
     }
@@ -745,10 +764,9 @@ template <typename T> struct Start {
 
 // Chunk c of out = sum_k c_k terms[k][at + i] / scale (0 without terms) over n elements: summed in
 // float64 and rounded to the state's T, as a start of that one array would be, then divided and
-// rounded to float32 (a single term of coefficient 1 and scale 1 narrowed or copied exactly).
-template <typename T>
-void start_chunk(const Start<T>& start, int64_t at, double scale, float* out, int64_t n,
-                 int64_t c) {
+// rounded to Out (a single term of coefficient 1 and scale 1 narrowed or copied exactly).
+template <typename T, typename Out>
+void start_chunk(const Start<T>& start, int64_t at, double scale, Out* out, int64_t n, int64_t c) {
     const int64_t end = std::min(n, (c + 1) * CONVERT_CHUNK);
     double sum[START_BLOCK];
     for (int64_t begin = c * CONVERT_CHUNK; begin < end; begin += START_BLOCK) {
@@ -762,15 +780,14 @@ void start_chunk(const Start<T>& start, int64_t at, double scale, float* out, in
             }
         }
         for (int64_t i = 0; i < size; ++i) {
-            out[begin + i] =
-                static_cast<float>(static_cast<double>(static_cast<T>(sum[i])) / scale);
+            out[begin + i] = static_cast<Out>(static_cast<double>(static_cast<T>(sum[i])) / scale);
         }
     }
 }
 
 // The start of class v (its n elements at v n) over `scale` (device_scale) into out, on `threads`.
-template <typename T>
-void form_start(const Start<T>& start, int64_t v, double scale, float* out, int64_t n,
+template <typename T, typename Out>
+void form_start(const Start<T>& start, int64_t v, double scale, Out* out, int64_t n,
                 int32_t threads) {
     parallel_for(convert_chunks(n), threads, 1, [&start, v, scale, out, n](int64_t c, int32_t) {
         start_chunk(start, v * n, scale, out, n, c);
@@ -912,17 +929,26 @@ template <typename T> struct ChiSum {
     }
 };
 
-// A class whose float64 check failed: its r and reference, for the correction solves.
-struct Failed {
+// What a lane solves for: a class's own drive from its start, both formed in float32 (DRIVE), or a
+// correction of the float64 solution, A M e = r / |r| and delta += |r| M e, with r = b - A delta
+// formed in float64: the start's, before the solve (START), or a failed check's (FAILED).
+enum class Rhs { DRIVE, START, FAILED };
+
+// A class for a lane to solve. FAILED: r / |r| of its check, dropped once on the device.
+struct Task {
     int64_t v;
-    std::vector<double> r;
-    double reference, r_norm;
+    std::vector<float> rhs{};
+    double r_norm = 0.0; // |r| of a correction
 };
 
-// A class off its lane: its float32 solution over its device_scale, held until it is widened.
+// A class off its lane: its float32 solution over `scale`, held until it is widened, added to the
+// float64 solution if `add`; `bound`: the residual it is accepted with, NaN to check it.
 struct Solved {
     int64_t v;
     const float* delta;
+    double scale;
+    bool add;
+    double bound;
 };
 
 // The float64 check of a solve, on `threads`: per class, r = b - A delta with one application of
@@ -941,17 +967,20 @@ template <typename T> struct Checker {
     double tau;                    // the dwell time, s
     std::vector<double> reference; // [V] tau |m (S - S0) p_th| times 1 - TAU_MARGIN (reference_of)
     std::vector<double> residual;  // [V]
-    std::vector<double> device;    // [V] device_bound of the class, NaN: checked in float64
     std::vector<double> partial;   // per conversion chunk: sum of r^2
-    std::vector<Failed> failed;
-    ChiSum<T>& chi; // each class once final, while no class before it failed
+    std::vector<Task> failed;
+    std::vector<char> final; // [V] accepted, or checked within the tolerance
+    ChiSum<T>& chi;          // each class once final with every class before it
+    std::mutex scratch;      // u, out and partial: a lane's START residual or a check
     int64_t checks = 0;
     double check_ms = 0.0, convert_ms = 0.0;
+    double start_ms = 0.0; // of the START residuals, under `scratch`
     // overlap: the lanes post solved classes, the checker reports widened ones
     std::mutex lock;
     std::condition_variable changed;
     std::vector<Solved> posted;
-    std::vector<char> widened; // [V] the solution is in `deviation`
+    std::size_t expected = 0;  // classes the lanes post in this pass
+    std::vector<char> widened; // [V] the pass's solution is in `deviation`
     bool stop = false;
     std::exception_ptr error;
 
@@ -960,8 +989,16 @@ template <typename T> struct Checker {
         : s(s_), vec(vec_), u(vec_.u), out(vec_.out), deviation(deviation_), table(table_),
           tolerance(tolerance_), threads(threads_), tau(tau_),
           reference(static_cast<std::size_t>(s_.n_velocity), 0.0), residual(reference.size(), 0.0),
-          device(reference.size(), NAN), partial(static_cast<std::size_t>(convert_chunks(vec.n))),
+          partial(static_cast<std::size_t>(convert_chunks(vec.n))), final(reference.size(), 0),
           chi(chi_), widened(reference.size(), 0) {}
+
+    // Before a pass of `count` classes over the lanes.
+    void expect(std::size_t count) {
+        posted.clear();
+        expected = count;
+        std::fill(widened.begin(), widened.end(), 0);
+        stop = false;
+    }
 
     // reference[v] = tau |m (S - S0) p_th| (1 - TAU_MARGIN) of class v on `n_threads`, the drive by
     // slab_pixel.h as the CPU's residual pass (native/cpu/slab_operator.cpp add_drive), summed per
@@ -1018,7 +1055,7 @@ template <typename T> struct Checker {
         }
     }
 
-    // out = r = b - A deviation[v] (one CPU application); returns |r|.
+    // out = r = b - A deviation[v] (one CPU application); returns |r|. Under `scratch`.
     double true_residual(int64_t v) {
         parallel_for(s.box_x, threads, CHECK_ROWS,
                      [this, v](int64_t x, int32_t) { transport_input(v, x); });
@@ -1042,46 +1079,71 @@ template <typename T> struct Checker {
         return std::sqrt(sum);
     }
 
-    // Class v's residual in float64; a class above the tolerance joins `failed`.
+    // rhs = out / r_norm in float32.
+    void narrow_residual(double r_norm, float* rhs) {
+        const Start<double> r{{out.data()}, {1.0}, 1};
+        form_start(r, 0, r_norm, rhs, vec.n, threads);
+    }
+
+    // Class v's start x0 into `deviation` and its r0 / |r0| into rhs; returns |r0|. A start whose
+    // residual exceeds the reference is dropped for x0 = 0, as gmres_class does.
+    double start_residual(const Start<T>& start, int64_t v, float* rhs) {
+        T* x = deviation + v * vec.n;
+        form_start(start, v, 1.0, x, vec.n, threads);
+        std::lock_guard<std::mutex> hold(scratch);
+        const double started = now_ms();
+        double r_norm = true_residual(v);
+        if (r_norm > reference[static_cast<std::size_t>(v)]) {
+            form_start(Start<T>{}, v, 1.0, x, vec.n, threads);
+            r_norm = true_residual(v);
+        }
+        narrow_residual(r_norm, rhs);
+        start_ms += now_ms() - started;
+        return r_norm;
+    }
+
+    // Class v's residual in float64; a class above the tolerance joins `failed`, else it is final.
     void check_on_host(int64_t v) {
-        const double b = reference[static_cast<std::size_t>(v)], r_norm = true_residual(v);
+        const auto at = static_cast<std::size_t>(v);
+        std::lock_guard<std::mutex> hold(scratch);
+        const double b = reference[at], r_norm = true_residual(v);
         const double relative =
             b > 0.0 ? r_norm / b : (r_norm == 0.0 ? 0.0 : INFINITY); // NaN fails
-        residual[static_cast<std::size_t>(v)] = relative;
+        residual[at] = relative;
         if (relative > tolerance && b > 0.0) {
-            failed.push_back({v, out, b, r_norm});
+            failed.push_back({v, std::vector<float>(static_cast<std::size_t>(vec.n)), r_norm});
+            narrow_residual(r_norm, failed.back().rhs.data());
+        } else {
+            final[at] = 1;
         }
     }
 
     // A class: the widened solution (then marked so), its residual (r too when checked here), then
-    // the chi of the classes that are final with every class before them (none failed).
+    // the chi of the classes that are final with every class before them.
     void check(const Solved& solved) {
         const double started = now_ms();
-        const int64_t v = solved.v;
-        widen(solved.delta, deviation + v * vec.n, vec.n, threads, false,
-              device_scale(reference[static_cast<std::size_t>(v)]));
+        const auto v = static_cast<std::size_t>(solved.v);
+        widen(solved.delta, deviation + solved.v * vec.n, vec.n, threads, solved.add, solved.scale);
         convert_ms += now_ms() - started;
         {
             std::lock_guard<std::mutex> hold(lock);
-            widened[static_cast<std::size_t>(v)] = 1;
+            widened[v] = 1;
         }
         changed.notify_all();
-        const double bound = device[static_cast<std::size_t>(v)];
-        if (!std::isnan(bound)) {
-            residual[static_cast<std::size_t>(v)] = bound; // accepted on the device
+        if (std::isnan(solved.bound)) {
+            check_on_host(solved.v);
         } else {
-            check_on_host(v);
+            residual[v] = solved.bound; // accepted on the device
+            final[v] = 1;
         }
         check_ms += now_ms() - started;
-        if (failed.empty()) {
-            chi.through(std::find(widened.begin() + chi.read, widened.end(), 0) - widened.begin());
-        }
+        chi.through(std::find(final.begin() + chi.read, final.end(), 0) - final.begin());
     }
 
     // The checker thread: every class as the lanes post it.
     void loop() {
         try {
-            for (std::size_t next = 0; next < widened.size(); ++next) {
+            for (std::size_t next = 0; next < expected; ++next) {
                 Solved solved{};
                 {
                     std::unique_lock<std::mutex> hold(lock);
@@ -1143,7 +1205,7 @@ template <typename T> class CheckThread {
         if (thread_.joinable()) {
             {
                 std::lock_guard<std::mutex> hold(c_.lock);
-                c_.stop = c_.posted.size() < c_.widened.size(); // unwinding: no class to wait for
+                c_.stop = c_.posted.size() < c_.expected; // unwinding: no class to wait for
             }
             c_.changed.notify_all();
             thread_.join();
@@ -1155,52 +1217,26 @@ template <typename T> class CheckThread {
     std::thread thread_;
 };
 
-// Correction solves of a failed class on lane 0, slot 0: A M e = r / |r| to tolerance
-// reference / |r|, delta += |r| M e. A class still above the tolerance after
-// MAX_CORRECTIONS keeps its residual: ak_slab_solve reports it (metal.h worst_class) and
-// alkalichi.metal.slab_solve raises. A float32 state is checked as rounded.
-template <typename T>
-void refine(const MetalSlab& s, Vectors& vec, Tally& tally, Checker<T>& checker, Failed& f,
-            const ak_slab_problem& p, float tau, int64_t& refinements) {
-    double r_norm = f.r_norm;
-    prepare_inverses(s, vec, f.v, 0, checker.tau, checker.threads);
-    for (int32_t pass = 0; pass < MAX_CORRECTIONS && r_norm > p.tolerance * f.reference; ++pass) {
-        float* rhs = host<float>(vec.b);
-        for (int64_t i = 0; i < vec.n; ++i) {
-            rhs[i] = static_cast<float>(f.r[static_cast<std::size_t>(i)] / r_norm);
-        }
-        DeviceClass ops(s, vec, tally, f.v, Turn{}, false, tau);
-        gmres_class(ops, std::max(p.tolerance * f.reference / r_norm, GMRES_FLOAT_FLOOR), 1.0,
-                    p.restart, p.max_restarts, false); // |b| = 1
-        ++refinements;
-        widen(host<float>(vec.delta[0]), checker.deviation + f.v * vec.n, vec.n, checker.threads,
-              true, r_norm);
-        r_norm = checker.true_residual(f.v);
-        f.r = checker.out;
-    }
-    checker.residual[static_cast<std::size_t>(f.v)] = r_norm / f.reference;
-}
-
-// One lane: classes v = first, first + step, ... < end solved in float32 on its Vectors, each
-// started from the ones before it if `chained`, then posted to the checker thread (or checked here
-// when not overlapped).
+// One lane: its classes solved in float32 on its Vectors, each started from the ones before it if
+// `chained`, then posted to the checker thread (or checked here when not overlapped).
 template <typename T> struct Lane {
     const MetalSlab& s;
     const ak_slab_problem& p;
     const Start<T>& start;
     Vectors& vec;
     Checker<T>& checker;
-    int64_t first, step, end;
+    std::vector<Task> tasks;
+    Rhs rhs;
     bool chained;
     int32_t threads;
     bool overlap;
     float tau;
-    double inner; // float32 stopping tolerance, reference units
-    bool accepts; // device acceptance on (device_threshold positive)
+    double inner_scale; // float32 stopping tolerance over its aim
+    bool accepts;       // on the float32 residual and its margin; else every class is checked
     Tally tally{};
     int64_t formed = 0;
     double exposed_ms = 0.0, convert_ms = 0.0, solve_ms = 0.0;
-    double table_ms = 0.0; // its classes' references and float32 drive tables
+    double table_ms = 0.0; // its classes' references, inverses and float32 drive tables
 };
 
 // Class v's float32 drive table D_k / s into the lane's drive (s = device_scale of its reference).
@@ -1214,32 +1250,112 @@ template <typename T> void narrow_drive(Lane<T>& lane, int64_t v, double scale) 
     }
 }
 
-// Class v's reference (Checker::reference_of), its pixel inverses and, divided by its device_scale,
-// its drive table and its start, into the lane's slots of its turn; the start's forming counts in
-// convert_ms, the rest in table_ms. Runs on the lane's thread for its first class, then on its own
-// thread while the lane's previous class is on the device (whose drive rows and slots it does not
-// touch).
-template <typename T> void prepare_class(Lane<T>& lane, int64_t v, int64_t turn) {
-    const double tabling = now_ms();
-    lane.checker.reference_of(v, lane.threads);
+// The class of `turn` of a DRIVE lane divided by its device_scale: its drive table and its start.
+template <typename T> void prepare_drive(Lane<T>& lane, int64_t turn) {
+    const int64_t v = lane.tasks[static_cast<std::size_t>(turn)].v;
     const double scale = device_scale(lane.checker.reference[static_cast<std::size_t>(v)]);
     narrow_drive(lane, v, scale);
-    prepare_inverses(lane.s, lane.vec, v, turn % SLOTS, lane.checker.tau,
-                     turn > 0 ? std::min(lane.threads, AHEAD_THREADS) : lane.threads);
     const double converting = now_ms();
-    lane.table_ms += converting - tabling;
     form_start(lane.start, v, scale, host<float>(lane.vec.start[turn % START_SLOTS]), lane.vec.n,
                lane.threads);
     lane.convert_ms += now_ms() - converting;
 }
 
-// Class v's GMRES with the operations of `Ops` (DeviceClass or PipelinedClass), its reference
-// relative to its device_scale.
-template <class Ops, typename T>
-GmresResult solve_class(Lane<T>& lane, int64_t v, const Turn& turn, double reference) {
-    Ops ops(lane.s, lane.vec, lane.tally, v, turn, true, lane.tau);
-    return gmres_class(ops, lane.inner, reference, lane.p.restart, lane.p.max_restarts,
-                       !turn.cold || turn.solved > 0);
+// The class of `turn`: its reference (Checker::reference_of), its pixel inverses and its right-hand
+// side, into the lane's slots of the turn. Runs on the lane's thread for its first class, then on
+// its own thread while the lane's previous class is on the device (whose drive rows and slots it
+// does not touch).
+template <typename T> void prepare_class(Lane<T>& lane, int64_t turn) {
+    const double tabling = now_ms(), converted = lane.convert_ms;
+    Task& task = lane.tasks[static_cast<std::size_t>(turn)];
+    float* b = host<float>(lane.vec.b[turn % SLOTS]);
+    prepare_inverses(lane.s, lane.vec, task.v, turn % SLOTS, lane.checker.tau,
+                     turn > 0 ? std::min(lane.threads, AHEAD_THREADS) : lane.threads);
+    double residual_ms = 0.0;
+    switch (lane.rhs) {
+    case Rhs::DRIVE:
+        lane.checker.reference_of(task.v, lane.threads);
+        prepare_drive(lane, turn);
+        break;
+    case Rhs::START: {
+        lane.checker.reference_of(task.v, lane.threads);
+        const double residual = now_ms();
+        task.r_norm = lane.checker.start_residual(lane.start, task.v, b);
+        residual_ms = now_ms() - residual;
+        break;
+    }
+    case Rhs::FAILED:
+        std::copy(task.rhs.begin(), task.rhs.end(), b);
+        task.rhs = {};
+        break;
+    }
+    lane.table_ms += now_ms() - tabling - residual_ms - (lane.convert_ms - converted);
+}
+
+// GMRES for the class of `turn` with the operations of `Ops` (DeviceClass or PipelinedClass), its
+// reference relative to its device_scale; `last`: that of the class before.
+template <class Ops, typename T> Solved solve_drive(Lane<T>& lane, int64_t turn, double& last) {
+    const int64_t v = lane.tasks[static_cast<std::size_t>(turn)].v;
+    const double unscaled = lane.checker.reference[static_cast<std::size_t>(v)];
+    const double scale = device_scale(unscaled);
+    const double reference = unscaled / scale; // in [1, 2), 0 or NaN
+    const bool cold = lane.start.count == 0;
+    const double aim = lane.p.tolerance - (lane.accepts ? DEVICE_MARGIN : 0.0);
+    Ops ops(lane.s, lane.vec, lane.tally, v,
+            Turn{turn, lane.chained, static_cast<float>(last / scale), cold}, true, lane.tau);
+    const GmresResult result =
+        gmres_class(ops, std::max(aim * lane.inner_scale, GMRES_FLOAT_FLOOR), reference,
+                    lane.p.restart, lane.p.max_restarts, !cold || turn > 0);
+    last = scale;
+    lane.formed += result.formed ? 1 : 0;
+    return {v, host<float>(lane.vec.delta[turn % SLOTS]), scale, false,
+            device_bound(result.residual, reference, lane.accepts, lane.p.tolerance).value_or(NAN)};
+}
+
+// |x| of [n] floats, summed in float64 over NORM_SUMS interleaved sums, which vectorise.
+double norm_of(const float* x, int64_t n) {
+    std::array<double, NORM_SUMS> sums{};
+    const int64_t whole = n - n % NORM_SUMS;
+    for (int64_t at = 0; at < whole; at += NORM_SUMS) {
+        for (int64_t k = 0; k < NORM_SUMS; ++k) {
+            sums[static_cast<std::size_t>(k)] += static_cast<double>(x[at + k]) * x[at + k];
+        }
+    }
+    double total = 0.0;
+    for (int64_t at = whole; at < n; ++at) {
+        total += static_cast<double>(x[at]) * x[at];
+    }
+    return std::sqrt(std::accumulate(sums.begin(), sums.end(), total));
+}
+
+// The correction of the class of `turn`: A M e = r / |r|, delta += |r| M e.
+template <typename T> Solved solve_correction(Lane<T>& lane, int64_t turn) {
+    const Task& task = lane.tasks[static_cast<std::size_t>(turn)];
+    const double reference = lane.checker.reference[static_cast<std::size_t>(task.v)];
+    const float* delta = host<float>(lane.vec.delta[turn % SLOTS]);
+    DeviceClass ops(lane.s, lane.vec, lane.tally, task.v, Turn{turn}, false, lane.tau);
+    if (task.r_norm <= lane.p.tolerance * reference) { // the start meets it
+        ops.zero_delta();
+        return {task.v, delta, 0.0, true, reference > 0.0 ? task.r_norm / reference : 0.0};
+    }
+    const double aim = CORRECTION_AIM * lane.p.tolerance * reference / task.r_norm -
+                       (lane.accepts ? DEVICE_MARGIN : 0.0);
+    const GmresResult result = gmres_class(ops, std::max(aim, GMRES_FLOAT_FLOOR), 1.0,
+                                           lane.p.restart, lane.p.max_restarts, false); // |b| = 1
+    const double bound = correction_bound(result.residual, norm_of(delta, lane.vec.n), task.r_norm,
+                                          reference, lane.accepts, lane.p.tolerance)
+                             .value_or(NAN);
+    return {task.v, delta, task.r_norm, true, bound};
+}
+
+template <typename T> Solved solve_task(Lane<T>& lane, int64_t turn, double& last) {
+    if (lane.rhs != Rhs::DRIVE) {
+        return solve_correction(lane, turn);
+    } else if (lane.accepts && lane.p.restart <= PIPELINED_RESTART) {
+        return solve_drive<PipelinedClass>(lane, turn, last);
+    } else {
+        return solve_drive<DeviceClass>(lane, turn, last);
+    }
 }
 
 // Runs a lane: its classes, each prepared during the one before it; an exception stops the
@@ -1248,37 +1364,28 @@ template <typename T> void run_lane(Lane<T>& lane) noexcept {
     try {
         std::future<void> next; // the lane's next class, prepared on its own thread
         *host<uint32_t>(lane.vec.order) = 0;
-        double last = 1.0; // the last class's device_scale
-        for (int64_t v = lane.first; v < lane.end; v += lane.step) {
-            const int64_t turn = (v - lane.first) / lane.step;
+        double last = 1.0; // the last class's scale
+        const auto count = static_cast<int64_t>(lane.tasks.size());
+        for (int64_t turn = 0; turn < count; ++turn) {
             if (lane.overlap && turn >= SLOTS) {
-                lane.exposed_ms += lane.checker.wait_widened(v - SLOTS * lane.step);
+                lane.exposed_ms +=
+                    lane.checker.wait_widened(lane.tasks[static_cast<std::size_t>(turn - SLOTS)].v);
             }
+            const double preparing = now_ms();
             if (next.valid()) {
                 next.get();
             } else {
-                prepare_class(lane, v, 0); // the lane's first class
+                prepare_class(lane, 0); // the lane's first class
             }
-            if (v + lane.step < lane.end) {
-                next = std::async(std::launch::async, prepare_class<T>, std::ref(lane),
-                                  v + lane.step, turn + 1);
+            if (lane.rhs == Rhs::START) { // it waits for a float64 residual
+                lane.exposed_ms += now_ms() - preparing;
+            }
+            if (turn + 1 < count) {
+                next = std::async(std::launch::async, prepare_class<T>, std::ref(lane), turn + 1);
             }
             const double solving = now_ms();
-            const double unscaled = lane.checker.reference[static_cast<std::size_t>(v)];
-            const double scale = device_scale(unscaled);
-            const double reference = unscaled / scale; // in [1, 2), 0 or NaN
-            const Turn at{turn, lane.chained, static_cast<float>(last / scale),
-                          lane.start.count == 0};
-            const GmresResult result = lane.accepts && lane.p.restart <= PIPELINED_RESTART
-                                           ? solve_class<PipelinedClass>(lane, v, at, reference)
-                                           : solve_class<DeviceClass>(lane, v, at, reference);
-            last = scale;
-            lane.checker.device[static_cast<std::size_t>(v)] =
-                device_bound(result.residual, reference, lane.accepts, lane.p.tolerance)
-                    .value_or(NAN);
+            const Solved solved = solve_task(lane, turn, last);
             lane.solve_ms += now_ms() - solving;
-            lane.formed += result.formed ? 1 : 0;
-            const Solved solved{v, host<float>(lane.vec.delta[turn % SLOTS])};
             if (lane.overlap) {
                 lane.checker.post(solved);
             } else {
@@ -1319,12 +1426,6 @@ int32_t solve_lanes(const MetalSlab& s, const ak_metal_options& opt, bool chaine
     return opt.overlap != 0 ? static_cast<int32_t>(std::min<int64_t>(chosen, s.n_velocity)) : 1;
 }
 
-// The float32 GMRES target (reference units): tolerance - DEVICE_MARGIN, or -1 (device acceptance
-// off: every class checked) with host_check or a tolerance at or below the margin.
-double device_threshold(const ak_metal_options& opt, double tolerance) {
-    return opt.host_check == 0 && tolerance > DEVICE_MARGIN ? tolerance - DEVICE_MARGIN : -1.0;
-}
-
 // Runs the lanes (lane 0 on this thread) and, overlapped, the checker on its own; returns the ms
 // waited for the checker after the lanes; rethrows the first failure.
 template <typename T>
@@ -1352,28 +1453,35 @@ double run_lanes(std::vector<Lane<T>>& work, Checker<T>& checker, bool overlap) 
     }
 }
 
-// The lanes' tallies, summed; exposed_ms is the longest lane wait for a slot.
+// The passes' tallies, summed over their lanes; host_ms over a pass's lanes is their mean,
+// exposed_ms its longest lane wait (for a slot or a START residual) and the wait for its last
+// check.
 struct Totals {
+    int32_t lanes = 0; // of the widest pass
     double gpu_ms = 0.0, host_ms = 0.0, exposed_ms = 0.0, convert_ms = 0.0, bytes = 0.0;
     double table_ms = 0.0;
     int64_t trips = DWELL_TRIPS, calls = 0, moved = 0, formed = 0;
 };
 
-template <typename T> Totals lane_totals(const std::vector<Lane<T>>& work) {
-    Totals t;
-    for (const Lane<T>& lane : work) {
+template <typename T> void add_pass(Totals& t, std::vector<Lane<T>>& work, double waited_ms) {
+    double exposed_ms = 0.0, bytes = 0.0;
+    for (Lane<T>& lane : work) {
+        harvest(lane.tally);
+        exposed_ms = std::max(exposed_ms, lane.exposed_ms);
+        bytes += lane.vec.bytes();
         t.formed += lane.formed;
-        t.exposed_ms = std::max(t.exposed_ms, lane.exposed_ms);
         t.convert_ms += lane.convert_ms;
         t.table_ms += lane.table_ms;
         t.gpu_ms += lane.tally.gpu_ms;
-        t.host_ms += std::max(0.0, lane.solve_ms - lane.tally.gpu_ms);
+        t.host_ms +=
+            std::max(0.0, lane.solve_ms - lane.tally.gpu_ms) / static_cast<double>(work.size());
         t.trips += lane.tally.trips;
         t.calls += lane.tally.calls;
         t.moved += lane.tally.moved;
-        t.bytes += lane.vec.bytes();
     }
-    return t;
+    t.lanes = std::max(t.lanes, static_cast<int32_t>(work.size()));
+    t.bytes = std::max(t.bytes, bytes);
+    t.exposed_ms += exposed_ms + waited_ms;
 }
 
 // Shared-storage bytes of the slab's own buffers, the boxes of the `lanes` lanes included.
@@ -1443,9 +1551,61 @@ void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
     s.stats.worst_class = worst;
 }
 
-// Every class on the lanes (or the radial solve), the checks and the chi of each class once final,
-// the corrections, then the chi of the classes from the first corrected one on; the slab's lock is
-// held. T: the state's float or double (ctx.precision AK_F32 or AK_F64).
+// What a solve's first pass solves for: the correction of a float64 state's start when the
+// tolerance is out of the device margin's reach (the float32 solution of the drive would fail its
+// check), else the drive.
+template <typename T>
+Rhs first_rhs(const ak_metal_options& opt, const Start<T>& start, double tolerance) {
+    const bool correct = std::is_same_v<T, double> && start.count > 0 && opt.host_check == 0 &&
+                         tolerance <= DEVICE_MARGIN;
+    return correct ? Rhs::START : Rhs::DRIVE;
+}
+
+// One pass over the lanes: every task solved, then accepted or checked (the misses to
+// checker.failed).
+template <typename T>
+void run_pass(MetalSlab& s, const ak_metal_options& opt, const ak_slab_problem& p,
+              const Start<T>& start, Checker<T>& checker, std::vector<Task> tasks, Rhs rhs,
+              int32_t threads, Totals& totals) {
+    const double started = now_ms();
+    const bool overlap = opt.overlap != 0, drive = rhs == Rhs::DRIVE;
+    const bool chained = drive && start.count < EXTRAPOLATED_TERMS;
+    const auto count = static_cast<int64_t>(tasks.size());
+    const auto lanes = static_cast<int32_t>(std::min<int64_t>(solve_lanes(s, opt, chained), count));
+    // a correction is added in float64: a float32 state, which rounds it, is checked as stored
+    const bool accepts =
+        opt.host_check == 0 && (drive ? p.tolerance > DEVICE_MARGIN : std::is_same_v<T, double>);
+    checker.expect(tasks.size());
+    std::vector<Lane<T>> work;
+    for (int32_t lane = 0; lane < lanes; ++lane) {
+        work.push_back({s,
+                        p,
+                        start,
+                        lane_vectors(s, p.restart, lane),
+                        checker,
+                        {},
+                        rhs,
+                        chained,
+                        threads,
+                        overlap,
+                        static_cast<float>(checker.tau),
+                        opt.inner_scale,
+                        accepts});
+    }
+    for (int64_t i = 0; i < count; ++i) {
+        // consecutive classes to a chained lane, as neighbours start each other best; else in turn
+        const int64_t lane = chained ? ((i + 1) * lanes - 1) / count : i % lanes;
+        work[static_cast<std::size_t>(lane)].tasks.push_back(
+            std::move(tasks[static_cast<std::size_t>(i)]));
+    }
+    totals.table_ms += now_ms() - started; // new lanes' vectors
+    const double waited_ms = run_lanes(work, checker, overlap);
+    add_pass(totals, work, waited_ms);
+}
+
+// The first pass over every class (or the radial solve), then the correction passes over the
+// classes that failed their check, chi summed behind them; the slab's lock is held. T: the state's
+// float or double (ctx.precision AK_F32 or AK_F64).
 template <typename T>
 void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const Start<T>& start,
            T* deviation, double* chi, ak_slab_report& report) {
@@ -1453,9 +1613,6 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const ak_metal_options opt = options();
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const int32_t check_threads = opt.check_threads > 0 ? opt.check_threads : threads;
-    const bool overlap = opt.overlap != 0;
-    const bool chained = start.count < EXTRAPOLATED_TERMS;
-    const int32_t lanes = solve_lanes(s, opt, chained);
     const std::vector<double>& table = slab_drives(s, p.thermal);
     // tau of the drive map (two axes): it needs the lookup first; term weights take I's
     if (s.n_defect > 1 && !s.weights) {
@@ -1472,37 +1629,24 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         }
         return solve_radial(s, p, start, table.data(), threads, started, deviation, chi, report);
     }
-    std::array<Vectors*, AK_METAL_LANES> vectors{};
-    for (int32_t lane = 0; lane < lanes; ++lane) {
-        vectors[lane] = &lane_vectors(s, p.restart, lane);
-    }
     ChiSum<T> sum{s, p, deviation, chi, threads};
-    Checker<T> checker(s, *vectors[0], table.data(), deviation, p.tolerance, check_threads,
-                       report.tau, sum);
-    const auto tau = static_cast<float>(report.tau);
-    const double accept = device_threshold(opt, p.tolerance);
-    const double inner =
-        std::max((accept > 0.0 ? accept : p.tolerance) * opt.inner_scale, GMRES_FLOAT_FLOOR);
-    std::vector<Lane<T>> work;
-    for (int32_t lane = 0; lane < lanes; ++lane) {
-        // consecutive classes to a chained lane, as neighbours start each other best; else in turn
-        const int64_t first = chained ? s.n_velocity * lane / lanes : lane;
-        const int64_t end = chained ? s.n_velocity * (lane + 1) / lanes : s.n_velocity;
-        work.push_back({s, p, start, *vectors[lane], checker, first, chained ? 1 : lanes, end,
-                        chained, threads, overlap, tau, inner, accept > 0.0});
+    Checker<T> checker(s, lane_vectors(s, p.restart, 0), table.data(), deviation, p.tolerance,
+                       check_threads, report.tau, sum);
+    std::vector<Task> tasks;
+    for (int64_t v = 0; v < s.n_velocity; ++v) {
+        tasks.push_back({v});
     }
     const double setup_ms = now_ms() - started;
-    const double waited_ms = run_lanes(work, checker, overlap), refining = now_ms();
+    Totals t;
+    run_pass(s, opt, p, start, checker, std::move(tasks), first_rhs(opt, start, p.tolerance),
+             threads, t);
     int64_t refinements = 0;
-    for (Failed& f : checker.failed) {
-        refine(s, *vectors[0], work[0].tally, checker, f, p, tau, refinements);
+    for (int pass = 0; pass < AK_METAL_REFINEMENTS && !checker.failed.empty(); ++pass) {
+        std::vector<Task> failed = std::exchange(checker.failed, {});
+        refinements += std::ssize(failed);
+        run_pass(s, opt, p, start, checker, std::move(failed), Rhs::FAILED, threads, t);
     }
-    const double refined_ms = now_ms() - refining;
-    for (Lane<T>& lane : work) {
-        harvest(lane.tally);
-    }
-    const Totals t = lane_totals(work);
-    const double exposed_ms = waited_ms + refined_ms + t.exposed_ms;
+    const double check_ms = checker.check_ms + checker.start_ms;
     const double convert_ms = checker.convert_ms + t.convert_ms;
     const int64_t worst = worst_class(checker.residual);
     report.residual = checker.residual[static_cast<std::size_t>(worst)];
@@ -1511,15 +1655,15 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     report.stage_ms[STAGE_READOUT] = now_ms() - reading;
     report.formed_classes = t.formed;
     report.operator_calls = t.calls;
-    report.sweep_bytes = t.moved * vectors[0]->n * static_cast<int64_t>(sizeof(float));
+    report.sweep_bytes = t.moved * checker.vec.n * static_cast<int64_t>(sizeof(float));
     report.stage_ms[STAGE_GPU] = t.gpu_ms;
-    report.stage_ms[STAGE_HOST] = t.host_ms / lanes;
-    report.stage_ms[STAGE_CHECK] = checker.check_ms;
-    report.stage_ms[STAGE_EXPOSED] = exposed_ms;
+    report.stage_ms[STAGE_HOST] = t.host_ms;
+    report.stage_ms[STAGE_CHECK] = check_ms;
+    report.stage_ms[STAGE_EXPOSED] = t.exposed_ms;
     report.stage_ms[STAGE_SETUP] = setup_ms + t.table_ms + t.convert_ms;
-    const double device_mb = (t.bytes + slab_buffer_bytes(s, lanes)) / BYTES_PER_MB;
-    s.stats = {t.trips,    checker.checks, refinements,        t.gpu_ms,  checker.check_ms,
-               exposed_ms, convert_ms,     now_ms() - started, device_mb, worst};
+    const double device_mb = (t.bytes + slab_buffer_bytes(s, t.lanes)) / BYTES_PER_MB;
+    s.stats = {t.trips,      checker.checks, refinements,        t.gpu_ms,  check_ms,
+               t.exposed_ms, convert_ms,     now_ms() - started, device_mb, worst};
 }
 
 // The Start of the state's T of `count` terms (T arrays behind the ABI's double pointers).

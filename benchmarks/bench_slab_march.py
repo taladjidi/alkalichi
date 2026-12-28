@@ -20,9 +20,9 @@ With "cuda" each row also gives the device MiB in use at the peak of the chi_map
 the slab above the use before the march (the march's own step: 3 held deviations
 (EXTRAPOLATION_HISTORY + 1), the start the solution overwrites, the Krylov basis and the slab),
 polled with cudaMemGetInfo. With "metal" each solve also gives the library's costs
-(metal.slab_stats): command buffers waited for, float64 checks, refinement passes, GPU ms, check ms
-and their exposed part, and the classes checked in float64 ("host_checked"; all of them
-with --host-check, which turns the device acceptance off).
+(metal.slab_stats): command buffers waited for, float64 residuals ("checks"; one a class at least
+with --host-check, which turns the device acceptance off), refinements, GPU ms, check ms
+and their exposed part.
 """
 
 import argparse
@@ -134,7 +134,7 @@ def _timed(
         stats = metal.slab_stats(_slab(medium, "metal"))
         row["metal"] = {
             name: _significant(getattr(stats, name)) for name, _ in metal.Stats._fields_
-        } | {"host_checked": stats.host_checked}
+        }
     return row
 
 

@@ -108,6 +108,15 @@ REPORT_RTOL = 2e-5  # reported residual over the float64 one, at most 1 + this: 
 TAU_RTOL = 1e-6  # the float32 dwell time against the float64 one; 10 x below TAU_MARGIN (native/metal/solve.cpp)
 TIER1_TOLERANCE = 1e-6  # tolerance of the uniform-beam limit; float32 floor 1.6e-7 (mixed-precision study)
 TIER1_RTOL = 1e-6  # chi of the uniform beam against tier 1 at TIER1_TOLERANCE
+TRAPPED_TOLERANCE = 3e-7  # the slab tolerance of a trapped plane slab at the default 1e-5 (closures.TRAPPING_PLANE_SLAB_SHARE)
+CORRECTED_SHARE = 0.15  # over the tolerance: CORRECTION_AIM of native/metal/solve.cpp, 0.1, and slack for the float32 rounding
+STARTS_BELOW_MARGIN = {
+    "cold": None,
+    "single": (1.0,),
+    "sum": (1.0, 0.0),
+    "far": (0.5, 0.0),
+    "worse than none": (-10.0, 0.0),
+}  # coefficients of the previous slab's deviation in the start of a solve below DEVICE_MARGIN
 TIGHT_TOLERANCE = 1e-9  # below the float32 floor: met by the float64 refinements alone
 CORRECTED_TOLERANCE = 2.5e-6  # above metal.DEVICE_MARGIN so the state is float32, low enough that classes miss it on the device and are corrected (2 refinements on the 1024-node medium at sigma_vc = SKUPIN_CROSS_SECTION)
 CORRECTED_CLASSES = 19  # uniform classes: on the 6 of the default mesh every class meets CORRECTED_TOLERANCE on the device
@@ -289,7 +298,7 @@ def test_device_acceptance_bounds_every_class(beam):
             chis[method], states[method] = chi_map(
                 medium, intensity, states[method], method=method
             )
-        assert metal.slab_stats(_slab(medium, "metal")).host_checked == 0
+        assert metal.slab_stats(_slab(medium, "metal")).checks == 0
         residuals = operator_residuals(medium, intensity, states["metal"].deviation)
         assert residuals.max() <= SOLVE_TOLERANCE
         _assert_bound(states["metal"].residual, residuals.max(), 2 * DEVICE_MARGIN)
@@ -311,7 +320,7 @@ def test_weak_beam_classes_are_device_accepted():
     medium, radius = plane_medium(SMALL_WINDOW)
     intensity = gaussian(radius, WEAK_POWER, WAIST)
     solved = library_solve(metal, medium, intensity)
-    assert metal.slab_stats(_slab(medium, "metal")).host_checked == 0
+    assert metal.slab_stats(_slab(medium, "metal")).checks == 0
     residuals = operator_residuals(medium, intensity, solved.deviation)
     assert residuals.max() <= SOLVE_TOLERANCE
     _assert_bound(solved.residual, residuals.max(), 2 * DEVICE_MARGIN)
@@ -351,7 +360,10 @@ def test_device_acceptance_takes_no_device_application(restart):
         ):
             metal.configure(**options)
             solved[name] = library_solve(metal, medium, intensity, restart=restart)
-            checked[name] = metal.slab_stats(_slab(medium, "metal")).host_checked
+            stats = metal.slab_stats(_slab(medium, "metal"))
+            checked[name] = (
+                stats.checks - stats.refinements
+            )  # classes: a float32 correction is checked too
     finally:
         metal.configure()
     n_velocity = solved["default"].deviation.shape[0]
@@ -378,7 +390,7 @@ def test_device_acceptance_takes_no_device_application(restart):
     ],
 )
 def test_host_check_checks_every_class(options, tolerance, state):
-    """host_check, or a tolerance at the margin: every class is checked in float64.
+    """host_check, or a cold solve at the margin: every class is checked in float64.
 
     The reported residual is the float64 one of the state returned, within the reference's
     margin: float32 under host_check at the default tolerance (a refined class is rounded, then
@@ -393,7 +405,7 @@ def test_host_check_checks_every_class(options, tolerance, state):
         stats = metal.slab_stats(_slab(medium, "metal"))
     finally:
         metal.configure()
-    assert stats.host_checked == solved.deviation.shape[0]
+    assert stats.checks == solved.deviation.shape[0]
     assert solved.deviation.dtype == state == metal.state_dtype(tolerance)
     residuals = operator_residuals(medium, intensity, solved.deviation)
     assert residuals.max() <= tolerance
@@ -562,6 +574,67 @@ def test_refinement_certifies_a_failing_check():
     )  # one application per class and per pass
     residuals = operator_residuals(medium, intensity, solved.deviation)
     assert residuals.max() <= SOLVE_TOLERANCE
+    _assert_bound(solved.residual, residuals.max())
+
+
+def _below_margin_solve(name):
+    """The solve at TRAPPED_TOLERANCE from STARTS_BELOW_MARGIN[name], its stats, medium and intensity."""
+    medium, radius = plane_medium(SMALL_WINDOW)
+    before = library_solve(
+        metal, medium, gaussian(radius, POWER, WAIST), tolerance=TRAPPED_TOLERANCE
+    ).deviation
+    weights = STARTS_BELOW_MARGIN[name]
+    start = (
+        None if weights is None else metal.combine(weights, (before,) * len(weights))
+    )
+    intensity = gaussian(radius, WARM_FACTOR * POWER, WAIST)
+    solved = library_solve(metal, medium, intensity, start, tolerance=TRAPPED_TOLERANCE)
+    return solved, metal.slab_stats(_slab(medium, "metal")), medium, intensity
+
+
+@needs_metal
+@pytest.mark.parametrize("name", ["cold", "single", "sum"])
+def test_below_the_margin_a_class_takes_one_float64_residual(name):
+    """Cold or warm at TRAPPED_TOLERANCE: one float64 operator application a class, not two."""
+    solved, stats, _, _ = _below_margin_solve(name)
+    n_velocity = solved.deviation.shape[0]
+    assert stats.checks == n_velocity
+    assert stats.refinements == (n_velocity if name == "cold" else 0)
+
+
+@needs_metal
+@pytest.mark.parametrize("name", STARTS_BELOW_MARGIN)
+def test_below_the_margin_the_float64_residual_meets_the_tolerance(name):
+    """Every class meets TRAPPED_TOLERANCE in float64, below the reported residual, from any start; chi is native's."""
+    solved, _, medium, intensity = _below_margin_solve(name)
+    residuals = operator_residuals(medium, intensity, solved.deviation)
+    assert residuals.max() <= solved.residual <= TRAPPED_TOLERANCE
+    cpu = library_solve(native, medium, intensity, tolerance=TRAPPED_TOLERANCE)
+    error = chi_error(solved.chi, cpu.chi, medium.chi_zero)
+    assert error <= HANDOVER_SLACK * TRAPPED_TOLERANCE
+
+
+@needs_metal
+def test_corrections_land_well_below_the_tolerance():
+    """Every class of a cold solve is corrected to CORRECTION_AIM (native/metal/solve.cpp), a tenth of the tolerance: less noise in a trapped closure. The corrections add nothing to formed_classes, the first solve of each class."""
+    solved, stats, medium, intensity = _below_margin_solve("cold")
+    assert stats.refinements == solved.deviation.shape[0]
+    assert solved.formed_classes == solved.deviation.shape[0]
+    residuals = operator_residuals(medium, intensity, solved.deviation)
+    assert residuals.max() <= CORRECTED_SHARE * TRAPPED_TOLERANCE
+
+
+@needs_metal
+def test_host_check_certifies_a_warm_solve_below_the_margin():
+    """host_check at TRAPPED_TOLERANCE from a start: every class and every correction is checked in float64."""
+    try:
+        metal.configure(host_check=True)
+        solved, stats, medium, intensity = _below_margin_solve("sum")
+    finally:
+        metal.configure()
+    assert stats.checks == solved.deviation.shape[0] + stats.refinements
+    residuals = operator_residuals(medium, intensity, solved.deviation)
+    assert residuals.max() <= TRAPPED_TOLERANCE
     _assert_bound(solved.residual, residuals.max())
 
 

@@ -108,7 +108,7 @@ METAL_MIN_BOX_PIXELS = (
 
 TRAPPED_METAL_MIN_BOX_PIXELS = (
     576 * 576
-)  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, every class checked on the CPU): mean of three warm march slabs 0.137 s against 0.097 s "native" at 360^2, 0.157 against 0.138 s at 432^2, 0.194 against 0.244 s at 576^2, 0.304 against 0.467 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5, 2026-12-26; benchmarks/profiles/2026-12-23-closure-method.md)
+)  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, a residual of every class formed on the CPU): mean of three warm march slabs 0.137 s against 0.097 s "native" at 360^2, 0.157 against 0.138 s at 432^2, 0.194 against 0.244 s at 576^2, 0.304 against 0.467 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5, 2026-12-26; benchmarks/profiles/2026-12-23-closure-method.md)
 
 
 TWO_BEAM_METAL_MIN_BOX_PIXELS = (
@@ -682,7 +682,8 @@ def chi_map(
     metal.DEVICE_MARGIN): float32 GMRES on the
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
-    refined until it meets it (alkalichi.metal.configure(host_check=True) checks every class;
+    refined until it meets it, a correction being accepted by the same margin relative to the
+    residual it corrects and to its own size (alkalichi.metal.configure(host_check=True) checks every class;
     every class of a radial slab is checked, with no margin);
     its state is on the host as "native"'s, float32 at a tolerance above 2e-6
     (metal.state_dtype); "jax" is the jitted JAX

@@ -9,18 +9,22 @@ cases reach (benchmarks/profiles/2026-12-03-metal-solve.md). Any other class, an
 every class with ``configure(host_check=True)``, has its residual b - A delta formed in float64
 on the CPU through the native library's slab (overlapped with the GPU's next class) and gets up
 to REFINEMENTS correction solves; it reports that float64 residual, and `slab_solve` raises if
-it stays above the tolerance (no RESIDUAL_SLACK).
-`available()` is False without the library, without the native library (it supplies the float64
-check), without a Metal device, or for another ABI version; chi_map and chi_maps pick it for
-method=None (nonlocal_chi._default_method). The slab functions mirror alkalichi.native's solve path
-(create, solve, fine readout, destroy), with their own slab ids; every array is a host array, float64 as native's, but the deviation (the state):
-float32 at a tolerance above DEVICE_MARGIN (`state_dtype`), where the solution is the device's
-float32 one. `combine` gives a lazy march start that `slab_solve` sums class by class.
-`slab_fine_chi` reads chi out
-on a finer grid in float32 on the GPU (within 3.8e-7 of max|chi - chi_zero| of
-native.slab_fine_chi on the same deviation, as measured). `slab_solve_device` and
-`slab_fine_chi_device` take the per-slab arrays in caller-owned `MetalBuffer` objects (shared MTLBuffers)
-instead of host arrays; the table arrays stay host arrays.
+it stays above the tolerance (no RESIDUAL_SLACK). At a tolerance of DEVICE_MARGIN or less, a class
+with a start has the float64 residual r of that start formed first and is solved once in float32
+for its correction. A corrected float64 state is accepted when the correction's float32 residual
+plus that margin times max(1, |e|), e the correction of unit right-hand side, times |r|, is within
+the tolerance: one float64 application a class for a start close enough, else the class is checked
+and corrected again. `available()` is False without the library, without the native library (it
+supplies the float64 check), without a Metal device, or for another ABI version; chi_map and
+chi_maps pick it for method=None (nonlocal_chi._default_method). The slab functions mirror
+alkalichi.native's solve path (create, solve, fine readout, destroy), with their own slab ids; every
+array is a host array, float64 as native's, but the deviation (the state): float32 at a tolerance
+above DEVICE_MARGIN (`state_dtype`), where the solution is the device's float32 one. `combine` gives
+a lazy march start that `slab_solve` sums class by class. `slab_fine_chi` reads chi out on a finer
+grid in float32 on the GPU (within 3.8e-7 of max|chi - chi_zero| of native.slab_fine_chi on the same
+deviation, as measured). `slab_solve_device` and `slab_fine_chi_device` take the per-slab arrays in
+caller-owned `MetalBuffer` objects (shared MTLBuffers) instead of host arrays; the table arrays stay
+host arrays.
 """
 
 import ctypes
@@ -68,7 +72,7 @@ class Options(ctypes.Structure):
         overlap: 1 checks class v on the CPU while the GPU solves v + 1; 0 checks after each class.
         check_threads: Threads of the float64 check; 0 uses the call's n_threads.
         inner_scale: The float32 stopping tolerance over the tolerance, >= 1 (> 1 forces
-            refinements).
+            refinements; the corrections do not take it).
         lanes: Classes solved at once, each by its own host thread, 1 to LANES, or GRID_LANES
             (by the grid, metal.h); at most one per class; overlap 0 uses 1.
         host_check: 1 checks every class in float64 on the CPU; 0 accepts a class on the device
@@ -85,7 +89,11 @@ class Options(ctypes.Structure):
 
 
 class Stats(ctypes.Structure):
-    """Mirror of ak_metal_stats (metal.h): costs of a slab's last solve."""
+    """Mirror of ak_metal_stats (metal.h): costs of a slab's last solve.
+
+    `checks` counts the float64 operator applications, `refinements` the correction solves of
+    classes that failed their check.
+    """
 
     _fields_ = [
         ("round_trips", ctypes.c_int64),
@@ -99,11 +107,6 @@ class Stats(ctypes.Structure):
         ("device_mb", ctypes.c_double),
         ("worst_class", ctypes.c_int64),
     ]
-
-    @property
-    def host_checked(self) -> int:
-        """Classes checked in float64 on the CPU: one check per such class plus one per refinement."""
-        return self.checks - self.refinements
 
 
 def _declare(lib: ctypes.CDLL) -> None:
@@ -390,16 +393,20 @@ def configure(
             the M3 Max at g P = 253065, 1013105 and 4053465 (windows of 128^2, 256^2 and 512^2 at 5
             ground states), the bounds being their geometric means (native/metal/solve.cpp
             GRID_LANES). Above 2026471 a cold start or a single initial takes 1, faster than 2 at
-            512^2. From either, each class starts from the ones solved before it on its lane, so there
-            the lanes change the solution within the tolerance; from a `Start` of 2 arrays or more
-            they do not. Never more than the velocity classes; overlap=False uses 1. Each lane
-            holds its own Krylov basis and transform box on the device.
+            512^2 (but 2 for a single initial at a tolerance of 2e-6 or less with a float64 state
+            and no host_check, where no class starts from another). From either, each class starts
+            from the ones solved before it on its lane, so there the lanes change the solution
+            within the tolerance; from a `Start` of 2 arrays or more they do not. Never more than
+            the velocity classes; overlap=False uses 1. Each lane holds its own Krylov basis and
+            transform box on the device.
         host_check: Check every class in float64 on the CPU (the residual is then certified); False
             accepts a class on the device when the float32 residual its GMRES ended on (formed
             from its Krylov basis, or the operator's) plus the measured margin (2e-6;
             native/cpu/gmres_control.h DEVICE_MARGIN; measured, not rigorous) is within the tolerance,
-            and reports that sum as its residual. A radial slab, always checked in float64,
-            raises RuntimeError (AK_E_SHAPE) while this is set.
+            and reports that sum as its residual; and a correction of a float64 state when the
+            same sum, the margin times max(1, |e|) for a correction |r| e, times the float64
+            residual |r| it corrects is. A radial slab, always checked in float64, raises
+            RuntimeError (AK_E_SHAPE) while this is set.
 
     Raises:
         RuntimeError: If the library is not available or rejects the options (AK_E_SHAPE for
@@ -567,8 +574,10 @@ def slab_solve(
         The SlabSolution: its residual is the largest class residual, at most the tolerance: the
         float64 |b - A delta| over the reference tau |m (S - S0) p_th| (as native's) of a class
         checked on the CPU (every class of a radial slab), the float32 one GMRES ended on plus
-        the measured margin (2e-6; not a rigorous bound) of a plane class accepted on the device
-        (`configure` host_check=True checks every plane class);
+        the measured margin (2e-6; not a rigorous bound) of a plane class accepted on the device,
+        or the same sum, the margin times max(1, |e|) for a correction |r| e, times the float64
+        residual |r| a correction started from (`configure` host_check=True checks every plane
+        class);
         operator_calls the float32 GPU applications (the float64 ones are `slab_stats`.checks),
         stage_ms as in native/include/alkalichi/metal.h.
 

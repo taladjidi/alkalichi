@@ -85,10 +85,15 @@ plus `DEVICE_MARGIN` = 2e-6 is under the tolerance (12fe427, measured at 10 grou
 `benchmarks/profiles/2026-12-05-chi-maps.md`, "Device margin at g = 10"). With `"cuda"` that
 acceptance is off below 3e-6 (the margin plus `STOP_FLOOR` = 1e-6, under which its float32
 GMRES cannot aim; `native/cuda/solve.cu`), with `"metal"` at or below 2e-6
-(`native/metal/solve.cpp`, `alkalichi/metal.py`); every class is then float64-checked. 2e-6 was measured and rejected on 2026-12-04, with the margin then 1e-6: the float32 GMRES aimed at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
+(`native/metal/solve.cpp`, `alkalichi/metal.py`); every class then has a float64 residual. With `"metal"` a float64 correction $\lvert r\rvert e$ solved in float32
+from a residual $r$ is accepted by the same margin relative to $\lvert r\rvert \max(1, \lvert e\rvert)$, 2.7 times
+the largest $\lvert r_{64} - r_{32}\rvert / (\lvert r\rvert \max(1, \lvert e\rvert))$, 7.3e-7 over 15344 accepted corrections
+of trapped 128² and 512² slabs (M3 Max, 2026-12-28; `native/cpu/gmres_control.h`
+`correction_bound`). Without $\lvert e\rvert$ a class that amplifies its residual, $\lvert e\rvert$ up to 3000 in
+a synthetic two-axis case, was accepted 100 times above its bound. 2e-6 was measured and rejected on 2026-12-04, with the margin then 1e-6: the float32 GMRES aimed at its floor, where $\lvert r_{32} - r_{64}\rvert$ reaches 2–4e-6 and `DEVICE_MARGIN`,
 measured at 1e-5 only, did not hold: device-accepted classes had float64 residuals of
-2.2–5.0e-6 on CUDA (RTX 3050) and up to 3.0e-6 on Metal. At 1e-6 every class is
-float64-checked and a warm 256² CUDA march slab costs 2.7× at the median (0.22–0.26 s against
+2.2–5.0e-6 on CUDA (RTX 3050) and up to 3.0e-6 on Metal. At 1e-6 every class has a
+float64 residual and a warm 256² CUDA march slab costs 2.7× at the median (0.22–0.26 s against
 0.08–0.095 s at 1e-5, 0.10–0.12 s at 2e-6; sections b and c of the profile above).
 
 ## Box size

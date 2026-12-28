@@ -1,6 +1,7 @@
 #ifndef ALKALICHI_CPU_GMRES_CONTROL_H
 #define ALKALICHI_CPU_GMRES_CONTROL_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -37,7 +38,7 @@
 // operator stagnates on its rounding (1.6e-7 at 256^2 on Metal, a cold 128^2 float32 solve reaches
 // 1e-6 in 1.2x the float64 calls, benchmarks/profiles/2026-12-03-mixed-precision.md; reached on
 // every box of tests/test_slab_cuda.py CONVOLUTION_BOXES, RTX 3050); a smaller tolerance is met by
-// the float64 corrections.
+// the corrections of a float64 solution (correction_bound).
 constexpr double GMRES_FLOAT_FLOOR = 1e-6; // relative residual
 // The device margin, a bound on |r32 - r64| (r32 a mixed class's last float32 residual, r64 its
 // float64 true residual, both relative to tau |m (S - S0) p_th|): the float32 GMRES aims at
@@ -60,6 +61,23 @@ inline std::optional<double> device_bound(double residual, double reference, boo
         return bound <= tolerance ? std::optional<double>(bound) : std::nullopt;
     }
 }
+
+// The residual (relative to `reference`) of a float64 solution corrected by |r| M e, |r| = r_norm,
+// where the float32 GMRES of A M e = r / |r| ended on `residual` and |M e| = size: at most
+// (residual + DEVICE_MARGIN max(1, size)) |r| / reference, with no float64 application, when that
+// is at most the tolerance; none unless `accepts`, or for a NaN: the float64 residual decides. The
+// float32 rounding is relative to |r| and to |r| |M e| (A is 1 plus a transport of order 1), not to
+// the class's drive: a class that amplifies its residual has |M e| up to 3000 (the two-axes case of
+// tests/test_slab_device.py, r64 100 times the bound without size). Measured, not rigorous:
+// DEVICE_MARGIN is 2.7 times the largest |r64 - r32| / (|r| max(1, |M e|)), 7.3e-7 over 15344
+// accepted corrections of 128^2 and 512^2 slabs with radiation trapping (M3 Max, 2026-12-28). size
+// comes first in std::max, which then keeps a NaN: the float64 residual decides.
+inline std::optional<double> correction_bound(double residual, double size, double r_norm,
+                                              double reference, bool accepts, double tolerance) {
+    const double bound = (residual + DEVICE_MARGIN * std::max(size, 1.0)) * r_norm / reference;
+    return accepts && bound <= tolerance ? std::optional<double>(bound) : std::nullopt;
+}
+
 // Float32 corrections of one AK_MIXED class, each after a float64 residual misses the tolerance:
 // the float32 GMRES stops within about its rounding of the tolerance, so one correction is the
 // rule and three leave room for a slow one. Also bounds the correction passes of the radial solves

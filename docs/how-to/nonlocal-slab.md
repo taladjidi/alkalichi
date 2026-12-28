@@ -242,11 +242,15 @@ residual 1.22 times (largest r64 − r32 over 2280 one- and two-beam classes at 
 residual formed again in float64 on the CPU from the float32 solution widened to float64
 (overlapped with the GPU's next class), and is refined if it misses `tolerance`.
 `alkalichi.metal.configure(host_check=True)` checks every class that way, so that
-`state.residual` is a float64 residual; at a tolerance of 2·10⁻⁶ or less every class is
-checked anyway. The state is on the host as with `"native"`, in float32
+`state.residual` is a float64 residual. At a tolerance of 2·10⁻⁶ or less the residual $r$ of a
+class's start (of its first float32 solution on a cold solve) is formed in float64, the GPU
+solves for the correction $|r|\,e$ in float32, to a tenth of `tolerance`, and the class is accepted
+when the float32 residual of that solve plus 2·10⁻⁶ $\max(1, |e|)$, times $|r|$, meets
+`tolerance`: one float64 operator application a class for a start close enough; otherwise the class
+is checked and corrected again. The state is on the host as with `"native"`, in float32
 (`alkalichi.metal.state_dtype`; a refined class is rounded to float32, then checked again, so
-`state.residual` is that of the state returned); at a tolerance of 2·10⁻⁶ or less it is
-float64. A state of either dtype, or of another method, starts any method. Its $\chi$ differs from
+`state.residual` is that of the state returned); at a tolerance of 2·10⁻⁶ or less it is float64. A
+state of either dtype, or of another method, starts any method. Its $\chi$ differs from
 `"native"`'s by at most 1.8 × 10⁻⁵ of the light-induced change on the 4-slab marches of the
 three beams at 5 W, 128² to 512² (GMRES stops a step later than native's), 6.4 × 10⁻⁷ with
 `host_check`; at 0.01 W by 9.6 × 10⁻⁷ and 4.1 × 10⁻⁷. A weak beam marches as fast as a strong
@@ -259,8 +263,8 @@ slab times against `"native"`, one beam and two, are in {ref}`slab-times`.
 measured, where it is already the faster) at a tolerance above 2·10⁻⁶ (`metal.DEVICE_MARGIN`,
 where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. A trapped
 medium picks it from a box of 576² pixels (`TRAPPED_METAL_MIN_BOX_PIXELS`): its closure solves
-at a tighter tolerance, in float64 with every class checked on the CPU, and at 360² the CPU is
-1.4 times faster on warm slabs. Two beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it
+at a tighter tolerance, in float64 with one residual a class formed on the CPU, and at 360² the CPU was
+1.4 times faster on warm slabs when each class took two. Two beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it
 from a box of 80² pixels (`TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built by
 default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then raises
 `ValueError`).

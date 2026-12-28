@@ -36,18 +36,25 @@ extern "C" {
      accepted on a measured, not rigorous, margin (DEVICE_MARGIN, native/cpu/gmres_control.h;
      benchmarks/profiles/2026-12-05-chi-maps.md, "Device margin at g = 10"); nothing bounds r64 by r32 + 2e-6 outside
      the measured cases (another medium). A class that is not accepted (one without drive,
-     reference 0; all of them with ak_metal_options.host_check or a tolerance at or below 2e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
+     reference 0; all of them with ak_metal_options.host_check or, from no start or with AK_F32, a tolerance at or
+     below 2e-6) is checked: the CPU computes r = b - A delta in float64 (one application of a
      CPU transport slab, delta the float32 solution, widened with AK_F64, that the call returns) while the device solves the next
-     class. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the
+     class. A started class with AK_F64, a tolerance at or below 2e-6 and no host_check takes that residual r of its
+     start delta0 instead (of delta = 0 when |r| exceeds the reference), while the device solves the class before it,
+     and its solve is the correction below. tau is computed in float32 (sums in float64): about 1e-7 relative from the CPU's; it sets the
      preconditioner and the reference, which takes a 1e-5 relative margin off, so |r| / reference bounds the float64
      residual from above. A class whose |r| / reference exceeds the tolerance gets
-     up to AK_METAL_REFINEMENTS correction solves A M e = r / |r| (cold, float32, to the tolerance
-     max(tolerance reference / |r|, 1e-6)), delta += |r| M e (in float64, then rounded to a float32 state), each
-     checked again as stored. report->residual is the largest
-     class residual (float64 |r| / reference, or r32 + 2e-6 when accepted on the device): with host_check the solve
-     is certified in float64 when it is at most the tolerance. A class still above it after
-     AK_METAL_REFINEMENTS is returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller
-     raises (alkalichi.metal.slab_solve does, at any residual above the tolerance, with no slack).
+     up to AK_METAL_REFINEMENTS correction solves A M e = r / |r| (cold, float32, on the lanes, to the tolerance
+     max(0.1 tolerance reference / |r| - 2e-6, 1e-6, without the - 2e-6 with AK_F32 or host_check), delta += |r| M e (in
+     float64, then rounded to a float32 state). A correction of float32 residual r32 is accepted with AK_F64 and no
+     host_check when (r32 + 2e-6 max(1, |M e|)) |r| / reference is at most the tolerance (its float32 rounding is
+     relative to |r| max(1, |M e|): correction_bound, native/cpu/gmres_control.h; measured, not rigorous), without
+     another float64 application; else, and always with AK_F32 or host_check, it is checked again as stored.
+     report->residual is the largest class residual (float64 |r| / reference, r32 + 2e-6 of a class accepted on the
+     device, (r32 + 2e-6 max(1, |M e|)) |r| / reference of an accepted correction): with host_check the solve is
+     certified in float64 when it is at most the tolerance. A class still above it after AK_METAL_REFINEMENTS is
+     returned with AK_OK and its residual (ak_metal_stats.worst_class names it): the caller raises
+     (alkalichi.metal.slab_solve does, at any residual above the tolerance, with no slack).
    - A radial slab (ak_slab_medium convolution; native/metal/radial.h) solves every class at once on the device:
      the preconditioner M of a plane slab (the pixel inverses of every class formed on the host before the solve) and
      the CPU library's coarse block (E^-1 formed in float64 by Accelerate's LAPACK, applied in float32), one command
@@ -59,16 +66,16 @@ extern "C" {
      The other ak_metal_options do not apply; a radial slab returns AK_E_SHAPE with ak_metal_options.host_check 1.
      It needs leaf % 64 == 0, restart <= 32 and g block <= 2048 (else AK_E_SHAPE); no transport slab is made
      (ak_metal_set_cpu is not needed); ak_slab_fine_chi returns AK_E_SHAPE.
-   - report->operator_calls counts the float32 device applications; the float64 ones are ak_metal_stats.checks, and
-     checks - refinements is the number of classes checked in float64.
+   - report->operator_calls counts the float32 device applications; the float64 ones are ak_metal_stats.checks.
      report->stage_ms: [0] GPU time of the class solves, [1] host time of the class solves beyond the GPU (round trips,
-     Givens), [2] the float64 checks (CPU, on their thread), [3] the checks' time not hidden behind the device (the
-     main thread waiting for them, refinements included), [4] setup (dwell time, prepare, the lanes' drive tables, each class's
+     Givens), [2] the float64 residuals (CPU: the checks and the starts'), [3] the time the device waits for them (the
+     longest wait of a lane, for a free slot or a start's residual, and for the last check, summed over the passes), [4] setup (dwell time, prepare, the lanes' drive tables, each class's
      reference, its pixel inverses and its start into the device's float32 buffers; summed over the lanes, and
      from a lane's second class on done while the device solves the class before, so it is work, not wall time),
      [5] chi readout (float64, CPU) after the class solves: a plane slab sums each class's share of chi in class order
      on the check's thread once it and every class before it are final (accepted, or checked within the tolerance),
-     behind the device, so [5] holds only the classes from the first corrected one on (none without corrections).
+     behind the device, the corrected ones in their pass, so [5] holds only the classes from the first one still above
+     the tolerance after the last correction on (none in a solve that converged).
    - ak_slab_fine_chi (native/metal/fine.cpp): the host brings the deviation of the window's stencil rows and
      columns (Wx + 5 by Wy + 5 box pixels, wrapped) and the fine intensity to float32 (a float32 state is copied); the device interpolates along x
      into a tile of fine rows (bands of at most 32 MB) and reads each fine pixel out in float32 (node lookup with float32
@@ -93,16 +100,16 @@ typedef struct {
   int32_t overlap;       /* 1 (default): check class v while the device solves v + 1; 0: check after each class */
   int32_t check_threads; /* threads of the float64 check; 0 (default): ctx->n_threads */
   double inner_scale;    /* float32 stopping tolerance / tolerance; 1 by default; > 1 forces refinements (tests) */
-  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES; 0 (default): by the grid, 4 up to g P = 506341, 3 up to 2026471, else 2, or 1 where the classes start from each other (native/metal/solve.cpp GRID_LANES); that start, taken with no initial or a single one, makes the solution depend on the lanes within the tolerance; each lane holds its own vectors and box (device_mb); at most n_velocity; overlap 0 uses 1 */
+  int32_t lanes;         /* classes solved at once, each by its own host thread, 1 to AK_METAL_LANES; 0 (default): by the grid, 4 up to g P = 506341, 3 up to 2026471, else 2, or 1 where the classes start from each other (native/metal/solve.cpp GRID_LANES); that start, taken with no initial or a single one (not with a start that is corrected: AK_F64, tolerance <= 2e-6, no host_check), makes the solution depend on the lanes within the tolerance; each lane holds its own vectors and box (device_mb); at most n_velocity; overlap 0 uses 1 */
   int32_t host_check;    /* 1: check every class in float64 (no device acceptance); 0 (default): accept on the device */
 } ak_metal_options;
 typedef struct {
   int64_t round_trips;  /* command buffers committed and awaited */
-  int64_t checks;       /* float64 CPU operator applications: one per class and per refinement */
-  int64_t refinements;  /* correction solves */
+  int64_t checks;       /* float64 CPU operator applications: one per class checked, one per start residual (two when the start is dropped) and one per correction not accepted by its margin */
+  int64_t refinements;  /* correction solves of classes that failed their check (not those of a start's residual) */
   double gpu_ms;        /* GPU time, all command buffers */
-  double check_ms;      /* CPU time of the checks, on their thread */
-  double exposed_ms;    /* main thread waiting for the checks */
+  double check_ms;      /* CPU time of the float64 residuals */
+  double exposed_ms;    /* the device waiting for the float64 residuals: stage_ms [3] */
   double convert_ms;    /* state copies to and from the device's float32 buffers (float64 <-> float32 with AK_F64) */
   double wall_ms;       /* the whole ak_slab_solve */
   double device_mb;     /* shared-storage buffers of the slab and the solve, MB (1e6 bytes) */
