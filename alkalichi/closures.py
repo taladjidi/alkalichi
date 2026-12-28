@@ -150,6 +150,9 @@ TRANSFER_CLOSURE_ITERATIONS = (
 TRANSFER_SLAB_SHARE = 1e-1  # slab tolerance inside a transfer closure over chi_map's tolerance. With TRANSFER_CLOSURE_SHARE 1, the closed chi's distance to a 10x tighter closure, against a transfer-free slab's at tolerance 1e-5 to one at 1e-7 (of max|chi - chi0|): after an 8-slab march losing 1 % of the power per slab 4.1e-6 against 1.4e-5 (plane 256^2 at 50 um) and 5.9e-6 against 1.4e-5 (radial 1024); cold 1.1e-5 against 4.7e-6 and 1.5e-5 against 1.6e-5; shares 1, 1 give 6.9e-5 after the march on the radial grid. 0.61 s per plane slab against 2.27 s at shares 1e-2, 1e-1 without the drift (native CPU, M3 Max, 150 C, -2.5 GHz, 5 W, 2026-12-17)
 
 
+TRANSFER_CUDA_PLANE_SLAB_SHARE = 3e-1  # TRANSFER_SLAB_SHARE of a plane grid on cuda, at the default tolerance 1e-5 the smallest share whose slab solves keep the float32 drive solve (tolerance >= 3e-6, cuda.py). 512^2, RTX 3050, mean of a warm slab, two marches each: 363 ms against 487 at 1e-1 (150 C, -2.5 GHz, 5 W, 20 slabs), 2.81 s against 4.08 near resonance (120 C, -0.5 GHz, 0.5 W, 10 slabs). Largest error after the third slab, of max|chi - chi0| against a native march at tolerance 1e-6: 1.4e-5 against 1.3e-5, near resonance 1.0e-5 against 2.9e-6. Not on metal or native: near resonance 4.9e-5 against 4.3e-6 and 2.6e-5 against 1.1e-5 (M3 Max, 15 slabs, 2026-12-28)
+
+
 TRANSFER_BASE_TERMS = 1  # base terms of a transfer slab's table (native.slab_create n_base): X_i, then its n_levels - 1 slopes dX_i/dd_j (TransferTerms, _transfer_tables)
 
 
@@ -1448,8 +1451,9 @@ def _transfer_closure(
     """The excitation-transfer closure of one slab: mu on the closure's nodes, Anderson-mixed.
 
     Each iteration solves the slab at mu (closure's step, at TRANSFER_SLAB_SHARE x tolerance,
-    warm from the last solve) and reads mu back on the nodes; Anderson mixing (_anderson) takes
-    the next mu, until max |mu(slab) - mu| <= TRANSFER_CLOSURE_SHARE x tolerance. The start is
+    TRANSFER_CUDA_PLANE_SLAB_SHARE x tolerance on a plane grid with method "cuda", warm from the
+    last solve) and reads mu back on the nodes; Anderson mixing (_anderson) takes the next mu,
+    until max |mu(slab) - mu| <= TRANSFER_CLOSURE_SHARE x tolerance. The start is
     _transfer_start's; the closed mu's distance from the start without its drift is the next slab's drift (TransferClosure). chi and the deviation are those of the returned mu.
 
     Args:
@@ -1474,6 +1478,8 @@ def _transfer_closure(
     prior = _transfer_prior(initial, radius)
     field, moved = _transfer_start(medium.table, prior, local)
     solve_start, fields, images = initial, [], []
+    cuda_plane = method == "cuda" and isinstance(grid, PlaneGrid)
+    share = TRANSFER_CUDA_PLANE_SLAB_SHARE if cuda_plane else TRANSFER_SLAB_SHARE
     for iteration in range(1, TRANSFER_CLOSURE_ITERATIONS + 1):
         chi, state, image = step(
             medium,
@@ -1481,7 +1487,7 @@ def _transfer_closure(
             field,
             pixels,
             solve_start,
-            TRANSFER_SLAB_SHARE * tolerance,
+            share * tolerance,
             method,
             n_threads=n_threads,
         )

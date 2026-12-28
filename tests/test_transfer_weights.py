@@ -315,6 +315,55 @@ def test_weights_closure_is_the_node_closure(method):
     )
 
 
+class _Recorded(Exception):
+    """Ends a closure at its first slab solve."""
+
+
+def _recording_step(
+    seen, medium, intensity, field, pixels, start, tolerance, method, *, n_threads
+):
+    """A closure step that appends its slab tolerance to seen and raises _Recorded."""
+    seen.append(tolerance)
+    raise _Recorded
+
+
+@pytest.mark.parametrize(
+    ("plane", "method", "share"),
+    [
+        (True, "cuda", closures.TRANSFER_CUDA_PLANE_SLAB_SHARE),
+        (True, "native", closures.TRANSFER_SLAB_SHARE),
+        (True, "metal", closures.TRANSFER_SLAB_SHARE),
+        (False, "cuda", closures.TRANSFER_SLAB_SHARE),
+    ],
+)
+def test_transfer_slab_share(plane, method, share):
+    """A transfer closure solves its slab at TRANSFER_CUDA_PLANE_SLAB_SHARE x tolerance on a plane grid with cuda, at TRANSFER_SLAB_SHARE x tolerance otherwise."""
+    table = transfer_table()
+    transport = default_transport(table)
+    if plane:
+        x = (np.arange(PLANE_POINTS) - (PLANE_POINTS - 1) / 2) * (
+            OWNER_WINDOW_WIDTH / PLANE_POINTS
+        )
+        grid = plane_grid(x, x, CELL_RADIUS)
+        radius = np.hypot(x[:, None], x[None, :])
+        intensity = gaussian(radius, OWNER_POWER, WAIST)
+    else:
+        grid = SLAB_GRID
+        radius = grid.r
+        intensity = beam(grid)
+    pixels = np.flatnonzero(radius.ravel() < transport.cell_radius)
+    seen = []
+    with pytest.raises(_Recorded):
+        closures._transfer_closure(
+            nonlocal_medium(grid, table, transport),
+            intensity,
+            (None, TIGHT_TOLERANCE),
+            method,
+            (functools.partial(_recording_step, seen), pixels),
+        )
+    assert seen == [share * TIGHT_TOLERANCE]
+
+
 def _plane_radial_difference(table, method: str) -> float:
     """The relative plane-radial difference max |d chi_plane - d chi_radial| / max |d chi_radial| of the 5 W beam, d chi = chi - chi(I = 0)."""
     transport = default_transport(table)
