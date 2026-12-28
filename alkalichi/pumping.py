@@ -14,8 +14,10 @@ production basis), build_pumping_table keeps one population per mirror pair (5 o
 PumpingTable.orbit maps them back to every sublevel.
 """
 
+import contextlib
 import functools
 import math
+import mmap
 import os
 import warnings
 from collections.abc import Mapping
@@ -2403,14 +2405,30 @@ class TrappedSlice(NamedTuple):
     trace: np.ndarray
 
 
+def _sparse_zeros(shape: tuple[int, ...], dtype: type = float) -> np.ndarray:
+    """Zeros of which only the pages written are ever mapped, for tables filled at a few nodes.
+
+    np.zeros asks Linux for huge pages: the first write to each of them zeroes 2 MB.
+    """
+    pages = mmap.mmap(
+        -1,
+        math.prod(shape) * np.dtype(dtype).itemsize,
+        flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
+    )
+    if hasattr(mmap, "MADV_NOHUGEPAGE"):  # Linux
+        with contextlib.suppress(OSError):  # a kernel without huge pages refuses
+            pages.madvise(mmap.MADV_NOHUGEPAGE)
+    return np.frombuffer(pages, dtype).reshape(shape)
+
+
 def _empty_slice(table: PumpingTable, nodes: TableNodes) -> TrappedSlice:
-    """A TrappedSlice at the nodes with its generator unset and the rest 0 (pages never written are never mapped)."""
+    """A TrappedSlice at the nodes with its generator unset and the rest 0."""
     rows = table.trace.shape[1:]
     return TrappedSlice(
         nodes.intensity * nodes.shape[1] + nodes.radius,
         np.empty((nodes.intensity.size, *table.generator.shape[1:])),
-        np.zeros((TRAPPED_READOUTS, *nodes.shape, *rows), dtype=complex),
-        np.zeros((*nodes.shape, *rows)),
+        _sparse_zeros((TRAPPED_READOUTS, *nodes.shape, *rows), complex),
+        _sparse_zeros((*nodes.shape, *rows)),
     )
 
 
