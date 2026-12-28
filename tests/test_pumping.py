@@ -1,6 +1,8 @@
 import dataclasses
+import functools
 import itertools
 import math
+import mmap
 from typing import Any
 from unittest import mock
 
@@ -8,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from alkalichi import native, nonlocal_chi, pumping
+from alkalichi import disk_cache, elimination, native, nonlocal_chi, pumping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh, velocity_mesh, velocity_points
@@ -22,6 +24,7 @@ from alkalichi.nonlocal_chi import (
 from alkalichi.pumping import (
     TRAPPED_GROUND_COUNT,
     TRAPPING_POINTS_PER_DECADE,
+    TWO_BEAM_LINES,
     WAIST_FOR_RATES,
     _eliminate,
     _ground_reflection,
@@ -29,11 +32,16 @@ from alkalichi.pumping import (
     _reflection_orbit,
     build_pumping_table,
     build_trapped_table,
+    build_two_beam_table,
+    build_two_beam_trapped_table,
+    interpolate_grid,
     interpolate_rows,
     interpolation_weights,
+    pixel_nodes,
     slow_fast_indices,
     table_nodes,
     trapped_slice,
+    two_beam_slice,
 )
 from alkalichi.rates import transit_rate
 from alkalichi.susceptibility import (
@@ -155,6 +163,36 @@ SINK_SLOW = [
     4,
 ]  # vec(rho) indices of the populations of g1 and g2 (row-major, 3 levels)
 THREE_LEVEL_TRACE = np.eye(N_LEVELS).reshape(-1)  # ones on the three populations
+
+TWO_BEAM_DETUNINGS = (-3.6423e9, 2.5036e9)  # Hz, D2 and D1; working point 2026-12-28
+TWO_BEAM_COARSE = {
+    "fluid_range": (1e3, 1e6),
+    "defect_range": (1e3, 1e5),
+    "points_per_decade": 1,
+    "n_velocity": 3,
+}  # a small two-beam table: 5 x 4 nodes, for what holds on any grid
+NEAR_POLE_TABLE = {
+    "temperature": 393.15,
+    "fluid_detuning": -1.5e9,
+    "defect_detuning": 1.5e9,
+    "fluid_range": (1e4, 1e6),
+    "defect_range": (1e5, 3e7),
+    "n_velocity": 9,
+}  # K, Hz, W/m^2: a slaved block nearly singular, at the top intensities of the default grid
+SCRATCH_TEST_BYTES = 1024  # bytes; SCRATCH_MIN_BYTES of the file-backed build test
+CHUNKED_CLASSES = 9  # velocity classes of the block-build tests
+CHUNKED_BLOCK = 4  # classes per factor block there: blocks of 4, 4 and 1
+CHUNKED_BUFFER = 2  # classes per write of the change there: 4 writes and a rest of 1
+MIXED_GROWTH_LIMIT = 0.0  # s^-1; GROWTH_RATE_LIMIT of the block test of plain: about the median growth of its grid (the trace mode's roundoff, 4e-9 at most), so plain has both values
+TWO_BEAM_RATES = np.array(
+    [[[0.0, 3e7, 1e8], [0.0, 8e7, 1e6]], [[0.0, 1e7, 2e6], [0.0, 2e7, 4e7]]]
+)  # s^-1; line, ground F, annulus: none, about the closed rates of the working point, uneven ones
+TWO_BEAM_RADII = np.array([0.0, 1e-3, 3e-3])  # m; annuli of TWO_BEAM_RATES
+TWO_BEAM_CHI_TOLERANCE = 1e-3  # of max |chi - chi(0)| over the rates; the accepted error of the table (2026-12-28)
+BOUNDING_RTOL = 1e-12  # of each readout's largest value; measured 6.2e-15, and 5.3e-5 / 2.0e-5 on the decays of D2 / D1 when dark_decay keeps the N of the dark pair (2026-12-28)
+DARK_BALANCE_RTOL = 1e-3  # of the largest decay; the same table error
+SIMPLEX_RTOL = 1e-12  # of the largest generator entry: float64 round-off
+WITHOUT_LIBRARY_RTOL = 1e-6  # of max |table|: float32 storage and the least squares for K, through two eliminations
 
 BASIS = production_basis()
 SUP = build_superoperators(BASIS)
@@ -824,6 +862,382 @@ def test_trapped_slice_interpolates_the_rates(trapped):
         changes.append(np.max(np.abs(chi - chi0)))
     error = max(errors) / max(changes)
     assert error <= INTERPOLATION_CHI_TOLERANCE, error
+
+
+@pytest.fixture(scope="module")
+def two_beam_trapped():
+    """TwoBeamTrappedTable at the two-beam working point on the default intensity grid."""
+    return build_two_beam_trapped_table(
+        TEMPERATURE, *TWO_BEAM_DETUNINGS, n_velocity=N_VELOCITY, cache=False
+    )
+
+
+@needs_native
+def test_two_beam_table_is_the_same_built_in_class_blocks(monkeypatch):
+    """Blocks of 4, 4 and 1 of 9 classes give the bits of one block."""
+    settings = {**TWO_BEAM_COARSE, "n_velocity": CHUNKED_CLASSES, "cache": False}
+    whole = build_two_beam_table(TEMPERATURE, *TWO_BEAM_DETUNINGS, **settings)
+    monkeypatch.setattr(elimination, "PACKED_CLASSES", CHUNKED_BLOCK)
+    found = build_two_beam_table(TEMPERATURE, *TWO_BEAM_DETUNINGS, **settings)
+    assert np.array_equal(found.generator, whole.generator)
+    assert np.array_equal(found.trace, whole.trace)
+    for line in TWO_BEAM_LINES:
+        assert np.array_equal(found.readout[line], whole.readout[line])
+
+
+@needs_native
+def test_two_beam_change_is_the_same_built_in_class_blocks(monkeypatch):
+    """Factor blocks of 4 classes and change buffers of 2 give the same change and plain."""
+    settings = {**TWO_BEAM_COARSE, "n_velocity": CHUNKED_CLASSES, "cache": False}
+    whole = build_two_beam_trapped_table(TEMPERATURE, *TWO_BEAM_DETUNINGS, **settings)
+    monkeypatch.setattr(elimination, "PACKED_CLASSES", CHUNKED_BLOCK)
+    monkeypatch.setattr(pumping, "CHANGE_BUFFER_CLASSES", CHUNKED_BUFFER)
+    found = build_two_beam_trapped_table(TEMPERATURE, *TWO_BEAM_DETUNINGS, **settings)
+    assert np.array_equal(found.change, whole.change)
+    assert np.array_equal(found.plain, whole.plain)
+
+
+@needs_native
+def test_two_beam_plain_is_the_same_built_in_class_blocks(monkeypatch):
+    """Blocks of 4, 4 and 1 of 9 classes place a mixed plain as one block does."""
+    kept = mock.Mock(wraps=pumping._kept_plain)
+    monkeypatch.setattr(pumping, "_kept_plain", kept)
+    settings = {**TWO_BEAM_COARSE, "n_velocity": CHUNKED_CLASSES, "cache": False}
+    build_two_beam_trapped_table(TEMPERATURE, *TWO_BEAM_DETUNINGS, **settings)
+    arguments = kept.call_args.args
+    monkeypatch.undo()
+    monkeypatch.setattr(pumping, "GROWTH_RATE_LIMIT", MIXED_GROWTH_LIMIT)
+    whole = pumping._kept_plain(*arguments)
+    monkeypatch.setattr(elimination, "PACKED_CLASSES", CHUNKED_BLOCK)
+    assert whole.any() and not whole.all()
+    assert np.array_equal(pumping._kept_plain(*arguments), whole)
+
+
+def _recorded_empty(empty, made: list, shape, dtype) -> np.ndarray:
+    """empty(shape, dtype), appended to made."""
+    made.append(empty(shape, dtype))
+    return made[-1]
+
+
+def _two_beam_arrays(trapped) -> tuple[np.ndarray, ...]:
+    """The arrays of a TwoBeamTrappedTable that a build writes."""
+    table = trapped.table
+    readouts = (table.readout[line] for line in TWO_BEAM_LINES)
+    return (
+        table.generator,
+        table.trace,
+        *readouts,
+        trapped.change,
+        trapped.zero,
+        trapped.plain,
+    )
+
+
+@needs_native
+def test_cached_two_beam_build_is_file_backed(tmp_path, monkeypatch):
+    """A cached build uses scratch files, returns the stored maps and has the in-memory bits."""
+    monkeypatch.setenv(disk_cache.CACHE_ENV, "")
+    memory = build_two_beam_trapped_table(
+        TEMPERATURE, *TWO_BEAM_DETUNINGS, **TWO_BEAM_COARSE, cache=False
+    )
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(tmp_path / "tables"))
+    monkeypatch.setattr(disk_cache, "SCRATCH_MIN_BYTES", SCRATCH_TEST_BYTES)
+    made: list[np.ndarray] = []
+    spy = functools.partial(_recorded_empty, disk_cache.empty, made)
+    monkeypatch.setattr(disk_cache, "empty", spy)
+    pumping._cached_two_beam_table.cache_clear()
+    found = build_two_beam_trapped_table(
+        TEMPERATURE, *TWO_BEAM_DETUNINGS, **TWO_BEAM_COARSE
+    )
+    pumping._cached_two_beam_table.cache_clear()
+    scratch = [a for a in made if isinstance(a.base, np.memmap)]
+    assert any(a.dtype != np.float32 for a in scratch)  # the bare table's
+    assert any(a.dtype == np.float32 for a in scratch)  # change
+    for array in (found.table.generator, found.change):
+        assert not array.flags.writeable
+        assert not any(np.shares_memory(array, a) for a in scratch)
+        while isinstance(array, np.ndarray) and array.base is not None:
+            array = array.base
+        assert isinstance(array, (mmap.mmap, memoryview))
+    for got, expected in zip(
+        _two_beam_arrays(found), _two_beam_arrays(memory), strict=True
+    ):
+        np.testing.assert_array_equal(got, expected, strict=True)
+
+
+def _every_node(trapped, n_r):
+    """A PixelNodes with every (intensity pair, annulus) as a used node; its pixels are left out."""
+    count = trapped.table.fluid_intensities.size * trapped.table.defect_intensities.size
+    pair, annulus = (a.ravel() for a in np.indices((count, n_r)))
+    rows = pumping._stored_rows(trapped, pair, annulus, n_r)
+    return pumping.PixelNodes(np.empty(0), np.empty(0), pair, annulus, *rows)
+
+
+def _by_node(values):
+    """Values (n_f, n_d, ...) of a two-beam table over its flat pairs, one for each of TWO_BEAM_RADII."""
+    return np.repeat(values.reshape(-1, *values.shape[2:]), TWO_BEAM_RADII.size, axis=0)
+
+
+def test_two_beam_slice_at_zero_rates_is_the_table(two_beam_trapped):
+    """Bit for bit at the nodes, and no light is pumped."""
+    nodes = _every_node(two_beam_trapped, TWO_BEAM_RADII.size)
+    found = two_beam_slice(two_beam_trapped, np.zeros_like(TWO_BEAM_RATES), nodes)
+    table = two_beam_trapped.table
+    assert np.array_equal(found.generator, _by_node(table.generator))
+    assert np.array_equal(found.trace, _by_node(table.trace))
+    for line, readout in zip(TWO_BEAM_LINES, found.readouts[:2], strict=True):
+        assert np.array_equal(readout, _by_node(table.readout[line]))
+    assert not found.readouts[6:].any()
+
+
+def _direct_two_beam(trapped, rates):
+    """The TwoBeamTable eliminated at the trapping rates (2 lines, 2 ground F) on trapped.table's nodes and classes."""
+    table = trapped.table
+    basis = pumping._two_beam_basis(None)
+    at_rates = {
+        line: trapped.collision[line]._replace(trapping=jnp.asarray(pair))
+        for line, pair in zip(TWO_BEAM_LINES, rates, strict=True)
+    }
+    sup = build_superoperators(basis, polarisation=pumping.TWO_BEAM_POLARISATION)
+    settings = pumping._TwoBeamSettings(
+        table.temperature,
+        *table.detuning.values(),
+        table.local_rate,
+        *(
+            (float(axis[1]), float(axis[-1]))
+            for axis in (table.fluid_intensities, table.defect_intensities)
+        ),
+        pumping.TWO_BEAM_POINTS_PER_DECADE,
+        table.n_velocity,
+        pumping.SPIN_EXCHANGE_CROSS_SECTION,
+    )
+    split = pumping._two_beam_split(basis, sup, at_rates)
+    mesh = (table.velocities, table.weights)
+    return pumping._two_beam_table_on(mesh, basis, settings, at_rates, sup, split)
+
+
+def _assert_chi_is_the_direct_build(trapped):
+    """Chi of both lines at every node of trapped against tables eliminated at TWO_BEAM_RATES themselves."""
+    found = two_beam_slice(
+        trapped, TWO_BEAM_RATES, _every_node(trapped, TWO_BEAM_RADII.size)
+    )
+    thermal = trapped.table.thermal
+    basis = pumping._two_beam_basis(None)
+    transit = float(transit_rate(trapped.table.temperature, basis.mass, TRANSIT_WAIST))
+    direct = [
+        _direct_two_beam(trapped, TWO_BEAM_RATES[..., k])
+        for k in range(TWO_BEAM_RADII.size)
+    ]
+    for line, readout in zip(TWO_BEAM_LINES, found.readouts[:2], strict=True):
+        got = _probe_chi(found.generator, readout, found.trace, thermal, transit)
+        want = np.stack(
+            [
+                _probe_chi(t.generator, t.readout[line], t.trace, thermal, transit)
+                for t in direct
+            ],
+            axis=-1,
+        ).reshape(-1)
+        change = want.reshape(-1, len(direct)) - want[:: len(direct), None]
+        error = np.abs(got - want).max() / np.abs(change).max()
+        assert error <= TWO_BEAM_CHI_TOLERANCE, (line, error)
+
+
+@needs_native
+def test_two_beam_slice_is_the_direct_build(two_beam_trapped):
+    _assert_chi_is_the_direct_build(two_beam_trapped)
+
+
+@needs_native
+def test_two_beam_slice_is_the_direct_build_near_a_pole():
+    """There K passes 1e3 at the top defect intensities, and every 2nd node leaves 1e-1."""
+    trapped = build_two_beam_trapped_table(cache=False, **NEAR_POLE_TABLE)
+    assert trapped.zero[..., -1, :].min() < 1e-3
+    _assert_chi_is_the_direct_build(trapped)
+
+
+def test_two_beam_slice_does_not_depend_on_the_bounding(two_beam_trapped):
+    """The table stores P N and K N: at the stored pairs any other N gives the same readouts, the decay of a dark line included."""
+    table = two_beam_trapped.table
+    n_d = table.defect_intensities.size
+    fluid, defect = two_beam_trapped.nodes
+    stored = np.add.outer(fluid * n_d, defect).ravel()
+    # powers of 2: the scaled float32 change is exact
+    scale = 2.0 ** np.random.default_rng(0).integers(
+        -2, 3, (table.fluid_intensities.size * n_d, table.thermal.size)
+    )
+    scaled = dataclasses.replace(
+        two_beam_trapped,
+        zero=two_beam_trapped.zero * scale[:, None, None],
+        change=two_beam_trapped.change
+        * scale[stored][:, None, None, None].astype(np.float32),
+    )
+    nodes = _every_node(two_beam_trapped, TWO_BEAM_RADII.size)
+    kept = np.isin(nodes.pair, stored)
+    found, expected = (
+        two_beam_slice(trapped, TWO_BEAM_RATES, nodes).readouts[:, kept]
+        for trapped in (scaled, two_beam_trapped)
+    )
+    for k, (got, want) in enumerate(zip(found, expected, strict=True)):
+        assert np.abs(got - want).max() <= BOUNDING_RTOL * np.abs(want).max(), k
+
+
+def test_two_beam_counters_balance_without_light(two_beam_trapped):
+    """In the dark each line's atoms emit what they take from its trapped light: sum_F decay_F = sum_F R_F uptake_F / Gamma."""
+    nodes = _every_node(two_beam_trapped, TWO_BEAM_RADII.size)
+    found = two_beam_slice(two_beam_trapped, TWO_BEAM_RATES, nodes)
+    decay, pumped = np.split(found.readouts[[2, 3, 6, 7], 1], 2)  # pair 0, annulus 1
+    trace = found.trace[1]
+    sigma = _steady(found.generator[1], trace, np.zeros_like(trace))
+    gamma = two_beam_trapped.functions.decay_rate[::TRAPPED_GROUND_COUNT]
+    emitted, taken = (
+        np.einsum("lvg,vg->lv", rows.real + rows.imag, sigma)
+        for rows in (decay, pumped)
+    )
+    np.testing.assert_allclose(
+        taken / gamma[:, None],
+        emitted,
+        rtol=0,
+        atol=DARK_BALANCE_RTOL * np.abs(emitted).max(),
+    )
+
+
+@pytest.mark.parametrize("line", range(len(TWO_BEAM_LINES)), ids=TWO_BEAM_LINES)
+def test_two_beam_line_without_light_nor_rates_emits_nothing(two_beam_trapped, line):
+    """Exactly, at any light and rates of the other: the fit's error there would outshine a weak beam."""
+    nodes = _every_node(two_beam_trapped, TWO_BEAM_RADII.size)
+    rates = TWO_BEAM_RATES.copy()
+    rates[line] = 0
+    decay = two_beam_slice(two_beam_trapped, rates, nodes).readouts[2 + line]
+    own = np.divmod(nodes.pair, two_beam_trapped.table.defect_intensities.size)[line]
+    assert decay[own > 0].any()
+    assert not decay[own == 0].any()
+
+
+@pytest.mark.parametrize("k", range(len(TWO_BEAM_LINES)))
+def test_two_beam_rates_above_the_box_name_their_line(two_beam_trapped, k):
+    rates = TWO_BEAM_RATES.copy()
+    rates[k, 1, 2] = 1.01 * pumping.TWO_BEAM_RATE_MAX[k]
+    with pytest.raises(ValueError, match=f"{TWO_BEAM_LINES[k]} trapping rates"):
+        two_beam_trapped.functions.at(rates)
+
+
+@pytest.mark.parametrize("rate_max", [(1e8,), (1e8, 0.0), (math.inf, 1e8)])
+def test_two_beam_rate_box_must_be_positive(rate_max):
+    with pytest.raises(ValueError, match="one positive rate for each"):
+        build_two_beam_trapped_table(
+            TEMPERATURE, *TWO_BEAM_DETUNINGS, rate_max=rate_max
+        )
+
+
+def _random_pixels(trapped):
+    """Intensities of both beams and radii of 200 pixels, log-uniform over the axes and a little below them."""
+    table = trapped.table
+    draw = np.random.default_rng(0).random((3, 200))
+    axes = (table.fluid_intensities, table.defect_intensities, TWO_BEAM_RADII)
+    return [a[-1] * (a[1] / a[-1] / 2) ** u for a, u in zip(axes, draw, strict=True)]
+
+
+def test_pixel_nodes_reproduce_affine_values(two_beam_trapped):
+    """The simplex gives back each axis' own fractional position, whatever the cell; the rest of the listing is used."""
+    fluid, defect, radius = _random_pixels(two_beam_trapped)
+    nodes = pixel_nodes(two_beam_trapped, TWO_BEAM_RADII, fluid, defect, radius)
+    table = two_beam_trapped.table
+    axes = (table.fluid_intensities, table.defect_intensities, TWO_BEAM_RADII)
+    at = (*np.divmod(nodes.pair, axes[1].size), nodes.annulus)
+    for axis, position, value in zip(axes, at, (fluid, defect, radius), strict=True):
+        lower, share = interpolation_weights(axis, value)
+        got = np.sum(nodes.weight * position[nodes.index], axis=0)
+        np.testing.assert_allclose(got, lower + share, rtol=SIMPLEX_RTOL)
+    np.testing.assert_allclose(nodes.weight.sum(axis=0), 1, rtol=SIMPLEX_RTOL)
+    assert nodes.weight.min() >= 0
+    assert np.array_equal(np.unique(nodes.index), np.arange(nodes.pair.size))
+
+
+def test_pixels_at_zero_rates_read_a_triangle_of_the_bilinear_cell(two_beam_trapped):
+    """Off the nodes S differs from the bare two-beam slab's by (min(s, t) - s t) times the cell's twist S11 - S10 - S01 + S00."""
+    fluid, defect, radius = _random_pixels(two_beam_trapped)
+    nodes = pixel_nodes(two_beam_trapped, TWO_BEAM_RADII, fluid, defect, radius)
+    zero = two_beam_slice(two_beam_trapped, np.zeros_like(TWO_BEAM_RATES), nodes)
+    table = two_beam_trapped.table
+    got = np.einsum("cp,cpvij->pvij", nodes.weight, zero.generator[nodes.index])
+    (i, s), (k, t) = (
+        [np.asarray(part) for part in interpolation_weights(axis, value)]
+        for axis, value in (
+            (table.fluid_intensities, fluid),
+            (table.defect_intensities, defect),
+        )
+    )
+    values = table.generator
+    twist = values[i + 1, k + 1] - values[i + 1, k] - values[i, k + 1] + values[i, k]
+    bilinear = np.asarray(interpolate_grid(values, (i, s), (k, t)))
+    share = (np.minimum(s, t) - s * t)[:, None, None, None]
+    np.testing.assert_allclose(
+        got,
+        bilinear + share * twist,
+        rtol=0,
+        atol=SIMPLEX_RTOL * np.abs(values).max(),
+    )
+
+
+def test_cubic_stencil_is_exact_on_cubics_and_at_its_points():
+    points = np.array([0.0, 1.0, 2.5, 4.0, 7.0])
+    at = np.linspace(0, 7, 29)
+    index, weights = pumping._cubic_stencil(points, at)
+    np.testing.assert_allclose(np.sum(weights * points[index] ** 3, axis=1), at**3)
+    index, weights = pumping._cubic_stencil(points, points)
+    assert np.array_equal(np.sum(weights * index, axis=1), np.arange(points.size))
+    assert np.array_equal(np.unique(weights), [0, 1])
+
+
+def test_bounding_is_the_inverse_length_of_each_column():
+    """A column of K of length tan a gets cos a, so that K N has columns of length sin a."""
+    angle = np.array([0.0, 0.4, 1.2, math.pi / 2 - 1e-6])
+    turn = np.linalg.qr(np.random.default_rng(0).random((4, 4)))[0]
+    mixing = turn * np.tan(angle)
+    bound = pumping._bounding(mixing)
+    np.testing.assert_allclose(bound, np.cos(angle)[None], rtol=1e-9)
+    lengths = np.linalg.norm(mixing * bound, axis=0)
+    np.testing.assert_allclose(lengths, np.sin(angle), atol=1e-12)
+
+
+def test_stored_nodes_keep_the_ends_and_every_node_above_the_bound():
+    axis = np.concatenate([[0], np.geomspace(1, 1e4, 13)])  # 3 per decade
+    kept = pumping._stored_nodes(axis, 11.0, 900.0)
+    assert kept.tolist() == [0, 1, 4, 6, 8, 10, 11, 12, 13]
+    kept = pumping._stored_nodes(axis, 0.0, math.inf)
+    assert kept.tolist() == [0, 1, 2, 4, 6, 8, 10, 12, 13]
+
+
+@needs_native
+def test_two_beam_trapped_table_without_the_library_is_the_native_one(monkeypatch):
+    def build():
+        trapped = build_two_beam_trapped_table(
+            TEMPERATURE, *TWO_BEAM_DETUNINGS, cache=False, **TWO_BEAM_COARSE
+        )
+        nodes = _every_node(trapped, TWO_BEAM_RADII.size)
+        return two_beam_slice(trapped, TWO_BEAM_RATES, nodes)
+
+    with_library = build()
+    monkeypatch.setattr(native, "available", lambda: False)
+    for got, want in zip(build(), with_library, strict=True):
+        np.testing.assert_allclose(
+            got, want, rtol=0, atol=WITHOUT_LIBRARY_RTOL * np.abs(want).max()
+        )
+
+
+def test_two_beam_trapped_table_is_built_once_on_disk(tmp_path, monkeypatch):
+    """An equal call loads the changes and shares the TwoBeamTable; another rate box is another entry."""
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(tmp_path))
+    solve = mock.Mock(wraps=pumping._solve_changes)
+    monkeypatch.setattr(pumping, "_solve_changes", solve)
+    args = (TEMPERATURE, *TWO_BEAM_DETUNINGS)
+    first = build_two_beam_trapped_table(*args, **TWO_BEAM_COARSE)
+    again = build_two_beam_trapped_table(*args, **TWO_BEAM_COARSE)
+    assert solve.call_count == 1
+    assert again.table is first.table
+    assert np.array_equal(again.change, first.change)
+    build_two_beam_trapped_table(*args, rate_max=(1e8, 1e8), **TWO_BEAM_COARSE)
+    assert solve.call_count == 2
 
 
 def _steady(generator, trace, source):

@@ -104,6 +104,7 @@ struct Geo {
     float rate;
     uint32_t n_defect;
     uint32_t n_base;    // 0 unless AK_DEFECT_WEIGHTS
+    uint32_t listed;    // 1: AK_DEFECT_LISTED
     uint32_t exact = 0; // 1: some pixels take their own M (DeviceInverses)
 };
 
@@ -121,10 +122,11 @@ struct MetalSlab : SlabTables {
     Buffer multiplier32;
     Buffer generator32, outside32;       // float copies of the SlabTables arrays
     Buffer inverse32, inverse_outside32; // float (1 - tau S_k)^-1 and (1 - tau S0)^-1, by prepare
-    Buffer node_index;                   // [Wx][Wy] int, set by prepare
-    Buffer node_weight;                  // [Wx][Wy] float, set by prepare
-    Buffer defect_weight; // [Wx][Wy] float u of two axes, or [2K][Wx][Wy] the term weights of
-                          // AK_DEFECT_WEIGHTS, set by prepare
+    Buffer node_index;                   // [Wx][Wy] int, or [Wx][Wy][4] listed, set by prepare
+    Buffer node_weight;                  // [Wx][Wy] float, set by prepare; not of listed nodes
+    // [Wx][Wy] float u of two axes, [2K][Wx][Wy] the term weights of AK_DEFECT_WEIGHTS, or
+    // [Wx][Wy][4] the weights of listed nodes, set by prepare
+    Buffer defect_weight;
     // [P] int box index x By + j of the mask pixel a pixel-kernel thread takes, in tiles of the box
     // (tiled_pixels); each prepare sorts every group's by node, so that a SIMD group's lanes read
     // the same table blocks
@@ -133,7 +135,8 @@ struct MetalSlab : SlabTables {
     // before its first solve, then kept
     Buffer box[AK_METAL_LANES];
     std::unique_ptr<Transform> fft[AK_METAL_LANES]; // per lane, on its box; null with `lit`
-    std::vector<int32_t> host_index; // [Wx][Wy] the float64 interpolation of the last prepare
+    // the float64 interpolation of the last prepare, laid out as node_index and defect_weight
+    std::vector<int32_t> host_index;
     std::vector<double> host_weight;
     std::vector<double> host_defect_weight;        // as defect_weight; empty with one axis
     ak_slab transport = -1;                        // CPU slab (ak_metal_set_cpu)
@@ -214,6 +217,8 @@ ak_status check_state_context(const ak_context* ctx);
 const ak_metal_cpu& cpu();
 // A shared-storage buffer of `bytes` (at least 16), zeroed; throws Failure(AK_E_MEMORY).
 Buffer shared_buffer(MTL::Device* device, std::size_t bytes);
+// `b` replaced by a shared_buffer of `bytes` if it is smaller; its contents are then lost.
+void grow(MTL::Device* device, Buffer& b, std::size_t bytes);
 template <class T> T* host(const Buffer& b) { return static_cast<T*>(b.get()->contents()); }
 // Complex fields of the box: two components each.
 inline int64_t box_fields(const SlabTables& s) {
@@ -223,12 +228,13 @@ Geo geometry(const MetalSlab& s, int64_t v);
 // With the class's pixel inverses, which the kernel then reads if there are any.
 Geo geometry(const MetalSlab& s, int64_t v, const DeviceInverses& inverses);
 // The window's interpolation (float64 on the host, float on the device) from the intensity
-// [axes][Wx][Wy] (node_lookup on each axis, node index i n_defect + k).
+// [axes][Wx][Wy] (node_lookup on each axis, node index i n_defect + k; listed: read_listed).
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads);
-// The node inverses at tau after lookup_nodes (invert_window) and their float copies.
+// The node inverses at tau after lookup_nodes (invert_window), their float copies and the cells of
+// a slab of four nodes a pixel.
 void finish_prepare(MetalSlab& s, double tau, int32_t threads);
 // Class v's pixel inverses in float64 (invert_pixels) after finish_prepare at the same tau; count 0
-// on a slab of one intensity axis or of AK_DEFECT_WEIGHTS.
+// unless four_nodes.
 void pixel_inverses(const MetalSlab& s, int64_t v, double tau, int32_t threads, PixelInverses& out);
 // The pixel inverses of `classes` rounded to float32, one after the other; no command buffer in
 // flight may read `out`.
@@ -263,7 +269,7 @@ void narrow(const double* in, float* out, int64_t n, int32_t threads);
 // pool threads; T float or double (defined in solve.cpp).
 template <typename T>
 void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double scale);
-// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
+// The four nodes of window pixel w of a slab of four_nodes on a class table of `size`
 // entries per node (slab_pixel.h Corners), after lookup_nodes (defined in solve.cpp).
 Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w);
 // The first n terms of window pixel w of a slab of AK_DEFECT_WEIGHTS on a class table of `size`

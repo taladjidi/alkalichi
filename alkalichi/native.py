@@ -54,7 +54,6 @@ if TYPE_CHECKING:
     from scipy.interpolate import CubicSpline
 
     from alkalichi.cuda import DeviceArray
-    from alkalichi.pumping import TableNodes
 
 # threads; one per CPU this process may run on (affinity; os.cpu_count before Python 3.13)
 N_THREADS = getattr(os, "process_cpu_count", os.cpu_count)() or 1
@@ -86,7 +85,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 39  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 40  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -119,6 +118,10 @@ AK_DEFECT_INTERPOLATE = (
     0  # ak_slab_medium defect_mode in backend.h: nodes of I_d, or one axis
 )
 AK_DEFECT_WEIGHTS = 1  # ak_slab_medium defect_mode in backend.h: per-pixel term weights
+AK_DEFECT_LISTED = (
+    2  # ak_slab_medium defect_mode in backend.h: the caller lists each pixel's nodes
+)
+CORNERS = 4  # nodes a pixel of an AK_DEFECT_LISTED slab reads (native/cpu/slab_pixel.h CORNERS)
 HODLR_HALVES = (
     2  # halves of a pair at every level of a HierarchicalMatrix (hierarchical.py)
 )
@@ -307,23 +310,25 @@ class _RateContraction(ctypes.Structure):
     """Mirror of ak_rate_contraction in native/include/alkalichi/backend.h."""
 
     _fields_ = [
-        ("n_coarse", ctypes.c_int64),
-        ("n_pairs", ctypes.c_int64),
+        ("n_stored", ctypes.c_int64),
+        ("n_functions", ctypes.c_int64),
         ("n_columns", ctypes.c_int64),
         ("width", ctypes.c_int64),
         ("count", ctypes.c_int64),
+        ("n_terms", ctypes.c_int64),
         ("n_base", ctypes.c_int64),
         ("n_out", ctypes.c_int64),
         ("table", ctypes.c_void_p),
-        ("pairs", ctypes.c_void_p),
+        ("functions", ctypes.c_void_p),
         ("starts", ctypes.c_void_p),
         ("columns", ctypes.c_void_p),
-        ("low", ctypes.c_void_p),
-        ("high", ctypes.c_void_p),
-        ("weight", ctypes.c_void_p),
+        ("rows", ctypes.c_void_p),
+        ("weights", ctypes.c_void_p),
         ("base", ctypes.c_void_p),
         ("base_row", ctypes.c_void_p),
         ("out_row", ctypes.c_void_p),
+        ("table_precision", ctypes.c_int32),
+        ("out_precision", ctypes.c_int32),
         ("n_threads", ctypes.c_int32),
     ]
 
@@ -380,6 +385,7 @@ class _SlabShape(NamedTuple):
             the K terms per node.
         weights: Whether the slab is of AK_DEFECT_WEIGHTS (`slab_create`'s n_base).
         reduced: Whether it was made with a `Reduction`.
+        listed: Whether it is of AK_DEFECT_LISTED (`slab_create` without nodes).
     """
 
     window_shape: tuple[int, int]
@@ -390,6 +396,7 @@ class _SlabShape(NamedTuple):
     n_defect: int = 1
     weights: bool = False
     reduced: bool = False
+    listed: bool = False
 
     @property
     def n_table(self) -> int:
@@ -404,12 +411,17 @@ class _SlabShape(NamedTuple):
 
     @property
     def intensity_shape(self) -> tuple[int, ...]:
-        """The window intensity of a prepare or solve: [Wx, Wy], [2, Wx, Wy] or [1 + 2K, Wx, Wy].
+        """The window intensity of a prepare or solve: [Wx, Wy], [2, Wx, Wy], [1 + 2K, Wx, Wy] or [8, Wx, Wy].
 
         [2, Wx, Wy] is (I_f, I_d) with two axes; [1 + 2K, Wx, Wy] is I, then the weights a_k, b_k
-        of nodes i and i + 1, with weights.
+        of nodes i and i + 1, with weights; [8, Wx, Wy] is `listed_nodes`.
         """
-        axes = 1 + 2 * self.n_defect if self.weights else len(self.node_shape)
+        if self.listed:
+            axes = 2 * CORNERS
+        elif self.weights:
+            axes = 1 + 2 * self.n_defect
+        else:
+            axes = len(self.node_shape)
         return self.window_shape if axes == 1 else (axes, *self.window_shape)
 
 
@@ -1783,7 +1795,7 @@ def _rfft_length(n: int) -> int:
 def _check_slab_arrays(
     mask: np.ndarray,
     multiplier: np.ndarray | None,
-    nodes: np.ndarray,
+    nodes: np.ndarray | None,
     generator: np.ndarray,
     outside: np.ndarray,
     defect_nodes: np.ndarray | None = None,
@@ -1793,10 +1805,11 @@ def _check_slab_arrays(
 ) -> None:
     """Raise ValueError unless the arrays have the shapes ak_slab_medium reads.
 
-    terms is the K of AK_DEFECT_WEIGHTS (an axis without nodes), 0 otherwise.
+    terms is the K of AK_DEFECT_WEIGHTS (an axis without nodes), 0 otherwise; nodes is None on a
+    slab of AK_DEFECT_LISTED, whose one node axis has no nodes either.
     """
-    node_axes = (nodes,) if defect_nodes is None else (nodes, defect_nodes)
-    n_axes = len(node_axes) + (terms > 0)
+    node_axes = tuple(a for a in (nodes, defect_nodes) if a is not None)
+    n_axes = 1 + (defect_nodes is not None) + (terms > 0)
     if mask.ndim != MATRIX_NDIM:
         raise ValueError(f"need mask [Bx, By], got {mask.shape}")
     elif convolution is None and (
@@ -1943,6 +1956,16 @@ def _address(array: np.ndarray | None) -> int | None:
     return None if array is None else array.ctypes.data
 
 
+def _defect_mode(nodes, n_base: int) -> int:
+    """The ak_slab_medium defect_mode of `slab_create`'s nodes and n_base."""
+    if nodes is None:
+        return AK_DEFECT_LISTED
+    elif n_base > 0:
+        return AK_DEFECT_WEIGHTS
+    else:
+        return AK_DEFECT_INTERPOLATE
+
+
 def _create_slab(
     lib: ctypes.CDLL,
     slabs: dict[int, _SlabShape],
@@ -1978,12 +2001,18 @@ def _create_slab(
     mask, multiplier, rate, nodes, generator, outside, window_shape, offset = arguments
     if n_base < 0:
         raise ValueError(f"n_base {n_base} < 0: 0 for node interpolation, else >= 1")
-    mask, nodes, generator, outside = (
+    elif nodes is None and (
+        n_base > 0 or defect_nodes is not None or reduction is not None
+    ):
+        raise ValueError(
+            "a slab of listed nodes (nodes None) takes no defect_nodes, n_base or reduction"
+        )
+    mask, generator, outside = (
         np.require(a, dtype=np.float64, requirements=HOST_LAYOUT)
-        for a in (mask, nodes, generator, outside)
+        for a in (mask, generator, outside)
     )
-    multiplier, defect, area = (
-        _host_or_none(a) for a in (multiplier, defect_nodes, weight)
+    multiplier, nodes, defect, area = (
+        _host_or_none(a) for a in (multiplier, nodes, defect_nodes, weight)
     )
     terms = generator.shape[1] if n_base > 0 else 0
     _check_slab_arrays(
@@ -1993,11 +2022,11 @@ def _create_slab(
     reduced, _kept = _reduction_struct(reduction, mask.shape, generator.shape[:-1])
     n_defect = terms or (1 if defect is None else defect.shape[0])
     medium = _SlabMedium(
-        *mask.shape, *window_shape, *offset, *outside.shape[:2], nodes.shape[0], n_defect, rate,
-        mask.ctypes.data, _address(multiplier), nodes.ctypes.data, _address(defect),
+        *mask.shape, *window_shape, *offset, *outside.shape[:2], generator.shape[0], n_defect, rate,
+        mask.ctypes.data, _address(multiplier), _address(nodes), _address(defect),
         generator.ctypes.data, outside.ctypes.data, _address(factors), _address(area),
         levels, leaf, (ctypes.c_int32 * SLAB_MAX_LEVELS)(*ranks), block,
-        AK_DEFECT_WEIGHTS if n_base > 0 else AK_DEFECT_INTERPOLATE, n_base,
+        _defect_mode(nodes, n_base), n_base,
         None if reduced is None else ctypes.addressof(reduced),
     )  # fmt: skip
     out = ctypes.c_int64(0)
@@ -2010,10 +2039,11 @@ def _create_slab(
         outside.shape[0],
         outside.shape[1],
         int(np.count_nonzero(mask)),
-        nodes.shape[0],
+        generator.shape[0],
         n_defect,
         n_base > 0,
         reduction is not None,
+        nodes is None,
     )
     return int(out.value)
 
@@ -2043,7 +2073,9 @@ def slab_create(
             (not read) with a convolution.
         rate: Velocity-randomising rate gamma_c, s^-1.
         nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
-            (PumpingTable.intensities; TwoBeamTable.fluid_intensities).
+            (PumpingTable.intensities; TwoBeamTable.fluid_intensities). None for a slab whose
+            solves list the nodes of each pixel (AK_DEFECT_LISTED, `listed_nodes`): no
+            defect_nodes, n_base or reduction then, and no fine readout.
         generator: S at the table nodes [n_nodes, V, g, g], or [n_nodes, n_defect, V, g, g]
             with defect_nodes.
         outside: S0 per class [V, g, g], applied off the window.
@@ -2101,21 +2133,26 @@ def _set_tables(
     """`slab_set_tables` on library lib (CPU, CUDA or Metal), against the shapes in slabs."""
     shape = _registered_shape(slabs, slab_id)
     table = np.require(generator, dtype=np.float64, requirements=HOST_LAYOUT)
-    flat = np.require(nodes, dtype=np.int64, requirements=HOST_LAYOUT)
-    expected = (flat.size, shape.n_velocity, shape.n_ground, shape.n_ground)
-    if flat.ndim != 1 or table.shape != expected:
+    flat = (
+        None
+        if nodes is None
+        else np.require(nodes, dtype=np.int64, requirements=HOST_LAYOUT)
+    )
+    count = table.shape[:1] if flat is None else flat.shape
+    expected = (*count, shape.n_velocity, shape.n_ground, shape.n_ground)
+    if shape.listed != (flat is None):
+        raise ValueError("nodes is None on a slab of listed nodes, and only there")
+    elif len(count) != 1 or table.shape != expected:
         raise ValueError(
-            f"need 1-D nodes and generator {expected}, got {flat.shape}, {table.shape}"
+            f"need 1-D nodes and generator {expected}, got {count}, {table.shape}"
         )
     else:
-        check(
-            "ak_slab_set_tables",
-            int(
-                lib.ak_slab_set_tables(
-                    slab_id, table.ctypes.data, flat.ctypes.data, flat.size
-                )
-            ),
+        status = lib.ak_slab_set_tables(
+            slab_id, table.ctypes.data, _address(flat), count[0]
         )
+        check("ak_slab_set_tables", int(status))
+    if flat is None:
+        slabs[slab_id] = shape._replace(n_nodes=count[0])
 
 
 def slab_set_tables(slab_id: int, generator, nodes) -> None:
@@ -2125,10 +2162,12 @@ def slab_set_tables(slab_id: int, generator, nodes) -> None:
         slab_id: From `slab_create`.
         generator: S at the replaced nodes, [count, V, g, g]; the other nodes, outside and
             geometry stay.
-        nodes: Flat nodes i n_defect + k that generator holds, (count,).
+        nodes: Flat nodes i n_defect + k that generator holds, (count,); None on a slab of
+            listed nodes, whose whole table generator is then, of any number of nodes >= 1.
 
     Raises:
-        ValueError: If the slab is unknown, nodes is not 1-D or generator not of the shape.
+        ValueError: If the slab is unknown, nodes is not 1-D (None on a slab of listed nodes) or
+            generator not of the shape.
         RuntimeError: If ak_slab_set_tables fails (status named).
     """
     _set_tables(_library(), _SLABS, slab_id, generator, nodes)
@@ -2167,6 +2206,34 @@ class _SlabCall(NamedTuple):
     check: Callable[[str, int], None] = _check_status
 
 
+def listed_nodes(index, weight) -> np.ndarray:
+    """What a slab of listed nodes (`slab_create` without nodes) takes in place of the intensity.
+
+    Args:
+        index: The CORNERS table nodes each window pixel interpolates, integers in [0, n_nodes),
+            [4, Wx, Wy]; a pixel of fewer nodes repeats one of its own at weight 0.
+        weight: Their weights, summing to 1 at each pixel (not checked), [4, Wx, Wy].
+
+    Returns:
+        The node numbers, then the weights, float64 [8, Wx, Wy].
+
+    Raises:
+        ValueError: If index is not of integers or the shapes are not both [4, Wx, Wy].
+    """
+    index, weight = np.asarray(index), np.asarray(weight)
+    if (
+        not np.issubdtype(index.dtype, np.integer)
+        or index.ndim != TENSOR_NDIM
+        or index.shape[0] != CORNERS
+        or weight.shape != index.shape
+    ):
+        raise ValueError(
+            f"need integer index and weight [{CORNERS}, Wx, Wy], got {index.dtype} {index.shape}, "
+            f"{weight.shape}"
+        )
+    return np.concatenate([index, weight], dtype=np.float64)
+
+
 def slab_prepare(slab_id: int, tau: float, intensity) -> None:
     """Set the dwell time and the window's node interpolation of a slab (ak_slab_prepare).
 
@@ -2175,7 +2242,7 @@ def slab_prepare(slab_id: int, tau: float, intensity) -> None:
         tau: Dwell time, s (slab._dwell_time).
         intensity: I on the window [Wx, Wy], W/m^2; the library interpolates it on the
             slab's nodes as pumping.interpolation_weights. [2, Wx, Wy] (I_f, I_d) for a slab
-            of two axes.
+            of two axes, `listed_nodes` for one of listed nodes.
 
     Raises:
         ValueError: If the slab is unknown or intensity is not the slab's.
@@ -2436,7 +2503,7 @@ def slab_solve(
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
             intensity, as `slab_prepare`).
         intensity: I on the window [Wx, Wy], W/m^2; [2, Wx, Wy] (I_f, I_d) for a slab of two
-            axes.
+            axes, `listed_nodes` for one of listed nodes.
         thermal: p_th [g].
         readout: Readout vectors at the table nodes [node axes..., V, g], complex (node axes
             (n_nodes,) or (n_nodes, n_defect)); or R tables [R, node axes..., V, g], whose chi
@@ -2686,61 +2753,80 @@ def combine(coefficients: tuple[float, ...], arrays: tuple) -> np.ndarray:
     return out
 
 
+class RateRows(NamedTuple):
+    """Rows of a stored table at rate columns, and the weighted sums of them `contract_rates` forms.
+
+    Attributes:
+        starts: Stored node c has the rows starts[c]:starts[c + 1], (n_stored + 1,).
+        columns: The column of the rate functions of each row, (n_rows,).
+        rows: The rows each output item sums, (count, n_terms).
+        weights: Their weights, (count, n_terms); a term of weight 0 may be read, so the table is
+            finite.
+    """
+
+    starts: np.ndarray
+    columns: np.ndarray
+    rows: np.ndarray
+    weights: np.ndarray
+
+
 def _check_contraction(
     table: np.ndarray,
-    pairs: np.ndarray,
-    nodes: "TableNodes",
+    functions: np.ndarray,
+    items: RateRows,
     out: np.ndarray,
     out_row: np.ndarray,
     base: np.ndarray | None,
+    base_row: np.ndarray | None,
 ) -> None:
-    """Raise ValueError unless the arrays of contract_rates fit ak_contract_rates.
-
-    Args:
-        table: Table given.
-        pairs: Rate pair weights given.
-        nodes: TableNodes given.
-        out: Output given.
-        out_row: Output rows given.
-        base: Base rows given, or None.
+    """Raise ValueError unless the arguments of contract_rates fit ak_contract_rates.
 
     Raises:
         ValueError: If dtypes or shapes do not fit, or out cannot be written in place.
     """
-    others = [out] if base is None else [out, base]
-    trailing = table.shape[3:]
-    count = (nodes.low.size,)
-    per_node = [nodes.low, nodes.high, nodes.weight, out_row]
-    if base is not None:
-        per_node.append(nodes.intensity)
-    if table.dtype not in (np.float64, np.complex128) or any(
-        a.dtype != table.dtype for a in others
+    complex_rows = table.dtype == np.complex128
+    stores = (np.complex128,) if complex_rows else (np.float64, np.float32)
+    count = items.rows.shape[:1]
+    if (
+        table.dtype not in stores
+        or out.dtype not in stores
+        or (base is not None and base.dtype != stores[0])
     ):
         raise ValueError(
-            f"table, base and out need one dtype, float64 or complex128; got {table.dtype}, "
-            f"{[a.dtype for a in others]}"
+            "need table and out both complex128 or both float64 or float32, base complex128 or "
+            f"float64; got {table.dtype}, {out.dtype}, {None if base is None else base.dtype}"
         )
     elif (
-        table.ndim < 3
-        or pairs.ndim != 2
-        or pairs.shape[1] != table.shape[1] * table.shape[2]
+        table.ndim < MATRIX_NDIM
+        or functions.ndim != MATRIX_NDIM
+        or functions.shape[1] != table.shape[1]
     ):
         raise ValueError(
-            f"table (n_coarse, n_1, n_2, ...) and pairs (n_columns, n_1 n_2) needed, got "
-            f"{table.shape}, {pairs.shape}"
+            f"table (n_stored, n_functions, ...) and functions (n_columns, n_functions) needed, "
+            f"got {table.shape}, {functions.shape}"
         )
-    elif any(a.ndim == 0 or a.shape[1:] != trailing for a in others):
+    elif any(
+        a is not None and (a.ndim == 0 or a.shape[1:] != table.shape[2:])
+        for a in (out, base)
+    ):
         raise ValueError(
-            f"out and base need rows of shape {trailing}, got {[a.shape for a in others]}"
+            f"out and base need rows of shape {table.shape[2:]}, got {out.shape}, "
+            f"{None if base is None else base.shape}"
         )
     elif (
-        nodes.starts.shape != (table.shape[0] + 1,)
-        or nodes.columns.shape != (nodes.starts[-1],)
-        or any(a.shape != count for a in per_node)
+        items.starts.shape != (table.shape[0] + 1,)
+        or items.columns.shape != (items.starts[-1],)
+        or items.rows.ndim != MATRIX_NDIM
+        or items.weights.shape != items.rows.shape
+        or out_row.shape != count
     ):
         raise ValueError(
-            "nodes and out_row do not fit: starts (n_coarse + 1,), columns (starts[-1],), "
-            "the others (count,)"
+            "items and out_row do not fit: starts (n_stored + 1,), columns (starts[-1],), "
+            "rows and weights (count, n_terms), out_row (count,)"
+        )
+    elif base is not None and (base_row is None or base_row.shape != count):
+        raise ValueError(
+            f"base needs base_row {count}, got {None if base_row is None else base_row.shape}"
         )
     elif not (out.flags.c_contiguous and out.flags.aligned and out.flags.writeable):
         raise ValueError("out must be C-contiguous, aligned and writeable")
@@ -2748,27 +2834,30 @@ def _check_contraction(
 
 def contract_rates(
     table: np.ndarray,
-    pairs: np.ndarray,
-    nodes: "TableNodes",
+    functions: np.ndarray,
+    items: RateRows,
     out: np.ndarray,
     out_row: np.ndarray,
     base: np.ndarray | None = None,
+    base_row: np.ndarray | None = None,
     n_threads: int = N_THREADS,
 ) -> None:
-    """The table contracted with the rate pairs at the nodes, on the library's threads (ak_contract_rates).
+    """Weighted sums of a stored table's rows at the rate functions, on the library's threads (ak_contract_rates).
 
-    out[out_row[p]] = base[nodes.intensity[p]] + sum_ab pairs[k, ab] table[c, a, b] at node p,
-    interpolated between its two coarse intensities c, k the column of its rows.
+    out[out_row[p]] = base[base_row[p]] + sum_t items.weights[p, t] row[items.rows[p, t]], with
+    row[l] = sum_m functions[items.columns[l], m] table[c, m] of row l's stored node c. The sums are
+    float64 whatever the storage.
 
     Args:
-        table: (n_coarse, n_1, n_2, ...), float64 or complex128.
-        pairs: Weights of the rate pairs at each column, (n_columns, n_1 n_2).
-        nodes: The nodes and the coarse rows they interpolate (pumping.table_nodes).
-        out: (n_out, ...) of the dtype and trailing shape of table, written in place at out_row;
-            its other rows are kept.
-        out_row: Row of out of each node, (count,), distinct.
-        base: (n_base, ...) of the dtype and trailing shape of table, added at nodes.intensity;
-            None for nothing.
+        table: (n_stored, n_functions, ...), float32, float64 or complex128.
+        functions: The rate functions at each column, (n_columns, n_functions).
+        items: The rows and the sums of them.
+        out: (n_out, ...) of the trailing shape of table, float32 or float64 (complex128 for a
+            complex table), written in place at out_row; its other rows are kept.
+        out_row: Row of out of each item, (count,), distinct.
+        base: (n_base, ...) of the trailing shape of table, float64 (complex128), added; None for
+            nothing.
+        base_row: Row of base of each item, (count,); read only with base.
         n_threads: Threads, at most one per physical core is used.
 
     Raises:
@@ -2779,32 +2868,38 @@ def contract_rates(
     """
     table = np.require(table, requirements=HOST_LAYOUT)
     base = None if base is None else np.require(base, requirements=HOST_LAYOUT)
-    pairs = np.require(pairs, dtype=np.float64, requirements=HOST_LAYOUT)
-    out_row = np.require(out_row, dtype=np.int64, requirements=HOST_LAYOUT)
-    _check_contraction(table, pairs, nodes, out, out_row, base)
-    starts, columns, low, high, base_row = (
+    functions = np.require(functions, dtype=np.float64, requirements=HOST_LAYOUT)
+    starts, columns, rows, out_row = (
         np.require(a, dtype=np.int64, requirements=HOST_LAYOUT)
-        for a in (nodes.starts, nodes.columns, nodes.low, nodes.high, nodes.intensity)
+        for a in (items.starts, items.columns, items.rows, out_row)
     )
-    weight = np.require(nodes.weight, dtype=np.float64, requirements=HOST_LAYOUT)
+    if base_row is not None:
+        base_row = np.require(base_row, dtype=np.int64, requirements=HOST_LAYOUT)
+    items = RateRows(
+        starts,
+        columns,
+        rows,
+        np.require(items.weights, dtype=np.float64, requirements=HOST_LAYOUT),
+    )
+    _check_contraction(table, functions, items, out, out_row, base, base_row)
+    parts = COMPLEX_PARTS if table.dtype == np.complex128 else 1
     contraction = _RateContraction(
-        table.shape[0],
-        pairs.shape[1],
-        pairs.shape[0],
-        math.prod(table.shape[3:]) * (table.itemsize // np.float64().itemsize),
-        low.size,
+        *table.shape[:2],
+        functions.shape[0],
+        math.prod(table.shape[2:]) * parts,
+        *rows.shape,
         0 if base is None else base.shape[0],
         out.shape[0],
         table.ctypes.data,
-        pairs.ctypes.data,
-        starts.ctypes.data,
-        columns.ctypes.data,
-        low.ctypes.data,
-        high.ctypes.data,
-        weight.ctypes.data,
-        None if base is None else base.ctypes.data,
-        None if base is None else base_row.ctypes.data,
+        functions.ctypes.data,
+        *(a.ctypes.data for a in items),
+        _address(base),
+        _address(base_row),
         out_row.ctypes.data,
+        *(
+            PRECISIONS["float32" if a.dtype == np.float32 else "float64"]
+            for a in (table, out)
+        ),
         n_threads,
     )
     status = int(

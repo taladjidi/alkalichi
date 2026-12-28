@@ -98,10 +98,10 @@ void read_grid_pixel(const FinePass& f, int64_t pixel, const double* delta) {
     node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], i, t);
     node_lookup(s.defect_nodes.data(), s.n_defect, f.fine.intensity[f.fine_pixels + pixel], k, u);
     const int64_t low = (i * s.n_defect + k) * n_e;
-    const Corners<double> trace{f.fine.trace + low, s.n_defect * n_e, n_e, t, u};
+    const Corners<double> trace = bilinear(f.fine.trace + low, s.n_defect * n_e, n_e, t, u);
     for (int64_t r = 0; r < f.fine.n_readouts; ++r) {
         const double* readout = f.fine.readout + 2 * (r * f.table + low);
-        const Corners<double> rows{readout, 2 * s.n_defect * n_e, 2 * n_e, t, u};
+        const Corners<double> rows = bilinear(readout, 2 * s.n_defect * n_e, 2 * n_e, t, u);
         chi_pixel(g, n_v, 1, f.fine.thermal, rows, trace, delta,
                   f.chi + 2 * (r * f.fine_pixels + pixel));
     }

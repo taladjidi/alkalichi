@@ -335,7 +335,7 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi_device(ak_slab slab, const ak_co
             fine->factor_y < 1) {
             return AK_E_ARG;
         }
-        if (found->radial != nullptr || found->weights) {
+        if (found->radial != nullptr || found->weights || found->listed) {
             return AK_E_SHAPE; // plane slabs only, one or two axes
         }
         const int64_t axes = found->n_defect > 1 ? 2 : 1;

@@ -237,7 +237,7 @@ light bleaches and pumps where the beam itself does nothing.
   modelled here; tier 2 has them, with $k_\downarrow$, as an opt-in loss of the trapped
   excitation ({doc}`radiation-trapping`, "Collisional loss of the trapped excitation").
 - **Reach.** The coupled solve is a photon-side tool. Tier 2 closes the trapping of
-  one D2 beam (`nonlocal_medium(..., trapping=...)`, {doc}`radiation-trapping`) without the
-  mixing, since its basis has no D1 level; `build_two_beam_table` has no trapping input, so
-  the two-beam tier 2 sees neither trapping nor mixing; and the pole method of the native
+  one beam (`nonlocal_medium(..., trapping=...)`, {doc}`radiation-trapping`) and of both lines
+  of a two-beam slab (`two_beam_medium(..., trapping=...)`) without the mixing: each line's
+  light is trapped on its own; and the pole method of the native
   solver refuses a trapping rate.

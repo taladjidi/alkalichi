@@ -30,6 +30,7 @@ from alkalichi.pumping import (
     PumpingTable,
     TrappedTable,
     TwoBeamTable,
+    TwoBeamTrappedTable,
     interpolate_grid,
     interpolate_rows,
     interpolation_weights,
@@ -839,6 +840,13 @@ def _solve_tolerance(
     return tolerance if reduced is None else share * tolerance
 
 
+def _two_beam_restarts(method: str, grid: PlaneGrid | RadialGrid) -> tuple[int, int]:
+    """(Krylov dimension, largest number of restarts) of a two-beam solve by library method on grid."""
+    if method == "metal" and isinstance(grid, PlaneGrid):
+        return TWO_BEAM_METAL_KRYLOV_DIMENSION, TWO_BEAM_METAL_MAX_RESTARTS
+    return TWO_BEAM_KRYLOV_DIMENSION, MAX_RESTARTS
+
+
 def _packed_shape(
     medium: "NonlocalMedium | TwoBeamMedium",
 ) -> tuple[int, int, int]:
@@ -986,11 +994,11 @@ def _keep_slab(
     key: str | tuple,
     method: str,
     generator: np.ndarray,
-    nodes: np.ndarray,
+    nodes: np.ndarray | None,
     reduced: WindowSlab | None = None,
     **extra,
 ) -> int:
-    """Create library method's slab with generator, nodes and extra, keep it in medium.slabs[key], destroy it with the medium.
+    """Create library method's slab with generator, nodes (None: listed nodes) and extra, keep it in medium.slabs[key], destroy it with the medium.
 
     The slab is the whole cell's, or the medium's reduced one.
     """
@@ -1722,7 +1730,10 @@ class TwoBeamMedium:
             and the tables of the library methods, {("tables", "cell"): (thermal, readout, trace)}, the
             undersampled media, {("undersampling", f): medium}, the fine masks of the fine
             readouts, {("runs", f, f): runs}, and the readout and trace tables of method "cuda"
-            on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}.
+            on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, and the listed-node
+            slabs of a trapped medium's closure, {("trapped", method): slab id}.
+        trapping: The photon sides of a trapped medium (two_beam_medium's trapping), or None:
+            no trapping, every path as without the field.
     """
 
     grid: PlaneGrid | RadialGrid
@@ -1734,6 +1745,7 @@ class TwoBeamMedium:
     weight: Array
     chi_zero: dict[str, complex]
     slabs: dict = field(init=False, default_factory=dict, repr=False, compare=False)
+    trapping: "TwoBeamPhotonSide | None" = None
 
     @property
     def wavelength(self) -> dict[str, float]:
@@ -1743,6 +1755,13 @@ class TwoBeamMedium:
     def __getstate__(self) -> dict:
         """State for copy, deepcopy and pickle, without the slab: the original's finalizer frees it."""
         return {**self.__dict__, "slabs": {}}
+
+
+def _interpolate_listed(values, index, weight) -> Array:
+    """Sum over the corners c of weight[c] values[index[c]]: index and weight (corners, *grid) -> (*grid, ...)."""
+    table = jnp.asarray(values)
+    shares = weight.reshape(weight.shape + (1,) * (table.ndim - 1))
+    return jnp.sum(shares * table[index], axis=0)
 
 
 @functools.partial(jax.jit, static_argnames=("window_shape", "box_shape", "offset"))
@@ -1767,21 +1786,27 @@ def _two_beam_slab_data(
     time is that of the drive map |(S - S0) s_th| per pixel, over classes and coordinates: for
     one weak beam it is proportional to the intensity, as in _slab_data, and with two beams
     it weighs each by the pumping it does. S0 is outside, else the first node of both axes
-    (a trapped slab, whose second axis is the radius, passes S(I = 0, R = 0)).
+    (a trapped slab passes S(I = 0, R = 0)).
+
+    With nodes None the tables have one axis, a list of nodes, and intensities is the index and
+    the weight of the corners each pixel reads (PixelNodes), as native.listed_nodes.
     """
     n_grid = len(offset)
-    weights = tuple(
-        interpolation_weights(node, intensity)
-        for node, intensity in zip(nodes, intensities, strict=True)
-    )
-    pixel_generator = _move_grid_last(interpolate_grid(generator, *weights), n_grid)
+    if nodes is None:
+        interpolate, weights = _interpolate_listed, intensities
+    else:
+        interpolate = interpolate_grid
+        weights = tuple(
+            interpolation_weights(node, intensity)
+            for node, intensity in zip(nodes, intensities, strict=True)
+        )
+    pixel_generator = _move_grid_last(interpolate(generator, *weights), n_grid)
     pixel_readouts = tuple(
-        _move_grid_last(interpolate_grid(readout, *weights), n_grid)
-        for readout in readouts
+        _move_grid_last(interpolate(readout, *weights), n_grid) for readout in readouts
     )
-    pixel_trace = _move_grid_last(interpolate_grid(trace, *weights), n_grid)
+    pixel_trace = _move_grid_last(interpolate(trace, *weights), n_grid)
     drive = _move_grid_last(
-        interpolate_grid(_node_drive(generator, thermal, outside), *weights), n_grid
+        interpolate(_node_drive(generator, thermal, outside), *weights), n_grid
     )
     window_mask = crop(mask, window_shape, offset)
     rhs = mask * convolve(embed(window_mask * drive, box_shape, offset))
@@ -1793,15 +1818,16 @@ def _two_beam_slab_data(
 
 
 class PhotonSide(NamedTuple):
-    """The photon solve of a trapped medium: everything of it that does not depend on the slab.
+    """The photon solve of one line of a trapped medium: everything of it that does not depend on the slab.
 
     Attributes:
-        trapped: The TrappedTable; its table is the medium's.
+        trapped: The TrappedTable or TwoBeamTrappedTable; its table is the medium's.
+        decay_rate: Natural decay rate Gamma of the line, s^-1.
         cell_radius: Wall radius R, m.
         pixels: Radius of each window pixel of the medium's grid, m: (n,) on a radial grid,
-            (Wx, Wy) on a plane grid. The slab tables' second intensity axis.
+            (Wx, Wy) on a plane grid. The slab tables' last node axis.
         radius: Photon-grid nodes r_k, m, _photon_radii(photon_nodes, R), (n_k,).
-        nodes: Second node axis of the slab tables: 0, then radius, (n_k + 1,); node 0
+        nodes: Last node axis of the slab tables: 0, then radius, (n_k + 1,); node 0
             takes the rates of r_1 (interpolation_weights is linear on [0, r_1]).
         absorption: Absorption k_F(nu) of each component (trapping.component_spectra), 1/m.
         emission: Voigt emission weights of each component (trapping.voigt_emission).
@@ -1827,7 +1853,8 @@ class PhotonSide(NamedTuple):
         loss: Collisional loss of the trapped excitation (_survival); None: no loss.
     """
 
-    trapped: TrappedTable
+    trapped: TrappedTable | TwoBeamTrappedTable
+    decay_rate: float
     cell_radius: float
     pixels: np.ndarray
     radius: np.ndarray
@@ -1844,8 +1871,24 @@ class PhotonSide(NamedTuple):
     loss: ExcitationLoss | None = None
 
 
+class TwoBeamPhotonSide(NamedTuple):
+    """The photon sides of a trapped two-beam medium, which share their nodes and pixels.
+
+    Attributes:
+        trapped: The TwoBeamTrappedTable; its table is the medium's.
+        lines: Line name mapped to its PhotonSide, in TWO_BEAM_LINES order; a slab's closure keeps
+            the lines whose beam has light in the cell (closures._trapped_chi_maps).
+    """
+
+    trapped: TwoBeamTrappedTable
+    lines: dict[str, PhotonSide]
+
+
 class TrappingClosure(NamedTuple):
     """The closed trapping rates of one slab and what the closure took.
+
+    With two beams n_F counts the ground F of both lines, in TWO_BEAM_LINES order: 4. The rates, bleach
+    and drift of a line without light in the cell are 0, and jacobian and steps leave its rows out.
 
     Attributes:
         rates: R_F on the photon nodes, s^-1, (n_F, n_k); the next slab's start.

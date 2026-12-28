@@ -16,8 +16,8 @@
 // column-major blocks, the drive, the warm start, the chi readout and the node lookup. Templated on
 // the number of ground states G so that the products unroll at G = 8 and G = 5; G = 0 takes g at
 // run time. The products and the drive also take the real type T (double on the CPU; float in the
-// CUDA float32 solve). The overloads on Corners interpolate bilinearly between the four table nodes
-// of a slab of two intensity axes, those on Weighted weight the terms of a slab of
+// CUDA float32 solve). The overloads on Corners weight the four table nodes of a pixel of a slab of
+// two intensity axes or of listed nodes, those on Weighted weight the terms of a slab of
 // AK_DEFECT_WEIGHTS (backend.h); the one-axis functions are the one-beam path, kept apart so that
 // its products stay bit for bit what they were (floating-point contraction follows the expression's
 // form).
@@ -26,7 +26,9 @@
 // steps with M exact above 0.3 equal those with M exact everywhere within 4 % on seven two-beam
 // slabs, 0 to 7 % of the pixels exact; above 0.1, up to 21 % for no fewer steps.
 constexpr double POOR_INVERSE = 0.3;
-constexpr double MIDPOINT = 0.5;
+// Readouts one pass over the pixels takes at most on a slab of listed nodes (add_chi_terms): the
+// complex readouts of a two-beam solve with its slopes.
+constexpr int64_t READOUTS_PER_PASS = 8;
 
 // Calls body(std::integral_constant<int, G>) with G = g for the unrolled sizes, else G = 0.
 template <class Body> void with_ground(int64_t g, Body&& body) {
@@ -39,6 +41,19 @@ template <class Body> void with_ground(int64_t g, Body&& body) {
         return body(std::integral_constant<int, 8>{});
     case 9: // two beams on a reduced slab
         return body(std::integral_constant<int, 9>{});
+    default:
+        return body(std::integral_constant<int, 0>{});
+    }
+}
+
+// Calls body(std::integral_constant<int, N>) with N = n for the unrolled readout counts (chi of the
+// two beams, with its slopes), else N = 0.
+template <class Body> void with_readouts(int64_t n, Body&& body) {
+    switch (n) {
+    case 2:
+        return body(std::integral_constant<int, 2>{});
+    case READOUTS_PER_PASS:
+        return body(std::integral_constant<int, READOUTS_PER_PASS>{});
     default:
         return body(std::integral_constant<int, 0>{});
     }
@@ -60,42 +75,59 @@ AK_HOST_DEVICE inline void matvec(int64_t g_, const T* a, const T* y, T* out) {
     }
 }
 
-// Where one window pixel's table entries lie on the node grid [n_nodes][n_defect] of a slab of two
-// intensity axes (g x g blocks, or [V][g] readout or trace rows): entry e of node (i, k) at low[e],
-// of (i + 1, k) at low[along + e], of (i, k + 1) at low[across + e]. The pixel takes
-// (1 - u)((1 - t) X[i][k] + t X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1])
-// (pumping.py interpolate_grid).
+// The four table nodes one window pixel takes and their weights (g x g blocks, or [V][g] readout or
+// trace rows): X = sum_j weight[j] block[j][e]. The corners of its cell on a slab of two intensity
+// axes (bilinear), the nodes of its list on a slab of listed nodes (backend.h AK_DEFECT_LISTED).
 template <class T> struct Corners {
-    const T* low;
-    int64_t along, across;
-    T t, u;
+    const T* block[CORNERS];
+    T weight[CORNERS];
 };
+
+// Node (i, k) of the grid [n_nodes][n_defect] at low, (i + 1, k) `along` entries on, (i, k + 1)
+// `across` on: (1 - u)((1 - t) X[i][k] + t X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1])
+// (pumping.py interpolate_grid).
+template <class T>
+AK_HOST_DEVICE inline Corners<T> bilinear(const T* low, int64_t along, int64_t across, T t, T u) {
+    const T t0 = T(1) - t, u0 = T(1) - u;
+    return {{low, low + along, low + across, low + across + along},
+            {u0 * t0, u0 * t, u * t0, u * t}};
+}
+
+// The nodes node[0 .. 4) at weights weight[0 .. 4) of a table of `size` entries per node.
+template <class T>
+AK_HOST_DEVICE inline Corners<T> listed(const T* table, int64_t size, const int32_t* node,
+                                        const T* weight) {
+    return {{table + node[0] * size, table + node[1] * size, table + node[2] * size,
+             table + node[3] * size},
+            {weight[0], weight[1], weight[2], weight[3]}};
+}
+
+// The same nodes at equal weights: the midpoint of a bilinear cell.
+template <class T> AK_HOST_DEVICE inline Corners<T> midpoint(const Corners<T>& c) {
+    constexpr T EQUAL = T(1) / T(CORNERS);
+    return {{c.block[0], c.block[1], c.block[2], c.block[3]}, {EQUAL, EQUAL, EQUAL, EQUAL}};
+}
 
 // Entry e of the pixel's interpolated table.
 template <class T> AK_HOST_DEVICE inline T interpolate(const Corners<T>& c, int64_t e) {
-    const T low = (T(1) - c.t) * c.low[e] + c.t * c.low[c.along + e];
-    const T high = (T(1) - c.t) * c.low[c.across + e] + c.t * c.low[c.across + c.along + e];
-    return (T(1) - c.u) * low + c.u * high;
+    return c.weight[0] * c.block[0][e] + c.weight[1] * c.block[1][e] + c.weight[2] * c.block[2][e] +
+           c.weight[3] * c.block[3][e];
 }
 
 // out = A y, A the pixel's interpolated g x g block: the four node blocks weighted per column.
 template <int G, class T>
-AK_HOST_DEVICE inline void matvec_bilinear(int64_t g_, const Corners<T>& c, const T* y, T* out) {
+AK_HOST_DEVICE inline void matvec_corners(int64_t g_, const Corners<T>& c, const T* y, T* out) {
     const int64_t g = width<G>(g_);
-    const T* a00 = c.low;
-    const T* a10 = c.low + c.along;
-    const T* a01 = c.low + c.across;
-    const T* a11 = a10 + c.across;
-    const T w00 = (T(1) - c.u) * (T(1) - c.t), w10 = (T(1) - c.u) * c.t;
-    const T w01 = c.u * (T(1) - c.t), w11 = c.u * c.t;
+    const T *a0 = c.block[0], *a1 = c.block[1], *a2 = c.block[2], *a3 = c.block[3];
+    const T w0 = c.weight[0], w1 = c.weight[1], w2 = c.weight[2], w3 = c.weight[3];
     for (int64_t i = 0; i < g; ++i) {
         out[i] = T(0);
     }
     for (int64_t j = 0; j < g; ++j) {
-        const T y00 = w00 * y[j], y10 = w10 * y[j], y01 = w01 * y[j], y11 = w11 * y[j];
+        const T y0 = w0 * y[j], y1 = w1 * y[j], y2 = w2 * y[j], y3 = w3 * y[j];
         for (int64_t i = 0; i < g; ++i) {
             const int64_t e = j * g + i;
-            out[i] += a00[e] * y00 + a10[e] * y10 + a01[e] * y01 + a11[e] * y11;
+            out[i] += a0[e] * y0 + a1[e] * y1 + a2[e] * y2 + a3[e] * y3;
         }
     }
 }
@@ -213,21 +245,20 @@ AK_HOST_DEVICE inline void unprecondition(int64_t g_, const Table& inverse, T* v
     }
 }
 
-// Whether |(1 - tau S) M - 1|_F exceeds POOR_INVERSE (or is NaN) with S and M interpolated at the
-// midpoint of the cell whose first node has the blocks generator and inverse, `along` as Corners.
+// Whether |(1 - tau S) M - 1|_F exceeds POOR_INVERSE (or is NaN), with S and M the blocks
+// `generator` and `inverse` of a cell's four nodes at equal weights.
 template <int G>
-AK_HOST_DEVICE inline bool poor_cell(int64_t g_, const double* generator, const double* inverse,
-                                     int64_t along, double tau) {
-    const int64_t g = width<G>(g_), gg = g * g;
-    const Corners<double> rate{generator, along, gg, MIDPOINT, MIDPOINT};
-    const Corners<double> m{inverse, along, gg, MIDPOINT, MIDPOINT};
+AK_HOST_DEVICE inline bool poor_cell(int64_t g_, const Corners<double>& generator,
+                                     const Corners<double>& inverse, double tau) {
+    const int64_t g = width<G>(g_);
+    const Corners<double> rate = midpoint(generator), m = midpoint(inverse);
     double column[G > 0 ? G : MAX_GROUND], pumped[G > 0 ? G : MAX_GROUND];
     double squares = 0.0;
     for (int64_t j = 0; j < g; ++j) {
         for (int64_t i = 0; i < g; ++i) {
             column[i] = interpolate(m, j * g + i);
         }
-        matvec_bilinear<G>(g, rate, column, pumped);
+        matvec_corners<G>(g, rate, column, pumped);
         for (int64_t i = 0; i < g; ++i) {
             const double error = column[i] - tau * pumped[i] - (i == j ? 1.0 : 0.0);
             squares += error * error;
@@ -243,7 +274,7 @@ AK_HOST_DEVICE inline void unprecondition_exact(int64_t g_, const Corners<T>& ge
                                                 T* values) {
     const int64_t g = width<G>(g_);
     T pumped[G > 0 ? G : MAX_GROUND];
-    matvec_bilinear<G>(g, generator, values, pumped);
+    matvec_corners<G>(g, generator, values, pumped);
     for (int64_t c = 0; c < g; ++c) {
         values[c] -= tau * pumped[c];
     }
@@ -297,6 +328,33 @@ AK_HOST_DEVICE inline ChiTerm chi_term(int64_t g, int64_t v, int64_t pixels, con
         den += interpolate(trace, e) * f;
     }
     return {num_re / den, num_im / den};
+}
+
+// chi_term of n <= READOUTS_PER_PASS readouts at once, added to sum[2 r], sum[2 r + 1]: F and the
+// trace are formed once a pixel. readouts: the [V][g] rows of a pixel's four nodes, the n complex
+// readouts of an entry side by side (slab_tables.h side_by_side).
+template <int N>
+AK_HOST_DEVICE inline void add_chi_terms(int64_t g, int64_t v, int64_t pixels,
+                                         const double* thermal, const Corners<double>& readouts,
+                                         int64_t n, const Corners<double>& trace,
+                                         const double* values, double* sum) {
+    const int64_t reals = 2 * width<N>(n);
+    const double w0 = readouts.weight[0], w1 = readouts.weight[1];
+    const double w2 = readouts.weight[2], w3 = readouts.weight[3];
+    double num[N > 0 ? 2 * N : 2 * READOUTS_PER_PASS] = {}, den = 0.0;
+    for (int64_t c = 0; c < g; ++c) {
+        const int64_t e = v * g + c;
+        const double f = thermal[c] + (values != nullptr ? values[c * pixels] : 0.0);
+        const double *r0 = readouts.block[0] + e * reals, *r1 = readouts.block[1] + e * reals;
+        const double *r2 = readouts.block[2] + e * reals, *r3 = readouts.block[3] + e * reals;
+        for (int64_t k = 0; k < reals; ++k) {
+            num[k] += (w0 * r0[k] + w1 * r1[k] + w2 * r2[k] + w3 * r3[k]) * f;
+        }
+        den += interpolate(trace, e) * f;
+    }
+    for (int64_t k = 0; k < reals; ++k) {
+        sum[k] += num[k] / den;
+    }
 }
 
 // Class v's values for chi_term from a pixel's deviation (delta[v][c] at (v g + c) pixels), or null

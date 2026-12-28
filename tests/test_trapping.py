@@ -75,7 +75,10 @@ STRENGTH_RTOL = 1e-4  # int k dnu vs the Einstein-A sum rule; measured 1.5e-5 (t
 ISOTOPE_RTOL = (
     1e-12  # relative per grid point, natural k vs eta x pure k; measured 4.4e-16
 )
-D2_DEGENERACY_RATIO = 4 / 2  # g_e / g_g = (2J' + 1) / (2J + 1) of the D2 line
+DEGENERACY_RATIO = {
+    "D2": 4 / 2,
+    "D1": 2 / 2,
+}  # g_e / g_g = (2J' + 1) / (2J + 1) of each line
 REFERENCE_SPLITTINGS = {  # Hz; Steck Rb87 rev 2.3.4 Fig. 2, https://steck.us/alkalidata/rubidium87numbers.pdf#page=26
     "ground": 6.834682610904290e9,  # F = 1 <-> F = 2
     "F3_F2": 266.6500e6,  # F' = 3 <-> F' = 2
@@ -97,6 +100,7 @@ EMISSION_GRID = (
     13001,
 )  # Hz, Hz, points: 1 MHz steps over both hyperfine groups
 EMISSION_ATOL = 5e-9  # of the normalised weights (peaks ~1e-4); measured 2.3e-9, from kHz-level differences between the package energies and Steck's splittings; a 1 MHz shift gives ~5e-7
+EMISSION_CENTRE_ATOL = 1e6  # Hz, mean of the Doppler core against the Voigt emission; measured 1.3e4 on D1, 1.1e8 when D1 is centred with D2's reference (2026-12-28)
 SOURCE_WIDTH = 0.2  # of R; Gaussian source exp(-2 r^2 / w^2) of the solve checks
 UNIFORM_SCALES = (
     0.1,
@@ -173,17 +177,17 @@ def vapour():
     return basis, sup, rates, trapping.absorption_spectrum(basis, sup, "D2", rates)
 
 
-def _line_strength(basis, density):
-    """Line strength int k dnu = N lambda^2 (g_e / g_g) A / (8 pi) of the D2 line.
+def _line_strength(basis, density, line="D2"):
+    """Line strength int k dnu = N lambda^2 (g_e / g_g) A / (8 pi) of a line.
 
     Hilborn eq. 29, sigma(omega) = (g_e / g_g) lambda^2 g(omega) A / 4, integrated over
     nu = omega / 2 pi (https://arxiv.org/pdf/physics/0202029#page=6).
     """
     return (
         density
-        * basis.wavelength["D2"] ** 2
-        * D2_DEGENERACY_RATIO
-        * basis.decay_rate["D2"]
+        * basis.wavelength[line] ** 2
+        * DEGENERACY_RATIO[line]
+        * basis.decay_rate[line]
         / (8 * math.pi)
     )
 
@@ -853,6 +857,20 @@ def test_component_spectra_sum_to_the_line(vapour):
         )
 
 
+def test_component_spectra_of_d1_hold_the_whole_line():
+    """The D1 grid is centred on D1: each component has its share of the line, no part beyond the grid."""
+    basis = build_basis("Rb87", ("D1",), "hyperfine")
+    rates = collision_rates(basis, "D1", TEMPERATURE, WAIST)
+    components = trapping.component_spectra(
+        basis, build_superoperators(basis), "D1", rates
+    )
+    line = _line_strength(basis, float(rates.density), "D1")
+    for f, component in zip((1, 2), components, strict=True):
+        assert component.absorption @ component.weight == pytest.approx(
+            THERMAL_SHARES[f] * line, rel=STRENGTH_RTOL
+        )
+
+
 def test_component_spectra_reject_restricted_coordinates(vapour):
     """The Delta m = 0 sector of the Zeeman basis has no full readout rows to split."""
     _, _, rates, _ = vapour
@@ -885,6 +903,18 @@ def test_doppler_emission_lines(vapour, component, grounds, atol):
         detuning, weight, float(rates.doppler_width) / (2 * math.pi), grounds
     )
     np.testing.assert_allclose(got, want, rtol=0, atol=atol)
+
+
+def test_doppler_emission_of_d1_is_centred_on_d1():
+    """On a basis of D1 alone the Doppler core has the mean detuning of the Voigt emission."""
+    basis = build_basis("Rb87", ("D1",), "hyperfine")
+    rates = collision_rates(basis, "D1", TEMPERATURE, WAIST)
+    spectrum = trapping.absorption_spectrum(
+        basis, build_superoperators(basis), "D1", rates
+    )
+    core = trapping.doppler_emission(spectrum, basis, "D1", rates)
+    gap = (core - trapping.voigt_emission(spectrum)) @ spectrum.detuning
+    assert abs(gap) <= EMISSION_CENTRE_ATOL
 
 
 def _component_operators(radius):

@@ -84,28 +84,26 @@ void matvec_terms5(const Weighted<double>& c, const double* y, double* out) {
     store5(o, out);
 }
 
-// matvec_bilinear by pairs pays on arm64 alone: 9.8 against 16.4 ns a pixel on an M3 Max, 28.8
+// matvec_corners by pairs pays on arm64 alone: 9.8 against 16.4 ns a pixel on an M3 Max, 28.8
 // against 26.2 at the x86-64 baseline (Ryzen 3 4100, gcc), one thread, 2026-12-26.
 #if defined(__aarch64__)
-constexpr bool BILINEAR_PAIRS = true;
+constexpr bool CORNER_PAIRS = true;
 #else
-constexpr bool BILINEAR_PAIRS = false;
+constexpr bool CORNER_PAIRS = false;
 #endif
 
-// out = A y, A the pixel's interpolated 5 x 5 block (matvec_bilinear<5>).
-[[maybe_unused]] void matvec_bilinear5(const Corners<double>& c, const double* y, double* out) {
-    const double *a00 = c.low, *a10 = c.low + c.along, *a01 = c.low + c.across,
-                 *a11 = a10 + c.across;
-    const double w00 = (1.0 - c.u) * (1.0 - c.t), w10 = (1.0 - c.u) * c.t;
-    const double w01 = c.u * (1.0 - c.t), w11 = c.u * c.t;
+// out = A y, A the pixel's interpolated 5 x 5 block (matvec_corners<5>).
+[[maybe_unused]] void matvec_corners5(const Corners<double>& c, const double* y, double* out) {
+    const double *a0 = c.block[0], *a1 = c.block[1], *a2 = c.block[2], *a3 = c.block[3];
+    const double w0 = c.weight[0], w1 = c.weight[1], w2 = c.weight[2], w3 = c.weight[3];
     Column5 o = {Pair{0.0, 0.0}, Pair{0.0, 0.0}, 0.0};
     for (int64_t j = 0; j < G5; ++j) {
-        const double y00 = w00 * y[j], y10 = w10 * y[j], y01 = w01 * y[j], y11 = w11 * y[j];
-        const Column5 p = column5(a00, j), q = column5(a10, j), r = column5(a01, j),
-                      s = column5(a11, j);
-        o = {o.lo + p.lo * y00 + q.lo * y10 + r.lo * y01 + s.lo * y11,
-             o.mid + p.mid * y00 + q.mid * y10 + r.mid * y01 + s.mid * y11,
-             o.hi + p.hi * y00 + q.hi * y10 + r.hi * y01 + s.hi * y11};
+        const double y0 = w0 * y[j], y1 = w1 * y[j], y2 = w2 * y[j], y3 = w3 * y[j];
+        const Column5 p = column5(a0, j), q = column5(a1, j), r = column5(a2, j),
+                      s = column5(a3, j);
+        o = {o.lo + p.lo * y0 + q.lo * y1 + r.lo * y2 + s.lo * y3,
+             o.mid + p.mid * y0 + q.mid * y1 + r.mid * y2 + s.mid * y3,
+             o.hi + p.hi * y0 + q.hi * y1 + r.hi * y2 + s.hi * y3};
     }
     store5(o, out);
 }
@@ -140,11 +138,16 @@ int64_t window_index(const Slab& s, int64_t x, int64_t j) {
     return (x - s.offset_x) * s.window_y + j - s.offset_y;
 }
 
-// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
-// entries per node (Corners).
+// The four nodes of window pixel w of a slab of two intensity axes or of listed nodes on a class
+// table of `size` entries per node.
 Corners<double> corners(const Slab& s, const double* table, int64_t size, int64_t w) {
-    return {table + s.node_index[w] * size, s.n_defect * size, size, s.node_weight[w],
-            s.defect_weight[w]};
+    if (s.listed) {
+        return listed(table, size, s.node_index.data() + CORNERS * w,
+                      s.defect_weight.data() + CORNERS * w);
+    } else {
+        return bilinear(table + s.node_index[w] * size, s.n_defect * size, size, s.node_weight[w],
+                        s.defect_weight[w]);
+    }
 }
 
 // The terms of window pixel w of a slab of AK_DEFECT_WEIGHTS on a class table of `size` entries per
@@ -171,11 +174,11 @@ AK_INLINE void apply_pixel(const Slab& s, const double* table, int64_t terms, co
     const int64_t gg = s.n_ground * s.n_ground;
     if (w >= 0 && s.weights) {
         product_terms<G>(s.n_ground, pixel_terms(s, table, gg, w, terms), in, out);
-    } else if (w >= 0 && s.n_defect > 1) {
-        if constexpr (G == G5 && BILINEAR_PAIRS) {
-            matvec_bilinear5(corners(s, table, gg, w), in, out);
+    } else if (w >= 0 && four_nodes(s)) {
+        if constexpr (G == G5 && CORNER_PAIRS) {
+            matvec_corners5(corners(s, table, gg, w), in, out);
         } else {
-            matvec_bilinear<G>(s.n_ground, corners(s, table, gg, w), in, out);
+            matvec_corners<G>(s.n_ground, corners(s, table, gg, w), in, out);
         }
     } else if constexpr (G == G5) {
         if (w >= 0) {
@@ -285,7 +288,7 @@ double add_drive(const Slab& s, const double* table, int64_t x, double* rows) {
         const int64_t w = window_index(s, x, j);
         if (s.weights) {
             drive(g, pixel_terms(s, table, g, w, s.n_defect), d);
-        } else if (s.n_defect > 1) {
+        } else if (four_nodes(s)) {
             drive(g, corners(s, table, g, w), d);
         } else {
             drive(g, table + s.node_index[w] * g, s.node_weight[w], d);
@@ -393,7 +396,7 @@ void warm_row(const Slab& s, const ClassTables& k, double tau, const double* del
                 unprecondition_exact<G>(g, corners(s, k.generator, g * g, w), tau, values);
             } else if (s.weights) {
                 unprecondition<G>(g, pixel_terms(s, k.inverse, g * g, w, s.n_base), values);
-            } else if (s.n_defect > 1) {
+            } else if (four_nodes(s)) {
                 unprecondition<G>(g, corners(s, k.inverse, g * g, w), values);
             } else {
                 unprecondition<G>(g, k.inverse + s.node_index[w] * g * g, s.node_weight[w], values);
@@ -449,13 +452,39 @@ void chi_row(const Slab& s, const ChiTables& tables, const double* deviation, do
             chi_pixel(g, n_v, stride, tables.thermal,
                       pixel_terms(s, tables.readout, 2 * n_v * g, w, s.n_defect),
                       pixel_terms(s, tables.trace, n_v * g, w, s.n_defect), values, chi + 2 * w);
-        } else if (s.n_defect > 1) {
+        } else if (four_nodes(s)) {
             chi_pixel(g, n_v, stride, tables.thermal, corners(s, tables.readout, 2 * n_v * g, w),
                       corners(s, tables.trace, n_v * g, w), values, chi + 2 * w);
         } else {
             const int64_t node = s.node_index[w] * n_v * g;
             chi_pixel(g, n_v, stride, tables.thermal, tables.readout + 2 * node,
                       tables.trace + node, s.node_weight[w], values, chi + 2 * w);
+        }
+    }
+}
+
+// chi of window row wx of a slab of listed nodes for n <= READOUTS_PER_PASS readouts, side by side
+// in tables.readout: chi [n][Wx][Wy].
+template <int N>
+void listed_chi_row(const Slab& s, const ChiTables& tables, int64_t n, const double* deviation,
+                    double* chi, int64_t wx) {
+    const int64_t x = wx + s.offset_x, g = s.n_ground, row = s.n_velocity * g;
+    const RowSpan& span = s.rows[static_cast<std::size_t>(x)];
+    for (int64_t wy = 0; wy < s.window_y; ++wy) {
+        const int64_t w = wx * s.window_y + wy, j = wy + s.offset_y;
+        const double* values =
+            j >= span.start && j < span.end ? deviation + span.packed + j - span.start : nullptr;
+        const Corners<double> readouts = corners(s, tables.readout, 2 * n * row, w);
+        const Corners<double> trace = corners(s, tables.trace, row, w);
+        double sum[2 * READOUTS_PER_PASS] = {};
+        for (int64_t v = 0; v < s.n_velocity; ++v) {
+            add_chi_terms<N>(g, v, s.pixels, tables.thermal, readouts, n, trace,
+                             class_values(values, g, v, s.pixels), sum);
+        }
+        for (int64_t r = 0; r < n; ++r) {
+            double* out = chi + 2 * (r * s.window_x * s.window_y + w);
+            out[0] = sum[2 * r];
+            out[1] = sum[2 * r + 1];
         }
     }
 }
@@ -545,4 +574,13 @@ void chi_readout(const Slab& s, const ChiTables& tables, const double* deviation
                  int32_t threads) {
     parallel_for(s.window_x, threads, ROW_CHUNK,
                  [&](int64_t wx, int32_t) { chi_row(s, tables, deviation, chi, wx); });
+}
+
+void listed_chi_readout(const Slab& s, const ChiTables& tables, int64_t n, const double* deviation,
+                        double* chi, int32_t threads) {
+    with_readouts(n, [&]<int N>(std::integral_constant<int, N>) {
+        parallel_for(s.window_x, threads, ROW_CHUNK, [&](int64_t wx, int32_t) {
+            listed_chi_row<N>(s, tables, n, deviation, chi, wx);
+        });
+    });
 }

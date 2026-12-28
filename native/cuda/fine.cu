@@ -178,11 +178,12 @@ __global__ void fine_chi_kernel(FineBand b, ChiTables tables, NodeAxes axes,
         double weight = 0.0;
         node_lookup(axes.defect_nodes, axes.n_defect, intensity[b.stride + i], k, weight);
         const int64_t low = (node * axes.n_defect + k) * n_t;
-        const Corners<double> trace{tables.trace + low, axes.n_defect * n_t, n_t, t, weight};
+        const Corners<double> trace =
+            bilinear(tables.trace + low, axes.n_defect * n_t, n_t, t, weight);
         for (int64_t q = 0; q < axes.n_readouts; ++q) {
-            const Corners<double> rows{tables.readout + AK_COMPLEX_PARTS * (q * table + low),
-                                       AK_COMPLEX_PARTS * axes.n_defect * n_t,
-                                       AK_COMPLEX_PARTS * n_t, t, weight};
+            const Corners<double> rows =
+                bilinear(tables.readout + AK_COMPLEX_PARTS * (q * table + low),
+                         AK_COMPLEX_PARTS * axes.n_defect * n_t, AK_COMPLEX_PARTS * n_t, t, weight);
             chi_pixel(n_table, n_v, b.stride, tables.thermal, rows, trace, pixel_delta,
                       chi + AK_COMPLEX_PARTS * (q * b.stride + i));
         }

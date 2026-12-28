@@ -50,9 +50,16 @@ check. A table read from the cache does not warn again: `table.n_velocity` gives
 
 The table is cached: an equal call returns the stored table, from memory within a process
 and from `~/.cache/alkalichi/tables` across processes (set `ALKALICHI_CACHE_DIR` to move
-it, or to an empty string to switch the disk cache off; at most 8 GiB are kept, the least
-recently used evicted). The key covers the arguments, the collision rates and alkalichi's
-code, so a new version rebuilds. The cached arrays are read-only; `cache=False` builds anew.
+it, or to an empty string to switch the disk cache off; at most 16 GiB are kept
+(`CACHE_MAX_BYTES`), the least recently used evicted). The key covers the arguments, the
+collision rates and alkalichi's code, so a new version rebuilds. The cached arrays are
+read-only; `cache=False` builds anew.
+
+A loaded table is mapped from its file and read on use. Large tables are built in a temporary
+file in the same directory, which needs about three times the largest array free, otherwise
+they are built in memory with a warning; keep the directory on a local disk. An empty
+`ALKALICHI_CACHE_DIR` also builds in memory: 7.2 GB at the peak instead of 3.2 GB for 1813
+classes (120 °C, -1.5/+1.5 GHz, M3 Max).
 
 ## Build the medium
 
@@ -120,7 +127,31 @@ assert np.shape(state.deviation)[0] == table.n_velocity
 
 `method=` picks the solver as in {doc}`nonlocal-slab`: `"native"`, `"metal"`, `"cuda"` or
 `"jax"`; by default `"metal"` where it is built and the box is large enough
-(`TWO_BEAM_METAL_MIN_BOX_PIXELS`), else `"native"` where the CPU library is built, else `"jax"`.
+(`TWO_BEAM_METAL_MIN_BOX_PIXELS`, `TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS` with trapping), else `"native"` where the CPU library is built, else `"jax"`.
+
+## Trap the light of both lines
+
+Radiation trapping is off by default. To switch it on, tabulate the trapping rates of both lines
+with {func}`~alkalichi.pumping.build_two_beam_trapped_table`, which takes the arguments of
+`build_two_beam_table`, and give the result to the medium:
+
+```python
+from alkalichi.pumping import build_two_beam_trapped_table
+
+trapped = build_two_beam_trapped_table(TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING)
+medium = two_beam_medium(
+    grid, trapped.table, default_transport(trapped.table, CELL_RADIUS), trapping=trapped
+)
+chi, state = chi_maps(medium, fluid, defect)
+print(state.trapping.rates[:, 0])  # s^-1, on the axis: D2 on F = 1, F = 2, then D1 on F = 1, F = 2
+```
+
+Each call then closes the rates of the slab ({doc}`../explanation/radiation-trapping`, "Two beams
+in tier 2"). Pass `state` to the next slab: it holds the closed rates and their Jacobian, and
+a slab started from them takes a few solves, not a few tens. The beams must stay below the
+table's last nodes, or `chi_maps` raises: the trapping rates have no table above them.
+`photon_nodes` and `excitation_loss` are those of `nonlocal_medium`
+({doc}`physics-terms`); the loss acts on the D2 excitation only.
 
 ## Propagate both beams with NLSE
 

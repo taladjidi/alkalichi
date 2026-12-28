@@ -41,6 +41,7 @@
 #include "pool.h"
 #include "slab.h"
 #include "slab_operator.h"
+#include "slab_pixel.h"
 #include "small.h"
 
 namespace {
@@ -749,8 +750,7 @@ const std::vector<double>& prepare_solve(Slab& s, const ak_context& ctx, const a
                                          int32_t threads, ak_slab_report& report) {
     const Clock::time_point start = Clock::now();
     const std::vector<double>& drives = slab_drives(s, p.thermal);
-    if (s.n_defect > 1 &&
-        !s.weights) { // tau of the drive map (two axes): it needs the lookup first
+    if (four_nodes(s)) { // tau of the drive map: it needs the lookup first
         lookup_nodes(s, p.intensity, threads);
         report.tau =
             dwell_time(s, drive_strength(s, drives.data(), threads).data(), threads, nullptr);
@@ -801,11 +801,11 @@ std::vector<Lane> make_lanes(Slab& s, int64_t count, int64_t n, int64_t restart)
     return lanes;
 }
 
-// Class v's tables with, on two intensity axes, the lane's pixel inverses, timed in the setup
-// stage.
+// Class v's tables with, on a slab of four nodes a pixel, the lane's pixel inverses, timed in the
+// setup stage.
 ClassTables solve_tables(const Slab& s, Lane& lane, int32_t threads, double tau, int64_t v) {
     ClassTables k = class_tables(s, v);
-    if (s.n_defect > 1 && !s.weights) {
+    if (four_nodes(s)) {
         const Clock::time_point start = Clock::now();
         const WindowLookup window{s.node_index.data(), s.node_weight.data(),
                                   s.defect_weight.data()};
@@ -882,7 +882,7 @@ std::size_t start_bytes(int64_t packed, int32_t top) {
            (sizeof(double) + static_cast<std::size_t>(top) * sizeof(float));
 }
 
-int32_t slab_start_cap(const Slab& s) { return start_cap(s.n_defect > 1 && !s.weights); }
+int32_t slab_start_cap(const Slab& s) { return start_cap(four_nodes(s)); }
 
 // The slab's class starts on its mapping (the last solve's when its size is the same); false if
 // memory cannot be had.
@@ -980,6 +980,26 @@ int32_t solve_threads(const Slab& s, const ak_context& ctx) {
                : std::min(threads, Pool::performance_cores());
 }
 
+// chi [n_readouts][Wx][Wy] of the deviation.
+void read_chi(const Slab& s, const ak_slab_problem& p, const double* deviation, double* chi,
+              int32_t threads) {
+    const int64_t table = 2 * s.n_nodes * s.n_defect * s.n_velocity * s.n_table; // reals a readout
+    const int64_t map = 2 * s.window_x * s.window_y;
+    if (s.listed) {
+        const std::vector<double> readouts = side_by_side(s, p, threads);
+        for (int64_t r = 0; r < p.n_readouts; r += READOUTS_PER_PASS) {
+            listed_chi_readout(s, {p.thermal, readouts.data() + r * table, p.trace},
+                               std::min<int64_t>(READOUTS_PER_PASS, p.n_readouts - r), deviation,
+                               chi + r * map, threads);
+        }
+    } else {
+        for (int64_t r = 0; r < p.n_readouts; ++r) {
+            chi_readout(s, {p.thermal, p.readout + r * table, p.trace}, deviation, chi + r * map,
+                        threads);
+        }
+    }
+}
+
 // Every class, then chi; the slab's lock is held.
 ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const double* initial,
                 double* deviation, double* chi, ak_slab_report& report) {
@@ -994,11 +1014,7 @@ ak_status solve(Slab& s, const ak_context& ctx, const ak_slab_problem& p, const 
     const Classes c{p, initial, deviation, drives.data(), report.tau, n, stride};
     add_results(solve_classes(s, c, lanes, threads), lanes, report);
     const Clock::time_point start = Clock::now();
-    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_table; // entries per readout
-    for (int64_t r = 0; r < p.n_readouts; ++r) {
-        const ChiTables tables{p.thermal, p.readout + 2 * r * table, p.trace};
-        chi_readout(s, tables, deviation, chi + 2 * r * s.window_x * s.window_y, threads);
-    }
+    read_chi(s, p, deviation, chi, threads);
     report.stage_ms[STAGE_READOUT] += elapsed_ms(start);
     return AK_OK;
 }
@@ -1059,6 +1075,10 @@ extern "C" AK_EXPORT ak_status ak_slab_solve(ak_slab slab, const ak_context* ctx
         }
         *report = ak_slab_report{};
         std::lock_guard<std::mutex> hold(found->busy);
+        const ak_status nodes = check_listed(*found, problem->intensity);
+        if (nodes != AK_OK) {
+            return nodes;
+        }
         return solve(*found, *ctx, *problem, initial, deviation, chi, *report);
     } catch (...) { // std::bad_alloc, or a pool thread that cannot start
         return AK_E_MEMORY;

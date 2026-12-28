@@ -20,6 +20,11 @@ constexpr int64_t PACK_ROWS = 64; // table rows per pool chunk of their packing 
 
 SlabRegistry<CudaSlab> g_slabs;
 
+// Entries of DeviceTables node_index.
+int64_t index_entries(const CudaSlab& s) {
+    return (s.listed ? CORNERS : 1) * s.window_x * s.window_y;
+}
+
 // An in-place plan of `fields` transforms of the box, of cuFFT type `type`.
 void make_plan(const CudaSlab& s, cufftType type, FftPlan& plan) {
     int dims[FFT_RANK] = {static_cast<int>(s.box_x), static_cast<int>(s.box_y)};
@@ -83,30 +88,55 @@ template <class T> Device<T> zeroed(int64_t count) {
     return d;
 }
 
+// The device's nodes and room for the window's interpolation (DeviceTables).
+void allocate_lookup(CudaSlab& s) {
+    const int64_t window = s.window_x * s.window_y;
+    DeviceTables& d = s.device;
+    d.node_index = device<int32_t>(index_entries(s));
+    if (s.listed) {
+        d.defect_weight = device<double>(CORNERS * window);
+        d.narrow_weight = device<float>(CORNERS * window);
+    } else {
+        d.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), nullptr);
+        d.node_weight = device<double>(window);
+    }
+    if (s.weights) {
+        d.defect_weight = device<double>(2 * s.n_defect * window);
+        d.narrow_weight = device<float>(2 * s.n_defect * window);
+    } else if (s.n_defect > 1) {
+        d.defect_nodes = device_copy(s.defect_nodes.data(), s.n_defect, nullptr);
+        d.defect_weight = device<double>(window);
+    }
+}
+
+// The whole host generator into the device's, whose tables grow with it (their node inverses 0).
+void replace_tables(CudaSlab& s) {
+    const int64_t values = std::ssize(s.generator);
+    Blocks<double>& wide = s.wide.blocks;
+    Blocks<float>& narrow = s.narrow.blocks;
+    if (values > s.table_capacity) {
+        s.table_capacity = 0; // until every table has its new size
+        wide.generator = device<double>(values);
+        narrow.generator = device<float>(values);
+        wide.inverse = zeroed<double>(values);
+        narrow.inverse = zeroed<float>(values);
+        s.table_capacity = values;
+    }
+    upload(wide.generator.get(), s.generator.data(), values, nullptr);
+    upload(narrow.generator.get(), narrowed(s.generator).data(), values, nullptr);
+}
+
 // The device side of a slab whose host tables are built: the tables, and for a plane slab the box.
 void build_device(CudaSlab& s, const ak_slab_medium& m) {
     const cudaStream_t stream = nullptr;
     const std::vector<int32_t> packed = packed_indices(s);
     s.packed_of = device_copy(packed.data(), static_cast<int64_t>(packed.size()), stream);
     s.box_of = device_copy(box_indices(s).data(), s.pixels, stream);
-    s.device.nodes = device_copy(s.nodes.data(), std::ssize(s.nodes), stream);
-    s.device.node_index = device<int32_t>(s.window_x * s.window_y);
-    s.device.node_weight = device<double>(s.window_x * s.window_y);
-    if (s.weights) {
-        s.device.defect_weight = device<double>(2 * s.n_defect * s.window_x * s.window_y);
-        s.device.narrow_weight = device<float>(2 * s.n_defect * s.window_x * s.window_y);
-    } else if (s.n_defect > 1) {
-        s.device.defect_nodes = device_copy(s.defect_nodes.data(), s.n_defect, stream);
-        s.device.defect_weight = device<double>(s.window_x * s.window_y);
-    }
-    s.wide.blocks.generator = device_copy(s.generator.data(), std::ssize(s.generator), stream);
+    allocate_lookup(s);
+    replace_tables(s);
     s.wide.blocks.outside = device_copy(s.outside.data(), std::ssize(s.outside), stream);
-    s.narrow.blocks.generator =
-        device_copy(narrowed(s.generator).data(), std::ssize(s.generator), stream);
     s.narrow.blocks.outside =
         device_copy(narrowed(s.outside).data(), std::ssize(s.outside), stream);
-    s.wide.blocks.inverse = zeroed<double>(std::ssize(s.generator));
-    s.narrow.blocks.inverse = zeroed<float>(std::ssize(s.generator));
     s.wide.blocks.inverse_outside = device<double>(std::ssize(s.outside));
     s.narrow.blocks.inverse_outside = device<float>(std::ssize(s.outside));
     if (m.convolution != nullptr) {
@@ -134,6 +164,20 @@ void scatter_drives(const CudaSlab& s, const std::vector<double>& thermal,
         }
     }
     scatter_rows(s, packed, g, nodes, s.wide_drive.get(), nullptr, stream);
+}
+
+// The blocks of `nodes` of the host generator into the device's, and their drive rows where the
+// slab keeps drives, formed at p_th `thermal` (empty: none).
+void scatter_tables(CudaSlab& s, std::vector<double> thermal, const std::vector<int64_t>& nodes) {
+    const cudaStream_t stream = nullptr;
+    const int64_t gg = s.n_ground * s.n_ground;
+    scatter_rows(s,
+                 packed_rows(s, s.generator.data(), s.n_velocity, gg, nodes, Pool::max_threads()),
+                 gg, nodes, s.wide.blocks.generator.get(), s.narrow.blocks.generator.get(), stream);
+    if (!thermal.empty()) {
+        scatter_drives(s, thermal, nodes, stream);
+        s.drives_thermal = std::move(thermal);
+    }
 }
 
 } // namespace
@@ -194,7 +238,7 @@ void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
     s.pixel_inverses = {};
-    std::vector<int32_t> index(static_cast<std::size_t>(s.window_x * s.window_y));
+    std::vector<int32_t> index(static_cast<std::size_t>(index_entries(s)));
     upload(index.data(), s.device.node_index.get(), std::ssize(index), stream); // after the lookup
     s.window = window_nodes(s, index);
     invert_window(s, tau, s.window, threads);
@@ -205,8 +249,9 @@ void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau) {
            std::ssize(s.inverse_outside), stream);
     upload(s.narrow.blocks.inverse_outside.get(), narrowed(s.inverse_outside).data(),
            std::ssize(s.inverse_outside), stream);
-    if (s.n_defect > 1 && !s.weights) {
-        find_poor_cells(s, stream, tau, std::move(index));
+    if (four_nodes(s)) {
+        number_cells(s, index.data());
+        find_poor_cells(s, stream, tau);
     }
 }
 
@@ -251,21 +296,14 @@ extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* ge
         // leaves the next solve to form the drives whole
         std::vector<double> thermal = s.drives_thermal;
         const ak_status status = set_generator(s, generator, nodes, count);
-        if (status == AK_OK) {
-            // into the device tables of create: the radial state keeps their addresses
-            const cudaStream_t stream = nullptr;
-            const std::vector<int64_t> changed(nodes, nodes + count);
-            const int32_t threads = Pool::max_threads();
-            const int64_t gg = s.n_ground * s.n_ground;
-            scatter_rows(s, packed_rows(s, s.generator.data(), s.n_velocity, gg, changed, threads),
-                         gg, changed, s.wide.blocks.generator.get(),
-                         s.narrow.blocks.generator.get(), stream);
-            if (!thermal.empty()) {
-                scatter_drives(s, thermal, changed, stream);
-                s.drives_thermal = std::move(thermal);
-            }
+        if (status != AK_OK) {
+            return status;
+        } else if (nodes == nullptr) {
+            replace_tables(s);
+        } else {
+            scatter_tables(s, std::move(thermal), {nodes, nodes + count});
         }
-        return status;
+        return AK_OK;
     } catch (const Failure& failure) {
         return failure.status;
     } catch (...) { // std::bad_alloc, or std::system_error from the lock

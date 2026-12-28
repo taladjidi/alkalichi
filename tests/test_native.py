@@ -16,7 +16,7 @@ from alkalichi import native
 from alkalichi.basis import build_basis
 from alkalichi.doppler import doppler_mesh
 from alkalichi.liouvillian import build_superoperators
-from alkalichi.pumping import TableNodes, _contracted
+from alkalichi.pumping import _contracted
 from alkalichi.susceptibility import (
     _velocity_cubic,
     chi_prefactor,
@@ -1320,77 +1320,122 @@ def test_unloadable_library_warns_once(tmp_path, monkeypatch):
     assert str(path) in _disabled_warning(monkeypatch)
 
 
-# contract_rates on random arrays: 5 coarse intensities, 3 x 3 rate pairs, 4 radius columns
-CONTRACT_STARTS = (0, 2, 2, 5, 6, 8)  # coarse intensity 1 has no row
+# contract_rates on random arrays: 5 stored nodes, 9 rate functions, 4 columns
+CONTRACT_STARTS = (0, 2, 2, 5, 6, 8)  # stored node 1 has no row
 CONTRACT_COLUMNS = (0, 2, 1, 2, 3, 0, 1, 3)
-CONTRACT_RTOL = 1e-13  # relative; rounding of nine products summed in another order
+CONTRACT_RTOL = {
+    np.float64: 1e-13,
+    np.float32: 1.2e-7,
+}  # relative, by the precision of out: rounding of nine products summed in another order; one rounding to float32
 
 
 def _random_rows(rng, shape, dtype):
-    """Uniform [0, 1) array of the dtype, float64 or complex128: no cancellation, so rtol holds."""
+    """Uniform [0, 1) array of the dtype: no cancellation, so rtol holds."""
     real = rng.random(shape)
     if dtype is np.complex128:
         return real + 1j * rng.random(shape)
     else:
-        return real
+        return real.astype(dtype)
 
 
-def _contraction_case(trailing, dtype):
-    """(table, pairs, nodes, base, out_row, n_out) with unsorted low and high rows."""
+def _contraction_case(trailing, dtype, n_terms=2):
+    """(table, functions, items, base, base_row, out_row, n_out) with unsorted rows, a tenth of the weights 0."""
     rng = np.random.default_rng(20261226)
     count, n_base = 7, 6
-    nodes = TableNodes(
-        (n_base, 4),
-        rng.integers(n_base, size=count),
-        rng.integers(4, size=count),
+    weights = rng.random((count, n_terms))
+    items = native.RateRows(
         np.array(CONTRACT_STARTS),
         np.array(CONTRACT_COLUMNS),
-        rng.integers(len(CONTRACT_COLUMNS), size=count),
-        rng.integers(len(CONTRACT_COLUMNS), size=count),
-        rng.random(count),
+        rng.integers(len(CONTRACT_COLUMNS), size=(count, n_terms)),
+        np.where(rng.random(weights.shape) < 0.1, 0.0, weights),
     )
-    table = _random_rows(rng, (5, 3, 3, *trailing), dtype)
-    base = _random_rows(rng, (n_base, *trailing), dtype)
-    n_out = count + 3
-    return table, rng.random((4, 9)), nodes, base, rng.permutation(n_out)[:count], n_out
+    wide = np.complex128 if dtype is np.complex128 else np.float64
+    return (
+        _random_rows(rng, (5, 9, *trailing), dtype),
+        rng.random((4, 9)),
+        items,
+        _random_rows(rng, (n_base, *trailing), wide),
+        rng.integers(n_base, size=count),
+        rng.permutation(count + 3)[:count],
+        count + 3,
+    )
 
 
 @needs_native
 @pytest.mark.parametrize("trailing", [(3, 5), (700, 4)])
+@pytest.mark.parametrize("n_terms", [1, 2, 16])
 @pytest.mark.parametrize(
-    ("dtype", "with_base"), [(np.float64, True), (np.complex128, False)]
+    ("dtype", "out_dtype", "with_base"),
+    [
+        (np.float64, np.float64, True),
+        (np.complex128, np.complex128, False),
+        (np.float32, np.float64, True),
+        (np.float32, np.float32, True),
+        (np.float64, np.float32, False),
+    ],
 )
-def test_contract_rates_matches_numpy(trailing, dtype, with_base):
-    table, pairs, nodes, base, out_row, n_out = _contraction_case(trailing, dtype)
-    if not with_base:
-        base = None
-    expected = np.full((n_out, *trailing), 7.0, dtype=dtype)
-    _contracted(table, pairs, nodes, expected, out_row, base)
+def test_contract_rates_matches_numpy(trailing, n_terms, dtype, out_dtype, with_base):
+    """The direct sum over functions and terms, to rounding, at any thread count alike; rows of no item stay."""
+    table, functions, items, base, base_row, out_row, n_out = _contraction_case(
+        trailing, dtype, n_terms
+    )
+    owner = np.repeat(np.arange(5), np.diff(items.starts))
+    rows = np.einsum("lm,lm...->l...", functions[items.columns], table[owner])
+    expected = np.full((n_out, *trailing), 7.0, dtype=np.result_type(out_dtype, float))
+    expected[out_row] = np.einsum("pt,pt...->p...", items.weights, rows[items.rows])
+    if with_base:
+        expected[out_row] += base[base_row]
+    else:
+        base, base_row = None, None
     results = []
     for n_threads in (1, 4):
-        out = np.full((n_out, *trailing), 7.0, dtype=dtype)
-        native.contract_rates(table, pairs, nodes, out, out_row, base, n_threads)
+        out = np.full((n_out, *trailing), 7.0, dtype=out_dtype)
+        native.contract_rates(
+            table, functions, items, out, out_row, base, base_row, n_threads
+        )
         results.append(out)
-    for result in results:
-        np.testing.assert_allclose(result, expected, rtol=CONTRACT_RTOL)
+    fallback = np.full_like(results[0], 7.0)
+    _contracted(table, functions, items, fallback, out_row, base, base_row)
+    rtol = CONTRACT_RTOL[np.float32 if out_dtype is np.float32 else np.float64]
+    for result in (*results, fallback):
+        np.testing.assert_allclose(result, expected, rtol=rtol)
     np.testing.assert_array_equal(results[0], results[1])
 
 
 @needs_native
+def test_contract_rates_of_zero_functions_is_the_base():
+    """Rate functions 0 at zero rates leave the base, bit for bit, in either output precision."""
+    table, functions, items, base, base_row, out_row, n_out = _contraction_case(
+        (3, 5), np.float32, 16
+    )
+    for dtype in (np.float64, np.float32):
+        out = np.zeros((n_out, 3, 5), dtype)
+        native.contract_rates(table, 0 * functions, items, out, out_row, base, base_row)
+        np.testing.assert_array_equal(out[out_row], base[base_row].astype(dtype))
+
+
+@needs_native
 def test_contract_rates_refuses_what_does_not_fit():
-    table, pairs, nodes, base, out_row, n_out = _contraction_case((3, 5), np.float64)
+    table, functions, items, base, base_row, out_row, n_out = _contraction_case(
+        (3, 5), np.float64
+    )
     out = np.empty((n_out, 3, 5))
+    contract = functools.partial(native.contract_rates, table, functions)
     with pytest.raises(ValueError, match="rows of shape"):
-        native.contract_rates(table, pairs, nodes, np.empty((n_out, 5, 3)), out_row)
-    with pytest.raises(ValueError, match="one dtype"):
-        native.contract_rates(table, pairs, nodes, out, out_row, base.astype(complex))
+        contract(items, np.empty((n_out, 5, 3)), out_row)
+    with pytest.raises(ValueError, match="complex128"):
+        contract(items, out, out_row, base.astype(complex), base_row)
+    with pytest.raises(ValueError, match="complex128"):
+        contract(items, out.astype(complex), out_row)
+    with pytest.raises(ValueError, match="base_row"):
+        contract(items, out, out_row, base)
     with pytest.raises(ValueError, match="C-contiguous"):
-        native.contract_rates(table, pairs, nodes, np.asfortranarray(out), out_row)
-    low = np.full_like(nodes.low, len(CONTRACT_COLUMNS))
+        contract(items, np.asfortranarray(out), out_row)
+    outside = items._replace(rows=np.full_like(items.rows, len(CONTRACT_COLUMNS)))
     with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-        native.contract_rates(table, pairs, nodes._replace(low=low), out, out_row)
+        contract(outside, out, out_row)
     with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
-        native.contract_rates(table, pairs, nodes, out, np.full_like(out_row, n_out))
+        contract(items, out, np.full_like(out_row, n_out))
 
 
 # native.solve. SOLVE_RTOL: max |x - np.linalg.solve's x| / max |x|, about 10 times the largest

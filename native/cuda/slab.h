@@ -53,32 +53,60 @@ __device__ inline Weighted<T> weighted(const TermWeights& tw, const T* low, int6
     }
 }
 
+// The window's interpolation (DeviceTables, set by lookup_nodes), as a kernel reads it.
+struct WindowNodes {
+    const int32_t* index = nullptr; // [Wx][Wy] flat node i n_defect + k; listed: [Wx][Wy][4] nodes
+    const double* weight = nullptr; // [Wx][Wy] t, along the I_f nodes; null if listed
+    const double* defect = nullptr; // [Wx][Wy] u, along the I_d nodes; listed: [Wx][Wy][4] weights;
+                                    // null with one axis
+    const float* narrow = nullptr;  // listed: the weights in float32
+    int64_t n_defect = 1;           // I_d nodes; 1: one intensity axis, or listed nodes
+    bool listed = false;            // AK_DEFECT_LISTED
+};
+
+// Whether a window pixel takes four nodes (native/cpu/slab_tables.h four_nodes); after the test for
+// term weights.
+__device__ inline bool four_nodes(const WindowNodes& at) { return at.listed || at.n_defect > 1; }
+
+// Window pixel w's four table nodes on a slab of four_nodes, each node `size` entries of `table`
+// (as native/cpu/slab_operator.cpp corners).
+template <class T>
+__device__ inline Corners<T> corners(const WindowNodes& at, const T* table, int64_t size,
+                                     int64_t w) {
+    if (!at.listed) {
+        return bilinear(table + at.index[w] * size, at.n_defect * size, size,
+                        static_cast<T>(at.weight[w]), static_cast<T>(at.defect[w]));
+    } else if constexpr (std::is_same_v<T, float>) {
+        return listed(table, size, at.index + CORNERS * w, at.narrow + CORNERS * w);
+    } else {
+        return listed(table, size, at.index + CORNERS * w, at.defect + CORNERS * w);
+    }
+}
+
 // What every pixel kernel reads, by value.
 struct Geometry {
     int64_t box_y = 0, plane = 0; // plane = Bx By
     int64_t window_x = 0, window_y = 0, offset_x = 0, offset_y = 0;
     int64_t pixels = 0, n_ground = 0, n_velocity = 0, fields = 0;
-    int64_t n_table = 0;  // columns of the thermal, readout and trace rows (SlabTables)
-    int64_t n_defect = 1; // I_d nodes; 1: one intensity axis
+    int64_t n_table = 0; // columns of the thermal, readout and trace rows (SlabTables)
     double rate = 0.0;
-    const int32_t* packed_of = nullptr;    // [Bx][By] packed index of a box pixel, -1 off the mask
-    const int32_t* box_of = nullptr;       // [P] box pixel of a packed index
-    const int32_t* node_index = nullptr;   // [Wx][Wy] flat node i n_defect + k
-    const double* node_weight = nullptr;   // [Wx][Wy] t, along the I_f nodes
-    const double* defect_weight = nullptr; // [Wx][Wy] u, along the I_d nodes; null with one axis
-    TermWeights terms;                     // AK_DEFECT_WEIGHTS: node_index is i K
+    const int32_t* packed_of = nullptr; // [Bx][By] packed index of a box pixel, -1 off the mask
+    const int32_t* box_of = nullptr;    // [P] box pixel of a packed index
+    WindowNodes nodes;
+    TermWeights terms; // AK_DEFECT_WEIGHTS: nodes.index is i K
 };
 
-// Device copies of the nodes (SlabTables nodes, defect_nodes) and the window's interpolation; the
-// defect arrays are allocated with two intensity axes only, the term weights with AK_DEFECT_WEIGHTS
-// only.
+// Device copies of the nodes (SlabTables nodes, defect_nodes; none on listed nodes) and the
+// window's interpolation; the defect arrays are allocated with two intensity axes only, the term
+// weights with AK_DEFECT_WEIGHTS only, four weights a pixel with AK_DEFECT_LISTED only.
 struct DeviceTables {
     Device<double> nodes;
     Device<double> defect_nodes;  // [n_defect]
-    Device<int32_t> node_index;   // [Wx][Wy] set by prepare (lookup_nodes)
-    Device<double> node_weight;   // [Wx][Wy]
-    Device<double> defect_weight; // [Wx][Wy] u, or [2K][Wx][Wy] the term weights a_k, b_k
-    Device<float> narrow_weight;  // [2K][Wx][Wy] the term weights in float32
+    Device<int32_t> node_index;   // [Wx][Wy], listed [Wx][Wy][4], set by prepare (lookup_nodes)
+    Device<double> node_weight;   // [Wx][Wy]; none if listed
+    Device<double> defect_weight; // [Wx][Wy] u, [2K][Wx][Wy] the term weights a_k, b_k, or
+                                  // [Wx][Wy][4] the weights of listed nodes
+    Device<float> narrow_weight;  // the term weights or the weights of listed nodes in float32
 };
 
 // Device copies of the class blocks (SlabTables generator, outside, inverse, inverse_outside) in
@@ -87,13 +115,12 @@ template <class T> struct Blocks {
     Device<T> generator, outside, inverse, inverse_outside;
 };
 
-// The window pixels of a slab of two intensity axes whose M is the inverse of their own S
-// (native/cpu/slab_tables.h PixelInverses): the cells of every class, set by finish_prepare, and
-// the blocks of the classes invert_pixels last served. Empty on any other slab.
+// The window pixels of a slab of four nodes a pixel (four_nodes) whose M is the inverse of their
+// own S (native/cpu/slab_tables.h PixelInverses): the poor cells of every class, set by
+// finish_prepare, and the blocks of the classes invert_pixels last served. Empty on any other slab.
 struct DevicePixelInverses {
-    std::vector<int32_t> cell; // [Wx][Wy] the pixel's cell among those the window uses
-    int64_t cells = 0;         // table cells the window uses
-    std::vector<uint8_t> poor; // [V][cells] 1: the cell's pixels take their own M
+    std::vector<uint8_t> poor; // [V][cells] 1: the pixels of the cell (SlabTables cells) take
+                               // their own M
     int64_t first = 0;         // the first class served
     int64_t count = 0;         // blocks in use; 0: M is interpolated everywhere
     int64_t capacity = 0;      // blocks allocated
@@ -172,6 +199,7 @@ struct CudaSlab : SlabTables {
     DeviceTables device;
     Arithmetic<double> wide;
     Arithmetic<float> narrow;
+    int64_t table_capacity = 0; // values of the generator and inverse tables; grows if listed
     DevicePixelInverses pixel_inverses;
     // ak_slab_solve's drive_table [V][n_nodes][n_defect][g] in both precisions and the p_th it was
     // formed for, kept for the next solve (solve.cu upload_drives)
@@ -203,7 +231,7 @@ void prepare(CudaSlab& s, const ak_context& ctx, double tau, const double* inten
 // After the stream's work (the lookup): the inverses of the nodes the window reads (window_nodes,
 // invert_window, as the CPU and Metal libraries) on min(ctx.n_threads, the pool's) host threads,
 // then their device copies in both precisions; the other nodes keep an earlier tau's, or 0. With
-// two intensity axes, then the cells whose interpolated M is poor (find_poor_cells).
+// four nodes a pixel, then the cells whose interpolated M is poor (find_poor_cells).
 void finish_prepare(CudaSlab& s, const ak_context& ctx, double tau);
 // The rows of `block` values at `nodes` of the `tables` tables [n_nodes n_defect][block] that
 // follow one another from `first`, as [tables][count][block], packed on `threads` host threads.
@@ -218,20 +246,23 @@ void scatter_rows(const CudaSlab& s, const std::vector<double>& packed, int64_t 
 // The pixel kernels' launchers (pixels.cu), on `stream`, asynchronous. T is the real type of the
 // arithmetic (double or float); every deviation delta is float64.
 Geometry geometry(const CudaSlab& s);
+// The window's interpolation on the device (WindowNodes).
+WindowNodes window_lookup(const CudaSlab& s);
 // The slab's term weights on the device (TermWeights), n_base 0 unless AK_DEFECT_WEIGHTS.
 TermWeights term_weights(const CudaSlab& s);
 // node_index and node_weight (and defect_weight with two axes, the term weights with
 // AK_DEFECT_WEIGHTS) of every window pixel from the intensity [axes][Wx][Wy] (device), as
-// native/cpu/slab.cpp lookup_nodes.
+// native/cpu/slab.cpp lookup_nodes. Listed nodes: node_index and the four weights read from it,
+// Failure{AK_E_SHAPE} for a node outside the table (waits for the stream).
 void lookup_nodes(CudaSlab& s, cudaStream_t stream, const double* intensity);
-// The drive strength sqrt(sum_v |(S - S0) p_th|^2) [Wx][Wy] of every window pixel of a slab of two
-// axes, in float64 with S interpolated at the pixel (as native/cpu/slab_operator.h drive_strength):
-// what tau weighs instead of the intensity; table (drive_table) and strength on the device; after
-// lookup_nodes.
+// The drive strength sqrt(sum_v |(S - S0) p_th|^2) [Wx][Wy] of every window pixel of a slab of
+// four nodes a pixel, in float64 with S interpolated at the pixel (as native/cpu/slab_operator.h
+// drive_strength): what tau weighs instead of the intensity; table (drive_table) and strength on
+// the device; after lookup_nodes.
 void drive_strength(const CudaSlab& s, cudaStream_t stream, const double* table, double* strength);
-// s.pixel_inverses.cell from the window's node_index, and .poor from the device's S and M at the
-// nodes (slab_pixel.h poor_cell), no class served yet; waits for the stream.
-void find_poor_cells(CudaSlab& s, cudaStream_t stream, double tau, std::vector<int32_t> node_index);
+// s.pixel_inverses.poor of s.cells (number_cells) from the device's S and M at the nodes
+// (slab_pixel.h poor_cell), no class served yet; waits for the stream.
+void find_poor_cells(CudaSlab& s, cudaStream_t stream, double tau);
 // The own M of the pixels in the poor cells of `classes` classes from class `first` on, in float64
 // on the device (native/cpu/slab_tables.h invert_pixels); nothing where no cell is poor.
 void invert_pixels(CudaSlab& s, cudaStream_t stream, double tau, int64_t first, int64_t classes);
@@ -279,7 +310,7 @@ std::vector<double> drive_norms(const CudaSlab& s, cudaStream_t stream, Sweeps& 
 // Class v's rows of s.drive = its rows of s.wide_drive over scale, rounded to float32.
 void narrow_drive(CudaSlab& s, cudaStream_t stream, int64_t v, double scale);
 // Dwell time tau = <I, G * I> / <I, I> with I [Wx][Wy] (device) on the window and the mask, 0 for
-// I = 0 (as native/cpu/slab_operator.h dwell_time; I the drive strength with two axes); waits for
+// I = 0 (as native/cpu/slab_operator.h dwell_time; I the drive strength with four_nodes); waits for
 // it.
 double dwell_time(const CudaSlab& s, cudaStream_t stream, const double* intensity);
 // y = M^-1 delta / scale of class v in T (as native/cpu/slab_operator.h warm_start), scale that of
@@ -294,5 +325,9 @@ void warm_starts(const CudaSlab& s, cudaStream_t stream, double tau, const doubl
 // chi [Wx][Wy] complex interleaved of the deviation [V][g][P]; tables on the device.
 void chi_readout(const CudaSlab& s, cudaStream_t stream, const ChiTables& tables,
                  const double* deviation, double* chi);
+// chi [n][Wx][Wy] of a slab of listed nodes from n <= READOUTS_PER_PASS readouts side by side (as
+// native/cpu/slab_operator.h listed_chi_readout); tables on the device.
+void listed_chi_readout(const CudaSlab& s, cudaStream_t stream, const ChiTables& tables, int64_t n,
+                        const double* deviation, double* chi);
 
 #endif // ALKALICHI_CUDA_SLAB_H

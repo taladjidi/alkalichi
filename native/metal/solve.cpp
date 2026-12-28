@@ -142,7 +142,7 @@ struct Vectors {
     Buffer host_c;      // [C_ROWS][restart + 2] host coefficients
     // [restart][restart + 1] column i: A M U_i = sum_(j <= i + 1) relation_ji U_j (PipelinedClass)
     std::vector<double> relation;
-    Buffer drive;               // [V][n_nodes][n_defect][g] D_k = (S_k - S0) p_th (drive_table)
+    Buffer drive; // [V][n_nodes][n_defect][g] D_k = (S_k - S0) p_th (drive_table), by lane_vectors
     std::vector<double> u, out; // [n] the check's transport input and output (Checker)
     PixelInverses inverses;     // the last prepared class's, float64
     // per slot, a class's pixel inverses: filled while the device solves the class of the other
@@ -152,8 +152,8 @@ struct Vectors {
     uint64_t signalled = 0;        // the event's last value
     Vectors(const MetalSlab& s, int32_t restart, int32_t lane_)
         : lane(lane_), n(s.n_ground * s.pixels), groups((n + SWEEP_CHUNK - 1) / SWEEP_CHUNK),
-          stride(restart + 2), top(start_cap(s.n_defect > 1 && !s.weights)),
-          u(static_cast<std::size_t>(n)), out(u.size()),
+          stride(restart + 2), top(start_cap(four_nodes(s))), u(static_cast<std::size_t>(n)),
+          out(u.size()),
           relation(static_cast<std::size_t>(restart) * static_cast<std::size_t>(restart + 1)),
           exact{DeviceInverses(s.device), DeviceInverses(s.device)} {
         const auto f = sizeof(float), un = static_cast<std::size_t>(n);
@@ -179,9 +179,7 @@ struct Vectors {
         coeffs = shared_buffer(s.device, us * f);
         ahead = shared_buffer(s.device, un * f);
         host_c = shared_buffer(s.device, C_ROWS * us * f);
-        drive = shared_buffer(s.device,
-                              static_cast<std::size_t>(s.n_velocity * s.n_nodes * s.n_defect) *
-                                  static_cast<std::size_t>(s.n_ground) * f);
+        drive = shared_buffer(s.device, 0);
         host<float>(host_c)[C_ONE * stride] = 1.0f;
         event = Owned(s.device->newSharedEvent());
         if (event.get() == nullptr) {
@@ -721,11 +719,16 @@ void widen(const float* in, T* out, int64_t n, int32_t threads, bool add, double
 template void widen<float>(const float*, float*, int64_t, int32_t, bool, double);
 template void widen<double>(const float*, double*, int64_t, int32_t, bool, double);
 
-// The four nodes of window pixel w of a slab of two intensity axes on a class table of `size`
-// entries per node (slab_pixel.h Corners; native/cpu/slab_operator.cpp corners): slab.h.
+// The four nodes of window pixel w of a slab of four_nodes on a class table of `size` entries per
+// node (slab_pixel.h Corners; native/cpu/slab_operator.cpp corners): slab.h.
 Corners<double> corners(const MetalSlab& s, const double* table, int64_t size, std::size_t w) {
-    return {table + s.host_index[w] * size, s.n_defect * size, size, s.host_weight[w],
-            s.host_defect_weight[w]};
+    if (s.listed) {
+        return listed(table, size, s.host_index.data() + CORNERS * w,
+                      s.host_defect_weight.data() + CORNERS * w);
+    } else {
+        return bilinear(table + s.host_index[w] * size, s.n_defect * size, size, s.host_weight[w],
+                        s.host_defect_weight[w]);
+    }
 }
 
 // The first n terms of window pixel w (native/cpu/slab_operator.cpp pixel_terms): slab.h.
@@ -736,12 +739,12 @@ Weighted<double> weighted(const MetalSlab& s, const double* table, int64_t size,
 }
 
 // d = m (S - S0) p_th of window pixel w of the class whose drive_table rows are at `table`
-// (slab_pixel.h drive on one or two axes or the K terms).
+// (slab_pixel.h drive on one axis, four nodes or the K terms).
 void pixel_drive(const MetalSlab& s, const double* table, std::size_t w, double* d) {
     const int64_t g = s.n_ground;
     if (s.weights) {
         drive(g, weighted(s, table, g, w, s.n_defect), d);
-    } else if (s.n_defect > 1) {
+    } else if (four_nodes(s)) {
         drive(g, corners(s, table, g, w), d);
     } else {
         drive(g, table + s.host_index[w] * g, s.host_weight[w], d);
@@ -790,7 +793,7 @@ void form_start(const Start<T>& start, int64_t v, double scale, Out* out, int64_
 }
 
 // The drive strength |(S - S0) p_th| per window pixel [Wx][Wy] over the classes and ground states,
-// float64: the map whose dwell time a slab of two intensity axes takes (as
+// float64: the map whose dwell time a slab of four_nodes takes (as
 // native/cpu/slab_operator.cpp drive_strength). Needs lookup_nodes; table = drive_table.
 std::vector<double> drive_strength(const MetalSlab& s, const double* table, int32_t threads) {
     const int64_t g = s.n_ground, wy = s.window_y;
@@ -854,7 +857,7 @@ ChiTerm class_term(const MetalSlab& s, const ak_slab_problem& p, const double* r
     if (s.weights) {
         return chi_term(g, v, stride, p.thermal, weighted(s, readout, 2 * n_v * g, w, s.n_defect),
                         weighted(s, p.trace, n_v * g, w, s.n_defect), values);
-    } else if (s.n_defect > 1) {
+    } else if (four_nodes(s)) {
         return chi_term(g, v, stride, p.thermal, corners(s, readout, 2 * n_v * g, w),
                         corners(s, p.trace, n_v * g, w), values);
     } else {
@@ -864,20 +867,12 @@ ChiTerm class_term(const MetalSlab& s, const ak_slab_problem& p, const double* r
     }
 }
 
-// Class v's terms at window pixel (wx, wy) of row span `span` added to chi [n_readouts][Wx][Wy]
-// (re, im interleaved), class 0 starting each sum from 0 as chi_pixel does, float64.
-template <typename T>
-void add_class_pixel(const MetalSlab& s, const ak_slab_problem& p, const T* deviation, int64_t v,
-                     const RowSpan& span, int64_t wx, int64_t wy, double* chi) {
-    const int64_t g = s.n_ground, j = wy + s.offset_y, w = wx * s.window_y + wy;
-    const int64_t stride = std::is_same_v<T, double> ? s.pixels : 1;
-    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * g; // per readout
+// Class v's terms at window pixel w added to chi [n_readouts][Wx][Wy] (re, im interleaved), class 0
+// starting each sum from 0 as chi_pixel does, float64; values and stride as chi_term's.
+void add_class_pixel(const MetalSlab& s, const ak_slab_problem& p, const double* values,
+                     int64_t stride, int64_t v, int64_t w, double* chi) {
+    const int64_t table = s.n_nodes * s.n_defect * s.n_velocity * s.n_ground; // per readout
     const int64_t map = s.window_x * s.window_y;
-    double column[MAX_GROUND];
-    const double* values = j >= span.start && j < span.end
-                               ? class_pixel(deviation + v * g * s.pixels,
-                                             span.packed + j - span.start, s.pixels, g, column)
-                               : nullptr;
     for (int64_t r = 0; r < p.n_readouts; ++r) {
         const ChiTerm term = class_term(s, p, p.readout + 2 * r * table, values, stride, v,
                                         static_cast<std::size_t>(w));
@@ -887,15 +882,50 @@ void add_class_pixel(const MetalSlab& s, const ak_slab_problem& p, const T* devi
     }
 }
 
+// add_class_pixel on a slab of listed nodes, READOUTS_PER_PASS readouts at a time from `readouts`
+// (slab_tables.h side_by_side).
+void add_listed_pixel(const MetalSlab& s, const ak_slab_problem& p, const double* readouts,
+                      const double* values, int64_t stride, int64_t v, int64_t w, double* chi) {
+    const int64_t row = s.n_velocity * s.n_ground, map = s.window_x * s.window_y;
+    const auto at = static_cast<std::size_t>(w);
+    const Corners<double> trace = corners(s, p.trace, row, at);
+    for (int64_t first = 0; first < p.n_readouts; first += READOUTS_PER_PASS) {
+        const int64_t n = std::min<int64_t>(READOUTS_PER_PASS, p.n_readouts - first);
+        const double* tables = readouts + 2 * first * s.n_nodes * row;
+        double sum[2 * READOUTS_PER_PASS] = {};
+        const Corners<double> rows = corners(s, tables, 2 * n * row, at);
+        with_readouts(n, [&]<int N>(std::integral_constant<int, N>) {
+            add_chi_terms<N>(s.n_ground, v, stride, p.thermal, rows, n, trace, values, sum);
+        });
+        for (int64_t r = 0; r < n; ++r) {
+            double* out = chi + 2 * ((first + r) * map + w);
+            out[0] = (v == 0 ? 0.0 : out[0]) + sum[2 * r];
+            out[1] = (v == 0 ? 0.0 : out[1]) + sum[2 * r + 1];
+        }
+    }
+}
+
 // Classes [first, end) of window row wx added to chi in class order: chi_pixel's sum once every
-// class is in (as native/cpu/slab_operator.cpp chi_row).
+// class is in (as native/cpu/slab_operator.cpp chi_row). readouts: ChiSum's.
 template <typename T>
-void read_classes_row(const MetalSlab& s, const ak_slab_problem& p, const T* deviation,
-                      int64_t first, int64_t end, double* chi, int64_t wx) {
+void read_classes_row(const MetalSlab& s, const ak_slab_problem& p, const double* readouts,
+                      const T* deviation, int64_t first, int64_t end, double* chi, int64_t wx) {
     const RowSpan& span = s.rows[static_cast<std::size_t>(wx + s.offset_x)];
+    const int64_t g = s.n_ground, stride = std::is_same_v<T, double> ? s.pixels : 1;
+    double column[MAX_GROUND];
     for (int64_t wy = 0; wy < s.window_y; ++wy) {
+        const int64_t j = wy + s.offset_y, w = wx * s.window_y + wy;
+        const bool on_mask = j >= span.start && j < span.end;
         for (int64_t v = first; v < end; ++v) {
-            add_class_pixel(s, p, deviation, v, span, wx, wy, chi);
+            const double* values =
+                on_mask ? class_pixel(deviation + v * g * s.pixels, span.packed + j - span.start,
+                                      s.pixels, g, column)
+                        : nullptr;
+            if (s.listed) {
+                add_listed_pixel(s, p, readouts, values, stride, v, w, chi);
+            } else {
+                add_class_pixel(s, p, values, stride, v, w, chi);
+            }
         }
     }
 }
@@ -909,7 +939,13 @@ template <typename T> struct ChiSum {
     const T* deviation;
     double* chi;
     int32_t threads;
+    std::vector<double> readouts; // side_by_side, empty without listed nodes
     int64_t read = 0;
+
+    ChiSum(const MetalSlab& s_, const ak_slab_problem& p_, const T* deviation_, double* chi_,
+           int32_t threads_)
+        : s(s_), p(p_), deviation(deviation_), chi(chi_), threads(threads_),
+          readouts(s_.listed ? side_by_side(s_, p_, threads_) : std::vector<double>{}) {}
 
     // Adds classes [read, end) in one pass over the window rows on `threads`.
     void through(int64_t end) {
@@ -918,7 +954,7 @@ template <typename T> struct ChiSum {
             return;
         }
         parallel_for(s.window_x, threads, CHI_ROWS, [this, first, end](int64_t wx, int32_t) {
-            read_classes_row(s, p, deviation, first, end, chi, wx);
+            read_classes_row(s, p, readouts.data(), deviation, first, end, chi, wx);
         });
         read = end;
     }
@@ -1034,8 +1070,8 @@ template <typename T> struct Checker {
                     static_cast<std::size_t>((x - s.offset_x) * s.window_y + j - s.offset_y);
                 if (s.weights) {
                     matvec_terms<0>(g, weighted(s, generator, gg, w, s.n_defect), y, z);
-                } else if (s.n_defect > 1) {
-                    matvec_bilinear<0>(g, corners(s, generator, gg, w), y, z);
+                } else if (four_nodes(s)) {
+                    matvec_corners<0>(g, corners(s, generator, gg, w), y, z);
                 } else {
                     matvec_between<0>(g, generator + s.host_index[w] * gg, s.host_weight[w], y, z);
                 }
@@ -1400,7 +1436,12 @@ Vectors& lane_vectors(MetalSlab& s, int32_t restart, int32_t lane) {
         kept = nullptr; // the old restart's memory first
         kept = std::make_shared<Vectors>(s, restart, lane);
     }
-    return *static_cast<Vectors*>(kept.get());
+    Vectors& vec = *static_cast<Vectors*>(kept.get());
+    // here, not in Vectors: ak_slab_set_tables may add nodes between two solves
+    grow(s.device, vec.drive,
+         static_cast<std::size_t>(s.n_velocity * s.n_nodes * s.n_defect * s.n_ground) *
+             sizeof(float));
+    return vec;
 }
 
 // The lanes of a class's vector length g P when the options leave them to the grid.
@@ -1527,7 +1568,7 @@ void solve_radial(MetalSlab& s, const ak_slab_problem& p, const Start<T>& start,
     const RadialResult r =
         radial_solve(s, p, table, report.tau, start.count > 0, threads, deviation);
     const double solved = now_ms();
-    ChiSum<T> sum{s, p, deviation, chi, threads};
+    ChiSum<T> sum(s, p, deviation, chi, threads);
     sum.through(s.n_velocity);
     report.stage_ms[STAGE_READOUT] = now_ms() - solved;
     const int64_t worst = worst_class(r.residual);
@@ -1605,12 +1646,15 @@ template <typename T>
 void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const Start<T>& start,
            T* deviation, double* chi, ak_slab_report& report) {
     const double started = now_ms();
+    const ak_status listed = check_listed(s, p.intensity);
+    if (listed != AK_OK) {
+        throw Failure{listed};
+    }
     const ak_metal_options opt = options();
     const int32_t threads = std::clamp<int32_t>(ctx.n_threads, 1, Pool::max_threads());
     const int32_t check_threads = opt.check_threads > 0 ? opt.check_threads : threads;
     const std::vector<double>& table = slab_drives(s, p.thermal);
-    // tau of the drive map (two axes): it needs the lookup first; term weights take I's
-    if (s.n_defect > 1 && !s.weights) {
+    if (four_nodes(s)) { // tau of the drive map: it needs the lookup first
         lookup_nodes(s, p.intensity, threads);
         report.tau = slab_dwell_time(s, drive_strength(s, table.data(), threads).data(), threads);
         finish_prepare(s, report.tau, threads);
@@ -1624,7 +1668,7 @@ void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const 
         }
         return solve_radial(s, p, start, table.data(), threads, started, deviation, chi, report);
     }
-    ChiSum<T> sum{s, p, deviation, chi, threads};
+    ChiSum<T> sum(s, p, deviation, chi, threads);
     Checker<T> checker(s, lane_vectors(s, p.restart, 0), table.data(), deviation, p.tolerance,
                        check_threads, report.tau, sum);
     std::vector<Task> tasks;
@@ -1800,10 +1844,8 @@ extern "C" AK_EXPORT ak_status ak_slab_solve_device(ak_slab slab, const ak_conte
         if (problem == nullptr || problem->intensity == nullptr) {
             return AK_E_ARG;
         }
-        const int64_t axes =
-            found->weights ? 1 + 2 * found->n_defect : (found->n_defect > 1 ? 2 : 1);
-        const std::size_t intensity_need =
-            static_cast<std::size_t>(axes * found->window_x * found->window_y * sizeof(double));
+        const std::size_t intensity_need = static_cast<std::size_t>(
+            intensity_axes(*found) * found->window_x * found->window_y * sizeof(double));
         HeldBuffers helds; // released on every exit, including a throw from solve_state
         ak_status checked = check_metal_contents(problem->intensity, found->device, intensity_need,
                                                  &helds.intensity);

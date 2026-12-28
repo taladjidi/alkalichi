@@ -62,10 +62,12 @@ class Mapping {
 };
 
 struct Slab : SlabTables {
-    std::vector<int32_t> node_index;   // [Wx][Wy] i n_defect + k, set by lookup_nodes (node_lookup)
-    std::vector<double> node_weight;   // [Wx][Wy] t, of I_f's node i + 1
+    std::vector<int32_t> node_index; // [Wx][Wy] i n_defect + k, set by lookup_nodes (node_lookup);
+                                     // listed nodes: [Wx][Wy][4] the nodes
+    std::vector<double> node_weight; // [Wx][Wy] t, of I_f's node i + 1; empty if listed
     std::vector<double> defect_weight; // [Wx][Wy] u, of I_d's node k + 1; empty with one axis;
-                                       // AK_DEFECT_WEIGHTS: [2K][Wx][Wy] the term weights
+                                       // AK_DEFECT_WEIGHTS: [2K][Wx][Wy] the term weights; listed
+                                       // nodes: [Wx][Wy][4] their weights
     // [g][columns.lit][padded_columns] of the class being applied, box rows from lit_first on (FFT)
     ComplexBuffer spectrum;
     ColumnPlan columns; // along x; lit: the box rows from the first to the last with a mask pixel
@@ -158,8 +160,8 @@ bool grow_lanes(Slab& s, int64_t count);
 // Doubles between the components of a scratch row (box_y rounded up to FFTW's alignment).
 int64_t row_stride(const Slab& s);
 // node_index, node_weight and defect_weight of every window pixel from the intensity [axes][Wx][Wy]
-// (node_lookup on each axis; AK_DEFECT_WEIGHTS: on axis 0, then the 2K weight axes copied); clears
-// prepared.
+// (node_lookup on each axis; AK_DEFECT_WEIGHTS: on axis 0, then the 2K weight axes copied; listed
+// nodes: copied, after check_listed); clears prepared.
 void lookup_nodes(Slab& s, const double* intensity, int32_t threads);
 // The node inverses at tau of the nodes the window interpolates, after lookup_nodes; sets prepared.
 void finish_prepare(Slab& s, double tau, int32_t threads);

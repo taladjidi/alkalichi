@@ -24,9 +24,30 @@ SlabRegistry<Slab> g_slabs;
 
 } // namespace
 
+namespace {
+
+// lookup_nodes of a slab of listed nodes.
+void copy_listed(Slab& s, const double* intensity, int32_t threads) {
+    const int64_t wy = s.window_y, pixels = s.window_x * wy;
+    s.node_index.resize(static_cast<std::size_t>(CORNERS * pixels));
+    s.defect_weight.resize(static_cast<std::size_t>(CORNERS * pixels));
+    int32_t* index = s.node_index.data();
+    double* weight = s.defect_weight.data();
+    parallel_for(s.window_x, threads, LOOKUP_ROWS, [=](int64_t x, int32_t) {
+        for (int64_t w = x * wy; w < (x + 1) * wy; ++w) {
+            read_listed(intensity, pixels, w, index + CORNERS * w, weight + CORNERS * w);
+        }
+    });
+}
+
+} // namespace
+
 void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
-    const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.prepared = false; // until the interpolation and the inverses are complete
+    if (s.listed) {
+        return copy_listed(s, intensity, threads);
+    }
+    const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
     s.node_index.resize(count);
     s.node_weight.resize(count);
     const bool defect = s.n_defect > 1 && !s.weights; // a looked-up second axis
@@ -61,6 +82,9 @@ void lookup_nodes(Slab& s, const double* intensity, int32_t threads) {
 }
 
 void finish_prepare(Slab& s, double tau, int32_t threads) {
+    if (four_nodes(s)) {
+        number_cells(s, s.node_index.data());
+    }
     invert_window(s, tau, window_nodes(s, s.node_index), threads);
     s.prepared = true;
 }
@@ -525,6 +549,10 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
             return AK_E_ALIGN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
+        const ak_status nodes = check_listed(*found, intensity);
+        if (nodes != AK_OK) {
+            return nodes;
+        }
         prepare(*found, *ctx, tau, intensity);
         return AK_OK;
     } catch (...) { // std::bad_alloc, or a pool thread that cannot start

@@ -22,6 +22,7 @@ struct RadialGeo {
     float stall;     // a cycle that leaves more than this times its first residual ends the class
     uint n_base;     // AK_DEFECT_WEIGHTS: the base terms M reads; 0: no term weights
     uint stride;     // window pixels Wx Wy: between the term weights a_0, b_0, a_1, ... and slots
+    uint listed;     // 1: AK_DEFECT_LISTED
     uint exact;      // 1: `slot` gives some pixels their own M; 0: unread
 };
 
@@ -49,13 +50,16 @@ inline void class_matvec(constant RadialGeo& geo, uint v, device const int* node
                          device const float* node_weight, device const float* defect_weight,
                          device const float* table, uint terms, int w, thread const float* y,
                          thread float* out) {
-    device const float* a0 = table + (v * geo.n_nodes * geo.n_defect + uint(node_index[w])) * GG;
+    device const float* first = table + v * geo.n_nodes * geo.n_defect * GG;
     if (geo.n_base > 0) {
-        matvec_terms(a0, geo.n_defect * GG, defect_weight + w, geo.stride, terms, y, out);
-    } else if (geo.n_defect > 1) {
-        matvec_bilinear(a0, geo.n_defect * GG, node_weight[w], defect_weight[w], y, out);
+        matvec_terms(first + uint(node_index[w]) * GG, geo.n_defect * GG, defect_weight + w,
+                     geo.stride, terms, y, out);
+    } else if (geo.listed != 0 || geo.n_defect > 1) {
+        const Corners c =
+            corners_of(geo.listed, geo.n_defect, node_index, node_weight, defect_weight, w, GG);
+        matvec_corners(first, c, y, out);
     } else {
-        matvec_between(a0, node_weight[w], y, out);
+        matvec_between(first + uint(node_index[w]) * GG, node_weight[w], y, out);
     }
 }
 

@@ -350,21 +350,11 @@ const double* window_table(const CudaSlab& s, cudaStream_t stream, const double*
     }
 }
 
-// The intensity's [Wx][Wy] maps: I, then I_d with two axes or the 2K term weights (backend.h
-// ak_slab_problem).
-int64_t intensity_maps(const CudaSlab& s) {
-    if (s.weights) {
-        return 1 + 2 * s.n_defect;
-    } else {
-        return s.n_defect > 1 ? 2 : 1;
-    }
-}
-
 // The problem's arrays the solve reads, on the device (read_chi takes readout and trace).
 struct ProblemTables {
     Device<double> intensity, thermal;
     ProblemTables(const CudaSlab& s, const ak_slab_problem& p, cudaStream_t stream)
-        : intensity(device_copy(p.intensity, intensity_maps(s) * s.window_x * s.window_y, stream)),
+        : intensity(device_copy(p.intensity, intensity_axes(s) * s.window_x * s.window_y, stream)),
           thermal(device_copy(p.thermal, s.n_table, stream)) {}
 };
 
@@ -400,6 +390,29 @@ template <class T> const T* table_of(const CudaSlab& s, int64_t v) {
     }
 }
 
+// chi [n_readouts][Wx][Wy] of a slab of listed nodes on the device, READOUTS_PER_PASS readouts a
+// pass over the pixels (as native/cpu/slab_solve.cpp read_chi).
+void read_listed(const CudaSlab& s, cudaStream_t stream, const ak_slab_problem& p,
+                 const double* thermal, const double* trace, const double* deviation,
+                 int32_t threads, double* chi) {
+    const int64_t table = AK_COMPLEX_PARTS * table_size(s);
+    std::vector<double> copy;
+    ak_slab_problem host = p;
+    if (on_gpu(p.readout)) {
+        copy.resize(static_cast<std::size_t>(p.n_readouts * table));
+        check(cudaMemcpy(copy.data(), p.readout, copy.size() * sizeof(double), cudaMemcpyDefault));
+        host.readout = copy.data();
+    }
+    const std::vector<double> together = side_by_side(s, host, threads);
+    const Device<double> readouts = device_copy(together.data(), std::ssize(together), stream);
+    for (int64_t r = 0; r < p.n_readouts; r += READOUTS_PER_PASS) {
+        listed_chi_readout(s, stream, {thermal, readouts.get() + r * table, trace},
+                           std::min<int64_t>(READOUTS_PER_PASS, p.n_readouts - r), deviation,
+                           chi + r * AK_COMPLEX_PARTS * s.window_x * s.window_y);
+    }
+    check(cudaStreamSynchronize(stream)); // before the tables go
+}
+
 // chi [n_readouts][Wx][Wy] of the deviation into chi, host or device memory: one readout per table
 // (as native/cpu/slab_solve.cpp solve).
 void read_chi(const CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
@@ -413,11 +426,16 @@ void read_chi(const CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p
     Device<double> readout_copy, trace_copy;
     const std::vector<int64_t> nodes = readout_nodes(s);
     const double* trace = window_table(s, stream, p.trace, block, nodes, threads, trace_copy);
-    for (int64_t r = 0; r < p.n_readouts; ++r) {
-        const double* readout =
-            window_table(s, stream, p.readout + AK_COMPLEX_PARTS * r * table_size(s),
-                         AK_COMPLEX_PARTS * block, nodes, threads, readout_copy);
-        chi_readout(s, stream, {thermal, readout, trace}, deviation, device_chi.get() + r * window);
+    if (s.listed) {
+        read_listed(s, stream, p, thermal, trace, deviation, threads, device_chi.get());
+    } else {
+        for (int64_t r = 0; r < p.n_readouts; ++r) {
+            const double* readout =
+                window_table(s, stream, p.readout + AK_COMPLEX_PARTS * r * table_size(s),
+                             AK_COMPLEX_PARTS * block, nodes, threads, readout_copy);
+            chi_readout(s, stream, {thermal, readout, trace}, deviation,
+                        device_chi.get() + r * window);
+        }
     }
     check(
         cudaMemcpyAsync(chi, device_chi.get(), count * sizeof(double), cudaMemcpyDefault, stream));
@@ -459,7 +477,7 @@ bool solve_classes(CudaSlab& s, const ak_context& ctx, const ak_slab_problem& p,
     const bool corrected = accepts && !margin.has_value();
     bool met = true;
     Device<T> start = device<T>(n);
-    const int32_t top = start_cap(s.n_defect > 1 && !s.weights);
+    const int32_t top = start_cap(four_nodes(s));
     Device<float> differences = device<float>(top * n);
     check(cudaMemsetAsync(differences.get(), 0, top * n * sizeof(float), stream));
     const ClassStarts<T> starts{start.get(), differences.get(), n, top};
@@ -522,11 +540,11 @@ double slab_dwell_time(const CudaSlab& s, const ak_context& ctx, const double* i
     }
 }
 
-// tau, then the prepared slab: tau of the intensity, or with two axes of the drive strength, which
-// needs the window's interpolation first (as native/cpu/slab_solve.cpp solve).
+// tau, then the prepared slab: tau of the intensity, or with four nodes a pixel of the drive
+// strength, which needs the window's interpolation first (as native/cpu/slab_solve.cpp solve).
 double prepare_solve(CudaSlab& s, const ak_context& ctx, const ProblemTables& tables) {
     const auto stream = static_cast<cudaStream_t>(ctx.stream);
-    if (s.n_defect > 1 && !s.weights) {
+    if (four_nodes(s)) {
         lookup_nodes(s, stream, tables.intensity.get());
         const Device<double> strength = device<double>(s.window_x * s.window_y);
         drive_strength(s, stream, s.wide_drive.get(), strength.get());

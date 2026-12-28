@@ -464,7 +464,10 @@ fluorescence. `nonlocal_medium(..., trapping=trapped_table)`, with the table of
 next to $G$, whose absorption $k(\nu)$ follows the transported populations
 ([Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1), "In tier 2";
 [Dependence on the populations](radiation-trapping.md#dependence-on-the-populations)).
-That closure takes one beam; its rates converge to first order in the photon nodes
+Two beams close the rates of both lines in the same way, with
+`two_beam_medium(..., trapping=trapped_table)` and the table of
+`pumping.build_two_beam_trapped_table` ({doc}`radiation-trapping`, "Two beams in tier 2").
+The rates converge to first order in the photon nodes
 ({doc}`../reference/tier2-accuracy`, photon nodes).
 
 The two transports compete. Trapped light alone, with the laser off and without spin

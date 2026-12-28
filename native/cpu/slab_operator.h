@@ -89,4 +89,9 @@ void block_matrix(const Slab& s, ClassTables k, int32_t threads, double* e);
 void chi_readout(const Slab& s, const ChiTables& tables, const double* deviation, double* chi,
                  int32_t threads);
 
+// chi [n][Wx][Wy] of a slab of listed nodes from n <= READOUTS_PER_PASS readouts in one pass over
+// the pixels, side by side in tables.readout (slab_tables.h side_by_side).
+void listed_chi_readout(const Slab& s, const ChiTables& tables, int64_t n, const double* deviation,
+                        double* chi, int32_t threads);
+
 #endif // ALKALICHI_CPU_SLAB_OPERATOR_H

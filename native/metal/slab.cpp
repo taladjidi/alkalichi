@@ -172,10 +172,12 @@ std::shared_ptr<const Kernels> kernels_for(MTL::Device* device, int64_t g) {
     }
 }
 
-// Planes of defect_weight per window pixel: the 2K term weights of AK_DEFECT_WEIGHTS, u of two
-// axes, none with one axis.
+// Entries of defect_weight per window pixel: the 2K term weights of AK_DEFECT_WEIGHTS, the four of
+// listed nodes, u of two axes, none with one axis.
 int64_t weight_axes(const SlabTables& s) {
-    if (s.weights) {
+    if (s.listed) {
+        return CORNERS;
+    } else if (s.weights) {
         return 2 * s.n_defect;
     } else {
         return s.n_defect > 1 ? 1 : 0;
@@ -188,15 +190,22 @@ template <class T> Buffer float_copy(MTL::Device* device, const std::vector<T>& 
     return b;
 }
 
-// The transport slab's medium (slab.h): rate -lambda, S = S0 = 0, one intensity axis (S = 0 needs
-// no second, nor term weights).
+// Entries of node_index per window pixel.
+int64_t index_axes(const SlabTables& s) { return s.listed ? CORNERS : 1; }
+
+constexpr double TRANSPORT_NODES[2] = {0.0, 1.0}; // W/m^2: S = 0 at both, the fewest of an axis
+
+// The transport slab's medium (slab.h): rate -lambda, S = S0 = 0, one intensity axis of two nodes
+// (S = 0 needs no more).
 struct TransportMedium {
     std::vector<double> zeros;
     ak_slab_medium medium;
     TransportMedium(const ak_slab_medium& m, double lambda)
-        : zeros(static_cast<std::size_t>(m.n_nodes) * m.n_velocity * m.n_ground * m.n_ground, 0.0),
+        : zeros(std::size(TRANSPORT_NODES) * m.n_velocity * m.n_ground * m.n_ground, 0.0),
           medium(m) {
         medium.rate = -lambda;
+        medium.n_nodes = static_cast<int32_t>(std::size(TRANSPORT_NODES));
+        medium.nodes = TRANSPORT_NODES;
         medium.n_defect_nodes = 1;
         medium.defect_nodes = nullptr;
         medium.defect_mode = AK_DEFECT_INTERPOLATE;
@@ -256,7 +265,8 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     s.generator32 = float_copy(s.device, s.generator);
     s.outside32 = float_copy(s.device, s.outside);
     const int64_t count = s.window_x * s.window_y;
-    s.node_index = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(int32_t));
+    s.node_index =
+        shared_buffer(s.device, static_cast<std::size_t>(index_axes(s) * count) * sizeof(int32_t));
     s.node_weight = shared_buffer(s.device, static_cast<std::size_t>(count) * sizeof(float));
     s.defect_weight =
         shared_buffer(s.device, static_cast<std::size_t>(weight_axes(s) * count) * sizeof(float));
@@ -282,6 +292,16 @@ void build_device(MetalSlab& s, const ak_slab_medium& medium) {
     if (prepared != AK_OK) {
         throw Failure{prepared};
     }
+}
+
+// generator32 from the whole replaced generator, whose nodes may be more than before; prepare fills
+// inverse32.
+void narrow_table(MetalSlab& s) {
+    const std::size_t bytes = s.generator.size() * sizeof(float);
+    grow(s.device, s.generator32, bytes);
+    grow(s.device, s.inverse32, bytes);
+    narrow(s.generator.data(), host<float>(s.generator32), std::ssize(s.generator),
+           Pool::physical_cores());
 }
 
 // generator32 from generator at the replaced nodes (ak_slab_set_tables).
@@ -636,19 +656,46 @@ Buffer shared_buffer(MTL::Device* device, std::size_t bytes) {
     return b;
 }
 
+void grow(MTL::Device* device, Buffer& b, std::size_t bytes) {
+    if (b.get()->length() < bytes) {
+        b = shared_buffer(device, bytes);
+    }
+}
+
 Geo geometry(const MetalSlab& s, int64_t v) {
-    return {static_cast<uint32_t>(s.box_x),    static_cast<uint32_t>(s.box_y),
-            static_cast<uint32_t>(s.window_x), static_cast<uint32_t>(s.window_y),
-            static_cast<uint32_t>(s.offset_x), static_cast<uint32_t>(s.offset_y),
-            static_cast<uint32_t>(s.pixels),   static_cast<uint32_t>(s.n_nodes),
-            static_cast<uint32_t>(v),          static_cast<float>(s.rate),
-            static_cast<uint32_t>(s.n_defect), static_cast<uint32_t>(s.weights ? s.n_base : 0)};
+    return {static_cast<uint32_t>(s.box_x),
+            static_cast<uint32_t>(s.box_y),
+            static_cast<uint32_t>(s.window_x),
+            static_cast<uint32_t>(s.window_y),
+            static_cast<uint32_t>(s.offset_x),
+            static_cast<uint32_t>(s.offset_y),
+            static_cast<uint32_t>(s.pixels),
+            static_cast<uint32_t>(s.n_nodes),
+            static_cast<uint32_t>(v),
+            static_cast<float>(s.rate),
+            static_cast<uint32_t>(s.n_defect),
+            static_cast<uint32_t>(s.weights ? s.n_base : 0),
+            s.listed ? 1U : 0U};
 }
 
 Geo geometry(const MetalSlab& s, int64_t v, const DeviceInverses& inverses) {
     Geo geo = geometry(s, v);
     geo.exact = inverses.count > 0 ? 1 : 0;
     return geo;
+}
+
+// The listed nodes and weights of window row x on the host (float64) and the device.
+void copy_listed(MetalSlab& s, const double* intensity, int64_t x) {
+    const int64_t pixels = s.window_x * s.window_y;
+    const int64_t first = x * s.window_y * CORNERS, end = first + s.window_y * CORNERS;
+    for (int64_t w = x * s.window_y; w < (x + 1) * s.window_y; ++w) {
+        read_listed(intensity, pixels, w, s.host_index.data() + CORNERS * w,
+                    s.host_defect_weight.data() + CORNERS * w);
+    }
+    std::copy(s.host_index.data() + first, s.host_index.data() + end,
+              host<int32_t>(s.node_index) + first);
+    std::copy(s.host_defect_weight.data() + first, s.host_defect_weight.data() + end,
+              host<float>(s.defect_weight) + first);
 }
 
 // The node lookup of window row x: index and weights on the host (float64) and the device; two
@@ -682,18 +729,18 @@ void lookup_row(MetalSlab& s, const double* intensity, int64_t x) {
 }
 
 // pixel_order's pixels of pixel-kernel group `group`, after the node lookup, in order of (key, box
-// index), key the node index on the window, -1 off it: the order changes no arithmetic.
+// index), key the (first) node index on the window, -1 off it: the order changes no arithmetic.
 void order_group(MetalSlab& s, int64_t group) {
     int32_t* order = host<int32_t>(s.pixel_order);
     const int64_t first = group * PIXEL_GROUP;
-    const int64_t count = std::min<int64_t>(PIXEL_GROUP, s.pixels - first);
+    const int64_t count = std::min<int64_t>(PIXEL_GROUP, s.pixels - first), axes = index_axes(s);
     std::array<std::pair<int32_t, int32_t>, PIXEL_GROUP> keyed; // (key, box index)
     for (int64_t i = 0; i < count; ++i) {
         const int32_t k = order[first + i];
         const int64_t wx = k / s.box_y - s.offset_x, wy = k % s.box_y - s.offset_y;
         const bool window = wx >= 0 && wx < s.window_x && wy >= 0 && wy < s.window_y;
         keyed[static_cast<std::size_t>(i)] = {
-            window ? s.host_index[static_cast<std::size_t>(wx * s.window_y + wy)] : -1, k};
+            window ? s.host_index[static_cast<std::size_t>(axes * (wx * s.window_y + wy))] : -1, k};
     }
     std::sort(keyed.begin(), keyed.begin() + count);
     for (int64_t i = 0; i < count; ++i) {
@@ -703,11 +750,12 @@ void order_group(MetalSlab& s, int64_t group) {
 
 void lookup_nodes(MetalSlab& s, const double* intensity, int32_t threads) {
     const auto count = static_cast<std::size_t>(s.window_x * s.window_y);
-    s.host_index.resize(count);
+    s.host_index.resize(static_cast<std::size_t>(index_axes(s)) * count);
     s.host_weight.resize(count);
     s.host_defect_weight.resize(static_cast<std::size_t>(weight_axes(s)) * count);
+    const auto row = s.listed ? copy_listed : lookup_row;
     parallel_for(s.window_x, threads, LOOKUP_ROWS,
-                 [&s, intensity](int64_t x, int32_t) { lookup_row(s, intensity, x); });
+                 [&s, intensity, row](int64_t x, int32_t) { row(s, intensity, x); });
     if (s.radial == nullptr) { // a radial slab runs no pixel kernel
         parallel_for((s.pixels + PIXEL_GROUP - 1) / PIXEL_GROUP, threads, ORDER_GROUPS,
                      [&s](int64_t group, int32_t) { order_group(s, group); });
@@ -723,6 +771,9 @@ void prepare(MetalSlab& s, const ak_context& ctx, double tau, const double* inte
 void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
     const std::vector<int64_t> window = window_nodes(s, s.host_index);
     invert_window(s, tau, window, threads);
+    if (four_nodes(s)) {
+        number_cells(s, s.host_index.data());
+    }
     const int64_t gg = s.n_ground * s.n_ground, nodes = s.n_nodes * s.n_defect;
     const auto count = static_cast<int64_t>(window.size());
     float* inverse32 = host<float>(s.inverse32);
@@ -733,17 +784,6 @@ void finish_prepare(MetalSlab& s, double tau, int32_t threads) {
     std::copy(s.inverse_outside.begin(), s.inverse_outside.end(), host<float>(s.inverse_outside32));
 }
 
-namespace {
-
-// `b` replaced by a buffer of `bytes` if it is smaller; its contents are then lost.
-void grow(MTL::Device* device, Buffer& b, std::size_t bytes) {
-    if (b.get()->length() < bytes) {
-        b = shared_buffer(device, bytes);
-    }
-}
-
-} // namespace
-
 DeviceInverses::DeviceInverses(MTL::Device* device)
     : slot(shared_buffer(device, 0)), blocks(shared_buffer(device, 0)) {}
 
@@ -753,7 +793,7 @@ double DeviceInverses::bytes() const {
 
 void pixel_inverses(const MetalSlab& s, int64_t v, double tau, int32_t threads,
                     PixelInverses& out) {
-    if (s.n_defect > 1 && !s.weights) {
+    if (four_nodes(s)) {
         const WindowLookup window{s.host_index.data(), s.host_weight.data(),
                                   s.host_defect_weight.data()};
         invert_pixels(s, v, tau, window, threads, out);
@@ -1013,10 +1053,16 @@ extern "C" AK_EXPORT ak_status ak_slab_set_tables(ak_slab slab, const double* ge
         }
         std::lock_guard<std::mutex> hold(found->busy);
         const ak_status status = set_generator(*found, generator, nodes, count);
-        if (status == AK_OK) {
+        if (status != AK_OK) {
+            return status;
+        } else if (nodes == nullptr) {
+            narrow_table(*found);
+        } else {
             narrow_nodes(*found, nodes, count);
         }
-        return status;
+        return AK_OK;
+    } catch (const Failure& failure) {
+        return failure.status;
     } catch (...) { // std::bad_alloc, or std::system_error from the lock
         return AK_E_MEMORY;
     }

@@ -1,5 +1,11 @@
 """Disk cache of built tables: pickles in CACHE_ENV's directory, keyed on the inputs and on alkalichi's code.
 
+An entry is one file: the byte length of its index (INDEX_LENGTH_BYTES, little-endian),
+the index (the pickle of the value's pickle and of the (offset, size) of each array
+buffer), then the buffers, each at a multiple of BUFFER_ALIGNMENT from the start of the
+file and offsets counted from the first. load maps the file, so arrays are read-only and
+paged in on first use; empty makes a file-backed array for a table under construction.
+
 A pickle runs code when it is loaded: the directory must be writable by its owner alone
 (store creates it with mode 0o700).
 """
@@ -7,24 +13,29 @@ A pickle runs code when it is loaded: the directory must be writable by its owne
 import contextlib
 import functools
 import hashlib
+import math
+import mmap
 import os
 import pathlib
 import pickle
 import re
+import shutil
 import stat
 import tempfile
 import warnings
+from typing import IO
 
 import jax
 import numpy as np
+import numpy.typing as npt
 
 from alkalichi import native
 
 CACHE_ENV = "ALKALICHI_CACHE_DIR"  # environment variable naming the cache directory; set but empty switches the disk cache off
 CACHE_DEFAULT = "~/.cache/alkalichi/tables"  # the directory when CACHE_ENV is unset
 CACHE_MAX_BYTES = (
-    8 * 2**30
-)  # bytes kept in the directory, least recently used evicted first: ten two-beam tables of the radial fit (797 MB pickled at 32 nodes per decade, measured 2026-12-12)
+    16 * 2**30
+)  # bytes kept in the directory, least recently used evicted first: one two-beam table with trapping of 1813 classes (4.0 GB, and its change with the rates 4.8 GB; from the array shapes, 2026-12-28) and as much again
 CACHE_SUFFIX = ".pkl"  # of a stored value
 TEMPORARY_SUFFIX = (
     ".tmp"  # of a write in progress, renamed to CACHE_SUFFIX when complete
@@ -36,7 +47,14 @@ DIRECTORY_MODE = 0o700  # owner only: a pickle runs code when it is loaded
 SHARED_WRITE = (
     stat.S_IWGRP | stat.S_IWOTH
 )  # mode bits that let others than the owner write the cache directory
-PICKLE_PROTOCOL = 5  # arrays reach the file without an intermediate copy
+PICKLE_PROTOCOL = (
+    5  # contiguous arrays are pickled out of band: written and mapped without a copy
+)
+INDEX_LENGTH_BYTES = 8  # bytes of an entry's first field, the length of its index
+BUFFER_ALIGNMENT = 2**14  # bytes; the page of Apple silicon, a multiple of Linux's 4096
+BYTES_PER_GB = 1e9  # bytes; the SI gigabyte of the messages
+SCRATCH_MIN_BYTES = 2**28  # bytes; a smaller array of empty() stays in memory
+SCRATCH_FREE_FACTOR = 3  # free disk space over an array's size for a file-backed one: the scratch, the stored copy and a margin (writing a mapped page on a full disk is SIGBUS)
 
 
 def _owner_only(path: pathlib.Path) -> bool:
@@ -102,15 +120,65 @@ def key(prefix: str, *inputs: object) -> str:
     return f"{prefix}-{hashlib.sha256(text.encode()).hexdigest()}"
 
 
+def _make_directory(root: pathlib.Path) -> None:
+    """Create the cache directory, for its owner alone, unless it exists."""
+    root.mkdir(mode=DIRECTORY_MODE, parents=True, exist_ok=True)
+
+
+def _aligned(position: int) -> int:
+    """The first multiple of BUFFER_ALIGNMENT at or after position."""
+    return -(-position // BUFFER_ALIGNMENT) * BUFFER_ALIGNMENT
+
+
+def _write_entry(file: IO[bytes], value: object) -> None:
+    """Write value to the empty file in the entry format of the module docstring."""
+    buffers: list[pickle.PickleBuffer] = []
+    meta = pickle.dumps(value, protocol=PICKLE_PROTOCOL, buffer_callback=buffers.append)
+    views = [buffer.raw() for buffer in buffers]
+    spans = []
+    end = 0
+    for view in views:
+        offset = _aligned(end)
+        spans.append((offset, view.nbytes))
+        end = offset + view.nbytes
+    index = pickle.dumps((meta, spans), protocol=PICKLE_PROTOCOL)
+    file.write(len(index).to_bytes(INDEX_LENGTH_BYTES, "little"))
+    file.write(index)
+    start = _aligned(file.tell())
+    for (offset, _), view in zip(spans, views, strict=True):
+        file.write(bytes(start + offset - file.tell()))  # padding
+        file.write(view)
+
+
+def _map_entry(path: pathlib.Path) -> object:
+    """The value of the entry at path, its arrays views of the read-only mapped file.
+
+    Raises:
+        ValueError: If the file is empty or ends before its last buffer; a foreign or
+            corrupt file raises almost anything.
+    """
+    with path.open("rb") as file:
+        view = memoryview(mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ))
+    stop = INDEX_LENGTH_BYTES + int.from_bytes(view[:INDEX_LENGTH_BYTES], "little")
+    meta, spans = pickle.loads(view[INDEX_LENGTH_BYTES:stop])
+    start = _aligned(stop)
+    if spans and start + sum(spans[-1]) > len(view):
+        raise ValueError("the file ends before its last buffer")
+    buffers = [view[start + offset : start + offset + size] for offset, size in spans]
+    return pickle.loads(meta, buffers=buffers)
+
+
 def load(stem: str) -> object | None:
-    """The value stored under stem, marked as just used; None when absent, unreadable (with a warning) or the cache is off."""
+    """The value stored under stem, marked as just used; None when absent, unreadable (with a warning) or the cache is off.
+
+    Its contiguous arrays are read-only and paged in from the file on first use.
+    """
     root = directory()
     if root is None:
         return None
     path = root / (stem + CACHE_SUFFIX)
     try:
-        with path.open("rb") as file:
-            value = pickle.load(file)
+        value = _map_entry(path)
     except FileNotFoundError:
         return None
     except Exception as error:  # a corrupt pickle raises almost anything
@@ -124,19 +192,28 @@ def load(stem: str) -> object | None:
     return value
 
 
-def store(stem: str, value: object) -> None:
-    """Write value under stem (temporary file, then an atomic rename) and evict down to CACHE_MAX_BYTES; a failed write only warns."""
+def store[T](stem: str, value: T) -> T:
+    """Write value under stem (temporary file, then an atomic rename) and evict down to CACHE_MAX_BYTES; a failed write only warns.
+
+    Args:
+        stem: The entry's file stem, from key().
+        value: A picklable value.
+
+    Returns:
+        The stored value as load maps it; value itself when the cache is off, the write
+        failed or the entry does not load.
+    """
     root = directory()
     if root is None:
-        return
+        return value
     temporary = None
     try:
-        root.mkdir(mode=DIRECTORY_MODE, parents=True, exist_ok=True)
+        _make_directory(root)
         with tempfile.NamedTemporaryFile(
             dir=root, prefix=stem, suffix=TEMPORARY_SUFFIX, delete=False
         ) as file:
             temporary = pathlib.Path(file.name)
-            pickle.dump(value, file, protocol=PICKLE_PROTOCOL)
+            _write_entry(file, value)
         final = root / (stem + CACHE_SUFFIX)
         os.replace(temporary, final)
         _evict(root, final)
@@ -144,6 +221,44 @@ def store(stem: str, value: object) -> None:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
         warnings.warn(f"table cache {root} not written: {error}", UserWarning)
+        return value
+    loaded = load(stem)
+    return loaded if isinstance(loaded, type(value)) else value
+
+
+def empty(shape: tuple[int, ...], dtype: npt.DTypeLike) -> np.ndarray:
+    """An uninitialised writable array for a table under construction.
+
+    Args:
+        shape: Its shape.
+        dtype: Its dtype.
+
+    Returns:
+        An array on an unlinked temporary file in directory(), so its pages can leave
+        memory; an array in memory when the cache is off, the array is below
+        SCRATCH_MIN_BYTES, the free space is below SCRATCH_FREE_FACTOR times the array,
+        or the file cannot be made.
+
+    Warns:
+        UserWarning: If the cache is on and an array of at least SCRATCH_MIN_BYTES stays in
+            memory.
+    """
+    size = math.prod(shape) * np.dtype(dtype).itemsize
+    root = directory()
+    if root is not None and size >= SCRATCH_MIN_BYTES:
+        with contextlib.suppress(OSError):
+            _make_directory(root)
+            if shutil.disk_usage(root).free >= SCRATCH_FREE_FACTOR * size:
+                with tempfile.TemporaryFile(dir=root) as file:
+                    mapped = np.memmap(file, dtype, "w+", shape=shape)
+                return mapped.view(np.ndarray)  # its base keeps the map alive
+        warnings.warn(
+            f"a {size / BYTES_PER_GB:.3g} GB array stays in memory: no file-backed one "
+            f"can be made in {root}",
+            UserWarning,
+            stacklevel=2,
+        )
+    return np.empty(shape, dtype)
 
 
 def _evict(root: pathlib.Path, keep: pathlib.Path) -> None:

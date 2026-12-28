@@ -267,7 +267,8 @@ where its state is float32); smaller boxes and tighter tolerances stay on `"nati
 medium picks it from a box of 576² pixels (`TRAPPED_METAL_MIN_BOX_PIXELS`): its closure solves
 at a tighter tolerance, in float64 with one residual a class formed on the CPU, and at 360² the CPU was
 1.4 times faster on warm slabs when each class took two. Two beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it
-from a box of 80² pixels (`TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built by
+from a box of 80² pixels (`TWO_BEAM_METAL_MIN_BOX_PIXELS`), or 400² with trapping
+(`TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built by
 default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then raises
 `ValueError`).
 

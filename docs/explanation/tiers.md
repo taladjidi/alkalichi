@@ -88,7 +88,7 @@ Tiers 2 and 3 move the ground state with the atoms; tiers 0 and 1 do not move it
 The fluorescence of the pumped atoms is a second transport, carried by photons: a photon
 absorbed again pumps the atom that absorbs it as the laser does, and the trapped light of
 the steady state fills the cell instead of following the beam ({doc}`radiation-trapping`).
-Only tier 2 with one beam solves this transport; the other tiers take its outcome as one input, the rate
+Only tier 2 solves this transport; the other tiers take its outcome as one input, the rate
 $R_\mathrm{trap}$ at which a ground-state atom absorbs isotropic, unpolarised light, flat
 across each group of lines that ends on one ground level, one rate per level
 (`Rates.trapping`, 0 by default; {doc}`obe` gives the term):
@@ -97,9 +97,10 @@ across each group of lines that ends on one ground level, one rate per level
 - tier 1 takes a fixed rate, or closes it on the local fluorescence at each intensity
   (`build_chi_table(trapping_factor=f)`; {doc}`obe` gives the closure and its limits,
   {doc}`../how-to/physics-terms` the call);
-- tier 2 takes a fixed rate, the same at every pixel and every intensity of the slab, or,
-  with one beam, closes the rates $R_F(r)$ of each slab on a photon solve
-  (`nonlocal_medium(..., trapping=...)`; {doc}`nonlocal`, radiation trapping);
+- tier 2 closes the rates $R_F(r)$ of each slab on a photon solve, with one beam
+  (`nonlocal_medium(..., trapping=...)`) or two (`two_beam_medium(..., trapping=...)`;
+  {doc}`nonlocal`, radiation trapping); with one beam it also takes a fixed rate, the same at
+  every pixel and every intensity of the slab;
 - tier 3 takes the rate of each beam's line, the same for every test atom.
 
 Every one of these but tier 2's closure is a local rate. [The local limit](radiation-trapping.md#the-local-limit)

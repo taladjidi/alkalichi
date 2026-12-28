@@ -476,9 +476,14 @@ The tables and the results of this page have no trapped light.
 and has no argument to change it; the slaving check under **Accuracy** passes
 `trapping=jnp.zeros(2)` because the full Liouvillian it is compared with is built without
 trapping. Setting both rates in {func}`~alkalichi.pumping.two_beam_pumping` gives the slow
-generator, readouts and trace of one class in the trapped light of both lines, at fixed
-rates as tier 2 has for one beam ({doc}`nonlocal`, radiation trapping): nothing ties them to
-the fluorescence of either beam. {doc}`radiation-trapping` computes the rate for one D2 beam,
-5 W at −2.5 GHz, where it is at least a hundred transit rates on the axis near the entrance.
-The fluid here is farther from resonance (−8 GHz), and neither its trapped rate nor that of
-the defect on D1 is computed.
+generator, readouts and trace of one class at fixed rates.
+
+To close the rates on the fluorescence of both beams, tabulate them with
+{func}`~alkalichi.pumping.build_two_beam_trapped_table` and give the table to
+`two_beam_medium(..., trapping=...)`. Each slab then has four rates on each photon annulus, one
+per line and ground level $F$, solved together with the transported populations
+({doc}`radiation-trapping`, "Two beams in tier 2"; the calls are in
+{doc}`../how-to/two-beams`, "Trap the light of both lines"). {doc}`radiation-trapping` computes
+the rate for one D2 beam, 5 W at −2.5 GHz, where it is at least a hundred transit rates on the
+axis near the entrance. The fluid here is farther from resonance (−8 GHz); its rates are not
+computed on this page.

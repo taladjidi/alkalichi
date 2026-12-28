@@ -169,8 +169,8 @@ $\chi_\mathrm{NL}$ holds the saturation part only.
 
 Tier 1 does not give $f$ or $R_\mathrm{trap}$: the photon transport sets them
 ({doc}`../explanation/radiation-trapping`, for the working cell). Tier 2 solves that
-transport for the rates $R_F(r)$ of each slab (`nonlocal_medium(..., trapping=...)`, one
-beam; the closed rates converge to first order in the photon nodes; same page, "In tier 2").
+transport for the rates $R_F(r)$ of each slab (`nonlocal_medium(..., trapping=...)`, or
+`two_beam_medium(..., trapping=...)` for both lines of two beams, {doc}`two-beams`; the closed rates converge to first order in the photon nodes; same page, "In tier 2").
 
 Tier 2 can also let the trapped excitation be lost in collisions (fine-structure transfer,
 energy pooling, Penning ionisation; off by default). Give `nonlocal_medium` the rates of

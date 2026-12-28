@@ -16,17 +16,20 @@ PumpingTable.orbit maps them back to every sublevel.
 
 import contextlib
 import functools
+import itertools
 import math
 import mmap
 import os
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.linalg
 from jax import Array
 
 from alkalichi import disk_cache, elimination, native
@@ -35,6 +38,7 @@ from alkalichi.constants import (
     DEFAULT_DETUNING_REFERENCE,
     DETUNING_REFERENCES,
     SPIN_EXCHANGE_CROSS_SECTION,
+    TWO_BEAM_REFERENCES,
 )
 from alkalichi.doppler import doppler_mesh, hermite_mesh, hermite_points, uniform_mesh
 from alkalichi.elimination import Counters
@@ -83,10 +87,6 @@ TWO_BEAM_LINES = (
     "D2",
     "D1",
 )  # (fluid, defect) lines of the two-beam table; owner 2026-12-04
-TWO_BEAM_REFERENCES = {
-    "D2": "F2_F3p",
-    "D1": "D1_F2_F2p",
-}  # detuning reference of each line; owner 2026-12-04
 TWO_BEAM_POLARISATION = {
     "D2": "x",
     "D1": "y",
@@ -98,7 +98,9 @@ TWO_BEAM_RESOLUTION = (
 FLUID_INTENSITY_MIN = 1e2  # W/m^2; lowest positive fluid node, 1.7e-4 of the 6.0e5 W/m^2 peak (5 W, 2.3 mm)
 DEFECT_INTENSITY_MIN = 1e1  # W/m^2; lowest positive defect node, 4e-7 of the 2.5e7 W/m^2 peak (140 mW, 60 um)
 DEFECT_INTENSITY_MAX = 3e7  # W/m^2; above the 2.5e7 W/m^2 peak of 140 mW at 60 um
-TWO_BEAM_BATCH_NODES = 8  # fluid nodes per native call: their buffers take 0.5 GB at 829 classes, the table 2
+TWO_BEAM_BATCH_ITEMS = (
+    2**17
+)  # (node, class) items per native call, about, at least one fluid node: their buffers take 0.2 GB
 TWO_BEAM_POINTS_PER_DECADE = 8  # nodes per decade on both axes; bilinear error at the cell centres 1.7e-3 (D2) and 2.6e-3 (D1) of max |chi - chi(0)|, falling as h^2 (7.5e-4, 1.1e-3 at 12); built in 75 s (150 C, -8 / +2 GHz, tier-1 chi with Gamma_loc = Gamma_t at 2.3 mm, 17 classes)
 PUMPING_CACHE_SIZE = 8  # tables build_pumping_table keeps on the production basis; about 2.7 MiB each at the defaults (386 nodes, 23 classes, 5 populations: generator 1.7 MiB, plus readout and trace)
 TWO_BEAM_CACHE_SIZE = 2  # tables build_two_beam_table keeps in memory; the radial fit's is 0.8 GB (32 nodes per decade, fluid to 3e6 and defect to 3e8 W/m^2) and it alternates two
@@ -137,6 +139,53 @@ TRAPPED_READOUTS = 4  # readout tables of a TrappedSlice: chi's, the decay, the 
 LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
 TRAPPING_BATCH_CLASSES = 512  # (rate pair, Doppler class) items eliminated per batch of build_trapped_table: a power of two, the class count all_class_factors compiles for
 TRAPPING_POINTS_PER_DECADE = 8  # log-I nodes per decade of the coarse grid on which the R corrections are built; interpolation error 8.6e-4 worst (m1c)
+TWO_BEAM_RATE_MAX = (
+    2e8,
+    5e7,
+)  # s^-1; largest trapping rate of TWO_BEAM_LINES in a TwoBeamTrappedTable: closed rates reach 8e7 and 1.8e7 (150 C, -3.6 / +2.5 GHz, 5 W, 60 um defect, 2026-12-28)
+RATE_DEGREE = 6  # largest total degree of the four-rate Chebyshev terms; chi error with 64 functions 4e-4 of the largest trapping change at 150 C, 1e-4 at degree 8 with 2.3 times the eliminations
+RATE_FUNCTIONS = 64  # functions of the four rates kept: 48 leave 3e-3 of the largest change near resonance (120 C, -1.5 / +1.5 GHz), 64 leave 1e-3
+RATE_SAMPLES = 255  # sets of rates eliminated for the 209 terms of degree 6; with zero rates a power of two, the class count all_class_factors compiles for
+RATE_CANDIDATES = 6000  # random sets of rates the samples are chosen from
+RATE_SMALL_DECADES = (
+    2.5  # decades below the box over which candidates reach small rates
+)
+RATE_WEIGHT_FLOOR = 1e-3  # of the box in ln(1 + R / Gamma), where the fit turns from relative to absolute
+RATE_SEED = 0  # of the candidates
+RATE_BATCH_NODES = 64  # intensity nodes of a block of the build, of one class at every set of rates: 0.2 GB of buffers; two classes a block take 1.6 GB more, no faster (150 C, 2026-12-28)
+NEAR_POLE = 3.0  # largest 1 / N = sqrt(1 + |column of K|^2) (_bounding) at zero rates, of any pair and coarse class, above which NEAR_POLE_NODES hold. The largest |column| is 1.7 at 150 C, -3.6 / +2.5 GHz, above 200 at 120 C, -1.5 / +1.5 GHz (2026-12-28)
+STORED_NODES = (
+    (3e4, math.inf),
+    (1e5, math.inf),
+)  # W/m^2, I_f then I_d: intensity nodes that keep the trapping change, of 8 per decade: every 4th below the first bound, every one from the second up, every 2nd between. chi errs by 1.8e-4 of the largest trapping change at 150 C, -3.6 / +2.5 GHz, as with every 2nd throughout
+NEAR_POLE_NODES = (
+    (0.0, 1e5),
+    (1e5, 5e6),
+)  # likewise near a pole of K; every 2nd throughout errs by 4.6e-2 at 120 C, -1.5 / +1.5 GHz
+COARSE_CLASS_STEP = 24  # velocity classes per class of the trapping change: chi errs by 7.9e-4 of the largest change at 120 C, -1.5 / +1.5 GHz, 1813 classes (2026-12-28)
+COARSE_CLASS_COUNT = 60  # classes up to which the trapping change keeps every one
+CHANGE_BUFFER_CLASSES = 16  # velocity classes of the trapping change gathered in memory per write to its file: a page holds about 12, so class by class would dirty each page 115 times
+CUBIC_POINTS = 4  # of a cubic interpolation
+SAMPLE_NODE_STEP = (
+    3  # coarse nodes per node of the sample that chooses the rate functions
+)
+SAMPLE_CLASSES = 24  # classes of that sample, about
+TABLE_ROWS = (
+    2 * len(TWO_BEAM_LINES) + 1
+)  # real rows of a two-beam item after its generator: Re and Im of each readout, the trace
+PHOTON_ROWS = (
+    2 * len(TWO_BEAM_LINES) * TRAPPED_GROUND_COUNT
+)  # its counters: decay and uptake of each line and ground F
+TWO_BEAM_READOUTS = TRAPPED_READOUTS * len(
+    TWO_BEAM_LINES
+)  # readout tables of a TwoBeamSlice
+SLICE_BATCH_ITEMS = (
+    16384  # (node, class) items formed at a time by two_beam_slice: 0.1 GB of matrices
+)
+SIMPLEX_NODES = 4  # table nodes a pixel reads on the (I_f, I_d, r) axes
+TRAPPED_CACHE_PREFIX = (
+    "two-beam-trapped"  # file stem prefix of _TwoBeamChanges in the disk cache
+)
 
 GROWTH_RATE_LIMIT = 1.0  # s^-1; an item grows when its generator has an eigenvalue with real part above this; stable items reach 2.2e-7 (float64 roundoff of the trace mode), growing ones 1.76e4 and up (150 C, -8 / +2 GHz two-beam table, measured 2026-12-05)
 
@@ -1410,26 +1459,43 @@ def _two_beam_grid(
     return tuple(out)
 
 
-def _two_beam_batches(pairs: np.ndarray, split, factors) -> tuple[np.ndarray, ...]:
-    """_two_beam_pairs from the packed_class_factors, TWO_BEAM_BATCH_NODES fluid nodes at a time.
+def _fluid_batches(pairs: np.ndarray, n_velocity: int) -> Iterator[slice]:
+    """Slices of the fluid nodes of pairs (n_f, n_d, 2), of about TWO_BEAM_BATCH_ITEMS items."""
+    size = max(1, TWO_BEAM_BATCH_ITEMS // (pairs.shape[1] * n_velocity))
+    return (slice(k, k + size) for k in range(0, len(pairs), size))
 
-    Each batch goes straight into the grid's arrays: the kernel's buffers are read-only, and those
-    of the whole grid would take the table's memory a second time.
+
+def _class_blocks(count: int) -> Iterator[slice]:
+    """Slices of elimination.PACKED_CLASSES velocity classes covering range(count), in order."""
+    for start in range(0, count, elimination.PACKED_CLASSES):
+        yield slice(start, min(start + elimination.PACKED_CLASSES, count))
+
+
+def _two_beam_batches(pairs: np.ndarray, split, detunings) -> tuple[np.ndarray, ...]:
+    """_two_beam_pairs on the native kernel, one of _class_blocks and of _fluid_batches at a time.
+
+    Only one block's packed_class_factors are alive at once. Each batch goes straight into the
+    grid's arrays (disk_cache.empty): the kernel's buffers are read-only, and those of the whole
+    grid would take the table's memory a second time.
     """
-    shape = (*pairs.shape[:2], len(factors[0]), len(split.reps))
+    detunings = np.asarray(detunings)
+    shape = (*pairs.shape[:2], len(detunings), len(split.reps))
     grid = (
-        np.empty((*shape, shape[-1])),
-        np.empty(shape, dtype=complex),
-        np.empty(shape, dtype=complex),
-        np.empty(shape),
+        disk_cache.empty((*shape, shape[-1]), np.float64),
+        disk_cache.empty(shape, np.complex128),
+        disk_cache.empty(shape, np.complex128),
+        disk_cache.empty(shape, np.float64),
     )
-    for start in range(0, len(pairs), TWO_BEAM_BATCH_NODES):
-        batch = pairs[start : start + TWO_BEAM_BATCH_NODES]
-        local = _two_beam_nodes(batch.reshape(-1, 2), split, factors, edge=True)
-        for whole, part in zip(grid, local, strict=True):
-            whole[start : start + len(batch)] = np.reshape(
-                part, (*batch.shape[:2], *whole.shape[2:])
-            )
+    for classes in _class_blocks(len(detunings)):
+        factors = elimination.packed_class_factors(split.blocks, detunings[classes])
+        for nodes in _fluid_batches(pairs, len(detunings[classes])):
+            batch = pairs[nodes]
+            local = _two_beam_nodes(batch.reshape(-1, 2), split, factors, edge=True)
+            for whole, part in zip(grid, local, strict=True):
+                whole[nodes, :, classes] = np.reshape(
+                    part, (*batch.shape[:2], -1, *whole.shape[3:])
+                )
+        del factors  # before the next block's are made
     return grid
 
 
@@ -1439,8 +1505,7 @@ def _two_beam_pairs(pairs: np.ndarray, split, **kwargs) -> tuple[np.ndarray, ...
     The native kernel takes edge and interior nodes alike; the other paths compile a map for each.
     """
     if split is not None and native.available():
-        packed = elimination.packed_class_factors(split.blocks, kwargs["detunings"])
-        return _two_beam_batches(pairs, split, packed)
+        return _two_beam_batches(pairs, split, kwargs["detunings"])
     else:
         factors = (
             None
@@ -1543,6 +1608,8 @@ def build_two_beam_table(
             local_rate. The warning comes when the table is built, not when it is read from the
             cache.
         cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
+            Large arrays are still built in a temporary file of the cache directory
+            (disk_cache.empty).
 
     Returns:
         The TwoBeamTable.
@@ -1620,8 +1687,9 @@ def _cached_two_beam_table(
     stem = disk_cache.key(TWO_BEAM_CACHE_PREFIX, settings, rate_values)
     table = disk_cache.load(stem)
     if not isinstance(table, TwoBeamTable):
-        table = _solve_two_beam_table(_two_beam_basis(None), settings)
-        disk_cache.store(stem, table)
+        table = disk_cache.store(
+            stem, _solve_two_beam_table(_two_beam_basis(None), settings)
+        )
     for value in (*vars(table).values(), *table.readout.values()):
         if isinstance(value, np.ndarray):
             value.flags.writeable = False
@@ -1642,8 +1710,8 @@ def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTa
     return _two_beam_table_on(mesh, basis, settings, rates, sup, split)
 
 
-def _two_beam_split(basis: Basis, sup: SuperOperators, rates: Mapping):
-    """elimination.fast_split of the two-beam operators at zero field, with the reflection reduction."""
+def _two_beam_split(basis: Basis, sup: SuperOperators, rates: Mapping, **kwargs):
+    """elimination.fast_split of the two-beam operators at zero field, with the reflection reduction; kwargs: its extra and counters."""
     slow, fast, _ = ground_block_indices(basis, sup)
     broadening, trapping = _two_beam_line_rates(rates)
     drives = _two_beam_drives(
@@ -1662,6 +1730,7 @@ def _two_beam_split(basis: Basis, sup: SuperOperators, rates: Mapping):
         shared.transit,
         shared.ground_relaxation,
         reduce=True,
+        **kwargs,
     )
 
 
@@ -1836,6 +1905,37 @@ def _two_beam_local_chi(
     return np.moveaxis(np.sum(readout / trace, axis=-1), 0, 1)
 
 
+def _rabi_pairs(basis: Basis, nodes: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Rabi frequencies of TWO_BEAM_LINES at every pair of intensity nodes, rad/s, (n_f, n_d, 2)."""
+    rabi = [
+        rabi_frequency(axis, basis.reduced_dipole[line])
+        for axis, line in zip(nodes, TWO_BEAM_LINES, strict=True)
+    ]
+    return np.stack(np.meshgrid(*rabi, indexing="ij"), axis=-1)
+
+
+def _line_detunings(delta: Mapping, rates: Mapping, velocities) -> np.ndarray:
+    """_class_detunings of each of TWO_BEAM_LINES, rad/s, (n_velocity, 2)."""
+    return np.stack(
+        [
+            _class_detunings(delta[line], rates[line], velocities)
+            for line in TWO_BEAM_LINES
+        ],
+        axis=-1,
+    )
+
+
+def _readout_scale(basis: Basis, rates: Mapping, weights: np.ndarray) -> np.ndarray:
+    """chi_prefactor times the Doppler weights of each of TWO_BEAM_LINES, (2, n_velocity)."""
+    return np.stack(
+        [
+            float(chi_prefactor(rates[line].density, basis.reduced_dipole[line]))
+            * weights
+            for line in TWO_BEAM_LINES
+        ]
+    )
+
+
 def _two_beam_table_on(
     mesh: tuple[np.ndarray, np.ndarray],
     basis: Basis,
@@ -1854,22 +1954,11 @@ def _two_beam_table_on(
         _node_axis(*settings.fluid_range, settings.points_per_decade),
         _node_axis(*settings.defect_range, settings.points_per_decade),
     )
-    rabi = [
-        rabi_frequency(axis, basis.reduced_dipole[line])
-        for axis, line in zip(nodes, TWO_BEAM_LINES, strict=True)
-    ]
-    fluid_rabi, defect_rabi = np.meshgrid(*rabi, indexing="ij")
-    pairs = np.stack([fluid_rabi, defect_rabi], axis=-1)
+    pairs = _rabi_pairs(basis, nodes)
     broadening, trapping = _two_beam_line_rates(rates)
     kwargs = {
         "sup": sup,
-        "detunings": jnp.stack(
-            [
-                _class_detunings(delta[line], rates[line], velocities)
-                for line in TWO_BEAM_LINES
-            ],
-            axis=-1,
-        ),
+        "detunings": _line_detunings(delta, rates, velocities),
         "self_broadening": broadening,
         "trapping": trapping,
         "transit": rates[TWO_BEAM_LINES[0]].transit,
@@ -1880,13 +1969,9 @@ def _two_beam_table_on(
     generator, fluid_readout, defect_readout, trace = _two_beam_pairs(
         pairs, split, **kwargs
     )
-    scale = {
-        line: float(chi_prefactor(rates[line].density, basis.reduced_dipole[line]))
-        * weights
-        for line in TWO_BEAM_LINES
-    }
-    for line, rows in zip(TWO_BEAM_LINES, (fluid_readout, defect_readout), strict=True):
-        rows *= scale[line][:, None]
+    scale = _readout_scale(basis, rates, weights)
+    for factor, rows in zip(scale, (fluid_readout, defect_readout), strict=True):
+        rows *= factor[:, None]
     thermal = np.asarray(sup.thermal[slow])
     if split is None:
         reps, orbit = (
@@ -2110,15 +2195,20 @@ def _photon_counters(basis: Basis, sup: SuperOperators, line: str) -> Counters:
     if not np.allclose(components.sum(axis=0), readout, rtol=0, atol=READOUT_ATOL):
         raise ValueError("component readouts do not sum to sup.readout")
     else:
-        ground = ground_projectors(basis).diagonal(axis1=1, axis2=2)
-        change = np.asarray(sup.trapping[line])[:, : ground.shape[1]]
-        uptake = -np.einsum("fn,fnx->fx", ground, change)
+        uptake = _uptake_rows(basis, sup, line)
         laser = LASER_FACTOR * components.imag / float(basis.decay_rate[line])
         none = np.zeros_like(decay)
         return Counters(
             rate=np.concatenate([decay, none, uptake]),
             rabi=np.concatenate([none, laser, none])[None],
         )
+
+
+def _uptake_rows(basis: Basis, sup: SuperOperators, line: str) -> np.ndarray:
+    """Net uptake of the trapped light of each ground F per unit R_trap,F, -sum_(g in F) (T_F x)_g, (n_F, n_x)."""
+    ground = ground_projectors(basis).diagonal(axis1=1, axis2=2)
+    change = np.asarray(sup.trapping[line])[:, : ground.shape[1]]
+    return -np.einsum("fn,fnx->fx", ground, change)
 
 
 def _check_trapped_basis(sup: SuperOperators, line: str) -> None:
@@ -2153,6 +2243,13 @@ def _trapped_split(
         extra=tuple(np.asarray(sup.trapping[line])),
         counters=_photon_counters(basis, sup, line),
     )
+    return _checked_split(split, orbit)
+
+
+def _checked_split(
+    split: elimination.Split | None, orbit: np.ndarray
+) -> elimination.Split:
+    """split, if it exists and keeps the coordinates of orbit, those of the R = 0 table."""
     if split is None:
         raise ValueError("the Liouvillian of a trapped table needs the optical split")
     elif not np.array_equal(split.orbit[: orbit.shape[0], : orbit.shape[1]], orbit):
@@ -2311,37 +2408,30 @@ def _corrections(values: np.ndarray, count: int) -> np.ndarray:
     return _by_pair(values, count)
 
 
-def _check_trapping_rates(rates: np.ndarray, rate_max: float) -> None:
-    """Raise ValueError if any rate is negative, non-finite or above rate_max, naming the largest."""
+def _check_trapping_rates(rates: np.ndarray, rate_max: float, line: str = "") -> None:
+    """Raise ValueError if any rate is negative, non-finite or above rate_max, naming the largest and the line, if given."""
     ok = np.isfinite(rates) & (rates >= 0) & (rates <= rate_max)
     if not ok.all():
         raise ValueError(
-            f"trapping rates must lie in [0, {rate_max:.3g}] s^-1, the largest is {np.nanmax(np.abs(rates)):.3g}"
+            f"{line and line + ' '}trapping rates must lie in [0, {rate_max:.3g}] s^-1, the largest is {np.nanmax(np.abs(rates)):.3g}"
         )
 
 
 class TableNodes(NamedTuple):
-    """Nodes (i, k) of a trapped slab's tables, i on trapped.table.intensities, k a radius node, and the coarse rows they interpolate (table_nodes).
+    """Nodes (i, k) of a trapped slab's tables, i on trapped.table.intensities, k a radius node (table_nodes).
 
     Attributes:
         shape: (n_nodes, n_r) of the whole tables.
         intensity: i of each node, (count,).
         radius: k of each node, (count,).
-        starts: The rows of coarse intensity c are starts[c]:starts[c + 1], (n_c + 1,).
-        columns: Radius node of each row, (n_rows,).
-        low: Row of the coarse intensity below each node, (count,).
-        high: Row of the one above, (count,).
-        weight: Weight of high, that of low being 1 - weight, (count,).
+        items: The coarse intensities' rows (columns: radius nodes) and the two that each node
+            interpolates, below and above it.
     """
 
     shape: tuple[int, int]
     intensity: np.ndarray
     radius: np.ndarray
-    starts: np.ndarray
-    columns: np.ndarray
-    low: np.ndarray
-    high: np.ndarray
-    weight: np.ndarray
+    items: native.RateRows
 
 
 def table_nodes(trapped: TrappedTable, used: np.ndarray) -> TableNodes:
@@ -2359,33 +2449,39 @@ def table_nodes(trapped: TrappedTable, used: np.ndarray) -> TableNodes:
         (used.shape[0], used.shape[1]),
         intensity,
         radius,
-        starts,
-        columns,
-        row[below, radius],
-        row[below + 1, radius],
-        weight[intensity],
+        native.RateRows(
+            starts,
+            columns,
+            np.stack([row[below, radius], row[below + 1, radius]], axis=1),
+            np.stack([1 - weight[intensity], weight[intensity]], axis=1),
+        ),
     )
 
 
 def _contracted(
     table: np.ndarray,
-    pairs: np.ndarray,
-    nodes: TableNodes,
+    functions: np.ndarray,
+    items: native.RateRows,
     out: np.ndarray,
     out_row: np.ndarray,
     base: np.ndarray | None = None,
+    base_row: np.ndarray | None = None,
 ) -> None:
     """native.contract_rates in NumPy: without the library, and its tests' reference."""
-    flat = table.reshape(table.shape[0], pairs.shape[1], -1)
-    parts = flat.view(np.float64)  # complex rows as (re, im): the pairs are real
-    rows = np.empty((nodes.columns.size, parts.shape[-1]))
-    for c in np.flatnonzero(np.diff(nodes.starts)):
-        these = slice(nodes.starts[c], nodes.starts[c + 1])
-        np.matmul(pairs[nodes.columns[these]], parts[c], out=rows[these])
-    weight = nodes.weight[:, None]
-    found = (1 - weight) * rows[nodes.low] + weight * rows[nodes.high]
-    found = found.view(flat.dtype).reshape(-1, *table.shape[3:])
-    out[out_row] = found if base is None else base[nodes.intensity] + found
+    flat = table.reshape(*table.shape[:2], -1)
+    if flat.dtype == np.complex128:
+        flat = flat.view(np.float64)  # (re, im): the functions are real
+    rows = np.empty((items.columns.size, flat.shape[-1]))
+    for c in np.flatnonzero(np.diff(items.starts)):
+        these = slice(items.starts[c], items.starts[c + 1])
+        np.matmul(functions[items.columns[these]], flat[c], out=rows[these])
+    found = np.zeros((items.rows.shape[0], flat.shape[-1]))
+    for term, weight in zip(items.rows.T, items.weights.T, strict=True):
+        found += weight[:, None] * rows[term]
+    if table.dtype == np.complex128:
+        found = found.view(np.complex128)
+    found = found.reshape(-1, *table.shape[2:])
+    out[out_row] = found if base is None else base[base_row] + found
 
 
 class TrappedSlice(NamedTuple):
@@ -2500,16 +2596,864 @@ def trapped_slice(
         (_paired(trapped.uptake), uptake, found.nodes, None),
         (trapped.trace, found.trace.reshape(-1, *rows), found.nodes, table.trace),
     ):
+        values = np.asarray(values)
         contract(
-            np.asarray(values),
+            values.reshape(values.shape[0], pairs.shape[1], *values.shape[3:]),
             pairs,
-            nodes,
+            nodes.items,
             out,
             out_row,
             None if base is None else np.asarray(base),
+            nodes.intensity,
         )
     parts = (
         uptake[found.nodes].view(np.float64).reshape(-1, *rows, TRAPPED_GROUND_COUNT)
     )
     pumped[found.nodes] = _paired(parts * rates.T[nodes.radius][:, None, None, :])
     return found
+
+
+class RateFunctions(NamedTuple):
+    """The functions of the four trapping rates that span the trapped answer of two beams, each 0 where every rate is 0.
+
+    phi_k = sum_t coefficients[t, k] (T_t(x) - T_t(-1)), T_t a product of Chebyshev polynomials of x_a = 2 s_a / s_a,max - 1,
+    s_a = ln(1 + R_a / Gamma_a) (trapping_rate_nodes' variable).
+
+    Attributes:
+        rate_max: Largest rate of each axis, s^-1, (4,): TWO_BEAM_LINES, then ascending ground F.
+        decay_rate: Natural decay rate Gamma of each axis' line, s^-1, (4,).
+        degrees: Chebyshev degrees of each term, (n_terms, 4).
+        coefficients: (n_terms, K).
+    """
+
+    rate_max: np.ndarray
+    decay_rate: np.ndarray
+    degrees: np.ndarray
+    coefficients: np.ndarray
+
+    def at(self, rates) -> np.ndarray:
+        """The K functions at rates (2 lines, 2 ground F, n), s^-1: (n, K), the pairs of a contraction.
+
+        Raises:
+            ValueError: If a rate is negative, non-finite or above rate_max, naming its line.
+        """
+        rates = np.asarray(rates, dtype=float).reshape(self.rate_max.size, -1)
+        for k, (rate, largest) in enumerate(zip(rates, self.rate_max, strict=True)):
+            _check_trapping_rates(
+                rate, largest, TWO_BEAM_LINES[k // TRAPPED_GROUND_COUNT]
+            )
+        share = np.log1p(rates.T / self.decay_rate) / np.log1p(
+            self.rate_max / self.decay_rate
+        )
+        return _rate_terms(share, self.degrees) @ self.coefficients
+
+
+@dataclass(frozen=True)
+class TwoBeamTrappedTable:
+    """Two-beam pumping table with the trapping rates R_l,F of both lines and ground F.
+
+    The rows M that act on the kept coordinates of an item (intensity pair, class) are, in this
+    order, the generator's, Re then Im of the readout of each of TWO_BEAM_LINES, the trace and
+    the PHOTON_ROWS counters. M = P K^-1 (_eliminate), P the plain Schur complement. P N and K N are
+    tabulated, not M: they vary slowly with the intensities and the velocity near resonance,
+    where M does not. N, diagonal (_bounding), of each item at zero rates, bounds the columns that
+    grow alike in P and K where the slaved block is nearly singular (|K| = 182 at 3e7 W/m^2 of
+    D1, 120 C, -1.5 / +1.5 GHz); it leaves M as it is. two_beam_slice interpolates them, then forms M. M at zero rates is that of
+    table, whatever the coarse axes; the items that table keeps at K = 1 (GROWTH_RATE_LIMIT) keep
+    it at every rate.
+
+    Attributes:
+        table: The TwoBeamTable at zero rates.
+        functions: The K functions of the rates.
+        nodes: Coarse nodes of each intensity axis of table, indices, (n_cf,) and (n_cd,).
+        classes: Coarse velocity classes, indices, (n_cv,).
+        change: Coefficients of the change from zero rates of P N, then of K N, on the functions, float32,
+            (n_cf n_cd, K, n_cv, n_rows + n_g, n_g); no Doppler weight nor chi_prefactor, readouts per unit Omega.
+        zero: P N of the counters, K N, then the row of N, at zero rates on the whole intensity grid,
+            (n_f n_d, n_cv, PHOTON_ROWS + n_g + 1, n_g). The counters are the decay of each line into
+            each ground F per unit Gamma, (line, F), then the net uptake of its trapped light per
+            unit R_line,F.
+        plain: Whether table has K = 1, (n_f n_d, n_velocity).
+        scale: chi_prefactor times the Doppler weight of each line's readout, (2, n_velocity).
+        collision: Line mapped to the Rates of table, for the photon side of the closures.
+    """
+
+    table: TwoBeamTable
+    functions: RateFunctions
+    nodes: tuple[np.ndarray, np.ndarray]
+    classes: np.ndarray
+    change: np.ndarray
+    zero: np.ndarray
+    plain: np.ndarray
+    scale: np.ndarray
+    collision: dict[str, Rates]
+
+    @functools.cached_property
+    def dark_decay(self) -> tuple[np.ndarray, ...]:
+        """Per line, change's decay rows P N at the pair without that line's light, with the N of each pair, float32, (n_cf n_cd, K, n_cv, n_F, n_g)."""
+        axes = tuple(node.size for node in self.nodes)
+        change = self.change.reshape(*axes, *self.change.shape[1:])
+        whole = (self.table.fluid_intensities.size, self.table.defect_intensities.size)
+        bound = self.zero[:, :, -1].reshape(*whole, *self.zero[0, :, -1].shape)
+        bound = bound[np.ix_(*self.nodes)][:, :, None, :, None]
+        counters = self.table.thermal.size + TABLE_ROWS
+        found = []
+        for axis in range(len(TWO_BEAM_LINES)):
+            start = counters + TRAPPED_GROUND_COUNT * axis
+            stored = np.take(change, [0], axis=axis)
+            stored = stored[..., start : start + TRAPPED_GROUND_COUNT, :]
+            rows = stored * (bound / np.take(bound, [0], axis=axis))
+            found.append(rows.astype(np.float32).reshape(-1, *rows.shape[2:]))
+        return tuple(found)
+
+
+class _TwoBeamChanges(NamedTuple):
+    """The arrays of a TwoBeamTrappedTable that its build stores in the disk cache, table apart."""
+
+    functions: RateFunctions
+    nodes: tuple[np.ndarray, np.ndarray]
+    classes: np.ndarray
+    change: np.ndarray
+    zero: np.ndarray
+    plain: np.ndarray
+
+
+def _rate_terms(share: np.ndarray, degrees: np.ndarray) -> np.ndarray:
+    """Chebyshev products of 2 share - 1, (n, 4), minus their value at share 0: exactly 0 there, (n, n_terms)."""
+    powers = np.polynomial.chebyshev.chebvander(2 * share - 1, int(degrees.max()))
+    products = np.prod(powers[:, np.arange(degrees.shape[1]), degrees], axis=-1)
+    return products - (-1.0) ** degrees.sum(axis=1)
+
+
+def _rate_samples(degrees: np.ndarray) -> np.ndarray:
+    """RATE_SAMPLES points of [0, 1]^4 that determine the terms, by pivoted QR over random candidates.
+
+    The candidates are dense at the edges and at zero rates (one rate or several there, or all small), and
+    each is weighted by _relative_weight.
+    """
+    draw = np.random.default_rng(RATE_SEED)
+    shape = (RATE_CANDIDATES, degrees.shape[1])
+    share = (1 - np.cos(np.pi * draw.random(shape))) / 2
+    edge, small = RATE_CANDIDATES // 5, RATE_CANDIDATES // 3
+    share[:edge][draw.random((edge, shape[1])) < 1 / 2] = 0
+    share[small:] *= 10 ** (
+        -RATE_SMALL_DECADES * draw.random((RATE_CANDIDATES - small, 1))
+    )
+    rows = _rate_terms(share, degrees) * _relative_weight(share)
+    chosen = np.empty(0, dtype=int)
+    while chosen.size < RATE_SAMPLES:
+        left = np.setdiff1d(np.arange(RATE_CANDIDATES), chosen)
+        order = scipy.linalg.qr(rows[left].T, pivoting=True, mode="r")[1]
+        chosen = np.append(chosen, left[order[: degrees.shape[0]]])
+    return share[chosen[:RATE_SAMPLES]]
+
+
+def _relative_weight(share: np.ndarray) -> np.ndarray:
+    """Weight (n, 1) that makes the fit's error relative to the change, which is linear in small rates."""
+    return 1 / (share.sum(axis=1, keepdims=True) + RATE_WEIGHT_FLOOR)
+
+
+def _item_rows(generator: np.ndarray, rows: np.ndarray, n_g: int) -> np.ndarray:
+    """Real rows on the kept coordinates: generator, Re then Im of the readouts, trace, then the rows of the split's counters."""
+    rows = rows[..., :n_g]
+    readouts = rows[..., :-1, :]
+    return np.concatenate(
+        [
+            generator[..., :n_g, :n_g],
+            readouts.real,
+            readouts.imag,
+            rows[..., -1:, :].real,
+            generator[..., n_g:, :n_g],
+        ],
+        axis=-2,
+    )
+
+
+def _plain_and_mixing(rabi, split, factors, n_g: int) -> np.ndarray:
+    """P, then K, of every node and class, (n_nodes, n_classes, n_rows + n_g, n_g).
+
+    The last n_g counters of _two_beam_counters read the kept coordinates: their rows are K^-1.
+
+    Args:
+        rabi: Rabi pairs of the nodes, rad/s, (n_nodes, 2); 0 takes the readout's slope.
+        split: The two-beam split with _two_beam_counters.
+        factors: Its class factors, packed when the library is available.
+        n_g: Kept ground coordinates; the split's other ones are the counters.
+    """
+    if native.available():
+        found = elimination.native_nodes(rabi, factors, split.blocks)
+    else:
+        found = elimination.node_map(
+            rabi, factors=factors, split=split.blocks, edge=True
+        )
+    rows = _item_rows(np.asarray(found[0]), np.asarray(found[1]), n_g)
+    with ThreadPoolExecutor(native.N_THREADS) as pool:
+        parts = np.array_split(rows, native.N_THREADS)
+        return np.concatenate(list(pool.map(_mixing, parts)))
+
+
+def _mixing(rows: np.ndarray) -> np.ndarray:
+    """M, then K^-1, turned into P = M K, then K."""
+    n_g = rows.shape[-1]
+    mixing = np.linalg.inv(rows[..., -n_g:, :])
+    return np.concatenate([rows[..., :-n_g, :] @ mixing, mixing], axis=-2)
+
+
+def _bounding(mixing: np.ndarray) -> np.ndarray:
+    """N, one factor a column (..., 1, n), of each K (..., n, n): 1 / sqrt(1 + |column|^2). K N stays below 1, and N is smooth, where K has a pole."""
+    return 1 / np.hypot(1, np.linalg.norm(mixing, axis=-2, keepdims=True))
+
+
+def _node_factors(split, classes: np.ndarray):
+    """The class factors in the form the node kernel at hand takes."""
+    if native.available():
+        return elimination.packed_class_factors(split.blocks, classes)
+    else:
+        return elimination.all_class_factors(split.blocks, classes)
+
+
+def _rate_changes(
+    rabi, detunings: np.ndarray, sets: np.ndarray, split, n_g: int
+) -> Iterator[tuple[slice, int, np.ndarray]]:
+    """_plain_and_mixing at each set of rates minus that at zero rates, times N (_bounding), RATE_BATCH_NODES nodes of one class at a time.
+
+    Args:
+        rabi: Rabi pairs, rad/s, (n_nodes, 2).
+        detunings: Class detunings, rad/s, (n_classes, 2).
+        sets: Sets of the four rates, s^-1, (n_sets, 4).
+        split: _trapping_split.
+        n_g: Kept ground coordinates.
+
+    Yields:
+        The block's nodes, its class, and its changes (n_sets, n_block_nodes, n_rows + n_g, n_g).
+    """
+    every = np.concatenate([np.zeros((1, sets.shape[1])), sets])
+    for k, detuning in enumerate(detunings):
+        classes = np.column_stack([np.tile(detuning, (len(every), 1)), every])
+        factors = _node_factors(split, classes)
+        for first in range(0, len(rabi), RATE_BATCH_NODES):
+            nodes = slice(first, first + RATE_BATCH_NODES)
+            found = _plain_and_mixing(rabi[nodes], split, factors, n_g)
+            found = np.swapaxes(found, 0, 1)
+            yield nodes, k, (found[1:] - found[:1]) * _bounding(found[0, :, -n_g:])
+
+
+def _set_products(changes: Iterable, weights: np.ndarray, n_g: int) -> np.ndarray:
+    """Inner products of the changes between sets of rates, (n_sets, n_sets), summed over _rate_changes' blocks.
+
+    Each kind of row (_row_kinds) counts over its largest change, and each class by its Doppler weight (n_classes,).
+    """
+    kinds = _row_kinds(n_g)
+    largest = np.zeros(kinds.max() + 1)
+    products = 0.0  # one (n_sets, n_sets) for each kind
+    for _, k, change in changes:
+        parts = [change[..., kinds == kind, :] for kind in range(largest.size)]
+        largest = np.maximum(largest, [np.abs(part).max() for part in parts])
+        flat = [part.reshape(len(change), -1) for part in parts]
+        products += weights[k] * np.stack([rows @ rows.T for rows in flat])
+    return np.tensordot(1 / largest**2, products, axes=1)
+
+
+def _fitted_functions(
+    share: np.ndarray, degrees: np.ndarray, products: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The RATE_FUNCTIONS combinations of the terms that best span the changes at the sample rates.
+
+    They are the leading left singular vectors of the changes.
+
+    Args:
+        share: Sample rates, (n_sets, 4) (_rate_samples).
+        degrees: Of the terms, (n_terms, 4).
+        products: _set_products of the changes at some nodes and classes, (n_sets, n_sets).
+
+    Returns:
+        RateFunctions.coefficients, (n_terms, K), and the matrix (K, n_sets) from the changes at the sample rates to their coefficients on the functions.
+    """
+    relative = _relative_weight(share)
+    vectors = np.linalg.eigh(relative * products * relative.T)[1]
+    vectors = vectors[:, : -RATE_FUNCTIONS - 1 : -1]
+    inverse = np.linalg.pinv(_rate_terms(share, degrees) * relative)
+    return inverse @ vectors, (vectors * relative).T
+
+
+def _row_kinds(n_g: int) -> np.ndarray:
+    """What each row of _plain_and_mixing is: generator, readout of each line, trace, counters or K, (n_rows + n_g,)."""
+    lines = 1 + np.arange(len(TWO_BEAM_LINES))
+    trace, counter, mixing = lines[-1] + np.arange(1, 4)
+    return np.concatenate(
+        [
+            np.zeros(n_g, int),
+            lines,
+            lines,
+            [trace],
+            np.full(PHOTON_ROWS, counter),
+            np.full(n_g, mixing),
+        ]
+    )
+
+
+def _coarse_axis(size: int, step: int) -> np.ndarray:
+    """Every step-th index of an axis and its last one."""
+    return np.unique(np.append(np.arange(0, size, step), size - 1))
+
+
+def _stored_nodes(axis: np.ndarray, few: float, every: float) -> np.ndarray:
+    """Indices of the nodes of an intensity axis that keep the change: the first two and the last, every 4th below few, every one from every up, every 2nd between (STORED_NODES)."""
+    index = np.arange(axis.size)
+    step = np.where(axis < few, 4, np.where(axis < every, 2, 1))
+    return np.union1d(index[index % step == 0], [0, 1, axis.size - 1])
+
+
+def _cubic_stencil(coarse: np.ndarray, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Cubic Lagrange interpolation from ascending points to at: indices into coarse and weights, (n, CUBIC_POINTS) each, or as many as there are points.
+
+    At a point of coarse the weights are exactly one-hot.
+    """
+    width = min(CUBIC_POINTS, coarse.size)
+    above = np.searchsorted(coarse, at, side="right")
+    first = np.clip(above - width // 2, 0, coarse.size - width)
+    index = first[:, None] + np.arange(width)
+    points = coarse[index].astype(float)
+    weights = np.ones(index.shape)
+    for j, k in itertools.permutations(range(width), 2):
+        weights[:, j] *= (at - points[:, k]) / (points[:, j] - points[:, k])
+    return index, weights
+
+
+def _two_beam_counters(
+    basis: Basis, sup: SuperOperators, orbit: np.ndarray
+) -> Counters:
+    """Decay into each ground F per unit Gamma, then the net uptake per unit R (_uptake_rows), of every line of TWO_BEAM_LINES; then the coordinates that orbit (Split.orbit) keeps, one row each."""
+    keep = elimination.sector(basis, sup)
+    v = hermitian_maps(basis.energy.size)[0]
+    kept = np.zeros((orbit.shape[1], np.asarray(sup.thermal).size))
+    kept[:, ground_block_indices(basis, sup)[0]] = (
+        orbit / np.sum(orbit**2, axis=0)
+    ).T  # mean over each mirror pair: even, as the reflection reduction needs
+    rate = np.concatenate(
+        [emission_rows(basis, line, v)[:, keep] for line in TWO_BEAM_LINES]
+        + [_uptake_rows(basis, sup, line) for line in TWO_BEAM_LINES]
+        + [kept]
+    )
+    return Counters(rate, np.zeros((len(TWO_BEAM_LINES), *rate.shape)))
+
+
+def _trapping_split(basis: Basis, table: TwoBeamTable, rates: Mapping):
+    """_two_beam_split with the four trapping terms and the _two_beam_counters.
+
+    Raises:
+        ValueError: If a line has other than TRAPPED_GROUND_COUNT ground F, if the Liouvillian has
+            no optical split, or if it does not keep the coordinates of table.
+    """
+    sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+    for line in TWO_BEAM_LINES:
+        _check_trapped_basis(sup, line)
+    return _checked_split(
+        _two_beam_split(
+            basis,
+            sup,
+            rates,
+            extra=tuple(
+                term
+                for line in TWO_BEAM_LINES
+                for term in np.asarray(sup.trapping[line])
+            ),
+            counters=_two_beam_counters(basis, sup, table.orbit),
+        ),
+        table.orbit,
+    )
+
+
+def build_two_beam_trapped_table(
+    temperature: float,
+    fluid_detuning: float,
+    defect_detuning: float,
+    *,
+    rate_max: tuple[float, float] = TWO_BEAM_RATE_MAX,
+    **kwargs: Any,
+) -> TwoBeamTrappedTable:
+    """The TwoBeamTable plus its change with the trapping rates of both lines, as RATE_FUNCTIONS functions of the four rates.
+
+    P and K (TwoBeamTrappedTable) are eliminated at RATE_SAMPLES sets of rates, on some
+    intensity nodes of each axis (STORED_NODES) and, above COARSE_CLASS_COUNT classes, on
+    every COARSE_CLASS_STEP-th class. The change is cached on disk as build_two_beam_table's table,
+    which has its own entry, but not kept in memory.
+
+    Args:
+        temperature: Cell temperature, K.
+        fluid_detuning: D2 lab detuning, Hz (build_two_beam_table).
+        defect_detuning: D1 lab detuning, Hz.
+        rate_max: Largest trapping rate of either ground F of each of TWO_BEAM_LINES, s^-1.
+            Rates above raise an error when the functions are evaluated.
+        **kwargs: build_two_beam_table's.
+
+    Returns:
+        The TwoBeamTrappedTable.
+
+    Raises:
+        ValueError: As build_two_beam_table, on a rate_max that is not positive and finite, or as _trapping_split.
+    """
+    largest = tuple(float(rate) for rate in rate_max)
+    if len(largest) != len(TWO_BEAM_LINES) or not all(
+        0 < rate < math.inf for rate in largest
+    ):
+        raise ValueError(
+            f"rate_max needs one positive rate for each of {TWO_BEAM_LINES}, got {rate_max}"
+        )
+    table = build_two_beam_table(temperature, fluid_detuning, defect_detuning, **kwargs)
+    basis = _two_beam_basis(kwargs.get("basis"))
+    rates = _two_beam_rates(
+        basis,
+        table.temperature,
+        table.local_rate,
+        float(kwargs.get("spin_exchange_cross_section", SPIN_EXCHANGE_CROSS_SECTION)),
+    )
+    cached = kwargs.get("basis") is None and kwargs.get("cache", True)
+    stem = _changes_key(table, rates, largest)
+    changes = disk_cache.load(stem) if cached else None
+    if not isinstance(changes, _TwoBeamChanges):
+        changes = _solve_changes(table, basis, rates, largest)
+        if cached:
+            changes = disk_cache.store(stem, changes)
+    scale = _readout_scale(basis, rates, table.weights)
+    return TwoBeamTrappedTable(table, *changes, scale=scale, collision=rates)
+
+
+def _changes_key(
+    table: TwoBeamTable, rates: Mapping, rate_max: tuple[float, ...]
+) -> str:
+    """disk_cache.key of the changes of table with the trapping rates, on its axes and collision rates."""
+    axes = (table.fluid_intensities, table.defect_intensities, table.velocities)
+    values = [
+        float(value)
+        for line in TWO_BEAM_LINES
+        for value in jax.tree.leaves(rates[line])
+    ]
+    return disk_cache.key(
+        TRAPPED_CACHE_PREFIX,
+        table.temperature,
+        tuple(table.detuning.items()),
+        rate_max,
+        values,
+        [axis.tobytes() for axis in axes],
+    )
+
+
+def _solve_changes(
+    table: TwoBeamTable, basis: Basis, rates: Mapping, rate_max: tuple[float, ...]
+) -> _TwoBeamChanges:
+    """The _TwoBeamChanges of table (build_two_beam_trapped_table's computation)."""
+    split = _trapping_split(basis, table, rates)
+    n_g = table.thermal.size
+    pairs = _rabi_pairs(basis, (table.fluid_intensities, table.defect_intensities))
+    _, delta = _two_beam_detunings(basis, *table.detuning.values())
+    detunings = _line_detunings(delta, rates, table.velocities)
+    step = COARSE_CLASS_STEP if table.n_velocity > COARSE_CLASS_COUNT else 1
+    classes = _coarse_axis(table.n_velocity, step)
+    zero = _at_zero_rates(pairs, detunings[classes], split, n_g)
+    bounds = STORED_NODES if zero[..., -1, :].min() > 1 / NEAR_POLE else NEAR_POLE_NODES
+    nodes = (
+        _stored_nodes(table.fluid_intensities, *bounds[0]),
+        _stored_nodes(table.defect_intensities, *bounds[1]),
+    )
+    coarse = pairs[np.ix_(*nodes)]
+    degrees = np.array(
+        [
+            term
+            for term in itertools.product(range(RATE_DEGREE + 1), repeat=4)
+            if 0 < sum(term) <= RATE_DEGREE
+        ]
+    )
+    share = _rate_samples(degrees)
+    largest = np.repeat(rate_max, TRAPPED_GROUND_COUNT)
+    decay_rate = np.repeat(
+        [float(basis.decay_rate[line]) for line in TWO_BEAM_LINES], TRAPPED_GROUND_COUNT
+    )
+    sets = decay_rate * np.expm1(share * np.log1p(largest / decay_rate))
+    some = classes[:: max(1, classes.size // SAMPLE_CLASSES)]
+    ends = (_coarse_axis(axis.size, SAMPLE_NODE_STEP) for axis in nodes)
+    sample = _rate_changes(
+        coarse[np.ix_(*ends)].reshape(-1, len(TWO_BEAM_LINES)),
+        detunings[some],
+        sets,
+        split,
+        n_g,
+    )
+    coefficients, projection = _fitted_functions(
+        share, degrees, _set_products(sample, table.weights[some], n_g)
+    )
+    coarse = coarse.reshape(-1, len(TWO_BEAM_LINES))
+    plain = _kept_plain(
+        basis, pairs, detunings, rates
+    )  # before change is filled: their buffers go first
+    n_rows = _row_kinds(n_g).size
+    change = _stored_changes(
+        _rate_changes(coarse, detunings[classes], sets, split, n_g),
+        projection,
+        (len(coarse), RATE_FUNCTIONS, classes.size, n_rows, n_g),
+    )
+    return _TwoBeamChanges(
+        RateFunctions(largest, decay_rate, degrees, coefficients),
+        nodes,
+        classes,
+        change,
+        zero,
+        plain,
+    )
+
+
+def _stored_changes(
+    changes: Iterable, projection: np.ndarray, shape: tuple[int, ...]
+) -> np.ndarray:
+    """TwoBeamTrappedTable.change from _rate_changes' blocks, written CHANGE_BUFFER_CLASSES classes at a time.
+
+    Args:
+        changes: The blocks of _rate_changes, class by class.
+        projection: Changes at the sets of rates to coefficients, (K, n_sets).
+        shape: (n_coarse, K, n_classes, n_rows, n_g).
+
+    Returns:
+        The coefficients, float32, on disk_cache.empty.
+    """
+    n_nodes, n_functions, n_classes, *rows = shape
+    change = disk_cache.empty(shape, np.float32)
+    size = min(CHANGE_BUFFER_CLASSES, n_classes)
+    buffer = np.empty((n_nodes, n_functions, size, *rows), np.float32)
+    for block, k, part in changes:
+        slot = k % size
+        buffer[block, :, slot] = _on_functions(projection, part)
+        if slot == size - 1 and block.stop >= n_nodes:
+            change[:, :, k - slot : k + 1] = buffer
+    rest = n_classes % size
+    change[:, :, n_classes - rest :] = buffer[:, :, :rest]
+    return change
+
+
+def _on_functions(projection: np.ndarray, changes: np.ndarray) -> np.ndarray:
+    """Coefficients of changes (n_sets, n_nodes, ...) on the rate functions, float32, (n_nodes, K, ...)."""
+    found = projection @ changes.reshape(len(changes), -1)
+    return np.moveaxis(found.reshape(-1, *changes.shape[1:]), 0, 1).astype(
+        np.float32, order="C"
+    )  # the layout native.contract_rates reads without a copy
+
+
+def _at_zero_rates(
+    pairs: np.ndarray, detunings: np.ndarray, split, n_g: int
+) -> np.ndarray:
+    """TwoBeamTrappedTable.zero at every Rabi pair of the grid (n_f, n_d, 2)."""
+    still = np.zeros((len(detunings), len(TWO_BEAM_LINES) * TRAPPED_GROUND_COUNT))
+    factors = _node_factors(split, np.column_stack([detunings, still]))
+    found = []
+    for nodes in _fluid_batches(pairs, len(detunings)):
+        batch = pairs[nodes].reshape(-1, pairs.shape[-1])
+        rows = _plain_and_mixing(batch, split, factors, n_g)[
+            ..., -PHOTON_ROWS - n_g :, :
+        ]
+        bound = _bounding(rows[..., -n_g:, :])
+        found.append(np.concatenate([rows * bound, bound], axis=-2))
+    return np.concatenate(found)
+
+
+def _kept_plain(
+    basis: Basis, pairs: np.ndarray, detunings: np.ndarray, rates: Mapping
+) -> np.ndarray:
+    """TwoBeamTrappedTable.plain: where _split_nodes takes K = 1 in the TwoBeamTable."""
+    sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
+    split = _two_beam_split(basis, sup, rates)
+    plain = np.empty((*pairs.shape[:2], len(detunings)), dtype=bool)
+    for classes in _class_blocks(len(detunings)):
+        factors = _node_factors(split, detunings[classes])
+        for nodes in _fluid_batches(pairs, len(detunings[classes])):
+            batch = pairs[nodes].reshape(-1, pairs.shape[-1])
+            if native.available():
+                growth = elimination.native_nodes(batch, factors, split.blocks)[2]
+                kept = growth > GROWTH_RATE_LIMIT
+            else:
+                generator, _ = elimination.node_map(
+                    batch, factors=factors, split=split.blocks, edge=True
+                )
+                kept = _growing(generator)
+            plain[nodes, :, classes] = np.reshape(
+                kept, (-1, pairs.shape[1], kept.shape[-1])
+            )
+        del factors  # before the next block's are made
+    return plain.reshape(-1, len(detunings))
+
+
+class PixelNodes(NamedTuple):
+    """The table nodes (intensity pair, annulus) that a slab's pixels read, and the stored rows they sum (pixel_nodes).
+
+    Attributes:
+        index: Used node of each corner of each pixel's simplex, ``(SIMPLEX_NODES, *window)``.
+        weight: Its weight, likewise; they sum to 1 over the corners.
+        pair: Flat intensity pair i_f n_d + i_d of each used node, (n_used,).
+        annulus: Radius node of each used node, (n_used,).
+        starts: Stored pair c of TwoBeamTrappedTable.change has the rows starts[c]:starts[c + 1], (n_cf n_cd + 1,).
+        columns: Annulus of each row, (n_rows,).
+        rows: Rows that each used node sums, (n_used, n_terms).
+        weights: Their weights, likewise.
+    """
+
+    index: np.ndarray
+    weight: np.ndarray
+    pair: np.ndarray
+    annulus: np.ndarray
+    starts: np.ndarray
+    columns: np.ndarray
+    rows: np.ndarray
+    weights: np.ndarray
+
+
+def pixel_nodes(
+    trapped: TwoBeamTrappedTable, radii, fluid, defect, radius
+) -> PixelNodes:
+    """The PixelNodes of a window, fixed over a slab: they depend on the intensities, not on the rates.
+
+    On (I_f, I_d, r), each axis with its interpolation_weights t, a pixel reads the SIMPLEX_NODES
+    corners of the simplex of its cell that holds it (Kuhn's: from the lower corner, one step along each axis
+    in the order of decreasing t), not the 8 corners of the cell. Where the values do not depend on r
+    (zero rates) it reads a triangle of the intensity cell instead of its 4 corners.
+
+    Args:
+        trapped: The TwoBeamTrappedTable.
+        radii: Radius nodes of the rates, m: 0, then ascending, (n_r,).
+        fluid: I_f of the pixels, W/m^2.
+        defect: I_d of the pixels, W/m^2, of the same shape.
+        radius: Their distance from the axis, m, likewise.
+
+    Returns:
+        The PixelNodes.
+    """
+    table = trapped.table
+    axes = (table.fluid_intensities, table.defect_intensities, np.asarray(radii))
+    shape = tuple(axis.size for axis in axes)
+    lower, share = (
+        np.stack([np.asarray(part) for part in parts])
+        for parts in zip(
+            *map(interpolation_weights, axes, (fluid, defect, radius)), strict=True
+        )
+    )
+    order = np.argsort(-share, axis=0, kind="stable")
+    share = np.take_along_axis(share, order, axis=0)
+    one = np.ones((1, *share.shape[1:]))
+    weight = np.concatenate([one, share]) - np.concatenate([share, 0 * one])
+    strides = np.array([shape[1] * shape[2], shape[2], 1])
+    corner = np.cumsum(
+        np.concatenate([np.tensordot(strides, lower, 1)[None], strides[order]]), axis=0
+    )
+    used = np.zeros(math.prod(shape), dtype=bool)
+    used[corner] = True
+    number = np.cumsum(used) - 1
+    pair, annulus = np.divmod(np.flatnonzero(used), shape[2])
+    return PixelNodes(
+        number[corner],
+        weight,
+        pair,
+        annulus,
+        *_stored_rows(trapped, pair, annulus, shape[2]),
+    )
+
+
+def _stored_rows(
+    trapped: TwoBeamTrappedTable, pair: np.ndarray, annulus: np.ndarray, n_r: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """starts, columns, rows and weights of PixelNodes: the cubic stencils of the used nodes in TwoBeamTrappedTable.nodes, on both axes."""
+    table = trapped.table
+    n_d = table.defect_intensities.size
+    (fluid, first), (defect, second) = (
+        _cubic_stencil(coarse, at)
+        for coarse, at in zip(trapped.nodes, np.divmod(pair, n_d), strict=True)
+    )
+    stored = (fluid[:, :, None] * trapped.nodes[1].size + defect[:, None, :]).reshape(
+        pair.size, -1
+    )
+    weights = (first[:, :, None] * second[:, None, :]).reshape(pair.size, -1)
+    needed = np.zeros((len(trapped.change), n_r), dtype=bool)
+    key = stored * n_r + annulus[:, None]
+    needed.reshape(-1)[key[weights != 0]] = True
+    rows, columns = np.nonzero(needed)
+    starts = np.searchsorted(rows, np.arange(len(needed) + 1))
+    row = (np.cumsum(needed) - 1)[key]
+    return starts, columns, np.where(weights != 0, row, 0), weights
+
+
+def _summed_rows(
+    change: np.ndarray, functions: np.ndarray, nodes: PixelNodes, n_threads: int
+) -> np.ndarray:
+    """The contraction: for each used node, the weighted sum of its rows functions[column] . change[stored pair], (n_used, ...)."""
+    found = np.empty((nodes.pair.size, *change.shape[2:]))
+    contract = (
+        functools.partial(native.contract_rates, n_threads=n_threads)
+        if native.available()
+        else _contracted
+    )
+    items = native.RateRows(nodes.starts, nodes.columns, nodes.rows, nodes.weights)
+    contract(change, functions, items, found, np.arange(nodes.pair.size))
+    return found
+
+
+def _dark_decay(
+    trapped: TwoBeamTrappedTable, rates: np.ndarray, nodes: PixelNodes, n_threads: int
+) -> np.ndarray:
+    """What the fit of the rate functions leaves in each line's decay rows without that line's light and rates, (n_used, n_cv, PHOTON_ROWS / 2, n_g).
+
+    A line then emits nothing: at any light and rates of the other, this error would outshine a
+    weak beam's own emission, and the closure of its rates has no solution where it is negative.
+    """
+    left = []
+    for line, stored in enumerate(trapped.dark_decay):
+        other = rates.copy()
+        other[line] = 0
+        left.append(_summed_rows(stored, trapped.functions.at(other), nodes, n_threads))
+    return np.concatenate(left, axis=2)
+
+
+class TwoBeamSlice(NamedTuple):
+    """The tables of a two-beam slab at the used nodes of its PixelNodes (two_beam_slice), as a listed slab takes them.
+
+    Attributes:
+        generator: S K^-1, s^-1, (n_used, n_velocity, n_g, n_g).
+        readouts: chi's readout of each of TWO_BEAM_LINES, then of each line the decay, the uptake
+            and the trapping excitation R_F uptake_F, each paired over the ground F as
+            row_F1 + i row_F2 (trapped_slice), (TWO_BEAM_READOUTS, n_used, n_velocity, n_g).
+        trace: (n_used, n_velocity, n_g).
+    """
+
+    generator: np.ndarray
+    readouts: np.ndarray
+    trace: np.ndarray
+
+
+def two_beam_slice(
+    trapped: TwoBeamTrappedTable,
+    rates,
+    nodes: PixelNodes,
+    n_threads: int = native.N_THREADS,
+) -> TwoBeamSlice:
+    """The two-beam table at the trapping rates of each annulus, at the used nodes.
+
+    At rates 0 the generator, chi's readouts and the trace are exactly those of trapped.table.
+
+    Args:
+        trapped: The TwoBeamTrappedTable.
+        rates: R_line,F at each radius node, s^-1, (2 lines, 2 ground F, n_r).
+        nodes: The pixel_nodes of the slab.
+        n_threads: Threads of the contraction.
+
+    Returns:
+        The TwoBeamSlice.
+
+    Raises:
+        ValueError: If a rate is negative, non-finite or above the table's rate_max of its line.
+    """
+    rates = np.asarray(rates, dtype=float)
+    table = trapped.table
+    functions = trapped.functions.at(rates)
+    summed = _summed_rows(trapped.change, functions, nodes, n_threads)
+    decay_rows = table.thermal.size + TABLE_ROWS + np.arange(PHOTON_ROWS // 2)
+    summed[:, :, decay_rows] -= _dark_decay(trapped, rates, nodes, n_threads)
+    shape = (nodes.pair.size, table.n_velocity, table.thermal.size)
+    found = TwoBeamSlice(
+        np.empty((*shape, shape[-1])),
+        np.empty((TWO_BEAM_READOUTS, *shape), dtype=complex),
+        np.empty(shape),
+    )
+    onto = _class_weights(trapped)
+    step = max(1, SLICE_BATCH_ITEMS // table.n_velocity)
+    for start in range(0, nodes.pair.size, step):
+        these = slice(start, start + step)
+        pair = nodes.pair[these]
+        rows, counters = _table_and_counters(trapped, pair, onto, summed[these])
+        generator, real, imaginary, trace = np.split(
+            rows,
+            np.cumsum([shape[-1], len(TWO_BEAM_LINES), len(TWO_BEAM_LINES)]),
+            axis=2,
+        )
+        found.generator[these] = generator
+        found.trace[these] = trace[:, :, 0]
+        counters *= table.weights[:, None, None]
+        decay, uptake = np.split(
+            counters.reshape(*counters.shape[:2], -1, TRAPPED_GROUND_COUNT, shape[-1]),
+            2,
+            axis=2,
+        )
+        pumped = (
+            uptake
+            * np.moveaxis(rates[..., nodes.annulus[these]], -1, 0)[:, None, ..., None]
+        )
+        paired = [
+            part[..., 0, :] + 1j * part[..., 1, :] for part in (decay, uptake, pumped)
+        ]
+        found.readouts[:, these] = np.moveaxis(
+            np.concatenate([real + 1j * imaginary, *paired], axis=2), 2, 0
+        )
+    return found
+
+
+def _class_weights(trapped: TwoBeamTrappedTable) -> np.ndarray:
+    """Cubic interpolation from the coarse velocity classes to every one, (n_velocity, n_cv)."""
+    velocities = trapped.table.velocities
+    index, weights = _cubic_stencil(velocities[trapped.classes], velocities)
+    onto = np.zeros((velocities.size, trapped.classes.size))
+    np.put_along_axis(onto, index, weights, axis=1)
+    return onto
+
+
+def _table_and_counters(
+    trapped: TwoBeamTrappedTable, pair: np.ndarray, onto: np.ndarray, summed: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The rows M = P K^-1 at intensity pairs from the change summed there: those of the table, then the counters.
+
+    P and K stand for P N and K N. The table's rows are M0 + (dP - M0 dK) K^-1, M0 those of
+    trapped.table: exactly M0 at zero rates.
+
+    Args:
+        trapped: The TwoBeamTrappedTable.
+        pair: Flat intensity pairs, (n,).
+        onto: _class_weights.
+        summed: Change of P N, then K N, at them, (n, n_cv, n_rows + n_g, n_g).
+
+    Returns:
+        (n, n_velocity, n_g + TABLE_ROWS, n_g), readouts with trapped.scale, and the counters
+        (n, n_velocity, PHOTON_ROWS, n_g).
+    """
+    table = trapped.table
+    n_g = table.thermal.size
+    change, zero = (
+        (onto @ part.reshape(*part.shape[:2], -1)).reshape(
+            pair.size, len(onto), -1, n_g
+        )
+        for part in (summed, trapped.zero[pair])
+    )
+    counted, mixing, bound = np.split(zero, [PHOTON_ROWS, PHOTON_ROWS + n_g], axis=2)
+    plain = trapped.plain[pair][..., None, None]
+    mixing_change = np.where(plain, 0.0, change[..., -n_g:, :])
+    mixing = np.where(plain, bound * np.eye(n_g), mixing + mixing_change)  # K = 1: N
+    readouts = np.stack(
+        [
+            table.readout[line].reshape(-1, len(onto), n_g)[pair]
+            for line in TWO_BEAM_LINES
+        ],
+        axis=2,
+    )
+    base = np.concatenate(
+        [
+            table.generator.reshape(-1, len(onto), n_g, n_g)[pair],
+            readouts.real,
+            readouts.imag,
+            table.trace.reshape(-1, len(onto), 1, n_g)[pair],
+        ],
+        axis=2,
+    )
+    rows = change[..., : n_g + TABLE_ROWS, :]
+    lines = len(TWO_BEAM_LINES)
+    for start in (n_g, n_g + lines):
+        rows[..., start : start + lines, :] *= trapped.scale.T[..., None]
+    rows -= base @ mixing_change
+    counters = counted + change[..., -PHOTON_ROWS - n_g : -n_g, :]
+    turned = np.linalg.solve(
+        np.swapaxes(mixing, -1, -2),
+        np.swapaxes(np.concatenate([rows, counters], axis=2), -1, -2),
+    )
+    found = np.swapaxes(turned, -1, -2)
+    return base + found[..., :-PHOTON_ROWS, :], found[..., -PHOTON_ROWS:, :].copy()

@@ -53,6 +53,7 @@ REFLECTION_SIGNS = (
 MIRROR_WEIGHT = np.sqrt(
     0.5
 )  # entries of a normalised mirror-pair eigenvector (e_i +- e_j) / sqrt(2)
+PACKED_CLASSES = 512  # classes factored at once by packed_class_factors: a power of two, the count all_class_factors compiles for; their unpacked factors take 1 GB
 
 
 class Blocks(NamedTuple):
@@ -724,8 +725,14 @@ def _packed_factors(factors: ClassFactors) -> np.ndarray:
 def packed_class_factors(
     split: tuple[Blocks, ...], detunings
 ) -> tuple[np.ndarray, ...]:
-    """all_class_factors in the kernel's layout, for several native_nodes calls: the unpacked ones are freed."""
-    return tuple(_packed_factors(f) for f in all_class_factors(split, detunings))
+    """all_class_factors in the kernel's layout, for several native_nodes calls: the unpacked ones are freed, PACKED_CLASSES at a time."""
+    parts = [
+        [_packed_factors(f) for f in all_class_factors(split, batch)]
+        for batch in np.split(
+            np.asarray(detunings), range(PACKED_CLASSES, len(detunings), PACKED_CLASSES)
+        )
+    ]
+    return tuple(np.concatenate(blocks) for blocks in zip(*parts, strict=True))
 
 
 def _modes(plain, shape: tuple[int, int]) -> np.ndarray:

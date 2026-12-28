@@ -41,7 +41,7 @@ struct RadialGeo {
     uint32_t max_cycles, correction;
     float rate, stall;
     uint32_t n_base, stride;
-    uint32_t exact;
+    uint32_t listed, exact;
 };
 
 // radial.metal RadialClass.
@@ -105,8 +105,8 @@ void host_matvec(const MetalSlab& s, const double* table, int64_t terms, int64_t
     const auto at = static_cast<std::size_t>(w);
     if (s.weights) {
         matvec_terms<0>(s.n_ground, weighted(s, rows, gg, at, terms), y, out);
-    } else if (s.n_defect > 1) {
-        matvec_bilinear<0>(s.n_ground, corners(s, rows, gg, at), y, out);
+    } else if (four_nodes(s)) {
+        matvec_corners<0>(s.n_ground, corners(s, rows, gg, at), y, out);
     } else {
         matvec_between<0>(s.n_ground, rows + s.host_index[at] * gg, s.host_weight[at], y, out);
     }
@@ -242,7 +242,7 @@ void warm_start(const MetalSlab& s, const Radial& r, const std::vector<double>& 
                 unprecondition_exact<0>(g, corners(s, generator, gg, w), tau, values);
             } else if (s.weights) {
                 unprecondition<0>(g, weighted(s, inverse, gg, w, s.n_base), values);
-            } else if (s.n_defect > 1) {
+            } else if (four_nodes(s)) {
                 unprecondition<0>(g, corners(s, inverse, gg, w), values);
             } else {
                 unprecondition<0>(g, inverse + s.host_index[w] * gg, s.host_weight[w], values);
@@ -269,6 +269,7 @@ RadialGeo radial_geo(const MetalSlab& s, const Radial& r, const ak_slab_problem&
             static_cast<float>(RADIAL_STALL_RATIO),
             static_cast<uint32_t>(s.weights ? s.n_base : 0),
             static_cast<uint32_t>(s.window_x * s.window_y),
+            s.listed ? 1U : 0U,
             r.exact.count > 0 ? 1U : 0U};
 }
 

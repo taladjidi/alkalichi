@@ -502,7 +502,8 @@ def slab_create(
             m(-k) = m(k), as kernel_multiplier's; None for a radial slab (convolution).
         rate: Velocity-randomising rate gamma_c, s^-1.
         nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
-            (PumpingTable.intensities; TwoBeamTable.fluid_intensities).
+            (PumpingTable.intensities; TwoBeamTable.fluid_intensities); None for a slab of
+            listed nodes (native.slab_create).
         generator: S at the table nodes [n_nodes, V, g, g], or [n_nodes, n_defect, V, g, g]
             with defect_nodes.
         outside: S0 per class [V, g, g], applied off the window.
@@ -585,8 +586,8 @@ def slab_solve(
         slab_id: From `slab_create`; this call prepares it (tau and the interpolation from the
             intensity, as native.slab_prepare).
         intensity: I on the window [Wx, Wy], or [2, Wx, Wy] (I_f, I_d) for a slab of two
-            axes, or [1 + 2K, Wx, Wy] (I, then the term weights) for one of term weights
-            (native.slab_solve), W/m^2: a host array, or a float64 C-contiguous device array
+            axes, [1 + 2K, Wx, Wy] (I, then the term weights) for one of term weights, or
+            native.listed_nodes for one of listed nodes (native.slab_solve), W/m^2: a host array, or a float64 C-contiguous device array
             (__cuda_array_interface__). The solve runs on the stream that
             interface reports and has finished on return (chi reports no stream): work that
             fills the intensity on another stream must have finished before the call.

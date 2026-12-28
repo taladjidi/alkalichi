@@ -238,3 +238,7 @@ DETUNING_REFERENCES = {
     "D1_centroid": DetuningReference("D1", RB87.lines["D1"].frequency),
 }
 DEFAULT_DETUNING_REFERENCE = "F2_F3p"  # owner 2026-12-01
+TWO_BEAM_REFERENCES = {
+    "D2": "F2_F3p",
+    "D1": "D1_F2_F2p",
+}  # detuning reference of each line of the two-beam table and of the trapped light's spectra; owner 2026-12-04

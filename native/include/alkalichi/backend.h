@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 39 /* layout of ak_system, ak_context, ak_slab_medium, ak_slab_fine and ak_rate_contraction, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 40 /* layout of ak_system, ak_context, ak_slab_medium, ak_slab_fine and ak_rate_contraction, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -87,14 +87,14 @@ typedef struct {
   int32_t window_x, window_y;      /* Wx, Wy >= 1: window pixels */
   int32_t offset_x, offset_y;      /* box index of window pixel [0][0]; the window lies inside the box */
   int32_t n_velocity, n_ground;    /* V >= 1; 1 <= g <= 32 */
-  int32_t n_nodes;                 /* table nodes >= 2 (of the fluid intensity I_f with two axes) */
+  int32_t n_nodes;                 /* table nodes >= 2 (of the fluid intensity I_f with two axes); AK_DEFECT_LISTED: >= 1, the nodes stored */
   int32_t n_defect_nodes;          /* AK_DEFECT_INTERPOLATE: 1 one intensity axis, >= 2 a second axis, the defect intensity I_d (every library);
-                                      AK_DEFECT_WEIGHTS: K in [1, AK_SLAB_MAX_TERMS], the terms per node (else AK_E_SHAPE) */
+                                      AK_DEFECT_WEIGHTS: K in [1, AK_SLAB_MAX_TERMS], the terms per node; AK_DEFECT_LISTED: 1 (else AK_E_SHAPE) */
   double rate;                     /* gamma_c, s^-1 */
   const double *mask;              /* [Bx][By] 0 or 1, the 1s of each row contiguous: the cell */
   const double *multiplier;        /* [Bx][By/2+1] G~ on the rfft2 grid, unnormalised: the slab applies 1/(Bx By); not read with convolution */
-  const double *nodes;             /* [n_nodes] table intensities I_k, W/m^2: 0 = I_0 < I_1 < ... < I_(n_nodes-1), finite */
-  const double *defect_nodes;      /* [n_defect_nodes] I_d nodes as nodes; NULL (not read) for n_defect_nodes 1 or AK_DEFECT_WEIGHTS */
+  const double *nodes;             /* [n_nodes] table intensities I_k, W/m^2: 0 = I_0 < I_1 < ... < I_(n_nodes-1), finite; NULL (not read) for AK_DEFECT_LISTED */
+  const double *defect_nodes;      /* [n_defect_nodes] I_d nodes as nodes; NULL (not read) for n_defect_nodes 1, AK_DEFECT_WEIGHTS or AK_DEFECT_LISTED */
   const double *generator;         /* [n_nodes][n_defect_nodes][V][g][g] S at the table nodes, row-major g x g */
   const double *outside;           /* [V][g][g] S0, off the window */
   const double *convolution;       /* G * as a real HODLR matrix over the box pixels in row-major order (alkalichi/hierarchical.py
@@ -108,12 +108,12 @@ typedef struct {
   int32_t block;                   /* p >= 0 (else AK_E_SHAPE): the first p mask pixels (packed order) are ak_slab_solve's coarse block; 0: none.
                                       With p > 0 a convolution is required and the p-th pixel's box index < leaf (else AK_E_SHAPE): the
                                       block's G is the first diagonal block's. Metal and CUDA: g p <= 2048 (else AK_E_SHAPE) */
-  int32_t defect_mode;             /* what the second table axis is: AK_DEFECT_INTERPOLATE (0, a zeroed medium's) or AK_DEFECT_WEIGHTS
-                                      (every library); else AK_E_SHAPE */
+  int32_t defect_mode;             /* what the second table axis is: AK_DEFECT_INTERPOLATE (0, a zeroed medium's), AK_DEFECT_WEIGHTS
+                                      or AK_DEFECT_LISTED (every library); else AK_E_SHAPE */
   int32_t n_base;                  /* AK_DEFECT_WEIGHTS: the first n_base in [1, K] terms are bases, the others slopes (else AK_E_SHAPE);
-                                      not read with AK_DEFECT_INTERPOLATE */
+                                      not read else */
   const ak_slab_reduction *reduction; /* NULL: none. Else (the CPU and CUDA libraries; AK_E_SHAPE on Metal, with a convolution, with
-                                      AK_DEFECT_WEIGHTS, or for g = 32) R_l takes G's place in the operator, multiplier (G) serves the
+                                      AK_DEFECT_WEIGHTS or AK_DEFECT_LISTED, or for g = 32) R_l takes G's place in the operator, multiplier (G) serves the
                                       dwell time only, and the thermal, readout and trace rows of ak_slab_problem and ak_slab_fine have
                                       g + 1 columns: the last one's deviation is 0 (a population the reduction holds at p_th). Its
                                       ak_slab_set_tables is AK_E_SHAPE */
@@ -127,9 +127,17 @@ typedef struct {
    M[i][k] + b_k M[i+1][k], so only the bases are inverted. One term (K = n_base = 1) with a_0 = 1 - t, b_0 = t is the
    one-axis interpolation; the dwell time is that of the intensity (axis 0) as with one axis. A table of mean fields
    linearised per node (closures._transfer_tables: X_i at mu*_i, then dX_i/dd_j) is updated per pixel by its
-   weights alone: its tables stay as uploaded. */
+   weights alone: its tables stay as uploaded.
+   AK_DEFECT_LISTED: the nodes have no intensities; the caller lists the four nodes each pixel takes and their weights
+   ([8][Wx][Wy]: the node numbers in [0, n_nodes), then the weights, which are to sum to 1, not checked), and pixel w takes
+   sum_(j < 4) weight_j X[node_j] of S, of the node inverses, of the drive, of the readout and of the trace. Everything else is
+   as with two intensity axes: tau of the drive map, the pixel's own inverse in poor cells (a cell is a distinct set of four
+   nodes, its midpoint their mean: a pixel of fewer nodes repeats one of its own at weight 0). Made for a table of which the
+   pixels read few nodes (closures.py's trapped two-beam slab): n_nodes changes with ak_slab_set_tables, only the nodes read
+   are stored, and the transforms, the convolution and the workspaces stay. */
 #define AK_DEFECT_INTERPOLATE 0
 #define AK_DEFECT_WEIGHTS 1
+#define AK_DEFECT_LISTED 2
 #define AK_SLAB_MAX_TERMS 8 /* K of AK_DEFECT_WEIGHTS at most: a transfer of n_levels - 1 = 5 directions (87Rb D2: 2 ground F, 4 excited F) plus its base is 6 */
 ak_status ak_slab_create(const ak_slab_medium *medium, ak_slab *out); /* plans the transforms (FFTW_MEASURE; none with convolution) */
 ak_status ak_slab_destroy(ak_slab slab);
@@ -138,7 +146,8 @@ ak_status ak_slab_destroy(ak_slab slab);
    then solves as one created with the resulting S, bit for bit. Clears the prepare (the next ak_slab_solve or ak_slab_prepare
    inverts the new nodes) and updates the drive table kept for the next solve. AK_E_PLAN unknown slab, AK_E_ARG null generator
    or nodes, AK_E_ALIGN either off the ABI alignment, AK_E_SHAPE a node outside [0, n_nodes n_defect), a negative count, or a
-   reduced slab; the caller's arrays may be freed on return. Metal and CUDA also refresh their device copies (float32 and
+   reduced slab; the caller's arrays may be freed on return. On a slab of AK_DEFECT_LISTED, NULL nodes: generator is the
+   whole table, of `count` >= 1 nodes, and n_nodes = count from then on (the readout and trace of ak_slab_problem with it). Metal and CUDA also refresh their device copies (float32 and
    float64); after AK_E_MEMORY or AK_E_DEVICE these may hold part of the new S: destroy the slab. */
 ak_status ak_slab_set_tables(ak_slab slab, const double *generator, const int64_t *nodes, int64_t count);
 /* Per slab: dwell time tau (s) and the window's interpolation from the intensity, as pumping.py interpolation_weights:
@@ -153,7 +162,8 @@ ak_status ak_slab_set_tables(ak_slab slab, const double *generator, const int64_
    above, (i, t) on nodes and (k, u) on defect_nodes, and pixel w takes the bilinear (1 - u)((1 - t) X[i][k] + t
    X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1]) of S, of the node inverses and of the readout tables
    (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1.
-   AK_DEFECT_WEIGHTS: the intensity is [1 + 2K][Wx][Wy], I then the term weights (ak_slab_medium defect_mode). */
+   AK_DEFECT_WEIGHTS: the intensity is [1 + 2K][Wx][Wy], I then the term weights (ak_slab_medium defect_mode).
+   AK_DEFECT_LISTED: [8][Wx][Wy], four node numbers then their weights; AK_E_SHAPE for a number outside [0, n_nodes). */
 ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[axes][Wx][Wy] W/m^2*/);
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
@@ -168,10 +178,10 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
    a bound of that rounding; if the sum meets it too, the class ends with delta = M y per pixel, no operator call and
    the sum as its residual (at least the true one). Else, and after a breakdown, the true
    residual is recomputed (one operator call that also stores delta = M y). tau = <I, G * I> / <I, I>
-   on the window and the mask, both sums weighted by the medium's weight; with two axes I is the drive strength |(S - S0) p_th| per pixel over the classes and
+   on the window and the mask, both sums weighted by the medium's weight; with two axes or listed nodes I is the drive strength |(S - S0) p_th| per pixel over the classes and
    ground states (slab._two_beam_slab_data); the slab is prepared with it (as ak_slab_prepare). Cold start (initial NULL) skips the
    first operator call (A M 0 = 0) of the classes started from zero; warm start y0 = M^-1 delta0 per pixel. On two
-   intensity axes (AK_DEFECT_INTERPOLATE) M is the pixel's own (1 - tau S)^-1, S interpolated, in the table cells at whose
+   intensity axes (AK_DEFECT_INTERPOLATE) or listed nodes M is the pixel's own (1 - tau S)^-1, S interpolated, in the cells at whose
    midpoint the interpolated node inverses are poor (native/cpu/slab_tables.h invert_pixels), and the interpolated node
    inverses elsewhere; formed per class, in the setup stage. Without a matrix convolution each class starts from its
    initial plus the extrapolated deviation of the classes solved before it (native/cpu/class_starts.h). A slab with a
@@ -188,7 +198,7 @@ ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*
 #define AK_SLAB_MAX_RESTART 4096 /* largest Krylov dimension: the Hessenberg and the CPU library's Relation hold 4 restart^2 doubles per lane (512 MiB) */
 #define AK_SLAB_SOLVE_STAGES 6 /* stage_ms of ak_slab_solve: the operator's three passes (as AK_SLAB_STAGES), Gram-Schmidt and vector sweeps with the last delta = M y, setup (dwell time, prepare, right-hand side, warm start), chi readout; with lanes > 1 the classes' stages are summed over the lanes (thread ms, not wall) */
 typedef struct {
-  const double *intensity;   /* [axes][Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare ([1 + 2K][Wx][Wy] with AK_DEFECT_WEIGHTS) */
+  const double *intensity;   /* [axes][Wx][Wy] I on the window, W/m^2: the interpolation as ak_slab_prepare ([1 + 2K][Wx][Wy] with AK_DEFECT_WEIGHTS, [8][Wx][Wy] with AK_DEFECT_LISTED) */
   const double *thermal;     /* [g] p_th */
   const double *readout;     /* [n_readouts][n_nodes][n_defect_nodes][V][g] complex, interleaved (re, im) */
   const double *trace;       /* [n_nodes][n_defect_nodes][V][g] */
@@ -221,8 +231,8 @@ ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_probl
    intensity [2][fx Wx][fy Wy]). On a slab of one intensity axis, factor 1 on both axes, with runs the mask's on the
    window, gives ak_slab_solve's chi bit for bit. The fine deviation is never stored. Needs no prepare; runs on
    min(ctx->n_threads, threads at create) threads. Errors: AK_E_PLAN unknown slab; AK_E_ARG null pointer, a factor
-   < 1 or n_readouts < 1; AK_E_SHAPE precision not AK_F64, a slab with a convolution or AK_DEFECT_WEIGHTS (its intensity would
-   be [1 + 2K][fx Wx][fy Wy] as ak_slab_prepare's), or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
+   < 1 or n_readouts < 1; AK_E_SHAPE precision not AK_F64, a slab with a convolution, AK_DEFECT_WEIGHTS
+   or AK_DEFECT_LISTED (no fine readout of their per-pixel arrays), or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
    bytes; AK_E_DEVICE memory not AK_HOST; AK_E_MEMORY allocation failed. */
 typedef struct {
   int32_t factor_x, factor_y; /* fx, fy >= 1: fine pixels per window pixel along x and y */
@@ -256,26 +266,28 @@ ak_status ak_cylinder_flux(int64_t n, const double *bounds /*[n + 1], m, increas
                            int64_t n_knots, const double *knots /*[n_knots], ln m*/,
                            const double *coefficients /*[AK_SPLINE_TERMS][n_knots - 1]*/,
                            double *flux /*[n][n + 1], m^2*/, double *length /*[n]*/, int32_t n_threads);
-/* Rows of a trapped slab's table contracted with rate pairs and interpolated between its coarse nodes (the fields of
-   alkalichi/pumping.py TableNodes): row[l] = sum_m pairs[columns[l]][m] table[c(l)][m];
-   out[out_row[p]] = base[base_row[p]] + (1 - weight[p]) row[low[p]] + weight[p] row[high[p]]; other rows of out are not
-   written. Runs min(n_threads, physical cores) pool threads; the result does not depend on their number. AK_E_ARG for a
-   null pointer (base may be NULL; base_row is needed only with base); AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE
-   for n_coarse, n_pairs, n_columns, width or n_out < 1, count < 0 (n_base < 0 with base), starts not running from 0
-   upward without decreasing, a column outside [0, n_columns), low or high outside [0, starts[n_coarse]), base_row
-   outside [0, n_base) or out_row outside [0, n_out); AK_E_MEMORY if an allocation or a pool thread fails. */
+/* Rows of a trapped slab's table contracted with rate functions, and weighted sums of them (the items of
+   alkalichi/native.py RateRows): row[l] = sum_m functions[columns[l]][m] table[c(l)][m];
+   out[out_row[p]] = base[base_row[p]] + sum_t weights[p][t] row[rows[p][t]]; other rows of out are not written. The sums
+   are float64 whatever the storage; terms of weight 0 may be read, so the table is finite. Runs min(n_threads, physical cores) pool threads; the
+   result does not depend on their number. AK_E_ARG for a null pointer (base may be NULL; base_row is needed only with
+   base); AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE for a precision not AK_F64 or AK_F32, n_stored, n_functions,
+   n_columns, width, n_terms or n_out < 1, count < 0 (n_base < 0 with base), starts not running from 0 upward without
+   decreasing, a column outside [0, n_columns), a row outside [0, starts[n_stored]), base_row outside [0, n_base) or
+   out_row outside [0, n_out); AK_E_MEMORY if an allocation or a pool thread fails. */
 typedef struct {
-  int64_t n_coarse, n_pairs, n_columns, width, count, n_base, n_out;
-  const double *table;                /* [n_coarse][n_pairs][width] */
-  const double *pairs;                /* [n_columns][n_pairs] weights of the rate pairs at each column */
-  const int64_t *starts, *columns;    /* [n_coarse + 1], [starts[n_coarse]]: coarse node c has the rows starts[c] .. starts[c + 1], row l at column columns[l] */
-  const int64_t *low, *high;          /* [count] rows */
-  const double *weight;               /* [count] of high */
+  int64_t n_stored, n_functions, n_columns, width, count, n_terms, n_base, n_out;
+  const void *table;                  /* [n_stored][n_functions][width] of table_precision */
+  const double *functions;            /* [n_columns][n_functions] the rate functions at each column */
+  const int64_t *starts, *columns;    /* [n_stored + 1], [starts[n_stored]]: stored node c has the rows starts[c] .. starts[c + 1], row l at column columns[l] */
+  const int64_t *rows;                /* [count][n_terms] */
+  const double *weights;              /* [count][n_terms] */
   const double *base;                 /* [n_base][width]; NULL: 0 */
   const int64_t *base_row, *out_row;  /* [count]; base_row not read without base; out_row distinct */
+  int32_t table_precision, out_precision; /* ak_precision */
   int32_t n_threads;
 } ak_rate_contraction;
-ak_status ak_contract_rates(const ak_rate_contraction *contraction, double *out /*[n_out][width]*/);
+ak_status ak_contract_rates(const ak_rate_contraction *contraction, void *out /*[n_out][width] of out_precision*/);
 /* X of A X = B in place of b, by LU with partial pivoting on the calling thread; a [n][n] and b [n_rhs][n]
    column-major, a is overwritten by its factors. A non-finite entry of a gives NaN in all of b, not an error. AK_E_ARG
    for a null pointer; AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE for n or n_rhs < 1 or n max(n, n_rhs) >

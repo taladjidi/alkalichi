@@ -39,6 +39,7 @@ import numpy as np
 
 from alkalichi import native
 from alkalichi.basis import Basis
+from alkalichi.constants import TWO_BEAM_REFERENCES
 from alkalichi.doppler import convolution_grid, doppler_mesh
 from alkalichi.liouvillian import (
     SuperOperators,
@@ -60,7 +61,7 @@ if TYPE_CHECKING:
 CORE_SPAN = (
     -5.0e9,
     12.0e9,
-)  # Hz from F = 2 -> F' = 3; >= 4.6 GHz (12 Doppler widths at 150 C) beyond the outer Rb87 D2 lines at -0.42 and +6.57 GHz
+)  # Hz from F = 2 -> F' = 3; >= 4.6 GHz (12 Doppler widths at 150 C) beyond the outer Rb87 D2 lines at -0.42 and +6.57 GHz; on D1 from F = 2 -> F' = 2, >= 4.1 GHz beyond -0.81 and +6.83 GHz
 POINTS_PER_LINEWIDTH = 4  # core grid nodes per homogeneous FWHM 2 gamma_perp, as in docs/explanation/doppler.md
 WING_EDGE = 1.0e12  # Hz; last wing detuning: Lorentzian emission beyond it is 2 gamma / (pi WING_EDGE) ~ 5e-6 of the line at 150 C, and k < 1e-3 /m there
 WING_POINTS = 300  # log-spaced wing detunings per side; ratio 1.018 between neighbours on the left wing
@@ -133,18 +134,19 @@ def absorption_spectrum(
         rates: Collision and Doppler rates.
 
     Returns:
-        The Spectrum, detunings from the default reference of core_detuning.
+        The Spectrum, detunings from the line's reference (TWO_BEAM_REFERENCES).
     """
     gamma_perp = (basis.decay_rate[line] + float(rates.self_broadening)) / 2 + float(
         rates.transit
     )
     step = 2 * gamma_perp / (2 * math.pi) / POINTS_PER_LINEWIDTH
+    reference = TWO_BEAM_REFERENCES[line]
     laser, classes, weights = convolution_grid(
         CORE_SPAN, step, float(rates.doppler_width) / (2 * math.pi)
     )
     slopes = jax.lax.map(
         functools.partial(coherence_slope, sup, line, rates=rates),
-        jnp.asarray(core_detuning(basis, classes)),
+        jnp.asarray(core_detuning(basis, classes, reference)),
         batch_size=SPECTRUM_BATCH,
     )
     prefactor = chi_prefactor(float(rates.density), basis.reduced_dipole[line])
@@ -156,7 +158,7 @@ def absorption_spectrum(
         functools.partial(
             _wing_chi, basis=basis, sup=sup, line=line, rates=rates, mesh=mesh
         ),
-        jnp.asarray(core_detuning(basis, np.concatenate([left, right]))),
+        jnp.asarray(core_detuning(basis, np.concatenate([left, right]), reference)),
     )
     detuning = np.concatenate([left, laser, right])
     chi_imag = np.concatenate(
@@ -259,7 +261,8 @@ def doppler_emission(
     advise ignoring natural broadening in the trapping integrals).
 
     Args:
-        spectrum: Absorption spectrum; only its grid is used.
+        spectrum: Absorption spectrum of the line; only its grid is used, detunings from
+            the line's reference (TWO_BEAM_REFERENCES).
         basis: Level basis of the isotope.
         line: "D1" or "D2".
         rates: Collision and Doppler rates.
@@ -273,7 +276,9 @@ def doppler_emission(
     ground = np.asarray(basis.ground)
     excited = np.asarray(basis.excited[line])
     resonance = energy[excited][None, :] - energy[ground][:, None]  # rad/s
-    centres = (resonance - core_detuning(basis, 0.0)) / (2 * math.pi)  # Hz, lab
+    centres = (resonance - core_detuning(basis, 0.0, TWO_BEAM_REFERENCES[line])) / (
+        2 * math.pi
+    )  # Hz, lab
     populations = np.asarray(basis.rho_thermal)
     kept = (
         populations

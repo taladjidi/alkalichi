@@ -805,7 +805,16 @@ Metal), the third and later ones 3 to 5 (0.15 to 0.18 s, 0.3 to 0.4 s and 0.6 to
 768² it closes to the radial $\ln R_F(0)$ within 0.014 / 0.001. The closed rates
 converge to first
 order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.026 below its value at 128 for $F$
-= 2 ({doc}`../reference/tier2-accuracy`). Two beams are not trapped yet.
+= 2 ({doc}`../reference/tier2-accuracy`).
+
+**Two beams in tier 2.** `two_beam_medium(..., trapping=trapped_table)`, with the table of
+`pumping.build_two_beam_trapped_table`, closes four rates together: $R_F$ of the D2 light and
+$R_F$ of the D1 light. The two lines are 7 THz apart, so each absorbs and re-emits its own
+light alone and has its own photon solve; they are coupled through the atoms, whose ground
+state both lights pump. The fine-structure transfer that would turn one line's light into the
+other's is left out ({doc}`fine-structure-mixing`). One slab solve an evaluation reads the χ, the
+decay and the uptake of both lines. A line whose beam is dark scatters nothing: its rates are 0
+and leave the closure.
 
 **Collisional loss of the trapped excitation.** Off by default.
 `nonlocal_medium(..., trapping=trapped_table, excitation_loss=loss)`, with `loss` from

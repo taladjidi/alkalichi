@@ -36,6 +36,8 @@ from alkalichi.closures import (
     _photon_side,
     _transfer_chi_map,
     _trapped_chi_map,
+    _trapped_chi_maps,
+    _two_beam_photon_side,
 )
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, VELOCITY_CHANGING_CROSS_SECTION
 from alkalichi.pumping import (
@@ -43,6 +45,7 @@ from alkalichi.pumping import (
     PumpingTable,
     TrappedTable,
     TwoBeamTable,
+    TwoBeamTrappedTable,
     interpolate_grid,
     interpolate_rows,
     interpolation_weights,
@@ -56,9 +59,6 @@ from alkalichi.slab import (
     KRYLOV_DIMENSION,
     MAX_RESTARTS,
     SLAB_LIBRARIES,
-    TWO_BEAM_KRYLOV_DIMENSION,
-    TWO_BEAM_METAL_KRYLOV_DIMENSION,
-    TWO_BEAM_METAL_MAX_RESTARTS,
     TWO_BEAM_WINDOW_SHARE,
     WINDOW_SHARE,
     NonlocalMedium,
@@ -76,6 +76,7 @@ from alkalichi.slab import (
     _slab_data,
     _slab_tables,
     _solve_tolerance,
+    _two_beam_restarts,
     _two_beam_slab_data,
     _window,
     box_deviation,
@@ -101,6 +102,11 @@ LIBRARY_NEEDS = {
 }  # what a library method needs, for its ValueError
 
 
+EXCITATION_LOSS_ALONE = (
+    "excitation_loss acts in the photon solve of a trapped medium: give trapping"
+)
+
+
 METAL_MIN_BOX_PIXELS = (
     288 * 288
 )  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2, where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it
@@ -109,6 +115,11 @@ METAL_MIN_BOX_PIXELS = (
 TRAPPED_METAL_MIN_BOX_PIXELS = (
     576 * 576
 )  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, a residual of every class formed on the CPU): mean of three warm march slabs 0.137 s against 0.097 s "native" at 360^2, 0.157 against 0.138 s at 432^2, 0.194 against 0.244 s at 576^2, 0.304 against 0.467 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5, 2026-12-26; benchmarks/profiles/2026-12-23-closure-method.md)
+
+
+TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS = (
+    400 * 400
+)  # the same for a trapped two-beam medium: mean of five warm march slabs 115 ms against 114 "native" at 270^2, 112 against 132 at 400^2, 153 against 200 at 540^2, 208 against 353 at 800^2 (M3 Max, 5 classes, 32 photon nodes, tolerance 1e-5, 150 C, 2026-12-28)
 
 
 TWO_BEAM_METAL_MIN_BOX_PIXELS = (
@@ -220,9 +231,7 @@ def nonlocal_medium(
             "collision_rates(..., transfer=False) for trapping"
         )
     if trapping is None and excitation_loss is not None:
-        raise ValueError(
-            "excitation_loss acts in the photon solve of a trapped medium: give trapping"
-        )
+        raise ValueError(EXCITATION_LOSS_ALONE)
     if trapping is None:
         photon = None
     else:
@@ -283,8 +292,10 @@ def _check_method(method: str) -> None:
 def _metal_min_box(medium: "NonlocalMedium | TwoBeamMedium") -> int:
     """Box pixels from which method=None picks "metal" for the medium: its kind's constant."""
     match medium:
-        case TwoBeamMedium():
+        case TwoBeamMedium(trapping=None):
             return TWO_BEAM_METAL_MIN_BOX_PIXELS
+        case TwoBeamMedium():
+            return TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS
         case NonlocalMedium(trapping=None):
             return METAL_MIN_BOX_PIXELS
         case _:
@@ -928,7 +939,13 @@ def _defaulted[T](solve: Callable[[str], T], method: str) -> T:
 
 
 def two_beam_medium(
-    grid: PlaneGrid | RadialGrid, table: TwoBeamTable, transport: Transport
+    grid: PlaneGrid | RadialGrid,
+    table: TwoBeamTable,
+    transport: Transport,
+    *,
+    trapping: TwoBeamTrappedTable | None = None,
+    photon_nodes: int = TRAPPING_PHOTON_NODES,
+    excitation_loss: ExcitationLoss | None = None,
 ) -> TwoBeamMedium:
     """Precompute the kernel multiplier, the cell mask and the dark-pixel generator of two beams.
 
@@ -936,6 +953,11 @@ def two_beam_medium(
         grid: Plane grid (built with the same cell radius) or radial grid.
         table: Two-beam pumping table.
         transport: Transport parameters.
+        trapping: A TwoBeamTrappedTable (build_two_beam_trapped_table) whose table is table:
+            chi_maps then closes the trapping rates of both lines on each slab
+            (_trapped_chi_maps), on a grid as nonlocal_medium's. None: no trapping.
+        photon_nodes: Photon-grid nodes of a trapped medium.
+        excitation_loss: As nonlocal_medium's: a loss of the 5P3/2 excitation, on the D2 light only.
 
     Returns:
         The TwoBeamMedium.
@@ -943,6 +965,15 @@ def two_beam_medium(
     Raises:
         ValueError: As nonlocal_medium.
     """
+    if trapping is None and excitation_loss is not None:
+        raise ValueError(EXCITATION_LOSS_ALONE)
+    if trapping is None:
+        photon = None
+    else:
+        _check_trapped(grid, table, transport, trapping)
+        photon = _two_beam_photon_side(
+            trapping, photon_nodes, grid, transport.cell_radius, excitation_loss
+        )
     convolve, mask, weight = _grid_parts(grid, transport)
     thermal = jnp.asarray(table.thermal)
     zero = jnp.zeros((table.n_velocity, thermal.size))
@@ -959,14 +990,8 @@ def two_beam_medium(
             line: complex(_chi(zero, thermal, jnp.asarray(row[0, 0]), trace))
             for line, row in table.readout.items()
         },
+        trapping=photon,
     )
-
-
-def _two_beam_restarts(method: str, grid: PlaneGrid | RadialGrid) -> tuple[int, int]:
-    """(Krylov dimension, largest number of restarts) of chi_maps' solve by library method on grid."""
-    if method == "metal" and isinstance(grid, PlaneGrid):
-        return TWO_BEAM_METAL_KRYLOV_DIMENSION, TWO_BEAM_METAL_MAX_RESTARTS
-    return TWO_BEAM_KRYLOV_DIMENSION, MAX_RESTARTS
 
 
 def _native_chi_maps(
@@ -1282,6 +1307,10 @@ def chi_maps(
     below half the narrowest beam waist (docs/how-to/nonlocal-slab.md, "Read chi out on a
     finer grid").
 
+    On a trapped medium (two_beam_medium(..., trapping=...)) each call closes the trapping rates of
+    both lines and both ground F together, as chi_map closes one line's (_trapped_chi_maps): pass
+    the previous slab's state as initial. state.trapping holds them, D2 then D1.
+
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
     and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 10 on the Zeeman basis): 0.89 GB
     each on a 256 x 256 window with 17 classes, 28 MB each on a 2048-node radial grid.
@@ -1311,7 +1340,8 @@ def chi_maps(
             call with the same f.
         tolerance: Relative residual of the linear solve.
         method: One of METHODS; None picks "metal" from
-            TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels at a tolerance above metal.DEVICE_MARGIN
+            TWO_BEAM_METAL_MIN_BOX_PIXELS box pixels (TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS on
+            a trapped medium) at a tolerance above metal.DEVICE_MARGIN
             when the Metal library is built, else "native" on either grid when the extension is
             built (and the intensities are not JAX tracers), else "jax"; a picked "metal"
             that finds no device memory (METAL_RETRY_STATUSES) retries on "native". With
@@ -1340,9 +1370,12 @@ def chi_maps(
             initial state does not fit the medium (the coarse one with undersampling), or the
             method is unknown, or a library method without its library or with axial
             redistribution; if undersampling is not a whole number >= 1 dividing both window
-            sizes, or is above 1 on a radial grid; or restriction is not one of RESTRICTIONS.
+            sizes, or is above 1 on a radial grid; or restriction is not one of RESTRICTIONS; on a
+            trapped medium, if an intensity is above the table's top node.
+        NotImplementedError: On a trapped medium with undersampling > 1.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
-            the tolerance itself, after their float32 corrections).
+            the tolerance itself, after their float32 corrections), or the trapping closure does
+            not converge (as chi_map).
     """
     window_shape = tuple(medium.grid.window_shape())
     if not np.shape(fluid_intensity) == np.shape(defect_intensity) == window_shape:
@@ -1351,6 +1384,10 @@ def chi_maps(
             f"{np.shape(fluid_intensity)} and {np.shape(defect_intensity)}"
         )
     _check_undersampling(medium, undersampling)
+    if medium.trapping is not None and undersampling > 1:
+        raise NotImplementedError(
+            "a trapped two-beam slab has no fine readout: use undersampling = 1"
+        )
     # a NumPy unsigned integer has no negative shifts (_averaged)
     undersampling = int(undersampling)
     _check_restriction(restriction)
@@ -1370,6 +1407,17 @@ def chi_maps(
             )
         case _:
             _check_method(method)
+    if medium.trapping is not None:
+        solve = functools.partial(
+            _trapped_chi_maps,
+            medium,
+            medium.trapping,
+            (fluid_intensity, defect_intensity),
+            initial,
+            tolerance,
+            n_threads=n_threads,
+        )
+        return _defaulted(solve, method) if defaulted else solve(method)
     if method in SLAB_LIBRARIES:
         fluid, defect = (
             np.asarray(_on_host(intensity), dtype=float)
