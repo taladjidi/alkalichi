@@ -141,6 +141,7 @@ TWO_BEAM_CACHE_PREFIX = (
 TRAPPING_RATE_MAX = 3.6e9  # s^-1; largest trapping rate R_trap,F of a TrappedTable: 5 times 7.2e8, which closed rates near resonance exceed (2.6e9 at 150 C, -0.5 GHz, 5 W, 2026-12-22)
 TRAPPING_NODES = 21  # Chebyshev-Lobatto nodes per R axis; probe chi error at 21 against direct builds, rates 3e2 to 3.4e9 s^-1, of max |chi - chi(0, 0)|: 7e-8 (150 C, -2.5 GHz), 2e-5 (150 C, -0.25 GHz), 8e-5 (100 C, -0.25 GHz), 4e-9 at zero intensity (2026-12-22)
 TRAPPED_GROUND_COUNT = 2  # ground hyperfine levels F of the production basis (Rb87 F = 1, 2); a TrappedTable serves no other count
+EQUAL_RATES_RTOL = 1e-6  # relative difference below which two rates count as one: above float32 rounding (6e-8), a tenth of nonlocal_chi.SOLVE_TOLERANCE; unequal trapping rates of the two ground F move the slab's chi by about a quarter of their difference (12 % at 5e5 and 1e6 s^-1, 2026-12-28)
 TRAPPED_READOUTS = 4  # readout tables of a TrappedSlice: chi's, the decay, the uptake and the trapping excitation
 LASER_FACTOR = 1.0  # excitation rate = LASER_FACTOR * Omega * Im sum mu_ge rho_eg; from H = ... - (Omega / 2) d (liouvillian.py:9-26): d Tr(P_e rho)/dt = -i Tr(P_e [H, rho]) = i (Omega / 2) (conj(S) - S) = Omega Im S, S = sum mu_ge rho_eg
 TRAPPING_BATCH_CLASSES = 512  # (rate pair, Doppler class) items eliminated per batch of build_trapped_table: a power of two, the class count all_class_factors compiles for
@@ -302,6 +303,8 @@ class PumpingTable:
         local_rate: Gamma_loc, s^-1; 0 when transport replaces transit.
         speed: Most probable speed u = sqrt(2 k_B T / m), m/s.
         spin_exchange_rate: R_SE in the generator, s^-1.
+        fixed_trapping: rates.trapping of the build, s^-1: one rate per ground F, (n_F,), or
+            the one rate of every F, (1,).
         temperature: Cell temperature, K.
         detuning: Lab detuning from detuning_reference, Hz.
         detuning_reference: Name of the absolute reference of the detuning.
@@ -330,6 +333,7 @@ class PumpingTable:
     local_rate: float
     speed: float
     spin_exchange_rate: float
+    fixed_trapping: np.ndarray
     temperature: float
     detuning: float
     detuning_reference: str
@@ -1029,8 +1033,8 @@ def build_pumping_table(
 
     Raises:
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
-            arguments or a thermal source off the ground populations, or on a negative or NaN
-            rates.trapping, if a transfer rate is set with transfer_field None
+            arguments, a thermal source off the ground populations, a negative
+            rates.trapping or a rate that is not finite, if a transfer rate is set with transfer_field None
             (check_transfer_switch), or if rates.transfer_field is set and the basis has no
             transfer terms on the line.
         RuntimeError: If a tier-1 excitation-transfer fixed point did not converge.
@@ -1123,6 +1127,7 @@ def _pumping_table(
     check_transfer_switch(rates)
     _check_trapping(rates, 0.0)
     rates = rates._replace(transit=jnp.asarray(local_rate))
+    _check_finite(rates)
     sup = _superoperators(basis, rates.fine_structure is not None)
     velocities, weights = _velocity_mesh(
         n_velocity,
@@ -1193,6 +1198,7 @@ def _pumping_table(
         local_rate=local_rate,
         speed=float(most_probable_speed(temperature, basis.mass)),
         spin_exchange_rate=float(rates.ground_relaxation),
+        fixed_trapping=np.atleast_1d(np.asarray(rates.trapping, dtype=float)),
         temperature=temperature,
         detuning=detuning,
         detuning_reference=detuning_reference,
@@ -1591,6 +1597,17 @@ def _two_beam_detunings(
     return detuning, delta
 
 
+class _PlainRates(NamedTuple):
+    """The first fields of Rates as floats: hashable, and part of the cache key."""
+
+    density: float
+    self_broadening: float
+    transit: float
+    ground_relaxation: float
+    doppler_width: float
+    trapping: float
+
+
 class _TwoBeamSettings(NamedTuple):
     """build_two_beam_table's arguments as plain floats: hashable, and the cache key."""
 
@@ -1602,7 +1619,7 @@ class _TwoBeamSettings(NamedTuple):
     defect_range: tuple[float, float]
     points_per_decade: int
     n_velocity: int | None
-    spin_exchange_cross_section: float
+    rates: tuple[_PlainRates, ...]
 
 
 def build_two_beam_table(
@@ -1612,7 +1629,8 @@ def build_two_beam_table(
     *,
     basis: Basis | None = None,
     local_rate: float = 0.0,
-    spin_exchange_cross_section: float = SPIN_EXCHANGE_CROSS_SECTION,
+    rates: Mapping[str, Rates] | None = None,
+    spin_exchange_cross_section: float | None = None,
     fluid_range: tuple[float, float] = (FLUID_INTENSITY_MIN, INTENSITY_MAX),
     defect_range: tuple[float, float] = (DEFECT_INTENSITY_MIN, DEFECT_INTENSITY_MAX),
     points_per_decade: int = TWO_BEAM_POINTS_PER_DECADE,
@@ -1622,8 +1640,7 @@ def build_two_beam_table(
     """Tabulate the local pumping of a D2 fluid beam and a D1 defect beam on an (I_f, I_d) grid.
 
     Each axis is [0] + a log grid. Both beams are co-propagating with crossed linear
-    polarisations (TWO_BEAM_POLARISATION); the rates are collision_rates of each line with
-    Gamma_t replaced by local_rate, as build_pumping_table.
+    polarisations (TWO_BEAM_POLARISATION).
 
     Without basis, the table is cached on the arguments, the collision rates and
     alkalichi's code (disk_cache.code_digest): the TWO_BEAM_CACHE_SIZE latest in memory,
@@ -1638,8 +1655,14 @@ def build_two_beam_table(
         basis: Rb87 D1 + D2 basis; defaults to the Zeeman one. A hyperfine basis keeps the
             populations of F = 1 and F = 2 only.
         local_rate: Gamma_loc, s^-1: relaxation to thermal of every coordinate.
-        spin_exchange_cross_section: sigma_SE, m^2, of R_SE in the generator;
-            SPIN_EXCHANGE_CROSS_SECTION by default.
+        rates: Rates of the cell on each of TWO_BEAM_LINES, as build_pumping_table's rates;
+            defaults to collision_rates at temperature. Their transit is always replaced by
+            local_rate. rates[line]._replace(trapping=R_trap) gives a fixed radiation-trapping
+            rate of that line, the same on both ground F;
+            collision_rates(..., isotope_fraction=eta) gives a natural-abundance or enriched
+            cell (the table does not record eta).
+        spin_exchange_cross_section: sigma_SE, m^2, of R_SE in the generator, without rates
+            (which hold R_SE); None (default) is SPIN_EXCHANGE_CROSS_SECTION.
         fluid_range: Lowest positive and highest fluid node, W/m^2; above it is clamped.
         defect_range: The same for the defect.
         points_per_decade: Nodes per decade on both axes.
@@ -1660,11 +1683,14 @@ def build_two_beam_table(
 
     Raises:
         ValueError: On a non-positive temperature, a non-finite detuning, invalid node
-            arguments, a non-positive or non-finite spin_exchange_cross_section, or a
-            basis without both lines.
+            arguments, a non-positive or non-finite spin_exchange_cross_section, a
+            basis without both lines, or rates that _two_beam_rates refuses.
+        NotImplementedError: If rates carry the excitation transfer or the fine structure
+            (check_no_transfer).
     """
     _check_cell(temperature, fluid_detuning)
     _check_cell(temperature, defect_detuning)
+    pair = _two_beam_basis(basis)
     settings = _TwoBeamSettings(
         float(temperature),
         float(fluid_detuning),
@@ -1674,61 +1700,129 @@ def build_two_beam_table(
         (float(defect_range[0]), float(defect_range[1])),
         points_per_decade,
         n_velocity,
-        float(spin_exchange_cross_section),
+        _two_beam_rates(
+            pair, temperature, local_rate, rates, spin_exchange_cross_section
+        ),
     )
     if basis is None and cache:
-        rates = _two_beam_rates(
-            _two_beam_basis(None),
-            settings.temperature,
-            settings.local_rate,
-            settings.spin_exchange_cross_section,
-        )
-        return _cached_two_beam_table(
-            settings,
-            tuple(
-                float(value)
-                for line in TWO_BEAM_LINES
-                for value in jax.tree.leaves(
-                    rates[line]
-                )  # None (transfer off) is no leaf
-            ),
-        )
+        return _cached_two_beam_table(settings)
     else:
-        return _solve_two_beam_table(_two_beam_basis(basis), settings)
+        return _solve_two_beam_table(pair, settings)
 
 
 def _two_beam_rates(
     basis: Basis,
     temperature: float,
     local_rate: float,
-    spin_exchange_cross_section: float,
-) -> dict[str, Rates]:
-    """collision_rates of each line of TWO_BEAM_LINES, Gamma_t replaced by local_rate.
+    rates: Mapping[str, Rates] | None,
+    spin_exchange_cross_section: float | None,
+) -> tuple[_PlainRates, ...]:
+    """The Rates of TWO_BEAM_LINES as plain numbers, Gamma_t replaced by local_rate.
 
     Raises:
-        NotImplementedError: If collision_rates returns the excitation transfer (check_no_transfer).
+        ValueError: If rates come with a spin_exchange_cross_section, are not on
+            TWO_BEAM_LINES (_check_lines), differ in the density or R_SE of their one cell, or
+            as _plain_rates.
+        NotImplementedError: If rates carry the excitation transfer or the fine structure.
     """
-    rates = {
-        line: collision_rates(
-            basis,
-            line,
-            temperature,
-            WAIST_FOR_RATES,
-            spin_exchange_cross_section=spin_exchange_cross_section,
-        )._replace(transit=jnp.asarray(local_rate))
-        for line in TWO_BEAM_LINES
+    _check_lines(rates)
+    if rates is None:
+        cross_section = (
+            SPIN_EXCHANGE_CROSS_SECTION
+            if spin_exchange_cross_section is None
+            else spin_exchange_cross_section
+        )
+        rates = {
+            line: collision_rates(
+                basis,
+                line,
+                temperature,
+                WAIST_FOR_RATES,
+                spin_exchange_cross_section=cross_section,
+            )
+            for line in TWO_BEAM_LINES
+        }
+    elif spin_exchange_cross_section is not None:
+        raise ValueError(
+            "rates hold R_SE already: give spin_exchange_cross_section to collision_rates"
+        )
+    plain = tuple(_plain_rates(rates[line], local_rate) for line in TWO_BEAM_LINES)
+    for name in ("density", "ground_relaxation"):
+        values = [getattr(line_rates, name) for line_rates in plain]
+        if not np.allclose(values, values[0], rtol=EQUAL_RATES_RTOL, atol=0):
+            raise ValueError(
+                f"both beams cross one cell: the {name} of {TWO_BEAM_LINES} differ, {values}"
+            )
+    return plain
+
+
+def _check_lines(rates: Mapping[str, Rates] | None) -> None:
+    """Raise ValueError unless rates is None or a mapping with the Rates of each of TWO_BEAM_LINES."""
+    lines = set(rates) if isinstance(rates, Mapping) else None
+    if rates is not None and lines != set(TWO_BEAM_LINES):
+        raise ValueError(
+            f"need the rates of the lines {TWO_BEAM_LINES}, one Rates for each in a mapping, "
+            f"got {lines or type(rates).__name__}"
+        )
+
+
+def _check_finite(rates: Rates | _PlainRates) -> None:
+    """Raise ValueError if a field of rates is not finite: its table would be all NaN."""
+    for name, value in rates._asdict().items():
+        if value is not None and not np.all(np.isfinite(value)):
+            raise ValueError(f"need finite rates, got {name} = {value}")
+
+
+def check_equal_trapping(trapping: np.ndarray) -> None:
+    """Raise ValueError unless the fixed trapping rates of the ground F, s^-1, are one rate within EQUAL_RATES_RTOL."""
+    if not np.allclose(trapping, trapping[0], rtol=EQUAL_RATES_RTOL, atol=0):
+        raise ValueError(
+            f"a fixed trapping rate must be the same on both ground F, got {trapping} s^-1: "
+            "unequal ones pump the dark cell, which the slab solve takes as thermal. "
+            "build_trapped_table and build_two_beam_trapped_table close a rate for each F"
+        )
+
+
+def _plain_rates(rates: Rates, local_rate: float) -> _PlainRates:
+    """The rates of one line of the two-beam table, transit replaced by local_rate.
+
+    Raises:
+        ValueError: On a transfer rate without transfer_field, a rate that is not finite, or
+            a trapping rate that is negative, not a scalar or one per ground F, or not the
+            same on both (check_equal_trapping).
+        NotImplementedError: If the rates carry the excitation transfer or the fine structure.
+    """
+    check_transfer_switch(rates)
+    check_no_transfer(rates, "the two-beam table")
+    _check_trapping(rates, 0.0)
+    trapping = np.broadcast_to(
+        np.asarray(rates.trapping, dtype=float), (TRAPPED_GROUND_COUNT,)
+    )
+    check_equal_trapping(trapping)
+    plain = _PlainRates(
+        float(rates.density),
+        float(rates.self_broadening),
+        float(local_rate),
+        float(rates.ground_relaxation),
+        float(rates.doppler_width),
+        float(trapping[0]),
+    )
+    _check_finite(plain)
+    return plain
+
+
+def _line_rates(rates: tuple[_PlainRates, ...]) -> dict[str, Rates]:
+    """The _two_beam_rates by line, as arrays."""
+    return {
+        line: Rates(*map(jnp.asarray, plain))
+        for line, plain in zip(TWO_BEAM_LINES, rates, strict=True)
     }
-    for line_rates in rates.values():
-        check_no_transfer(line_rates, "build_two_beam_table")
-    return rates
 
 
 @functools.lru_cache(maxsize=TWO_BEAM_CACHE_SIZE)
-def _cached_two_beam_table(
-    settings: _TwoBeamSettings, rate_values: tuple[float, ...]
-) -> TwoBeamTable:
+def _cached_two_beam_table(settings: _TwoBeamSettings) -> TwoBeamTable:
     """_solve_two_beam_table on the default basis: from memory, else the disk cache, else built and stored; its arrays are read-only."""
-    stem = disk_cache.key(TWO_BEAM_CACHE_PREFIX, settings, rate_values)
+    stem = disk_cache.key(TWO_BEAM_CACHE_PREFIX, settings)
     table = disk_cache.load(stem)
     if not isinstance(table, TwoBeamTable):
         table = disk_cache.store(
@@ -1742,12 +1836,7 @@ def _cached_two_beam_table(
 
 def _solve_two_beam_table(basis: Basis, settings: _TwoBeamSettings) -> TwoBeamTable:
     """The TwoBeamTable of settings on basis (build_two_beam_table's computation)."""
-    rates = _two_beam_rates(
-        basis,
-        settings.temperature,
-        settings.local_rate,
-        settings.spin_exchange_cross_section,
-    )
+    rates = _line_rates(settings.rates)
     sup = build_superoperators(basis, polarisation=TWO_BEAM_POLARISATION)
     split = _two_beam_split(basis, sup, rates)
     mesh = _two_beam_mesh(basis, settings, rates, sup, split)
@@ -2383,8 +2472,9 @@ def build_trapped_table(
 
     Raises:
         ValueError: If the basis has other than two ground F, if the split at the trapping rates
-            fails or reduces differently from the R = 0 table (_trapped_split), or if a transfer
-            rate is set with transfer_field None (check_transfer_switch).
+            fails or reduces differently from the R = 0 table (_trapped_split), if a transfer
+            rate is set with transfer_field None (check_transfer_switch), or if rates.trapping
+            is not 0 (the closure sets it).
         NotImplementedError: If rates.transfer_field is set
             (only the untrapped one-beam paths model the excitation transfer).
     """
@@ -2397,6 +2487,7 @@ def build_trapped_table(
     )
     check_transfer_switch(base)
     check_no_transfer(base, "build_trapped_table")
+    _check_no_fixed_trapping(base, "build_trapped_table")
     local_rate = kwargs.get(
         "local_rate", 0.0
     )  # build_pumping_table replaces transit by it, so do the rows
@@ -2504,6 +2595,16 @@ def _corrections(values: np.ndarray, count: int) -> np.ndarray:
     """_by_pair of values minus their pair (0, 0), subtracted in place: exactly 0 there."""
     values -= values[:, :1].copy()
     return _by_pair(values, count)
+
+
+def _check_no_fixed_trapping(rates: Rates, where: str) -> None:
+    """Raise ValueError if rates.trapping is not 0: the closure of a trapped table sets the trapping rates."""
+    if np.any(np.asarray(rates.trapping) != 0):
+        raise ValueError(
+            f"{where} tabulates the trapping rates that the closure finds: rates.trapping "
+            f"must be 0, got {rates.trapping} s^-1. For a fixed rate, build the table "
+            "without trapping (build_pumping_table, build_two_beam_table)"
+        )
 
 
 def _check_trapping_rates(rates: np.ndarray, rate_max: float, line: str = "") -> None:
@@ -3089,7 +3190,9 @@ def build_two_beam_trapped_table(
         The TwoBeamTrappedTable.
 
     Raises:
-        ValueError: As build_two_beam_table, on a rate_max that is not positive and finite, or as _trapping_split.
+        ValueError: As build_two_beam_table, on a rate_max that is not positive and finite, on
+            a nonzero rates[line].trapping (the closure sets it), or as _trapping_split.
+        NotImplementedError: As build_two_beam_table.
     """
     largest = tuple(float(rate) for rate in rate_max)
     if len(largest) != len(TWO_BEAM_LINES) or not all(
@@ -3098,16 +3201,21 @@ def build_two_beam_trapped_table(
         raise ValueError(
             f"rate_max needs one positive rate for each of {TWO_BEAM_LINES}, got {rate_max}"
         )
+    _check_lines(kwargs.get("rates"))
+    for line_rates in (kwargs.get("rates") or {}).values():
+        _check_no_fixed_trapping(line_rates, "build_two_beam_trapped_table")
     table = build_two_beam_table(temperature, fluid_detuning, defect_detuning, **kwargs)
     basis = _two_beam_basis(kwargs.get("basis"))
-    rates = _two_beam_rates(
+    plain = _two_beam_rates(
         basis,
         table.temperature,
         table.local_rate,
-        float(kwargs.get("spin_exchange_cross_section", SPIN_EXCHANGE_CROSS_SECTION)),
+        kwargs.get("rates"),
+        kwargs.get("spin_exchange_cross_section"),
     )
+    rates = _line_rates(plain)
     cached = kwargs.get("basis") is None and kwargs.get("cache", True)
-    stem = _changes_key(table, rates, largest)
+    stem = _changes_key(table, plain, largest)
     changes = disk_cache.load(stem) if cached else None
     if not isinstance(changes, _TwoBeamChanges):
         changes = _solve_changes(table, basis, rates, largest)
@@ -3118,21 +3226,16 @@ def build_two_beam_trapped_table(
 
 
 def _changes_key(
-    table: TwoBeamTable, rates: Mapping, rate_max: tuple[float, ...]
+    table: TwoBeamTable, rates: tuple[_PlainRates, ...], rate_max: tuple[float, ...]
 ) -> str:
     """disk_cache.key of the changes of table with the trapping rates, on its axes and collision rates."""
     axes = (table.fluid_intensities, table.defect_intensities, table.velocities)
-    values = [
-        float(value)
-        for line in TWO_BEAM_LINES
-        for value in jax.tree.leaves(rates[line])
-    ]
     return disk_cache.key(
         TRAPPED_CACHE_PREFIX,
         table.temperature,
         tuple(table.detuning.items()),
         rate_max,
-        values,
+        rates,
         [axis.tobytes() for axis in axes],
     )
 

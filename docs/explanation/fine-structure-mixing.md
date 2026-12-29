@@ -240,4 +240,7 @@ light bleaches and pumps where the beam itself does nothing.
   one beam (`nonlocal_medium(..., trapping=...)`, {doc}`radiation-trapping`) and of both lines
   of a two-beam slab (`two_beam_medium(..., trapping=...)`) without the mixing: each line's
   light is trapped on its own; and the pole method of the native
-  solver refuses a trapping rate.
+  solver refuses a trapping rate. `build_two_beam_table` refuses rates with the mixing
+  (`NotImplementedError`): without trapping it moves the phase of either line over 200 mm by at
+  most 2 rad of 930 on the axis, at 150 °C and -3.64 / +2.50 GHz, 5 W and defects to
+  2.5 × 10⁷ W/m² (tier 1).

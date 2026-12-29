@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import functools
 import itertools
@@ -1012,7 +1013,7 @@ def _direct_two_beam(trapped, rates):
         ),
         pumping.TWO_BEAM_POINTS_PER_DECADE,
         table.n_velocity,
-        pumping.SPIN_EXCHANGE_CROSS_SECTION,
+        (),  # _two_beam_table_on takes at_rates
     )
     split = pumping._two_beam_split(basis, sup, at_rates)
     mesh = (table.velocities, table.weights)
@@ -1357,6 +1358,46 @@ def test_trapped_table_keeps_the_rates_of_its_solve():
     assert float(small.collision.self_broadening) == float(natural.self_broadening)
     assert float(small.collision.transit) == BALANCE_LOCAL_RATE
     assert not np.any(np.asarray(small.collision.trapping))
+
+
+@pytest.mark.parametrize("transfer", [False, True])
+@pytest.mark.parametrize(
+    ("trapping", "expectation"),
+    [
+        (1e5, contextlib.nullcontext()),
+        ((1e6, np.nextafter(1e6, 2e6)), contextlib.nullcontext()),
+        ((1e6, 1.01e6), pytest.raises(ValueError, match="same on both ground F")),
+    ],
+)
+def test_a_slab_refuses_unequal_fixed_trapping_rates(trapping, expectation, transfer):
+    """Unequal rates on F = 1 and 2 pump the dark cell, which the slab solve takes as thermal; equal ones do not."""
+    rates = collision_rates(BASIS, "D2", TEMPERATURE, WAIST, transfer=transfer)
+    table = build_pumping_table(
+        TEMPERATURE,
+        DETUNING,
+        rates=rates._replace(trapping=jnp.asarray(trapping)),
+        points_per_decade=1,
+        n_velocity=3,
+    )
+    x = np.linspace(-CELL_RADIUS, CELL_RADIUS, 16)
+    with expectation:
+        nonlocal_medium(plane_grid(x, x, CELL_RADIUS), table, default_transport(table))
+
+
+@pytest.mark.parametrize("name", ["self_broadening", "ground_relaxation", "trapping"])
+def test_pumping_table_refuses_rates_that_are_not_finite(name):
+    """Such rates would give an all-NaN table."""
+    with pytest.raises(ValueError, match=f"finite rates, got {name}"):
+        build_pumping_table(
+            TEMPERATURE, DETUNING, rates=RATES._replace(**{name: math.inf})
+        )
+
+
+def test_trapped_table_refuses_a_fixed_rate():
+    """The closure sets the trapping rates: a fixed one is refused, not replaced by 0."""
+    rates = collision_rates(production_basis(), "D2", TEMPERATURE, WAIST_FOR_RATES)
+    with pytest.raises(ValueError, match=r"rates\.trapping must be 0"):
+        build_trapped_table(TEMPERATURE, DETUNING, rates=rates._replace(trapping=1e6))
 
 
 def test_trapped_slice_rejects_rates_above_the_cap(trapped):

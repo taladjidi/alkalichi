@@ -24,7 +24,6 @@ from alkalichi.nonlocal_chi import (
 )
 from alkalichi.pumping import (
     build_pumping_table,
-    build_two_beam_table,
     contract_transfer,
     production_basis,
 )
@@ -412,8 +411,8 @@ def test_transfer_closure_limit_raises(monkeypatch):
         chi_map(medium, beam(SLAB_GRID), method="jax")
 
 
-def test_transfer_refusals(monkeypatch):
-    """Trapping, fine intensities and two-beam tables refuse the transfer, naming the opt-out."""
+def test_transfer_refusals():
+    """Trapping and fine intensities refuse the transfer, naming the opt-out (two beams: tests/test_two_beam_table.py)."""
     table = transfer_table()
     transport = default_transport(table)
     with pytest.raises(NotImplementedError, match=r"transfer=False"):
@@ -421,8 +420,3 @@ def test_transfer_refusals(monkeypatch):
     medium = nonlocal_medium(SLAB_GRID, table, transport)
     with pytest.raises(NotImplementedError, match=r"transfer=False"):
         chi_map(medium, np.zeros(2 * SLAB_GRID.r.size), method="jax")
-    monkeypatch.setattr(
-        pumping, "collision_rates", functools.partial(collision_rates, transfer=True)
-    )
-    with pytest.raises(NotImplementedError, match=r"transfer=False"):
-        build_two_beam_table(TEMPERATURE, DETUNING, DETUNING, cache=False)

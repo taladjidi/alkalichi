@@ -459,7 +459,8 @@ second transport, carried by photons, whose kernel has no single length and reac
 `build_pumping_table(..., rates=rates._replace(trapping=R))` adds a fixed trapping rate
 $R_\mathrm{trap}$ ({doc}`obe`) to the local generator $S$ at every node, so the same rate
 acts at every pixel and every intensity of the slab, and nothing ties it to the
-fluorescence. `nonlocal_medium(..., trapping=trapped_table)`, with the table of
+fluorescence. It must be the same on both ground $F$: unequal rates pump the dark cell, which
+the slab solve takes as thermal, and `nonlocal_medium` raises `ValueError`. `nonlocal_medium(..., trapping=trapped_table)`, with the table of
 `pumping.build_trapped_table`, closes the rates $R_F(r)$ of each slab on a photon solve
 next to $G$, whose absorption $k(\nu)$ follows the transported populations
 ([Fed back into tier 1](radiation-trapping.md#fed-back-into-tier-1), "In tier 2";

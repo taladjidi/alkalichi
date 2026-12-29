@@ -219,7 +219,9 @@ Tier 2 closes the mean fields on each slab: {func}`~alkalichi.pumping.build_pump
 linearises the table about the tier-1 fields, and {func}`~alkalichi.nonlocal_chi.chi_map` solves
 them at every pixel inside the cell, with every method on plane and radial grids. The two-beam
 table, the trapping closure, the trajectory tier and the reference beam raise
-`NotImplementedError` when `transfer_field` is set.
+`NotImplementedError` when `transfer_field` is set. For two beams the kernel is not enough: it has
+no 5P₁/₂ partner and no D1 line, which a strong D1 beam fills
+({doc}`../reference/approximations`).
 
 ```{code-cell} python
 transfer = collision_rates(production_basis(), "D2", common["temperature"], common["waist"], transfer=True)

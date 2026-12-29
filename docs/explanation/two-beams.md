@@ -470,13 +470,12 @@ F = 2 ([The local limit](radiation-trapping.md#the-local-limit)) and moves the p
 the defect reads. Fine-structure mixing, which would turn D2 light into D1 light, is left out
 ([What is left out](radiation-trapping.md#what-is-left-out)).
 
-The tables and the results of this page have no trapped light.
-{func}`~alkalichi.pumping.build_two_beam_table` takes the
-{func}`~alkalichi.susceptibility.collision_rates` of each line, whose trapping rate is 0,
-and has no argument to change it; the slaving check under **Accuracy** passes
-`trapping=jnp.zeros(2)` because the full Liouvillian it is compared with is built without
-trapping. Setting both rates in {func}`~alkalichi.pumping.two_beam_pumping` gives the slow
-generator, readouts and trace of one class at fixed rates.
+The tables and the results of this page have no trapped light:
+{func}`~alkalichi.pumping.build_two_beam_table` takes by default the
+{func}`~alkalichi.susceptibility.collision_rates` of each line, whose trapping rate is 0. The
+slaving check under **Accuracy** passes `trapping=jnp.zeros(2)` because the full Liouvillian it
+is compared with is built without trapping. A fixed rate on either line goes
+in the `rates` argument of the table, as with one beam ({doc}`../how-to/two-beams`).
 
 To close the rates on the fluorescence of both beams, tabulate them with
 {func}`~alkalichi.pumping.build_two_beam_trapped_table` and give the table to

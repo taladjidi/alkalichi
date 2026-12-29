@@ -37,8 +37,10 @@ from alkalichi.pumping import (
     TWO_BEAM_LINES,
     TWO_BEAM_POLARISATION,
     TWO_BEAM_REFERENCES,
+    WAIST_FOR_RATES,
     build_pumping_table,
     build_two_beam_table,
+    build_two_beam_trapped_table,
     ground_block_indices,
     interpolate_grid,
     interpolate_rows,
@@ -51,7 +53,15 @@ from alkalichi.slab import (
     Transport,
     _intensity_sum,
 )
-from alkalichi.susceptibility import collision_rates, core_detuning
+from alkalichi.steady import Drive, assemble_drives, steady_state
+from alkalichi.susceptibility import (
+    Rates,
+    chi_prefactor,
+    collision_rates,
+    core_detuning,
+    rabi_frequency,
+    velocity_class_drives,
+)
 from alkalichi.table import doppler_tolerance
 from conftest import (
     CHI_SLACK,
@@ -75,6 +85,24 @@ from conftest import (
 
 NODES = (1e3, 1e6)  # W/m^2; both axes, 1 node per decade
 CROSS_SECTION_FACTOR = 2  # sigma_SE scaling of the cache-key test
+FIXED_TRAPPING = {
+    "D2": 5e7,
+    "D1": 1.5e7,
+}  # s^-1; near the closed rates at 150 C, -3.6 / +2.5 GHz, 5 W, 60 um defect
+CHANGED_RATES = {
+    "trapping": 2.0,
+    "self_broadening": 1.5,
+    "doppler_width": 1.1,
+    "ground_relaxation": 3.0,
+}  # factor on the rate of both lines in the tier-one comparison
+SEEN_SHARE = (
+    1e-9  # of chi; least effect of a CHANGED_RATES factor, far above TIER_ONE_RTOL
+)
+TIER_ONE_VELOCITY = 9  # Doppler nodes; the outer two of N_VELOCITY weigh too little to see the Doppler width
+TIER_ONE_RTOL = (
+    1e-12  # relative; table against full Liouvillian, 2e-15 measured (M3 Max)
+)
+FRACTION_RTOL = 1e-14  # relative; chi is linear in the density, rounding only
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 NEAR_RESONANCE = (-2.5e9, 2e9)  # Hz from F2_F3p and D1_F2_F2p
 MESH_DEFECT = (1e3, 3e7)  # W/m^2; up to build_two_beam_table's default top
@@ -167,55 +195,82 @@ TABLE = build_two_beam_table(
     points_per_decade=1,
     n_velocity=N_VELOCITY,
 )
-MIXED = build_two_beam_table(
-    TEMPERATURE,
-    FLUID_DETUNING,
-    DEFECT_DETUNING,
-    local_rate=LOCAL_RATE,
-    fluid_range=MIXED_FLUID,
-    defect_range=MIXED_DEFECT,
-    points_per_decade=1,
-    n_velocity=N_VELOCITY,
-)
-ONE_BEAM = {
-    "D2": build_pumping_table(
+
+
+def _cell_rates(trapping=None, **kwargs):
+    """collision_rates of both lines of the cell (kwargs), with trapping[line] on each line of trapping."""
+    pair = build_basis("Rb87", ("D1", "D2"), "zeeman")
+    rates = {
+        line: collision_rates(pair, line, TEMPERATURE, WAIST_FOR_RATES, **kwargs)
+        for line in TWO_BEAM_LINES
+    }
+    fixed = trapping or {}
+    return rates | {
+        line: rates[line]._replace(trapping=jnp.asarray(fixed[line])) for line in fixed
+    }
+
+
+def _mixed_table(*, n_velocity=N_VELOCITY, **kwargs):
+    """The table of the plane and radial slab comparisons, with extra keywords."""
+    return build_two_beam_table(
         TEMPERATURE,
         FLUID_DETUNING,
-        intensity_min=NODES[0],
-        intensity_max=NODES[1],
-        points_per_decade=1,
-        n_velocity=N_VELOCITY,
-    ),
-    "D1": build_pumping_table(
-        TEMPERATURE,
         DEFECT_DETUNING,
-        basis=build_basis("Rb87", ("D1",), "zeeman"),
-        detuning_reference=TWO_BEAM_REFERENCES["D1"],
+        local_rate=LOCAL_RATE,
+        fluid_range=MIXED_FLUID,
+        defect_range=MIXED_DEFECT,
+        points_per_decade=1,
+        n_velocity=n_velocity,
+        **kwargs,
+    )
+
+
+MIXED = _mixed_table()
+MIXED_TRAPPED = _mixed_table(rates=_cell_rates(FIXED_TRAPPING))
+
+
+def _one_beam_table(line, rates=None):
+    """The one-beam table of line on TABLE's nodes and classes."""
+    detuning = FLUID_DETUNING if line == "D2" else DEFECT_DETUNING
+    return build_pumping_table(
+        TEMPERATURE,
+        detuning,
+        basis=build_basis("Rb87", (line,), "zeeman"),
+        detuning_reference=TWO_BEAM_REFERENCES[line],
+        rates=rates,
         intensity_min=NODES[0],
         intensity_max=NODES[1],
         points_per_decade=1,
         n_velocity=N_VELOCITY,
-    ),
-}
+    )
+
+
+ONE_BEAM = {line: _one_beam_table(line) for line in TWO_BEAM_LINES}
 
 
 def _radius():
     return np.asarray(RADIAL.radius())[: RADIAL.window_shape()[0]]
 
 
+@pytest.mark.parametrize("trapped", [False, True])
 @pytest.mark.parametrize("line", TWO_BEAM_LINES)
-def test_each_beam_alone_is_the_one_beam_map(line):
-    """D2 along x drives populations and Delta m = 2, 4 coherences: the rotated one-beam map."""
+def test_each_beam_alone_is_the_one_beam_map(line, trapped):
+    """D2 along x drives populations and Delta m = 2, 4 coherences: the rotated one-beam map, also at a fixed trapping rate of the line."""
+    if trapped:
+        rates = _cell_rates({line: FIXED_TRAPPING[line]})
+        table, lone = _small_table(rates=rates), _one_beam_table(line, rates[line])
+    else:
+        table, lone = TABLE, ONE_BEAM[line]
     radius = _radius()
     beam = gaussian(radius, *(FLUID_BEAM if line == "D2" else DEFECT_BEAM))
     dark = np.zeros_like(beam)
     maps = (beam, dark) if line == "D2" else (dark, beam)
     transport = Transport(TABLE.speed, TABLE.spin_exchange_rate, CELL_RADIUS)
     chi, _ = chi_maps(
-        two_beam_medium(RADIAL, TABLE, transport), *maps, tolerance=SOLVE_TOLERANCE
+        two_beam_medium(RADIAL, table, transport), *maps, tolerance=SOLVE_TOLERANCE
     )
     expected, _ = chi_map(
-        nonlocal_medium(RADIAL, ONE_BEAM[line], transport),
+        nonlocal_medium(RADIAL, lone, transport),
         beam,
         tolerance=SOLVE_TOLERANCE,
     )
@@ -460,6 +515,81 @@ def test_both_beams_off_node_are_the_local_solve():
         )
 
 
+def _tier_one(rates, fluid, defect):
+    """Chi of both lines from the steady state of the full Liouvillian of each class, Gamma_t = LOCAL_RATE."""
+    pair = build_basis("Rb87", ("D1", "D2"), "zeeman")
+    sup = build_superoperators(pair, polarisation=TWO_BEAM_POLARISATION)
+    detuning = {"D2": FLUID_DETUNING, "D1": DEFECT_DETUNING}
+    rabi = {
+        line: float(rabi_frequency(intensity, pair.reduced_dipole[line]))
+        for line, intensity in zip(TWO_BEAM_LINES, (fluid, defect), strict=True)
+    }
+    drives = [
+        Drive(
+            line,
+            core_detuning(pair, detuning[line], TWO_BEAM_REFERENCES[line]),
+            rabi[line],
+            rates[line].self_broadening,
+            rates[line].trapping,
+        )
+        for line in TWO_BEAM_LINES
+    ]
+    widths = {line: rates[line].doppler_width for line in TWO_BEAM_LINES}
+    total = dict.fromkeys(TWO_BEAM_LINES, 0j)
+    for x, weight in zip(*doppler.doppler_mesh(TIER_ONE_VELOCITY), strict=True):
+        shifted = velocity_class_drives(drives, widths, x)
+        state = steady_state(
+            assemble_drives(sup, shifted, LOCAL_RATE, rates["D2"].ground_relaxation),
+            LOCAL_RATE * sup.thermal,
+            sup.trace_row,
+        )
+        for line in TWO_BEAM_LINES:
+            scale = chi_prefactor(rates[line].density, pair.reduced_dipole[line])
+            total[line] += complex(
+                weight * scale * (sup.readout[line] @ state) / rabi[line]
+            )
+    return total
+
+
+@pytest.mark.parametrize(("name", "factor"), CHANGED_RATES.items())
+def test_changed_rates_of_both_lines_are_tier_one(name, factor):
+    """Both beams on a node, uniform, no transport: the table with a rate of each line changed has the chi of the full Liouvillian with the same rates, fixed trapping included."""
+    beams = MIXED_FLUID[1], MIXED_DEFECT[1]
+    before = _cell_rates(FIXED_TRAPPING)
+    rates = {
+        line: old._replace(**{name: factor * getattr(old, name)})
+        for line, old in before.items()
+    }
+    expected, unchanged = _tier_one(rates, *beams), _tier_one(before, *beams)
+    table = _mixed_table(rates=rates, n_velocity=TIER_ONE_VELOCITY)
+    populations = _local_state(table, *beams)
+    for line in TWO_BEAM_LINES:
+        chi = _readout(table, line, *beams, populations)
+        assert abs(chi - expected[line]) <= TIER_ONE_RTOL * abs(expected[line])
+        assert abs(expected[line] - unchanged[line]) > SEEN_SHARE * abs(expected[line])
+
+
+def test_isotope_fraction_scales_chi_alone():
+    """A cell where eta of the atoms are 87Rb: chi is eta times the pure cell's, the pumping is unchanged."""
+    eta = RB87.abundance
+    natural = _small_table(rates=_cell_rates(isotope_fraction=eta))
+    assert np.array_equal(natural.generator, TABLE.generator)
+    for line in TWO_BEAM_LINES:
+        np.testing.assert_allclose(
+            natural.readout[line], eta * TABLE.readout[line], rtol=FRACTION_RTOL
+        )
+
+
+def test_default_rates_are_collision_rates(table_cache):
+    """The default rates passed by hand are the same table, whatever their transit."""
+    first = _small_table()
+    rates = {
+        line: line_rates._replace(transit=0.0)
+        for line, line_rates in _cell_rates().items()
+    }
+    assert _small_table(rates=rates) is first
+
+
 def test_interior_nodes_sit_at_their_intensities():
     """Off-diagonal nodes of MIXED equal diagonal nodes of a table built at those intensities."""
     corner = build_two_beam_table(
@@ -564,13 +694,13 @@ def test_trace_is_one_on_populations_and_zero_on_coherences_at_zero_local_rate()
     )
 
 
-def _two_beam_plane():
-    """A plane two-beam medium with a cell wall (MIXED) and its fluid and defect maps."""
+def _two_beam_plane(table=MIXED):
+    """A plane two-beam medium with a cell wall and its fluid and defect maps."""
     x = np.linspace(-PLANE_HALF_WIDTH, PLANE_HALF_WIDTH, NATIVE_POINTS)
     medium = two_beam_medium(
         plane_grid(x, x, CELL_RADIUS),
-        MIXED,
-        Transport(MIXED.speed, MIXED.spin_exchange_rate, CELL_RADIUS),
+        table,
+        Transport(table.speed, table.spin_exchange_rate, CELL_RADIUS),
     )
     r2 = x[:, None] ** 2 + x[None, :] ** 2
     fluid = NATIVE_FLUID[0] * np.exp(-2 * r2 / NATIVE_FLUID[1] ** 2)
@@ -581,10 +711,10 @@ def _two_beam_plane():
     return medium, fluid, defect
 
 
-def _two_beam_radial():
-    """A radial two-beam medium (MIXED on RADIAL) and its fluid and defect maps, both centred."""
+def _two_beam_radial(table=MIXED):
+    """A radial two-beam medium (on RADIAL) and its fluid and defect maps, both centred."""
     medium = two_beam_medium(
-        RADIAL, MIXED, Transport(MIXED.speed, MIXED.spin_exchange_rate, CELL_RADIUS)
+        RADIAL, table, Transport(table.speed, table.spin_exchange_rate, CELL_RADIUS)
     )
     r2 = RADIAL.r**2
     fluid = NATIVE_FLUID[0] * np.exp(-2 * r2 / NATIVE_FLUID[1] ** 2)
@@ -593,18 +723,19 @@ def _two_beam_radial():
 
 
 @needs_native
+@pytest.mark.parametrize("table", [MIXED, MIXED_TRAPPED], ids=["bare", "trapped"])
+@pytest.mark.parametrize("case", [_two_beam_plane, _two_beam_radial])
 @pytest.mark.parametrize(
-    ("method", "reference", "case"),
+    ("method", "reference"),
     [
-        ("native", "jax", _two_beam_plane),
-        ("native", "jax", _two_beam_radial),
-        pytest.param("cuda", "native", _two_beam_plane, marks=needs_cuda),
-        pytest.param("metal", "native", _two_beam_plane, marks=needs_metal),
+        ("native", "jax"),
+        pytest.param("cuda", "native", marks=needs_cuda),
+        pytest.param("metal", "native", marks=needs_metal),
     ],
 )
-def test_library_chi_maps_is_the_reference_solve(method, reference, case):
-    """A library's two-axis slab solves chi_maps' system: cold, and warm from the other's state."""
-    medium, fluid, defect = case()
+def test_library_chi_maps_is_the_reference_solve(method, reference, case, table):
+    """A library's two-axis slab solves chi_maps' system, also at fixed trapping rates: cold, and warm from the other's state."""
+    medium, fluid, defect = case(table)
     cold = {m: chi_maps(medium, fluid, defect, method=m) for m in (method, reference)}
     for _, state in cold.values():
         assert state.intensity_sums == (_intensity_sum(medium.grid, fluid, defect),)
@@ -1139,6 +1270,96 @@ def test_cache_key_follows_the_cross_section(table_cache):
     assert second.spin_exchange_rate == pytest.approx(
         CROSS_SECTION_FACTOR * first.spin_exchange_rate, rel=1e-12
     )
+
+
+@pytest.mark.parametrize("line", TWO_BEAM_LINES)
+def test_cache_key_follows_the_trapping_rate_of_each_line(table_cache, line):
+    """A trapping rate on either line is another table; the same one, scalar or per ground F, is a hit."""
+    first = _small_table()
+    trapped = _small_table(rates=_cell_rates({line: 1e6}))
+    assert table_cache.call_count == 2
+    assert not np.array_equal(first.generator, trapped.generator)
+    assert _small_table(rates=_cell_rates({line: [1e6, 1e6]})) is trapped
+
+
+def _with(line, **fields):
+    """_cell_rates with fields of the Rates of line replaced."""
+    rates = _cell_rates()
+    return rates | {line: rates[line]._replace(**fields)}
+
+
+@pytest.mark.parametrize(
+    ("rates", "error", "match"),
+    [
+        ({"D2": _cell_rates()["D2"]}, ValueError, "rates of the lines"),
+        (_cell_rates()["D2"], ValueError, r"'D2', 'D1'.*got Rates"),
+        (_with("D1", self_broadening=math.nan), ValueError, "finite rates"),
+        (_with("D2", trapping=math.inf), ValueError, "finite rates, got trapping"),
+        (_with("D1", density=1e18), ValueError, "one cell: the density"),
+        (_with("D1", ground_relaxation=0.0), ValueError, "the ground_relaxation"),
+        (_with("D1", trapping=-1.0), ValueError, "trapping >= 0"),
+        (_with("D2", trapping=math.nan), ValueError, "trapping >= 0"),
+        (_with("D2", trapping=jnp.zeros(3)), ValueError, "broadcast"),
+        (_with("D2", trapping=jnp.array([0.0, 1e6])), ValueError, "both ground F"),
+        (_with("D2", transfer_rates=1.0), ValueError, "transfer_field"),
+        (_cell_rates(transfer=True), NotImplementedError, "transfer=False"),
+        (
+            _with("D2", transfer_field=jnp.zeros(8), fine_structure=jnp.ones(2)),
+            NotImplementedError,
+            "fine_structure=False",
+        ),
+    ],
+)
+def test_rates_a_two_beam_table_cannot_hold_raise(rates, error, match):
+    """Rates of another cell, unphysical ones and the terms without a two-beam model are refused, never dropped."""
+    with pytest.raises(error, match=match):
+        _small_table(rates=rates)
+
+
+def test_rates_equal_but_for_rounding_are_one_cell():
+    """One ulp between the lines, or between the ground F, is no other cell."""
+    rates = _cell_rates()["D1"]
+    ulp = 1 + np.finfo(float).eps
+    near = _with(
+        "D1",
+        density=rates.density * ulp,
+        ground_relaxation=rates.ground_relaxation * ulp,
+        trapping=jnp.array([1e6, 1e6 * ulp]),
+    )
+    assert _small_table(rates=near).fluid_intensities.size
+
+
+def test_every_field_of_rates_is_kept_or_refused():
+    """A field added to Rates must reach the table or its refusals: the kept ones, then the transfer's (check_transfer_switch, check_no_transfer)."""
+    assert Rates._fields == (
+        *pumping._PlainRates._fields,
+        "transfer_rates",
+        "transfer_field",
+        "fine_structure",
+    )
+
+
+def test_rates_exclude_a_cross_section():
+    """R_SE has one source: sigma_SE beside rates is refused, not dropped."""
+    with pytest.raises(ValueError, match="rates hold R_SE"):
+        _small_table(
+            rates=_cell_rates(), spin_exchange_cross_section=SPIN_EXCHANGE_CROSS_SECTION
+        )
+
+
+@pytest.mark.parametrize(
+    ("rates", "match"),
+    [
+        (_cell_rates(FIXED_TRAPPING), r"rates\.trapping must be 0"),
+        (_cell_rates()["D2"], "rates of the lines"),
+    ],
+)
+def test_a_trapped_two_beam_table_refuses_rates_before_the_build(rates, match):
+    """The closure sets the trapping rates, so a fixed one is refused, as is one Rates for both lines."""
+    with pytest.raises(ValueError, match=match):
+        build_two_beam_trapped_table(
+            TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING, rates=rates
+        )
 
 
 @pytest.mark.parametrize("value", [0.0, -1e-18, math.inf, math.nan])

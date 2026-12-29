@@ -62,6 +62,39 @@ they are built in memory with a warning; keep the directory on a local disk. An 
 `ALKALICHI_CACHE_DIR` also builds in memory: 7.2 GB at the peak instead of 3.2 GB for 1813
 classes (120 °C, -1.5/+1.5 GHz, M3 Max).
 
+## Change the rates of the cell
+
+`rates=` takes the {class}`~alkalichi.susceptibility.Rates` of each line, with the meaning they
+have for one beam ({doc}`physics-terms`, {doc}`cell-parameters`): a natural-abundance cell, a
+fixed radiation-trapping rate, a rate rescaled or switched off. `local_rate` always replaces
+their `transit`. Both lines are in one cell, so their density and spin-exchange rate must be
+equal. A fixed trapping rate is the same on both ground F: unequal ones would pump the dark cell,
+which the transport takes as thermal, and raise `ValueError`; the closure below finds a rate for
+each F.
+
+```{code-cell} python
+from alkalichi.basis import build_basis
+from alkalichi.constants import ISOTOPES
+from alkalichi.pumping import TWO_BEAM_LINES, WAIST_FOR_RATES
+from alkalichi.susceptibility import collision_rates
+
+basis = build_basis("Rb87", ("D1", "D2"), "zeeman")
+rates = {
+    line: collision_rates(
+        basis, line, TEMPERATURE, WAIST_FOR_RATES, isotope_fraction=ISOTOPES["Rb87"].abundance
+    )
+    for line in TWO_BEAM_LINES
+}
+rates["D2"] = rates["D2"]._replace(trapping=5e7)  # s^-1
+natural = build_two_beam_table(
+    TEMPERATURE, FLUID_DETUNING, DEFECT_DETUNING, rates=rates, points_per_decade=2
+)
+```
+
+The excitation transfer and the fine-structure mixing of {doc}`physics-terms` have no two-beam
+model: `build_two_beam_table` raises `NotImplementedError` on rates that carry them
+({doc}`../reference/approximations` gives what is left out).
+
 ## Build the medium
 
 Describe the window with {func}`~alkalichi.ballistic.plane_grid`, take the transport of
@@ -134,7 +167,8 @@ assert np.shape(state.deviation)[0] == table.n_velocity
 
 Radiation trapping is off by default. To switch it on, tabulate the trapping rates of both lines
 with {func}`~alkalichi.pumping.build_two_beam_trapped_table`, which takes the arguments of
-`build_two_beam_table`, and give the result to the medium:
+`build_two_beam_table`, and give the result to the medium. A fixed `trapping` in `rates=` raises
+`ValueError` there: the closure sets the rates.
 
 ```python
 from alkalichi.pumping import build_two_beam_trapped_table

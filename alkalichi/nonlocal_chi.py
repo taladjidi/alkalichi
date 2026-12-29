@@ -47,6 +47,7 @@ from alkalichi.pumping import (
     TrappedTable,
     TwoBeamTable,
     TwoBeamTrappedTable,
+    check_equal_trapping,
     interpolate_grid,
     interpolate_rows,
     interpolation_weights,
@@ -223,9 +224,11 @@ def nonlocal_medium(
         ValueError: If a radial grid does not reach beyond a finite wall, or if a plane grid's box does not hold the window and the cell; with
             trapping, if table is not trapping.table, the cell is not finite, a plane window
             does not hold the cell, or a photon annulus of a plane grid holds no pixel; if
-            excitation_loss is given without trapping.
+            excitation_loss is given without trapping; if the fixed trapping rates of table
+            differ between the ground F (check_equal_trapping).
         NotImplementedError: If table has the excitation transfer and trapping is given.
     """
+    check_equal_trapping(table.fixed_trapping)
     if table.transfer is not None and trapping is not None:
         raise NotImplementedError(
             "the excitation transfer is closed without trapping only: build the table from "
