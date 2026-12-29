@@ -739,8 +739,8 @@ kernel void copy(device const float* in [[buffer(0)]], device float* out [[buffe
 // slab_pixel.h's node_lookup. FINE_TAPS and FINE_FIRST come from the host (slab_fine.h). The
 // deviation is a dense patch [V g][Wx + FINE_TAPS - 1][Wy + FINE_TAPS - 1] of the window's box
 // rows and columns from FINE_FIRST on (wrapped), 0 off the mask, with on_mask [rows][columns].
-// The readout is the change of chi from the thermal populations at node i (fine.cpp
-// fill_tables), so that float32 rounds the contrast, not chi itself.
+// The readout is the change of chi from the thermal populations at node 0 (slab_fine.h
+// contrast_rows), so that float32 rounds the contrast, not chi itself.
 
 struct FineGeo {
     uint factor_x, factor_y;
@@ -749,9 +749,10 @@ struct FineGeo {
     uint first_row;        // fine row of the band's first tile row
     uint band_rows;        // fine rows of the band
     uint n_velocity, n_nodes;
-    uint n_defect;    // I_d nodes; 1: one intensity axis (fine_chi), else fine_chi_grid
-    uint n_readouts;  // readout tables of a fine_chi_grid dispatch, <= FINE_READOUTS
+    uint n_defect;    // I_d nodes; 1: one intensity axis, or listed nodes
+    uint n_readouts;  // readout tables of a fine_chi dispatch, <= FINE_READOUTS
     uint fine_pixels; // fx Wx fy Wy: the stride of the intensity axes and of the chi planes
+    uint listed;      // 1: intensity holds each pixel's nodes and weights [8][fine_pixels]
 };
 
 // slab_fine.h lagrange_weights in float32.
@@ -820,27 +821,66 @@ kernel void fine_rows(constant FineGeo& fg [[buffer(0)]], device const float* pa
     valid[row * fg.patch_y + b] = bits != 0u ? 1 : 0;
 }
 
-// chi - chi_ref(0) of each fine pixel of the band (slab_fine.cpp fine_chunk, slab_pixel.h
-// chi_pixel): the node lookup, the y pass from the tile (on the fine mask; delta = 0 off it), and
-// per class v with N0 = r_i . p_th, D0 = tr_i . p_th (node i) and the changes
-// dN = t (N0(i+1) - N0) + r(t) . delta, dD = t (D0(i+1) - D0) + tr(t) . delta:
-// (N0 + dN) / (D0 + dD) - N0 / D0 = (dN D0 - N0 dD) / (D0 (D0 + dD)); plus chi_ref(i) - chi_ref(0).
-// entry [n_nodes][V g] (re r, im r, tr, 0); klass [n_nodes][V] (re N0, im N0, D0, 0) and
-// [n_nodes][V] (re dN0, im dN0, dD0, 0) after it; offset [n_nodes]. Grid (fine_y, band_rows).
+// The nodes of one fine pixel and their weights.
+struct FineNodes {
+    uint node[4];
+    float weight[4];
+};
+
+// slab_pixel.h corner_nodes in float32 (NODES 4), or the two nodes of one intensity axis (NODES 2);
+// the host has checked the listed nodes.
+template <int NODES>
+inline FineNodes fine_nodes(constant FineGeo& fg, device const float* nodes,
+                            device const float* inverse_step, device const float* defect_nodes,
+                            device const float* defect_inverse_step, device const float* intensity,
+                            uint pixel) {
+    FineNodes at;
+    if (NODES == 4 && fg.listed != 0) {
+        for (uint j = 0; j < 4; ++j) {
+            at.node[j] = uint(intensity[j * fg.fine_pixels + pixel]);
+            at.weight[j] = intensity[(4 + j) * fg.fine_pixels + pixel];
+        }
+        return at;
+    }
+    float t = 0.0f, u = 0.0f;
+    uint node = node_lookup(nodes, fg.n_nodes, inverse_step, intensity[pixel], t);
+    if (NODES == 4) {
+        node = node * fg.n_defect + node_lookup(defect_nodes, fg.n_defect, defect_inverse_step,
+                                                intensity[fg.fine_pixels + pixel], u);
+    } // else: one axis, u = 0
+    at.node[0] = node;
+    at.node[1] = node + fg.n_defect;
+    at.node[2] = node + 1;
+    at.node[3] = node + fg.n_defect + 1;
+    at.weight[0] = (1.0f - u) * (1.0f - t);
+    at.weight[1] = (1.0f - u) * t;
+    at.weight[2] = u * (1.0f - t);
+    at.weight[3] = u * t;
+    return at;
+}
+
+// chi - chi_ref of each fine pixel of the band for n_readouts tables at once (slab_fine.cpp
+// fine_chunk, slab_pixel.h chi_pixel): its nodes and weights at its intensity [axes][fine_pixels],
+// the y pass from the tile (on the fine mask; delta = 0 off it), then the sum over the classes of
+// slab_fine.h contrast_rows. Per table [n_readouts]: entry [n][V g] and klass [n][V], with n =
+// n_nodes n_defect; chi [n_readouts][fine_pixels]. Grid (fine_y, band_rows).
+template <int NODES>
 kernel void
 fine_chi(constant FineGeo& fg [[buffer(0)]], device const float* intensity [[buffer(1)]],
          device const int* runs [[buffer(2)]], device const float* tile [[buffer(3)]],
          device const uchar* valid [[buffer(4)]], device const float* nodes [[buffer(5)]],
          device const float* inverse_step [[buffer(6)]], device const float4* entry [[buffer(7)]],
-         device const float4* klass [[buffer(8)]], device const float2* offset [[buffer(9)]],
-         device float2* chi [[buffer(10)]], uint2 gid [[thread_position_in_grid]]) {
+         device const float4* klass [[buffer(8)]], device float2* chi [[buffer(9)]],
+         device const float* defect_nodes [[buffer(10)]],
+         device const float* defect_inverse_step [[buffer(11)]],
+         uint2 gid [[thread_position_in_grid]]) {
     const uint w = gid.x, row = gid.y;
     if (w >= fg.fine_y || row >= fg.band_rows) {
         return;
     }
     const uint u = fg.first_row + row, pixel = u * fg.fine_y + w;
-    float t = 0.0f;
-    const uint i = node_lookup(nodes, fg.n_nodes, inverse_step, intensity[pixel], t);
+    const FineNodes at = fine_nodes<NODES>(fg, nodes, inverse_step, defect_nodes,
+                                           defect_inverse_step, intensity, pixel);
     const bool on = int(w) >= runs[2 * u] && int(w) < runs[2 * u + 1];
     const uint column = w / fg.factor_y;
     float wy[FINE_TAPS];
@@ -849,96 +889,44 @@ fine_chi(constant FineGeo& fg [[buffer(0)]], device const float* intensity [[buf
         bits |= on && valid[row * fg.patch_y + column + k] != 0 ? 1u << k : 0u;
     }
     lagrange_weights(float(w % fg.factor_y) / float(fg.factor_y), bits, wy);
-    const uint n_v = fg.n_velocity, n_e = n_v * G;
-    device const float* source = tile + row * n_e * fg.patch_y + column;
-    device const float4* r0 = entry + i * n_e;
-    device const float4* r1 = r0 + n_e;
-    device const float4* base = klass + i * n_v;
-    device const float4* step = klass + fg.n_nodes * n_v + i * n_v;
-    float2 sum = offset[i];
-    for (uint v = 0; v < n_v; ++v) {
-        const float4 n0 = base[v];
-        float3 change = t * step[v].xyz; // (re dN, im dN, dD)
-        for (int c = 0; c < G && on; ++c) {
-            const uint e = v * G + c;
-            float delta = 0.0f;
-            for (int k = 0; k < FINE_TAPS; ++k) {
-                delta += wy[k] != 0.0f ? wy[k] * source[e * fg.patch_y + k] : 0.0f;
-            }
-            change += ((1.0f - t) * r0[e].xyz + t * r1[e].xyz) * delta;
-        }
-        sum += (change.xy * n0.z - n0.xy * change.z) / (n0.z * (n0.z + change.z));
-    }
-    chi[pixel] = sum;
-}
-
-// fine_chi on a slab of two intensity axes, for n_readouts tables at once: node (i, k) of
-// (I_f, I_d) at weights (t, u), node index i n_defect + k, the rows bilinear in (t, u), and
-// dN = t (1 - u) (N0(i+1, k) - N0) + u (1 - t) (N0(i, k+1) - N0) + t u (N0(i+1, k+1) - N0)
-// + r(t, u) . delta (dD likewise), so that dN is 0 at a node. Per table [n_readouts]: entry
-// [n][V g], klass [4][n][V] (N0, then the along, across and diagonal steps), offset [n]
-// chi_ref(i, k) - chi_ref(0, 0), with n = n_nodes n_defect; intensity [2][fine_pixels]; chi
-// [n_readouts][fine_pixels]. Grid (fine_y, band_rows).
-kernel void fine_chi_grid(
-    constant FineGeo& fg [[buffer(0)]], device const float* intensity [[buffer(1)]],
-    device const int* runs [[buffer(2)]], device const float* tile [[buffer(3)]],
-    device const uchar* valid [[buffer(4)]], device const float* nodes [[buffer(5)]],
-    device const float* inverse_step [[buffer(6)]], device const float4* entry [[buffer(7)]],
-    device const float4* klass [[buffer(8)]], device const float2* offset [[buffer(9)]],
-    device float2* chi [[buffer(10)]], device const float* defect_nodes [[buffer(11)]],
-    device const float* defect_inverse_step [[buffer(12)]], uint2 gid [[thread_position_in_grid]]) {
-    const uint w = gid.x, row = gid.y;
-    if (w >= fg.fine_y || row >= fg.band_rows) {
-        return;
-    }
-    const uint u_row = fg.first_row + row, pixel = u_row * fg.fine_y + w;
-    float t = 0.0f, u = 0.0f;
-    const uint i = node_lookup(nodes, fg.n_nodes, inverse_step, intensity[pixel], t);
-    const uint k = node_lookup(defect_nodes, fg.n_defect, defect_inverse_step,
-                               intensity[fg.fine_pixels + pixel], u);
-    const bool on = int(w) >= runs[2 * u_row] && int(w) < runs[2 * u_row + 1];
-    const uint column = w / fg.factor_y;
-    float wy[FINE_TAPS];
-    uint bits = 0u;
-    for (int j = 0; j < FINE_TAPS; ++j) {
-        bits |= on && valid[row * fg.patch_y + column + j] != 0 ? 1u << j : 0u;
-    }
-    lagrange_weights(float(w % fg.factor_y) / float(fg.factor_y), bits, wy);
     const uint n_v = fg.n_velocity, n_e = n_v * G, n = fg.n_nodes * fg.n_defect;
-    const uint node = i * fg.n_defect + k;
-    const float w00 = (1.0f - t) * (1.0f - u), w10 = t * (1.0f - u), w01 = (1.0f - t) * u;
-    const float w11 = t * u;
     device const float* source = tile + row * n_e * fg.patch_y + column;
     float2 sum[FINE_READOUTS];
     for (uint r = 0; r < fg.n_readouts; ++r) {
-        sum[r] = offset[r * n + node];
+        sum[r] = 0.0f;
     }
     for (uint v = 0; v < n_v; ++v) {
         float delta[G];
         for (int c = 0; c < G; ++c) {
             delta[c] = 0.0f;
-            for (int j = 0; j < FINE_TAPS && on; ++j) {
-                delta[c] += wy[j] != 0.0f ? wy[j] * source[(v * G + c) * fg.patch_y + j] : 0.0f;
+            for (int k = 0; k < FINE_TAPS && on; ++k) {
+                delta[c] += wy[k] != 0.0f ? wy[k] * source[(v * G + c) * fg.patch_y + k] : 0.0f;
             }
         }
         for (uint r = 0; r < fg.n_readouts; ++r) {
-            device const float4* r00 = entry + (r * n + node) * n_e + v * G;
-            device const float4* r01 = r00 + n_e;
-            device const float4* r10 = r00 + fg.n_defect * n_e;
-            device const float4* r11 = r10 + n_e;
-            device const float4* row_klass = klass + 4 * r * n * n_v + node * n_v + v;
-            const float4 n0 = row_klass[0];
-            float3 change = w10 * row_klass[n * n_v].xyz + w01 * row_klass[2 * n * n_v].xyz +
-                            w11 * row_klass[3 * n * n_v].xyz; // (re dN, im dN, dD)
-            for (int c = 0; c < G && on; ++c) {
-                change +=
-                    (w00 * r00[c].xyz + w10 * r10[c].xyz + w01 * r01[c].xyz + w11 * r11[c].xyz) *
-                    delta[c];
+            float3 total = 0.0f; // (re, im of the contrast, den)
+            for (int j = 0; j < NODES; ++j) {
+                const uint k = r * n + at.node[j];
+                device const float4* rows = entry + k * n_e + v * G;
+                float3 part = klass[k * n_v + v].xyz;
+                for (int c = 0; c < G && on; ++c) {
+                    part += rows[c].xyz * delta[c];
+                }
+                total += at.weight[j] * part;
             }
-            sum[r] += (change.xy * n0.z - n0.xy * change.z) / (n0.z * (n0.z + change.z));
+            sum[r] += total.xy / total.z;
         }
     }
     for (uint r = 0; r < fg.n_readouts; ++r) {
         chi[r * fg.fine_pixels + pixel] = sum[r];
     }
 }
+
+// Of one intensity axis, and of four nodes a pixel.
+#define FINE_CHI_INSTANCE(NODES)                                                                   \
+    template [[host_name("fine_chi_" #NODES)]] kernel void fine_chi<NODES>(                        \
+        constant FineGeo&, device const float*, device const int*, device const float*,            \
+        device const uchar*, device const float*, device const float*, device const float4*,       \
+        device const float4*, device float2*, device const float*, device const float*, uint2);
+FINE_CHI_INSTANCE(2)
+FINE_CHI_INSTANCE(4)

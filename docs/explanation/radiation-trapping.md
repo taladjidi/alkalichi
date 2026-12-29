@@ -804,7 +804,8 @@ nodes over the cell, for the beam's mean over each circle about the axis; one sl
 plane then takes them, $R_F(r)$ at every pixel. The mean is a spline fit in $r$ to all the pixels,
 which keeps their power; a pixel of the cell that the window does not hold counts as dark, so a
 window may cut the cell where the beam is dark, not where it is lit. The closed radial slab goes to the state too and
-starts the next one. At 512² the first slab takes 0.9 s and the later ones of a march that loses 1 %
+starts the next one. Intensities finer than the window ({doc}`../how-to/nonlocal-slab`) are averaged over
+the circles from the window's pixels alone, and each fine pixel then reads χ at the rates of its own $r$. At 512² the first slab takes 0.9 s and the later ones of a march that loses 1 %
 a slab 0.11 s on native, 0.06 s on Metal (M3 Max, one beam, 2026-12-29). What the circles
 leave out: {doc}`../reference/tier2-accuracy`. The closed rates converge to first
 order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.026 below its value at 128 for $F$

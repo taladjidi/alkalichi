@@ -10,10 +10,9 @@ import pytest
 from alkalichi import cuda
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
+from alkalichi.fine_grid import _fine_runs, _restricted
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
-    _fine_runs,
-    _restricted,
     chi_maps,
     two_beam_medium,
 )

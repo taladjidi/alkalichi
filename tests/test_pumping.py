@@ -974,7 +974,7 @@ def _every_node(trapped, n_r):
     count = trapped.table.fluid_intensities.size * trapped.table.defect_intensities.size
     pair, annulus = (a.ravel() for a in np.indices((count, n_r)))
     rows = pumping._stored_rows(trapped, pair, annulus, n_r)
-    return pumping.PixelNodes(np.empty(0), np.empty(0), pair, annulus, *rows)
+    return pumping.PixelNodes((), pair, annulus, *rows)
 
 
 def _by_node(values):
@@ -1144,26 +1144,30 @@ def _random_pixels(trapped):
 def test_pixel_nodes_reproduce_affine_values(two_beam_trapped):
     """The simplex gives back each axis' own fractional position, whatever the cell; the rest of the listing is used."""
     fluid, defect, radius = _random_pixels(two_beam_trapped)
-    nodes = pixel_nodes(two_beam_trapped, TWO_BEAM_RADII, fluid, defect, radius)
+    nodes = pixel_nodes(two_beam_trapped, TWO_BEAM_RADII, (fluid, defect, radius))
+    index, weight = np.split(nodes.listed[0], 2)
+    index = index.astype(int)
     table = two_beam_trapped.table
     axes = (table.fluid_intensities, table.defect_intensities, TWO_BEAM_RADII)
     at = (*np.divmod(nodes.pair, axes[1].size), nodes.annulus)
     for axis, position, value in zip(axes, at, (fluid, defect, radius), strict=True):
         lower, share = interpolation_weights(axis, value)
-        got = np.sum(nodes.weight * position[nodes.index], axis=0)
+        got = np.sum(weight * position[index], axis=0)
         np.testing.assert_allclose(got, lower + share, rtol=SIMPLEX_RTOL)
-    np.testing.assert_allclose(nodes.weight.sum(axis=0), 1, rtol=SIMPLEX_RTOL)
-    assert nodes.weight.min() >= 0
-    assert np.array_equal(np.unique(nodes.index), np.arange(nodes.pair.size))
+    np.testing.assert_allclose(weight.sum(axis=0), 1, rtol=SIMPLEX_RTOL)
+    assert weight.min() >= 0
+    assert np.array_equal(np.unique(index), np.arange(nodes.pair.size))
 
 
 def test_pixels_at_zero_rates_read_a_triangle_of_the_bilinear_cell(two_beam_trapped):
     """Off the nodes S differs from the bare two-beam slab's by (min(s, t) - s t) times the cell's twist S11 - S10 - S01 + S00."""
     fluid, defect, radius = _random_pixels(two_beam_trapped)
-    nodes = pixel_nodes(two_beam_trapped, TWO_BEAM_RADII, fluid, defect, radius)
+    nodes = pixel_nodes(two_beam_trapped, TWO_BEAM_RADII, (fluid, defect, radius))
+    index, weight = np.split(nodes.listed[0], 2)
+    index = index.astype(int)
     zero = two_beam_slice(two_beam_trapped, np.zeros_like(TWO_BEAM_RATES), nodes)
     table = two_beam_trapped.table
-    got = np.einsum("cp,cpvij->pvij", nodes.weight, zero.generator[nodes.index])
+    got = np.einsum("cp,cpvij->pvij", weight, zero.generator[index])
     (i, s), (k, t) = (
         [np.asarray(part) for part in interpolation_weights(axis, value)]
         for axis, value in (

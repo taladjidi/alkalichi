@@ -335,15 +335,6 @@ def test_media_and_slabs_that_cannot_close_raise(trapped, medium):
         chi_maps(medium, fluid, defect + 2 * trapped.table.defect_intensities[-1])
 
 
-def test_a_trapped_slab_has_no_fine_readout(trapped):
-    medium = _medium(trapped, PLANE)
-    with pytest.raises(NotImplementedError, match="undersampling"):
-        chi_maps(medium, *_beams(PLANE), undersampling=2)
-    fine = np.zeros(tuple(2 * n for n in PLANE.window_shape()))
-    with pytest.raises(NotImplementedError, match="fine intensities"):
-        chi_maps(medium, fine, fine)
-
-
 def test_a_ceiling_below_the_closed_rates_names_its_line(trapped, closed):
     """A table whose D1 ceiling is below the closed D1 rates: RuntimeError, not clamped rates."""
     low = build_two_beam_trapped_table(

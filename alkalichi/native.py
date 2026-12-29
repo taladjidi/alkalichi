@@ -85,7 +85,7 @@ class PumpingMode(enum.IntEnum):
     SKIP = 2  # nothing: generator and rows 0, growth -inf
 
 
-ABI_VERSION = 40  # AK_ABI_VERSION in native/include/alkalichi/backend.h
+ABI_VERSION = 41  # AK_ABI_VERSION in native/include/alkalichi/backend.h
 AK_STATUS_NAMES = (
     "AK_OK",
     "AK_E_SHAPE",
@@ -122,6 +122,7 @@ AK_DEFECT_LISTED = (
     2  # ak_slab_medium defect_mode in backend.h: the caller lists each pixel's nodes
 )
 CORNERS = 4  # nodes a pixel of an AK_DEFECT_LISTED slab reads (native/cpu/slab_pixel.h CORNERS)
+SIMPLEX_AXES = 3  # AK_SIMPLEX_AXES in backend.h: node axes of the tables whose CORNERS nodes used_nodes lists
 HODLR_HALVES = (
     2  # halves of a pair at every level of a HierarchicalMatrix (hierarchical.py)
 )
@@ -298,6 +299,10 @@ class _SlabFine(ctypes.Structure):
         ("factor_x", ctypes.c_int32),
         ("factor_y", ctypes.c_int32),
         ("n_readouts", ctypes.c_int32),
+        ("first_x", ctypes.c_int64),
+        ("first_y", ctypes.c_int64),
+        ("window_x", ctypes.c_int64),
+        ("window_y", ctypes.c_int64),
         ("intensity", ctypes.c_void_p),
         ("runs", ctypes.c_void_p),
         ("thermal", ctypes.c_void_p),
@@ -330,6 +335,20 @@ class _RateContraction(ctypes.Structure):
         ("table_precision", ctypes.c_int32),
         ("out_precision", ctypes.c_int32),
         ("n_threads", ctypes.c_int32),
+    ]
+
+
+class _PixelLookup(ctypes.Structure):
+    """Mirror of ak_pixel_lookup in native/include/alkalichi/backend.h."""
+
+    _fields_ = [
+        ("n_nodes", ctypes.c_int64 * SIMPLEX_AXES),
+        ("nodes", ctypes.c_void_p * SIMPLEX_AXES),
+        ("n_axes", ctypes.c_int32),
+        ("n_sets", ctypes.c_int32),
+        ("n_threads", ctypes.c_int32),
+        ("pixels", ctypes.POINTER(ctypes.c_int64)),
+        ("values", ctypes.POINTER(ctypes.c_void_p)),
     ]
 
 
@@ -543,6 +562,12 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p,
     )
     lib.ak_contract_rates.restype = ctypes.c_int
+    lib.ak_used_nodes.argtypes = (
+        ctypes.POINTER(_PixelLookup),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    lib.ak_used_nodes.restype = ctypes.c_int
     lib.ak_solve.argtypes = (
         ctypes.c_int32,
         ctypes.c_int32,
@@ -2075,7 +2100,7 @@ def slab_create(
         nodes: Table intensities [n_nodes], W/m^2: 0, then increasing and finite
             (PumpingTable.intensities; TwoBeamTable.fluid_intensities). None for a slab whose
             solves list the nodes of each pixel (AK_DEFECT_LISTED, `listed_nodes`): no
-            defect_nodes, n_base or reduction then, and no fine readout.
+            defect_nodes, n_base or reduction then.
         generator: S at the table nodes [n_nodes, V, g, g], or [n_nodes, n_defect, V, g, g]
             with defect_nodes.
         outside: S0 per class [V, g, g], applied off the window.
@@ -2559,27 +2584,38 @@ def slab_solve(
     return _slab_solution(chi, deviation, report)
 
 
+def _fine_shape(
+    shape: _SlabShape,
+    factors: tuple[int, int],
+    window: tuple[int, int, int, int] | None,
+) -> tuple[int, ...]:
+    """The intensity of a fine readout of the slab's pixels `window`: [axes..., fx Wx, fy Wy]."""
+    _x, _y, wx, wy = window or (0, 0, *shape.window_shape)
+    return (*shape.intensity_shape[:-2], factors[0] * wx, factors[1] * wy)
+
+
 def _check_fine_arrays(
-    shape: _SlabShape, factors: tuple[int, int], arrays: list[np.ndarray]
+    shape: _SlabShape,
+    factors: tuple[int, int],
+    fine_shape: tuple[int, ...],
+    arrays: list[np.ndarray],
 ) -> None:
     """Raise ValueError unless factors >= 1 and intensity, runs, thermal and deviation fit them.
 
     Args:
         shape: The slab's shapes.
         factors: (fx, fy).
+        fine_shape: The intensity's shape (`_fine_shape`).
         arrays: [intensity, runs, thermal, deviation] as `slab_fine_chi`.
     """
-    fx, fy = factors
-    wx, wy = shape.window_shape
-    axes = shape.intensity_shape[:-2]  # () or (2,): I_f, I_d on a slab of two axes
     expected = [
-        (*axes, fx * wx, fy * wy),
-        (fx * wx, 2),
+        fine_shape,
+        (fine_shape[-2], 2),
         (shape.n_table,),
         (shape.n_velocity, shape.n_ground, shape.pixels),
     ]
     got = [a.shape for a in arrays]
-    if min(fx, fy) < 1:
+    if min(factors) < 1:
         raise ValueError(f"factors must be >= 1, got {factors}")
     elif got != expected:
         raise ValueError(
@@ -2588,8 +2624,12 @@ def _check_fine_arrays(
 
 
 def _slab_fine(
-    shape: _SlabShape, factors: tuple[int, int], arrays: tuple, deviation
-) -> tuple[_SlabFine, list[np.ndarray]]:
+    shape: _SlabShape,
+    factors: tuple[int, int],
+    arrays: tuple,
+    deviation,
+    window: tuple[int, int, int, int] | None,
+) -> tuple[_SlabFine, list[np.ndarray], tuple[int, ...]]:
     """The checked ak_slab_fine of a fine readout (native, metal or cuda `slab_fine_chi`).
 
     Args:
@@ -2597,10 +2637,12 @@ def _slab_fine(
         factors: (fx, fy).
         arrays: (intensity, runs, thermal, readout, trace) on the host, as `slab_fine_chi`.
         deviation: The packed deviation; only its shape is read.
+        window: As `slab_fine_chi`.
 
     Returns:
-        The struct, and the host arrays it points to (intensity, runs, thermal, readout, trace):
-        keep them alive while it is used. Its chi is `_fine_chi_shape`.
+        The struct; the host arrays it points to (intensity, runs, thermal, readout, trace): keep
+        them alive while it is used; the shape of its chi, [fx Wx, fy Wy], or [R, fx Wx, fy Wy]
+        for R stacked tables.
 
     Raises:
         ValueError: If a factor is below 1 or an array does not fit the slab.
@@ -2611,7 +2653,8 @@ def _slab_fine(
         np.require(runs, dtype=np.int32, requirements=HOST_LAYOUT),
         np.require(thermal, dtype=np.float64, requirements=HOST_LAYOUT),
     ]
-    _check_fine_arrays(shape, factors, [*checked, deviation])
+    fine_shape = _fine_shape(shape, factors, window)
+    _check_fine_arrays(shape, factors, fine_shape, [*checked, deviation])
     tables = [
         np.require(readout, dtype=np.complex128, requirements=HOST_LAYOUT),
         np.require(trace, dtype=np.float64, requirements=HOST_LAYOUT),
@@ -2622,18 +2665,11 @@ def _slab_fine(
         int(factors[0]),
         int(factors[1]),
         n_readouts,
+        *(window or (0, 0, *shape.window_shape)),
         *(a.ctypes.data for a in kept),
     )
-    return fine, kept
-
-
-def _fine_chi_shape(
-    shape: _SlabShape, factors: tuple[int, int], readout: np.ndarray
-) -> tuple[int, ...]:
-    """The chi of a fine readout: [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R stacked tables."""
-    readouts = readout.shape[: -len(shape.node_shape) - 2]  # () or (R,)
-    fine = (factors[0] * shape.window_shape[0], factors[1] * shape.window_shape[1])
-    return (*readouts, *fine)
+    readouts = tables[0].shape[: -len(shape.node_shape) - 2]  # () or (R,)
+    return fine, kept, (*readouts, *fine_shape[-2:])
 
 
 def slab_fine_chi(
@@ -2646,6 +2682,8 @@ def slab_fine_chi(
     trace,
     deviation,
     n_threads: int = N_THREADS,
+    *,
+    window: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """Susceptibility on a window fx x fy times finer than the slab's (ak_slab_fine_chi).
 
@@ -2655,7 +2693,8 @@ def slab_fine_chi(
     Args:
         slab_id: From `slab_create`; it need not be prepared.
         intensity: I on the fine window [fx Wx, fy Wy], W/m^2; [2, fx Wx, fy Wy] (I_f, I_d)
-            for a slab of two intensity axes, whose rows are then bilinear in (I_f, I_d).
+            for a slab of two intensity axes, whose rows are then bilinear in (I_f, I_d);
+            [8, fx Wx, fy Wy] (`listed_nodes`) for a slab of listed nodes.
         factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
         runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
         thermal: p_th [g].
@@ -2665,20 +2704,23 @@ def slab_fine_chi(
         trace: Trace vectors at the table nodes [node axes..., V, g].
         deviation: The slab's deviation packed [V, g, P] (`slab_solve`).
         n_threads: Threads; clamped to [1, the pool's].
+        window: (x, y, Wx, Wy), the Wx x Wy pixels of the slab's window from (x, y) on that are
+            read out; None for all of them.
 
     Returns:
         chi [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R tables, complex128.
 
     Raises:
         ValueError: If the slab is unknown, a factor is below 1 or an array does not fit.
-        RuntimeError: If ak_slab_fine_chi fails (status named), e.g. a run outside the fine row.
+        RuntimeError: If ak_slab_fine_chi fails (status named), e.g. a run outside the fine row, a
+            window outside the slab's or a listed node outside the table.
     """
     deviation = np.require(deviation, dtype=np.float64, requirements=HOST_LAYOUT)
     shape = slab_shape(slab_id)
-    fine, kept = _slab_fine(
-        shape, factors, (intensity, runs, thermal, readout, trace), deviation
-    )
-    chi = np.empty(_fine_chi_shape(shape, factors, kept[3]), dtype=np.complex128)
+    fine, _kept, chi_shape = _slab_fine(
+        shape, factors, (intensity, runs, thermal, readout, trace), deviation, window
+    )  # _kept holds what fine points to until return
+    chi = np.empty(chi_shape, dtype=np.complex128)
     context = _Context(None, AK_HOST, n_threads, PRECISIONS["float64"], 0.0)
     status = int(
         _library().ak_slab_fine_chi(
@@ -2906,6 +2948,68 @@ def contract_rates(
         _library().ak_contract_rates(ctypes.pointer(contraction), out.ctypes.data)
     )
     _check_status("ak_contract_rates", status)
+
+
+def used_nodes(
+    axes, pixels, n_threads: int = N_THREADS
+) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """The nodes of a table that sets of pixels read (ak_used_nodes).
+
+    On two axes a pixel reads the four corners of its cell. On three it reads the CORNERS corners of
+    the simplex of its cell that holds it (pumping.pixel_nodes), which are listed too.
+
+    Args:
+        axes: The table's node axes, two or three, each 0 and then ascending.
+        pixels: Sets of pixels, each the pixels' places on every axis, of one shape.
+        n_threads: Threads, at most one per physical core is used.
+
+    Returns:
+        The mask of the used nodes over the axes; and on three axes, of each set, what a slab of the
+        used nodes in row-major order takes for them (`listed_nodes`), float64,
+        ``[2 CORNERS, *shape]``.
+
+    Raises:
+        ValueError: If the places of a set differ in shape, or are not one for each axis.
+        RuntimeError: If the library is not built, or ak_used_nodes fails (status named).
+    """
+    axes = [
+        np.require(axis, dtype=np.float64, requirements=HOST_LAYOUT) for axis in axes
+    ]
+    pixels = [
+        [np.require(a, dtype=np.float64, requirements=HOST_LAYOUT) for a in places]
+        for places in pixels
+    ]
+    if any(
+        len(places) != len(axes) or len({a.shape for a in places}) != 1
+        for places in pixels
+    ):
+        raise ValueError(
+            f"need {len(axes)} arrays of one shape for each set of pixels, got "
+            f"{[[a.shape for a in places] for places in pixels]}"
+        )
+    used = np.empty([axis.size for axis in axes], dtype=bool)
+    listed = tuple(
+        np.empty((2 * CORNERS, *places[0].shape))
+        for places in (pixels if len(axes) == SIMPLEX_AXES else ())
+    )
+    flat = [a for places in pixels for a in places]
+    lookup = _PixelLookup(
+        used.shape,
+        tuple(axis.ctypes.data for axis in axes),
+        len(axes),
+        len(pixels),
+        n_threads,
+        (ctypes.c_int64 * len(pixels))(*(places[0].size for places in pixels)),
+        (ctypes.c_void_p * len(flat))(*(a.ctypes.data for a in flat)),
+    )
+    addresses = (ctypes.c_void_p * len(listed))(*(a.ctypes.data for a in listed))
+    status = int(
+        _library().ak_used_nodes(
+            ctypes.pointer(lookup), used.ctypes.data, addresses if listed else None
+        )
+    )
+    _check_status("ak_used_nodes", status)
+    return used, listed
 
 
 def cylinder_flux(

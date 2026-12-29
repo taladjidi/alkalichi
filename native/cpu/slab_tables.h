@@ -156,11 +156,12 @@ ak_status set_generator(SlabTables& s, const double* generator, const int64_t* n
 // with a reduction is AK_E_SHAPE unless accepts_reduction.
 ak_status build_tables(const ak_slab_medium& m, SlabTables& s, bool accepts_dense = false,
                        bool accepts_reduction = false);
-// A slab of listed nodes: AK_E_SHAPE unless each of the CORNERS leading axes of `intensity` holds a
-// node number in [0, n_nodes) at every window pixel. AK_OK on another slab.
-ak_status check_listed(const SlabTables& s, const double* intensity);
-// The node numbers (index) and weights of window pixel w of a slab of listed nodes from its
-// intensity axes, after check_listed.
+// A slab of listed nodes: AK_E_SHAPE unless each of the CORNERS leading axes of `intensity`, of
+// `pixels` pixels each, holds a node number in [0, n_nodes - 1] at every one. AK_OK on another
+// slab.
+ak_status check_listed(const SlabTables& s, const double* intensity, int64_t pixels);
+// The node numbers (index) and weights of pixel w of a slab of listed nodes from its intensity
+// axes of `pixels` pixels, after check_listed.
 template <class Weight>
 void read_listed(const double* intensity, int64_t pixels, int64_t w, int32_t* index,
                  Weight* weight) {

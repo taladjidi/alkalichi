@@ -21,11 +21,11 @@ from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
 )
+from alkalichi.fine_grid import _fine_runs
 from alkalichi.metal import DEVICE_MARGIN
 from alkalichi.nonlocal_chi import (
     SOLVE_TOLERANCE,
     _default_method,
-    _fine_runs,
     chi_map,
     chi_maps,
     default_transport,

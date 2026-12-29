@@ -154,8 +154,8 @@ ak_status ak_slab_solve_device(ak_slab slab, const ak_context *ctx, const ak_sla
                                const ak_metal_buffer *initial, ak_metal_buffer *deviation,
                                ak_metal_buffer *chi, ak_slab_report *report);
 /* ak_slab_fine_chi_device: as ak_slab_fine_chi, but deviation and chi are ak_metal_buffer contents
-   and fine->intensity points at a created buffer's contents. Plane slabs only; errors as
-   ak_slab_fine_chi and as ak_slab_solve_device. */
+   and fine->intensity points at a created buffer's contents. Plane slabs only, and no listed
+   slab (AK_E_SHAPE); errors as ak_slab_fine_chi and as ak_slab_solve_device. */
 ak_status ak_slab_fine_chi_device(ak_slab slab, const ak_context *ctx, const ak_slab_fine *fine,
                                   const ak_metal_buffer *deviation, ak_metal_buffer *chi);
 // clang-format on

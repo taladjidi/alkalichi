@@ -828,6 +828,7 @@ def slab_fine_chi(
     deviation,
     n_threads: int = native.N_THREADS,
     *,
+    window: tuple[int, int, int, int] | None = None,
     solver: str | None = None,
 ):
     """Susceptibility on a window fx x fy times finer than the slab's, on the GPU (ak_slab_fine_chi).
@@ -842,7 +843,8 @@ def slab_fine_chi(
     Args:
         slab_id: From `slab_create`; it need not be prepared.
         intensity: I on the fine window [fx Wx, fy Wy], W/m^2, or [2, fx Wx, fy Wy] (I_f, I_d)
-            for a slab of two intensity axes (as native.slab_fine_chi): a host array, or a
+            for a slab of two intensity axes, [8, fx Wx, fy Wy] for one of listed nodes (as
+            native.slab_fine_chi): a host array, or a
             float64 C-contiguous device array (__cuda_array_interface__), read on the stream
             its interface reports (as `slab_solve`).
         factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
@@ -855,6 +857,7 @@ def slab_fine_chi(
             host array (uploaded).
         n_threads: Unused (the device ignores ctx->n_threads, alkalichi/cuda.h); the parameter
             of native's and metal's `slab_fine_chi`, so slab.SLAB_LIBRARIES calls all alike.
+        window: As native.slab_fine_chi.
         solver: The solve's precision, as `slab_solve`'s: "float64" reads out in float64,
             "mixed" and "float32" in float32; None follows the global precision ("mixed" or
             "float32": float32).
@@ -871,11 +874,7 @@ def slab_fine_chi(
     """
     precision = _solver_precision(solver)
     shape = slab_shape(slab_id)
-    fine_shape = (
-        *shape.intensity_shape[:-2],
-        factors[0] * shape.window_shape[0],
-        factors[1] * shape.window_shape[1],
-    )
+    fine_shape = native._fine_shape(shape, factors, window)
     device = on_device(intensity)
     address, stream = _device_window(intensity, fine_shape) if device else (None, None)
     packed = (
@@ -883,14 +882,14 @@ def slab_fine_chi(
         if isinstance(deviation, DeviceArray)
         else np.require(deviation, dtype=np.float64, requirements=native.HOST_LAYOUT)
     )
-    fine, _kept = native._slab_fine(
+    fine, _kept, chi_shape = native._slab_fine(
         shape,
         factors,
         (np.empty(fine_shape) if device else intensity, runs, thermal, readout, trace),
         packed,
+        window,
     )  # _kept holds what fine points to until return; a device intensity: an unread host
     # stand-in checks the shape, its address is replaced
-    chi_shape = native._fine_chi_shape(shape, factors, _kept[3])
     if device:
         fine.intensity = address
         chi = DeviceArray(chi_shape, np.complex128)

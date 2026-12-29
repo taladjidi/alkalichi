@@ -8,6 +8,7 @@ from unittest import mock
 import numpy as np
 import pytest
 from alkalichi import native, slab
+from alkalichi.ballistic import crop
 from alkalichi.nonlocal_chi import chi_maps
 from alkalichi.pumping import interpolation_weights
 from alkalichi.slab import SLAB_LIBRARIES
@@ -43,6 +44,11 @@ READOUTS = (
     11  # of them, two a scale: a pass of eight over the pixels, then one of three
 )
 RESTARTS = 20  # of the synthetic solves
+FLOAT64_READOUT = {
+    "native": {},
+    "cuda": {"solver": "float64"},
+}  # slab_fine_chi's options for a readout in float64. The float32 readouts round these random tables by about 14 eps/2 x the sum of the terms' moduli, 1.0e-6 of max |chi| (CUDA, 2026-12-29); test_trapped_undersampling.py holds them to their gate on a vapour
+READOUT_RTOL = 1e-12  # max |chi_fine - chi| / max |chi| at the solved pixels, on one deviation: rounding (test_slab_fine.CUDA_READOUT_RTOL); 0 measured, native and CUDA
 
 
 class Listed(NamedTuple):
@@ -222,14 +228,14 @@ def test_tables_of_another_length_solve_as_a_fresh_slab(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("node", [-1, 3, 2**40])
+@pytest.mark.parametrize("node", [-1, np.nextafter(3.0, 0.0), 3, 2**40])
 def test_a_node_outside_the_table_is_refused(method, node):
     library = SLAB_LIBRARIES[method]
     case = two_axis_case()
     used = np.arange(3)
     index = np.zeros((native.CORNERS, *case["window_shape"]), int)
-    index[2, 0, 1] = node
     field = native.listed_nodes(index, np.full(index.shape, 0.25))
+    field[2, 0, 1] = node  # listed_nodes takes integers; the slab reads float64
     thermal, readout, trace = synthetic_problem(case)
     slab_id = _synthetic_listed(library, _compact(case["nodes"], used))
     try:
@@ -243,7 +249,7 @@ def test_a_node_outside_the_table_is_refused(method, node):
 
 
 def test_listed_slab_refuses_what_it_has_no_use_for():
-    """Node numbers in slab_set_tables, a table of no node, term weights and a fine readout."""
+    """Node numbers in slab_set_tables, a table of no node and term weights."""
     case = two_axis_case()
     generator = _compact(case["nodes"], np.arange(3))
     slab_id = _synthetic_listed(native, generator)
@@ -260,6 +266,64 @@ def test_listed_slab_refuses_what_it_has_no_use_for():
             case["mask"], case["multiplier"], case["rate"], None, generator[:, None],
             case["outside"], case["window_shape"], case["offset"], n_base=1,
         )  # fmt: skip
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_fine_readout_of_part_of_the_window_is_that_part_of_the_whole(method):
+    """Two readouts of a listed slab and of its bilinear one; a node outside the table is refused."""
+    library, factors = SLAB_LIBRARIES[method], (2, 3)
+    case = two_axis_case()
+    solved = _listed(case["intensities"], case["defect_nodes"], case["intensity"])
+    thermal, readout, trace = synthetic_problem(case)
+    fine = np.repeat(np.repeat(case["intensity"], factors[0], 1), factors[1], 2)
+    listed = _listed(case["intensities"], case["defect_nodes"], fine)
+    np.testing.assert_array_equal(listed.used, solved.used)
+    wx, wy = case["window_shape"]
+    runs = np.tile([0, factors[1] * wy], (factors[0] * wx, 1))
+    readouts = np.stack([readout, 2.0 * readout])
+    tables = (_compact(readouts, solved.used, 1), _compact(trace, solved.used))
+    slab_id = _synthetic_listed(library, _compact(case["nodes"], solved.used))
+    try:
+        found = library.slab_solve(
+            slab_id, solved.field, thermal, tables[0][0], tables[1],
+            SYNTHETIC_TOLERANCE, slab.KRYLOV_DIMENSION, RESTARTS,
+        )  # fmt: skip
+        whole = library.slab_fine_chi(
+            slab_id, listed.field, factors, runs, thermal, *tables, found.deviation
+        )
+        assert whole.shape == (2, factors[0] * wx, factors[1] * wy)
+        np.testing.assert_allclose(whole[1], 2.0 * whole[0], rtol=1e-6)
+        if method in FLOAT64_READOUT:
+            exact = library.slab_fine_chi(
+                slab_id, listed.field, factors, runs, thermal, *tables, found.deviation,
+                **FLOAT64_READOUT[method],
+            )  # fmt: skip
+            inside = crop(np.asarray(case["mask"]), (wx, wy), case["offset"]) > 0
+            solved_chi = np.asarray(found.chi)
+            on_pixels = np.asarray(exact[0])[:: factors[0], :: factors[1]]
+            np.testing.assert_allclose(
+                on_pixels[inside], solved_chi[inside],
+                rtol=0, atol=READOUT_RTOL * np.abs(solved_chi).max(),
+            )  # fmt: skip
+        x, y = slice(factors[0], None), slice(factors[1], None)
+        part = library.slab_fine_chi(
+            slab_id, listed.field[:, x, y], factors, runs[x] - [0, factors[1]],
+            thermal, *tables, found.deviation, window=(1, 1, wx - 1, wy - 1),
+        )  # fmt: skip
+        np.testing.assert_array_equal(np.asarray(part), np.asarray(whole)[:, x, y])
+        for window in ((1, 0, wx, wy), (0, -1, wx, wy)):
+            with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+                library.slab_fine_chi(
+                    slab_id, listed.field, factors, runs, thermal, *tables,
+                    found.deviation, window=window,
+                )  # fmt: skip
+        listed.field[2, 0, 1] = solved.used.size
+        with pytest.raises(RuntimeError, match="AK_E_SHAPE"):
+            library.slab_fine_chi(
+                slab_id, listed.field, factors, runs, thermal, *tables, found.deviation
+            )
+    finally:
+        library.slab_destroy(slab_id)
 
 
 def test_listed_nodes_checks_its_arrays():

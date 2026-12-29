@@ -1,17 +1,22 @@
-// The tables of a trapped slab contracted with the rate functions at the nodes the pixels read:
-// ak_contract_rates, the sums of alkalichi/native.py contract_rates.
+// The tables of a trapped slab: the nodes that the pixels read (ak_used_nodes) and their rows
+// contracted with the rate functions there (ak_contract_rates, the sums of alkalichi/native.py
+// contract_rates).
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <memory>
+#include <numeric>
 #include <vector>
 
 #include "alkalichi/backend.h"
 #include "checks.h"
 #include "export.h"
 #include "pool.h"
+#include "slab_pixel.h"
 
 namespace {
 
@@ -21,6 +26,7 @@ constexpr int64_t FUSED = 4; // rows summed per pass over a chunk of the sums
 // 510 items 2.5 ms with 5 classes and 55 ms with 116 (512: 0.92, 3.5 and 68 ms; M3 Max,
 // 2026-12-28).
 constexpr int64_t PANEL = 2048;
+constexpr int64_t LOOKUP_CHUNK = 4096; // pixels per pool task of ak_used_nodes
 
 bool all_aligned(std::initializer_list<const void*> arrays) {
     return std::all_of(arrays.begin(), arrays.end(), [](const void* a) { return aligned(a); });
@@ -171,7 +177,160 @@ template <class T> void contract_into(const ak_rate_contraction& c, void* out) {
     }
 }
 
+using Marks = std::vector<std::atomic<uint8_t>>; // of each node, by several threads at once
+
+void mark(Marks& used, int64_t node) {
+    std::atomic<uint8_t>& one = used[static_cast<std::size_t>(node)];
+    if (one.load(std::memory_order_relaxed) == 0) { // no store: it would take the line from others
+        one.store(1, std::memory_order_relaxed);
+    }
+}
+
+// Pixels [begin, end) of one set on two axes: marks the four corners of each one's cell.
+void mark_cells(const ak_pixel_lookup& s, const double* const* values, int64_t begin, int64_t end,
+                Marks& used) {
+    for (int64_t w = begin; w < end; ++w) {
+        int32_t row = 0, column = 0;
+        double t = 0.0;
+        node_lookup(s.nodes[0], s.n_nodes[0], values[0][w], row, t);
+        node_lookup(s.nodes[1], s.n_nodes[1], values[1][w], column, t);
+        const int64_t lower = row * s.n_nodes[1] + column;
+        for (const int64_t node :
+             {lower, lower + 1, lower + s.n_nodes[1], lower + s.n_nodes[1] + 1}) {
+            mark(used, node);
+        }
+    }
+}
+
+// Pixels [begin, end) of one set on three axes: the row-major node numbers of the four corners of
+// each pixel's simplex, marked in used, and their weights into listed [8][pixels].
+void list_simplex(const ak_pixel_lookup& s, const double* const* values, int64_t pixels,
+                  int64_t begin, int64_t end, Marks& used, double* listed) {
+    const int64_t strides[AK_SIMPLEX_AXES] = {s.n_nodes[1] * s.n_nodes[2], s.n_nodes[2], 1};
+    for (int64_t w = begin; w < end; ++w) {
+        double share[AK_SIMPLEX_AXES];
+        int64_t step[AK_SIMPLEX_AXES], corner = 0;
+        for (int a = 0; a < AK_SIMPLEX_AXES; ++a) {
+            int32_t index = 0;
+            double t = 0.0;
+            node_lookup(s.nodes[a], s.n_nodes[a], values[a][w], index, t);
+            corner += index * strides[a];
+            int k = a; // insertion, stable: after every share that is not smaller
+            for (; k > 0 && share[k - 1] < t; --k) {
+                share[k] = share[k - 1];
+                step[k] = step[k - 1];
+            }
+            share[k] = t;
+            step[k] = strides[a];
+        }
+        double above = 1.0;
+        for (int j = 0; j < CORNERS; ++j) {
+            const double below = j < AK_SIMPLEX_AXES ? share[j] : 0.0;
+            mark(used, corner);
+            listed[j * pixels + w] = static_cast<double>(corner);
+            listed[(CORNERS + j) * pixels + w] = above - below;
+            above = below;
+            corner += j < AK_SIMPLEX_AXES ? step[j] : 0;
+        }
+    }
+}
+
+ak_status check_lookup(const ak_pixel_lookup* s, const uint8_t* used, const double* const* listed) {
+    if (s == nullptr || any_null({used, s->pixels, s->values})) {
+        return AK_E_ARG;
+    } else if (s->n_axes < 2 || s->n_axes > AK_SIMPLEX_AXES || s->n_sets < 1) {
+        return AK_E_SHAPE;
+    } else if ((s->n_axes == AK_SIMPLEX_AXES) != (listed != nullptr)) {
+        return AK_E_ARG;
+    }
+    for (int32_t a = 0; a < s->n_axes; ++a) {
+        if (s->nodes[a] == nullptr) {
+            return AK_E_ARG;
+        } else if (!aligned(s->nodes[a])) {
+            return AK_E_ALIGN;
+        } else if (s->n_nodes[a] < 2) {
+            return AK_E_SHAPE;
+        }
+    }
+    for (int32_t set = 0; set < s->n_sets; ++set) {
+        if (s->pixels[set] < 0) {
+            return AK_E_SHAPE;
+        } else if (listed != nullptr && listed[set] == nullptr) {
+            return AK_E_ARG;
+        } else if (listed != nullptr && !aligned(listed[set])) {
+            return AK_E_ALIGN;
+        }
+        for (int32_t a = 0; a < s->n_axes; ++a) {
+            const double* values = s->values[set * s->n_axes + a];
+            if (values == nullptr) {
+                return AK_E_ARG;
+            } else if (!aligned(values)) {
+                return AK_E_ALIGN;
+            }
+        }
+    }
+    return AK_OK;
+}
+
+// listed's node numbers in the table counted among the used ones.
+void number_nodes(const std::vector<double>& number, int64_t begin, int64_t end, double* listed) {
+    for (int64_t e = begin; e < end; ++e) {
+        listed[e] = number[static_cast<std::size_t>(listed[e])];
+    }
+}
+
+void used_nodes(const ak_pixel_lookup& s, uint8_t* used, double* const* listed) {
+    const int32_t threads = std::clamp<int32_t>(s.n_threads, 1, Pool::physical_cores());
+    const int64_t n =
+        std::accumulate(s.n_nodes, s.n_nodes + s.n_axes, int64_t{1}, std::multiplies<>());
+    Marks marks(static_cast<std::size_t>(n));
+    for (int32_t set = 0; set < s.n_sets; ++set) {
+        const int64_t pixels = s.pixels[set];
+        const double* const* values = s.values + s.n_axes * set;
+        parallel_for((pixels + LOOKUP_CHUNK - 1) / LOOKUP_CHUNK, threads, 1,
+                     [&](int64_t c, int32_t) {
+                         const int64_t begin = c * LOOKUP_CHUNK;
+                         const int64_t end = std::min(pixels, begin + LOOKUP_CHUNK);
+                         if (listed == nullptr) {
+                             mark_cells(s, values, begin, end, marks);
+                         } else {
+                             list_simplex(s, values, pixels, begin, end, marks, listed[set]);
+                         }
+                     });
+    }
+    for (int64_t k = 0; k < n; ++k) {
+        used[k] = marks[static_cast<std::size_t>(k)].load(std::memory_order_relaxed);
+    }
+    if (listed == nullptr) {
+        return;
+    }
+    std::vector<double> number(static_cast<std::size_t>(n));
+    std::exclusive_scan(used, used + n, number.begin(), 0.0);
+    for (int32_t set = 0; set < s.n_sets; ++set) {
+        const int64_t entries = CORNERS * s.pixels[set];
+        parallel_for((entries + LOOKUP_CHUNK - 1) / LOOKUP_CHUNK, threads, 1,
+                     [&](int64_t c, int32_t) {
+                         number_nodes(number, c * LOOKUP_CHUNK,
+                                      std::min(entries, (c + 1) * LOOKUP_CHUNK), listed[set]);
+                     });
+    }
+}
+
 } // namespace
+
+extern "C" AK_EXPORT ak_status ak_used_nodes(const ak_pixel_lookup* lookup, uint8_t* used,
+                                             double* const* listed) {
+    const ak_status checked = check_lookup(lookup, used, listed);
+    if (checked != AK_OK) {
+        return checked;
+    }
+    try {
+        used_nodes(*lookup, used, listed);
+        return AK_OK;
+    } catch (...) { // std::bad_alloc, or a pool thread that cannot start
+        return AK_E_MEMORY;
+    }
+}
 
 extern "C" AK_EXPORT ak_status ak_contract_rates(const ak_rate_contraction* contraction,
                                                  void* out) {

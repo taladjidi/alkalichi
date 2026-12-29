@@ -89,7 +89,7 @@ struct HeldBuffers {
 struct Kernels {
     Owned<MTL::ComputePipelineState> pump, precondition, drain, clear_outside, multiply, drive,
         warm, intensity, dwell, coefficients, start_scale, advance_start, next_order, update, fill,
-        copy, fine_rows, fine_chi, fine_chi_grid;
+        copy, fine_rows, fine_chi, fine_chi_corners;
     Owned<MTL::ComputePipelineState> dots[DOT_BLOCK];       // dots_1 .. dots_8
     Owned<MTL::ComputePipelineState> arnoldi[ARNOLDI_DOTS]; // arnoldi_1 .. arnoldi_16
     Owned<MTL::ComputePipelineState> radial_pixels, radial_block, radial_gemm, radial_arnoldi,

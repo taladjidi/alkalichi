@@ -442,6 +442,41 @@ AK_HOST_DEVICE inline void node_lookup(const T* nodes, int64_t n_nodes, T intens
     weight = i == 0 ? c / nodes[1] : log(c / nodes[i]) / log(nodes[i + 1] / nodes[i]);
 }
 
+// The four table nodes of pixel w and their weights from its `intensity` axes of `pixels` pixels:
+// the corners of its cell on a slab of two intensity axes, in bilinear's order (node (i, k) at
+// i n_defect + k), or the nodes of its list (backend.h AK_DEFECT_LISTED), where a node outside
+// [0, n_nodes - 1] is read as 0. False if one was.
+template <class T>
+AK_HOST_DEVICE inline bool corner_nodes(const T* nodes, int64_t n_nodes, const T* defect_nodes,
+                                        int64_t n_defect, bool is_listed, const double* intensity,
+                                        int64_t pixels, int64_t w, int32_t* node, T* weight) {
+    bool inside = true;
+    if (is_listed) {
+        for (int64_t j = 0; j < CORNERS; ++j) {
+            const double k = intensity[j * pixels + w];
+            const bool valid = k >= 0.0 && k <= static_cast<double>(n_nodes - 1);
+            node[j] = valid ? static_cast<int32_t>(k) : 0;
+            weight[j] = static_cast<T>(intensity[(CORNERS + j) * pixels + w]);
+            inside = inside && valid;
+        }
+    } else {
+        int32_t i = 0, k = 0;
+        T t = T(0), u = T(0);
+        node_lookup(nodes, n_nodes, static_cast<T>(intensity[w]), i, t);
+        node_lookup(defect_nodes, n_defect, static_cast<T>(intensity[pixels + w]), k, u);
+        const auto across = static_cast<int32_t>(n_defect);
+        node[0] = i * across + k;
+        node[1] = node[0] + across;
+        node[2] = node[0] + 1;
+        node[3] = node[1] + 1;
+        const Corners<T> cell = bilinear(nodes, 0, 0, t, u); // its weights alone
+        for (int64_t j = 0; j < CORNERS; ++j) {
+            weight[j] = cell.weight[j];
+        }
+    }
+    return inside;
+}
+
 // The drive strength sqrt(sum over velocities of sum_c d_c^2) of each window pixel w (rows of
 // window_y), [window_x][window_y]; pixel(v, w, d) writes the g drive components d of class v at
 // pixel w (native/cpu/slab_operator.cpp and native/metal/solve.cpp drive_strength). The window

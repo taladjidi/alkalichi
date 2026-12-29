@@ -338,7 +338,8 @@ the bit:
   intensity, shape `(f * len(x_fine[::f]), f * len(y_fine[::f]))`. No fine medium is built, and `f`
   may differ between the axes. Any other shape raises `ValueError`.
 
-With both, the factors multiply. The example takes the second way.
+With both, the factors multiply. Both work with `trapping=` too ({ref}`trapped-fine`). The example takes the
+second way.
 
 ```{code-cell} python
 factor = 2
@@ -486,6 +487,39 @@ above the full solve's (one run, the average taken in Python, 2026-12-12). On on
 does not lower the error: for the 157 µm defect of the table above an averaged solve read out
 with a Catmull-Rom interpolation gives 1.6e-3 / 1.7e-3 at f = 2 where the sampled one gives
 3.8e-4 / 4.7e-4, so `"sampled"` stays the default.
+
+(trapped-fine)=
+### With radiation trapping
+
+A medium built with `trapping=` takes finer intensities as a bare one does, with one beam or two, in the
+same two ways and with every `method=`. Its rates are closed for each beam's mean over the circles about the
+axis, taken on the solved pixels (`restriction`): with `"sampled"` a structure they do not resolve aliases into the rates, with `"averaged"` it counts by its mean; the window is solved at them; each fine
+pixel then reads $\chi$ at its own intensity and at the rates $R_F(r)$ of its own distance from the axis
+({doc}`../explanation/radiation-trapping`, "In tier 2").
+
+```python
+medium = two_beam_medium(plane_grid(x_fine, y_fine, CELL_RADIUS), trapped.table, transport,
+                         trapping=trapped)  # trapped = build_two_beam_trapped_table(...)
+chi, state = chi_maps(medium, fluid_fine, defect_fine, undersampling=4)
+```
+
+Error against `undersampling=1` on the same fine window (max |χ − χ_fine| / max |χ_fine − χ(0)|), which
+closes the rates the same way: it is the undersampling's alone, not that of the closure
+({doc}`../reference/tier2-accuracy`). 1024² × 25 µm over the whole cell, 150 °C, default tables,
+tolerance 10⁻⁵, `"cuda"` on an RTX 3050, 2026-12-29; one beam of 5 W, waist 2.23 mm, at −2.5 GHz; two
+beams, that one at −3.6423 GHz with a defect of 0.14 W at +2.5036 GHz:
+
+| field | f = 2, bare | f = 2, trapped | f = 4, bare | f = 4, trapped |
+|---|---|---|---|---|
+| one beam | 1.3e-5 | 3.7e-5 | 2.9e-5 | 1.0e-4 |
+| the same with three holes of 1/e radius 0.2 mm | 4.3e-5 | 3.9e-5 | 1.1e-3 | 1.1e-4 |
+| the same under eight random waves of 0.2 mm period | 1.0e-3 | 4.8e-5 | 1.4e-2 | 4.4e-4 |
+| two beams, defect waist 0.3 mm (D2 / D1) | 3.6e-5 / 3.9e-5 | 2.8e-5 / 6.0e-4 | 1.8e-4 / 4.1e-4 | 7.6e-5 / 6.7e-4 |
+| the same, the defect 1.5 mm off the axis | 5.9e-5 / 1.1e-4 | 3.0e-5 / 1.3e-4 | 2.8e-4 / 3.5e-4 | 7.9e-5 / 3.3e-4 |
+| two beams, defect a lattice of 0.8 mm period | 3.9e-5 / 4.5e-5 | 2.9e-5 / 1.2e-4 | 1.2e-4 / 1.4e-4 | 7.8e-5 / 3.2e-4 |
+
+The 6 × 10⁻⁴ on D1 sits on the first photon node, 0.04 mm from the axis, where $R_F(r)$, linear between the
+nodes, has a kink that the interpolated populations round off.
 
 ## Pass the result to the propagation
 

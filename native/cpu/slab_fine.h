@@ -24,10 +24,10 @@
 // finer grid").
 constexpr int FINE_TAPS = 6;
 constexpr int FINE_FIRST = -2;
-// Readout tables of one GPU pass on two intensity axes (Metal fine_chi_grid, CUDA
-// chi32_grid_kernel), each a sum held per pixel: the two beams' lines.
+// Readout tables of one GPU pass (Metal fine_chi, CUDA chi32_kernel), each a sum held per pixel:
+// the two beams' lines.
 constexpr int FINE_READOUTS = 2;
-// Floats per class row (re, im, den, 0) of the GPU readout tables.
+// Floats per row (re, im, den, 0) of the GPU readout tables (contrast_rows).
 constexpr int64_t CLASS = 4;
 
 // Box indices of the stencil of one fine pixel along one axis and its fraction t in [0, 1).
@@ -75,77 +75,48 @@ AK_HOST_DEVICE inline int64_t fine_tap(const RowSpan& span, int64_t j) {
     return j >= span.start && j < span.end ? span.packed + j - span.start : -1;
 }
 
-// The float64 sums behind the float32 readout tables of the GPU libraries (Metal and CUDA), each
-// rounding them into its own layout: N0 = r_i . p_th and D0 = tr_i . p_th of readout table
-// `table`, node i and class v at [i n_v + v], and chi_ref(i) = sum_v N0 / D0. Node i runs over
-// n_nodes n_defect: node (i, k) of two intensity axes is i n_defect + k.
-struct ClassSums {
-    std::vector<std::complex<double>> num;       // [n_nodes][V] N0
-    std::vector<double> den;                     // [n_nodes][V] D0
-    std::vector<std::complex<double>> reference; // [n_nodes] chi_ref
-};
-
-inline ClassSums class_sums(const SlabTables& s, const ak_slab_fine& fine, int64_t table) {
-    const int64_t g = s.n_table, n_v = s.n_velocity, n = s.n_nodes * s.n_defect;
-    const double* readout = fine.readout + AK_COMPLEX_PARTS * table * n * n_v * g;
-    ClassSums sums{std::vector<std::complex<double>>(static_cast<std::size_t>(n * n_v)),
-                   std::vector<double>(static_cast<std::size_t>(n * n_v)),
-                   std::vector<std::complex<double>>(static_cast<std::size_t>(n))};
-    for (int64_t k = 0; k < n * n_v; ++k) {
+// The float32 rows of readout table `table` for the GPU libraries (Metal and CUDA), formed in
+// float64 and rounded once. With N_kv = r_kv . p_th and D_kv = tr_kv . p_th at node k and class v,
+// and q_v = N_0v / D_0v, chi of a pixel of nodes k at weights w_k (sum 1) and deviation delta is
+// chi_ref + sum_v [w . (N - q D) + (w . (r - q tr)) . delta] / [w . D + (w . tr) . delta] with
+// chi_ref = sum_v q_v, so that float32 rounds the contrast, not chi itself: a pixel at node 0
+// with delta = 0 reads chi_ref exactly. entry[k n_t + v n_table + c] = (re, im of r - q tr, tr, 0),
+// klass[k V + v] = (re, im of N - q D, D, 0), CLASS floats each. Node k runs over n_nodes n_defect,
+// (i, k) of two intensity axes at i n_defect + k; node 0 must hold a table, the others may be 0 if
+// no pixel reads them. Returns chi_ref.
+inline std::complex<double> contrast_rows(const SlabTables& s, const ak_slab_fine& fine,
+                                          int64_t table, float* entry, float* klass) {
+    const int64_t g = s.n_table, n_v = s.n_velocity, classes = s.n_nodes * s.n_defect * n_v;
+    const auto* readout =
+        reinterpret_cast<const std::complex<double>*>(fine.readout) + table * classes * g;
+    std::vector<std::complex<double>> q(static_cast<std::size_t>(n_v));
+    std::complex<double> reference = 0.0;
+    for (int64_t k = 0; k < classes; ++k) {
         std::complex<double> num = 0.0;
         double den = 0.0;
         for (int64_t c = 0; c < g; ++c) {
-            const int64_t e = k * g + c;
-            num += std::complex<double>(readout[AK_COMPLEX_PARTS * e],
-                                        readout[AK_COMPLEX_PARTS * e + 1]) *
-                   fine.thermal[c];
-            den += fine.trace[e] * fine.thermal[c];
+            num += readout[k * g + c] * fine.thermal[c];
+            den += fine.trace[k * g + c] * fine.thermal[c];
         }
-        sums.num[static_cast<std::size_t>(k)] = num;
-        sums.den[static_cast<std::size_t>(k)] = den;
-        sums.reference[static_cast<std::size_t>(k / n_v)] += num / den;
-    }
-    return sums;
-}
-
-// row = (re, im, den, 0) of class row `to` of sums less row `from`, 0 when not inside the table.
-inline void class_step(const ClassSums& sums, int64_t from, int64_t to, bool inside, float* row) {
-    const auto f = static_cast<std::size_t>(from), t = static_cast<std::size_t>(to);
-    const std::complex<double> step = inside ? sums.num[t] - sums.num[f] : 0.0;
-    row[0] = static_cast<float>(step.real());
-    row[1] = static_cast<float>(step.imag());
-    row[2] = static_cast<float>(inside ? sums.den[t] - sums.den[f] : 0.0);
-    row[3] = 0.0f;
-}
-
-// One readout table's float32 rows from its class sums, CLASS floats per node i and class v at
-// CLASS (i n_v + v): klass (N0, D0), the steps to node i + 1 (step) and, on two axes, to (i, k + 1)
-// (across) and (i + 1, k + 1) (diagonal), both null with one axis; offset[i] = chi_ref(i) -
-// chi_ref(0) as (re, im).
-inline void class_rows(const SlabTables& s, const ClassSums& sums, float* klass, float* step,
-                       float* across, float* diagonal, float* offset) {
-    const int64_t d = s.n_defect, n = s.n_nodes * d, n_v = s.n_velocity;
-    for (int64_t node = 0; node < n; ++node) {
-        const bool along = node / d + 1 < s.n_nodes, beside = node % d + 1 < d;
-        for (int64_t v = 0; v < n_v; ++v) {
-            const int64_t k = node * n_v + v;
-            const auto at = static_cast<std::size_t>(k);
-            float* row = klass + CLASS * k;
-            row[0] = static_cast<float>(sums.num[at].real());
-            row[1] = static_cast<float>(sums.num[at].imag());
-            row[2] = static_cast<float>(sums.den[at]);
-            row[3] = 0.0f;
-            class_step(sums, k, k + d * n_v, along, step + CLASS * k);
-            if (across != nullptr) {
-                class_step(sums, k, k + n_v, beside, across + CLASS * k);
-                class_step(sums, k, k + (d + 1) * n_v, along && beside, diagonal + CLASS * k);
-            } // else: one axis, no steps across
+        std::complex<double>& ratio = q[static_cast<std::size_t>(k % n_v)];
+        if (k < n_v) { // node 0
+            ratio = num / den;
+            reference += ratio;
         }
-        const std::complex<double> change =
-            sums.reference[static_cast<std::size_t>(node)] - sums.reference[0];
-        offset[AK_COMPLEX_PARTS * node] = static_cast<float>(change.real());
-        offset[AK_COMPLEX_PARTS * node + 1] = static_cast<float>(change.imag());
+        const std::complex<double> contrast = k < n_v ? 0.0 : num - ratio * den;
+        klass[CLASS * k] = static_cast<float>(contrast.real());
+        klass[CLASS * k + 1] = static_cast<float>(contrast.imag());
+        klass[CLASS * k + 2] = static_cast<float>(den);
+        klass[CLASS * k + 3] = 0.0F;
+        for (int64_t e = k * g; e < (k + 1) * g; ++e) {
+            const std::complex<double> row = readout[e] - ratio * fine.trace[e];
+            entry[CLASS * e] = static_cast<float>(row.real());
+            entry[CLASS * e + 1] = static_cast<float>(row.imag());
+            entry[CLASS * e + 2] = static_cast<float>(fine.trace[e]);
+            entry[CLASS * e + 3] = 0.0F;
+        }
     }
+    return reference;
 }
 
 #endif // ALKALICHI_CPU_SLAB_FINE_H

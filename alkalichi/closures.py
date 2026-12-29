@@ -31,6 +31,7 @@ from alkalichi.ballistic import (
     radial_grid,
 )
 from alkalichi.basis import build_basis
+from alkalichi.fine_grid import _fine_deviation, _fine_radius, _fine_runs, _restricted
 from alkalichi.liouvillian import (
     build_superoperators,
     component_transfer,
@@ -53,6 +54,7 @@ from alkalichi.pumping import (
     table_nodes,
     trapped_slice,
     two_beam_slice,
+    used_nodes,
 )
 from alkalichi.rates import (
     ExcitationLoss,
@@ -71,6 +73,7 @@ from alkalichi.slab import (
     TrappingClosure,
     TwoBeamMedium,
     TwoBeamPhotonSide,
+    _at_pixels,
     _chi,
     _dwell_time,
     _grid_parts,
@@ -89,6 +92,7 @@ from alkalichi.slab import (
     _two_beam_restarts,
     _two_beam_slab_data,
     _window_radius,
+    box_deviation,
 )
 from alkalichi.susceptibility import Rates
 
@@ -213,12 +217,29 @@ class _Evaluation(NamedTuple):
     bleach: np.ndarray
 
 
+class _FineReadout(NamedTuple):
+    """The pixels that chi of a trapped plane's slab is read out on, where they are finer than the solved ones.
+
+    Attributes:
+        medium: The medium on its own window, whose fine pixels they are.
+        factors: (f_x, f_y), fine pixels per pixel of that window.
+        window: (x, y, W_x, W_y), that window in the solved one: its first pixel and its shape.
+        places: I (I_f then I_d with two beams) and the distance from the axis of the fine pixels,
+            W/m^2 and m, each (f_x W_x, f_y W_y).
+    """
+
+    medium: NonlocalMedium | TwoBeamMedium
+    factors: tuple[int, int]
+    window: tuple[int, int, int, int]
+    places: tuple[np.ndarray, ...]
+
+
 @dataclass
 class _Closure:
     """Mutable record of a slab's closure: its inputs, its latest evaluation, its counters and its tables, overwritten by each evaluation.
 
     With two beams the photon side is a TwoBeamPhotonSide and intensity stacks the beams' maps, in
-    TWO_BEAM_LINES order.
+    TWO_BEAM_LINES order. With fine the slab's readouts are chi alone, on its pixels.
     """
 
     medium: NonlocalMedium | TwoBeamMedium
@@ -229,6 +250,7 @@ class _Closure:
     method: str
     n_threads: int = native.N_THREADS
     slab_share: float = TRAPPING_SLAB_SHARE
+    fine: _FineReadout | None = None
     last: _Evaluation | None = None
     tables: TrappedSlice | None = None
     evaluations: int = 0
@@ -247,24 +269,31 @@ class _Closure:
 
     @functools.cached_property
     def nodes(self) -> TableNodes:
-        """The slab-table nodes its pixels read (_used_nodes): they and the intensity are fixed."""
+        """The slab-table nodes its pixels and the fine ones read (_used_nodes): they and the intensity are fixed."""
         medium, photon = self.medium, self.photon
         assert isinstance(medium, NonlocalMedium) and isinstance(photon, PhotonSide)
-        return _used_nodes(medium.table.intensities, photon, self.intensity)
-
-    @functools.cached_property
-    def corners(self) -> PixelNodes:
-        """The listed nodes that the pixels of a two-beam slab read, fixed as nodes is."""
-        assert isinstance(self.photon, TwoBeamPhotonSide)
-        side = _line_sides(self.photon)[0]
-        return pixel_nodes(
-            self.photon.trapped, side.nodes, *self.intensity, side.pixels
+        fine = () if self.fine is None else (self.fine.places,)
+        return _used_nodes(
+            medium.table.intensities,
+            photon,
+            self.intensity,
+            *fine,
+            n_threads=self.n_threads,
         )
 
     @functools.cached_property
-    def listed(self) -> np.ndarray:
-        """The corners as a slab of listed nodes reads them: node numbers, then weights, (2 corners, *window) on either grid."""
-        return np.concatenate((self.corners.index, self.corners.weight))
+    def corners(self) -> PixelNodes:
+        """The nodes that the pixels of a two-beam slab, and the fine ones, read: fixed as nodes is."""
+        assert isinstance(self.photon, TwoBeamPhotonSide)
+        side = _line_sides(self.photon)[0]
+        fine = () if self.fine is None else (self.fine.places,)
+        return pixel_nodes(
+            self.photon.trapped,
+            side.nodes,
+            (*self.intensity, side.pixels),
+            *fine,
+            n_threads=self.n_threads,
+        )
 
     def evaluate(self, unknowns: np.ndarray) -> _Evaluation:
         """The _closure_evaluation at the unknowns, kept as the latest."""
@@ -321,7 +350,7 @@ def _photon_side(
         trapped.decay_rate,
         radius,
         cell_radius,
-        _photon_pixels(grid, radius, cell_radius),
+        _photon_pixels(grid, cell_radius),
         spectra,
     )
 
@@ -346,7 +375,7 @@ def _two_beam_photon_side(
         The TwoBeamPhotonSide.
     """
     radius = _photon_radii(photon_nodes, cell_radius)
-    pixels = _photon_pixels(grid, radius, cell_radius)
+    pixels = _photon_pixels(grid, cell_radius)
     decay_rates = trapped.functions.decay_rate.reshape(len(TWO_BEAM_LINES), -1)[:, 0]
     sides = {
         line: _line_side(
@@ -370,7 +399,7 @@ def _line_side(
     decay_rate: float,
     radius: np.ndarray,
     cell_radius: float,
-    window: tuple[np.ndarray, np.ndarray, np.ndarray],
+    window: tuple[np.ndarray, np.ndarray],
     spectra=None,
 ) -> PhotonSide:
     """The PhotonSide of one line: its spectra at rates (None computes them), its decay rate, the photon radii and the _photon_pixels window."""
@@ -383,7 +412,7 @@ def _line_side(
         basis.rho_thermal
     )
     emission = tuple(trapping.voigt_emission(spectrum) for spectrum in spectra)
-    pixels, intervals, inside = window
+    pixels, inside = window
     reach = 2 * cell_radius * float(np.sum(table.weights))
     return PhotonSide(
         trapped=trapped,
@@ -405,24 +434,16 @@ def _line_side(
         redistributed=float(
             redistributed_share(decay_rate, float(rates.self_broadening))
         ),
-        intervals=intervals,
         inside=inside,
     )
 
 
 def _photon_pixels(
-    grid: PlaneGrid | RadialGrid, radius: np.ndarray, cell_radius: float
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """PhotonSide.pixels, .intervals and .inside of a grid on the photon nodes radius."""
+    grid: PlaneGrid | RadialGrid, cell_radius: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """PhotonSide.pixels and .inside of a grid."""
     pixels = _window_radius(grid)
-    intervals = _intervals(np.concatenate([[0.0], radius]), pixels)
-    inside = np.flatnonzero(pixels < cell_radius)
-    return pixels, intervals, inside
-
-
-def _intervals(nodes: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """Lower node index of each value's interval on nodes, as interpolation_weights finds it."""
-    return np.searchsorted(nodes[1:-1], np.clip(values, 0.0, nodes[-1]), side="right")
+    return pixels, np.flatnonzero(pixels < cell_radius)
 
 
 def _photon_radii(count: int, cell_radius: float) -> np.ndarray:
@@ -467,7 +488,11 @@ def _axis_rates(rates: np.ndarray) -> np.ndarray:
 
 
 def _used_nodes(
-    intensities: np.ndarray, photon: PhotonSide, intensity: np.ndarray
+    intensities: np.ndarray,
+    photon: PhotonSide,
+    intensity: np.ndarray,
+    *fine: tuple[np.ndarray, ...],
+    n_threads: int = native.N_THREADS,
 ) -> TableNodes:
     """The nodes of a slab's (I, r) tables that the window pixels read, those outside the cell too (chi is read there).
 
@@ -475,13 +500,11 @@ def _used_nodes(
         intensities: Slab-table intensities, W/m^2.
         photon: The PhotonSide: its pixels' radius and the radius nodes.
         intensity: I on the window, W/m^2, of photon.pixels' shape.
+        *fine: (I, r) of a fine readout's pixels, W/m^2 and m, which read the same tables.
+        n_threads: Threads of the library.
     """
-    lower = np.zeros((intensities.size, photon.nodes.size), dtype=bool)
-    lower[_intervals(intensities, intensity), photon.intervals] = True
-    used = lower.copy()
-    used[1:] |= lower[:-1]
-    used[:, 1:] |= lower[:, :-1]
-    used[1:, 1:] |= lower[:-1, :-1]
+    pixels = ((intensity, photon.pixels), *fine)
+    used, _ = used_nodes((intensities, photon.nodes), pixels, n_threads)
     used[:2, :2] = True  # a radial box's padding pixels, I = r = 0 (_on_rows)
     assert isinstance(photon.trapped, TrappedTable)  # a one-beam photon side
     return table_nodes(photon.trapped, used)
@@ -639,7 +662,7 @@ def _two_beam_solve(
     method: str,
     n_threads: int = native.N_THREADS,
 ) -> tuple[Array, SlabState]:
-    """The readouts (R, *window) and state of the slab whose pixels read the listed nodes of tables (_Closure.listed), by method.
+    """The readouts (R, *window) and state of the slab whose pixels read the listed nodes of tables (PixelNodes.listed), by method.
 
     A library keeps the slab in medium.slabs by ("trapped", method); each evaluation replaces its
     nodes' S (slab_set_tables).
@@ -914,11 +937,23 @@ def _one_beam_readings(
     )
     match closure.method:
         case "jax":
-            return _trapped_jax_solve(*arguments)
+            readings, state = _trapped_jax_solve(*arguments)
         case method:
-            return _trapped_library_solve(
+            readings, state = _trapped_library_solve(
                 *arguments, method, n_threads=closure.n_threads
             )
+    if closure.fine is None:
+        return readings, state
+    nodes = (medium.table.intensities, photon.nodes)
+    chi = _fine_chi(
+        closure,
+        closure.fine,
+        nodes,
+        np.stack(closure.fine.places),
+        tables,
+        state.deviation,
+    )
+    return chi, state
 
 
 def _one_beam_rows(photon: PhotonSide, readings: Array) -> list[np.ndarray]:
@@ -942,9 +977,9 @@ def _two_beam_readings(
         closure.corners,
         closure.n_threads,
     )
-    return _two_beam_solve(
+    readings, state = _two_beam_solve(
         medium,
-        closure.listed,
+        closure.corners.listed[0],
         closure.intensity,
         tables,
         start,
@@ -952,6 +987,67 @@ def _two_beam_readings(
         closure.method,
         closure.n_threads,
     )
+    if closure.fine is None:
+        return readings, state
+    chi = _fine_chi(
+        closure, closure.fine, None, closure.corners.listed[1], tables, state.deviation
+    )
+    return chi, state
+
+
+def _fine_chi(
+    closure: _Closure,
+    fine: _FineReadout,
+    nodes: tuple[np.ndarray, np.ndarray] | None,
+    places: np.ndarray,
+    tables: TrappedSlice | TwoBeamSlice,
+    deviation,
+) -> Array:
+    """Chi of each line on fine's pixels, (lines, f_x W_x, f_y W_y), from the slab's own tables and deviation.
+
+    Args:
+        closure: The closure of the slab that was solved; its method reads out.
+        fine: The closure's.
+        nodes: The two node axes of the tables, or None where they list nodes.
+        places: The pixels' places on them, (axes, *pixels), or their native.listed_nodes.
+        tables: The tables the slab was solved with.
+        deviation: The slab's.
+    """
+    lines = len(TWO_BEAM_LINES) if isinstance(tables, TwoBeamSlice) else 1
+    thermal, readouts = fine.medium.table.thermal, tables.readouts[:lines]
+    if closure.method == "jax":
+        grid = fine.medium.grid
+        assert isinstance(grid, PlaneGrid)  # _plane_readings
+        if nodes is None:
+            index, weight = np.split(places, 2)
+            fields = (jnp.asarray(index.astype(int)), jnp.asarray(weight))
+        else:
+            fields = tuple(jnp.asarray(field) for field in places)
+        at_pixels = functools.partial(_at_pixels, nodes, fields)
+        box = box_deviation(fine.medium, deviation)
+        populations = _fine_deviation(fine.medium, grid, box, fine.factors)
+        trace = at_pixels(tables.trace)
+        return jnp.stack(
+            [
+                _chi(populations, jnp.asarray(thermal), at_pixels(r), trace)
+                for r in readouts
+            ]
+        )
+    else:
+        return jnp.asarray(
+            SLAB_LIBRARIES[closure.method].slab_fine_chi(
+                closure.medium.slabs[("trapped", closure.method)],
+                places,
+                fine.factors,
+                _fine_runs(fine.medium, fine.factors),
+                thermal,
+                readouts,
+                tables.trace,
+                deviation,
+                n_threads=closure.n_threads,
+                window=fine.window,
+            )
+        )
 
 
 def _two_beam_rows(photon: TwoBeamPhotonSide, readings: Array) -> list[np.ndarray]:
@@ -1319,6 +1415,8 @@ def _trapped_chi_maps(
     tolerance: float,
     method: str,
     n_threads: int = native.N_THREADS,
+    factors: tuple[int, ...] = (1, 1),
+    restriction: str = "sampled",
 ) -> tuple[dict[str, Array], SlabState]:
     """chi_maps of a trapped medium: _trapped_chi_map on the rates of both lines.
 
@@ -1342,7 +1440,14 @@ def _trapped_chi_maps(
             )
     if isinstance(medium.grid, PlaneGrid):
         chi, state = _plane_readings(
-            medium, beams, initial, tolerance, method, n_threads
+            medium,
+            beams,
+            initial,
+            tolerance,
+            method,
+            n_threads,
+            factors,
+            restriction,
         )
         return dict(zip(TWO_BEAM_LINES, chi, strict=False)), state
     lit = {
@@ -1434,8 +1539,8 @@ def _photon_on(photon, grid: PlaneGrid | RadialGrid):
     if isinstance(photon, TwoBeamPhotonSide):
         lines = {line: _photon_on(side, grid) for line, side in photon.lines.items()}
         return photon._replace(lines=lines)
-    pixels, intervals, inside = _photon_pixels(grid, photon.radius, photon.cell_radius)
-    return photon._replace(pixels=pixels, intervals=intervals, inside=inside)
+    pixels, inside = _photon_pixels(grid, photon.cell_radius)
+    return photon._replace(pixels=pixels, inside=inside)
 
 
 def _box_start(
@@ -1464,6 +1569,8 @@ def _plane_readings(
     tolerance: float,
     method: str,
     n_threads: int,
+    factors: tuple[int, ...],
+    restriction: str,
 ) -> tuple[Array, SlabState]:
     """The readouts of a trapped plane slab, chi first, and its state: rates closed on a radial grid, then one solve at them.
 
@@ -1471,6 +1578,15 @@ def _plane_readings(
     closed for each beam's azimuthal mean, a window's missing pixels being dark, by
     the closure of a radial medium, warm from the state's. The slab at R_F(r) is solved to
     TRAPPING_PLANE_SLAB_SHARE x tolerance.
+
+    An intensity factors times finer than the window is restricted to its pixels for that slab
+    (restriction), and chi alone is read out on the fine pixels, each at its own intensity and at
+    R_F of its own distance from the axis. The means are those of the restricted intensity, as the
+    slab is: structure that the solved pixels do not resolve aliases into the rates with "sampled",
+    and counts by its mean with "averaged". Against the means of the whole fine map they move chi by
+    at most 8e-5 of max |chi| with "sampled" (2e-4 for a ripple of 3 solved pixels a period) and
+    1.0e-3 with "averaged" (a lattice of 0.8 mm period); the whole map takes 4 to 16 times longer
+    (1 and 2 beams, f = 2 and 4, 512^2 solved pixels of 51 um, native, 150 C, 2026-12-29).
 
     Raises:
         RuntimeError: As _trapped_chi_map, or if the plane solve does not converge.
@@ -1482,13 +1598,28 @@ def _plane_readings(
         None if held is None or held.slab is None else held.slab._replace(trapping=held)
     )
     inner = "jax" if method == "jax" or not native.available() else "native"
-    ring = _closed_state(radial, mean(intensity), start, tolerance, inner, n_threads)
+    solved = _restricted(intensity, factors, restriction)
+    means = mean(solved)
+    ring = _closed_state(radial, means, start, tolerance, inner, n_threads)
     closed, photon = ring.trapping, cell.trapping
     assert closed is not None and photon is not None  # trapped media
     window, wide = medium.grid.window_shape(), cell.grid.window_shape()
     shift = tuple(np.subtract(medium.grid.offset, cell.grid.offset).tolist())
     beams = np.zeros((*intensity.shape[: -len(wide)], *wide))
-    crop(beams, window, shift)[...] = intensity
+    crop(beams, window, shift)[...] = solved
+    fine = (
+        None
+        if max(factors) == 1
+        else _FineReadout(
+            medium,
+            (factors[0], factors[1]),
+            (shift[0], shift[1], window[0], window[1]),
+            (
+                *np.reshape(intensity, (-1, *intensity.shape[-len(wide) :])),
+                _kept_fine_radius(medium, factors),
+            ),
+        )
+    )
     slab = _Closure(
         cell,
         photon,
@@ -1498,10 +1629,24 @@ def _plane_readings(
         method,
         n_threads,
         TRAPPING_PLANE_SLAB_SHARE,
+        fine,
     )
     readings, state = _slab_readings(slab, closed.rates, initial)
+    if fine is None:
+        readings = crop(readings, window, shift)
     record = closed._replace(slab=ring._replace(trapping=None))
-    return crop(readings, window, shift), state._replace(trapping=record)
+    return readings, state._replace(trapping=record)
+
+
+def _kept_fine_radius(
+    medium: NonlocalMedium | TwoBeamMedium, factors: tuple[int, ...]
+) -> np.ndarray:
+    """_fine_radius of a plane medium, kept in medium.slabs by ("radius", f_x, f_y)."""
+    key = ("radius", *factors)
+    if key not in medium.slabs:
+        assert isinstance(medium.grid, PlaneGrid)
+        medium.slabs[key] = _fine_radius(medium.grid, factors)
+    return medium.slabs[key]
 
 
 def _closed_state(
@@ -1530,10 +1675,13 @@ def _trapped_chi_map(
     tolerance: float,
     method: str,
     n_threads: int = native.N_THREADS,
+    factors: tuple[int, ...] = (1, 1),
+    restriction: str = "sampled",
 ) -> tuple[Array, SlabState]:
     """chi_map of a trapped medium: the slab's trapping rates closed by the photon solve.
 
-    With two beams intensity stacks both maps, and chi both lines' (_trapped_chi_maps).
+    With two beams intensity stacks both maps, and chi both lines' (_trapped_chi_maps). On a plane
+    grid the intensity may be factors times finer than the window, and chi is then on its pixels.
 
     The unknowns are ln R_F on the photon nodes; each evaluation solves the slab at R (warm
     from the latest evaluation) and the photon side (_photon_rates), the residual being
@@ -1552,7 +1700,14 @@ def _trapped_chi_map(
     intensity = np.asarray(_on_host(intensity), dtype=float)
     if isinstance(medium.grid, PlaneGrid):
         values, state = _plane_readings(
-            medium, intensity, initial, tolerance, method, n_threads
+            medium,
+            intensity,
+            initial,
+            tolerance,
+            method,
+            n_threads,
+            factors,
+            restriction,
         )
         return values[0], state
     two_beams = isinstance(photon, TwoBeamPhotonSide)

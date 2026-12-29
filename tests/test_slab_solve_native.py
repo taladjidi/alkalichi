@@ -676,7 +676,7 @@ def _fine_radius(factor, pixels):
     """Radius of the pixels of the plane window of that many pixels `factor` times finer, m.
 
     Fine pixel u sits u / factor window pixels from the first, so every factor-th is a window
-    pixel (nonlocal_chi._fine_axis).
+    pixel (fine_grid._fine_axis).
     """
     step = WINDOW_WIDTH / pixels
     x = (np.arange(pixels * factor) / factor - (pixels - 1) / 2) * step

@@ -36,10 +36,10 @@ import time
 import numpy as np
 from alkalichi import cuda, metal, native
 from alkalichi.ballistic import plane_grid
+from alkalichi.fine_grid import _fine_runs
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
     SOLVE_TOLERANCE,
-    _fine_runs,
     chi_map,
     default_transport,
     nonlocal_medium,

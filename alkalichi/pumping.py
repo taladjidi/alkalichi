@@ -189,7 +189,6 @@ TWO_BEAM_READOUTS = TRAPPED_READOUTS * len(
 SLICE_BATCH_ITEMS = (
     16384  # (node, class) items formed at a time by two_beam_slice: 0.1 GB of matrices
 )
-SIMPLEX_NODES = 4  # table nodes a pixel reads on the (I_f, I_d, r) axes
 TRAPPED_CACHE_PREFIX = (
     "two-beam-trapped"  # file stem prefix of _TwoBeamChanges in the disk cache
 )
@@ -3385,8 +3384,8 @@ class PixelNodes(NamedTuple):
     """The table nodes (intensity pair, annulus) that a slab's pixels read, and the stored rows they sum (pixel_nodes).
 
     Attributes:
-        index: Used node of each corner of each pixel's simplex, ``(SIMPLEX_NODES, *window)``.
-        weight: Its weight, likewise; they sum to 1 over the corners.
+        listed: Of each set of pixels, the used node of each corner of each pixel's simplex, then its
+            weight (they sum to 1 over the corners), as native.listed_nodes: ``(2 CORNERS, *pixels)``.
         pair: Flat intensity pair i_f n_d + i_d of each used node, (n_used,).
         annulus: Radius node of each used node, (n_used,).
         starts: Stored pair c of TwoBeamTrappedTable.change has the rows starts[c]:starts[c + 1], (n_cf n_cd + 1,).
@@ -3395,8 +3394,7 @@ class PixelNodes(NamedTuple):
         weights: Their weights, likewise.
     """
 
-    index: np.ndarray
-    weight: np.ndarray
+    listed: tuple[np.ndarray, ...]
     pair: np.ndarray
     annulus: np.ndarray
     starts: np.ndarray
@@ -3406,11 +3404,11 @@ class PixelNodes(NamedTuple):
 
 
 def pixel_nodes(
-    trapped: TwoBeamTrappedTable, radii, fluid, defect, radius
+    trapped: TwoBeamTrappedTable, radii, *pixels, n_threads: int = native.N_THREADS
 ) -> PixelNodes:
-    """The PixelNodes of a window, fixed over a slab: they depend on the intensities, not on the rates.
+    """The PixelNodes of a slab, fixed over it: they depend on the intensities, not on the rates.
 
-    On (I_f, I_d, r), each axis with its interpolation_weights t, a pixel reads the SIMPLEX_NODES
+    On (I_f, I_d, r), each axis with its interpolation_weights t, a pixel reads the native.CORNERS
     corners of the simplex of its cell that holds it (Kuhn's: from the lower corner, one step along each axis
     in the order of decreasing t), not the 8 corners of the cell. Where the values do not depend on r
     (zero rates) it reads a triangle of the intensity cell instead of its 4 corners.
@@ -3418,22 +3416,59 @@ def pixel_nodes(
     Args:
         trapped: The TwoBeamTrappedTable.
         radii: Radius nodes of the rates, m: 0, then ascending, (n_r,).
-        fluid: I_f of the pixels, W/m^2.
-        defect: I_d of the pixels, W/m^2, of the same shape.
-        radius: Their distance from the axis, m, likewise.
+        *pixels: Sets of pixels (the window's; a fine readout's), each (I_f, I_d, r) of its pixels in
+            W/m^2, W/m^2 and m from the axis, of one shape.
+        n_threads: Threads of the library.
 
     Returns:
         The PixelNodes.
     """
     table = trapped.table
     axes = (table.fluid_intensities, table.defect_intensities, np.asarray(radii))
-    shape = tuple(axis.size for axis in axes)
-    lower, share = (
-        np.stack([np.asarray(part) for part in parts])
-        for parts in zip(
-            *map(interpolation_weights, axes, (fluid, defect, radius)), strict=True
-        )
+    used, listed = used_nodes(axes, pixels, n_threads)
+    pair, annulus = np.divmod(np.flatnonzero(used), axes[2].size)
+    return PixelNodes(
+        listed, pair, annulus, *_stored_rows(trapped, pair, annulus, axes[2].size)
     )
+
+
+def used_nodes(
+    axes, pixels, n_threads: int = native.N_THREADS
+) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """native.used_nodes, in NumPy where the library is not built."""
+    if native.available():
+        return native.used_nodes(axes, pixels, n_threads)
+    else:
+        return _used_nodes(axes, pixels)
+
+
+def _used_nodes(axes, pixels) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """native.used_nodes in NumPy: without the library, and its tests' reference."""
+    used = np.zeros([axis.size for axis in axes], dtype=bool)
+    found = []
+    for places in pixels:
+        lower, share = (
+            np.stack([np.asarray(part) for part in parts])
+            for parts in zip(*map(interpolation_weights, axes, places), strict=True)
+        )
+        if len(axes) == native.SIMPLEX_AXES:
+            found.append(_simplex(used.shape, lower, share))
+            used.reshape(-1)[found[-1][0]] = True
+        else:
+            row, column = lower
+            for i, k in itertools.product((0, 1), repeat=2):
+                used[row + i, column + k] = True
+    number = np.cumsum(used) - 1
+    return used, tuple(
+        np.concatenate([number[corner], weight], dtype=float)
+        for corner, weight in found
+    )
+
+
+def _simplex(
+    shape: tuple[int, ...], lower: np.ndarray, share: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Flat node and weight (CORNERS, *pixels) of each pixel's simplex (pixel_nodes) from its lower node and weight on each axis of a table of shape."""
     order = np.argsort(-share, axis=0, kind="stable")
     share = np.take_along_axis(share, order, axis=0)
     one = np.ones((1, *share.shape[1:]))
@@ -3442,17 +3477,7 @@ def pixel_nodes(
     corner = np.cumsum(
         np.concatenate([np.tensordot(strides, lower, 1)[None], strides[order]]), axis=0
     )
-    used = np.zeros(math.prod(shape), dtype=bool)
-    used[corner] = True
-    number = np.cumsum(used) - 1
-    pair, annulus = np.divmod(np.flatnonzero(used), shape[2])
-    return PixelNodes(
-        number[corner],
-        weight,
-        pair,
-        annulus,
-        *_stored_rows(trapped, pair, annulus, shape[2]),
-    )
+    return corner, weight
 
 
 def _stored_rows(

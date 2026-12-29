@@ -3,7 +3,7 @@
 // deviation. A pool task takes one fine row and COLUMN_CHUNK coarse columns: it interpolates the
 // FINE_TAPS stencil rows along x into a tile of the chunk's columns and FINE_TAPS - 1 more, then
 // each fine pixel along y from the tile into V g doubles and reads chi of every readout table
-// out (chi_pixel, stride 1; on a slab of two intensity axes its Corners overload).
+// out (chi_pixel, stride 1; of four nodes a pixel its Corners overload).
 // Only taps on the cell mask enter, each axis at the order they allow (slab_fine.h).
 #include <algorithm>
 #include <vector>
@@ -88,26 +88,25 @@ void interpolate_column(const double* tile, const unsigned char* valid, int64_t 
     }
 }
 
-// chi of fine pixel `pixel` of a slab of two intensity axes from its deviation (null off the fine
-// mask) for every readout table: the rows bilinear in (I_f, I_d) at its intensities.
-void read_grid_pixel(const FinePass& f, int64_t pixel, const double* delta) {
+// chi of fine pixel `pixel` of a slab of two intensity axes or of listed nodes from its deviation
+// (null off the fine mask) for every readout table: the rows of its four nodes (corner_nodes).
+void read_corners(const FinePass& f, int64_t pixel, const double* delta) {
     const Slab& s = f.s;
     const int64_t g = s.n_table, n_v = s.n_velocity, n_e = n_v * g;
-    int32_t i = 0, k = 0;
-    double t = 0.0, u = 0.0;
-    node_lookup(s.nodes.data(), s.n_nodes, f.fine.intensity[pixel], i, t);
-    node_lookup(s.defect_nodes.data(), s.n_defect, f.fine.intensity[f.fine_pixels + pixel], k, u);
-    const int64_t low = (i * s.n_defect + k) * n_e;
-    const Corners<double> trace = bilinear(f.fine.trace + low, s.n_defect * n_e, n_e, t, u);
+    int32_t node[CORNERS];
+    double weight[CORNERS];
+    corner_nodes(s.nodes.data(), s.n_nodes, s.defect_nodes.data(), s.n_defect, s.listed,
+                 f.fine.intensity, f.fine_pixels, pixel, node, weight);
+    const Corners<double> trace = listed(f.fine.trace, n_e, node, weight);
     for (int64_t r = 0; r < f.fine.n_readouts; ++r) {
-        const double* readout = f.fine.readout + 2 * (r * f.table + low);
-        const Corners<double> rows = bilinear(readout, 2 * s.n_defect * n_e, 2 * n_e, t, u);
+        const Corners<double> rows = listed(f.fine.readout + AK_COMPLEX_PARTS * r * f.table,
+                                            AK_COMPLEX_PARTS * n_e, node, weight);
         chi_pixel(g, n_v, 1, f.fine.thermal, rows, trace, delta,
                   f.chi + 2 * (r * f.fine_pixels + pixel));
     }
 }
 
-// chi of fine pixel `pixel` of a slab of one intensity axis, as read_grid_pixel. The first
+// chi of fine pixel `pixel` of a slab of one intensity axis, as read_corners. The first
 // table's call stands alone, in the form of chi_readout's (slab_operator.cpp), so that factor 1
 // gives its chi bit for bit under -ffp-contract=fast: one loop over every table did not (1 ulp).
 void read_pixel(const FinePass& f, int64_t pixel, const double* delta) {
@@ -130,7 +129,7 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
     const Slab& s = f.s;
     const int64_t n_e = s.n_velocity * s.n_ground, fy = f.fine.factor_y;
     const int64_t u = item / f.n_chunks, first = item % f.n_chunks * COLUMN_CHUNK;
-    const int64_t last = std::min(s.window_y, first + COLUMN_CHUNK);
+    const int64_t last = std::min(f.fine.window_y, first + COLUMN_CHUNK);
     const int64_t begin = first * fy, end = last * fy;
     const int64_t run_start = f.fine.runs[2 * u], run_end = f.fine.runs[2 * u + 1];
     double* tile = scratch;
@@ -138,8 +137,8 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
     unsigned char valid[COLUMN_CHUNK + FINE_TAPS - 1] = {};
     // else: no pixel of the chunk on the fine mask: the tile is not read
     if (std::max(begin, run_start) < std::min(end, run_end)) {
-        fill_tile(s, fine_stencil(u, f.fine.factor_x, s.offset_x, s.box_x), f.deviation, first,
-                  last - first + FINE_TAPS - 1, tile, valid);
+        fill_tile(s, fine_stencil(u, f.fine.factor_x, s.offset_x + f.fine.first_x, s.box_x),
+                  f.deviation, f.fine.first_y + first, last - first + FINE_TAPS - 1, tile, valid);
     }
     for (int64_t w = begin; w < end; ++w) {
         const bool on_mask = w >= run_start && w < run_end;
@@ -149,8 +148,8 @@ void fine_chunk(const FinePass& f, int64_t item, double* scratch) {
                                static_cast<double>(w % fy) / static_cast<double>(fy), delta);
         }
         const double* values = readout_row(s, on_mask ? delta : nullptr, 1, delta + n_e).values;
-        if (s.n_defect > 1) {
-            read_grid_pixel(f, u * f.fine_y + w, values);
+        if (s.n_defect > 1 || s.listed) {
+            read_corners(f, u * f.fine_y + w, values);
         } else {
             read_pixel(f, u * f.fine_y + w, values);
         }
@@ -165,15 +164,15 @@ void fine_readout(const Slab& s, const ak_context& ctx, const ak_slab_fine& fine
                      fine,
                      deviation,
                      chi,
-                     fine.factor_y * s.window_y,
-                     fine.factor_x * s.window_x * fine.factor_y * s.window_y,
+                     fine.factor_y * fine.window_y,
+                     fine.factor_x * fine.window_x * fine.factor_y * fine.window_y,
                      s.n_nodes * s.n_defect * n_table,
-                     (s.window_y + COLUMN_CHUNK - 1) / COLUMN_CHUNK,
+                     (fine.window_y + COLUMN_CHUNK - 1) / COLUMN_CHUNK,
                      (COLUMN_CHUNK + FINE_TAPS) * n_e + n_table};
     std::vector<double> scratch(static_cast<std::size_t>(threads * f.scratch));
-    parallel_for(fine.factor_x * s.window_x * f.n_chunks, threads, 1, [&](int64_t item, int32_t t) {
-        fine_chunk(f, item, scratch.data() + t * f.scratch);
-    });
+    parallel_for(
+        fine.factor_x * fine.window_x * f.n_chunks, threads, 1,
+        [&](int64_t item, int32_t t) { fine_chunk(f, item, scratch.data() + t * f.scratch); });
 }
 
 } // namespace
@@ -196,6 +195,12 @@ extern "C" AK_EXPORT ak_status ak_slab_fine_chi(ak_slab slab, const ak_context* 
         const ak_status checked = check_fine(*found, fine, deviation, chi);
         if (checked != AK_OK) {
             return checked;
+        }
+        const ak_status nodes =
+            check_listed(*found, fine->intensity,
+                         fine->factor_x * fine->window_x * fine->factor_y * fine->window_y);
+        if (nodes != AK_OK) {
+            return nodes;
         }
         std::lock_guard<std::mutex> hold(found->busy);
         fine_readout(*found, *ctx, *fine, deviation, chi);

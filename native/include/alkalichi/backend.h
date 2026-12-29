@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // clang-format off
-#define AK_ABI_VERSION 40 /* layout of ak_system, ak_context, ak_slab_medium, ak_slab_fine and ak_rate_contraction, and the exported symbols; ak_cpu_abi_version() returns it */
+#define AK_ABI_VERSION 41 /* layout of ak_system, ak_context, ak_slab_medium, ak_slab_fine, ak_rate_contraction and ak_pixel_lookup, and the exported symbols; ak_cpu_abi_version() returns it */
 #define AK_TERMS 6      /* theta = (1, Delta, Omega, Gamma_self, Gamma_t, R_SE): steady.py term order */
 #define AK_RABI_TERM 2
 #define AK_COMPLEX_PARTS 2 /* doubles per complex entry (re, im): every [.][2] array below */
@@ -129,7 +129,7 @@ typedef struct {
    linearised per node (closures._transfer_tables: X_i at mu*_i, then dX_i/dd_j) is updated per pixel by its
    weights alone: its tables stay as uploaded.
    AK_DEFECT_LISTED: the nodes have no intensities; the caller lists the four nodes each pixel takes and their weights
-   ([8][Wx][Wy]: the node numbers in [0, n_nodes), then the weights, which are to sum to 1, not checked), and pixel w takes
+   ([8][Wx][Wy]: the node numbers in [0, n_nodes - 1], then the weights, which are to sum to 1, not checked), and pixel w takes
    sum_(j < 4) weight_j X[node_j] of S, of the node inverses, of the drive, of the readout and of the trace. Everything else is
    as with two intensity axes: tau of the drive map, the pixel's own inverse in poor cells (a cell is a distinct set of four
    nodes, its midpoint their mean: a pixel of fewer nodes repeats one of its own at weight 0). Made for a table of which the
@@ -163,7 +163,7 @@ ak_status ak_slab_set_tables(ak_slab slab, const double *generator, const int64_
    X[i+1][k]) + u((1 - t) X[i][k+1] + t X[i+1][k+1]) of S, of the node inverses and of the readout tables
    (pumping.py interpolate_grid). One axis is the case n_defect_nodes = 1.
    AK_DEFECT_WEIGHTS: the intensity is [1 + 2K][Wx][Wy], I then the term weights (ak_slab_medium defect_mode).
-   AK_DEFECT_LISTED: [8][Wx][Wy], four node numbers then their weights; AK_E_SHAPE for a number outside [0, n_nodes). */
+   AK_DEFECT_LISTED: [8][Wx][Wy], four node numbers then their weights; AK_E_SHAPE for a number outside [0, n_nodes - 1]. */
 ak_status ak_slab_prepare(ak_slab slab, const ak_context *ctx, double tau, const double *intensity /*[axes][Wx][Wy] W/m^2*/);
 ak_status ak_slab_apply(ak_slab slab, const ak_context *ctx, int32_t velocity /*v in [0, V)*/, const double *y /*[g][P]*/,
                         double *out /*[g][P]*/, double *stage_ms /*[AK_SLAB_STAGES] wall ms or NULL*/);
@@ -221,23 +221,27 @@ ak_status ak_slab_solve(ak_slab slab, const ak_context *ctx, const ak_slab_probl
                         const double *initial /*[V][g][P] delta0 or NULL*/, double *deviation /*[V][g][P]*/,
                         double *chi /*[n_readouts][Wx][Wy] complex interleaved*/, ak_slab_report *report);
 /* Fine readout of a coarse slab (nonlocal_chi.chi_map with an intensity fx x fy times finer than the window, chi_maps
-   with undersampling): chi of each of the n_readouts tables on the fine window [fx Wx][fy Wy]. Fine pixel (u, w) lies
-   at coarse window coordinates (u / fx, w / fy); its deviation
-   is the Lagrange interpolation, along x then along y, of `deviation` (ak_slab_solve's, packed) at those of the box
-   points floor(u / fx) - 2 .. + 3 and floor(w / fy) - 2 .. + 3 of the window (wrapped modulo Bx and By) that lie on
-   the mask: quintic through 6, down to constant through 1 (along x per box column; along y over the columns with a
+   with undersampling): chi of each of the n_readouts tables on the fine window [fx Wx][fy Wy] of the Wx x Wy pixels of
+   the slab's window from (first_x, first_y) on. Fine pixel (u, w) lies at coordinates (u / fx, w / fy) of these pixels;
+   its deviation is the Lagrange interpolation, along x then along y, of `deviation` (ak_slab_solve's, packed) at those
+   of the box points floor(u / fx) - 2 .. + 3 and floor(w / fy) - 2 .. + 3 from them (wrapped modulo Bx and By) that lie
+   on the mask: quintic through 6, down to constant through 1 (along x per box column; along y over the columns with a
    tap). Fine pixels outside runs take delta = 0. chi is then read out as ak_slab_solve's, at each fine pixel's
    intensity (node lookup as ak_slab_prepare; on a slab of two intensity axes the rows bilinear in (I_f, I_d) of its
-   intensity [2][fx Wx][fy Wy]). On a slab of one intensity axis, factor 1 on both axes, with runs the mask's on the
-   window, gives ak_slab_solve's chi bit for bit. The fine deviation is never stored. Needs no prepare; runs on
+   intensity [2][fx Wx][fy Wy]; on a slab of listed nodes, at the nodes and weights that AK_DEFECT_LISTED lists for each
+   fine pixel). On a slab of one intensity axis, factor 1 on both axes over the whole window, with runs the mask's on
+   it, gives ak_slab_solve's chi bit for bit. The fine deviation is never stored. Needs no prepare; runs on
    min(ctx->n_threads, threads at create) threads. Errors: AK_E_PLAN unknown slab; AK_E_ARG null pointer, a factor
-   < 1 or n_readouts < 1; AK_E_SHAPE precision not AK_F64, a slab with a convolution, AK_DEFECT_WEIGHTS
-   or AK_DEFECT_LISTED (no fine readout of their per-pixel arrays), or a run outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8
-   bytes; AK_E_DEVICE memory not AK_HOST; AK_E_MEMORY allocation failed. */
+   < 1 or n_readouts < 1; AK_E_SHAPE precision not AK_F64, a slab with a convolution or AK_DEFECT_WEIGHTS (no fine
+   readout of its per-pixel arrays), a listed node outside [0, n_nodes - 1], pixels outside the slab's window, or a run
+   outside [0, fy Wy] or reversed; AK_E_ALIGN a double array off 8 bytes; AK_E_DEVICE memory not AK_HOST; AK_E_MEMORY
+   allocation failed. */
 typedef struct {
   int32_t factor_x, factor_y; /* fx, fy >= 1: fine pixels per window pixel along x and y */
   int32_t n_readouts;         /* >= 1: chi of each readout table */
-  const double *intensity;    /* [axes][fx Wx][fy Wy] I on the fine window, W/m^2: axes 2 (I_f, I_d) on a slab of two intensity axes, else 1 */
+  int64_t first_x, first_y;   /* first pixel of the slab's window read out, along x and y */
+  int64_t window_x, window_y; /* Wx, Wy >= 1: window pixels read out, inside the slab's window */
+  const double *intensity;    /* [axes][fx Wx][fy Wy] I on the fine window, W/m^2: axes 2 (I_f, I_d) on a slab of two intensity axes, else 1; a slab of listed nodes: [8][fx Wx][fy Wy] as AK_DEFECT_LISTED */
   const int32_t *runs;        /* [fx Wx][2] the fine mask: columns [start, end) of each fine row inside the cell */
   const double *thermal;      /* [g] p_th */
   const double *readout;      /* [n_readouts][n_nodes][n_defect_nodes][V][g] complex, interleaved (re, im) */
@@ -288,6 +292,25 @@ typedef struct {
   int32_t n_threads;
 } ak_rate_contraction;
 ak_status ak_contract_rates(const ak_rate_contraction *contraction, void *out /*[n_out][width] of out_precision*/);
+#define AK_SIMPLEX_AXES 3
+/* The nodes of a trapped slab's tables that sets of pixels read (its window's; its fine readout's), marked in used. On
+   each axis a pixel lies in interval i at weight t (node lookup as ak_slab_prepare). On two axes it reads the 4 corners
+   of its cell, and listed is NULL. On three it reads the 4 corners of the simplex of its cell that holds it (Kuhn's:
+   from the lower corner one step along each axis in the order of decreasing t, equal t in the order of the axes), at
+   weights 1 - t_1, t_1 - t_2, t_2 - t_3, t_3, and listed takes what a slab of AK_DEFECT_LISTED does: the used nodes are
+   numbered in row-major order. Runs min(n_threads, physical cores) pool threads; the result does not depend on their
+   number. AK_E_ARG for a null pointer, or listed not NULL on two axes; AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE
+   for n_axes not 2 or 3, an axis of < 2 nodes, n_sets < 1 or a pixel count < 0; AK_E_MEMORY if an allocation or a pool
+   thread fails. */
+typedef struct {
+  int64_t n_nodes[AK_SIMPLEX_AXES];     /* of the n_axes first axes */
+  const double *nodes[AK_SIMPLEX_AXES]; /* 0, then ascending */
+  int32_t n_axes, n_sets, n_threads;
+  const int64_t *pixels;                /* [n_sets] */
+  const double *const *values;          /* [n_sets][n_axes] arrays [pixels[set]]: the pixels' place on each axis */
+} ak_pixel_lookup;
+ak_status ak_used_nodes(const ak_pixel_lookup *lookup, uint8_t *used /*[n_nodes[0]]...[n_nodes[n_axes - 1]]*/,
+                        double *const *listed /*[n_sets] arrays [8][pixels[set]]: node numbers, then weights; or NULL*/);
 /* X of A X = B in place of b, by LU with partial pivoting on the calling thread; a [n][n] and b [n_rhs][n]
    column-major, a is overwritten by its factors. A non-finite entry of a gives NaN in all of b, not an error. AK_E_ARG
    for a null pointer; AK_E_ALIGN for an array off 8 bytes; AK_E_SHAPE for n or n_rhs < 1 or n max(n, n_rhs) >

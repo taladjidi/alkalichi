@@ -1646,7 +1646,7 @@ template <typename T>
 void solve(MetalSlab& s, const ak_context& ctx, const ak_slab_problem& p, const Start<T>& start,
            T* deviation, double* chi, ak_slab_report& report) {
     const double started = now_ms();
-    const ak_status listed = check_listed(s, p.intensity);
+    const ak_status listed = check_listed(s, p.intensity, s.window_x * s.window_y);
     if (listed != AK_OK) {
         throw Failure{listed};
     }

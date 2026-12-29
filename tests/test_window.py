@@ -18,8 +18,8 @@ from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
     VELOCITY_CHANGING_CROSS_SECTION,
 )
+from alkalichi.fine_grid import FINE_STENCIL
 from alkalichi.nonlocal_chi import (
-    FINE_STENCIL,
     SOLVE_TOLERANCE,
     chi_map,
     chi_maps,

@@ -198,6 +198,23 @@ always reads out in float32 there, and the float64 readout, 57 and 210 ms, is ke
 `alkalichi.cuda.slab_fine_chi(..., solver="float64")`
 (`benchmarks/profiles/2026-12-03-coarse-readout.md`, "CUDA readout" and "Float32 CUDA readout").
 
+With `trapping=` ({ref}`trapped-fine`) the readout also looks up each fine pixel's rates. Warm slabs of a march that
+loses 1 % a slab, the 512² solved pixels over the whole cell, χ on the host, ms (median of slabs 3 to 10; 5 W at −2.5 GHz,
+waist 2.23 mm; two beams, at −3.6423 GHz with a defect of 0.14 W, waist 0.3 mm, at +2.5036 GHz; default tables, 2026-12-29):
+
+| Machine | `method=` | Beams | bare, f = 1, 2, 4 | trapped, f = 1, 2, 4 |
+|---|---|---|---|---|
+| M3 Max | `"native"` | one | 42, 53, 80 | 112, 127, 169 |
+| M3 Max | `"native"` | two | 367, 393, 452 | 236, 274, 337 |
+| M3 Max | `"metal"` | one | 11, 13, 17 | 60, 64, 79 |
+| M3 Max | `"metal"` | two | 59, 68, 78 | 131, 147, 169 |
+| RTX 3050 | `"cuda"` | one | 31, 43, 119 | 159, 215, 334 |
+| RTX 3050 | `"cuda"` | two | 177, 225 to 270, 390 to 590 | 500, 580 to 690, 880 to 1350 |
+
+At 2048² fine pixels two trapped beams hold 268 MB of table nodes and weights on the host during the readout. The
+ranges are medians of several runs on the RTX 3050's host, bare ones before and after this readout alike: the short times came
+with over 6 GB of its 16 GB free, the long ones with under 3 GB.
+
 The CPU and CUDA solvers end a velocity class without a last operator application when the
 residual formed from its Krylov basis meets the tolerance: 19 calls fewer per solve, one
 per class, at any start.

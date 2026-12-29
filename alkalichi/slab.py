@@ -181,7 +181,8 @@ class NonlocalMedium:
             tables, {"window": WindowSlab or None, ("window", method): slab id, ("tables",
             "window"): tables}, the cell's pixel count, {"pixels": P}, the radius-axis slabs of a trapped medium's closure,
             {("trapped", method): slab id}, what closes a trapped plane, {"trapped":
-            closures._TrappedPlane}, and the slabs and tables of the excitation
+            closures._TrappedPlane} and its fine pixels' distances from the axis, {("radius", f_x, f_y): radius},
+            and the slabs and tables of the excitation
             transfer, {("transfer", method): slab id} and {("tables", "transfer"): tables}.
             Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
@@ -1752,7 +1753,8 @@ class TwoBeamMedium:
             readouts, {("runs", f_x, f_y): runs}, and the readout and trace tables of method "cuda"
             on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, and the listed-node
             slabs of a trapped medium's closure, {("trapped", method): slab id}, and what closes a
-            trapped plane, {"trapped": closures._TrappedPlane}.
+            trapped plane, {"trapped": closures._TrappedPlane}, and its fine pixels' distances from the
+            axis, {("radius", f_x, f_y): radius}.
         trapping: The photon sides of a trapped medium (two_beam_medium's trapping), or None:
             no trapping, every path as without the field.
     """
@@ -1785,6 +1787,26 @@ def _interpolate_listed(values, index, weight) -> Array:
     return jnp.sum(shares * table[index], axis=0)
 
 
+def _at_pixels(nodes, fields, values) -> Array:
+    """The table values at each pixel of a window, its axes last.
+
+    Args:
+        nodes: The table's two node axes, or None for one axis that lists nodes.
+        fields: The pixels' places on both, or with None the index and the weight of the corners each
+            pixel reads, (corners, *window) (the halves of native.listed_nodes).
+        values: The table, its node axes first.
+    """
+    if nodes is None:
+        found = _interpolate_listed(values, *fields)
+    else:
+        weights = (
+            interpolation_weights(jnp.asarray(axis), field)
+            for axis, field in zip(nodes, fields, strict=True)
+        )
+        found = interpolate_grid(jnp.asarray(values), *weights)
+    return _move_grid_last(found, fields[-1].ndim - (nodes is None))
+
+
 @functools.partial(jax.jit, static_argnames=("window_shape", "box_shape", "offset"))
 def _two_beam_slab_data(
     intensities,
@@ -1809,26 +1831,13 @@ def _two_beam_slab_data(
     it weighs each by the pumping it does. S0 is outside, else the first node of both axes
     (a trapped slab passes S(I = 0, R = 0)).
 
-    With nodes None the tables have one axis, a list of nodes, and intensities is the index and
-    the weight of the corners each pixel reads (PixelNodes), as native.listed_nodes.
+    nodes and intensities are _at_pixels' nodes and fields.
     """
-    n_grid = len(offset)
-    if nodes is None:
-        interpolate, weights = _interpolate_listed, intensities
-    else:
-        interpolate = interpolate_grid
-        weights = tuple(
-            interpolation_weights(node, intensity)
-            for node, intensity in zip(nodes, intensities, strict=True)
-        )
-    pixel_generator = _move_grid_last(interpolate(generator, *weights), n_grid)
-    pixel_readouts = tuple(
-        _move_grid_last(interpolate(readout, *weights), n_grid) for readout in readouts
-    )
-    pixel_trace = _move_grid_last(interpolate(trace, *weights), n_grid)
-    drive = _move_grid_last(
-        interpolate(_node_drive(generator, thermal, outside), *weights), n_grid
-    )
+    at_pixels = functools.partial(_at_pixels, nodes, intensities)
+    pixel_generator = at_pixels(generator)
+    pixel_readouts = tuple(at_pixels(readout) for readout in readouts)
+    pixel_trace = at_pixels(trace)
+    drive = at_pixels(_node_drive(generator, thermal, outside))
     window_mask = crop(mask, window_shape, offset)
     rhs = mask * convolve(embed(window_mask * drive, box_shape, offset))
     strength = jnp.sqrt(jnp.sum(drive * drive, axis=(0, 1)))
@@ -1863,8 +1872,6 @@ class PhotonSide(NamedTuple):
             excitation's emission that self-broadening collisions redistribute onto the
             line; the rest is Rayleigh light at the laser frequency, not trapped
             (docs/explanation/radiation-trapping.md, The source).
-        intervals: Lower index in nodes of the radius interval of each window pixel
-            (interpolation_weights on nodes), of pixels' shape.
         inside: Flat index in the window of each in-cell pixel (pixels < R): in order.
         loss: Collisional loss of the trapped excitation (_survival); None: no loss.
     """
@@ -1881,7 +1888,6 @@ class PhotonSide(NamedTuple):
     transfer: np.ndarray
     thermal: np.ndarray
     redistributed: float
-    intervals: np.ndarray
     inside: np.ndarray
     loss: ExcitationLoss | None = None
 

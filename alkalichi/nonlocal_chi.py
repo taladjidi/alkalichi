@@ -14,6 +14,7 @@ time at the beam's scales, with the residual |b - A M y| checked afterwards. chi
 sum_j (readout_j . F_j) / (trace_j . F_j), as in tier 1.
 """
 
+import dataclasses
 import functools
 import math
 from collections.abc import Callable
@@ -34,6 +35,7 @@ from alkalichi.ballistic import (
 from alkalichi.closures import (
     TRAPPING_PHOTON_NODES,
     _check_trapped,
+    _photon_on,
     _photon_side,
     _transfer_chi_map,
     _trapped_chi_map,
@@ -41,6 +43,13 @@ from alkalichi.closures import (
     _two_beam_photon_side,
 )
 from alkalichi.constants import CELL_RADIUS, ISOTOPES, VELOCITY_CHANGING_CROSS_SECTION
+from alkalichi.fine_grid import (
+    RESTRICTIONS,
+    _fine_deviation,
+    _fine_runs,
+    _restricted,
+    fine_mask as fine_mask,  # public here too, beside chi_map
+)
 from alkalichi.pumping import (
     TWO_BEAM_LINES,
     PumpingTable,
@@ -48,7 +57,6 @@ from alkalichi.pumping import (
     TwoBeamTable,
     TwoBeamTrappedTable,
     check_equal_trapping,
-    interpolate_grid,
     interpolate_rows,
     interpolation_weights,
 )
@@ -67,6 +75,7 @@ from alkalichi.slab import (
     SlabState,
     Transport,
     TwoBeamMedium,
+    _at_pixels,
     _chi,
     _grid_parts,
     _intensity_sum,
@@ -129,28 +138,6 @@ METAL_RETRY_STATUSES = (
     "AK_E_MEMORY",
     "AK_E_DEVICE",
 )  # ak_status names (backend.h) of a Metal create or solve that found no device memory: the defaulted "metal" retries on "native"
-
-
-FINE_STENCIL = (
-    -2,
-    -1,
-    0,
-    1,
-    2,
-    3,
-)  # box points of the Lagrange interpolation of a fine pixel, from coarse pixel floor(u / f), those on the cell mask only: as native/cpu/slab_fine.h (docs/how-to/nonlocal-slab.md "Read chi out on a finer grid" for its error)
-
-
-RESTRICTIONS = (
-    "sampled",
-    "averaged",
-)  # restriction of a fine intensity to the solved window's pixels: its value at every f-th pixel, or _averaged
-
-
-AVERAGE_SIDES = 2  # ends of the centred average of _averaged: it reaches f / AVERAGE_SIDES window pixels each way
-
-
-AVERAGE_END_WEIGHT = 0.5  # weight of the two end pixels of an even f's average: each is shared with the next coarse pixel, so the weights of every window pixel sum to 1
 
 
 def default_transport(
@@ -407,124 +394,6 @@ def _fine_factors(
         )
 
 
-def _fine_axis(
-    axis: np.ndarray, box_axis: np.ndarray, offset: int, factor: int
-) -> np.ndarray:
-    """Fine coordinates of a window axis: window pixel u // f plus (u % f) / f of its spacing, m.
-
-    The fine pixels at u = f i are the window's own coordinates (box_axis[offset + i]), so the fine
-    mask agrees with the medium's there; the last f - 1 lie past the window's last pixel.
-    """
-    fine = np.arange(axis.size * factor)
-    step = float(axis[1] - axis[0]) / factor
-    return box_axis[offset + fine // factor] + (fine % factor) * step
-
-
-def fine_mask(
-    medium: "NonlocalMedium | TwoBeamMedium", factors: tuple[int, ...]
-) -> np.ndarray:
-    """The cell on the window f_x x f_y times finer, as chi_map reads chi out on it.
-
-    Fine pixel u of an axis lies u // f window pixels plus (u % f) / f of the spacing from the
-    window's first, so every f-th is a window pixel and the last f - 1 lie past the window's
-    last pixel.
-
-    Args:
-        medium: A medium on a plane grid.
-        factors: (f_x, f_y), fine pixels per window pixel along x and y.
-
-    Returns:
-        bool [f_x W_x, f_y W_y], indexed [ix, iy]: True inside the cell (radius <
-        medium.transport.cell_radius at the fine pixel); factors (1, 1) give the window's mask.
-
-    Raises:
-        ValueError: On a radial grid.
-    """
-    grid = medium.grid
-    if not isinstance(grid, PlaneGrid):
-        raise ValueError(f"the fine mask (factors {factors}) needs a plane grid")
-    else:
-        fine_x, fine_y = (
-            _fine_axis(axis, box, offset, factor)
-            for axis, box, offset, factor in zip(
-                (grid.x, grid.y), grid.box_axes(), grid.offset, factors, strict=True
-            )
-        )
-        return np.hypot(fine_x[:, None], fine_y[None, :]) < medium.transport.cell_radius
-
-
-def _fine_runs(
-    medium: "NonlocalMedium | TwoBeamMedium", factors: tuple[int, ...]
-) -> np.ndarray:
-    """The fine mask as runs [f_x W_x, 2] int32, columns [start, end) of each fine row; cached.
-
-    A disk cut by the window holds one run per row. Kept in medium.slabs by ("runs", f_x, f_y).
-    """
-    key = ("runs", *factors)
-    if key not in medium.slabs:
-        inside = fine_mask(medium, factors)
-        lit = inside.any(axis=1)
-        start = np.where(lit, np.argmax(inside, axis=1), 0)
-        end = np.where(lit, inside.shape[1] - np.argmax(inside[:, ::-1], axis=1), 0)
-        medium.slabs[key] = np.stack([start, end], axis=1).astype(np.int32)
-    return medium.slabs[key]
-
-
-def _fine_stencil(size: int, factor: int) -> tuple[np.ndarray, np.ndarray]:
-    """Stencil window pixels [f W, 6] and fractions [f W] of the fine pixels u of an axis.
-
-    The pixels are u // f + FINE_STENCIL, the fraction t = (u % f) / f.
-    """
-    fine = np.arange(size * factor)
-    return fine[:, None] // factor + np.asarray(FINE_STENCIL), (fine % factor) / factor
-
-
-def _lagrange_weights(t: Array, valid: Array) -> Array:
-    """Weights (..., 6) at t (...) of the Lagrange polynomial through the valid stencil points.
-
-    valid (..., 6) marks the points it goes through; the others get weight 0. As lagrange_weights
-    in native/cpu/slab_fine.h, product order included.
-    """
-    columns = []
-    for k, node in enumerate(FINE_STENCIL):
-        weight = jnp.ones_like(t)
-        for r in (r for r in range(len(FINE_STENCIL)) if r != k):
-            other = FINE_STENCIL[r]
-            weight = weight * jnp.where(
-                valid[..., r], (t - other) / (node - other), 1.0
-            )
-        columns.append(jnp.where(valid[..., k], weight, 0.0))
-    return jnp.stack(columns, axis=-1)
-
-
-def _fine_deviation(
-    medium: "NonlocalMedium | TwoBeamMedium", grid: PlaneGrid, box: Array, factors
-) -> Array:
-    """The deviation on the fine window (n_velocity, n_g, f_x W_x, f_y W_y), as ak_slab_fine_chi.
-
-    Along x for each box column of the window and the stencil's 5 more, through the stencil rows on
-    the mask; then along y through the columns that had one; 0 off the fine mask.
-    """
-    (rows, t_x), (columns, t_y) = (
-        _fine_stencil(size, factor)
-        for size, factor in zip(grid.window_shape(), factors, strict=True)
-    )
-    (offset_x, offset_y), (box_x, box_y) = grid.offset, grid.box_shape
-    rows = (offset_x + rows) % box_x
-    first, last = FINE_STENCIL[0], FINE_STENCIL[-1]
-    tile = (offset_y + np.arange(first, grid.window_shape()[1] + last)) % box_y
-    on_mask = np.asarray(medium.mask)[rows[:, None, :], tile[None, :, None]] != 0
-    along_x = _lagrange_weights(jnp.asarray(t_x)[:, None], jnp.asarray(on_mask))
-    tiled = jnp.einsum(
-        "uck,vguck->vguc", along_x, box[:, :, rows[:, None, :], tile[None, :, None]]
-    )
-    columns = columns - first  # tile index of window column j is j - FINE_STENCIL[0]
-    had_tap = on_mask.any(axis=-1)[:, columns]
-    along_y = _lagrange_weights(jnp.asarray(t_y)[None, :], jnp.asarray(had_tap))
-    deviation = jnp.einsum("uwk,vguwk->vguw", along_y, tiled[:, :, :, columns])
-    return deviation * fine_mask(medium, factors)
-
-
 def _fine_tables(table: PumpingTable, intensity: Array) -> tuple[Array, Array]:
     """Readout and trace at each pixel's intensity, (n_velocity, n_g, *grid), as _slab_data."""
     index, weight = interpolation_weights(jnp.asarray(table.intensities), intensity)
@@ -697,7 +566,9 @@ def chi_map(
     On a trapped medium (nonlocal_medium(..., trapping=...)) each call closes the slab's
     trapping rates: a quasi-Newton iteration of slab solves and photon solves
     (_trapped_chi_map), on a plane grid of radial slabs at the beam's azimuthal mean, then one solve
-    of the plane slab at those rates. A cold call (no initial state with closed rates) starts from Phi(0) and
+    of the plane slab at those rates. A fine intensity gives the mean of its restriction to the solved pixels, and
+    chi on each of its pixels at that pixel's intensity and at the rates of its distance from the
+    axis. A cold call (no initial state with closed rates) starts from Phi(0) and
     a Jacobian of n_F evaluations (_local_jacobian): 14 evaluations in all at 150 C, -2.5 GHz,
     5 W (radial 128, 32 photon nodes). Pass the previous slab's state as initial: its rates and
     Jacobian start the closure in a few evaluations, unless they leave the residual above
@@ -827,8 +698,8 @@ def chi_map(
             float64, C-contiguous and of the window's shape (or its multiple); if the
             initial state does not fit the medium, or the method is unknown, or "native",
             "cuda" or "metal" without its library (or device).
-        NotImplementedError: If a medium with a closure (trapping or the excitation transfer) gets
-            an intensity finer than its window, or undersampling > 1.
+        NotImplementedError: If a medium with the excitation transfer gets an intensity finer than
+            its window, or undersampling > 1.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("metal" and "cuda":
             the tolerance itself, after their float32 corrections; "cuda" under
             set_precision("float32"): RESIDUAL_SLACK x tolerance on its float32 residual), or
@@ -877,7 +748,7 @@ def _dispatch_chi_map(
     method: str,
     n_threads: int = native.N_THREADS,
 ) -> tuple[Array | cuda.DeviceArray, SlabState]:
-    """chi_map of a checked call: a closure, a library solve or the JAX solve, each bare one with its fine readout.
+    """chi_map of a checked call: a closure, a library solve or the JAX solve, each with its fine readout (the excitation transfer has none).
 
     medium and factors are _solved_medium's.
     n_threads: host threads of the library solves ("jax" ignores it).
@@ -891,7 +762,9 @@ def _dispatch_chi_map(
             initial,
             tolerance,
             method,
-            n_threads=n_threads,
+            n_threads,
+            factors,
+            restriction,
         )
         return _where_given(chi, method, intensity), state
     elif medium.table.transfer is not None:
@@ -1125,7 +998,7 @@ def _check_undersampling(
 def _undersampled_medium[M: (NonlocalMedium, TwoBeamMedium)](
     medium: M, undersampling: int
 ) -> M:
-    """The bare medium on every f-th point of its window's axes; kept in medium.slabs by ("undersampling", f).
+    """The medium on every f-th point of its window's axes, trapped if it is; kept in medium.slabs by ("undersampling", f).
 
     Built at compile time: under jax.jit it would hold tracers, and the next eager call would find it.
     """
@@ -1139,10 +1012,17 @@ def _undersampled_medium[M: (NonlocalMedium, TwoBeamMedium)](
                 grid.y[::undersampling],
                 medium.transport.cell_radius,
             )
-            medium.slabs[key] = (
+            bare = (
                 two_beam_medium(coarse, medium.table, medium.transport)
                 if isinstance(medium, TwoBeamMedium)
                 else nonlocal_medium(coarse, medium.table, medium.transport)
+            )
+            medium.slabs[key] = (
+                bare
+                if medium.trapping is None
+                else dataclasses.replace(
+                    bare, trapping=_photon_on(medium.trapping, coarse)
+                )
             )
     return medium.slabs[key]
 
@@ -1164,8 +1044,7 @@ def _solved_medium[M: (NonlocalMedium, TwoBeamMedium)](
 
     Raises:
         ValueError: On a bad undersampling, restriction or shape, or a fine readout on a radial grid.
-        NotImplementedError: If a fine readout is asked of a medium with a closure (trapping, or
-            the excitation transfer).
+        NotImplementedError: If a fine readout is asked of a medium with the excitation transfer.
     """
     _check_undersampling(medium, undersampling)
     _check_restriction(restriction)
@@ -1176,11 +1055,6 @@ def _solved_medium[M: (NonlocalMedium, TwoBeamMedium)](
     )
     if max(factors) == 1:
         return medium, factors
-    elif medium.trapping is not None:
-        raise NotImplementedError(
-            "a trapped slab has no fine readout (fine intensities are not trapped): use "
-            "undersampling = 1 and intensities on the medium's window"
-        )
     elif isinstance(medium, NonlocalMedium) and medium.table.transfer is not None:
         raise NotImplementedError(
             "fine intensities do not close the excitation transfer: build the table from "
@@ -1199,22 +1073,14 @@ def _fine_grid_tables(
 ) -> tuple[tuple[Array, ...], Array]:
     """Readouts (TWO_BEAM_LINES) and trace at each pixel's (I_f, I_d), (n_velocity, n_g, *grid).
 
-    Bilinear in (I_f, I_d) (interpolate_grid), as _two_beam_slab_data.
+    Bilinear in (I_f, I_d), as _two_beam_slab_data.
     """
-    weights = (
-        interpolation_weights(jnp.asarray(table.fluid_intensities), fluid),
-        interpolation_weights(jnp.asarray(table.defect_intensities), defect),
+    at_pixels = functools.partial(
+        _at_pixels, (table.fluid_intensities, table.defect_intensities), (fluid, defect)
     )
-    readouts = tuple(
-        _move_grid_last(
-            interpolate_grid(jnp.asarray(table.readout[line]), *weights), fluid.ndim
-        )
-        for line in TWO_BEAM_LINES
+    return tuple(at_pixels(table.readout[line]) for line in TWO_BEAM_LINES), at_pixels(
+        table.trace
     )
-    trace = _move_grid_last(
-        interpolate_grid(jnp.asarray(table.trace), *weights), fluid.ndim
-    )
-    return readouts, trace
 
 
 def _check_restriction(restriction) -> None:
@@ -1223,55 +1089,6 @@ def _check_restriction(restriction) -> None:
         raise ValueError(
             f"restriction must be one of {RESTRICTIONS}, got {restriction!r}"
         )
-
-
-def _averaged_host(intensity: np.ndarray, factor: int, axis: int) -> np.ndarray:
-    """_averaged of a host array, summed over strided views.
-
-    Every shift is a slice of the window, the negative ones wrapped by one coarse pixel, where
-    jnp.take gathers through an index array. The axis is a whole multiple of factor
-    (_check_undersampling).
-    """
-    window = np.moveaxis(intensity, axis, 0)
-    total = np.zeros_like(window[::factor], dtype=np.result_type(intensity, np.float32))
-    half = factor // AVERAGE_SIDES
-    for shift in range(-half, half + 1):
-        weight = AVERAGE_END_WEIGHT if AVERAGE_SIDES * abs(shift) == factor else 1.0
-        part = window[shift % factor :: factor]
-        if shift < 0:
-            total[1:] += weight * part[:-1]
-            total[0] += weight * part[-1]
-        else:
-            total += weight * part
-    total /= factor
-    return np.moveaxis(total, 0, axis)
-
-
-def _averaged(intensity, factor: int, axis: int):
-    """Mean of intensity about every factor-th pixel of an axis, periodic in the window.
-
-    The pixels within factor / 2 of the coarse one, those at exactly factor / 2 (an even
-    factor) at half weight: the weights a window pixel gets from the coarse ones sum to 1,
-    so the sum of the averages is the window's sum over factor.
-    """
-    if isinstance(intensity, np.ndarray):
-        return _averaged_host(intensity, factor, axis)
-    centres = np.arange(0, intensity.shape[axis], factor)
-    half = factor // AVERAGE_SIDES
-    total = sum(
-        (AVERAGE_END_WEIGHT if AVERAGE_SIDES * abs(shift) == factor else 1.0)
-        * jnp.take(intensity, centres + shift, axis=axis, mode="wrap")
-        for shift in range(-half, half + 1)
-    )
-    return total / factor
-
-
-def _restricted(intensity, factors: tuple[int, ...], restriction: str):
-    """A fine intensity on the solved window's pixels, every f_x-th and f_y-th of its own (RESTRICTIONS)."""
-    fx, fy = factors
-    if restriction == "sampled":
-        return intensity[::fx, ::fy]
-    return _averaged(_averaged(intensity, fx, 0), fy, 1)
 
 
 def _native_fine_chi_maps(
@@ -1382,8 +1199,9 @@ def chi_maps(
     out on a finer grid").
 
     On a trapped medium (two_beam_medium(..., trapping=...)) each call closes the trapping rates of
-    both lines and both ground F together, as chi_map closes one line's (_trapped_chi_maps): pass
-    the previous slab's state as initial. state.trapping holds them, D2 then D1.
+    both lines and both ground F together, as chi_map closes one line's (_trapped_chi_maps), with
+    finer intensities too: pass the previous slab's state as initial. state.trapping holds them, D2
+    then D1.
 
     Memory: "jax" holds S and its preconditioner (1 - tau S)^-1 for every window pixel
     and class, each n_velocity n_s^2 x 8 B per pixel (n_s = 10 on the Zeeman basis): 0.89 GB
@@ -1443,8 +1261,6 @@ def chi_maps(
             redistribution; if undersampling is not a whole number >= 1 dividing both window
             sizes, or is above 1 on a radial grid; or restriction is not one of RESTRICTIONS; on a
             trapped medium, if an intensity is above the table's top node.
-        NotImplementedError: On a trapped medium with undersampling > 1 or intensities finer than
-            its window.
         RuntimeError: If GMRES does not reach RESIDUAL_SLACK x tolerance ("cuda", "metal":
             the tolerance itself, after their float32 corrections), or the trapping closure does
             not converge (as chi_map).
@@ -1499,7 +1315,9 @@ def _dispatch_chi_maps(
             initial,
             tolerance,
             method,
-            n_threads=n_threads,
+            n_threads,
+            factors,
+            restriction,
         )
         return {
             line: _where_given(chi, method, fluid, defect) for line, chi in maps.items()

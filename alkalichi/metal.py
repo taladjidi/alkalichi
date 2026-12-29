@@ -715,6 +715,8 @@ def slab_fine_chi(
     trace,
     deviation,
     n_threads: int = native.N_THREADS,
+    *,
+    window: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """`native.slab_fine_chi` on the GPU: the fine readout in float32, chi in complex128.
 
@@ -726,7 +728,8 @@ def slab_fine_chi(
     Args:
         slab_id: From `slab_create`; it need not be prepared.
         intensity: I on the fine window [fx Wx, fy Wy], W/m^2; [2, fx Wx, fy Wy] (I_f, I_d)
-            for a slab of two intensity axes (as native.slab_fine_chi).
+            for a slab of two intensity axes, [8, fx Wx, fy Wy] for one of listed nodes (as
+            native.slab_fine_chi).
         factors: (fx, fy) >= 1, fine pixels per window pixel along x and y.
         runs: The fine mask [fx Wx, 2]: fine columns [start, end) of each fine row in the cell.
         thermal: p_th [g].
@@ -736,6 +739,7 @@ def slab_fine_chi(
         deviation: The slab's deviation packed [V, g, P] (`slab_solve`), float32 or float64
             (any other dtype is taken as float64).
         n_threads: Host threads of the conversions; clamped to [1, the pool's].
+        window: As native.slab_fine_chi.
 
     Returns:
         chi [fx Wx, fy Wy], or [R, fx Wx, fy Wy] for R tables, complex128.
@@ -747,10 +751,10 @@ def slab_fine_chi(
     state = np.float32 if np.asarray(deviation).dtype == np.float32 else np.float64
     deviation = np.require(deviation, dtype=state, requirements=native.HOST_LAYOUT)
     shape = slab_shape(slab_id)
-    fine, kept = native._slab_fine(
-        shape, factors, (intensity, runs, thermal, readout, trace), deviation
-    )
-    chi = np.empty(native._fine_chi_shape(shape, factors, kept[3]), dtype=np.complex128)
+    fine, _kept, chi_shape = native._slab_fine(
+        shape, factors, (intensity, runs, thermal, readout, trace), deviation, window
+    )  # _kept holds what fine points to until return
+    chi = np.empty(chi_shape, dtype=np.complex128)
     status = int(
         _library().ak_slab_fine_chi(
             slab_id,
@@ -787,11 +791,7 @@ def slab_fine_chi_device(
         RuntimeError: If ak_slab_fine_chi_device fails (status named).
     """
     shape = slab_shape(slab_id)
-    fine_shape = (
-        *shape.intensity_shape[:-2],
-        factors[0] * shape.window_shape[0],
-        factors[1] * shape.window_shape[1],
-    )
+    fine_shape = native._fine_shape(shape, factors, None)
     _check_device_buffer(
         intensity, np.dtype(np.float64).itemsize * int(np.prod(fine_shape)), "intensity"
     )
@@ -810,17 +810,17 @@ def slab_fine_chi_device(
             f"{np.dtype(np.float32).itemsize * packed} (float32) or "
             f"{np.dtype(np.float64).itemsize * packed} (float64)"
         )
-    fine, kept = native._slab_fine(
+    fine, _kept, chi_shape = native._slab_fine(
         shape,
         factors,
         (np.empty(fine_shape, dtype=np.float64), runs, thermal, readout, trace),
         np.empty((shape.n_velocity, shape.n_ground, shape.pixels), dtype=state),
+        None,
     )
     fine.intensity = intensity.ptr
     _check_device_buffer(
         chi,
-        np.dtype(np.complex128).itemsize
-        * int(np.prod(native._fine_chi_shape(shape, factors, kept[3]))),
+        np.dtype(np.complex128).itemsize * int(np.prod(chi_shape)),
         "chi",
     )
     status = int(

@@ -351,11 +351,11 @@ int64_t intensity_axes(const SlabTables& s) {
     }
 }
 
-ak_status check_listed(const SlabTables& s, const double* intensity) {
-    const auto n_nodes = static_cast<double>(s.n_nodes);
-    const int64_t entries = s.listed ? CORNERS * s.window_x * s.window_y : 0;
+ak_status check_listed(const SlabTables& s, const double* intensity, int64_t pixels) {
+    const auto last = static_cast<double>(s.n_nodes - 1);
+    const int64_t entries = s.listed ? CORNERS * pixels : 0;
     const bool valid = std::all_of(intensity, intensity + entries,
-                                   [n_nodes](double k) { return k >= 0.0 && k < n_nodes; });
+                                   [last](double k) { return k >= 0.0 && k <= last; });
     return valid ? AK_OK : AK_E_SHAPE;
 }
 
@@ -612,10 +612,16 @@ ak_status check_fine(const SlabTables& s, const ak_slab_fine* fine, const double
           aligned(fine->trace) && aligned(deviation) && aligned(chi))) {
         return AK_E_ALIGN;
     }
-    if (s.weights || s.listed) { // shortcut: no fine readout of either (backend.h ak_slab_fine)
+    if (s.weights) { // shortcut: no fine readout of it (backend.h ak_slab_fine)
         return AK_E_SHAPE;
     }
-    const int64_t rows = fine->factor_x * s.window_x, columns = fine->factor_y * s.window_y;
+    if (fine->first_x < 0 || fine->first_y < 0 || fine->window_x < 1 || fine->window_y < 1 ||
+        fine->first_x + fine->window_x > s.window_x ||
+        fine->first_y + fine->window_y > s.window_y) {
+        return AK_E_SHAPE;
+    }
+    const int64_t rows = fine->factor_x * fine->window_x;
+    const int64_t columns = fine->factor_y * fine->window_y;
     for (int64_t u = 0; u < rows; ++u) {
         const int64_t start = fine->runs[2 * u], end = fine->runs[2 * u + 1];
         if (start < 0 || start > end || end > columns) {

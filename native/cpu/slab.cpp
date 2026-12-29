@@ -549,7 +549,7 @@ extern "C" AK_EXPORT ak_status ak_slab_prepare(ak_slab slab, const ak_context* c
             return AK_E_ALIGN;
         }
         std::lock_guard<std::mutex> hold(found->busy);
-        const ak_status nodes = check_listed(*found, intensity);
+        const ak_status nodes = check_listed(*found, intensity, found->window_x * found->window_y);
         if (nodes != AK_OK) {
             return nodes;
         }

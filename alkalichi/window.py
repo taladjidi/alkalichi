@@ -37,7 +37,7 @@ from alkalichi.ballistic import (
     plane_grid,
 )
 
-# domain pixels before and after the window: the fine readout's stencil (nonlocal_chi.FINE_STENCIL)
+# domain pixels before and after the window: the fine readout's stencil (fine_grid.FINE_STENCIL)
 MARGIN = (2, 3)
 # the convolution's flights, in cell radii: all up to the first length, none from the second
 FREE_REACH = (1.8, 2.0)

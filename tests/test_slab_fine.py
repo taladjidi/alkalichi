@@ -17,13 +17,10 @@ from alkalichi import (
     slab as slab_module,
 )
 from alkalichi.ballistic import plane_grid, radial_grid
+from alkalichi.fine_grid import FINE_STENCIL, _fine_deviation, _fine_runs, _fine_stencil
 from alkalichi.nonlocal_chi import (
     CELL_RADIUS,
-    FINE_STENCIL,
     SOLVE_TOLERANCE,
-    _fine_deviation,
-    _fine_runs,
-    _fine_stencil,
     _fine_tables,
     chi_map,
     default_transport,

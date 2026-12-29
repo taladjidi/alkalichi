@@ -618,8 +618,8 @@ __global__ void term_lookup_kernel(int64_t count, const double* nodes, int64_t n
 }
 
 // node_index [count][4] and the weights, wide and narrow [count][4], of window pixel w on a slab of
-// listed nodes from intensity [8][count]; a node outside [0, n_nodes) sets *invalid and is read as
-// 0.
+// listed nodes from intensity [8][count]; a node outside [0, n_nodes - 1] sets *invalid and is
+// read as 0.
 __global__ void listed_lookup_kernel(int64_t count, int64_t n_nodes, const double* intensity,
                                      int32_t* node_index, double* wide, float* narrow,
                                      int32_t* invalid) {
@@ -630,7 +630,7 @@ __global__ void listed_lookup_kernel(int64_t count, int64_t n_nodes, const doubl
     for (int64_t j = 0; j < CORNERS; ++j) {
         const double node = intensity[j * count + w];
         const double weight = intensity[(CORNERS + j) * count + w];
-        const bool valid = node >= 0.0 && node < static_cast<double>(n_nodes);
+        const bool valid = node >= 0.0 && node <= static_cast<double>(n_nodes - 1);
         if (!valid) {
             *invalid = 1;
         }

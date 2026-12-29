@@ -135,8 +135,8 @@ std::shared_ptr<const Kernels> compile(MTL::Device* device, int64_t g) {
         k->fill = Owned(pipeline(device, l, "fill"));
         k->copy = Owned(pipeline(device, l, "copy"));
         k->fine_rows = Owned(pipeline(device, l, "fine_rows"));
-        k->fine_chi = Owned(pipeline(device, l, "fine_chi"));
-        k->fine_chi_grid = Owned(pipeline(device, l, "fine_chi_grid"));
+        k->fine_chi = Owned(pipeline(device, l, "fine_chi_2"));
+        k->fine_chi_corners = Owned(pipeline(device, l, "fine_chi_4"));
         for (int32_t b = 0; b < DOT_BLOCK; ++b) {
             const std::string name = "dots_" + std::to_string(b + 1);
             k->dots[b] = Owned(pipeline(device, l, name.c_str()));
