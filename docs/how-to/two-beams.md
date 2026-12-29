@@ -48,7 +48,8 @@ the count is not checked). Near a line the weak-field estimate alone can pass 4 
 build keeps it and warns with the size. `n_velocity` sets the count yourself, without a
 check. A table read from the cache does not warn again: `table.n_velocity` gives its count.
 
-The table is cached: an equal call returns the stored table, from memory within a process
+The table is cached, as those of `build_two_beam_trapped_table`, `build_pumping_table` and
+`build_trapped_table` (the last from disk only): an equal call returns the stored table, from memory within a process
 and from `~/.cache/alkalichi/tables` across processes (set `ALKALICHI_CACHE_DIR` to move
 it, or to an empty string to switch the disk cache off; at most 16 GiB are kept
 (`CACHE_MAX_BYTES`), the least recently used evicted). The key covers the arguments, the

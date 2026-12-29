@@ -1472,8 +1472,10 @@ def test_trapped_medium_rejects_grids_without_its_cell(trapped):
 
 def test_trapped_medium_rejects_a_fine_intensity(trapped):
     medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
-    with pytest.raises(ValueError, match="fine intensities"):
+    with pytest.raises(NotImplementedError, match="fine intensities"):
         chi_map(medium, np.ones(tuple(2 * n for n in intensity.shape)), method="jax")
+    with pytest.raises(NotImplementedError, match="undersampling = 1"):
+        chi_map(medium, intensity, method="jax", undersampling=2)
 
 
 @pytest.mark.parametrize("method", FAR_START_METHODS)

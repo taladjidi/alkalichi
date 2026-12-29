@@ -10,7 +10,7 @@ each a Doppler average over `n_velocity` steady states. These options of
 (build-times)=
 ## Measured build times
 
-Builds at the defaults for 87Rb D2 at 150 °C; `build_chi_table` with a 2.23 mm waist and 3073 intensities, the two-beam tables with
+Builds at the defaults for 87Rb D2 at 150 °C; `build_chi_table` with a 2.23 mm waist and 3073 intensities, the other tables with
 `cache=False`. Ranges are two runs on the M3 Max and four on the Ryzen; in parentheses, the velocity classes of the default mesh:
 
 | Table | First build, M3 Max | Repeat, M3 Max | First build, Ryzen 3 4100 | Repeat, Ryzen 3 4100 |

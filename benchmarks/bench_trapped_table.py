@@ -32,9 +32,10 @@ def main() -> None:
     args = _arguments()
     walls = []
     for _ in range(args.repeats):
-        pumping._production_table.cache_clear()  # the R = 0 table is built each time
         start = time.perf_counter()
-        trapped = pumping.build_trapped_table(T_OWNER, args.detuning, count=args.count)
+        trapped = pumping.build_trapped_table(
+            T_OWNER, args.detuning, count=args.count, cache=False
+        )
         walls.append(time.perf_counter() - start)
     record = {
         "machine": platform.machine(),

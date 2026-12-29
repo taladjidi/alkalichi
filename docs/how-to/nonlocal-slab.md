@@ -104,7 +104,9 @@ basis instead of applying the operator once more; the CPU library adds a bound o
 `tolerance` (`SOLVE_TOLERANCE` = 10⁻⁵ by default, in {mod}`alkalichi.nonlocal_chi`; what a
 tighter one costs and buys is in {doc}`performance`).
 `initial=` must come from a slab on the same medium: a state of another shape raises
-`ValueError`.
+`ValueError`. It only starts the solve, and the medium fixes the physics: the state of a medium with
+radiation trapping or the excitation transfer may start one without on the same window, which
+returns its own χ and a state without the closure, and back, the closure then starting cold.
 
 The extrapolation is a polynomial in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
@@ -221,6 +223,12 @@ variables and, after `uv sync`, run this in each environment (the cached build s
 uv sync --no-cache --reinstall-package alkalichi
 ```
 
+With `method="cuda"`, `chi_map` and `chi_maps` take intensities on the device
+(`__cuda_array_interface__`, float64, C-contiguous, e.g. CuPy arrays) and then return χ as complex128
+`alkalichi.cuda.DeviceArray`s; if one of two beams is on the host, both are copied there. With
+trapping or the excitation transfer, and on a radial grid, the intensities are copied down to the host and
+χ up, once a slab.
+
 The state of `method="cuda"` stays on the GPU: its `deviation` and `history` are
 `alkalichi.cuda.DeviceArray`s, which `np.asarray` copies to the host (they cannot be
 copied or pickled as they are). The extrapolated start is formed on the GPU and the
@@ -319,11 +327,18 @@ the field: a vortex core or a fringe needs a fine pixel, while the populations d
 window and reads $\chi$ out on the fine grid, at the cost of a readout instead of a solve on the
 fine grid.
 
-1. Take the fine axes `x_fine`, `y_fine` of your propagation.
-2. Build the medium on every `f`-th point: `plane_grid(x_fine[::f], y_fine[::f], R)`.
-3. Call `chi_map(medium, intensity)` with the fine intensity, shape
-   `(f * len(x_fine[::f]), f * len(y_fine[::f]))`: there is no keyword, the shape selects the
-   mode, and `f` may differ between the axes. Any other shape raises `ValueError`.
+There are two ways to ask for it, the same for `chi_map` and `chi_maps`, with the same result to
+the bit:
+
+- the keyword: build the medium on the fine axes `x_fine`, `y_fine` and call
+  `chi_map(medium, intensity, undersampling=f)`. The medium on every `f`-th point is built on the
+  first call and kept in `medium.slabs`;
+- the shape: build the medium on every `f`-th point yourself,
+  `plane_grid(x_fine[::f], y_fine[::f], R)`, and call `chi_map(medium, intensity)` with the fine
+  intensity, shape `(f * len(x_fine[::f]), f * len(y_fine[::f]))`. No fine medium is built, and `f`
+  may differ between the axes. Any other shape raises `ValueError`.
+
+With both, the factors multiply. The example takes the second way.
 
 ```{code-cell} python
 factor = 2
@@ -359,8 +374,8 @@ and an intensity on the device (`__cuda_array_interface__`, float64, C-contiguou
 device; the state is the window's, on the GPU, as for a same-shape call. `method="jax"` is the
 plain reference; a radial grid raises `ValueError`.
 
-Nothing records the factor: it is implicit in the shape ratio, and the state holds neither the
-factor nor the fine shape. Keep these yourself:
+A state holds neither the factor nor the fine shape: pass the next call the same
+`undersampling`. With the shape, nothing records the factor either; keep these yourself:
 
 - the medium on `x_fine[::f]`, `y_fine[::f]`, starting at the first fine point. A medium on
   `x_fine[1::f]` has the same shape and is accepted silently, but every $\chi$ is then one fine
@@ -408,9 +423,8 @@ Do not use the mode:
 
 ### Two beams: `chi_maps(..., undersampling=f)`
 
-For two beams the medium and both intensities stay on the fine grid, and the keyword sets the
-factor. `chi_maps` builds the same medium on every `f`-th point of the fine axes once (it keeps
-it in `medium.slabs`), solves it from `fluid[::f, ::f]` and `defect[::f, ::f]` (point sampling; `restriction="averaged"` below takes their averages),
+`chi_maps` takes the keyword or finer maps as `chi_map` does. It solves the coarse medium from
+`fluid[::f, ::f]` and `defect[::f, ::f]` (point sampling; `restriction="averaged"` below takes their averages),
 and reads both lines out on the fine grid in one pass, with the stencil, the wall handling and
 the fine pixels past the window's last pixel of `chi_map` above. Each row of the readout is
 bilinear in $(I_f, I_d)$ at the fine pixel's intensities, as in the solve.
@@ -463,8 +477,8 @@ FWHM is 21.1 µm and the peak 13 % higher. A node is an unstable place for a bea
 narrow: with a 20 µm defect a quarter coarse pixel off the node, the centre of one slab's
 Re χ bump on D1 sits 1.4 µm beyond the beam at f = 4, against 0.3 µm at f = 1.
 
-`restriction="averaged"` solves the coarse medium on the mean of each intensity about the
-coarse pixel (the fine pixels within f / 2 of it along each axis, those at f / 2 at half
+`restriction="averaged"`, of `chi_maps` and `chi_map`, solves the coarse medium on the mean of each
+intensity about the coarse pixel (the fine pixels within f / 2 of it along each axis, those at f / 2 at half
 weight, periodic in the window) instead of its value there; the readout keeps the fine
 intensities. It is for a beam about one coarse pixel wide in a propagation: on the cell above
 at f = 4 the filament stays within 1.2 µm of its node, with a FWHM of 21.9 µm and a peak 8 %

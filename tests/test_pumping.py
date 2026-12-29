@@ -94,6 +94,9 @@ REDUCTION_CASES = [
     "radial",
 ]  # chi_map methods on the plane window, then the radial grid (jax)
 
+CACHED_VELOCITIES = 3  # Doppler classes of the disk-cache tests' tables: small, the round trip holds at any count
+CACHED_POINTS_PER_DECADE = 8  # their intensity nodes a decade, likewise
+CACHED_WAIST = 1e-3  # m; waist of their own rates, any value other than WAIST_FOR_RATES
 COMPILE_EVENT = "/jax/core/compile/backend_compile_duration"  # jax.monitoring event of one XLA backend compile
 NEW_SHAPE_TEMPERATURE = 150.0  # C
 NEW_SHAPE_DETUNINGS = (
@@ -1238,6 +1241,45 @@ def test_two_beam_trapped_table_is_built_once_on_disk(tmp_path, monkeypatch):
     assert np.array_equal(again.change, first.change)
     build_two_beam_trapped_table(*args, rate_max=(1e8, 1e8), **TWO_BEAM_COARSE)
     assert solve.call_count == 2
+
+
+@pytest.mark.parametrize("trapped", [False, True])
+@pytest.mark.parametrize("own_rates", [False, True])
+def test_one_beam_tables_are_built_once_on_disk(
+    trapped, own_rates, tmp_path, monkeypatch
+):
+    """An equal call reads the stored table, bit for bit and read-only; another rate or cache=False builds."""
+    monkeypatch.setenv(disk_cache.CACHE_ENV, str(tmp_path))
+    solve = mock.Mock(wraps=pumping._pumping_table)
+    monkeypatch.setattr(pumping, "_pumping_table", solve)
+    pumping._production_table.cache_clear()  # a table of an earlier test
+    build = functools.partial(
+        build_trapped_table if trapped else build_pumping_table,
+        TEMPERATURE,
+        DETUNING,
+        n_velocity=CACHED_VELOCITIES,
+        points_per_decade=CACHED_POINTS_PER_DECADE,
+    )
+    rates = collision_rates(production_basis(), "D2", TEMPERATURE, CACHED_WAIST)
+    given = {"rates": rates} if own_rates else {}
+    first = build(**given)
+    pumping._production_table.cache_clear()  # as in a new process
+    again = build(**given)
+    assert solve.call_count == 1
+    assert again is not first
+    pairs = [(first, again)]
+    if trapped:
+        pairs.append((first.table, again.table))
+    for one, other in pairs:
+        for name, value in vars(one).items():
+            if isinstance(value, np.ndarray):
+                assert not getattr(other, name).flags.writeable
+                np.testing.assert_array_equal(getattr(other, name), value)
+    build(rates=rates._replace(density=1.01 * rates.density))
+    assert solve.call_count == 2
+    build(cache=False, **given)
+    assert solve.call_count == 3
+    pumping._production_table.cache_clear()  # its tables are mapped from tmp_path
 
 
 def _steady(generator, trace, source):

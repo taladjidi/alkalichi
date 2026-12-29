@@ -151,12 +151,13 @@ def test_failed_write_warns_and_leaves_no_file(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("changed", ["module.py", "library.so"])
-def test_code_digest_follows_the_sources_and_the_library(
+@pytest.mark.parametrize("changed", ["module.py", "library.so", "data/kernel.npz"])
+def test_code_digest_follows_the_sources_the_library_and_the_data(
     changed, tmp_path, monkeypatch
 ):
-    """Rewriting a Python source or the native library changes code_digest."""
-    for name in ("module.py", "library.so"):
+    """Rewriting a Python source, the native library or a packaged data file changes code_digest."""
+    (tmp_path / "data").mkdir()
+    for name in ("module.py", "library.so", "data/kernel.npz"):
         (tmp_path / name).write_bytes(b"before")
     monkeypatch.setattr(disk_cache, "__file__", str(tmp_path / "disk_cache.py"))
     monkeypatch.setattr(native, "_library_path", lambda _: tmp_path / "library.so")

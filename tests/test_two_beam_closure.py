@@ -8,7 +8,7 @@ import dataclasses
 
 import numpy as np
 import pytest
-from alkalichi import closures, trapping
+from alkalichi import closures, cuda, trapping
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS, ISOTOPES
 from alkalichi.nonlocal_chi import (
@@ -341,6 +341,9 @@ def test_a_trapped_slab_has_no_fine_readout(trapped):
     medium = _medium(trapped, PLANE)
     with pytest.raises(NotImplementedError, match="undersampling"):
         chi_maps(medium, *_beams(PLANE), undersampling=2)
+    fine = np.zeros(tuple(2 * n for n in PLANE.window_shape()))
+    with pytest.raises(NotImplementedError, match="fine intensities"):
+        chi_maps(medium, fine, fine)
 
 
 def test_a_ceiling_below_the_closed_rates_names_its_line(trapped, closed):
@@ -355,3 +358,70 @@ def test_a_ceiling_below_the_closed_rates_names_its_line(trapped, closed):
     )
     with pytest.raises(RuntimeError, match="closed D1 rates"):
         chi_maps(_medium(low), *_beams(RADIAL))
+
+
+def _media(beams, trapped):
+    """The trapped and the bare medium of one table on RADIAL, and the solve's function and intensities, for 1 or 2 beams."""
+    if beams == 2:
+        bare = two_beam_medium(
+            RADIAL, trapped.table, default_transport(trapped.table, CELL_RADIUS)
+        )
+        return _medium(trapped), bare, chi_maps, _beams(RADIAL)
+    else:
+        one = build_trapped_table(
+            OWNER_TEMPERATURE,
+            DETUNINGS[0],
+            points_per_decade=POINTS_PER_DECADE,
+            trapping_points_per_decade=POINTS_PER_DECADE,
+            n_velocity=VELOCITIES,
+            local_rate=LOCAL_RATE,
+        )
+        transport = default_transport(one.table, CELL_RADIUS)
+        closed = nonlocal_medium(
+            RADIAL,
+            one.table,
+            transport,
+            trapping=one,
+            photon_nodes=PHOTON_NODES["radial"],
+        )
+        bare = nonlocal_medium(RADIAL, one.table, transport)
+        return closed, bare, chi_map, _beams(RADIAL)[:1]
+
+
+def _error(chi, reference, chi_zero):
+    """Largest error of one line's chi or of both lines', of the light-induced change."""
+    if isinstance(reference, dict):
+        return max(contrast_error(chi, reference, chi_zero).values())
+    else:
+        return chi_error(chi, reference, chi_zero)
+
+
+@pytest.mark.parametrize("beams", [1, 2])
+@pytest.mark.parametrize("method", METHODS)
+def test_a_state_starts_a_medium_without_its_closure_and_back(beams, method, trapped):
+    """The medium fixes the physics: a trapped state gives a bare medium's chi and no closure, a bare state the closed chi."""
+    closed, bare, solve, intensities = _media(beams, trapped)
+    trapped_chi, trapped_state = solve(closed, *intensities, method=method)
+    bare_chi, bare_state = solve(bare, *intensities, method=method)
+    chi, state = solve(bare, *intensities, trapped_state, method=method)
+    assert state.trapping is None
+    assert _error(chi, bare_chi, bare.chi_zero) <= CLOSURE_CHI_RTOL
+    chi, state = solve(closed, *intensities, bare_state, method=method)
+    assert state.trapping is not None
+    assert _error(chi, trapped_chi, bare.chi_zero) <= CLOSURE_CHI_RTOL
+    assert _error(trapped_chi, bare_chi, bare.chi_zero) > 10 * CLOSURE_CHI_RTOL
+
+
+@needs_cuda
+@pytest.mark.parametrize("beams", [1, 2])
+def test_device_beams_of_a_trapped_slab_give_the_host_chi_on_the_device(beams, trapped):
+    closed, _, solve, intensities = _media(beams, trapped)
+    host, _ = solve(closed, *intensities, method="cuda")
+    device = [cuda.DeviceArray.from_host(values) for values in intensities]
+    chi, _ = solve(closed, *device, method="cuda")
+    if beams == 1:
+        host, chi = {"D2": host}, {"D2": chi}
+    for line, expected in host.items():
+        assert isinstance(chi[line], cuda.DeviceArray)
+        assert chi[line].dtype == np.complex128
+        np.testing.assert_array_equal(np.asarray(chi[line]), np.asarray(expected))

@@ -1,8 +1,11 @@
 """chi_map on an intensity finer than the window: the coarse solve and the fine readout."""
 
+import functools
 import math
 import re
+from unittest.mock import Mock
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -694,3 +697,119 @@ def test_restrict_rejects_a_host_array():
     """A NumPy intensity is a ValueError, with or without CUDA: restrict samples on the device."""
     with pytest.raises(ValueError, match="device array"):
         cuda.restrict(np.ones((4, 6)), (2, 3))
+
+
+@pytest.mark.parametrize("method", [*FINE_METHODS, METAL, CUDA])
+@pytest.mark.parametrize("restriction", ["sampled", "averaged"])
+def test_undersampling_is_the_fine_map_on_the_coarse_medium(method, restriction):
+    """The keyword on the fine medium and the shape on the coarse one: same chi and state to the bit."""
+    x = _fine(_centred(WINDOW), 2)
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, (1, 1))
+    options = {"method": method, "restriction": restriction}
+    chi, state = chi_map(medium, intensity, undersampling=2, **options)
+    same, same_state = chi_map(_medium(x[::2], x[::2]), intensity, **options)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(same))
+    np.testing.assert_array_equal(
+        np.asarray(state.deviation), np.asarray(same_state.deviation)
+    )
+    coarse = medium.slabs[("undersampling", 2)]
+    warm, _ = chi_map(medium, intensity, state, undersampling=2, **options)
+    assert medium.slabs[("undersampling", 2)] is coarse
+    assert chi_error(warm, chi, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+
+
+@needs_native
+def test_undersampled_solve_approaches_the_window_solve():
+    """The keyword against the solve of every pixel of the same medium, and the averaged restriction against the sampled one."""
+    x = (np.arange(FINE_SOLVE_WINDOW) - (FINE_SOLVE_WINDOW - 1) / 2) * FINE_SOLVE_PIXEL
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, (1, 1))
+    options = {"tolerance": FINE_SOLVE_TOLERANCE, "method": "native"}
+    reference, _ = chi_map(medium, intensity, **options)
+    sampled, _ = chi_map(medium, intensity, undersampling=2, **options)
+    assert chi_error(sampled, reference, medium.chi_zero) <= FINE_SOLVE_ERROR
+    averaged, _ = chi_map(
+        medium, intensity, undersampling=2, restriction="averaged", **options
+    )
+    assert np.any(np.asarray(averaged) != np.asarray(sampled))
+
+
+@pytest.mark.parametrize("method", FINE_METHODS)
+def test_undersampled_uniform_beam_gives_the_window_chi(method):
+    """A uniform beam on a periodic window pumps a uniform deviation: either restriction reads out the window's chi."""
+    x = _centred(WINDOW)
+    medium = _medium(x, x, math.inf)
+    intensity = np.full((WINDOW, WINDOW), float(slab_table().intensities[100]))
+    window, _ = chi_map(medium, intensity, method=method)
+    for restriction in nonlocal_chi.RESTRICTIONS:
+        chi, _ = chi_map(
+            medium, intensity, method=method, undersampling=2, restriction=restriction
+        )
+        np.testing.assert_allclose(
+            np.asarray(chi), np.asarray(window), rtol=UNIFORM_RTOL
+        )
+
+
+def test_a_jitted_undersampled_call_leaves_the_medium_usable():
+    """Under jax.jit the solve raises; the coarse medium it leaves holds no tracer, and the next call has a new medium's chi."""
+    x = _centred(WINDOW)
+    medium = _medium(x, x)
+    intensity = jnp.asarray(_fine_intensity(x, x, (1, 1)))
+    solve = functools.partial(chi_map, method="jax", undersampling=2)
+    with pytest.raises(jax.errors.TracerArrayConversionError):
+        jax.jit(lambda one: solve(medium, one)[0])(intensity)
+    assert ("undersampling", 2) in medium.slabs
+    chi, _ = solve(medium, intensity)
+    expected, _ = solve(_medium(x, x), intensity)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(expected))
+
+
+@needs_cuda
+def test_averaged_float32_device_intensity_raises_before_the_solve(monkeypatch):
+    x = _centred(WINDOW)
+    intensity = _fine_intensity(x, x, (1, 1))
+    device = cuda.DeviceArray.from_host(intensity, np.float32)
+    monkeypatch.setattr(nonlocal_chi, "_native_chi_map", Mock())
+    with pytest.raises(ValueError, match="a device intensity must be float64"):
+        chi_map(
+            _medium(x, x),
+            device,
+            method="cuda",
+            undersampling=2,
+            restriction="averaged",
+        )
+    nonlocal_chi._native_chi_map.assert_not_called()
+
+
+def test_undersampling_and_restriction_are_checked():
+    x = _centred(WINDOW)
+    medium = _medium(x, x)
+    dark = np.zeros((WINDOW, WINDOW))
+    for undersampling, message in (
+        (0, "whole number >= 1"),
+        (2.0, "whole number >= 1"),
+        (3, "must divide both window sizes"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            chi_map(medium, dark, method="jax", undersampling=undersampling)
+    with pytest.raises(ValueError, match="restriction must be one of"):
+        chi_map(medium, dark, method="jax", undersampling=2, restriction="mean")
+    radial = nonlocal_medium(
+        radial_grid(256, 25e-3), slab_table(), default_transport(slab_table())
+    )
+    with pytest.raises(ValueError, match="needs a plane grid"):
+        chi_map(radial, np.zeros(256), method="jax", undersampling=2)
+
+
+@needs_cuda
+@pytest.mark.parametrize("restriction", ["sampled", "averaged"])
+def test_device_undersampled_intensity_gives_the_host_chi(restriction):
+    x = _centred(WINDOW)
+    medium = _medium(x, x)
+    intensity = _fine_intensity(x, x, (1, 1))
+    options = {"method": "cuda", "undersampling": 2, "restriction": restriction}
+    host, _ = chi_map(medium, intensity, **options)
+    chi, _ = chi_map(medium, cuda.DeviceArray.from_host(intensity), **options)
+    assert isinstance(chi, cuda.DeviceArray)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))

@@ -157,6 +157,7 @@ def main():
         build_pumping_table,
         TEMPERATURE,
         ONE_BEAM_DETUNING,
+        cache=False,
     )
     for ghz in TRAPPED_DETUNINGS_GHZ:
         time_table(
@@ -166,6 +167,7 @@ def main():
             TEMPERATURE,
             ghz * GHZ,
             repeats=1,
+            cache=False,
         )
     two = time_table(
         label,

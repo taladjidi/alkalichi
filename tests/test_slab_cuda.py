@@ -940,6 +940,7 @@ def test_an_interface_only_intensity_gives_the_host_chi(kind):
     host, host_state = chi_map(medium, intensity, method="cuda")
     device = InterfaceOnly(cuda.DeviceArray.from_host(intensity))
     chi, state = chi_map(medium, device, method="cuda")
+    assert isinstance(chi, cuda.DeviceArray)
     np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))
     assert state.residual == host_state.residual
 

@@ -105,9 +105,10 @@ def directory() -> pathlib.Path | None:
 
 @functools.cache
 def code_digest() -> str:
-    """SHA-256 of what computes a table: alkalichi's Python sources, its native CPU library, the jax and numpy versions."""
+    """SHA-256 of what computes a table: alkalichi's Python sources, packaged data and native CPU library, the jax and numpy versions."""
     digest = hashlib.sha256(f"{jax.__version__} {np.__version__}".encode())
-    sources = sorted(pathlib.Path(__file__).parent.glob("*.py"))
+    package = pathlib.Path(__file__).parent
+    sources = [*sorted(package.glob("*.py")), *sorted(package.glob("data/*.npz"))]
     library = native._library_path(native.LIBRARY)
     for path in sources if library is None else [*sources, library]:
         digest.update(path.read_bytes())

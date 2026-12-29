@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from alkalichi import (
     closures,
+    cuda,
     nonlocal_chi,
     pumping,
 )
@@ -381,13 +382,25 @@ def test_transfer_radial_off_bit_identical(method):
         case library:
             expected, _ = nonlocal_chi._native_chi_map(
                 plain,
-                nonlocal_chi._library_intensity(intensity, library),
+                nonlocal_chi._library_intensities(library, intensity)[0],
                 None,
                 SOLVE_TOLERANCE,
                 library,
             )
     assert state.transfer is None
     np.testing.assert_array_equal(np.asarray(chi), np.asarray(expected))
+
+
+@needs_cuda
+def test_device_beam_of_a_transfer_slab_gives_the_host_chi_on_the_device():
+    table = transfer_table()
+    medium = nonlocal_medium(SLAB_GRID, table, default_transport(table))
+    intensity = np.asarray(beam(SLAB_GRID))
+    host, _ = chi_map(medium, intensity, method="cuda")
+    chi, state = chi_map(medium, cuda.DeviceArray.from_host(intensity), method="cuda")
+    assert state.transfer is not None
+    assert isinstance(chi, cuda.DeviceArray)
+    np.testing.assert_array_equal(np.asarray(chi), np.asarray(host))
 
 
 def test_transfer_closure_limit_raises(monkeypatch):

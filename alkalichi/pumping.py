@@ -129,6 +129,12 @@ GIGABYTE = 1e9  # bytes
 PACKAGE_DIRECTORY = os.path.dirname(
     __file__
 )  # frames a warning skips to point at the caller
+PUMPING_CACHE_PREFIX = (
+    "one-beam"  # file stem prefix of a PumpingTable in the disk cache
+)
+ONE_BEAM_TRAPPED_CACHE_PREFIX = (
+    "one-beam-trapped"  # file stem prefix of a TrappedTable in the disk cache
+)
 TWO_BEAM_CACHE_PREFIX = (
     "two-beam"  # file stem prefix of a TwoBeamTable in the disk cache (disk_cache.key)
 )
@@ -979,6 +985,7 @@ def build_pumping_table(
     points_per_decade: int = PUMPING_POINTS_PER_DECADE,
     n_velocity: int | None = None,
     use_reflection: bool = True,
+    cache: bool = True,
 ) -> PumpingTable:
     """Tabulate the local ground-population pumping of one line on [0] + a log-I grid.
 
@@ -988,8 +995,9 @@ def build_pumping_table(
     kept populations back to every sublevel. Otherwise every population is kept, silently:
     table.orbit.shape (n_sublevels, n_g) tells whether the table was reduced.
 
-    Without basis and rates, the table is memoised on the arguments (the PUMPING_CACHE_SIZE
-    latest): an equal call returns the same table, whose arrays are read-only.
+    Without basis, the table is cached on disk as build_two_beam_table's, on the arguments, the
+    collision rates and alkalichi's code, and its arrays are read-only. Without rates either, the
+    PUMPING_CACHE_SIZE latest also stay in memory: an equal call returns the same table.
 
     Args:
         temperature: Cell temperature, K.
@@ -1014,6 +1022,7 @@ def build_pumping_table(
             weights.
         use_reflection: Keep one population per m -> -m pair when the table is symmetric;
             False keeps every sublevel.
+        cache: False builds the table anew and stores nothing (timings, tests that patch a kernel).
 
     Returns:
         The PumpingTable.
@@ -1036,8 +1045,13 @@ def build_pumping_table(
         n_velocity,
         use_reflection,
     )
-    if basis is None and rates is None:
-        return _production_table(float(temperature), float(detuning), settings)
+    if basis is None and cache:
+        cell = float(temperature), float(detuning)
+        return (
+            _production_table(*cell, settings)
+            if rates is None
+            else _stored_table(*cell, rates, settings)
+        )
     else:
         default = production_basis() if basis is None else basis
         return _pumping_table(temperature, detuning, default, rates, settings)
@@ -1047,12 +1061,42 @@ def build_pumping_table(
 def _production_table(
     temperature: float, detuning: float, settings: _PumpingSettings
 ) -> PumpingTable:
-    """_pumping_table on the production basis with collision_rates, memoised; its arrays are read-only."""
-    table = _pumping_table(temperature, detuning, production_basis(), None, settings)
+    """_stored_table with the line's collision_rates, memoised."""
+    line = DETUNING_REFERENCES[settings.detuning_reference].line
+    rates = collision_rates(production_basis(), line, temperature, WAIST_FOR_RATES)
+    return _stored_table(temperature, detuning, rates, settings)
+
+
+def _stored_table(
+    temperature: float, detuning: float, rates: Rates, settings: _PumpingSettings
+) -> PumpingTable:
+    """_pumping_table on the production basis: from the disk cache, else built and stored; its arrays are read-only."""
+    stem = disk_cache.key(
+        PUMPING_CACHE_PREFIX, temperature, detuning, settings, _rate_values(rates)
+    )
+    table = disk_cache.load(stem)
+    if not isinstance(table, PumpingTable):
+        table = disk_cache.store(
+            stem,
+            _pumping_table(temperature, detuning, production_basis(), rates, settings),
+        )
+    _set_read_only(table)
+    return table
+
+
+def _rate_values(rates: Rates) -> tuple:
+    """Each rate's value for a cache key: a number or nested lists of them, None for a field that is not set."""
+    return tuple(
+        None if rate is None else np.asarray(rate, dtype=float).tolist()
+        for rate in rates
+    )
+
+
+def _set_read_only(table: "PumpingTable | TrappedTable") -> None:
+    """Forbid writing to the table's NumPy arrays, which later equal calls may share."""
     for value in vars(table).values():
         if isinstance(value, np.ndarray):
             value.flags.writeable = False
-    return table
 
 
 def _pumping_table(
@@ -2322,6 +2366,9 @@ def build_trapped_table(
     trapping terms are linear in the rates, so one split serves every pair, and the photon rows
     are eliminated with the generator, as elimination.Counters.
 
+    Without basis, the TrappedTable (its R = 0 table included) is cached on disk as
+    build_pumping_table's, not in memory, and its arrays are read-only.
+
     Args:
         temperature: Cell temperature, K.
         detuning: Lab detuning from the reference, Hz.
@@ -2329,7 +2376,7 @@ def build_trapped_table(
         count: Chebyshev nodes per rate.
         trapping_points_per_decade: Log-I nodes per decade of the coarse grid.
         **kwargs: build_pumping_table's: basis, detuning_reference, local_rate, rates,
-            intensity_min, intensity_max, points_per_decade, n_velocity, use_reflection.
+            intensity_min, intensity_max, points_per_decade, n_velocity, use_reflection, cache.
 
     Returns:
         The TrappedTable.
@@ -2356,8 +2403,59 @@ def build_trapped_table(
     rates = base._replace(
         trapping=jnp.zeros(TRAPPED_GROUND_COUNT), transit=jnp.asarray(local_rate)
     )
-    at_zero: dict[str, Any] = kwargs | {"rates": rates}
-    table = build_pumping_table(temperature, detuning, **at_zero)
+    at_zero: dict[str, Any] = kwargs | {"rates": rates, "cache": False}
+    build = functools.partial(
+        _solve_trapped_table,
+        (temperature, detuning),
+        (rate_max, count, trapping_points_per_decade),
+        basis,
+        at_zero,
+    )
+    if kwargs.get("basis") is not None or not kwargs.get("cache", True):
+        return build()
+    options = {
+        name: value
+        for name, value in sorted(kwargs.items())
+        if name not in ("basis", "rates", "cache")
+    }
+    stem = disk_cache.key(
+        ONE_BEAM_TRAPPED_CACHE_PREFIX,
+        (float(temperature), float(detuning)),
+        (float(rate_max), count, trapping_points_per_decade),
+        options,
+        _rate_values(rates),
+    )
+    trapped = disk_cache.load(stem)
+    if not isinstance(trapped, TrappedTable):
+        trapped = disk_cache.store(stem, build())
+    _set_read_only(trapped)
+    _set_read_only(trapped.table)
+    return trapped
+
+
+def _solve_trapped_table(
+    cell: tuple[float, float],
+    axes: tuple[float, int, int],
+    basis: Basis,
+    kwargs: dict[str, Any],
+) -> TrappedTable:
+    """The TrappedTable of build_trapped_table's checked arguments (its computation).
+
+    Args:
+        cell: Temperature, K, and detuning, Hz.
+        axes: rate_max, count and trapping_points_per_decade.
+        basis: The level basis.
+        kwargs: build_pumping_table's keywords of the R = 0 table, rates (trapping 0) among them.
+
+    Returns:
+        The TrappedTable.
+    """
+    temperature, detuning = cell
+    rate_max, count, trapping_points_per_decade = axes
+    rates = kwargs["rates"]
+    reference = kwargs.get("detuning_reference", DEFAULT_DETUNING_REFERENCE)
+    line = DETUNING_REFERENCES[reference].line
+    table = build_pumping_table(temperature, detuning, **kwargs)
     decay_rate = float(basis.decay_rate[line])
     nodes = trapping_rate_nodes(decay_rate, rate_max, count)
     intensities = _node_axis(

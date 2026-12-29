@@ -177,7 +177,8 @@ class DeviceArray:
     """A C-contiguous float64 (or complex128) array in device memory, freed once unreachable.
 
     It owns its memory (one device allocation, freed when the array is collected or at
-    interpreter exit): destroying the slab that filled it leaves it valid.
+    interpreter exit): destroying the slab that filled it leaves it valid. A view (rows) holds
+    its owner instead.
 
     Not copyable or picklable (copy, deepcopy and pickle raise TypeError): a copy would share the
     device memory without owning it. Copy it to the host with np.asarray first, or view it on the
@@ -188,7 +189,10 @@ class DeviceArray:
         shape: The array's shape.
         dtype: float64, or complex128 (chi of a device intensity).
         address: Device address of the first element.
+        owner: The array whose memory a view shows, else None.
     """
+
+    owner: "DeviceArray | None" = None
 
     def __init__(self, shape: tuple[int, ...], dtype=np.float64) -> None:
         """Allocate an uninitialised array of shape.
@@ -242,6 +246,15 @@ class DeviceArray:
         )
         return array
 
+    def rows(self) -> tuple["DeviceArray", ...]:
+        """The sub-arrays along the first axis, views that keep this array's memory alive."""
+        shape = self.shape[1:]
+        stride = math.prod(shape) * self.dtype.itemsize
+        return tuple(
+            _view(self, shape, self.address + row * stride)
+            for row in range(self.shape[0])
+        )
+
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
         """A host copy (np.asarray); ValueError for copy=False, as no host view exists."""
         if copy is False:
@@ -274,6 +287,14 @@ class DeviceArray:
         raise TypeError(
             "a DeviceArray cannot be copied or pickled; copy it to the host with np.asarray first"
         )
+
+
+def _view(owner: DeviceArray, shape: tuple[int, ...], address: int) -> DeviceArray:
+    """A DeviceArray of owner's dtype at address in its memory: it holds owner and frees nothing."""
+    view = object.__new__(DeviceArray)
+    view.shape, view.dtype, view.address = shape, owner.dtype, address
+    view.owner = owner
+    return view
 
 
 def combine(
@@ -744,21 +765,56 @@ def restrict(intensity, factors: tuple[int, int]) -> DeviceArray:
         )
     else:
         window = (shape[0] // factors[0], shape[1] // factors[1])
-    address, stream = _device_window(intensity, shape)
     coarse = DeviceArray(window)
+    _restrict_into(coarse, intensity, factors)
+    return coarse
+
+
+def _restrict_into(
+    coarse: DeviceArray, intensity, factors: tuple[int, int] = (1, 1)
+) -> None:
+    """Fill coarse with every f-th pixel of a device intensity (ak_cuda_restrict), a copy at factors (1, 1).
+
+    A one-dimensional array counts as one column.
+    """
+    address, stream = _device_window(
+        intensity,
+        (factors[0] * coarse.shape[0], *(factors[1] * n for n in coarse.shape[1:])),
+    )
     _check(
         "ak_cuda_restrict",
         int(
             _library().ak_cuda_restrict(
                 ctypes.pointer(_context(stream=stream)),
                 address,
-                *window,
+                coarse.shape[0],
+                math.prod(coarse.shape[1:]),
                 *factors,
                 coarse.address,
             )
         ),
     )
-    return coarse
+
+
+def stack(intensities: tuple) -> DeviceArray:
+    """Device intensities of one shape as one device array, along a new first axis (np.stack).
+
+    Args:
+        intensities: Float64 C-contiguous device arrays (__cuda_array_interface__), each read on
+            the stream its interface reports.
+
+    Returns:
+        ``[len(intensities), *shape]``, a new DeviceArray, complete on return.
+
+    Raises:
+        ValueError: If an array is not float64, C-contiguous, unmasked and of the first's shape.
+        RuntimeError: If ak_cuda_alloc or ak_cuda_restrict fails (status named).
+    """
+    shape = tuple(intensities[0].__cuda_array_interface__["shape"])
+    stacked = DeviceArray((len(intensities), *shape))
+    for row, intensity in zip(stacked.rows(), intensities, strict=True):
+        _restrict_into(row, intensity)
+    return stacked
 
 
 def slab_fine_chi(

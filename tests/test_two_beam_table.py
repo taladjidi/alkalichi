@@ -700,9 +700,10 @@ def test_two_beam_march_starts_at_most_linearly(method):
 
 
 @needs_cuda
-def test_interface_only_intensities_give_the_host_chi_maps():
-    """CuPy-like device maps (interface, no __array__) give the host maps' chi, to the bit."""
-    medium, fluid, defect = _two_beam_plane()
+@pytest.mark.parametrize("case", [_two_beam_plane, _two_beam_radial])
+def test_interface_only_intensities_give_the_host_chi_maps(case):
+    """CuPy-like device maps (interface, no __array__) give the host maps' chi on the device, to the bit."""
+    medium, fluid, defect = case()
     host, host_state = chi_maps(medium, fluid, defect, method="cuda")
     chi, state = chi_maps(
         medium,
@@ -712,6 +713,7 @@ def test_interface_only_intensities_give_the_host_chi_maps():
     )
     assert chi.keys() == host.keys()
     for line in host:
+        assert isinstance(chi[line], cuda.DeviceArray)
         np.testing.assert_array_equal(np.asarray(chi[line]), np.asarray(host[line]))
     assert state.residual == host_state.residual
 

@@ -1,10 +1,13 @@
 """chi_maps with undersampling: the two-beam solve on a coarser grid, chi read out on the window."""
 
+import functools
 import math
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from alkalichi import cuda
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import (
@@ -70,6 +73,10 @@ GPU_READOUT_ERROR = 1e-6  # max |chi_gpu - chi_native| / max |chi_native - chi_z
 CUDA_FLOAT64_ERROR = 1e-12  # as GPU_READOUT_ERROR, solver "float64", same deviation: rounding only (tests/test_slab_fine.py CUDA_READOUT_RTOL); 5.2e-15 to 3.0e-14 measured (RTX 3050)
 AVERAGE_MODES = (1, 3)  # periods in the window of the test cosine along x and along y
 AVERAGE_ROUNDING = 1e-12  # the averaged restriction of an order-1 map against its closed form: round-off only
+SHAPE_FACTORS = (
+    2,
+    4,
+)  # (f_x, f_y) of the fine maps on a coarse medium; unequal, so that a swapped axis cannot pass
 HOST_FACTORS = (2, 3, 4)  # undersampling of the host averaging test: odd and even ends
 HOST_WINDOW = (
     24,
@@ -170,14 +177,14 @@ def test_averaged_restriction_of_a_cosine_is_its_closed_form(factor, asarray):
     damping = math.prod(
         math.sin(k * factor / 2) / (factor * math.tan(k / 2)) for k in (kx, ky)
     )
-    averaged = np.asarray(_restricted(asarray(1 + wave), factor, "averaged"))
+    averaged = np.asarray(_restricted(asarray(1 + wave), (factor, factor), "averaged"))
     np.testing.assert_allclose(
         averaged, 1 + damping * wave[::factor, ::factor], rtol=0, atol=AVERAGE_ROUNDING
     )
     assert math.isclose(
         averaged.sum() * factor**2, (1 + wave).sum(), rel_tol=AVERAGE_ROUNDING
     )
-    sampled = np.asarray(_restricted(asarray(1 + wave), factor, "sampled"))
+    sampled = np.asarray(_restricted(asarray(1 + wave), (factor, factor), "sampled"))
     np.testing.assert_array_equal(sampled, (1 + wave)[::factor, ::factor])
 
 
@@ -201,8 +208,8 @@ def test_averaged_native_readout_is_the_jax_reference(factor):
     assert max(errors.values()) <= CHI_SLACK * SOLVE_TOLERANCE, errors
     expected = _intensity_sum(
         medium.slabs[("undersampling", factor)].grid,
-        _restricted(fluid, factor, "averaged"),
-        _restricted(defect, factor, "averaged"),
+        _restricted(fluid, (factor, factor), "averaged"),
+        _restricted(defect, (factor, factor), "averaged"),
     )
     for _, state in solved.values():
         assert state.intensity_sums == pytest.approx((expected,), rel=AVERAGE_ROUNDING)
@@ -247,8 +254,10 @@ def test_averaged_host_restriction_is_the_jax_one(factor, dtype):
     """The host's strided views against jnp.take, C-ordered and transposed windows."""
     base = np.random.default_rng(0).random(HOST_WINDOW, dtype)
     for window in (base, base.T):
-        host = _restricted(window, factor, "averaged")
-        reference = np.asarray(_restricted(jnp.asarray(window), factor, "averaged"))
+        host = _restricted(window, (factor, factor), "averaged")
+        reference = np.asarray(
+            _restricted(jnp.asarray(window), (factor, factor), "averaged")
+        )
         assert host.dtype == reference.dtype == dtype
         np.testing.assert_allclose(
             host, reference, rtol=HOST_ROUNDING * np.finfo(dtype).eps, atol=0
@@ -357,6 +366,19 @@ def test_undersampling_is_checked(undersampling, message):
         chi_maps(medium, fluid, defect, method="jax", undersampling=undersampling)
 
 
+def test_a_jitted_undersampled_call_leaves_the_medium_usable():
+    """As test_slab_fine's: no tracer stays in the coarse medium of a jitted call."""
+    medium, fluid, defect = _inner()
+    solve = functools.partial(chi_maps, method="jax", undersampling=4)
+    with pytest.raises(jax.errors.TracerArrayConversionError):
+        jax.jit(lambda one: solve(medium, one, defect)[0])(jnp.asarray(fluid))
+    assert ("undersampling", 4) in medium.slabs
+    chi, _ = solve(medium, fluid, defect)
+    expected, _ = solve(_inner()[0], fluid, defect)
+    for line in TWO_BEAM_LINES:
+        np.testing.assert_array_equal(np.asarray(chi[line]), np.asarray(expected[line]))
+
+
 def test_undersampling_needs_a_plane_grid():
     grid = radial_grid(RADIAL_POINTS, RADIAL_RADIUS)
     medium = two_beam_medium(
@@ -373,3 +395,87 @@ def test_initial_state_must_fit_the_coarse_medium(method):
     _, window_state = chi_maps(medium, fluid, defect, method=method)
     with pytest.raises(ValueError):
         chi_maps(medium, fluid, defect, window_state, method=method, undersampling=2)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param("native", marks=needs_native),
+        pytest.param("metal", marks=needs_metal),
+        pytest.param("cuda", marks=needs_cuda),
+        "jax",
+    ],
+)
+@pytest.mark.parametrize("restriction", ["sampled", "averaged"])
+def test_fine_maps_on_the_coarse_medium_are_the_undersampled_call(method, restriction):
+    """The shape and the keyword are one solve: same chi and state to the bit; the two together multiply."""
+    x = (np.arange(WINDOW) - WINDOW / 2) * INNER_SPACING
+    options = {"method": method, "restriction": restriction}
+    fluid, defect = _beams(x)
+    chi, state = chi_maps(_medium(x), fluid, defect, undersampling=4, **options)
+    for step, factor in ((4, 1), (2, 2)):
+        same, same_state = chi_maps(
+            _medium(x[::step]), fluid, defect, undersampling=factor, **options
+        )
+        for line in TWO_BEAM_LINES:
+            np.testing.assert_array_equal(np.asarray(same[line]), np.asarray(chi[line]))
+        np.testing.assert_array_equal(
+            np.asarray(same_state.deviation), np.asarray(state.deviation)
+        )
+
+
+@pytest.mark.parametrize("method", [pytest.param("native", marks=needs_native), "jax"])
+def test_fine_maps_may_have_unequal_factors(method):
+    """Uniform beams on a periodic window, f_x != f_y: the window's chi at every fine pixel."""
+    medium = _medium(np.arange(WINDOW) * INNER_SPACING, math.inf)
+    shape = tuple(factor * WINDOW for factor in SHAPE_FACTORS)
+    window, _ = chi_maps(
+        medium, *(np.full((WINDOW, WINDOW), value) for value in UNIFORM), method=method
+    )
+    chi, _ = chi_maps(
+        medium, *(np.full(shape, value) for value in UNIFORM), method=method
+    )
+    for line in TWO_BEAM_LINES:
+        assert chi[line].shape == shape
+        change = np.asarray(window[line])[0, 0] - medium.chi_zero[line]
+        np.testing.assert_allclose(
+            np.asarray(chi[line]) - medium.chi_zero[line],
+            change,
+            rtol=UNIFORM_SLACK * SOLVE_TOLERANCE,
+        )
+
+
+@needs_cuda
+@pytest.mark.parametrize("factor", [1, 2])
+@pytest.mark.parametrize("restriction", ["sampled", "averaged"])
+def test_device_maps_give_the_host_chi_on_the_device(factor, restriction):
+    """Both maps on the device: the host call's chi and state to the bit, as DeviceArrays; one of them only: on the host."""
+    medium, fluid, defect = _inner()
+    options = {
+        "method": "cuda",
+        "undersampling": factor,
+        "restriction": restriction,
+    }
+    host, host_state = chi_maps(medium, fluid, defect, **options)
+    device = [cuda.DeviceArray.from_host(values) for values in (fluid, defect)]
+    chi, state = chi_maps(medium, *device, **options)
+    mixed, _ = chi_maps(medium, device[0], defect, **options)
+    for line in TWO_BEAM_LINES:
+        assert isinstance(chi[line], cuda.DeviceArray)
+        assert not isinstance(mixed[line], cuda.DeviceArray)
+        assert chi[line].dtype == np.complex128
+        np.testing.assert_array_equal(np.asarray(chi[line]), np.asarray(host[line]))
+        np.testing.assert_array_equal(np.asarray(mixed[line]), np.asarray(host[line]))
+    np.testing.assert_array_equal(
+        np.asarray(state.deviation), np.asarray(host_state.deviation)
+    )
+    assert state.intensity_sums == host_state.intensity_sums
+
+
+@needs_cuda
+def test_rows_of_a_stack_outlive_it():
+    """The rows are the arrays in order, and a row keeps the stack's memory when the stack is dropped."""
+    values = np.arange(24, dtype=float).reshape(2, 3, 4)
+    rows = cuda.stack([cuda.DeviceArray.from_host(row) for row in values]).rows()
+    for row, expected in zip(rows, values, strict=True):
+        np.testing.assert_array_equal(np.asarray(row), expected)

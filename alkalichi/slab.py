@@ -175,7 +175,8 @@ class NonlocalMedium:
         chi_zero: Total chi at I = 0 (thermal populations), uniform over the grid; complex.
         slabs: Internal: the slab ids of the library methods ("native", "cuda", "metal"), {method: slab
             id}, each created on first use and destroyed with the medium, the fine masks of
-            chi_map's fine readouts, {("runs", f_x, f_y): runs}, and the readout and trace
+            the fine readouts, {("runs", f_x, f_y): runs}, the undersampled media,
+            {("undersampling", f): medium}, and the readout and trace
             tables of method "cuda" on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, the reduced slab (_reduced) and its library slabs and
             tables, {"window": WindowSlab or None, ("window", method): slab id, ("tables",
             "window"): tables}, the cell's pixel count, {"pixels": P}, the radius-axis slabs of a trapped medium's closure,
@@ -259,6 +260,9 @@ class SlabState(NamedTuple):
         start_rule: The start that would have predicted this slab best (_best_start), used for
             the next slab; None (fewer than two earlier deviations, or of another form) takes
             the highest order, plain.
+
+    A state carries a start, never physics: a medium without a closure ignores trapping and transfer
+    and returns a state without them, a medium with one starts it cold from a state without.
     """
 
     deviation: Array | np.ndarray | cuda.DeviceArray
@@ -1729,7 +1733,7 @@ class TwoBeamMedium:
         slabs: Internal: method name mapped to its library's slab id, as NonlocalMedium.slabs,
             and the tables of the library methods, {("tables", "cell"): (thermal, readout, trace)}, the
             undersampled media, {("undersampling", f): medium}, the fine masks of the fine
-            readouts, {("runs", f, f): runs}, and the readout and trace tables of method "cuda"
+            readouts, {("runs", f_x, f_y): runs}, and the readout and trace tables of method "cuda"
             on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, and the listed-node
             slabs of a trapped medium's closure, {("trapped", method): slab id}.
         trapping: The photon sides of a trapped medium (two_beam_medium's trapping), or None:
