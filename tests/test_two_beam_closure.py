@@ -330,8 +330,6 @@ def test_media_and_slabs_that_cannot_close_raise(trapped, medium):
         )
     with pytest.raises(ValueError, match="finite"):
         _medium(trapped, transport=default_transport(trapped.table, np.inf))
-    with pytest.raises(ValueError, match="hold no "):
-        _medium(trapped, PLANE, photon_nodes=PLANE_AXIS.size)
     fluid, defect = _beams(RADIAL)
     with pytest.raises(ValueError, match="D1 beam"):
         chi_maps(medium, fluid, defect + 2 * trapped.table.defect_intensities[-1])

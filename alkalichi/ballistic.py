@@ -23,16 +23,21 @@ import functools
 import itertools
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
 from jax import Array, tree_util
-from scipy import fft, special
+from scipy import fft, sparse, special
 
 from alkalichi import hierarchical
 
 KERNEL_QUAD_RTOL = 1e-12  # relative accuracy asked of scipy quad for G(r); far below the 1e-5 to 1e-6 tolerance of the tests that use it
 AXIS_NDIM = 1  # a grid axis is a 1D array
+WINDOW_NDIM = 2  # axes of a plane window
+CUBIC_SPLINE = (
+    np.array([[1, -3, 3, -1], [4, 0, -6, 3], [1, 3, 3, -3], [0, 0, 0, 1]]) / 6
+)  # the four uniform cubic B-splines that cross a knot interval, in powers of the place t in [0, 1) on it, (spline, power)
 MIN_AXIS_POINTS = 2  # points; a uniform step needs two
 AXIS_RTOL = 1e-9  # relative rounding allowed on grid coordinates and steps; float64 linspace/arange steps agree to ~1e-15
 TIE_ULPS = 16.0  # tie band of _centred_offset, in eps (first^2 + |position|) pixels: x[0] / dx of an arange or linspace axis rounds by <= 2 eps first^2 (measured, |first| 0.5 to 1e6 pixels), adding (size - 1) / 2 by eps |position| / 2
@@ -455,6 +460,20 @@ class PlaneGrid:
         """Shape of the caller window."""
         return (self.x.size, self.y.size)
 
+    def widened(self, reach: float) -> "PlaneGrid":
+        """This grid's box with the window widened to hold the disk of radius reach, m, about the cell axis too."""
+        axes = self.box_axes()
+        spans = []
+        for axis, size, offset in zip(
+            axes, self.window_shape(), self.offset, strict=True
+        ):
+            held = np.append(
+                np.flatnonzero(np.abs(axis) < reach), (offset, offset + size - 1)
+            )
+            spans.append(slice(int(held.min()), int(held.max()) + 1))
+        x, y = (axis[span] for axis, span in zip(axes, spans, strict=True))
+        return PlaneGrid(x, y, self.box_shape, (spans[0].start, spans[1].start))
+
 
 def embed(window, box_shape: tuple[int, ...], offset: tuple[int, ...]) -> Array:
     """Window array ``(..., *window)`` zero-padded into the box over its trailing len(offset) axes."""
@@ -783,4 +802,66 @@ def radial_grid(n_points: int, radius_max: float) -> RadialGrid:
         k=roots / radius_max,
         matrix=matrix,
         to_spectral=radius_max / j1,
+    )
+
+
+class AzimuthalMean(NamedTuple):
+    """Means of a plane window's field over whole circles about the cell axis, at the nodes of a radial grid (azimuthal_mean).
+
+    Attributes:
+        projection: Sums over the window's pixels of the field times each spline of r, sparse, (n_splines, n_pixels).
+        nodes: Values at the radial nodes from those sums, (n_r, n_splines).
+    """
+
+    projection: sparse.csr_array
+    nodes: np.ndarray
+
+    def __call__(self, fields: np.ndarray) -> np.ndarray:
+        """The means of fields >= 0, (..., *window) -> (..., n_r), kept between 0 and each field's maximum."""
+        flat = fields.reshape(-1, self.projection.shape[1])
+        means = self.nodes @ (self.projection @ flat.T)
+        bounded = np.clip(means, 0.0, flat.max(axis=1))
+        return bounded.T.reshape(*fields.shape[:-WINDOW_NDIM], len(self.nodes))
+
+
+def azimuthal_mean(
+    grid: PlaneGrid, radial: RadialGrid, cell_radius: float
+) -> AzimuthalMean:
+    """The AzimuthalMean of a plane window at the nodes of a radial grid, 0 at those beyond the wall.
+
+    The mean is the least-squares fit of an even cubic spline in r, its knots one pixel apart, to every
+    pixel of the box inside the cell. A pixel that the window lacks counts as dark, so that a circle
+    that leaves the window is divided by its whole length. The splines sum to 1: the fit has the
+    window's power, summed over the lattice's pixels.
+
+    Args:
+        grid: The plane grid, whose box holds the cell.
+        radial: The radial grid.
+        cell_radius: Inner cell radius R, m, finite.
+
+    Returns:
+        The AzimuthalMean.
+    """
+    count = max(1, int(cell_radius / max(_spacing(grid.x), _spacing(grid.y))))
+    splines = _even_splines(grid.radius().ravel(), cell_radius, count)
+    window = np.zeros(grid.box_shape, dtype=bool)
+    crop(window, grid.window_shape(), grid.offset)[...] = True
+    at_nodes = _even_splines(radial.r, cell_radius, count)
+    gram = (splines @ splines.T).toarray()
+    return AzimuthalMean(
+        splines[:, np.flatnonzero(window)],
+        at_nodes.T @ np.linalg.pinv(gram, hermitian=True),
+    )
+
+
+def _even_splines(radius: np.ndarray, reach: float, count: int) -> sparse.csr_array:
+    """The cubic B-splines on count equal intervals of [0, reach], folded about r = 0, at each radius: (count + 2, n); 0 from reach on."""
+    inside = np.flatnonzero(radius < reach)
+    place = radius[inside] * (count / reach)
+    interval = np.minimum(place.astype(int), count - 1)
+    values = CUBIC_SPLINE @ (place - interval) ** np.arange(len(CUBIC_SPLINE))[:, None]
+    splines = np.abs(interval + np.arange(-1, len(CUBIC_SPLINE) - 1)[:, None])
+    return sparse.csr_array(
+        (values.ravel(), (splines.ravel(), np.tile(inside, len(CUBIC_SPLINE)))),
+        shape=(count + 2, radius.size),
     )

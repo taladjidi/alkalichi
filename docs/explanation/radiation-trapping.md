@@ -798,12 +798,15 @@ $R_F$ = 2.23 × 10⁷ / 2.09 × 10⁸ s⁻¹ and $b_F$ = 0.752 / 0.079; without 
 Rayleigh share ($p$ = 1) they would be 3.97 × 10⁷ / 3.58 × 10⁸ s⁻¹ and 0.496 / 0.054. With a
 uniform beam, no transport and one photon annulus, the closure gives the tier-1 fixed point
 (`susceptibility.trapping_fixed_point`, the fixed-$f$ closure, which applies the same share
-$p$) to 3 × 10⁻⁵. On a plane grid the window must hold the whole cell; the slab's emission
-and uptake are averaged over the photon annuli. On a plane the first slab takes 15
-evaluations at 256² (1.0 s, native), 15 at 512² (2.0 s, Metal) and 14 at 768² (3.5 s,
-Metal), the third and later ones 3 to 5 (0.15 to 0.18 s, 0.3 to 0.4 s and 0.6 to 0.8 s); at
-768² it closes to the radial $\ln R_F(0)$ within 0.014 / 0.001. The closed rates
-converge to first
+$p$) to 3 × 10⁻⁵. On a plane grid the trapped light crosses the cell many times and hardly sees how a
+beam is laid out at one radius, so the rates are closed once more on a radial grid, of 1024
+nodes over the cell, for the beam's mean over each circle about the axis; one slab solve on the
+plane then takes them, $R_F(r)$ at every pixel. The mean is a spline fit in $r$ to all the pixels,
+which keeps their power; a pixel of the cell that the window does not hold counts as dark, so a
+window may cut the cell where the beam is dark, not where it is lit. The closed radial slab goes to the state too and
+starts the next one. At 512² the first slab takes 0.9 s and the later ones of a march that loses 1 %
+a slab 0.11 s on native, 0.06 s on Metal (M3 Max, one beam, 2026-12-29). What the circles
+leave out: {doc}`../reference/tier2-accuracy`. The closed rates converge to first
 order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.026 below its value at 128 for $F$
 = 2 ({doc}`../reference/tier2-accuracy`).
 
@@ -812,7 +815,8 @@ order in the photon nodes: $\ln R_F(0)$ at 64 nodes is 0.026 below its value at 
 $R_F$ of the D1 light. The two lines are 7 THz apart, so each absorbs and re-emits its own
 light alone and has its own photon solve; they are coupled through the atoms, whose ground
 state both lights pump. The fine-structure transfer that would turn one line's light into the
-other's is left out ({doc}`fine-structure-mixing`). One slab solve an evaluation reads the χ, the
+other's is left out ({doc}`fine-structure-mixing`). A plane grid takes the mean of each beam
+over the circles, as with one beam. One slab solve an evaluation reads the χ, the
 decay and the uptake of both lines. A line whose beam is dark scatters nothing: its rates are 0
 and leave the closure.
 

@@ -2,10 +2,12 @@
 
 _trapped_chi_map closes the trapping rates R_F(r) of a PhotonSide with the slab solved at them, by
 projected Broyden steps in ln R; _trapped_chi_maps those of both lines of two beams (TwoBeamPhotonSide):
-one slab, one photon solve a line. _transfer_chi_map closes the excited populations mu of the
+one slab, one photon solve a line. A plane slab's rates are closed on a radial grid of its cell, for the
+azimuthal means of its beams (_plane_readings). _transfer_chi_map closes the excited populations mu of the
 excitation transfer by Anderson mixing. Both solve their slabs with alkalichi.slab.
 """
 
+import dataclasses
 import functools
 import math
 import time
@@ -20,10 +22,13 @@ from jax import Array
 
 from alkalichi import native, trapping
 from alkalichi.ballistic import (
+    AzimuthalMean,
     PlaneGrid,
     RadialGrid,
+    azimuthal_mean,
     crop,
     embed,
+    radial_grid,
 )
 from alkalichi.basis import build_basis
 from alkalichi.liouvillian import (
@@ -68,6 +73,7 @@ from alkalichi.slab import (
     TwoBeamPhotonSide,
     _chi,
     _dwell_time,
+    _grid_parts,
     _history_held,
     _intensity_sum,
     _jax_state,
@@ -77,7 +83,9 @@ from alkalichi.slab import (
     _move_grid_last,
     _next_state,
     _node_drive,
+    _on_box,
     _on_host,
+    _state_layout,
     _two_beam_restarts,
     _two_beam_slab_data,
     _window_radius,
@@ -87,7 +95,7 @@ from alkalichi.susceptibility import Rates
 TRAPPING_PHOTON_NODES = 64  # photon-grid annuli of a trapped medium (64-128 suffice; bleached operator 0.3 s at 64 with its own chord table, 0.5 ms with the PhotonSide's, native, benchmarks/profiles/2026-12-22-cylinder-operator.md)
 
 
-TRAPPING_NODE_STRETCH = 2.5  # dimensionless sinh stretch a of the photon nodes (_photon_radii): spacing a / sinh(a) = 0.41 R / K on the axis, below R / K out to 0.36 R, 2.5 R / K at the wall. The flat annuli of cylinder_operator err to first order in the spacing where the beam varies; record table, -2.5 GHz, 5 W, w 2.23 mm, sigma_vc 1e-18 m^2, 256 radial points: ln R_F2(0) of K 64 sits 0.078 below K 128 on radial_grid's nodes (Bessel zeros, near uniform), 0.025 here; on the photon side alone, a = 0 (uniform) / 1.5 / 2 / 2.5 / 3 shift ln Phi_F2(0) by 0.065 / 0.039 / 0.029 / 0.022 / 0.019 from K 64 to 128, and a = 3 leaves a 256^2 plane annulus without a pixel at K 64
+TRAPPING_NODE_STRETCH = 2.5  # dimensionless sinh stretch a of the photon nodes (_photon_radii): spacing a / sinh(a) = 0.41 R / K on the axis, below R / K out to 0.36 R, 2.5 R / K at the wall. The flat annuli of cylinder_operator err to first order in the spacing where the beam varies; record table, -2.5 GHz, 5 W, w 2.23 mm, sigma_vc 1e-18 m^2, 256 radial points: ln R_F2(0) of K 64 sits 0.078 below K 128 on radial_grid's nodes (Bessel zeros, near uniform), 0.025 here; on the photon side alone, a = 0 (uniform) / 1.5 / 2 / 2.5 / 3 shift ln Phi_F2(0) by 0.065 / 0.039 / 0.029 / 0.022 / 0.019 from K 64 to 128
 
 
 TRAPPING_NODE_MIDPOINT = 0.5  # dimensionless; photon node k = 0..K-1 sits at u_k = (k + 0.5) / K, the middle of its cell in the stretched coordinate u (_photon_radii)
@@ -105,13 +113,19 @@ TWO_BEAM_CLOSURE_SHARES = {
 }  # TRAPPING_CLOSURE_SHARE of each line. Marches of 8 slabs losing 1 % each at 150 C, D2 -3.64 GHz, D1 +2.50 GHz, radial 1024 on cuda: at 3 on both lines chi of D1 is off by 4.2e-5 of its maximum against a march closed to 1e-6, at 1 on D1 by 1.3e-5 (D2 2.8e-6) with fewer evaluations a slab (4.1 against 5.0), at 0.5 with more (5.4). The share of D2 at 1, 3 and 6 changes nothing (RTX 3050, 2026-12-28)
 
 
-TRAPPING_SLAB_SHARE = 1e-2  # slab tolerance over chi_map's tolerance at the start of a trapped closure on a radial grid (_Closure.tighten lowers it): at 1e-7 the slab noise in ln Phi on the record march is 1.9e-7 native (its float32 basis, NATIVE_DEVIATION_FLOOR in tests/test_pumping.py), 2.7e-7 jax, under 1/100 of the closure's 3e-5 (s3-record-native.log, s3-record-jax.log)
+TRAPPING_SLAB_SHARE = 1e-2  # slab tolerance over chi_map's tolerance at the start of a trapped closure (_Closure.tighten lowers it): at 1e-7 the slab noise in ln Phi on the record march is 1.9e-7 native (its float32 basis, NATIVE_DEVIATION_FLOOR in tests/test_pumping.py), 2.7e-7 jax, under 1/100 of the closure's 3e-5 (s3-record-native.log, s3-record-jax.log)
 
 
 TWO_BEAM_SLAB_SHARE = 3e-3  # TRAPPING_SLAB_SHARE of two beams, whose D1 rows read more of the slab's error: 3.2 evaluations a slab and D1 off by 1.2e-5 of max|chi|, against 3.4 and 2.2e-5 at 1e-2, 4.1 and 3.4e-5 at 3e-2, 6.4 and 3.1e-4 at 1e-1 (20-slab march losing 1 % each, radial 2048, native, M3 Max, 2026-12-28)
 
 
-TRAPPING_PLANE_SLAB_SHARE = 3e-2  # TRAPPING_SLAB_SHARE of a plane grid: mean of two 100-slab marches at 512^2, 429 ms a slab metal, 513 native, 679 cuda, against 525, 575 and 791 at 1e-2; at 1e-1 464, 594 and 790, 74 of 600 slabs taking more than 6 evaluations (6 at 3e-2, 8 at 1e-2). Near resonance 4.2 s metal and 6.6 s native at both 3e-2 and 1e-2. Error of chi 5.8e-6 against 5.1e-6 of max|chi|, near resonance 8.0e-6 against 5.9e-6. A radial grid near resonance takes 416 ms at 3e-2 against 264 at 1e-2 (M3 Max, RTX 3050 for cuda, 2026-12-26)
+TRAPPING_PLANE_SLAB_SHARE = 0.3  # tolerance of a plane's one solve at its closed rates over chi_map's: chi of D2 / D1 off by at most 4.0e-6 / 4.7e-5 of max|chi| against a march at 1e-7, by 1.3e-5 / 1.0e-4 at 1 and 3.9e-6 / 2.0e-5 at 0.1, for 143, 159 and 197 ms a slab at 1, 0.3 and 0.1 (two beams, 512^2, 8 slabs losing 1 % each, metal, M3 Max, 2026-12-29)
+
+
+TRAPPING_RADIAL_NODES = 1024  # nodes of the radial grid that closes a plane slab's rates: chi of D2 / D1 is 1.3e-4 / 1.4e-3 of max|chi| from 2048 nodes, 3.0e-4 / 3.4e-3 at 512, 6.7e-4 / 6.2e-3 at 256 (0.3 mm defect in a 12.7 mm cell); a warm two-beam slab takes 241 ms native against 231 at 512 (M3 Max, 2026-12-29)
+
+
+TRAPPING_RADIAL_REACH = 1.05  # extent of that grid over the cell radius: radial_grid's nodes must pass the wall
 
 
 TRAPPING_SHARE_STEP = 0.1  # factor of the slab share each time no step lowers the residual (_Closure.tighten)
@@ -298,9 +312,6 @@ def _photon_side(
 
     Returns:
         The PhotonSide.
-
-    Raises:
-        ValueError: If a photon annulus of a plane grid holds no pixel (_annuli).
     """
     radius = _photon_radii(photon_nodes, cell_radius)
     return _line_side(
@@ -333,9 +344,6 @@ def _two_beam_photon_side(
 
     Returns:
         The TwoBeamPhotonSide.
-
-    Raises:
-        ValueError: If a photon annulus of a plane grid holds no pixel (_annuli).
     """
     radius = _photon_radii(photon_nodes, cell_radius)
     pixels = _photon_pixels(grid, radius, cell_radius)
@@ -362,7 +370,7 @@ def _line_side(
     decay_rate: float,
     radius: np.ndarray,
     cell_radius: float,
-    window: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None],
+    window: tuple[np.ndarray, np.ndarray, np.ndarray],
     spectra=None,
 ) -> PhotonSide:
     """The PhotonSide of one line: its spectra at rates (None computes them), its decay rate, the photon radii and the _photon_pixels window."""
@@ -375,7 +383,7 @@ def _line_side(
         basis.rho_thermal
     )
     emission = tuple(trapping.voigt_emission(spectrum) for spectrum in spectra)
-    pixels, intervals, inside, starts = window
+    pixels, intervals, inside = window
     reach = 2 * cell_radius * float(np.sum(table.weights))
     return PhotonSide(
         trapped=trapped,
@@ -399,28 +407,17 @@ def _line_side(
         ),
         intervals=intervals,
         inside=inside,
-        starts=starts,
     )
 
 
 def _photon_pixels(
     grid: PlaneGrid | RadialGrid, radius: np.ndarray, cell_radius: float
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
-    """PhotonSide.pixels, .intervals, .inside and .starts of a grid on the photon nodes radius.
-
-    Raises:
-        ValueError: If a photon annulus of a plane grid holds no pixel (_annuli).
-    """
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """PhotonSide.pixels, .intervals and .inside of a grid on the photon nodes radius."""
     pixels = _window_radius(grid)
     intervals = _intervals(np.concatenate([[0.0], radius]), pixels)
     inside = np.flatnonzero(pixels < cell_radius)
-    if isinstance(grid, RadialGrid):
-        return pixels, intervals, inside, None
-    else:
-        annuli = _annuli(pixels.ravel()[inside], radius, cell_radius)
-        counts = np.bincount(annuli, minlength=radius.size)
-        starts = np.cumsum(counts) - counts
-        return pixels, intervals, inside[np.argsort(annuli, kind="stable")], starts
+    return pixels, intervals, inside
 
 
 def _intervals(nodes: np.ndarray, values: np.ndarray) -> np.ndarray:
@@ -450,44 +447,17 @@ def _photon_radii(count: int, cell_radius: float) -> np.ndarray:
     )
 
 
-def _annuli(pixels: np.ndarray, radius: np.ndarray, cell_radius: float) -> np.ndarray:
-    """The photon annulus of each in-cell pixel radius: bounds 0, the midpoints of radius, R.
-
-    Raises:
-        ValueError: If an annulus holds no pixel (the grid too coarse for the photon nodes).
-    """
-    annuli = np.searchsorted((radius[1:] + radius[:-1]) / 2, pixels, side="right")
-    counts = np.bincount(annuli, minlength=radius.size)
-    if not np.all(counts):
-        raise ValueError(
-            f"photon annuli {np.flatnonzero(counts == 0).tolist()} of the plane grid hold no "
-            f"pixel: use fewer photon_nodes than {radius.size} or a finer grid"
-        )
-    else:
-        return annuli
-
-
 def _check_trapped(
-    grid: PlaneGrid | RadialGrid,
     table: PumpingTable | TwoBeamTable,
     transport: Transport,
     trapped: TrappedTable | TwoBeamTrappedTable,
 ) -> None:
-    """Raise ValueError unless a trapped medium is on trapped.table, of a finite cell, which a plane window holds.
-
-    The photon side reads the slab on the window only: a cell pixel off it would emit nothing.
-    """
-    radius = grid.radius()
-    inside = radius < transport.cell_radius
-    window = crop(inside, grid.window_shape(), tuple(grid.offset))
+    """Raise ValueError unless a trapped medium is on trapped.table, of a finite cell."""
     if table is not trapped.table:
         raise ValueError("a trapped medium needs table = trapping.table")
     elif not math.isfinite(transport.cell_radius):
-        raise ValueError("a trapped medium needs a finite cell radius")
-    elif np.count_nonzero(window) != np.count_nonzero(inside):
         raise ValueError(
-            f"a trapped medium's window must hold the cell: {np.count_nonzero(inside)} cell "
-            f"pixels, {np.count_nonzero(window)} of them on the window"
+            "a trapped medium needs a finite cell radius: the wall ends the light's path"
         )
 
 
@@ -710,21 +680,16 @@ def _two_beam_solve(
 
 
 def _on_photon_nodes(photon: PhotonSide, reading: np.ndarray) -> np.ndarray:
-    """A paired readout on the window at the photon nodes, (2, n_k): the in-cell pixels' annulus mean (plane grid), else linear in r.
+    """A paired readout on the window at the photon nodes, (2, n_k), linear in r.
 
     Args:
         photon: The PhotonSide.
         reading: row_F1 + i row_F2 on the window, complex, of photon.pixels' shape.
     """
     values = reading.ravel()[photon.inside]
+    radius = photon.pixels[photon.inside]
     rows = (values.real, values.imag)
-    if photon.starts is None:
-        radius = photon.pixels[photon.inside]
-        return np.array([np.interp(photon.radius, radius, v) for v in rows])
-    else:
-        counts = np.diff(photon.starts, append=photon.inside.size)
-        sums = np.add.reduceat(np.array(rows), photon.starts, axis=1, dtype=float)
-        return sums / counts
+    return np.array([np.interp(photon.radius, radius, v) for v in rows])
 
 
 def _survival(photon: PhotonSide, decay: np.ndarray) -> np.ndarray | None:
@@ -926,8 +891,8 @@ def _line_names(photon: PhotonSide | TwoBeamPhotonSide) -> tuple[str, ...]:
 
 def _one_beam_readings(
     closure: _Closure, photon: PhotonSide, rates: np.ndarray, start: SlabState | None
-) -> tuple[Array, list[np.ndarray], SlabState]:
-    """chi, the (d, a, P) rows on the photon nodes and the state of a one-beam slab at rates."""
+) -> tuple[Array, SlabState]:
+    """The readouts (chi, d, a, P) on the window and the state of a one-beam slab at rates."""
     medium = closure.medium
     assert isinstance(medium, NonlocalMedium)  # a plain PhotonSide is its trapping
     assert isinstance(photon.trapped, TrappedTable)
@@ -949,13 +914,16 @@ def _one_beam_readings(
     )
     match closure.method:
         case "jax":
-            readings, state = _trapped_jax_solve(*arguments)
+            return _trapped_jax_solve(*arguments)
         case method:
-            readings, state = _trapped_library_solve(
+            return _trapped_library_solve(
                 *arguments, method, n_threads=closure.n_threads
             )
-    rows = [_on_photon_nodes(photon, r) for r in np.asarray(readings)[1:]]
-    return readings[0], rows, state
+
+
+def _one_beam_rows(photon: PhotonSide, readings: Array) -> list[np.ndarray]:
+    """The (d, a, P) rows of _one_beam_readings on the photon nodes."""
+    return [_on_photon_nodes(photon, r) for r in np.asarray(readings)[1:]]
 
 
 def _two_beam_readings(
@@ -963,8 +931,8 @@ def _two_beam_readings(
     photon: TwoBeamPhotonSide,
     rates: np.ndarray,
     start: SlabState | None,
-) -> tuple[Array, list[np.ndarray], SlabState]:
-    """Both lines' chi (TWO_BEAM_LINES), the (d, a, P) rows of the closure's lines on the photon nodes and the state of a two-beam slab at rates."""
+) -> tuple[Array, SlabState]:
+    """The readouts (both lines' chi, then both lines' d, a and P, in TWO_BEAM_LINES order) on the window and the state of a two-beam slab at rates."""
     medium, lines = closure.medium, len(TWO_BEAM_LINES)
     assert isinstance(medium, TwoBeamMedium)  # a TwoBeamPhotonSide is its trapping
     all_rates = _with_dark_rows(photon, _axis_rates(rates))
@@ -974,7 +942,7 @@ def _two_beam_readings(
         closure.corners,
         closure.n_threads,
     )
-    readings, state = _two_beam_solve(
+    return _two_beam_solve(
         medium,
         closure.listed,
         closure.intensity,
@@ -984,10 +952,13 @@ def _two_beam_readings(
         closure.method,
         closure.n_threads,
     )
-    counters = np.asarray(readings)[lines:].reshape(
-        -1, lines, *closure.intensity.shape[1:]
-    )
-    rows = [
+
+
+def _two_beam_rows(photon: TwoBeamPhotonSide, readings: Array) -> list[np.ndarray]:
+    """The (d, a, P) rows of _two_beam_readings for photon's lines, on the photon nodes."""
+    lines = len(TWO_BEAM_LINES)
+    counters = np.asarray(readings)[lines:].reshape(-1, lines, *readings.shape[1:])
+    return [
         np.concatenate(
             [
                 _on_photon_nodes(side, counter[TWO_BEAM_LINES.index(line)])
@@ -996,7 +967,17 @@ def _two_beam_readings(
         )
         for counter in counters
     ]
-    return readings[:lines], rows, state
+
+
+def _slab_readings(
+    closure: _Closure, rates: np.ndarray, start: SlabState | None
+) -> tuple[Array, SlabState]:
+    """The readouts and state of the closure's slab at rates: _two_beam_readings or _one_beam_readings."""
+    photon = closure.photon
+    if isinstance(photon, TwoBeamPhotonSide):
+        return _two_beam_readings(closure, photon, rates, start)
+    else:
+        return _one_beam_readings(closure, photon, rates, start)
 
 
 def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
@@ -1009,10 +990,11 @@ def _closure_evaluation(closure: _Closure, unknowns: np.ndarray) -> _Evaluation:
         else SlabState(closure.last.state.deviation, closure.last.state.residual)
     )
     clock = time.perf_counter()
+    readings, state = _slab_readings(closure, rates, start)
     if isinstance(photon, TwoBeamPhotonSide):
-        chi, rows, state = _two_beam_readings(closure, photon, rates, start)
+        chi, rows = readings[: len(TWO_BEAM_LINES)], _two_beam_rows(photon, readings)
     else:
-        chi, rows, state = _one_beam_readings(closure, photon, rates, start)
+        chi, rows = readings[0], _one_beam_rows(photon, readings)
     middle = time.perf_counter()
     sources = (rates, *rows)
     solved = [
@@ -1358,6 +1340,11 @@ def _trapped_chi_maps(
                 f"the {line} beam reaches {np.max(beam):.3e} W/m^2, above the trapped table's top "
                 f"node {top:.3e}: build it over a wider range"
             )
+    if isinstance(medium.grid, PlaneGrid):
+        chi, state = _plane_readings(
+            medium, beams, initial, tolerance, method, n_threads
+        )
+        return dict(zip(TWO_BEAM_LINES, chi, strict=False)), state
     lit = {
         line: side
         for (line, side), beam in zip(photon.lines.items(), beams, strict=True)
@@ -1403,6 +1390,138 @@ def _lit_start(
     return initial._replace(trapping=closed)
 
 
+class _TrappedPlane(NamedTuple):
+    """What closes and solves a trapped plane medium's slabs (_trapped_plane).
+
+    Attributes:
+        radial: The trapped medium on a radial grid of the same cell, which closes the rates.
+        mean: The beams' azimuthal means at its nodes from their maps on the window.
+        cell: The trapped medium on the same box, its window widened to the cell: a pixel off the
+            window is dark but keeps its trapping rates, which the solve reads on the window alone.
+    """
+
+    radial: NonlocalMedium | TwoBeamMedium
+    mean: AzimuthalMean
+    cell: NonlocalMedium | TwoBeamMedium
+
+
+def _trapped_plane(medium: NonlocalMedium | TwoBeamMedium) -> _TrappedPlane:
+    """The _TrappedPlane of a trapped plane medium, kept in medium.slabs by "trapped"."""
+    if "trapped" not in medium.slabs:
+        plane, radius = medium.grid, medium.transport.cell_radius
+        assert isinstance(plane, PlaneGrid)
+        grid = radial_grid(TRAPPING_RADIAL_NODES, TRAPPING_RADIAL_REACH * radius)
+        convolve, mask, weight = _grid_parts(grid, medium.transport)
+        radial = dataclasses.replace(
+            medium,
+            grid=grid,
+            convolve=convolve,
+            mask=mask,
+            weight=weight,
+            trapping=_photon_on(medium.trapping, grid),
+        )
+        wide = plane.widened(radius)
+        cell = dataclasses.replace(
+            medium, grid=wide, trapping=_photon_on(medium.trapping, wide)
+        )
+        mean = azimuthal_mean(plane, grid, radius)
+        medium.slabs["trapped"] = _TrappedPlane(radial, mean, cell)
+    return medium.slabs["trapped"]
+
+
+def _photon_on(photon, grid: PlaneGrid | RadialGrid):
+    """The photon side of one line or two (PhotonSide or TwoBeamPhotonSide) read on another grid of the same cell."""
+    if isinstance(photon, TwoBeamPhotonSide):
+        lines = {line: _photon_on(side, grid) for line, side in photon.lines.items()}
+        return photon._replace(lines=lines)
+    pixels, intervals, inside = _photon_pixels(grid, photon.radius, photon.cell_radius)
+    return photon._replace(pixels=pixels, intervals=intervals, inside=inside)
+
+
+def _box_start(
+    medium: NonlocalMedium | TwoBeamMedium, initial: SlabState | None
+) -> SlabState | None:
+    """initial, with the deviation of a bare slab solved on its window alone put on the box: only a bare medium reads that form.
+
+    Its history goes, as at a restart.
+
+    Raises:
+        ValueError: If it is of another window.
+    """
+    if initial is None or initial.deviation.shape[1] == medium.outside.shape[1]:
+        return initial
+    bare = dataclasses.replace(medium, trapping=None)
+    layout = _state_layout(bare, initial.deviation)
+    return initial.restart()._replace(
+        deviation=_on_box(bare, initial.deviation, layout)
+    )
+
+
+def _plane_readings(
+    medium: NonlocalMedium | TwoBeamMedium,
+    intensity: np.ndarray,
+    initial: SlabState | None,
+    tolerance: float,
+    method: str,
+    n_threads: int,
+) -> tuple[Array, SlabState]:
+    """The readouts of a trapped plane slab, chi first, and its state: rates closed on a radial grid, then one solve at them.
+
+    Trapped light crosses the cell, so that a beam's structure at fixed radius hardly moves its rates: they are
+    closed for each beam's azimuthal mean, a window's missing pixels being dark, by
+    the closure of a radial medium, warm from the state's. The slab at R_F(r) is solved to
+    TRAPPING_PLANE_SLAB_SHARE x tolerance.
+
+    Raises:
+        RuntimeError: As _trapped_chi_map, or if the plane solve does not converge.
+    """
+    radial, mean, cell = _trapped_plane(medium)
+    initial = _box_start(medium, initial)
+    held = None if initial is None else initial.trapping
+    start = (
+        None if held is None or held.slab is None else held.slab._replace(trapping=held)
+    )
+    inner = "jax" if method == "jax" or not native.available() else "native"
+    ring = _closed_state(radial, mean(intensity), start, tolerance, inner, n_threads)
+    closed, photon = ring.trapping, cell.trapping
+    assert closed is not None and photon is not None  # trapped media
+    window, wide = medium.grid.window_shape(), cell.grid.window_shape()
+    shift = tuple(np.subtract(medium.grid.offset, cell.grid.offset).tolist())
+    beams = np.zeros((*intensity.shape[: -len(wide)], *wide))
+    crop(beams, window, shift)[...] = intensity
+    slab = _Closure(
+        cell,
+        photon,
+        beams,
+        initial,
+        tolerance,
+        method,
+        n_threads,
+        TRAPPING_PLANE_SLAB_SHARE,
+    )
+    readings, state = _slab_readings(slab, closed.rates, initial)
+    record = closed._replace(slab=ring._replace(trapping=None))
+    return crop(readings, window, shift), state._replace(trapping=record)
+
+
+def _closed_state(
+    radial: NonlocalMedium | TwoBeamMedium,
+    means: np.ndarray,
+    start: SlabState | None,
+    tolerance: float,
+    method: str,
+    n_threads: int,
+) -> SlabState:
+    """The state of a radial slab closed at the beams' means."""
+    photon, arguments = radial.trapping, (means, start, tolerance, method, n_threads)
+    if isinstance(photon, TwoBeamPhotonSide):
+        assert isinstance(radial, TwoBeamMedium)
+        return _trapped_chi_maps(radial, photon, *arguments)[1]
+    else:
+        assert photon is not None  # a trapped medium
+        return _trapped_chi_map(radial, photon, *arguments)[1]
+
+
 def _trapped_chi_map(
     medium: NonlocalMedium | TwoBeamMedium,
     photon: PhotonSide | TwoBeamPhotonSide,
@@ -1420,9 +1539,8 @@ def _trapped_chi_map(
     from the latest evaluation) and the photon side (_photon_rates), the residual being
     ln Phi(R) - ln R. A quasi-Newton iteration (_closed_unknowns) runs from the initial state's
     rates, Jacobian and kept steps, else from Phi(0) and _local_jacobian. The slab solves run at
-    TRAPPING_SLAB_SHARE x tolerance on a radial grid (TWO_BEAM_SLAB_SHARE with two beams),
-    TRAPPING_PLANE_SLAB_SHARE x tolerance on a plane grid, less where the closure needs it
-    (_Closure.tighten); the closure runs to _Closure.goal in ln R, and chi and the deviation are
+    TRAPPING_SLAB_SHARE x tolerance (TWO_BEAM_SLAB_SHARE with two beams), less where the closure
+    needs it (_Closure.tighten); a plane grid closes on a radial one (_plane_readings). The closure runs to _Closure.goal in ln R, and chi and the deviation are
     those of the returned rates.
 
     Raises:
@@ -1432,13 +1550,13 @@ def _trapped_chi_map(
             solve does not converge.
     """
     intensity = np.asarray(_on_host(intensity), dtype=float)
-    side = _line_sides(photon)[0]
-    if side.starts is not None:
-        share = TRAPPING_PLANE_SLAB_SHARE
-    elif isinstance(photon, TwoBeamPhotonSide):
-        share = TWO_BEAM_SLAB_SHARE
-    else:
-        share = TRAPPING_SLAB_SHARE
+    if isinstance(medium.grid, PlaneGrid):
+        values, state = _plane_readings(
+            medium, intensity, initial, tolerance, method, n_threads
+        )
+        return values[0], state
+    two_beams = isinstance(photon, TwoBeamPhotonSide)
+    share = TWO_BEAM_SLAB_SHARE if two_beams else TRAPPING_SLAB_SHARE
     closure = _Closure(
         medium, photon, intensity, initial, tolerance, method, n_threads, share
     )
@@ -1481,7 +1599,7 @@ def _trapped_chi_map(
         initial,
         last.state.deviation,
         last.state.residual,
-        _intensity_sum(medium.grid, *intensity.reshape(-1, *side.pixels.shape)),
+        _intensity_sum(medium.grid, *np.atleast_2d(intensity)),
         _history_held(medium),
     )
     return last.chi, state._replace(trapping=record)

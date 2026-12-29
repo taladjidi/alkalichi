@@ -184,11 +184,25 @@ The error reaching $\chi$ of one cold slab, $|\delta\chi|/|\chi|$ against graded
 | graded 64 | 8.5e-3 | 2.3e-2 | 7.6e-3 | 2.1e-3 | 4.3e-4 |
 | uniform 128 | 1.2e-2 | 1.0e-2 | 5.6e-3 | 9.8e-4 | 6.5e-4 |
 
-("uniform" here is $a$ = 0.01.) On a plane grid (64 photon nodes, Metal) the closure matches
-the radial one: $\ln R_F(0)$ = 16.933 / 19.158 at 512² (4.5 s) and 16.934 / 19.158 at 768²
-(8.4 s; both cold), within 0.013 / 0.001 of radial; on the uniform nodes it was 17.002 /
-19.080 at 512², 16.992 / 19.083 at 768² and 16.995 / 19.082 at 1024², 0.074 off radial for
-$F$ = 1.
+("uniform" here is $a$ = 0.01.)
+
+**On a plane grid** the rates are closed on a radial grid of 1024 nodes for the mean of each
+beam over the circles about the axis ({doc}`../explanation/radiation-trapping`). Largest error of χ
+over its largest change by the light, two beams at 150 °C (fluid 5 W, $w$ = 2.23 mm, D2 at
+−3.6423 GHz; defect 0.14 W, $w$ = 0.3 mm, D1 at +2.5036 GHz), 512² over the cell, 64 photon
+nodes, native, 2026-12-29:
+
+| Compared | D2 | D1 |
+|---|---|---|
+| both beams centred, against a radial slab with 256 photon nodes | 9.8e-3 | 1.2e-2 |
+| 1024 radial nodes against 2048 | 1.3e-4 | 1.4e-3 |
+| 512 radial nodes against 2048 | 3.0e-4 | 3.4e-3 |
+| window ±10.5 mm against the whole cell, 25 µm pixels (without trapping) | 3.8e-6 (1.1e-6) | 6.7e-6 (6.7e-6) |
+| window ±8.1 mm against the whole cell, 25 µm pixels (without trapping) | 4.7e-4 (1.1e-4) | 7.9e-4 (5.5e-4) |
+
+The photon nodes set the first line: with one beam at −2.5 GHz a radial slab has the same 1.1e-2 at 64
+nodes as the plane. A beam that is not round keeps its structure in the slab solve and loses it in
+the rates alone.
 
 The grading trades accuracy at the wall for accuracy in the beam. Error of $\ln R_{F=2}(r)$
 at 64 nodes against 256 uniform ones (150 °C; $F$ = 1 the same beyond 4 mm):

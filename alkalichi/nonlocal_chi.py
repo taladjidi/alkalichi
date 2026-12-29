@@ -21,7 +21,7 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import Array, tree_util
+from jax import Array
 from jax.core import Tracer
 
 from alkalichi import cuda, metal, native
@@ -68,6 +68,7 @@ from alkalichi.slab import (
     Transport,
     TwoBeamMedium,
     _chi,
+    _grid_parts,
     _intensity_sum,
     _jax_state,
     _library_solve,
@@ -114,14 +115,9 @@ METAL_MIN_BOX_PIXELS = (
 )  # box pixels from which method=None picks "metal" on the Mac: the smallest box measured, 288^2, where Metal is the faster, a march slab 7.4 ms against 17.1 ms "native" (M3 Max, 19 classes, tolerance 1e-5; benchmarks/profiles/2026-12-03-metal-solve.md); not measured below it
 
 
-TRAPPED_METAL_MIN_BOX_PIXELS = (
-    576 * 576
-)  # the same for a trapped medium, whose closure solves at a tolerance below metal.DEVICE_MARGIN (float64 state, a residual of every class formed on the CPU): mean of three warm march slabs 0.137 s against 0.097 s "native" at 360^2, 0.157 against 0.138 s at 432^2, 0.194 against 0.244 s at 576^2, 0.304 against 0.467 s at 800^2 (M3 Max, 6 classes, tolerance 1e-5, 2026-12-26; benchmarks/profiles/2026-12-23-closure-method.md)
-
-
 TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS = (
     400 * 400
-)  # the same for a trapped two-beam medium: mean of five warm march slabs 115 ms against 114 "native" at 270^2, 112 against 132 at 400^2, 153 against 200 at 540^2, 208 against 353 at 800^2 (M3 Max, 5 classes, 32 photon nodes, tolerance 1e-5, 150 C, 2026-12-28)
+)  # the same for a trapped two-beam medium, whose rates are closed on "native" either way: a warm march slab 96 ms against 81 "native" at 144^2, 104 against 100 at 270^2, 99 against 100 at 400^2, 100 against 116 at 540^2, 154 against 261 at 1080^2 (M3 Max, 64 photon nodes, tolerance 1e-5, 150 C, 2026-12-29)
 
 
 TWO_BEAM_METAL_MIN_BOX_PIXELS = (
@@ -208,8 +204,9 @@ def nonlocal_medium(
         table: Local pumping table.
         transport: Transport parameters.
         trapping: A TrappedTable whose table is table: chi_map then closes the trapping rates
-            R_F(r) of each slab by the photon solve on photon_nodes annuli (_trapped_chi_map),
-            on a finite cell: a radial grid, or a plane grid whose window holds the cell.
+            R_F(r) of each slab by the photon solve on photon_nodes annuli (_trapped_chi_map), in a
+            finite cell. On a plane grid they are those of the beams' azimuthal means
+            (closures._plane_readings); a pixel of the cell outside the window counts as dark.
             None: no trapping.
             A table with the excitation transfer (table.transfer) closes its mean fields
             mu on each slab instead (_transfer_chi_map), on a radial or plane grid.
@@ -222,8 +219,7 @@ def nonlocal_medium(
 
     Raises:
         ValueError: If a radial grid does not reach beyond a finite wall, or if a plane grid's box does not hold the window and the cell; with
-            trapping, if table is not trapping.table, the cell is not finite, a plane window
-            does not hold the cell, or a photon annulus of a plane grid holds no pixel; if
+            trapping, if table is not trapping.table or the cell is not finite; if
             excitation_loss is given without trapping; if the fixed trapping rates of table
             differ between the ground F (check_equal_trapping).
         NotImplementedError: If table has the excitation transfer and trapping is given.
@@ -239,7 +235,7 @@ def nonlocal_medium(
     if trapping is None:
         photon = None
     else:
-        _check_trapped(grid, table, transport, trapping)
+        _check_trapped(table, transport, trapping)
         photon = _photon_side(
             trapping, photon_nodes, grid, transport.cell_radius
         )._replace(loss=excitation_loss)
@@ -254,25 +250,6 @@ def nonlocal_medium(
         weight=weight,
         chi_zero=_chi_zero(table),
         trapping=photon,
-    )
-
-
-def _grid_parts(
-    grid: PlaneGrid | RadialGrid, transport: Transport
-) -> tuple[tree_util.Partial, Array, Array]:
-    """The convolution with G, the cell mask and the area weight of a grid.
-
-    Raises:
-        ValueError: If a radial grid does not reach beyond the wall, or a plane grid's box does
-            not hold the window and the cell (the grids' ballistic_convolver).
-    """
-    radius = grid.radius()
-    return (
-        grid.ballistic_convolver(
-            transport.speed, transport.rate, transport.cell_radius
-        ),
-        jnp.asarray(radius < transport.cell_radius, dtype=float),
-        jnp.asarray(radius if isinstance(grid, RadialGrid) else np.ones_like(radius)),
     )
 
 
@@ -304,10 +281,8 @@ def _metal_min_box(medium: "NonlocalMedium | TwoBeamMedium") -> int:
             return TWO_BEAM_METAL_MIN_BOX_PIXELS
         case TwoBeamMedium():
             return TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS
-        case NonlocalMedium(trapping=None):
-            return METAL_MIN_BOX_PIXELS
         case _:
-            return TRAPPED_METAL_MIN_BOX_PIXELS
+            return METAL_MIN_BOX_PIXELS
 
 
 def _default_method(
@@ -316,10 +291,9 @@ def _default_method(
     """The default solver of a concrete intensity with v_z kept, else "jax".
 
     On a plane grid "metal" from _metal_min_box(medium) box pixels at a tolerance above
-    metal.DEVICE_MARGIN when the Metal library is available; else "native" with the extension,
-    on either grid. At the default tolerance a closure solves its slabs below that margin: a
-    trapped medium has its own threshold for it, the excitation transfer keeps the general one
-    (benchmarks/profiles/2026-12-23-closure-method.md).
+    metal.DEVICE_MARGIN when the Metal library is available; else "native" with the
+    extension, on either grid. At the default tolerance the excitation transfer solves its slabs below
+    that margin and keeps the threshold (benchmarks/profiles/2026-12-23-closure-method.md).
     """
     concrete = (
         not isinstance(intensity, Tracer) and not medium.transport.axial_redistribution
@@ -708,7 +682,7 @@ def chi_map(
     its own size (alkalichi.cuda.configure(certify=True) accepts nothing on the GPU), or float32 alone under
     set_precision("float32"); "metal" in one call of the
     Metal library (alkalichi.metal.slab_solve, the default on the Mac from METAL_MIN_BOX_PIXELS
-    box pixels (TRAPPED_METAL_MIN_BOX_PIXELS on a trapped medium) at a tolerance above
+    box pixels at a tolerance above
     metal.DEVICE_MARGIN): float32 GMRES on the
     Mac GPU, a class accepted there when its float32 residual plus a measured margin (not a
     rigorous bound) meets the tolerance, else its residual formed in float64 on the CPU and
@@ -722,7 +696,8 @@ def chi_map(
 
     On a trapped medium (nonlocal_medium(..., trapping=...)) each call closes the slab's
     trapping rates: a quasi-Newton iteration of slab solves and photon solves
-    (_trapped_chi_map). A cold call (no initial state with closed rates) starts from Phi(0) and
+    (_trapped_chi_map), on a plane grid of radial slabs at the beam's azimuthal mean, then one solve
+    of the plane slab at those rates. A cold call (no initial state with closed rates) starts from Phi(0) and
     a Jacobian of n_F evaluations (_local_jacobian): 14 evaluations in all at 150 C, -2.5 GHz,
     5 W (radial 128, 32 photon nodes). Pass the previous slab's state as initial: its rates and
     Jacobian start the closure in a few evaluations, unless they leave the residual above
@@ -788,13 +763,13 @@ def chi_map(
             divides the populations by it when it has drifted by more than TOTAL_DRIFT (the state's
             history too, chi does not change), and raises when it is below TOTAL_FLOOR.
         tolerance: Relative residual of the linear solve. On a trapped medium the closure's
-            tolerance on max |ln Phi_F - ln R_F| is TRAPPING_CLOSURE_SHARE x tolerance; its slab
-            solves run at TRAPPING_SLAB_SHARE x tolerance on a radial grid,
-            TRAPPING_PLANE_SLAB_SHARE x tolerance on a plane grid, less where the closure
-            needs it (_Closure.tighten).
+            tolerance on max |ln Phi_F - ln R_F| is TRAPPING_CLOSURE_SHARE x tolerance; its radial
+            slab solves run at TRAPPING_SLAB_SHARE x tolerance, less where the closure
+            needs it (_Closure.tighten), the solve of a plane slab at
+            TRAPPING_PLANE_SLAB_SHARE x tolerance.
         method: "native", "cuda", "metal" or "jax";
             None picks, with v_z kept, "metal" on a plane grid when its library is built, the
-            box has METAL_MIN_BOX_PIXELS (TRAPPED_METAL_MIN_BOX_PIXELS on a trapped medium)
+            box has METAL_MIN_BOX_PIXELS
             pixels or more and tolerance > metal.DEVICE_MARGIN,
             else "native" when the extension is built; "jax" otherwise.
         n_threads: Host threads of the library solves (slab_solve and slab_fine_chi of the
@@ -1007,7 +982,7 @@ def two_beam_medium(
     if trapping is None:
         photon = None
     else:
-        _check_trapped(grid, table, transport, trapping)
+        _check_trapped(table, transport, trapping)
         photon = _two_beam_photon_side(
             trapping, photon_nodes, grid, transport.cell_radius, excitation_loss
         )

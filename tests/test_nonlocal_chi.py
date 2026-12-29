@@ -1,7 +1,6 @@
 import dataclasses
 import functools
 import inspect
-import itertools
 import math
 import re
 from types import SimpleNamespace
@@ -16,6 +15,7 @@ from alkalichi import (
     closures as closures_module,
     cuda,
     native,
+    nonlocal_chi,
     slab as slab_module,
     trapping,
 )
@@ -26,6 +26,8 @@ from alkalichi.closures import (
     TRAPPING_NODE_STRETCH,
     TRAPPING_PHOTON_NODES,
     TRAPPING_PLANE_SLAB_SHARE,
+    TRAPPING_RADIAL_NODES,
+    TRAPPING_RADIAL_REACH,
     TRAPPING_SLAB_SHARE,
     TRAPPING_SLAB_SHARE_MIN,
     TRAPPING_STEP_MAX,
@@ -33,7 +35,6 @@ from alkalichi.closures import (
     _closed_unknowns,
     _descended,
     _local_jacobian,
-    _on_photon_nodes,
     _photon_radii,
     _photon_side,
     _survival,
@@ -118,6 +119,7 @@ from conftest import (
     START_RTOL,
     TRANSIT_N_VELOCITY as N_VELOCITY,
     TRANSIT_NODES as NODES,
+    always_reduced,
     chi_error,
     gaussian,
     needs_cuda,
@@ -315,8 +317,13 @@ DRIFT = 0.1  # ln R drift of the restart test
 PLANE_PIXELS = (
     64  # pixels per side of the plane trapped tests, over the cell's diameter
 )
-PLANE_PHI_RTOL = 0.065  # plane Phi at the radial closed rates vs those rates; measured 0.0409, native and jax (2026-12-22, M3 Max): 8 graded annuli 0.67 to 3.35 mm wide (1.11 mm at 3.5 mm) against the 2.23 mm waist, whose pixel means are not the radial path's values at the nodes (0.181 on radial_grid's 3.1 mm annuli, s4-trap.log)
-PLANE_RATES_ATOL = 0.75  # plane vs radial closed ln R; measured 0.702 at node 0 (0.099 at node 7), native, jax and metal, on the graded nodes (p1-s3, 2026-12-17; 0.698 on radial_grid's, s4-measure-64.log), the size of the radial closure's own grid dependence: 0.27 between 64 and 256 points, 0.98 between 32 and 256 (s4-radial-sens.log)
+PLANE_RATES_ATOL = 3e-4  # plane vs radial closed ln R at PLANE_PIXELS; measured 8.5e-5, native, jax and metal, with and without the loss (M3 Max, 2026-12-29); each closes to 3e-5
+PLANE_CHI_ERROR = 2e-3  # chi of a round beam on the plane vs on the radial grid that closed it; measured 5.3e-4, native, jax and metal (M3 Max, 2026-12-29)
+CUT_HALF_WIDTH = (
+    8e-3  # m; half the window of the cut-window test, in a cell of radius CELL_RADIUS
+)
+REDUCED_HALF_WIDTH = 5e-3  # m; half the window of the test that starts a trapped slab from a bare one solved on its window alone
+CUT_CHI_ERROR = 2e-5  # chi of a cut window vs the same pixels of the whole cell; measured 5.1e-7 metal, 1.0e-9 native; 1.6e-3 on a 10.5 mm window whose pixels outside take no trapped light (M3 Max, 2026-12-29)
 JACOBIAN_OFFSET = 0.5  # dimensionless; ln R of the Jacobian test over the closed rates
 JACOBIAN_STEP = 1e-3  # dimensionless; central-difference step in ln R of that test
 JACOBIAN_ATOL = 1e-2  # _local_jacobian vs central differences on one annulus; first-order differences at shifts 1e-2 and 1e-4: measured 3.1e-3, native and jax (2026-12-22, M3 Max)
@@ -1408,30 +1415,30 @@ def test_untrapped_medium_has_no_closure(method):
     assert state.trapping is None
 
 
-def _trapped_plane(trapped, pixels, photon_nodes=MARCH_PHOTON_NODES, loss=None):
-    """A trapped medium on a pixels^2 plane window over the cell, and the trapped tests' beam on it; loss as nonlocal_medium's excitation_loss."""
-    x = np.linspace(-CELL_RADIUS, CELL_RADIUS, pixels)
-    medium = nonlocal_medium(
-        plane_grid(x, x, CELL_RADIUS),
+def _trapped_medium(trapped, grid, photon_nodes=MARCH_PHOTON_NODES, loss=None):
+    """A trapped medium of the trapped tests' cell on a grid."""
+    return nonlocal_medium(
+        grid,
         trapped.table,
         default_transport(trapped.table),
         trapping=trapped,
         photon_nodes=photon_nodes,
         excitation_loss=loss,
     )
+
+
+def _trapped_plane(trapped, pixels, photon_nodes=MARCH_PHOTON_NODES, loss=None):
+    """A trapped medium on a pixels^2 plane window over the cell, and the trapped tests' beam on it; loss as nonlocal_medium's excitation_loss."""
+    x = np.linspace(-CELL_RADIUS, CELL_RADIUS, pixels)
+    medium = _trapped_medium(trapped, plane_grid(x, x, CELL_RADIUS), photon_nodes, loss)
     return medium, gaussian(np.hypot(x[:, None], x[None, :]), TRAPPED_POWER, WAIST)
 
 
 def _trapped_radial(trapped):
     """A trapped medium on TRAPPED_PIXELS, and the trapped tests' beam on it."""
-    medium = nonlocal_medium(
-        TRAPPED_PIXELS,
-        trapped.table,
-        default_transport(trapped.table),
-        trapping=trapped,
-        photon_nodes=MARCH_PHOTON_NODES,
+    return _trapped_medium(trapped, TRAPPED_PIXELS), gaussian(
+        TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST
     )
-    return medium, gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
 
 
 @needs_native
@@ -1450,7 +1457,7 @@ def test_trapping_closure_forwards_n_threads(trapped):
         assert all(call.kwargs["n_threads"] == 2 for call in spy.call_args_list)
 
 
-def test_trapped_medium_rejects_grids_without_its_cell(trapped):
+def test_trapped_medium_rejects_another_table_and_an_open_cell(trapped):
     transport = default_transport(trapped.table)
     with pytest.raises(ValueError, match=r"table = trapping\.table"):
         nonlocal_medium(TRAPPED_PIXELS, transit_table(), transport, trapping=trapped)
@@ -1462,12 +1469,6 @@ def test_trapped_medium_rejects_grids_without_its_cell(trapped):
             dataclasses.replace(transport, cell_radius=math.inf),
             trapping=trapped,
         )
-    with pytest.raises(ValueError, match="window must hold the cell"):
-        nonlocal_medium(
-            plane_grid(x, x, CELL_RADIUS), trapped.table, transport, trapping=trapped
-        )
-    with pytest.raises(ValueError, match="hold no pixel"):
-        _trapped_plane(trapped, 8, photon_nodes=16)
 
 
 def test_trapped_medium_rejects_a_fine_intensity(trapped):
@@ -1481,39 +1482,78 @@ def test_trapped_medium_rejects_a_fine_intensity(trapped):
 @pytest.mark.parametrize("method", FAR_START_METHODS)
 @pytest.mark.parametrize("scale", (None, CLOSURE_LOSS_SCALE))
 def test_plane_trapping_closes_to_the_radial_rates(trapped, method, scale):
-    """A plane grid of the radial test's beam closes to the rates of the radial closure.
+    """A round beam's plane slab closes to the rates of a radial slab, and has its chi.
 
-    At the radial closed rates the plane's Phi is the radial one within PLANE_PHI_RTOL (annulus
-    means of the pixels against values at the nodes, Cartesian against radial transport). The thick
-    vapour's closure amplifies that by 1 / (1 - dPhi/dR): the closed ln R agree within
-    PLANE_RATES_ATOL, as the radial closure does with itself on a finer grid.
-    With the excitation loss on both grids the same holds; a plane medium that dropped the loss
-    would miss Phi by 0.51 (CLOSURE_LOSS_SCALE).
+    The radial slab takes the beam itself, the plane one the azimuthal mean of its pixels. The
+    radial medium is built on its own, on the radial grid the plane closure is to use. With the
+    excitation loss on both the same holds.
     """
     loss = _scaled_loss(trapped, scale)
-    radial = nonlocal_medium(
-        TRAPPED_PIXELS,
-        trapped.table,
-        default_transport(trapped.table),
-        trapping=trapped,
-        photon_nodes=MARCH_PHOTON_NODES,
-        excitation_loss=loss,
-    )
-    beam = gaussian(TRAPPED_PIXELS.r, TRAPPED_POWER, WAIST)
-    _, closed = chi_map(radial, beam, method=method)
     medium, intensity = _trapped_plane(trapped, PLANE_PIXELS, loss=loss)
-    _, state = chi_map(medium, intensity, method=method)
+    grid = radial_grid(TRAPPING_RADIAL_NODES, TRAPPING_RADIAL_REACH * CELL_RADIUS)
+    radial = _trapped_medium(trapped, grid, loss=loss)
+    r = radial.grid.r
+    want, closed = chi_map(
+        radial,
+        gaussian(r, TRAPPED_POWER, WAIST),
+        method=method if method == "jax" else "native",
+    )
+    chi, state = chi_map(medium, intensity, method=method)
     assert closed.trapping is not None and state.trapping is not None
-    rates = closed.trapping.rates
     np.testing.assert_allclose(
-        np.log(state.trapping.rates), np.log(rates), rtol=0, atol=PLANE_RATES_ATOL
+        np.log(state.trapping.rates),
+        np.log(closed.trapping.rates),
+        rtol=0,
+        atol=PLANE_RATES_ATOL,
     )
-    assert medium.trapping is not None
-    closure = closures_module._Closure(
-        medium, medium.trapping, intensity, None, SOLVE_TOLERANCE, method
+    pixels = np.hypot(medium.grid.x[:, None], medium.grid.y[None, :])
+    cell = pixels < CELL_RADIUS - 2 * (r[1] - r[0])  # the wall lies between two nodes
+    want = np.interp(pixels[cell], r, np.asarray(want))
+    assert chi_error(np.asarray(chi)[cell], want, medium.chi_zero) <= PLANE_CHI_ERROR
+
+
+@pytest.mark.parametrize("method", FAR_START_METHODS)
+def test_trapped_window_that_cuts_the_cell(trapped, method):
+    """A window without the cell's edge gives the chi of the whole cell on its pixels: the beam is dark outside it."""
+    whole, intensity = _trapped_plane(trapped, PLANE_PIXELS)
+    x = whole.grid.x
+    kept = np.flatnonzero(np.abs(x) < CUT_HALF_WIDTH)
+    cut = _trapped_medium(trapped, plane_grid(x[kept], x[kept], CELL_RADIUS))
+    part = np.ix_(kept, kept)
+    want, _ = chi_map(whole, intensity, method=method)
+    chi, state = chi_map(cut, intensity[part], method=method)
+    assert chi_error(chi, np.asarray(want)[part], whole.chi_zero) <= CUT_CHI_ERROR
+    warm, _ = chi_map(cut, intensity[part], state, method=method)
+    assert chi_error(warm, chi, whole.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+
+
+@needs_native
+def test_trapped_slab_starts_from_a_bare_window_state(monkeypatch):
+    """A trapped plane medium takes the state of a bare one solved on its window alone."""
+    table = build_trapped_table(
+        TEMPERATURE,
+        DETUNING,
+        count=TRAPPED_COUNT,
+        local_rate=0.0,  # a bare medium with a local rate has no reduced slab
+        n_velocity=TRAPPED_VELOCITIES,
+        **TRAPPED_GRID,
     )
-    phi = closure.evaluate(np.log(rates).ravel()).rates
-    np.testing.assert_allclose(phi, rates, rtol=PLANE_PHI_RTOL)
+    x = np.linspace(-CELL_RADIUS, CELL_RADIUS, PLANE_PIXELS)
+    x = x[np.abs(x) < REDUCED_HALF_WIDTH]
+    grid = plane_grid(x, x, CELL_RADIUS)
+    intensity = gaussian(np.hypot(x[:, None], x[None, :]), TRAPPED_POWER, WAIST)
+    bare = nonlocal_medium(grid, table.table, default_transport(table.table))
+    with monkeypatch.context() as patch:
+        patch.setattr(nonlocal_chi, "_window", always_reduced)
+        _, state = chi_map(bare, intensity, method="native")
+    assert state.deviation.shape[1] == bare.outside.shape[1] - 1
+    medium = _trapped_medium(table, grid)
+    cold, _ = chi_map(medium, intensity, method="native")
+    warm, _ = chi_map(medium, intensity, state, method="native")
+    assert chi_error(warm, cold, medium.chi_zero) <= CHI_SLACK * SOLVE_TOLERANCE
+    cropped = state._replace(deviation=state.deviation[..., :-1])
+    with pytest.raises(ValueError, match="fits neither"):
+        chi_map(medium, intensity, cropped, method="native")
 
 
 def test_tighten_stops_at_the_smallest_share(trapped):
@@ -1531,28 +1571,25 @@ def test_tighten_stops_at_the_smallest_share(trapped):
         closure.tighten(1.0)
 
 
-class _Started(Exception):
-    """Ends chi_map where its closure starts."""
-
-
 @pytest.mark.parametrize("plane", [False, True], ids=["radial", "plane"])
 def test_closure_tolerances_follow_the_grid(trapped, plane):
-    """The closure runs to its share of chi_map's tolerance, its slab solves to that of the grid's kind."""
+    """The closure runs to its share of chi_map's tolerance, its slab solves to their own; a plane slab's one solve to the plane's."""
     medium, intensity = (
         _trapped_plane(trapped, PLANE_PIXELS) if plane else _trapped_radial(trapped)
     )
-    with (
-        mock.patch.object(
-            closures_module, "_closure_start", side_effect=_Started
-        ) as start,
-        pytest.raises(_Started),
-    ):
+    with mock.patch.object(
+        closures_module, "_slab_readings", wraps=closures_module._slab_readings
+    ) as solve:
         chi_map(medium, intensity, method=CLOSURE_METHOD)
-    closure = start.call_args.args[0]
+    closure = solve.call_args_list[0].args[0]
     assert closure.goal == TRAPPING_CLOSURE_SHARE * SOLVE_TOLERANCE
-    assert closure.slab_share == (
-        TRAPPING_PLANE_SLAB_SHARE if plane else TRAPPING_SLAB_SHARE
-    )
+    shares = [call.args[0].slab_share for call in solve.call_args_list]
+    assert shares[0] == TRAPPING_SLAB_SHARE
+    if plane:
+        assert shares.count(TRAPPING_PLANE_SLAB_SHARE) == 1
+        assert shares[-1] == TRAPPING_PLANE_SLAB_SHARE
+    else:
+        assert TRAPPING_PLANE_SLAB_SHARE not in shares
 
 
 def _local_jacobians(trapped, method):
@@ -1760,7 +1797,7 @@ def test_trapping_closes_near_resonance():
 
 @needs_cuda
 def test_cuda_trapped_plane_matches_native(trapped):
-    """A cold trapped slab, on a window that holds its cell, closes to the native chi with method "cuda". Catches a wrong chi or a NaN, not a slow start (tests/test_slab_cuda.py test_own_state_costs_one_call_per_class counts the calls)."""
+    """A cold trapped slab, closes to the native chi with method "cuda". Catches a wrong chi or a NaN, not a slow start (tests/test_slab_cuda.py test_own_state_costs_one_call_per_class counts the calls)."""
     medium, intensity = _trapped_plane(trapped, PLANE_PIXELS)
     reference, _ = chi_map(medium, intensity, method="native")
     chi, _ = chi_map(medium, intensity, method="cuda")
@@ -2178,32 +2215,6 @@ def test_used_nodes_are_the_corners_of_each_pixel(trapped, radial):
     )
 
 
-def test_photon_nodes_of_a_plane_take_their_annulus_mean(trapped):
-    """_on_photon_nodes on a plane grid: the plain mean of each annulus' in-cell pixels."""
-    medium, _ = _trapped_plane(trapped, PLANE_PIXELS)
-    photon = medium.trapping
-    assert photon is not None
-    random = np.random.default_rng(0)
-    reading = random.random(photon.pixels.shape) + 1j * random.random(
-        photon.pixels.shape
-    )
-    bounds = np.concatenate(
-        [[0.0], (photon.radius[1:] + photon.radius[:-1]) / 2, [photon.cell_radius]]
-    )
-    means = np.array(
-        [
-            reading[(photon.pixels >= low) & (photon.pixels < high)].mean()
-            for low, high in itertools.pairwise(bounds)
-        ]
-    )
-    np.testing.assert_allclose(
-        _on_photon_nodes(photon, reading),
-        np.array([means.real, means.imag]),
-        rtol=1e-12,
-        atol=0,
-    )
-
-
 @pytest.mark.parametrize("method", FAR_START_METHODS)
 @pytest.mark.parametrize("node", LOCAL_NODES)
 def test_uniform_local_trapping_is_tier_one(trapped, node, method):
@@ -2496,11 +2507,14 @@ def test_restart_keeps_the_trapping_closure_and_drops_its_drift():
         np.empty((0, 6)),
         np.full((2, 3), DRIFT),
     )
+    ring = SlabState(np.ones(2), 0.0, history=(np.ones(2),), intensity_sums=(1.0, 1.0))
+    closure = closure._replace(slab=ring)
     restarted = SlabState(np.ones(2), 0.0, trapping=closure).restart().trapping
-    assert restarted is not None
-    for got, want in zip(restarted[:-1], closure[:-1], strict=True):
+    assert restarted is not None and restarted.slab is not None
+    for got, want in zip(restarted[:-2], closure[:-2], strict=True):
         np.testing.assert_array_equal(got, want)
     assert not np.any(restarted.drift)
+    assert restarted.slab.history == ()  # a plane's radial slab restarts with it
 
 
 def test_closed_start_is_cold_on_other_photon_nodes():

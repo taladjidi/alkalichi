@@ -107,6 +107,8 @@ tighter one costs and buys is in {doc}`performance`).
 `ValueError`. It only starts the solve, and the medium fixes the physics: the state of a medium with
 radiation trapping or the excitation transfer may start one without on the same window, which
 returns its own χ and a state without the closure, and back, the closure then starting cold.
+A trapped plane medium needs a finite cell radius; its window may be smaller than the cell, the
+beam being dark outside it ({doc}`../explanation/radiation-trapping`, "In tier 2").
 
 The extrapolation is a polynomial in the slab index, so it assumes evenly spaced slabs of
 one march, as in a $z$ march with a fixed step. The state also holds each slab's intensity
@@ -272,9 +274,7 @@ slab times against `"native"`, one beam and two, are in {ref}`slab-times`.
 `method=None` picks it from a box of 288² pixels (`METAL_MIN_BOX_PIXELS`, the smallest
 measured, where it is already the faster) at a tolerance above 2·10⁻⁶ (`metal.DEVICE_MARGIN`,
 where its state is float32); smaller boxes and tighter tolerances stay on `"native"`. A trapped
-medium picks it from a box of 576² pixels (`TRAPPED_METAL_MIN_BOX_PIXELS`): its closure solves
-at a tighter tolerance, in float64 with one residual a class formed on the CPU, and at 360² the CPU was
-1.4 times faster on warm slabs when each class took two. Two beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it
+medium closes its rates on `"native"` whichever library solves the plane, and picks it from the same box. Two beams ({func}`~alkalichi.nonlocal_chi.chi_maps`) pick it
 from a box of 80² pixels (`TWO_BEAM_METAL_MIN_BOX_PIXELS`), or 400² with trapping
 (`TRAPPED_TWO_BEAM_METAL_MIN_BOX_PIXELS`). The Metal library is built by
 default on Apple (`ALKALICHI_METAL=0 uv sync` leaves it out, and `method="metal"` then raises

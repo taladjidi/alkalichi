@@ -26,6 +26,7 @@ which `method=None` picks `"metal"` (`METAL_MIN_BOX_PIXELS`, 288²) was timed on
 
 Mean of the three warm slabs, both rounds: the CPU is 1.37 times faster at 360²; Metal is 1.05 times faster at 576², 1.28 at 800² and 1.39 at 1080². The gap widens along the march: on slab 3 the CPU is 1.6 times faster at 360², and Metal 1.5 to 1.7 times from 800².
 `method=None` therefore picks `"metal"` for a trapped medium from 576² (`TRAPPED_METAL_MIN_BOX_PIXELS`).
+(Since 2026-12-29 a plane closes its rates on a radial grid and picks `"metal"` from the general 288², `METAL_MIN_BOX_PIXELS`.)
 
 ### Again on 2026-12-26, native ABI 39
 

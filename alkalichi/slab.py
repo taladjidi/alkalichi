@@ -180,7 +180,8 @@ class NonlocalMedium:
             tables of method "cuda" on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, the reduced slab (_reduced) and its library slabs and
             tables, {"window": WindowSlab or None, ("window", method): slab id, ("tables",
             "window"): tables}, the cell's pixel count, {"pixels": P}, the radius-axis slabs of a trapped medium's closure,
-            {("trapped", method): slab id}, and the slabs and tables of the excitation
+            {("trapped", method): slab id}, what closes a trapped plane, {"trapped":
+            closures._TrappedPlane}, and the slabs and tables of the excitation
             transfer, {("transfer", method): slab id} and {("tables", "transfer"): tables}.
             Not carried by
             dataclasses.replace, copy, deepcopy or pickle: each copy creates its own.
@@ -288,11 +289,7 @@ class SlabState(NamedTuple):
             (the older sums belong to the old spacing); a trapped slab's closure keeps its rates and Jacobian
             and loses its drift (TrappingClosure); a transfer closure keeps its fields and loses its drift (TransferClosure).
         """
-        closure = (
-            None
-            if self.trapping is None
-            else self.trapping._replace(drift=np.zeros_like(self.trapping.drift))
-        )
+        closure = None if self.trapping is None else self.trapping.restart()
         transfer = (
             None
             if self.transfer is None
@@ -1085,6 +1082,25 @@ def _extrapolation_coefficients(count: int) -> tuple[float, ...]:
     return tuple(float((-1) ** k * math.comb(count, k + 1)) for k in range(count))
 
 
+def _grid_parts(
+    grid: PlaneGrid | RadialGrid, transport: Transport
+) -> tuple[tree_util.Partial, Array, Array]:
+    """The convolution with G, the cell mask and the area weight of a grid.
+
+    Raises:
+        ValueError: If a radial grid does not reach beyond the wall, or a plane grid's box does
+            not hold the window and the cell (the grids' ballistic_convolver).
+    """
+    radius = grid.radius()
+    return (
+        grid.ballistic_convolver(
+            transport.speed, transport.rate, transport.cell_radius
+        ),
+        jnp.asarray(radius < transport.cell_radius, dtype=float),
+        jnp.asarray(radius if isinstance(grid, RadialGrid) else np.ones_like(radius)),
+    )
+
+
 def _window_radius(grid: PlaneGrid | RadialGrid) -> np.ndarray:
     """Radius of the grid's window pixels, m, on the window's shape."""
     return np.asarray(crop(grid.radius(), grid.window_shape(), tuple(grid.offset)))
@@ -1735,7 +1751,8 @@ class TwoBeamMedium:
             undersampled media, {("undersampling", f): medium}, the fine masks of the fine
             readouts, {("runs", f_x, f_y): runs}, and the readout and trace tables of method "cuda"
             on the GPU, {("tables", "cuda", whether reduced): (readout, trace)}, and the listed-node
-            slabs of a trapped medium's closure, {("trapped", method): slab id}.
+            slabs of a trapped medium's closure, {("trapped", method): slab id}, and what closes a
+            trapped plane, {"trapped": closures._TrappedPlane}.
         trapping: The photon sides of a trapped medium (two_beam_medium's trapping), or None:
             no trapping, every path as without the field.
     """
@@ -1848,12 +1865,7 @@ class PhotonSide(NamedTuple):
             (docs/explanation/radiation-trapping.md, The source).
         intervals: Lower index in nodes of the radius interval of each window pixel
             (interpolation_weights on nodes), of pixels' shape.
-        inside: Flat index in the window of each in-cell pixel (pixels < R): in order on a
-            radial grid, sorted by photon annulus (cylinder_operator's, bounds 0, the
-            midpoints of radius and R) on a plane grid.
-        starts: First entry of each photon annulus in inside, (n_k,), on a plane grid: the
-            photon nodes take their annulus' mean. None on a radial grid, whose nodes
-            interpolate linearly in r at the photon nodes.
+        inside: Flat index in the window of each in-cell pixel (pixels < R): in order.
         loss: Collisional loss of the trapped excitation (_survival); None: no loss.
     """
 
@@ -1871,7 +1883,6 @@ class PhotonSide(NamedTuple):
     redistributed: float
     intervals: np.ndarray
     inside: np.ndarray
-    starts: np.ndarray | None = None
     loss: ExcitationLoss | None = None
 
 
@@ -1898,8 +1909,8 @@ class TrappingClosure(NamedTuple):
         rates: R_F on the photon nodes, s^-1, (n_F, n_k); the next slab's start.
         bleach: Absorption scale b_F = a_F / p_th,F on the photon nodes, (n_F, n_k).
         residual: Largest |ln Phi_F(R) - ln R_F| over F and photon nodes at rates.
-        evaluations: Closure evaluations (one slab solve and one photon side each) on the
-            medium's grid, the n_F of each _local_jacobian among them.
+        evaluations: Closure evaluations (one slab solve and one photon side each) on a
+            radial grid, the n_F of each _local_jacobian among them.
         slab_seconds: Wall time of the slab tables and solves, s.
         photon_seconds: Wall time of the photon sides, s.
         jacobian: d(ln Phi - ln R) / d ln R at rates, flattened (n_F n_k, n_F n_k):
@@ -1908,6 +1919,8 @@ class TrappingClosure(NamedTuple):
             (n_kept, n_F n_k); the next slab's start.
         drift: ln R of this slab minus that of the slab it started from, (n_F, n_k); 0 on a
             slab started cold (_closure_start). The next slab starts from ln R + drift.
+        slab: On a plane, the state of the radial slab the rates were closed on, without its closure
+            (closures._plane_readings); None on a radial grid.
     """
 
     rates: np.ndarray
@@ -1919,6 +1932,12 @@ class TrappingClosure(NamedTuple):
     jacobian: np.ndarray
     steps: np.ndarray
     drift: np.ndarray
+    slab: SlabState | None = None
+
+    def restart(self) -> "TrappingClosure":
+        """This closure as the first slab's of a new sequence (SlabState.restart): no drift, its radial slab restarted."""
+        slab = None if self.slab is None else self.slab.restart()
+        return self._replace(drift=np.zeros_like(self.drift), slab=slab)
 
 
 class TransferClosure(NamedTuple):

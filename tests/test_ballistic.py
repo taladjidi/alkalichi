@@ -7,6 +7,7 @@ from alkalichi.ballistic import (
     PlaneGrid,
     _centred_offset,
     _fast_size,
+    azimuthal_mean,
     check_plane_box,
     crop,
     embed,
@@ -560,3 +561,86 @@ def test_plane_grid_rejects_fine_nonuniform_and_odd_dtypes():
         with pytest.raises(ValueError, match="float32"):
             plane_grid(bad, axis, math.inf)
     np.testing.assert_array_equal(plane_grid(axis, axis, math.inf).x, axis)
+
+
+MEAN_PIXEL = 0.1e-3  # m; pixel of the azimuthal-mean tests
+MEAN_RADIAL = radial_grid(256, 1.05 * CELL_RADIUS)
+MEAN_POWER_RTOL = 3e-3  # power of the returned means vs the pixels'; measured 4.4e-5 (spot), 6.9e-4 (uniform light, cut cell)
+MEAN_ERROR = (
+    1e-3  # azimuthal mean vs its closed form, over the field's maximum; measured 2.4e-4
+)
+ARC_ERROR = 3e-3  # the same for uniform light on a square window, whose arc has square-root edges; measured 1.1e-3
+
+
+def _mean_grid(half_width, shift=0.0):
+    """A plane grid of MEAN_PIXEL pixels over +- half_width, its pixels shift off the axis, m."""
+    count = 2 * round(half_width / MEAN_PIXEL)
+    x = (np.arange(count) - (count - 1) / 2) * MEAN_PIXEL + shift
+    return plane_grid(x, x, CELL_RADIUS)
+
+
+def _spot(grid, waist, centre=0.0):
+    return np.exp(
+        -2 * ((grid.x[:, None] - centre) ** 2 + grid.y[None, :] ** 2) / waist**2
+    )
+
+
+@pytest.mark.parametrize("shift", (0.0, 0.3 * MEAN_PIXEL))
+def test_azimuthal_mean_of_round_and_shifted_spots(shift):
+    """A round spot is its own mean; one at c has exp(-2 (r^2 + c^2) / w^2) I0(4 r c / w^2); neither exceeds the brightest pixel."""
+    grid = _mean_grid(CELL_RADIUS, shift)
+    r, waist = MEAN_RADIAL.r, 1e-3
+    centres = np.array([0.0, 1.5e-3])
+    fields = np.stack([_spot(grid, waist, c) for c in centres])
+    got = azimuthal_mean(grid, MEAN_RADIAL, CELL_RADIUS)(fields)
+    centres = centres[:, None]
+    want = np.exp(-2 * (r - centres) ** 2 / waist**2) * special.i0e(
+        4 * r * centres / waist**2
+    )
+    want = np.minimum(want, fields.max(axis=(1, 2))[:, None])
+    np.testing.assert_allclose(got, want, rtol=0, atol=MEAN_ERROR)
+
+
+@pytest.mark.parametrize(
+    ("half_width", "waist", "centre"),
+    (
+        (CELL_RADIUS, 1e-3, 1.5e-3),  # m; spot off the axis, whole cell
+        (6e-3, math.inf, 0.0),  # m; uniform light, window that cuts the cell
+    ),
+)
+def test_azimuthal_mean_keeps_the_power_of_the_pixels(half_width, waist, centre):
+    """2 pi int mean(r) r dr of the returned means is the power of the pixels, cut window or not."""
+    grid = _mean_grid(half_width)
+    field = _spot(grid, waist, centre)
+    r = MEAN_RADIAL.r
+    mean = azimuthal_mean(grid, MEAN_RADIAL, CELL_RADIUS)(field)
+    np.testing.assert_allclose(
+        2 * np.pi * np.trapezoid(mean * r, r),
+        field.sum() * MEAN_PIXEL**2,
+        rtol=MEAN_POWER_RTOL,
+    )
+
+
+def test_azimuthal_mean_counts_missing_pixels_as_dark():
+    """Uniform light on a window of half width a: the mean is 1 to r = a, then the arc of the circle inside it."""
+    half = 6e-3
+    r = MEAN_RADIAL.r
+    got = azimuthal_mean(_mean_grid(half), MEAN_RADIAL, CELL_RADIUS)(
+        np.ones((120, 120))
+    )
+    arc = 1 - 4 / np.pi * np.arccos(np.minimum(1, half / r))  # share of the circle
+    want = np.maximum(arc, 0.0)
+    smooth = np.abs(r - half) > 10 * MEAN_PIXEL  # the arc's square-root edge rings
+    np.testing.assert_allclose(got[smooth], want[smooth], rtol=0, atol=ARC_ERROR)
+
+
+def test_widened_window_holds_the_cell_on_the_same_box():
+    """widened() keeps the box, its axes and the old window's pixels, and holds every pixel of the disk."""
+    grid = _mean_grid(3e-3, 0.4 * MEAN_PIXEL)
+    wide = grid.widened(CELL_RADIUS)
+    assert wide.box_shape == grid.box_shape
+    for got, want in zip(wide.box_axes(), grid.box_axes(), strict=True):
+        np.testing.assert_allclose(got, want, rtol=0, atol=1e-15)
+    for got, want in ((wide.x, grid.x), (wide.y, grid.y)):
+        assert got[0] <= max(want[0], MEAN_PIXEL - CELL_RADIUS)
+        assert got[-1] >= min(want[-1], CELL_RADIUS - MEAN_PIXEL)
